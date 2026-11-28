@@ -8,6 +8,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QGroupBox, QLabel, QPushButton, QToolButton, QWidget
 
 import mufinder.app.convergence_widget as convergence_widget_module
+import mufinder.app.sweep_convergence_widget as sweep_widget_module
+from tests.support.qt import open_and_take_focus
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -558,7 +560,7 @@ def test_convergence_widget_batch_configure_selected_cutoffs(
     widget = CutoffConvergenceWidget()
     widget._add_row(300.0)
     widget._add_row(360.0)
-    monkeypatch.setattr(widget, "_selected_keys", lambda: (300.0, 360.0))
+    widget._table.selectAll()
 
     intros: list[str | None] = []
     original_init = ParameterDialog.__init__
@@ -1398,6 +1400,30 @@ def test_removing_the_original_keeps_the_values_parameters_for_the_repeat(
     assert widget._table.rowCount() == 2
     assert widget._key_at_row(1, strict=False) == first
     assert widget._parameter_values[first]["max_scf_cycles"] == 77
+    reopened = widget_type()
+    reopened.set_form_state(widget.collect_state())
+    assert reopened._effective_params_for_key(first)["max_scf_cycles"] == 77
+
+
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_configure_selected_on_a_repeat_only_says_so(
+    qapp, widget_type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = _sweep_with_repeat(widget_type)
+    opened: list[object] = []
+    told: list[str] = []
+    monkeypatch.setattr(widget, "_open_parameter_dialog", opened.append)
+    monkeypatch.setattr(
+        sweep_widget_module.QMessageBox,
+        "information",
+        lambda _parent, title, _text: told.append(title),
+    )
+
+    widget._table.selectRow(2)
+    widget._configure_selected()
+
+    assert opened == []
+    assert told == [widget._REPEATED_VALUE_MESSAGE[0]]
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
@@ -1408,7 +1434,7 @@ def test_the_delete_keys_remove_a_selected_repeat_only(
     widget = _sweep_with_repeat(widget_type)
     removed: list[object] = []
     getattr(widget, widget._REMOVE_SIGNAL).connect(removed.append)
-    widget.show()
+    open_and_take_focus(widget)
     widget._table.setFocus()
     widget._table.selectRow(2)
     qapp.processEvents()

@@ -938,16 +938,25 @@ class SweepConvergenceWidget(QWidget):
             QMessageBox.information(self, *self._REPEATED_VALUE_MESSAGE)
             return
         rows = self._target_rows(
-            button, action="Configure parameters for", eligible=lambda row: row not in repeats
+            button,
+            action="Configure parameters for",
+            eligible=lambda row: (
+                row not in repeats and self._key_at_row(row, strict=False) is not None
+            ),
         )
         keys = tuple(dict.fromkeys(self._keys_at_rows(rows)))
         if keys:
             self._open_parameter_dialog(keys)
 
     def _configure_selected(self) -> None:
-        keys = self._selected_keys()
+        selected = self._selected_rows()
+        repeats = self._repeat_rows()
+        keys = tuple(dict.fromkeys(self._keys_at_rows([r for r in selected if r not in repeats])))
         if not keys:
-            QMessageBox.information(self, *self._NO_SELECTION_MESSAGE)
+            if any(row in repeats for row in selected):
+                QMessageBox.information(self, *self._REPEATED_VALUE_MESSAGE)
+            else:
+                QMessageBox.information(self, *self._NO_SELECTION_MESSAGE)
             return
         self._open_parameter_dialog(keys)
 
