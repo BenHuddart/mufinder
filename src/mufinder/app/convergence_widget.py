@@ -166,6 +166,10 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
     _INVALID_KEYS_MESSAGE = ("Invalid cutoff list", "Cutoff values must be numeric.")
     _NO_KEYS_MESSAGE = ("No cutoffs", "Add one or more cutoff energies first.")
     _DUPLICATE_KEYS_MESSAGE = ("Duplicate cutoffs", "Cutoff energies must be unique.")
+    _REPEATED_VALUE_MESSAGE = (
+        "Repeated cutoff",
+        "Another row already holds this cutoff. Change it before configuring this row.",
+    )
 
     # -- Sweep hooks -------------------------------------------------------------
 
@@ -181,7 +185,7 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
         return dialog.values(), dialog.replace_existing()
 
     def remove_cutoffs(self, cutoffs: Sequence[float]) -> None:
-        """Remove the rows for ``cutoffs`` and forget their parameters."""
+        """Remove the first row for each of ``cutoffs`` (see :meth:`remove_keys`)."""
 
         self.remove_keys(cutoffs)
 

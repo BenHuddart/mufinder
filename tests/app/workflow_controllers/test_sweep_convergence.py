@@ -563,3 +563,23 @@ def test_removing_the_original_of_a_repeated_value_leaves_the_repeat_ready(
     ]
     _assert_finished_rows_kept(page, jobs, keys=rest)
     _assert_ready(page, first)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_configure_on_a_repeated_value_says_so_and_changes_nothing(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, _jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    repeat_row = _with_repeat(page, monkeypatch)
+    opened: list[tuple[Any, ...]] = []
+    told: list[str] = []
+    monkeypatch.setattr(view, "_open_parameter_dialog", opened.append)
+    monkeypatch.setattr(
+        QMessageBox, "information", lambda _parent, title, _text: told.append(title)
+    )
+
+    _button(page, repeat_row, view._CONFIGURE_COLUMN).click()
+
+    assert opened == []
+    assert told == [view._REPEATED_VALUE_MESSAGE[0]]
