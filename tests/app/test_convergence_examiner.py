@@ -14,6 +14,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QComboBox, QPushButton, QScrollArea, QWidget
 
 import mufinder.app.convergence_examiner as convergence_examiner_module
+from mufinder.app import screen_utils
 from mufinder.app import theme as theme_module
 from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
 from mufinder.app.convergence_types import SweepPointRunState
@@ -1772,6 +1773,38 @@ def test_convergence_examiner_at_its_minimum_size_keeps_usable_panels(
         # The cutoff axis label stays on the canvas.
         label = dialog._force_ax.xaxis.label.get_window_extent(canvas.get_renderer())
         assert label.y0 >= 0
+    finally:
+        dialog.close()
+        monkeypatch.undo()
+        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 2.0], ids=["x1", "x1.25", "x1.5", "x2"])
+def test_convergence_examiner_opened_wide_and_shrunk_shows_the_whole_plot_and_buttons(
+    qapp, monkeypatch, scale
+) -> None:
+    # On a desktop-sized screen the dialog opens at 1080 wide with the actions beside the
+    # thresholds; shrunk to its minimum, the actions wrap under them. Nothing is clipped.
+    monkeypatch.setattr(screen_utils, "_available_geometry", lambda widget: QRect(0, 0, 1920, 1080))
+    monkeypatch.setattr(theme_module, "text_scale", lambda: scale)
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    dialog = _cof2_examiner("cutoff", stress=True)
+    try:
+        dialog.show()
+        _settle(qapp)
+        assert dialog.width() == 1080
+        dialog.resize(100, 100)
+        _settle(qapp)
+        dialog._canvas.draw()
+
+        canvas = dialog._canvas
+        assert canvas.height() >= 366
+        assert canvas.mapTo(dialog, canvas.rect().bottomLeft()).y() < dialog.height()
+        label = dialog._force_ax.xaxis.label.get_window_extent(canvas.get_renderer())
+        assert label.y0 >= 0
+        for button in (dialog._run_button, dialog._adopt_button, dialog._close_button):
+            assert button.height() >= button.sizeHint().height(), button.text()
+            assert _bounds_in_dialog(dialog, button).bottom() < canvas.mapTo(dialog, QPoint()).y()
     finally:
         dialog.close()
         monkeypatch.undo()

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -214,8 +215,11 @@ class ConvergenceExaminerDialog(QDialog):
         self._close_button = QPushButton("Close", self)
 
         self._build_layout()
-        # As short as the header, the results and the plot's minimum allow, at any text size.
+        # As short as the header, the results and the plot's minimum allow, at any text size;
+        # at the minimum width the actions wrap under the thresholds, the tallest header.
+        self._header.setDirection(QBoxLayout.Direction.TopToBottom)
         self.setMinimumSize(880, self.layout().minimumSize().height())
+        self._arrange_header()
         self._connect_signals()
         self._update_availability()
         self._write_initial_summary()
@@ -276,6 +280,8 @@ class ConvergenceExaminerDialog(QDialog):
         action_row.addWidget(self._run_button)
         action_row.addWidget(self._adopt_button)
         action_row.addWidget(self._close_button)
+        # The row keeps its buttons' full height, so the dialog's minimum counts them whole.
+        self._actions.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
         self._header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self._header.setSpacing(12)
