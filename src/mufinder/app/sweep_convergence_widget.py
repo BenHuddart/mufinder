@@ -17,14 +17,18 @@ attributes and implements three public hooks: :meth:`next_key` (the key a new
 row starts from), :meth:`prompt_new_key` (what the Add button asks for) and
 :meth:`generate_keys` (the range or spacing generator). Behaviour only one
 sweep has is an override of a private base method with a default.
+
+The generator only adds values that are not listed yet, and the rows are put
+in order of sweep value (the codec's ``order``) after Add and after the
+generator. Editing a row's value in place leaves the row where it is until then.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -91,10 +95,110 @@ from mufinder.castep_io.gui_metadata import (
     keyword_locked_in_workflow,
     validate_gui_values,
 )
+from mufinder.domain.text import plural
 
 _ACTIVE_JOB_STATUSES = {"active", "submitting", "queued", "running", "retrieving"}
 _PROGRESSED_JOB_STATUSES = _ACTIVE_JOB_STATUSES | {"stopped", "completed", "failed", "cancelled"}
 _EMPTY_STATUS = "not generated"
+
+
+class _SweepKeyItem(QTableWidgetItem):
+    """The key cell of a sweep row, sorted by the sweep's order, not by its text.
+
+    A cell whose text does not parse sorts after every one that does.
+    """
+
+    def __init__(self, codec: SweepKeyCodec[Any], text: str) -> None:
+        super().__init__(text)
+        self._codec = codec
+
+    def _order(self) -> tuple[Any, ...]:
+        try:
+            return (0, self._codec.order(self._codec.parse(self.text().strip())))
+        except ValueError:
+            return (1,)
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        if not isinstance(other, _SweepKeyItem):
+            return super().__lt__(other)
+        return self._order() < other._order()
+
+
+class GeneratorCountLabel(QLabel):
+    """A generator dialog's line saying how many values it adds and how many are listed.
+
+    ``noun`` is one value's singular and plural (``("cutoff", "cutoffs")``) and
+    ``listed`` the values the table holds. :meth:`follow` recounts as the
+    dialog's fields change. The line's text is also its accessible name, so a
+    screen reader reads the count as it changes.
+    """
+
+    def __init__(
+        self,
+        noun: tuple[str, str],
+        listed: Iterable[Hashable] = (),
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._singular, self._plural = noun
+        self._listed = frozenset(listed)
+        self._values: Callable[[], Iterable[Hashable]] = tuple
+        self.setWordWrap(True)
+        style_hint_text(self)
+        # Wide enough for a count on one line; a longer problem message wraps.
+        self.setMinimumWidth(
+            self.fontMetrics().horizontalAdvance(
+                f"Adds nothing: 99 {self._plural} are already listed."
+            )
+        )
+
+    def follow(self, fields: Iterable[QLineEdit], values: Callable[[], Iterable[Hashable]]) -> None:
+        """Count ``values()`` now and whenever one of ``fields`` changes.
+
+        ``values`` raises ``ValueError`` when the fields generate nothing; its
+        message is shown instead of a count.
+        """
+
+        self._values = values
+        for field in fields:
+            field.textChanged.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Count the values the dialog's fields generate now."""
+
+        try:
+            values = tuple(self._values())
+        except ValueError as exc:
+            self.show_problem(str(exc))
+            return
+        self.show_values(values)
+
+    def show_values(self, values: Iterable[Hashable]) -> None:
+        """Say how many of ``values`` are new and how many are listed already."""
+
+        distinct = tuple(dict.fromkeys(values))
+        new = sum(1 for value in distinct if value not in self._listed)
+        already = len(distinct) - new
+        if not new:
+            listed = plural(already, f"{self._singular} is", f"{self._plural} are")
+            self._show(f"Adds nothing: {listed} already listed.")
+        elif already:
+            self._show(
+                f"Adds {plural(new, self._singular, self._plural)}; "
+                f"{plural(already, 'is', 'are')} already listed."
+            )
+        else:
+            self._show(f"Adds {plural(new, self._singular, self._plural)}.")
+
+    def show_problem(self, message: str) -> None:
+        """Say why the dialog's values generate nothing."""
+
+        self._show(message)
+
+    def _show(self, text: str) -> None:
+        self.setText(text)
+        self.setAccessibleName(text)
 
 
 class SweepConvergenceWidget(QWidget):
@@ -109,8 +213,8 @@ class SweepConvergenceWidget(QWidget):
     - the persisted field names ``_KEYS_STATE_FIELD`` (the key list),
       ``_ROWS_STATE_FIELD`` (the configured rows) and ``_ROW_KEY_FIELD`` (the
       key inside one configured row), ``_NAME_PREFIX_DEFAULT`` and
-      ``_DEFAULT_RANGE_STATE`` (the generator dialog's remembered values: a
-      ``replace_existing`` flag and floats);
+      ``_DEFAULT_RANGE_STATE`` (the generator dialog's remembered values, all
+      floats);
     - ``_REMOVE_SIGNAL``, the name of the subclass's own removal signal;
     - the wording: ``_TITLE``, ``_SUBTITLE``, ``_SWEEP_GROUP_TITLE``,
       ``_KEY_COLUMN_LABEL``, the button texts, the Examine tooltips, the row
@@ -156,7 +260,7 @@ class SweepConvergenceWidget(QWidget):
     _ROWS_STATE_FIELD = ""
     _ROW_KEY_FIELD = ""
     _NAME_PREFIX_DEFAULT = ""
-    _DEFAULT_RANGE_STATE: Mapping[str, object] = {"replace_existing": False}
+    _DEFAULT_RANGE_STATE: Mapping[str, object] = {}
     _REMOVE_SIGNAL = ""
 
     _TITLE = ""
@@ -259,7 +363,7 @@ class SweepConvergenceWidget(QWidget):
     # -- Hooks -----------------------------------------------------------------
 
     def next_key(self, previous: Any | None) -> Any:
-        """Return the key a new row starts from, given the last row's key.
+        """Return the key a new row starts from, given the highest listed key.
 
         A subclass may also read the table, to step past keys already listed.
         """
@@ -269,16 +373,17 @@ class SweepConvergenceWidget(QWidget):
     def prompt_new_key(self) -> Any | None:
         """Return the key the Add button adds, or ``None`` to add nothing.
 
-        By default the next key after the last row, without asking.
+        By default the next key after the highest listed key, without asking.
         """
 
-        return self.next_key(self._last_key())
+        return self.next_key(self._highest_key())
 
-    def generate_keys(self) -> tuple[tuple[Any, ...], bool] | None:
-        """Run the generator dialog; return the keys and whether they replace the list.
+    def generate_keys(self) -> tuple[Any, ...] | None:
+        """Run the generator dialog; return the keys it generates.
 
         ``None`` adds nothing (the dialog was cancelled or generation failed).
-        The dialog's values are remembered in ``_range_state`` either way.
+        Of the keys returned, only those not listed yet are added. The dialog's
+        values are remembered in ``_range_state`` either way.
         """
 
         raise NotImplementedError
@@ -572,10 +677,11 @@ class SweepConvergenceWidget(QWidget):
                 raise
             return None
 
-    def _last_key(self) -> Any | None:
-        if self._table.rowCount() == 0:
-            return None
-        return self._key_at_row(self._table.rowCount() - 1, strict=False)
+    def _highest_key(self) -> Any | None:
+        """Return the highest listed key in the sweep's order, or ``None``."""
+
+        keys = self._collect_keys(strict=False)
+        return max(keys, key=self._CODEC.order) if keys else None
 
     def _collect_keys(self, *, strict: bool = True) -> tuple[Any, ...]:
         values: list[Any] = []
@@ -652,9 +758,11 @@ class SweepConvergenceWidget(QWidget):
     def _insert_row(self, key: Any) -> None:
         row = self._table.rowCount()
         self._table.insertRow(row)
-        self._table.setItem(
-            row, self._KEY_COLUMN, self._make_item(self._CODEC.format(key), editable=True)
+        key_item = _SweepKeyItem(self._CODEC, self._CODEC.format(key))
+        key_item.setFlags(
+            Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable
         )
+        self._table.setItem(row, self._KEY_COLUMN, key_item)
         self._table.setItem(
             row, self._STATUS_COLUMN, self._make_item(_EMPTY_STATUS, editable=False)
         )
@@ -702,14 +810,56 @@ class SweepConvergenceWidget(QWidget):
         self._refresh_batch_button_state()
 
     def _add_row(self, key: Any | None = None) -> None:
-        """Append a row for ``key``, or for :meth:`next_key` after the last row."""
+        """Add a row for ``key``, or for :meth:`next_key` after the highest key."""
 
-        target = self.next_key(self._last_key()) if key is None else self._CODEC.normalize(key)
+        target = self.next_key(self._highest_key()) if key is None else self._CODEC.normalize(key)
+        self._add_rows((target,))
+
+    def _add_rows(self, keys: Sequence[Any]) -> None:
+        """Add a row for each of ``keys``, put every row in order and show the first added."""
+
         self._table.blockSignals(True)
-        self._insert_row(target)
+        start = self._table.rowCount()
+        for key in keys:
+            self._insert_row(key)
+        added = [self._table.item(row, self._KEY_COLUMN) for row in range(start, start + len(keys))]
+        self._sort_rows()
         self._table.blockSignals(False)
         self._refresh_all_rows()
+        if added:
+            self._table.scrollToItem(min(added, key=lambda item: item.row()))
         self._emit_state()
+
+    def _sort_rows(self) -> None:
+        """Put the rows in order of sweep value, keeping the selection and current cell.
+
+        The sort is stable, so of two rows with the same value the first stays
+        first (it is the one that shows the job). Each row's Configure and
+        remove buttons move with it. A row whose value does not parse goes last.
+        """
+
+        table = self._table
+        selected = [table.item(row, self._KEY_COLUMN) for row in self._selected_rows()]
+        current_column = table.currentColumn()
+        current = (
+            table.item(table.currentRow(), self._KEY_COLUMN) if table.currentRow() >= 0 else None
+        )
+        table.sortItems(self._KEY_COLUMN, Qt.SortOrder.AscendingOrder)
+
+        model = table.selectionModel()
+        if model is None:
+            return
+        index = table.model().index
+        last_column = table.columnCount() - 1
+        selection = QItemSelection()
+        for item in selected:
+            selection.select(index(item.row(), 0), index(item.row(), last_column))
+        model.select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        if current is not None:
+            model.setCurrentIndex(
+                index(current.row(), max(current_column, 0)),
+                QItemSelectionModel.SelectionFlag.NoUpdate,
+            )
 
     def _on_add_clicked(self) -> None:
         key = self.prompt_new_key()
@@ -720,14 +870,8 @@ class SweepConvergenceWidget(QWidget):
         generated = self.generate_keys()
         if generated is None:
             return
-        keys, replace_existing = generated
-        merged = (
-            keys
-            if replace_existing
-            else tuple(dict.fromkeys(self._collect_keys(strict=False) + keys))
-        )
-        self._set_keys(merged)
-        self._emit_state()
+        listed = set(self._collect_keys(strict=False))
+        self._add_rows([key for key in dict.fromkeys(generated) if key not in listed])
 
     def _prune_configs(self) -> None:
         available = set(self._collect_keys(strict=False))
@@ -1220,13 +1364,12 @@ class SweepConvergenceWidget(QWidget):
         }
 
     def _restore_range_state(self, raw: object) -> None:
+        # Only the dialog's own fields are read: a saved ``replace_existing``
+        # flag (docs/compatibility_policy.rst) is ignored and not written back.
         self._range_state = dict(self._DEFAULT_RANGE_STATE)
         if not isinstance(raw, dict):
             return
         for name, default in self._DEFAULT_RANGE_STATE.items():
-            if name == "replace_existing":
-                self._range_state[name] = bool(raw.get(name, default))
-                continue
             try:
                 self._range_state[name] = float(raw.get(name, default))
             except (TypeError, ValueError):
@@ -1280,4 +1423,4 @@ class SweepConvergenceWidget(QWidget):
         self._emit_state()
 
 
-__all__ = ["SweepConvergenceWidget"]
+__all__ = ["GeneratorCountLabel", "SweepConvergenceWidget"]

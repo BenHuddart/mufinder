@@ -5,7 +5,15 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QGroupBox, QLabel, QPushButton, QToolButton, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QGroupBox,
+    QLabel,
+    QPushButton,
+    QToolButton,
+    QWidget,
+)
 
 import mufinder.app.convergence_widget as convergence_widget_module
 import mufinder.app.sweep_convergence_widget as sweep_widget_module
@@ -270,16 +278,88 @@ def test_cutoff_range_dialog_validates_and_returns_values(
     assert dialog.values() == (300.0, 330.0, 360.0)
 
 
+def test_cutoff_range_dialog_has_no_replace_box(qapp) -> None:
+    dialog = CutoffRangeDialog({"start": 300.0, "stop": 360.0, "step": 30.0})
+
+    assert dialog.findChildren(QCheckBox) == []
+
+
+@pytest.mark.parametrize(
+    ("listed", "expected"),
+    [
+        ((), "Adds 3 cutoffs."),
+        ((200.0, 330.0), "Adds 2 cutoffs; 1 is already listed."),
+        ((300.0, 330.0), "Adds 1 cutoff; 2 are already listed."),
+        ((300.0, 330.0, 360.0, 400.0), "Adds nothing: 3 cutoffs are already listed."),
+    ],
+)
+def test_cutoff_range_dialog_counts_new_and_listed_cutoffs(qapp, listed, expected) -> None:
+    dialog = CutoffRangeDialog({"start": 300.0, "stop": 360.0, "step": 30.0}, listed=listed)
+
+    assert dialog._count.text() == expected
+    assert dialog._count.accessibleName() == expected
+
+
+def test_cutoff_range_dialog_count_follows_the_fields(qapp) -> None:
+    dialog = CutoffRangeDialog({"start": 300.0, "stop": 360.0, "step": 30.0}, listed=(300.0,))
+
+    dialog._stop.setText("300")
+    assert dialog._count.text() == "Adds nothing: 1 cutoff is already listed."
+
+    dialog._stop.setText("420")
+    assert dialog._count.text() == "Adds 4 cutoffs; 1 is already listed."
+
+    dialog._stop.setText("200")
+    assert dialog._count.text() == "Stop must be greater than or equal to start."
+    assert dialog._count.accessibleName() == dialog._count.text()
+
+
+def test_convergence_widget_generator_counts_the_listed_cutoffs(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = CutoffConvergenceWidget()
+    widget._add_row(400.0)
+    counts: list[str] = []
+
+    def _exec(dialog) -> QDialog.DialogCode:
+        counts.append(dialog._count.text())
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(convergence_widget_module.CutoffRangeDialog, "exec", _exec)
+
+    widget._open_generator_dialog()
+
+    # The default range is 300 to 1400 eV in steps of 100 eV.
+    assert counts == ["Adds 11 cutoffs; 1 is already listed."]
+    assert _table_values(widget) == [400.0]
+
+
+def test_a_saved_replace_existing_flag_is_ignored_and_not_written_back(qapp) -> None:
+    widget = CutoffConvergenceWidget()
+
+    widget.set_form_state(
+        {"range": {"start": 280.0, "stop": 340.0, "step": 20.0, "replace_existing": True}}
+    )
+
+    assert widget.collect_state()["range"] == {"start": 280.0, "stop": 340.0, "step": 20.0}
+    assert CutoffRangeDialog(widget._range_state).defaults_state() == widget._range_state
+
+
+def test_add_cutoff_proposes_the_highest_cutoff_plus_its_step(qapp) -> None:
+    widget = CutoffConvergenceWidget()
+    widget._add_row(500.0)
+    widget._add_row(300.0)
+
+    widget._add_button.click()
+
+    assert _table_values(widget) == [300.0, 500.0, 520.0]
+
+
 def test_convergence_widget_range_defaults_match_cutoff_policy(qapp) -> None:
     widget = CutoffConvergenceWidget()
     dialog = CutoffRangeDialog(widget._range_state)
 
-    assert widget._range_state == {
-        "start": 300.0,
-        "stop": 1400.0,
-        "step": 100.0,
-        "replace_existing": False,
-    }
+    assert widget._range_state == {"start": 300.0, "stop": 1400.0, "step": 100.0}
     assert dialog.defaults_state() == widget._range_state
 
 
@@ -299,16 +379,6 @@ def test_convergence_widget_generates_range_from_dialog(
         convergence_widget_module.CutoffRangeDialog,
         "values",
         lambda _self: (300.0, 330.0, 360.0),
-    )
-    monkeypatch.setattr(
-        convergence_widget_module.CutoffRangeDialog,
-        "replace_existing",
-        lambda _self: False,
-    )
-    monkeypatch.setattr(
-        convergence_widget_module.CutoffRangeDialog,
-        "defaults_state",
-        lambda _self: {"start": 300.0, "stop": 360.0, "step": 30.0, "replace_existing": False},
     )
 
     widget._open_generator_dialog()
@@ -334,7 +404,7 @@ def test_convergence_widget_state_roundtrip_uses_per_cutoff_rows(qapp) -> None:
     widget = CutoffConvergenceWidget()
     state = {
         "name_prefix": "conv",
-        "range": {"start": 280.0, "stop": 340.0, "step": 20.0, "replace_existing": True},
+        "range": {"start": 280.0, "stop": 340.0, "step": 20.0},
         "cutoff_energies": [280.0, 300.0, 320.0],
         "cutoff_parameter_rows": [
             {
@@ -350,7 +420,7 @@ def test_convergence_widget_state_roundtrip_uses_per_cutoff_rows(qapp) -> None:
 
     assert collected["mode"] == "manual"
     assert collected["name_prefix"] == "conv"
-    assert collected["range"]["replace_existing"] is True
+    assert collected["range"] == {"start": 280.0, "stop": 340.0, "step": 20.0}
     assert collected["cutoff_energies"] == [280.0, 300.0, 320.0]
     assert collected["cutoff_parameter_rows"] == [
         {
@@ -630,7 +700,9 @@ def test_convergence_widget_add_cutoff_fallback_on_invalid_previous(qapp) -> Non
 
     widget._add_row()
 
-    assert widget._table.item(1, widget._KEY_COLUMN).text() == "300"
+    # The new row starts from the first cutoff; the unreadable row sorts last.
+    assert widget._table.item(0, widget._KEY_COLUMN).text() == "300"
+    assert widget._table.item(1, widget._KEY_COLUMN).text() == "not-a-number"
 
 
 def test_convergence_widget_updates_runtime_columns(qapp) -> None:

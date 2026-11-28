@@ -22,8 +22,10 @@ from mufinder.domain.models import CalculationRun, Job, Result
 class SweepPage:
     """One sweep page: its widget, its controller and the sweep values a test uses.
 
-    ``finished`` are the values :func:`finish_sweep` runs; ``extra`` and
-    ``another`` are two values not in it, in the order a user would add them.
+    ``finished`` are the values :func:`finish_sweep` runs, in the sweep's
+    order; ``extra`` and ``another`` are two values above them, in the order a
+    user would add them; ``below`` comes before every finished value and
+    ``between`` between the first two.
     """
 
     kind: str
@@ -33,6 +35,8 @@ class SweepPage:
     finished: tuple[Any, ...]
     extra: Any
     another: Any
+    below: Any
+    between: Any
 
 
 def sweep_page(window: MainWindow, kind: str) -> SweepPage:
@@ -47,6 +51,8 @@ def sweep_page(window: MainWindow, kind: str) -> SweepPage:
             finished=(300.0, 400.0, 500.0),
             extra=600.0,
             another=650.0,
+            below=200.0,
+            between=350.0,
         )
     if kind == "kpoint":
         return SweepPage(
@@ -57,6 +63,9 @@ def sweep_page(window: MainWindow, kind: str) -> SweepPage:
             finished=((2, 2, 2), (3, 3, 3), (4, 4, 4)),
             extra=(5, 5, 5),
             another=(6, 6, 6),
+            below=(1, 1, 1),
+            # 12 k-points, between 2 x 2 x 2 (8) and 3 x 3 x 3 (27).
+            between=(3, 2, 2),
         )
     raise ValueError(f"Unknown sweep page {kind!r}")
 

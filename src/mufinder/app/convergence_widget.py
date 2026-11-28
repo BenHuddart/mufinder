@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -18,24 +17,32 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.convergence_types import CUTOFF_KEY_CODEC
 from mufinder.app.decimal_input import DecimalLineEdit
-from mufinder.app.sweep_convergence_widget import SweepConvergenceWidget
+from mufinder.app.sweep_convergence_widget import GeneratorCountLabel, SweepConvergenceWidget
 from mufinder.castep_io.gui_metadata import infer_task
 
 _DEFAULT_CUTOFF_RANGE: Mapping[str, object] = {
     "start": 300.0,
     "stop": 1400.0,
     "step": 100.0,
-    "replace_existing": False,
 }
 _FIRST_CUTOFF = 300.0
 _CUTOFF_STEP = 20.0
+_MAX_GENERATED_CUTOFFS = 5000
 
 
 class CutoffRangeDialog(QDialog):
-    """Compact dialog for generating multiple cutoff rows from a numeric range."""
+    """Compact dialog for generating cutoff rows from a numeric range.
+
+    ``listed`` are the cutoffs the table holds; a line under the fields says
+    how many of the range's values are new and how many are listed already.
+    """
 
     def __init__(
-        self, defaults: Mapping[str, object] | None = None, parent: QWidget | None = None
+        self,
+        defaults: Mapping[str, object] | None = None,
+        parent: QWidget | None = None,
+        *,
+        listed: Iterable[float] = (),
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Generate Cutoffs From Range")
@@ -44,7 +51,6 @@ class CutoffRangeDialog(QDialog):
         start = float(defaults.get("start", 300.0))
         stop = float(defaults.get("stop", 1400.0))
         step = float(defaults.get("step", 100.0))
-        replace_existing = bool(defaults.get("replace_existing", False))
 
         self._start = DecimalLineEdit(self)
         self._start.setRange(1.0, 10_000.0)
@@ -58,8 +64,7 @@ class CutoffRangeDialog(QDialog):
         self._step.setRange(1.0, 5000.0)
         self._step.setValue(step)
 
-        self._replace_existing = QCheckBox("Replace existing cutoff list", self)
-        self._replace_existing.setChecked(replace_existing)
+        self._count = GeneratorCountLabel(("cutoff", "cutoffs"), listed, self)
 
         self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
@@ -72,32 +77,31 @@ class CutoffRangeDialog(QDialog):
         form.addRow("Stop (eV)", self._stop)
         form.addRow("Step (eV)", self._step)
         layout.addLayout(form)
-        layout.addWidget(self._replace_existing)
+        layout.addWidget(self._count)
         layout.addWidget(self._buttons)
 
         self._buttons.accepted.connect(self._accept_if_valid)
         self._buttons.rejected.connect(self.reject)
+        self._count.follow((self._start, self._stop, self._step), self._checked_values)
 
     def values(self) -> tuple[float, ...]:
-        """Return the generated cutoff list implied by the current controls."""
+        """Return the generated cutoff list implied by the current controls.
+
+        Each value is what its row's text reads back as, so it equals a listed
+        cutoff with the same text.
+        """
         start = self._start.value()
         stop = self._stop.value()
         step = self._step.value()
 
         values: list[float] = []
         current = start
-        guard = 0
         while current <= stop + (step * 1e-6):
-            values.append(round(current, 8))
+            values.append(CUTOFF_KEY_CODEC.parse(CUTOFF_KEY_CODEC.format(current)))
             current += step
-            guard += 1
-            if guard > 5000:
-                raise ValueError("Generated range exceeded 5000 rows.")
+            if len(values) > _MAX_GENERATED_CUTOFFS:
+                raise ValueError(f"Generated range exceeded {_MAX_GENERATED_CUTOFFS} rows.")
         return tuple(values)
-
-    def replace_existing(self) -> bool:
-        """Return whether generated cutoffs should replace the current list."""
-        return self._replace_existing.isChecked()
 
     def defaults_state(self) -> dict[str, object]:
         """Persistable dialog state for later reopenings."""
@@ -105,22 +109,31 @@ class CutoffRangeDialog(QDialog):
             "start": self._start.value(),
             "stop": self._stop.value(),
             "step": self._step.value(),
-            "replace_existing": self._replace_existing.isChecked(),
         }
 
-    def _accept_if_valid(self) -> None:
+    def _problem(self) -> tuple[str, str] | None:
+        """Return the title and text of what is wrong with the range, or ``None``."""
         if self._step.value() <= 0:
-            QMessageBox.warning(self, "Invalid range", "Step must be positive.")
-            return
+            return "Invalid range", "Step must be positive."
         if self._stop.value() < self._start.value():
-            QMessageBox.warning(
-                self, "Invalid range", "Stop must be greater than or equal to start."
-            )
-            return
+            return "Invalid range", "Stop must be greater than or equal to start."
         try:
             self.values()
         except ValueError as exc:
-            QMessageBox.warning(self, "Range too large", str(exc))
+            return "Range too large", str(exc)
+        return None
+
+    def _checked_values(self) -> tuple[float, ...]:
+        """Return :meth:`values`; raise ``ValueError`` saying what is wrong with the range."""
+        problem = self._problem()
+        if problem is not None:
+            raise ValueError(problem[1])
+        return self.values()
+
+    def _accept_if_valid(self) -> None:
+        problem = self._problem()
+        if problem is not None:
+            QMessageBox.warning(self, *problem)
             return
         self.accept()
 
@@ -176,13 +189,13 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
     def next_key(self, previous: float | None) -> float:
         return _FIRST_CUTOFF if previous is None else previous + _CUTOFF_STEP
 
-    def generate_keys(self) -> tuple[tuple[float, ...], bool] | None:
-        dialog = CutoffRangeDialog(self._range_state, self)
+    def generate_keys(self) -> tuple[float, ...] | None:
+        dialog = CutoffRangeDialog(self._range_state, self, listed=self._collect_keys(strict=False))
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         self._range_state = dialog.defaults_state()
         if not accepted:
             return None
-        return dialog.values(), dialog.replace_existing()
+        return dialog.values()
 
     def remove_cutoffs(self, cutoffs: Sequence[float]) -> None:
         """Remove the first row for each of ``cutoffs`` (see :meth:`remove_keys`)."""

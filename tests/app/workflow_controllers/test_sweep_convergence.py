@@ -4,7 +4,8 @@ Each test runs a sweep through :func:`tests.support.convergence_sweeps.finish_sw
 in a ``MainWindow``, then changes the page's list as the user would: Add,
 the generator, an in-place edit, a removal, a prefix edit. A row whose value
 is in the active definition shows its job, whatever the job name prefix says;
-any other row reads ``ready``.
+any other row reads ``ready``. The generator only adds values not listed yet,
+and Add and the generator put the rows in order of sweep value.
 """
 
 from __future__ import annotations
@@ -14,9 +15,11 @@ from typing import Any
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QDialog, QMessageBox
 
 import mufinder.app.main_window as main_window_module
+from mufinder.app.convergence_widget import CutoffRangeDialog
+from mufinder.app.kpoint_convergence_widget import KPointSpacingDialog
 from mufinder.app.main_window import MainWindow
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
@@ -89,6 +92,11 @@ def _add(page: SweepPage, monkeypatch: pytest.MonkeyPatch, key: Any) -> None:
     page.view._add_button.click()
 
 
+def _generate(page: SweepPage, monkeypatch: pytest.MonkeyPatch, keys: tuple[Any, ...]) -> None:
+    monkeypatch.setattr(page.view, "generate_keys", lambda: keys)
+    page.view._generate_button.click()
+
+
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_adding_a_value_keeps_the_finished_rows_and_examine(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
@@ -109,17 +117,179 @@ def test_generating_values_keeps_the_finished_rows(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     page, jobs = _finished_page(main_window, tmp_path, kind)
-    monkeypatch.setattr(
-        page.view, "generate_keys", lambda: ((page.finished[0], page.extra, page.another), False)
-    )
-
-    page.view._generate_button.click()
+    _generate(page, monkeypatch, (page.finished[0], page.extra, page.another))
 
     assert list(_row_texts(page)) == [*page.finished, page.extra, page.another]
     _assert_finished_rows_kept(page, jobs)
     _assert_ready(page, page.extra)
     _assert_ready(page, page.another)
     assert page.view._examine_button.isEnabled()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_generating_below_inside_and_above_the_list_adds_only_new_values_in_order(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    _add(page, monkeypatch, page.extra)
+    configured = {**view._effective_params_for_key(page.extra), "max_scf_cycles": 77}
+    view._set_parameter_values(page.extra, configured, {"max_scf_cycles"})
+
+    _generate(
+        page,
+        monkeypatch,
+        (page.another, page.finished[1], page.between, page.extra, page.below),
+    )
+
+    first, *rest = page.finished
+    assert list(_row_texts(page)) == [
+        page.below,
+        first,
+        page.between,
+        *rest,
+        page.extra,
+        page.another,
+    ]
+    _assert_finished_rows_kept(page, jobs)
+    for key in (page.below, page.between, page.extra, page.another):
+        _assert_ready(page, key)
+    assert view._parameter_values[page.extra]["max_scf_cycles"] == 77
+    assert view._added_advanced[page.extra] == {"max_scf_cycles"}
+    assert view.collect_state()[page.controller.keys_state_field] == [
+        view._CODEC.to_state(key) for key in _row_texts(page)
+    ]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_add_puts_a_value_below_the_list_first(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+
+    _add(page, monkeypatch, page.below)
+    _add(page, monkeypatch, page.between)
+
+    first, *rest = page.finished
+    assert list(_row_texts(page)) == [page.below, first, page.between, *rest]
+    _assert_finished_rows_kept(page, jobs)
+    _assert_ready(page, page.below)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_edited_row_sorted_by_an_add_is_removed_by_its_own_x(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    _add(page, monkeypatch, page.extra)
+    (row,) = view._rows_for_keys((page.extra,))
+    view._table.item(row, view._KEY_COLUMN).setText(view._CODEC.format(page.below))
+    # Add proposes the same value again; the edited row sorts to the top.
+    _add(page, monkeypatch, page.extra)
+    assert list(_row_texts(page)) == [page.below, *page.finished, page.extra]
+
+    _click_remove(page, page.below)
+
+    assert list(_row_texts(page)) == [*page.finished, page.extra]
+    _assert_finished_rows_kept(page, jobs)
+    _assert_ready(page, page.extra)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_edited_row_stays_put_until_the_next_add(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    _add(page, monkeypatch, page.extra)
+    (row,) = view._rows_for_keys((page.extra,))
+
+    view._table.item(row, view._KEY_COLUMN).setText(view._CODEC.format(page.below))
+
+    assert list(_row_texts(page)) == [*page.finished, page.below]
+
+    _add(page, monkeypatch, page.another)
+
+    assert list(_row_texts(page)) == [page.below, *page.finished, page.another]
+    _assert_finished_rows_kept(page, jobs)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_repeated_value_keeps_its_job_on_the_finished_row_through_a_sort(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    first = page.finished[0]
+    _add(page, monkeypatch, page.extra)
+    (added_row,) = view._rows_for_keys((page.extra,))
+    view._table.item(added_row, view._KEY_COLUMN).setText(view._CODEC.format(first))
+
+    _add(page, monkeypatch, page.another)
+
+    finished_row, repeat_row = view._rows_for_keys((first,))
+    assert (finished_row, repeat_row) == (0, 1)
+    editable = Qt.ItemFlag.ItemIsEditable
+    assert not view._table.item(finished_row, view._KEY_COLUMN).flags() & editable
+    assert view._table.item(finished_row, view._STATUS_COLUMN).text() == "completed"
+    assert view._table.item(repeat_row, view._KEY_COLUMN).flags() & editable
+    assert view._table.item(repeat_row, view._STATUS_COLUMN).text() != "completed"
+    assert page.controller.build_states()[first].job_id == jobs[first].id
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_selection_and_row_buttons_move_with_their_rows(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    last = page.finished[-1]
+    view.select_rows_for_keys((last,))
+
+    _add(page, monkeypatch, page.below)
+
+    assert view._selected_keys() == (last,)
+    configured: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(view, "_open_parameter_dialog", configured.append)
+    for key in (page.below, last):
+        view._table.clearSelection()
+        (row,) = view._rows_for_keys((key,))
+        view._table.cellWidget(row, view._CONFIGURE_COLUMN).click()
+    assert configured == [(page.below,), (last,)]
+
+    _click_remove(page, page.below)
+
+    assert list(_row_texts(page)) == list(page.finished)
+    _assert_finished_rows_kept(page, jobs)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_project_saved_with_replace_ticked_generates_without_replacing(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    view, controller = page.view, page.controller
+    document = window._document
+    form = document.ui_state[controller.form_state_key]
+    form["range"] = {**form["range"], "replace_existing": True}
+    window._project_service.save_project(document)
+    window._document = window._project_service.load_project(document.project_root)
+    window._refresh_ui_after_project_change()
+
+    assert "replace_existing" not in view.collect_state()["range"]
+    dialog_type = CutoffRangeDialog if kind == "cutoff" else KPointSpacingDialog
+    monkeypatch.setattr(dialog_type, "exec", lambda _self: QDialog.DialogCode.Accepted)
+
+    view._generate_button.click()
+
+    keys = list(_row_texts(page))
+    assert set(page.finished) < set(keys)
+    assert keys == sorted(keys, key=view._CODEC.order)
+    _assert_finished_rows_kept(page, jobs)
+    saved = window._document.ui_state[controller.form_state_key]
+    assert "replace_existing" not in saved["range"]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)

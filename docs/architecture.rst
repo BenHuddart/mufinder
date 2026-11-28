@@ -1544,7 +1544,17 @@ Monkhorst-Pack grid), and is submitted, tracked and removed under that key.
 The sweep's ``SweepKeyCodec`` (``CUTOFF_KEY_CODEC``, ``KPOINT_GRID_CODEC`` in
 ``mufinder.app.convergence_types``) parses and formats the key column, names a
 key in dialogs and warnings, normalises keys from signals, runtime states and
-persisted state, and gives the key's JSON form.
+persisted state, gives the key's JSON form, and gives the order rows are kept
+in (a cutoff by its value; a grid by its number of k-points, then the grid).
+
+Add and the generator put every row in that order, through a stable sort of
+the table, so the selection, the current cell and each row's Configure and
+remove buttons move with their rows, and of two rows with the same value the
+first (the one that shows the job) stays first. An in-place edit leaves its
+row where it is until the next Add or generator. The generator only adds the
+keys not listed yet; its dialog says how many it adds and how many are listed
+already through the shared ``GeneratorCountLabel``. Add starts from
+``next_key`` of the highest listed key.
 
 The base owns the simulation-cell picker, the table (key, status, total
 energy, max force, Configure, remove), the selection and row menu, the delete
