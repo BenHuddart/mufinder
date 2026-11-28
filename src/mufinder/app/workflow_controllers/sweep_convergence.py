@@ -329,27 +329,16 @@ class SweepConvergenceController(WorkflowJobController):
     # so convergence rows use the same submit-eligibility predicate as every
     # other workflow.
 
-    def key_for_job(self, job_id: UUID) -> object | None:
-        """Return the row bound to ``job_id``, also while the form has diverged from its run.
+    def build_states(self) -> dict[Any, SweepPointRunState]:
+        """Return each row's state, keyed by sweep value, in the form's order.
 
-        ``build_states`` shows no job for a diverged form, but a row with the
-        run's sweep value still holds that value's job.
+        A row whose value the active definition sweeps shows that value's job,
+        whatever else the form adds or leaves out; any other row reads
+        ``ready``. A form whose job-name prefix differs from the definition's
+        shows every row as ``ready``, since the prefix is part of each job's
+        name. With no rows in the form, the definition's values are the rows.
         """
 
-        key = super().key_for_job(job_id)
-        if key is not None:
-            return key
-        definition, config = self.active_config()
-        if definition is None or config is None:
-            return None
-        _prefix, form_keys = self.form_snapshot()
-        for key in self.config_keys(config):
-            job = self.job_for_sweep_key(definition, key)
-            if job is not None and job.id == job_id and key in form_keys:
-                return key
-        return None
-
-    def build_states(self) -> dict[Any, SweepPointRunState]:
         document = self._context.document()
         if document is None:
             return {}
@@ -363,14 +352,12 @@ class SweepConvergenceController(WorkflowJobController):
         definition, config = self.active_config()
         if definition is None or config is None:
             return states
-
-        config_keys = self.config_keys(config)
-        # If the editable form has diverged from the active definition, do not
-        # project old runtime results into the regenerated table.
-        if form_keys and (form_prefix != config.name_prefix or form_keys != config_keys):
+        if form_keys and form_prefix != config.name_prefix:
             return states
 
-        for key in config_keys:
+        config_keys = self.config_keys(config)
+        shown = [key for key in config_keys if key in states] if form_keys else config_keys
+        for key in shown:
             job = self.job_for_sweep_key(definition, key)
             if job is None:
                 states[key] = SweepPointRunState(

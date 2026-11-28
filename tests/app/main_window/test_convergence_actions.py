@@ -951,7 +951,7 @@ def test_convergence_states_merge_matching_cutoffs_from_reshaped_configuration(
     window.close()
 
 
-def test_main_window_regenerated_cutoff_list_does_not_inherit_stale_results(
+def test_main_window_extended_cutoff_list_keeps_the_run_rows_result(
     main_window, tmp_path: Path
 ) -> None:
     window = main_window
@@ -996,7 +996,7 @@ def test_main_window_regenerated_cutoff_list_does_not_inherit_stale_results(
         job_ids_by_cutoff={main_window_module.MainWindow._cutoff_key(300.0): str(old_job.id)},
     )
 
-    # Simulate a regenerated list that diverges from the active definition.
+    # A list extended past the active definition keeps the run row's result.
     doc.ui_state["convergence_form"] = {
         "name_prefix": "conv",
         "cutoff_energies": [300.0, 340.0],
@@ -1009,9 +1009,10 @@ def test_main_window_regenerated_cutoff_list_does_not_inherit_stale_results(
 
     states = window._convergence_controller.build_states()
 
-    assert set(states) == {300.0, 340.0}
-    assert states[300.0].status == "ready"
-    assert states[300.0].total_energy is None
+    assert list(states) == [300.0, 340.0]
+    assert states[300.0].status == "completed"
+    assert states[300.0].job_id == old_job.id
+    assert states[300.0].total_energy == pytest.approx(-9.99)
     assert states[340.0].status == "ready"
     assert states[340.0].total_energy is None
     window.close()

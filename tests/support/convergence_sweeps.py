@@ -1,0 +1,120 @@
+"""A convergence sweep that has run, on either sweep page of a ``MainWindow``.
+
+:func:`finish_sweep` configures a sweep through its page, as the Run buttons do,
+and binds a completed job with a total energy, a maximum force and a maximum
+stress to each sweep value, so the page shows finished rows.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from mufinder.app.main_window import MainWindow
+from mufinder.app.sweep_convergence_widget import SweepConvergenceWidget
+from mufinder.app.workflow_controllers.sweep_convergence import SweepConvergenceController
+from mufinder.domain.enums import JobStatus
+from mufinder.domain.models import CalculationRun, Job, Result
+
+
+@dataclass(frozen=True)
+class SweepPage:
+    """One sweep page: its widget, its controller and the sweep values a test uses.
+
+    ``finished`` are the values :func:`finish_sweep` runs; ``extra`` and
+    ``another`` are two values not in it, in the order a user would add them.
+    """
+
+    kind: str
+    view: SweepConvergenceWidget
+    controller: SweepConvergenceController
+    remove_signal: str
+    finished: tuple[Any, ...]
+    extra: Any
+    another: Any
+
+
+def sweep_page(window: MainWindow, kind: str) -> SweepPage:
+    """Return the ``"cutoff"`` or ``"kpoint"`` sweep page of ``window``."""
+
+    if kind == "cutoff":
+        return SweepPage(
+            kind=kind,
+            view=window._convergence_view,
+            controller=window._convergence_controller,
+            remove_signal="remove_cutoff_requested",
+            finished=(300.0, 400.0, 500.0),
+            extra=600.0,
+            another=650.0,
+        )
+    if kind == "kpoint":
+        return SweepPage(
+            kind=kind,
+            view=window._kpoint_convergence_view,
+            controller=window._kpoint_convergence_controller,
+            remove_signal="remove_grid_requested",
+            finished=((2, 2, 2), (3, 3, 3), (4, 4, 4)),
+            extra=(5, 5, 5),
+            another=(6, 6, 6),
+        )
+    raise ValueError(f"Unknown sweep page {kind!r}")
+
+
+def finish_sweep(
+    window: MainWindow,
+    page: SweepPage,
+    *,
+    keys: Sequence[Any] | None = None,
+    name_prefix: str = "sweep",
+) -> dict[Any, Job]:
+    """Run ``keys`` (default ``page.finished``) on ``page``; return each value's job.
+
+    The page lists ``keys``, its configuration is stored through the page's
+    configure signal, and each value gets a completed job with results bound in
+    the active definition's job mapping. The project must be open with a host.
+    """
+
+    document = window._document
+    assert document is not None, "finish_sweep needs an open project"
+    keys = tuple(page.finished if keys is None else keys)
+    view, controller = page.view, page.controller
+    view.set_form_state(
+        {
+            "name_prefix": name_prefix,
+            controller.keys_state_field: [view._CODEC.to_state(key) for key in keys],
+        }
+    )
+    config = view.build_config()
+    assert config is not None
+    view.configure_requested.emit(config)
+    definition = controller.active_definition()
+    assert definition is not None
+
+    mapping = definition.parameters.setdefault(controller.mapping_name, {})
+    jobs: dict[Any, Job] = {}
+    for index, key in enumerate(keys):
+        job = window._project_service.add_job(
+            document,
+            label=controller.job_name(name_prefix, key),
+            workflow_stage=controller.stage,
+            calc_type=controller.job_calc_type,
+        )
+        job.status = JobStatus.COMPLETED
+        run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, run_index=1)
+        result = Result(
+            calculation_run_id=run.id,
+            result_type="castep_singlepoint",
+            data={
+                "total_energy": -100.0 - 0.1 / (index + 1),
+                "max_force": 0.2 / (index + 1),
+                "max_stress": 0.5 / (index + 1),
+            },
+        )
+        run.result_id = result.id
+        document.runs[run.id] = run
+        document.results[result.id] = result
+        mapping[controller.mapping_key(key)] = str(job.id)
+        jobs[key] = job
+    controller.refresh_view()
+    return jobs
