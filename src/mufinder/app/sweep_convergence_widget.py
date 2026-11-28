@@ -732,7 +732,10 @@ class SweepConvergenceWidget(QWidget):
 
     def _refresh_row(self, row: int) -> None:
         key = self._key_at_row(row, strict=False)
-        runtime = self._runtime_states.get(key) if key is not None else None
+        # A repeated value shows its job on its first row only, so the repeat
+        # stays editable and can be corrected.
+        first = key is not None and self._rows_for_keys((key,))[:1] == (row,)
+        runtime = self._runtime_states.get(key) if first else None
 
         status_text = _EMPTY_STATUS
         energy_text = ""

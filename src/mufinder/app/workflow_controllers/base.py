@@ -1050,7 +1050,7 @@ class WorkflowJobController:
         for key, state in states.items():
             if getattr(state, "job_id", None) == job_id:
                 return key
-        # A row whose form has diverged from its run shows no job, but stays bound.
+        # A workflow's states may leave out a bound job; ``jobs_for_keys`` still finds it.
         for key in states:
             if any(job.id == job_id for job in self.jobs_for_keys([key])):
                 return key

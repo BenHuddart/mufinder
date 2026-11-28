@@ -224,23 +224,51 @@ class SweepConvergenceController(WorkflowJobController):
         a sweep point carries over when both configurations list it with the
         same :meth:`sweep_point_signatures` entry. Candidates rank by
         :func:`~mufinder.services.definition_mappings.convergence_mapping_job_priority`.
+
+        Definitions with the same job-name prefix are synced first, and a
+        higher-ranked job there replaces ``definition``'s own binding. The job
+        name prefix is not part of a point's signature, so definitions under
+        any prefix are then synced too, but only into points ``definition``
+        does not bind to an existing job yet: a prefix edit carries the
+        finished jobs over without displacing a binding.
         """
 
         document = self._context.document()
         if document is None or not isinstance(definition.parameters.get("configuration"), dict):
             return
-        sync_equivalent_mappings(
-            document,
-            self.definitions(),
-            definition,
-            deserialize=self._deps.deserialize_convergence_config,
-            signatures=self.sweep_point_signatures,
-            priority=convergence_mapping_job_priority,
-            mapping_name=self.mapping_name,
-            context_matches=sweep_definition_context_matches,
-            parse_key=self.parse_mapping_key,
-            format_key=self.mapping_key,
-            unlisted_keys_match=False,
+
+        def same_prefix_signatures(config: ConvergenceConfig) -> dict[Any, object]:
+            return {
+                key: (config.name_prefix, signature)
+                for key, signature in self.sweep_point_signatures(config).items()
+            }
+
+        def sync(signatures: Callable[[ConvergenceConfig], Mapping[Any, object]], **extra) -> None:
+            sync_equivalent_mappings(
+                document,
+                self.definitions(),
+                definition,
+                deserialize=self._deps.deserialize_convergence_config,
+                signatures=signatures,
+                priority=convergence_mapping_job_priority,
+                mapping_name=self.mapping_name,
+                context_matches=sweep_definition_context_matches,
+                parse_key=self.parse_mapping_key,
+                format_key=self.mapping_key,
+                unlisted_keys_match=False,
+                **extra,
+            )
+
+        sync(same_prefix_signatures)
+        own = definition.parameters.get(self.mapping_name, {})
+        bound = {
+            mapping_key
+            for mapping_key in (own if isinstance(own, dict) else {})
+            if self.job_for_key(definition, mapping_key, mapping_name=self.mapping_name) is not None
+        }
+        sync(
+            self.sweep_point_signatures,
+            accept_job=lambda mapping_key, _raw_job_id: mapping_key not in bound,
         )
 
     def legacy_job_for_key(self, definition: CalculationDefinition, key: Any) -> Job | None:
@@ -358,9 +386,10 @@ class SweepConvergenceController(WorkflowJobController):
         for key in shown:
             job = self.job_for_sweep_key(definition, key)
             if job is None:
-                states[key] = SweepPointRunState(
-                    status="ready", job_label=self.job_name(config.name_prefix, key)
-                )
+                if not form_keys:
+                    states[key] = SweepPointRunState(
+                        status="ready", job_label=self.job_name(config.name_prefix, key)
+                    )
                 continue
             states[key] = SweepPointRunState(
                 status=effective_row_status(job),

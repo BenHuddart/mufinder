@@ -75,6 +75,15 @@ def _assert_ready(page: SweepPage, key: Any) -> None:
     assert _row_texts(page)[key] == ("ready", "", "")
 
 
+def _click_remove(page: SweepPage, key: Any) -> None:
+    """Click the row's ``x``; the autouse confirmation fixture accepts."""
+
+    view = page.view
+    view._table.clearSelection()
+    (row,) = view._rows_for_keys((key,))
+    view._table.cellWidget(row, view._REMOVE_COLUMN).click()
+
+
 def _add(page: SweepPage, monkeypatch: pytest.MonkeyPatch, key: Any) -> None:
     monkeypatch.setattr(page.view, "prompt_new_key", lambda: key)
     page.view._add_button.click()
@@ -150,16 +159,15 @@ def test_removing_rows_while_a_value_is_unsaved_keeps_the_other_finished_rows(
 ) -> None:
     page, jobs = _finished_page(main_window, tmp_path, kind)
     _add(page, monkeypatch, page.extra)
-    remove = getattr(page.view, page.remove_signal)
     first, *rest = page.finished
 
-    remove.emit([first])
+    _click_remove(page, first)
 
     assert list(_row_texts(page)) == [*rest, page.extra]
     _assert_finished_rows_kept(page, jobs, keys=rest)
     _assert_ready(page, page.extra)
 
-    remove.emit([page.extra])
+    _click_remove(page, page.extra)
 
     assert list(_row_texts(page)) == rest
     _assert_finished_rows_kept(page, jobs, keys=rest)
@@ -180,7 +188,7 @@ def test_a_prefix_edit_keeps_the_finished_rows_and_examine(
     first, *rest = page.finished
     assert page.controller.jobs_for_keys([first, page.extra]) == [jobs[first]]
 
-    getattr(page.view, page.remove_signal).emit([first])
+    _click_remove(page, first)
 
     assert list(_row_texts(page)) == [*rest, page.extra]
     _assert_finished_rows_kept(page, jobs, keys=rest)
@@ -297,3 +305,71 @@ def test_run_all_after_adding_a_value_submits_only_the_new_row(
     assert [states[key].job_label for key in page.finished] == [
         jobs[key].label for key in page.finished
     ]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_listed_row_without_a_job_is_labelled_with_the_edited_prefix(
+    main_window, tmp_path, kind: str
+) -> None:
+    page, _jobs = _finished_page(main_window, tmp_path, kind)
+    unrun = page.finished[0]
+    definition = page.controller.active_definition()
+    del definition.parameters[page.controller.mapping_name][page.controller.mapping_key(unrun)]
+
+    page.view._name_prefix.setText("renamed")
+
+    state = page.controller.build_states()[unrun]
+    assert state.status == "ready"
+    assert state.job_label == page.controller.job_name("renamed", unrun)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_sweep_under_another_prefix_fills_bindings_but_never_displaces_one(
+    main_window, tmp_path, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    first, second, *_ = page.finished
+    controller = page.controller
+    # The same sweep configured under another prefix, with its own staged job for one value.
+    page.view._name_prefix.setText("other")
+    page.view.configure_requested.emit(page.view.build_config())
+    other = controller.active_definition()
+    staged = window._project_service.add_job(
+        window._document,
+        label=controller.job_name("other", first),
+        workflow_stage=controller.stage,
+        calc_type=controller.job_calc_type,
+    )
+    mapping = other.parameters[controller.mapping_name]
+    mapping[controller.mapping_key(first)] = str(staged.id)
+    del mapping[controller.mapping_key(second)]
+
+    states = controller.build_states()
+
+    assert states[first].job_id == staged.id
+    assert states[second].job_id == jobs[second].id
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_added_row_edited_to_a_finished_value_stays_editable(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    _add(page, monkeypatch, page.extra)
+    view = page.view
+    first = page.finished[0]
+    (finished_row,) = view._rows_for_keys((first,))
+    (added_row,) = view._rows_for_keys((page.extra,))
+
+    view._table.item(added_row, view._KEY_COLUMN).setText(view._CODEC.format(first))
+
+    editable = Qt.ItemFlag.ItemIsEditable
+    assert not view._table.item(finished_row, view._KEY_COLUMN).flags() & editable
+    assert view._table.item(added_row, view._KEY_COLUMN).flags() & editable
+    assert view._table.item(added_row, view._STATUS_COLUMN).text() != "completed"
+
+    view._table.item(added_row, view._KEY_COLUMN).setText(view._CODEC.format(page.another))
+
+    _assert_finished_rows_kept(page, jobs)
+    _assert_ready(page, page.another)
