@@ -230,7 +230,8 @@ class SweepConvergenceController(WorkflowJobController):
         name prefix is not part of a point's signature, so definitions under
         any prefix are then synced too, but only into points ``definition``
         does not bind to an existing job yet: a prefix edit carries the
-        finished jobs over without displacing a binding.
+        finished jobs over without displacing a binding. A definition written
+        before job mappings existed is left to its label lookup.
         """
 
         document = self._context.document()
@@ -260,10 +261,14 @@ class SweepConvergenceController(WorkflowJobController):
             )
 
         sync(same_prefix_signatures)
-        own = definition.parameters.get(self.mapping_name, {})
+        own = definition.parameters.get(self.mapping_name)
+        if not isinstance(own, dict):
+            # A definition written before job mappings finds its jobs by label
+            # (``legacy_job_for_key``); a partial mapping would hide them.
+            return
         bound = {
             mapping_key
-            for mapping_key in (own if isinstance(own, dict) else {})
+            for mapping_key in own
             if self.job_for_key(definition, mapping_key, mapping_name=self.mapping_name) is not None
         }
         sync(

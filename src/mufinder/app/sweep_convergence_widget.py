@@ -657,7 +657,8 @@ class SweepConvergenceWidget(QWidget):
             )
         )
         self._table.setCellWidget(row, self._REMOVE_COLUMN, remove_button)
-        self._refresh_row(row)
+        # Every caller refreshes all rows next, which settles a repeated value.
+        self._refresh_row(row, first=True)
 
     def _style_configure_button(self, button: QPushButton) -> None:
         metrics = button.fontMetrics()
@@ -726,16 +727,22 @@ class SweepConvergenceWidget(QWidget):
 
     def _refresh_all_rows(self) -> None:
         self._table.blockSignals(True)
+        seen: set[Any] = set()
         for row in range(self._table.rowCount()):
-            self._refresh_row(row)
+            key = self._key_at_row(row, strict=False)
+            self._refresh_row(row, first=key not in seen)
+            seen.add(key)
         self._table.blockSignals(False)
 
-    def _refresh_row(self, row: int) -> None:
+    def _refresh_row(self, row: int, *, first: bool) -> None:
+        """Show ``row``'s state; ``first`` says no earlier row holds its value.
+
+        A repeated value shows its job on its first row only, so the repeat
+        stays editable and can be corrected.
+        """
+
         key = self._key_at_row(row, strict=False)
-        # A repeated value shows its job on its first row only, so the repeat
-        # stays editable and can be corrected.
-        first = key is not None and self._rows_for_keys((key,))[:1] == (row,)
-        runtime = self._runtime_states.get(key) if first else None
+        runtime = self._runtime_states.get(key) if first and key is not None else None
 
         status_text = _EMPTY_STATUS
         energy_text = ""

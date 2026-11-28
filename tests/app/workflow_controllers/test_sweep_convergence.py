@@ -373,3 +373,35 @@ def test_an_added_row_edited_to_a_finished_value_stays_editable(
 
     _assert_finished_rows_kept(page, jobs)
     _assert_ready(page, page.another)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_legacy_definition_keeps_its_label_bindings_beside_another_prefix(
+    main_window, tmp_path, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    controller = page.controller
+    legacy = controller.active_definition()
+    first, *rest = page.finished
+    # The same points configured under another prefix, binding one job of its own.
+    page.view._name_prefix.setText("other")
+    page.view.configure_requested.emit(page.view.build_config())
+    other = controller.active_definition()
+    own = window._project_service.add_job(
+        window._document,
+        label=controller.job_name("other", first),
+        workflow_stage=controller.stage,
+        calc_type=controller.job_calc_type,
+    )
+    other.parameters[controller.mapping_name] = {controller.mapping_key(first): str(own.id)}
+    # The first sweep goes back to being active, written before job mappings existed.
+    page.view._name_prefix.setText("sweep")
+    window._document.ui_state[controller.active_key] = str(legacy.id)
+    del legacy.parameters[controller.mapping_name]
+    legacy.parameters["job_labels"] = [jobs[key].label for key in page.finished]
+
+    states = controller.build_states()
+
+    assert [states[key].job_id for key in page.finished] == [jobs[key].id for key in page.finished]
+    assert controller.mapping_name not in legacy.parameters
