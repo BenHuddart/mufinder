@@ -218,7 +218,8 @@ class ConvergenceExaminerDialog(QDialog):
         # As short as the header, the results and the plot's minimum allow, at any text size;
         # at the minimum width the actions wrap under the thresholds, the tallest header.
         self._header.setDirection(QBoxLayout.Direction.TopToBottom)
-        self.setMinimumSize(880, self.layout().minimumSize().height())
+        needed = self.layout().minimumSize()
+        self.setMinimumSize(max(880, needed.width()), needed.height())
         self._arrange_header()
         self._connect_signals()
         self._update_availability()

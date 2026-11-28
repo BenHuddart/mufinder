@@ -587,7 +587,7 @@ def test_convergence_examiner_gives_extra_height_to_the_plot_alone(qapp) -> None
     try:
         results_height = dialog._results.height()
         canvas_height = dialog._canvas.height()
-        dialog.resize(880, 846)
+        dialog.resize(dialog.width(), dialog.height() + 200)
         _settle(qapp)
         assert dialog._results.height() == results_height
         assert dialog._canvas.height() == canvas_height + 200
@@ -1741,14 +1741,27 @@ def test_convergence_examiner_pop_out_at_its_smallest_keeps_usable_panels(
         dialog.close()
 
 
-@pytest.mark.parametrize("scale", [1.0, 1.5], ids=["designed-text", "large-text"])
+@pytest.fixture
+def light_theme_at_text_scale(qapp, request):
+    """The light theme at the desktop text scale given as the test's parameter."""
+
+    scale = request.param
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(theme_module, "text_scale", lambda: scale)
+        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+        yield scale
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 1.5], ids=["designed-text", "large-text"], indirect=True
+)
 def test_convergence_examiner_at_its_minimum_size_keeps_usable_panels(
-    qapp, monkeypatch, scale
+    qapp, light_theme_at_text_scale
 ) -> None:
     # With the app's theme, the docked plot at the dialog's minimum size gets at least the
     # height at which the layout settles; each redraw (a pointer move) leaves the panels be.
-    monkeypatch.setattr(theme_module, "text_scale", lambda: scale)
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    scale = light_theme_at_text_scale
     dialog = _cof2_examiner("cutoff", stress=True)
     try:
         dialog.show()
@@ -1775,19 +1788,20 @@ def test_convergence_examiner_at_its_minimum_size_keeps_usable_panels(
         assert label.y0 >= 0
     finally:
         dialog.close()
-        monkeypatch.undo()
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
 
 
-@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 2.0], ids=["x1", "x1.25", "x1.5", "x2"])
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale",
+    [1.0, 1.25, 1.5, 2.0],
+    ids=["x1", "x1.25", "x1.5", "x2"],
+    indirect=True,
+)
 def test_convergence_examiner_opened_wide_and_shrunk_shows_the_whole_plot_and_buttons(
-    qapp, monkeypatch, scale
+    qapp, monkeypatch, light_theme_at_text_scale
 ) -> None:
     # On a desktop-sized screen the dialog opens at 1080 wide with the actions beside the
     # thresholds; shrunk to its minimum, the actions wrap under them. Nothing is clipped.
     monkeypatch.setattr(screen_utils, "_available_geometry", lambda widget: QRect(0, 0, 1920, 1080))
-    monkeypatch.setattr(theme_module, "text_scale", lambda: scale)
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
     dialog = _cof2_examiner("cutoff", stress=True)
     try:
         dialog.show()
@@ -1807,8 +1821,6 @@ def test_convergence_examiner_opened_wide_and_shrunk_shows_the_whole_plot_and_bu
             assert _bounds_in_dialog(dialog, button).bottom() < canvas.mapTo(dialog, QPoint()).y()
     finally:
         dialog.close()
-        monkeypatch.undo()
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
 
 
 def test_convergence_examiner_last_kpoint_note_is_drawn_over_the_legend(qapp, monkeypatch) -> None:
