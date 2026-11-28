@@ -333,10 +333,10 @@ class SweepConvergenceController(WorkflowJobController):
         """Return each row's state, keyed by sweep value, in the form's order.
 
         A row whose value the active definition sweeps shows that value's job,
-        whatever else the form adds or leaves out; any other row reads
-        ``ready``. A form whose job-name prefix differs from the definition's
-        shows every row as ``ready``, since the prefix is part of each job's
-        name. With no rows in the form, the definition's values are the rows.
+        whatever else the form adds or leaves out and whatever its job-name
+        prefix; any other row reads ``ready``, labelled with the form's
+        prefix, which names only the jobs created from then on. With no rows
+        in the form, the definition's values are the rows.
         """
 
         document = self._context.document()
@@ -351,8 +351,6 @@ class SweepConvergenceController(WorkflowJobController):
 
         definition, config = self.active_config()
         if definition is None or config is None:
-            return states
-        if form_keys and form_prefix != config.name_prefix:
             return states
 
         config_keys = self.config_keys(config)

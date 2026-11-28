@@ -143,7 +143,7 @@ class ConvergenceKpointController(SweepConvergenceController):
         return parse_grid_mapping_key(raw) if isinstance(raw, str) else None
 
     def sweep_point_signatures(self, config: ConvergenceConfig) -> dict[KPointGrid, object]:
-        """Map each grid to its job-name prefix and its effective parameters.
+        """Map each grid to its effective parameters; the job-name prefix plays no part.
 
         A grid's effective parameters are the shared parameters updated by
         every override group listing it.
@@ -165,7 +165,7 @@ class ConvergenceKpointController(SweepConvergenceController):
                 }
                 if grid in member_grids:
                     params.update(override)
-            signatures[grid] = (config.name_prefix, params)
+            signatures[grid] = params
         return signatures
 
     def remove_labels_from_definition(

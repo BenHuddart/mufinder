@@ -138,7 +138,7 @@ class ConvergenceCutoffController(SweepConvergenceController):
             return None
 
     def sweep_point_signatures(self, config: ConvergenceConfig) -> dict[float, object]:
-        """Map each cutoff to its job-name prefix and its effective parameters.
+        """Map each cutoff to its effective parameters; the job-name prefix plays no part.
 
         A cutoff's effective parameters are the shared parameters updated by
         every override group listing it.
@@ -153,7 +153,7 @@ class ConvergenceCutoffController(SweepConvergenceController):
             for members, override in config.overrides.items():
                 if cutoff in {float(member) for member in members}:  # type: ignore[arg-type]
                     params.update(override)
-            signatures[cutoff] = (config.name_prefix, params)
+            signatures[cutoff] = params
         return signatures
 
     def remove_cutoff_from_definition(

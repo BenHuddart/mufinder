@@ -2328,8 +2328,6 @@ def test_dashboard_resubmit_runs_each_row_on_its_own_target(
     )
     service.submit_job(cutoff)
     service.end_job(cutoff, EndReason.CANCELLED)
-    # The page lists the run's cutoff under the run's prefix, as after that run.
-    doc.ui_state["convergence_form"] = {"name_prefix": "conv", "cutoff_energies": [300.0]}
     window._refresh_ui_after_project_change()
     monkeypatch.setattr(
         jobs_controller_module,

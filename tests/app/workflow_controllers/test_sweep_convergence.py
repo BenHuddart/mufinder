@@ -3,8 +3,8 @@
 Each test runs a sweep through :func:`tests.support.convergence_sweeps.finish_sweep`
 in a ``MainWindow``, then changes the page's list as the user would: Add,
 the generator, an in-place edit, a removal, a prefix edit. A row whose value
-is in the active definition shows its job while the prefix is unchanged; any
-other row reads ``ready``.
+is in the active definition shows its job, whatever the job name prefix says;
+any other row reads ``ready``.
 """
 
 from __future__ import annotations
@@ -166,17 +166,38 @@ def test_removing_rows_while_a_value_is_unsaved_keeps_the_other_finished_rows(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_changed_prefix_shows_every_row_ready(
+def test_a_prefix_edit_keeps_the_finished_rows_and_examine(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, _jobs = _finished_page(main_window, tmp_path, kind)
+    page, jobs = _finished_page(main_window, tmp_path, kind)
     _add(page, monkeypatch, page.extra)
 
     page.view._name_prefix.setText("renamed")
 
-    for key in (*page.finished, page.extra):
-        _assert_ready(page, key)
-    assert not page.view._examine_button.isEnabled()
+    _assert_finished_rows_kept(page, jobs)
+    _assert_ready(page, page.extra)
+    assert page.view._examine_button.isEnabled()
+    first, *rest = page.finished
+    assert page.controller.jobs_for_keys([first, page.extra]) == [jobs[first]]
+
+    getattr(page.view, page.remove_signal).emit([first])
+
+    assert list(_row_texts(page)) == [*rest, page.extra]
+    _assert_finished_rows_kept(page, jobs, keys=rest)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_dashboard_finds_a_finished_row_after_a_prefix_edit(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    page.view._name_prefix.setText("renamed")
+    first = page.finished[-1]
+
+    window._on_open_in_stage_from_dashboard([jobs[first].id])
+
+    assert page.view._selected_keys() == (first,)
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -231,13 +252,16 @@ def test_examine_with_an_unrun_row_examines_the_finished_rows_and_adopts_from_th
         assert window._document.project.recommended_kpoint_grid == page.finished[-1]
 
 
+@pytest.mark.parametrize("prefix", [None, "renamed"])
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_run_all_after_adding_a_value_submits_only_the_new_row(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, prefix: str | None
 ) -> None:
     window = main_window
     page, jobs = _finished_page(window, tmp_path, kind)
     _add(page, monkeypatch, page.extra)
+    if prefix is not None:
+        page.view._name_prefix.setText(prefix)
     # The backends start only the defined jobs they are given; finished ones stay as they are.
     started: list[list[Job]] = []
     monkeypatch.setattr(
@@ -254,7 +278,22 @@ def test_run_all_after_adding_a_value_submits_only_the_new_row(
     page.view._run_local_button.click()
 
     (batch,) = started
-    assert [job.label for job in batch] == [page.controller.job_name("sweep", page.extra)]
+    new_label = page.controller.job_name(prefix or "sweep", page.extra)
+    assert [job.label for job in batch] == [new_label]
     assert all(job.status == JobStatus.COMPLETED for job in jobs.values())
     _assert_finished_rows_kept(page, jobs)
     assert page.controller.build_states()[page.extra].job_id == batch[0].id
+
+    # Saved and opened again, every row keeps its job.
+    document = window._document
+    window._project_service.save_project(document)
+    window._document = window._project_service.load_project(document.project_root)
+    window._refresh_ui_after_project_change()
+
+    _assert_finished_rows_kept(page, jobs)
+    states = page.controller.build_states()
+    assert states[page.extra].job_id == batch[0].id
+    assert states[page.extra].job_label == new_label
+    assert [states[key].job_label for key in page.finished] == [
+        jobs[key].label for key in page.finished
+    ]

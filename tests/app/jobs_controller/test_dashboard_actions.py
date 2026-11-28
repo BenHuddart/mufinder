@@ -1418,7 +1418,7 @@ def test_dashboard_open_finds_a_convergence_row_while_the_sweep_lists_an_added_v
     assert window._convergence_view._selected_keys() == (400.0,)
 
 
-def test_dashboard_open_finds_no_convergence_row_after_the_prefix_changed(
+def test_dashboard_open_finds_a_convergence_row_after_the_prefix_changed(
     main_window, tmp_path: Path
 ) -> None:
     window = main_window
@@ -1436,9 +1436,7 @@ def test_dashboard_open_finds_no_convergence_row_after_the_prefix_changed(
 
     window._on_open_in_stage_from_dashboard([job.id])
 
-    assert window._convergence_view._selected_keys() == ()
-    name = job_stage_name(main_window_module.WorkflowStage.CONVERGENCE_CUTOFF)
-    assert window.statusBar().currentMessage() == f"before_ecut_400 has no row on {name} now"
+    assert window._convergence_view._selected_keys() == (400.0,)
 
 
 @pytest.mark.parametrize(
@@ -1472,10 +1470,10 @@ def test_dashboard_open_clears_an_earlier_no_row_message(main_window, tmp_path: 
             sweep_values=(300.0, 400.0),
             shared_params={"task": "SINGLEPOINT"},
             overrides={},
-            name_prefix="cutoff_convergence",
+            name_prefix="cleared",
         )
     )
-    with_row = add_dashboard_job(service, doc, "cutoff_convergence_ecut_400", "failed")
+    with_row = add_dashboard_job(service, doc, "cleared_ecut_400", "failed")
     definition = window._convergence_controller.active_definition()
     definition.parameters["job_ids_by_cutoff"]["400"] = str(with_row.id)
     orphan = service.add_job(

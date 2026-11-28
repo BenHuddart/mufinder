@@ -198,9 +198,9 @@ energy and force; a value that has not run reads ``ready``. ``Examine Cutoff
 Convergence`` / ``Examine K-Point Convergence`` stays available while two or
 more rows have completed with both an energy and a force, and examines those
 rows. ``Run All Locally`` or ``Run All on Cluster`` then submits the new rows and
-leaves the completed ones as they are. Changing ``Job name
-prefix`` shows every row as ``ready``, since the prefix is part of each job's
-name; setting it back shows the results again.
+leaves the completed ones as they are. ``Job name prefix`` names only the jobs
+created from then on: changing it leaves the finished rows, their results and
+their job names as they are.
 
 A sweep's rows are restored when the project is reopened. Rows that use the
 default parameters keep their completed jobs across a reload, so adding a
