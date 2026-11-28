@@ -405,3 +405,161 @@ def test_a_legacy_definition_keeps_its_label_bindings_beside_another_prefix(
 
     assert [states[key].job_id for key in page.finished] == [jobs[key].id for key in page.finished]
     assert controller.mapping_name not in legacy.parameters
+
+
+# -- Removing and configuring a row by its own buttons ------------------------------------
+
+
+def _row_list(page: SweepPage) -> list[tuple[str, str]]:
+    """Each row's value text and status, in table order (a repeated value shows twice)."""
+
+    view = page.view
+    table = view._table
+    return [
+        (
+            table.item(row, view._KEY_COLUMN).text(),
+            table.item(row, view._STATUS_COLUMN).text(),
+        )
+        for row in range(table.rowCount())
+    ]
+
+
+def _edit_value(page: SweepPage, row: int, key: Any) -> None:
+    view = page.view
+    view._table.item(row, view._KEY_COLUMN).setText(view._CODEC.format(key))
+
+
+def _button(page: SweepPage, row: int, column: int):
+    view = page.view
+    view._table.clearSelection()
+    return view._table.cellWidget(row, column)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_edited_rows_x_removes_that_row(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    _add(page, monkeypatch, page.extra)
+    added_row = view._table.rowCount() - 1
+    _edit_value(page, added_row, page.another)
+
+    _button(page, added_row, view._REMOVE_COLUMN).click()
+
+    assert [prompt["text"] for prompt in confirmed_destructive_actions] == [
+        f"Remove 1 {view._REMOVAL_NOUN[0]}?"
+    ]
+    assert list(_row_texts(page)) == list(page.finished)
+    _assert_finished_rows_kept(page, jobs)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_edited_rows_x_removes_that_row_after_another_is_added(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    _add(page, monkeypatch, page.extra)
+    edited_row = view._table.rowCount() - 1
+    _edit_value(page, edited_row, page.another)
+    _add(page, monkeypatch, page.extra)
+    (edited_row,) = view._rows_for_keys((page.another,))
+
+    _button(page, edited_row, view._REMOVE_COLUMN).click()
+
+    assert set(_row_texts(page)) == {*page.finished, page.extra}
+    _assert_finished_rows_kept(page, jobs)
+    _assert_ready(page, page.extra)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_edited_rows_configure_opens_that_row(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, _jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    _add(page, monkeypatch, page.extra)
+    added_row = view._table.rowCount() - 1
+    _edit_value(page, added_row, page.another)
+    opened: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(view, "_open_parameter_dialog", opened.append)
+
+    _button(page, added_row, view._CONFIGURE_COLUMN).click()
+
+    assert opened == [(page.another,)]
+
+
+def _with_repeat(page: SweepPage, monkeypatch: pytest.MonkeyPatch) -> int:
+    """Add a row and type the first finished value into it; return its row."""
+
+    _add(page, monkeypatch, page.extra)
+    repeat_row = page.view._table.rowCount() - 1
+    _edit_value(page, repeat_row, page.finished[0])
+    return repeat_row
+
+
+def _press(page: SweepPage, how: str, row: int) -> None:
+    view = page.view
+    table = view._table
+    table.clearSelection()
+    if how == "x":
+        table.cellWidget(row, view._REMOVE_COLUMN).click()
+    elif how == "delete":
+        table.selectRow(row)
+        view._delete_shortcut.activated.emit()
+    elif how == "backspace":
+        table.setCurrentCell(row, view._STATUS_COLUMN)
+        table.clearSelection()
+        view._backspace_shortcut.activated.emit()
+    else:
+        table.selectRow(row)
+        view._remove_selected_button.click()
+
+
+@pytest.mark.parametrize("how", ["x", "delete", "backspace", "remove_selected"])
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_removing_a_repeated_value_removes_that_row_only(
+    main_window,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    how: str,
+    confirmed_destructive_actions,
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    repeat_row = _with_repeat(page, monkeypatch)
+    cancelled: list[object] = []
+    view.cancel_requested.connect(cancelled.append)
+
+    _press(page, how, repeat_row)
+
+    assert [(p["text"], p["detail"]) for p in confirmed_destructive_actions] == [
+        (f"Remove 1 {view._REMOVAL_NOUN[0]}?", "")
+    ]
+    assert [text for text, _status in _row_list(page)] == [
+        view._CODEC.format(key) for key in page.finished
+    ]
+    _assert_finished_rows_kept(page, jobs)
+    assert cancelled == []
+    assert all(job.id in main_window._document.jobs for job in jobs.values())
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_removing_the_original_of_a_repeated_value_leaves_the_repeat_ready(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    view = page.view
+    _with_repeat(page, monkeypatch)
+    first, *rest = page.finished
+
+    _press(page, "x", 0)
+
+    assert [text for text, _status in _row_list(page)] == [
+        *(view._CODEC.format(key) for key in rest),
+        view._CODEC.format(first),
+    ]
+    _assert_finished_rows_kept(page, jobs, keys=rest)
+    _assert_ready(page, first)

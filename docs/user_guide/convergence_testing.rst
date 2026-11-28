@@ -190,7 +190,10 @@ the job runs and after it completes: the value cell can no longer be edited
 and its dialog opens read-only as ``Inspect Cutoff Parameters`` / ``Inspect
 K-Point Parameters``. A row whose job failed, stopped or was cancelled stays
 editable, since running it again rebuilds its inputs from the row. Values must be unique within a sweep; MuFinder
-refuses to run a sweep with a duplicate or non-numeric value.
+refuses to run a sweep with a duplicate or non-numeric value. When a value is
+listed twice, the first row shows its job; removing the other row removes that
+row only, and removing the first removes it and its job and leaves the other as
+a ``ready`` row.
 
 A sweep can be extended after it has run. Adding, generating or editing values,
 or removing rows, leaves every row whose value has already run with its status,

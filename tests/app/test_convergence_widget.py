@@ -775,7 +775,7 @@ def test_convergence_widget_remove_button_emits_removal_request(qapp) -> None:
     remove_button = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
     assert isinstance(remove_button, QToolButton)
 
-    widget._remove_button_clicked(remove_button, 300.0)
+    widget._remove_button_clicked(remove_button)
 
     assert requested == [[300.0]]
     assert widget._table.rowCount() == 1
