@@ -2013,8 +2013,10 @@ Controller summary
        concrete controllers declare the key codec, sweep parameter, job calc
        type, mapping name and form-state key, and supply ``mapping_key``,
        ``parse_mapping_key`` (its inverse), ``sweep_point_signatures`` (a
-       point's job-name prefix and effective parameters, which
-       ``sync_mappings`` compares) and ``legacy_job_for_key``. The cutoff
+       point's effective parameters, which ``sync_mappings`` compares; the
+       job-name prefix is not part of them, and a definition under another
+       prefix only fills points the synced definition does not bind yet) and
+       ``legacy_job_for_key``. The cutoff
        sweep removes one cutoff at a time through
        ``remove_cutoff_from_definition``. The definition a key
        belongs to is the active definition when its configuration sweeps that

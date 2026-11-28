@@ -192,11 +192,19 @@ K-Point Parameters``. A row whose job failed, stopped or was cancelled stays
 editable, since running it again rebuilds its inputs from the row. Values must be unique within a sweep; MuFinder
 refuses to run a sweep with a duplicate or non-numeric value.
 
+A sweep can be extended after it has run. Adding, generating or editing values,
+or removing rows, leaves every row whose value has already run with its status,
+energy and force; a value that has not run reads ``ready``. ``Examine Cutoff
+Convergence`` / ``Examine K-Point Convergence`` stays available while two or
+more rows have completed with both an energy and a force, and examines those
+rows. ``Run All Locally`` or ``Run All on Cluster`` then submits the new rows and
+leaves the completed ones as they are. ``Job name prefix`` names only the jobs
+created from then on: changing it leaves the finished rows, their results and
+their job names as they are.
+
 A sweep's rows are restored when the project is reopened. Rows that use the
 default parameters keep their completed jobs across a reload, so adding a
-cutoff and running submits only the new row. A
-regenerated list starts as fresh ``ready`` rows and does not inherit the status
-or results of an earlier definition.
+cutoff and running submits only the new row.
 
 Removing a row whose job is still queued or running cancels the job after a
 confirmation. Removing a cutoff whose job directory contains files also asks

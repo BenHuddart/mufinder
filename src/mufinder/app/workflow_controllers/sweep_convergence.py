@@ -224,23 +224,56 @@ class SweepConvergenceController(WorkflowJobController):
         a sweep point carries over when both configurations list it with the
         same :meth:`sweep_point_signatures` entry. Candidates rank by
         :func:`~mufinder.services.definition_mappings.convergence_mapping_job_priority`.
+
+        Definitions with the same job-name prefix are synced first, and a
+        higher-ranked job there replaces ``definition``'s own binding. The job
+        name prefix is not part of a point's signature, so definitions under
+        any prefix are then synced too, but only into points ``definition``
+        does not bind to an existing job yet: a prefix edit carries the
+        finished jobs over without displacing a binding. A definition written
+        before job mappings existed is left to its label lookup.
         """
 
         document = self._context.document()
         if document is None or not isinstance(definition.parameters.get("configuration"), dict):
             return
-        sync_equivalent_mappings(
-            document,
-            self.definitions(),
-            definition,
-            deserialize=self._deps.deserialize_convergence_config,
-            signatures=self.sweep_point_signatures,
-            priority=convergence_mapping_job_priority,
-            mapping_name=self.mapping_name,
-            context_matches=sweep_definition_context_matches,
-            parse_key=self.parse_mapping_key,
-            format_key=self.mapping_key,
-            unlisted_keys_match=False,
+
+        def same_prefix_signatures(config: ConvergenceConfig) -> dict[Any, object]:
+            return {
+                key: (config.name_prefix, signature)
+                for key, signature in self.sweep_point_signatures(config).items()
+            }
+
+        def sync(signatures: Callable[[ConvergenceConfig], Mapping[Any, object]], **extra) -> None:
+            sync_equivalent_mappings(
+                document,
+                self.definitions(),
+                definition,
+                deserialize=self._deps.deserialize_convergence_config,
+                signatures=signatures,
+                priority=convergence_mapping_job_priority,
+                mapping_name=self.mapping_name,
+                context_matches=sweep_definition_context_matches,
+                parse_key=self.parse_mapping_key,
+                format_key=self.mapping_key,
+                unlisted_keys_match=False,
+                **extra,
+            )
+
+        sync(same_prefix_signatures)
+        own = definition.parameters.get(self.mapping_name)
+        if not isinstance(own, dict):
+            # A definition written before job mappings finds its jobs by label
+            # (``legacy_job_for_key``); a partial mapping would hide them.
+            return
+        bound = {
+            mapping_key
+            for mapping_key in own
+            if self.job_for_key(definition, mapping_key, mapping_name=self.mapping_name) is not None
+        }
+        sync(
+            self.sweep_point_signatures,
+            accept_job=lambda mapping_key, _raw_job_id: mapping_key not in bound,
         )
 
     def legacy_job_for_key(self, definition: CalculationDefinition, key: Any) -> Job | None:
@@ -329,27 +362,16 @@ class SweepConvergenceController(WorkflowJobController):
     # so convergence rows use the same submit-eligibility predicate as every
     # other workflow.
 
-    def key_for_job(self, job_id: UUID) -> object | None:
-        """Return the row bound to ``job_id``, also while the form has diverged from its run.
+    def build_states(self) -> dict[Any, SweepPointRunState]:
+        """Return each row's state, keyed by sweep value, in the form's order.
 
-        ``build_states`` shows no job for a diverged form, but a row with the
-        run's sweep value still holds that value's job.
+        A row whose value the active definition sweeps shows that value's job,
+        whatever else the form adds or leaves out and whatever its job-name
+        prefix; any other row reads ``ready``, labelled with the form's
+        prefix, which names only the jobs created from then on. With no rows
+        in the form, the definition's values are the rows.
         """
 
-        key = super().key_for_job(job_id)
-        if key is not None:
-            return key
-        definition, config = self.active_config()
-        if definition is None or config is None:
-            return None
-        _prefix, form_keys = self.form_snapshot()
-        for key in self.config_keys(config):
-            job = self.job_for_sweep_key(definition, key)
-            if job is not None and job.id == job_id and key in form_keys:
-                return key
-        return None
-
-    def build_states(self) -> dict[Any, SweepPointRunState]:
         document = self._context.document()
         if document is None:
             return {}
@@ -365,17 +387,14 @@ class SweepConvergenceController(WorkflowJobController):
             return states
 
         config_keys = self.config_keys(config)
-        # If the editable form has diverged from the active definition, do not
-        # project old runtime results into the regenerated table.
-        if form_keys and (form_prefix != config.name_prefix or form_keys != config_keys):
-            return states
-
-        for key in config_keys:
+        shown = [key for key in config_keys if key in states] if form_keys else config_keys
+        for key in shown:
             job = self.job_for_sweep_key(definition, key)
             if job is None:
-                states[key] = SweepPointRunState(
-                    status="ready", job_label=self.job_name(config.name_prefix, key)
-                )
+                if not form_keys:
+                    states[key] = SweepPointRunState(
+                        status="ready", job_label=self.job_name(config.name_prefix, key)
+                    )
                 continue
             states[key] = SweepPointRunState(
                 status=effective_row_status(job),
