@@ -124,7 +124,7 @@ def test_kpoint_spacing_dialog_round_trip_state(qapp) -> None:
 
 
 _LATTICE = [[4.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]]
-# The grids the generator lists for _LATTICE down to a spacing of 0.1 1/Ang.
+# The grids the generator lists for _LATTICE down to a spacing of 0.1 Å⁻¹.
 _GRIDS_AT_0_1 = [(1, 1, 1), (2, 1, 1), (2, 2, 1), (3, 2, 2)]
 
 
@@ -1088,7 +1088,7 @@ def test_kpoint_spacing_count_reads_the_spacing_as_typed(qapp, text: str) -> Non
 
 
 def test_kpoint_spacing_count_is_not_listed_for_a_very_fine_grid(qapp) -> None:
-    # A very short axis: at 0.001 1/Ang its grid has thousands of k-points.
+    # A very short axis: at 0.001 Å⁻¹ its grid has thousands of k-points.
     dialog = KPointSpacingDialog(
         {"spacing": 0.001}, lattice=[[0.05, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
     )
