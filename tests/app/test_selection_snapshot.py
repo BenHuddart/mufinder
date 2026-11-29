@@ -231,9 +231,11 @@ def test_resolve_prompt_cancel_returns_no_keys(qapp, monkeypatch):
 
 def test_resolve_prompt_wording_names_action_count_and_noun(qapp, monkeypatch):
     asked: list[tuple[str, str, str, str]] = []
+    destructive: list[bool] = []
 
-    def _fake(_parent, title, body, all_label, one_label):
+    def _fake(_parent, title, body, all_label, one_label, is_destructive=False):
         asked.append((title, body, all_label, one_label))
+        destructive.append(is_destructive)
         return SelectionScope.ALL_SELECTED
 
     monkeypatch.setattr(selection_snapshot, "ask_selection_scope", _fake)
@@ -255,6 +257,7 @@ def test_resolve_prompt_wording_names_action_count_and_noun(qapp, monkeypatch):
         eligibility=lambda k: k != "c",
         parent=btn,
         action="Remove",
+        confirm_unprompted=lambda: True,
     )
 
     assert asked[0] == (
@@ -269,6 +272,8 @@ def test_resolve_prompt_wording_names_action_count_and_noun(qapp, monkeypatch):
         "2 eligible rows",
         "This row only",
     )
+    # Passing confirm_unprompted marks the action destructive.
+    assert destructive == [False, True]
 
 
 @pytest.mark.parametrize(
@@ -279,13 +284,19 @@ def test_resolve_prompt_wording_names_action_count_and_noun(qapp, monkeypatch):
         (2, SelectionScope.CANCEL),
     ],
 )
-def test_ask_selection_scope_maps_each_button(qapp, monkeypatch, button_index, expected):
+@pytest.mark.parametrize(
+    ("destructive", "default"), [(False, "All 3 selected rows"), (True, "Cancel")]
+)
+def test_ask_selection_scope_maps_each_button(
+    qapp, monkeypatch, button_index, expected, destructive, default
+):
     seen: dict[str, object] = {}
 
     def _fake_exec(box):
         buttons = box.buttons()
         seen["labels"] = [button.text() for button in buttons]
         seen["default"] = box.defaultButton().text()
+        seen["escape"] = box.escapeButton().text()
         # QMessageBox.exec() records the clicked button; emulate a click.
         monkeypatch.setattr(QMessageBox, "clickedButton", lambda _self: _ordered(box)[button_index])
         return 0
@@ -308,11 +319,14 @@ def test_ask_selection_scope_maps_each_button(qapp, monkeypatch, button_index, e
         "Remove all 3 selected rows?",
         "All 3 selected rows",
         "This row only",
+        destructive,
     )
 
     assert result is expected
     assert len(seen["labels"]) == 3
-    assert seen["default"] == "All 3 selected rows"
+    # A destructive action defaults to Cancel; Escape always answers Cancel.
+    assert seen["default"] == default
+    assert seen["escape"] == "Cancel"
 
 
 # ---------------------------------------------------------------------------

@@ -50,7 +50,7 @@ from mufinder.services.structure_export import (
     RelaxedStructureExport,
 )
 from mufinder.persistence.codec import to_jsonable
-from tests.support.qt import select_table_rows
+from tests.support.qt import answer_next_message_box, select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -1624,6 +1624,61 @@ def test_relaxation_remove_button_multi_row_prompt_is_the_only_confirmation(
 
     assert widget._table.rowCount() == 0
     assert confirmed_destructive_actions == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "left"),
+    [
+        ({"key": Qt.Key.Key_Return}, [0, 1, 2]),
+        ({"key": Qt.Key.Key_Escape}, [0, 1, 2]),
+        ({"click": "All 3 selected rows"}, []),
+        ({"click": "This row only"}, [0, 2]),
+    ],
+)
+def test_relaxation_remove_button_prompt_defaults_to_cancel(qapp, answer, left) -> None:
+    # The three-way prompt is the only confirmation of a multi-row removal, so
+    # Enter and Escape both answer Cancel; the other two answers still act.
+    widget = PristineRelaxationWidget()
+    for _ in range(3):
+        widget._add_row()
+    ids = [widget._row_id_at(row) for row in range(3)]
+    widget.show()
+    select_table_rows(widget._table, (0, 1, 2))
+
+    seen = answer_next_message_box(**answer)
+    QTest.mouseClick(widget._table.cellWidget(1, widget._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
+
+    assert sorted(seen["buttons"]) == ["All 3 selected rows", "Cancel", "This row only"]
+    assert [widget._row_id_at(row) for row in range(widget._table.rowCount())] == [
+        ids[index] for index in left
+    ]
+    assert seen["default"] == "Cancel"
+    assert seen["escape"] == "Cancel"
+    widget.close()
+
+
+def test_relaxation_supercell_prompt_keeps_all_selected_as_default(qapp) -> None:
+    # Choosing a supercell removes nothing, so Enter still applies it to the selection.
+    widget = PristineRelaxationWidget()
+    widget.set_supercell_options([{"label": "2x2x1", "matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 1]]}])
+    for _ in range(3):
+        widget._add_row()
+    ids = [widget._row_id_at(row) for row in range(3)]
+    widget.show()
+    select_table_rows(widget._table, (0, 1, 2))
+    combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
+    assert combo.itemText(combo.currentIndex() + 1) == "2x2x1"
+
+    seen = answer_next_message_box(key=Qt.Key.Key_Return)
+    # Down on the closed drop-down picks the next entry, as a user would.
+    QTest.keyClick(combo, Qt.Key.Key_Down)
+
+    assert [widget.row_supercell_matrix(row_id) for row_id in ids] == [
+        ((2, 0, 0), (0, 2, 0), (0, 0, 1))
+    ] * 3
+    assert seen["default"] == "All 3 selected rows"
+    assert seen["escape"] == "Cancel"
+    widget.close()
 
 
 def test_relaxation_row_menu_has_shared_core_then_continue_and_export(qapp, monkeypatch) -> None:
