@@ -812,10 +812,11 @@ def test_kpoint_widget_submit_actions_configure_then_submit(
     widget.submit_local_requested.connect(lambda payload: local_submits.append(list(payload)))
     widget.submit_cluster_requested.connect(lambda payload: cluster_submits.append(list(payload)))
 
-    widget._run_local_selected()
-    widget._run_cluster_selected()
+    widget._run_local_button.click()
+    widget._run_cluster_button.click()
 
-    assert len(configured) == 2
+    assert [config.sweep_values for config in configured] == [((2, 2, 2),), ((2, 2, 2),)]
+    assert configured[0].sweep_parameter == "kpoint_mp_grid"
     assert local_submits == [[(2, 2, 2)]]
     assert cluster_submits == [[(2, 2, 2)]]
 

@@ -563,7 +563,9 @@ defined by two of these modules, and a pinned count may only fall.
      - The sweep-keyed widget base that the cutoff and k-point convergence
        widgets subclass (``SweepConvergenceWidget``; see Sweep convergence
        widgets), parametrised by a ``SweepKeyCodec`` from
-       ``mufinder.app.convergence_types``.
+       ``mufinder.app.convergence_types``, which also builds a sweep's shared
+       parameters and override groups (``shared_sweep_params``,
+       ``group_sweep_overrides``).
    * - ``mufinder.app.workflow_parameters``
      - Parameter specs per workflow stage
        (``build_workflow_parameter_surface``,
