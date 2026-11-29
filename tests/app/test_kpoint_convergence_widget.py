@@ -1095,3 +1095,22 @@ def test_the_cell_warning_stays_while_grids_for_the_old_cell_are_listed(
 
     assert widget._warning_label.isHidden()
     assert widget.collect_state()["generated_for_cell_id"] == "b"
+
+
+@pytest.mark.parametrize("text", ["", "0.0", "20"])
+def test_kpoint_spacing_dialog_ok_refuses_a_spacing_out_of_range(
+    qapp, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    dialog = KPointSpacingDialog({"spacing": 0.1}, lattice=_LATTICE)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        kpoint_widget_module.QMessageBox,
+        "warning",
+        lambda _parent, _title, message: warnings.append(message),
+    )
+    dialog._spacing.setText(text)
+
+    dialog._buttons.button(QDialogButtonBox.StandardButton.Ok).click()
+
+    assert warnings == ["Type a minimum spacing between 0.001 and 10 1/Ang."]
+    assert dialog.result() != QDialog.DialogCode.Accepted

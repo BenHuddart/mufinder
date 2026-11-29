@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -91,7 +90,7 @@ class KPointSpacingDialog(QDialog):
         layout.addWidget(self._count)
         layout.addWidget(self._buttons)
 
-        self._buttons.accepted.connect(self.accept)
+        self._buttons.accepted.connect(self._accept_typed_spacing)
         self._buttons.rejected.connect(self.reject)
         if lattice is not None:
             self._count.follow((self._spacing,), lambda: self._typed_grids(lattice))
@@ -102,6 +101,23 @@ class KPointSpacingDialog(QDialog):
     def defaults_state(self) -> dict[str, object]:
         return {"spacing": float(self._spacing.value())}
 
+    def _typed_spacing(self) -> float | None:
+        """The spacing as typed, or ``None`` when it is not a number in range."""
+
+        try:
+            typed = float(self._spacing.text().strip())
+        except ValueError:
+            return None
+        if not self._spacing.minimum() <= typed <= self._spacing.maximum():
+            return None
+        return typed
+
+    def _accept_typed_spacing(self) -> None:
+        if self._typed_spacing() is None:
+            QMessageBox.warning(self, "Invalid spacing", _SPACING_RANGE_MESSAGE)
+            return
+        self.accept()
+
     def _typed_grids(self, lattice: Sequence[Sequence[float]]) -> tuple[KPointGrid, ...]:
         """The grids for the spacing as typed, for the count line.
 
@@ -111,11 +127,8 @@ class KPointSpacingDialog(QDialog):
         its grids on every keystroke would stall the dialog.
         """
 
-        try:
-            typed = float(self._spacing.text().strip())
-        except ValueError:
-            typed = math.nan
-        if not self._spacing.minimum() <= typed <= self._spacing.maximum():
+        typed = self._typed_spacing()
+        if typed is None:
             raise ValueError(_SPACING_RANGE_MESSAGE)
         largest = grid_from_spacing(lattice, typed)
         if max(largest) > _COUNTED_AXIS_LIMIT:
@@ -271,10 +284,12 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         )
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         self._range_state = dialog.defaults_state()
+        spacing = dialog.spacing()
+        dialog.deleteLater()
         if not accepted:
             return None
         try:
-            generated = generate_kpoint_grids(self._current_lattice, dialog.spacing())
+            generated = generate_kpoint_grids(self._current_lattice, spacing)
         except ValueError as exc:
             QMessageBox.warning(self, "Grid generation failed", str(exc))
             return None

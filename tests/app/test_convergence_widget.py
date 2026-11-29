@@ -391,7 +391,7 @@ def test_a_generator_counts_a_cutoff_typed_with_more_digits_as_listed(
     assert widget._table.rowCount() == 1
 
 
-def test_a_generator_that_adds_nothing_leaves_the_rows_and_state_alone(
+def test_a_generator_that_adds_nothing_leaves_the_rows_alone_and_saves_its_values(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     widget = CutoffConvergenceWidget()
@@ -404,7 +404,7 @@ def test_a_generator_that_adds_nothing_leaves_the_rows_and_state_alone(
     widget._generate_button.click()
 
     assert _table_values(widget) == [900.0, 400.0, 500.0]
-    assert states == []
+    assert [state["cutoff_energies"] for state in states] == [[900.0, 400.0, 500.0]]
 
 
 def test_convergence_widget_range_defaults_match_cutoff_policy(qapp) -> None:

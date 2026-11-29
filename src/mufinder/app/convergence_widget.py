@@ -193,9 +193,9 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
         dialog = CutoffRangeDialog(self._range_state, self, listed=self._listed_as_shown())
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         self._range_state = dialog.defaults_state()
-        if not accepted:
-            return None
-        return dialog.values()
+        values = dialog.values() if accepted else None
+        dialog.deleteLater()
+        return values
 
     def remove_cutoffs(self, cutoffs: Sequence[float]) -> None:
         """Remove the first row for each of ``cutoffs`` (see :meth:`remove_keys`)."""

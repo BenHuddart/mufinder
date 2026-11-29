@@ -239,7 +239,7 @@ A generator never changes the rows already listed: their values, parameters
 and results stay as they are. To start a sweep again, select its rows and
 remove them (see `The sweep pages`_), then generate.
 
-After ``Add Cutoff`` or a generator, the rows are put in order of cutoff, from
+After ``Add Cutoff`` or a generator that adds a value, the rows are put in order of cutoff, from
 lowest to highest, so a value below the listed ones goes to the top. A row
 whose value you edit in place stays where it is until the next ``Add Cutoff``
 or ``Generate From Range…``. A row whose value is not a number goes to the

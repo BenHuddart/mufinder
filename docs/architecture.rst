@@ -1551,7 +1551,7 @@ Add and the generator put every row in that order, through a stable sort of
 the table, so the selection, the current cell and each row's Configure and
 remove buttons move with their rows, and of two rows with the same value the
 first (the one that shows the job) stays first. An in-place edit leaves its
-row where it is until the next Add or generator. The generator only adds the
+row where it is until the next Add or generator run that adds a key. The generator only adds the
 keys not listed yet; its dialog says how many it adds and how many are listed
 already through the shared ``GeneratorCountLabel``. Add starts from
 ``next_key`` of the highest listed key.

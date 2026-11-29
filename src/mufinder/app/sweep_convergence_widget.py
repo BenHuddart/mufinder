@@ -877,6 +877,10 @@ class SweepConvergenceWidget(QWidget):
         new = [key for key in dict.fromkeys(generated) if self._CODEC.format(key) not in listed]
         if new:
             self._add_rows(new)
+        else:
+            # Nothing to add: the rows stay as they are, but the dialog's values
+            # (and a k-point sweep's generation record) are saved.
+            self._emit_state()
 
     def _listed_as_shown(self) -> tuple[Any, ...]:
         """The listed keys as the key column formats them, for a generator dialog's count."""
