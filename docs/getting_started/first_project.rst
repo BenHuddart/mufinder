@@ -181,13 +181,13 @@ and k-point grid, so settle them first.
    ``Analyse Convergence``, then the ``Set <value> eV as Project Default
    Cutoff`` button.
 6. Select ``K-Point Grid``, click ``Generate From Spacing…`` and accept the
-   ``Minimum spacing (1/Ang)``. The new rows use the cutoff you just adopted.
+   ``Minimum spacing (Å⁻¹)``. The new rows use the cutoff you just adopted.
 
    .. figure:: ../_generated/screenshots/kpoint_convergence_page.webp
       :alt: The K-Point Convergence page with the grids generated for CoF2 down
-            to 0.04 1/Ang.
+            to 0.04 Å⁻¹.
 
-      The grids generated for CoF₂ down to a spacing of 0.04 1/Ang.
+      The grids generated for CoF₂ down to a spacing of 0.04 Å⁻¹.
 
 7. Run them, then click ``Examine K-Point Convergence``, ``Analyse
    Convergence`` and ``Set <grid> as Project Default K-Point Grid``.

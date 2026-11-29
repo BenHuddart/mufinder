@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QPushButton
+from PySide6.QtGui import QAccessible
+from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QPushButton
 
 import mufinder.app.kpoint_convergence_widget as kpoint_widget_module
 import mufinder.app.sweep_convergence_widget as sweep_widget_module
@@ -123,8 +124,35 @@ def test_kpoint_spacing_dialog_round_trip_state(qapp) -> None:
 
 
 _LATTICE = [[4.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]]
-# The grids the generator lists for _LATTICE down to a spacing of 0.1 1/Ang.
+# The grids the generator lists for _LATTICE down to a spacing of 0.1 Å⁻¹.
 _GRIDS_AT_0_1 = [(1, 1, 1), (2, 1, 1), (2, 2, 1), (3, 2, 2)]
+
+
+def test_kpoint_spacing_dialog_writes_its_unit_as_inverse_angstrom(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dialog = KPointSpacingDialog({"spacing": 0.1}, lattice=_LATTICE)
+    form = dialog.findChild(QFormLayout)
+    label = form.labelForField(dialog._spacing)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        kpoint_widget_module.QMessageBox,
+        "warning",
+        lambda _parent, _title, message: warnings.append(message),
+    )
+
+    dialog._spacing.setText("20")
+    dialog._buttons.button(QDialogButtonBox.StandardButton.Ok).click()
+
+    assert label.text() == "Minimum spacing (Å⁻¹)"
+    assert label.buddy() is dialog._spacing
+    name = QAccessible.queryAccessibleInterface(dialog._spacing).text(QAccessible.Text.Name)
+    assert name == "Minimum spacing (Å⁻¹)"
+    assert "in Å⁻¹" in dialog._spacing.toolTip()
+    assert dialog._count.text() == "Type a minimum spacing between 0.001 and 10 Å⁻¹."
+    assert warnings == ["Type a minimum spacing between 0.001 and 10 Å⁻¹."]
+    texts = [label.text(), dialog._spacing.toolTip(), dialog._count.text(), *warnings]
+    assert not [text for text in texts if "Ang" in text]
 
 
 def test_kpoint_spacing_dialog_has_no_replace_box(qapp) -> None:
@@ -1060,7 +1088,7 @@ def test_kpoint_spacing_count_reads_the_spacing_as_typed(qapp, text: str) -> Non
 
 
 def test_kpoint_spacing_count_is_not_listed_for_a_very_fine_grid(qapp) -> None:
-    # A very short axis: at 0.001 1/Ang its grid has thousands of k-points.
+    # A very short axis: at 0.001 Å⁻¹ its grid has thousands of k-points.
     dialog = KPointSpacingDialog(
         {"spacing": 0.001}, lattice=[[0.05, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
     )

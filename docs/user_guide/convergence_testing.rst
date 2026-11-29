@@ -81,7 +81,7 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
 7. **Open the k-point sweep.** Select ``K-Point Grid`` in the navigator and
    pick the same simulation cell as the cutoff sweep.
 8. **List the grids.** Click ``Generate From Spacing…`` and set ``Minimum
-   spacing (1/Ang)`` (``0.04`` by default) to generate every distinct grid
+   spacing (Å⁻¹)`` (``0.04`` by default) to generate every distinct grid
    CASTEP produces between ``1 x 1 x 1`` and that spacing (see `Generating
    k-point grids`_), or click ``Add Grid`` to enter grids by hand.
 9. **Check the parameters and run.** As in steps 3 and 4. The rows now use the
@@ -250,9 +250,9 @@ Generating k-point grids
 
 .. figure:: ../_generated/screenshots/kpoint_convergence_page.webp
    :alt: The K-Point Convergence page with the grids generated for CoF2
-         down to 0.04 1/Ang.
+         down to 0.04 Å⁻¹.
 
-   Grids generated for CoF₂ with a minimum spacing of 0.04 1/Ang.
+   Grids generated for CoF₂ with a minimum spacing of 0.04 Å⁻¹.
 
 ``Add Grid`` opens ``Add K-Point Grid``, pre-filled with the next grid up: one
 more k-point along each axis than the largest listed grid (``1 x 1 x 1`` when
@@ -261,7 +261,7 @@ an anisotropic step; ``Generate From Spacing…`` follows the cell's own spacing
 
 ``Generate From Spacing…`` opens ``Generate K-Point Grids``. MuFinder walks
 CASTEP's own spacing-to-grid rule, ``n_i = floor(|b_i| / (2 pi s)) + 1``, from
-large spacings down to ``Minimum spacing (1/Ang)``, using the reciprocal
+large spacings down to ``Minimum spacing (Å⁻¹)``, using the reciprocal
 lattice of the selected simulation cell, and adds every distinct grid it passes
 through, from ``1 x 1 x 1`` up to the grid CASTEP would use at the minimum
 spacing. Every generated grid is therefore one CASTEP can produce from some
@@ -272,10 +272,10 @@ is and how many are already listed, following the spacing as you type.
 
 .. figure:: ../_generated/screenshots/kpoint_spacing_dialog.webp
    :alt: The Generate K-Point Grids dialog over the CoF2 k-point sweep at a
-         minimum spacing of 0.03 1/Ang, saying how many grids it adds and how
+         minimum spacing of 0.03 Å⁻¹, saying how many grids it adds and how
          many are already listed.
 
-   ``Generate K-Point Grids`` at 0.03 1/Ang over the grids listed for 0.04.
+   ``Generate K-Point Grids`` at 0.03 Å⁻¹ over the grids listed for 0.04.
 
 As with cutoffs, a generator leaves the listed rows as they are, and after
 ``Add Grid`` or a generator the rows are put in order: by the number of
