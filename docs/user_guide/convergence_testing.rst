@@ -158,7 +158,7 @@ The sweep pages
    defined; changing the selection later does not change jobs already defined.
 Sweep table (``Cutoff Sweep`` / ``K-Point Grid Sweep``)
    One row per sweep point, in order of sweep value after each ``Add`` or
-   generator:
+   generator run that adds a row:
 
    ``Cutoff Energy (eV)`` / ``K-Point Grid``
       The swept value. Double-click to edit. A grid is written as
@@ -289,11 +289,11 @@ different simulation cell. Remove the old grids and generate them again before
 running new jobs.* Select the old grids, remove them, and click ``Generate From
 Spacing…`` again. Generating while grids for the other cell are still listed
 adds the missing grids but keeps the warning, since the old grids are still
-there; it goes once the list is generated with no old grids in it. While no
-grids are listed the warning is not shown.
+there. Removing every grid hides the warning and clears the record, and the next
+``Generate From Spacing…`` records the cell it generates for.
 
 The count line in ``Generate K-Point Grids`` follows the spacing as typed. A
-spacing outside 0.001 to 10 1/Ang, or one so fine that a grid would have more
+spacing outside 0.001 to 10 Å⁻¹, or one so fine that a grid would have more
 than 1000 k-points along an axis, shows a note instead of a count.
 
 Parameter dialogs

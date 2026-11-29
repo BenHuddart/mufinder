@@ -328,7 +328,7 @@ def test_convergence_widget_generator_counts_the_listed_cutoffs(
 
     monkeypatch.setattr(convergence_widget_module.CutoffRangeDialog, "exec", _exec)
 
-    widget._open_generator_dialog()
+    widget._generate_button.click()
 
     # The default range is 300 to 1400 eV in steps of 100 eV.
     assert counts == ["Adds 11 cutoffs; 1 is already listed."]
@@ -1592,12 +1592,15 @@ _COUNT_MESSAGES = {
         lambda label: label.show_problem("Step must be positive."),
         lambda label: label.show_problem("Stop must be greater than or equal to start."),
         lambda label: label.show_problem("Generated range exceeded 5000 rows."),
+        lambda label: label.show_problem(
+            "Start and stop must be 1 to 10000 eV and step 1 to 5000 eV."
+        ),
     ),
     "kpoint": (
         lambda label: label.show_values(((1, 1, 1), (2, 2, 2), (3, 3, 3))),
         lambda label: label.show_values(((1, 1, 1), (9, 9, 9))),
         lambda label: label.show_values(((1, 1, 1),)),
-        lambda label: label.show_problem("Type a minimum spacing between 0.001 and 10 1/Ang."),
+        lambda label: label.show_problem("Type a minimum spacing between 0.001 and 10 Å⁻¹."),
         lambda label: label.show_problem(
             "Grids up to 10000001 x 10000001 x 10000001: too many to count here."
         ),
@@ -1608,12 +1611,10 @@ _COUNT_MESSAGES = {
 
 @pytest.mark.parametrize("kind", ["cutoff", "kpoint"])
 def test_a_generator_dialog_keeps_one_size_and_shows_every_count_message_whole(
-    qapp, kind: str
+    designed_text_scale, qapp, kind: str
 ) -> None:
     from mufinder.app.kpoint_convergence_widget import KPointSpacingDialog
-    from mufinder.app.theme import THEME_LIGHT, apply_theme
 
-    apply_theme(qapp, THEME_LIGHT)
     if kind == "cutoff":
         dialog = CutoffRangeDialog({"start": 300.0, "stop": 360.0, "step": 30.0}, listed=[300.0])
     else:
@@ -1635,10 +1636,9 @@ def test_a_generator_dialog_keeps_one_size_and_shows_every_count_message_whole(
     dialog.close()
 
 
-def test_the_cutoff_dialog_opens_at_one_size_whatever_its_remembered_range(qapp) -> None:
-    from mufinder.app.theme import THEME_LIGHT, apply_theme
-
-    apply_theme(qapp, THEME_LIGHT)
+def test_the_cutoff_dialog_opens_at_one_size_whatever_its_remembered_range(
+    designed_text_scale, qapp
+) -> None:
     sizes = []
     for remembered in (
         {"start": 300.0, "stop": 360.0, "step": 30.0},
@@ -1650,3 +1650,24 @@ def test_the_cutoff_dialog_opens_at_one_size_whatever_its_remembered_range(qapp)
         sizes.append(dialog.size())
         dialog.close()
     assert sizes[0] == sizes[1]
+
+
+@pytest.mark.parametrize(("field", "text"), [("_step", ""), ("_step", "0.5"), ("_stop", "20000")])
+def test_the_cutoff_range_is_read_as_typed(
+    qapp, monkeypatch: pytest.MonkeyPatch, field: str, text: str
+) -> None:
+    dialog = CutoffRangeDialog({"start": 300.0, "stop": 1400.0, "step": 100.0})
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        convergence_widget_module.QMessageBox,
+        "warning",
+        lambda _parent, _title, message: warnings.append(message),
+    )
+
+    getattr(dialog, field).setText(text)
+    dialog._accept_if_valid()
+
+    message = "Start and stop must be 1 to 10000 eV and step 1 to 5000 eV."
+    assert dialog._count.text() == message
+    assert warnings == [message]
+    assert dialog.result() != QDialog.DialogCode.Accepted

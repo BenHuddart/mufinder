@@ -1056,7 +1056,7 @@ def test_kpoint_spacing_count_reads_the_spacing_as_typed(qapp, text: str) -> Non
 
     dialog._spacing.setText(text)
 
-    assert dialog._count.text() == "Type a minimum spacing between 0.001 and 10 1/Ang."
+    assert dialog._count.text() == "Type a minimum spacing between 0.001 and 10 Å⁻¹."
 
 
 def test_kpoint_spacing_count_is_not_listed_for_a_very_fine_grid(qapp) -> None:
@@ -1113,7 +1113,7 @@ def test_kpoint_spacing_dialog_ok_refuses_a_spacing_out_of_range(
 
     dialog._buttons.button(QDialogButtonBox.StandardButton.Ok).click()
 
-    assert warnings == ["Type a minimum spacing between 0.001 and 10 1/Ang."]
+    assert warnings == ["Type a minimum spacing between 0.001 and 10 Å⁻¹."]
     assert dialog.result() != QDialog.DialogCode.Accepted
 
 
@@ -1137,3 +1137,19 @@ def test_the_cell_warning_hides_while_no_grids_are_listed(
     restored.set_form_state(widget.collect_state())
 
     assert restored._warning_label.isHidden()
+
+
+def test_removing_every_grid_forgets_the_cell_they_were_generated_for(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = KPointConvergenceWidget()
+    widget.set_generation_context(structure_id="a", lattice_vectors=_LATTICE)
+    _generate_at(widget, monkeypatch, 0.1)
+    other = [[8.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]]
+    widget.set_generation_context(structure_id="b", lattice_vectors=other)
+
+    widget.remove_keys(widget._collect_keys(strict=False))
+    widget._add_row((2, 2, 2))
+
+    assert widget._warning_label.isHidden()
+    assert widget.collect_state()["generated_for_cell_id"] is None

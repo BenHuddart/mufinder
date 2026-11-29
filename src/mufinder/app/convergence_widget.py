@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -28,6 +29,7 @@ _DEFAULT_CUTOFF_RANGE: Mapping[str, object] = {
 _FIRST_CUTOFF = 300.0
 _CUTOFF_STEP = 20.0
 _MAX_GENERATED_CUTOFFS = 5000
+_RANGE_FIELDS_MESSAGE = "Start and stop must be 1 to 10000 eV and step 1 to 5000 eV."
 
 
 class CutoffRangeDialog(QDialog):
@@ -112,7 +114,18 @@ class CutoffRangeDialog(QDialog):
         }
 
     def _problem(self) -> tuple[str, str] | None:
-        """Return the title and text of what is wrong with the range, or ``None``."""
+        """Return the title and text of what is wrong with the range, or ``None``.
+
+        The fields are read as typed, so a blank or out-of-range field is not
+        counted, or generated, as the last value the field held.
+        """
+        for field in (self._start, self._stop, self._step):
+            try:
+                typed = float(field.text().strip())
+            except ValueError:
+                typed = math.nan
+            if not field.minimum() <= typed <= field.maximum():
+                return "Invalid range", _RANGE_FIELDS_MESSAGE
         if self._step.value() <= 0:
             return "Invalid range", "Step must be positive."
         if self._stop.value() < self._start.value():

@@ -34,7 +34,7 @@ _DEFAULT_KPOINT_SPACING = 0.04
 # The count line lists the grids on every keystroke; past this many k-points
 # along one axis it says so instead.
 _COUNTED_AXIS_LIMIT = 1000
-_SPACING_RANGE_MESSAGE = "Type a minimum spacing between 0.001 and 10 1/Ang."
+_SPACING_RANGE_MESSAGE = "Type a minimum spacing between 0.001 and 10 Å⁻¹."
 _FIRST_GRID: KPointGrid = (1, 1, 1)
 
 
@@ -250,7 +250,15 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         # The warning follows the rows: it hides while the table is empty.
         model = self._table.model()
         model.rowsInserted.connect(lambda *_: self._refresh_generation_warning())
-        model.rowsRemoved.connect(lambda *_: self._refresh_generation_warning())
+        model.rowsRemoved.connect(lambda *_: self._on_rows_removed())
+
+    def _on_rows_removed(self) -> None:
+        # With every grid gone nothing generated is listed, so the record goes
+        # too: grids added by hand next are not taken for another cell's.
+        if self._table.rowCount() == 0:
+            self._generation_cell_id = None
+            self._generation_lattice = None
+        self._refresh_generation_warning()
 
     # -- Sweep hooks -------------------------------------------------------------
 
