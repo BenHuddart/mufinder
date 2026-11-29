@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -101,6 +102,17 @@ def test_removing_a_finished_row_removes_its_job_from_the_project(
     # No folder on disk, so nothing to ask.
     assert answered_choices == []
     assert main_window.statusBar().currentMessage() == WORDING[kind]["removed"]
+
+    main_window._project_service.save_project(document)
+    reopened = main_window._project_service.load_project(document.project_root)
+    assert jobs[first].id not in reopened.jobs
+    assert all(jobs[key].id in reopened.jobs for key in rest)
+    saved = reopened.calculations[definition.id]
+    assert page.controller.mapping_key(first) not in saved.parameters[page.controller.mapping_name]
+    assert [
+        page.controller.key_codec.coerce(raw)
+        for raw in saved.parameters["configuration"]["sweep_values"]
+    ] == rest
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -220,7 +232,7 @@ def test_equivalent_older_definitions_lose_the_removed_row_too(
     older = replace(
         active,
         id=uuid4(),
-        created_at=active.created_at.replace(year=active.created_at.year - 1),
+        created_at=active.created_at - timedelta(days=1),
         parameters=copy.deepcopy(active.parameters),
     )
     older.parameters[controller.mapping_name][controller.mapping_key(first)] = str(earlier_job.id)

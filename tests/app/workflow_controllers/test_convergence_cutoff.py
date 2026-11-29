@@ -355,10 +355,10 @@ def test_cutoff_controller_finds_a_legacy_definitions_job_through_job_labels(
     del definition.parameters["job_ids_by_cutoff"]
     definition.parameters["job_labels"] = [job.label]
 
-    assert controller.job_for_cutoff(definition, 300.0) is job
-    assert controller.job_for_cutoff(definition, 400.0) is None
+    assert controller.job_for_sweep_key(definition, 300.0) is job
+    assert controller.job_for_sweep_key(definition, 400.0) is None
     del definition.parameters["job_labels"]
-    assert controller.job_for_cutoff(definition, 300.0) is None
+    assert controller.job_for_sweep_key(definition, 300.0) is None
 
 
 def test_sweep_controllers_resolve_each_job_once(tmp_path: Path) -> None:

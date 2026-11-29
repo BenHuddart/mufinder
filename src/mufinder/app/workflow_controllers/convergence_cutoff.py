@@ -204,11 +204,6 @@ class ConvergenceCutoffController(SweepConvergenceController):
             return None
         return self.newest_job_labelled(str(labels[index]))
 
-    def job_for_cutoff(self, definition: CalculationDefinition, cutoff: float) -> Job | None:
-        """Return the job ``definition`` binds to its ``cutoff`` sweep point."""
-
-        return self.job_for_sweep_key(definition, cutoff)
-
     # --- examine and adopt hooks ---
 
     def examiner_input(

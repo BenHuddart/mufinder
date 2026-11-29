@@ -802,7 +802,7 @@ def test_main_window_convergence_definition_helpers_support_legacy_labels(
     definition.parameters.pop("job_ids_by_cutoff", None)
     window._document = doc
 
-    resolved_job = window._convergence_controller.job_for_cutoff(definition, 300.0)
+    resolved_job = window._convergence_controller.job_for_sweep_key(definition, 300.0)
 
     assert resolved_job is job
     assert (
