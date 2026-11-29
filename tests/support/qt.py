@@ -123,12 +123,15 @@ def find_control(parent: QWidget, name: str, kind: type[W]) -> W:
     return matches[0]
 
 
-def answer_next_message_box(*, click: str | None = None) -> dict[str, object]:
+def answer_next_message_box(
+    *, click: str | None = None, key: Qt.Key = Qt.Key.Key_Escape
+) -> dict[str, object]:
     """Answer the next modal ``QMessageBox`` and record how it was laid out.
 
     Polls the event loop for the box, records its button labels and which
     button is the default and the Escape choice, then clicks the button labelled
-    ``click`` or, when ``click`` is ``None``, presses Escape. The returned dict
+    ``click`` or, when ``click`` is ``None``, presses ``key``: Escape unless
+    told otherwise, and Return presses the default button. The returned dict
     fills in once the box has been answered: ``buttons``, ``default``,
     ``escape``, ``text``, ``informative`` and ``parent``.
     """
@@ -162,7 +165,9 @@ def answer_next_message_box(*, click: str | None = None) -> dict[str, object]:
             # An exception raised in a slot would leave the box open and hang the
             # test, so record the miss and dismiss the box instead.
             seen["missing"] = click
-        QTest.keyClick(box, Qt.Key.Key_Escape)
+            QTest.keyClick(box, Qt.Key.Key_Escape)
+            return
+        QTest.keyClick(box, key)
 
     timer.timeout.connect(_poll)
     timer.start()

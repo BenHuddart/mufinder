@@ -492,8 +492,13 @@ def ask_selection_scope(
     body: str,
     all_label: str,
     one_label: str,
+    destructive: bool = False,
 ) -> SelectionScope:
     """Ask whether an in-row action applies to the selection, one row, or nothing.
+
+    Escape answers Cancel. Enter answers Cancel too when the action is
+    *destructive* (it removes, cancels, dismisses or deletes), and the
+    all-selected choice otherwise.
 
     Kept as a module-level function so tests can replace it instead of driving
     a modal dialog.
@@ -504,8 +509,9 @@ def ask_selection_scope(
     box.setText(body)
     all_button = box.addButton(all_label, QMessageBox.ButtonRole.AcceptRole)
     one_button = box.addButton(one_label, QMessageBox.ButtonRole.ActionRole)
-    box.addButton(QMessageBox.StandardButton.Cancel)
-    box.setDefaultButton(all_button)
+    cancel_button = box.addButton(QMessageBox.StandardButton.Cancel)
+    box.setDefaultButton(cancel_button if destructive else all_button)
+    box.setEscapeButton(cancel_button)
     box.exec()
     clicked = box.clickedButton()
     if clicked is all_button:
@@ -585,9 +591,10 @@ def resolve_target_keys(
        its previous value back).
 
     *confirm_unprompted* is for destructive actions, which must always be
-    confirmed.  The three-way prompt is that confirmation when it is shown; in
-    rules 1 and 2, where it is not, this callable is asked instead and a False
-    answer returns () just as Cancel does.
+    confirmed, and passing it marks the action as destructive.  The three-way
+    prompt is that confirmation when it is shown, so its default button is then
+    Cancel; in rules 1 and 2, where it is not shown, this callable is asked
+    instead and a False answer returns () just as Cancel does.
 
     *action* is the verb phrase the prompt is built from ("Remove", "Set this
     supercell on", …) and *noun* the singular/plural name of a row, so every
@@ -640,6 +647,7 @@ def resolve_target_keys(
         body,
         all_label,
         f"This {singular} only",
+        confirm_unprompted is not None,
     )
 
     # A refresh during the prompt can have removed the control's row.

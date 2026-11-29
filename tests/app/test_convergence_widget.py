@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 import mufinder.app.convergence_widget as convergence_widget_module
 import mufinder.app.sweep_convergence_widget as sweep_widget_module
 from mufinder.app import selection_snapshot
-from tests.support.qt import open_and_take_focus, select_table_rows
+from tests.support.qt import answer_next_message_box, open_and_take_focus, select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -1293,6 +1293,39 @@ def test_convergence_widget_remove_button_scope_prompt_does_not_cover_running_jo
         "1 job is queued or running and will be cancelled."
     ]
     assert cancelled == [[300.0]]
+
+
+@pytest.mark.parametrize(
+    ("answer", "removed"),
+    [
+        ({"key": Qt.Key.Key_Return}, []),
+        ({"key": Qt.Key.Key_Escape}, []),
+        ({"click": "All 3 selected rows"}, [[300.0, 360.0, 420.0]]),
+        ({"click": "This row only"}, [[360.0]]),
+    ],
+)
+def test_convergence_widget_remove_button_prompt_defaults_to_cancel(
+    qapp, answer, removed, confirmed_destructive_actions
+) -> None:
+    # The three-way prompt is the only confirmation of a multi-row removal, so
+    # Enter and Escape both answer Cancel; the other two answers still act.
+    widget = CutoffConvergenceWidget()
+    for cutoff in (300.0, 360.0, 420.0):
+        widget._add_row(cutoff)
+    requested: list[list[float]] = []
+    widget.remove_cutoff_requested.connect(lambda cutoffs: requested.append(list(cutoffs)))
+    widget.show()
+    select_table_rows(widget._table, (0, 1, 2))
+
+    seen = answer_next_message_box(**answer)
+    QTest.mouseClick(widget._table.cellWidget(1, widget._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
+
+    assert sorted(seen["buttons"]) == ["All 3 selected rows", "Cancel", "This row only"]
+    assert seen["default"] == "Cancel"
+    assert seen["escape"] == "Cancel"
+    assert requested == removed
+    assert confirmed_destructive_actions == []
+    widget.close()
 
 
 def test_convergence_widget_context_cancel_is_confirmed(

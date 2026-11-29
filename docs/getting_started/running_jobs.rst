@@ -285,8 +285,10 @@ right-click menu, or Delete/Backspace):
 - In every confirmation the safe choice is the default button and the one
   Escape selects, and the buttons are labelled with the action
   (``Delete supercell`` / ``Cancel``, ``Remove 3 rows``, ``Keep running``)
-  rather than Yes/No. In the three-way row-control prompt the default button
-  is the all-selected choice.
+  rather than Yes/No. In the three-way row-control prompt Escape is
+  ``Cancel``; the default button is ``Cancel`` when the control removes,
+  cancels or dismisses, and the all-selected choice otherwise (``Supercell``,
+  ``Fix cell``, ``Resubmit…``, ``Inspect…``, ``Check now``).
 - Questions that change nothing destructive also name their answers:
   ``Save`` / ``Don't save`` / ``Cancel`` when closing a project whose layouts or
   viewer choices changed since the last save, ``Switch
