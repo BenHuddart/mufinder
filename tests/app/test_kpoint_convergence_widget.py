@@ -1047,3 +1047,51 @@ def test_kpoint_widget_empty_form_state_forgets_the_generation_cell(qapp) -> Non
     assert state["kpoint_grids"] == []
     assert state["generated_for_cell_id"] is None
     assert state["generated_for_lattice"] is None
+
+
+@pytest.mark.parametrize("text", ["0.0", "", "20"])
+def test_kpoint_spacing_count_reads_the_spacing_as_typed(qapp, text: str) -> None:
+    dialog = KPointSpacingDialog({"spacing": 0.1}, lattice=_LATTICE)
+
+    dialog._spacing.setText(text)
+
+    assert dialog._count.text() == "Type a minimum spacing between 0.001 and 10 1/Ang."
+
+
+def test_kpoint_spacing_count_is_not_listed_for_a_very_fine_grid(qapp) -> None:
+    # A very short axis: at 0.001 1/Ang its grid has thousands of k-points.
+    dialog = KPointSpacingDialog(
+        {"spacing": 0.001}, lattice=[[0.05, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    )
+
+    assert dialog._count.text().endswith(": too many to count here.")
+
+
+def _generate_at(widget: KPointConvergenceWidget, monkeypatch, spacing: float) -> None:
+    monkeypatch.setattr(
+        kpoint_widget_module.KPointSpacingDialog, "exec", lambda _self: QDialog.DialogCode.Accepted
+    )
+    monkeypatch.setattr(kpoint_widget_module.KPointSpacingDialog, "spacing", lambda _self: spacing)
+    widget._open_generator_dialog()
+
+
+def test_the_cell_warning_stays_while_grids_for_the_old_cell_are_listed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = KPointConvergenceWidget()
+    widget.set_generation_context(structure_id="a", lattice_vectors=_LATTICE)
+    _generate_at(widget, monkeypatch, 0.1)
+    other = [[8.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]]
+    widget.set_generation_context(structure_id="b", lattice_vectors=other)
+    assert not widget._warning_label.isHidden()
+
+    _generate_at(widget, monkeypatch, 0.1)
+
+    assert not widget._warning_label.isHidden()
+    assert widget.collect_state()["generated_for_cell_id"] == "a"
+
+    widget.remove_keys(widget._collect_keys(strict=False))
+    _generate_at(widget, monkeypatch, 0.1)
+
+    assert widget._warning_label.isHidden()
+    assert widget.collect_state()["generated_for_cell_id"] == "b"

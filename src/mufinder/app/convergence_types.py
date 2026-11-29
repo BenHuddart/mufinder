@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
+import math
 import re
 from typing import Any, Generic, TypeAlias, TypeVar
 from uuid import UUID
@@ -87,9 +88,18 @@ def parse_grid_mapping_key(value: str) -> KPointGrid | None:
     return grid
 
 
+def normalize_cutoff(raw: object) -> float:
+    """Return ``raw`` as a finite cutoff in eV; ``nan`` and ``inf`` are not cutoffs."""
+
+    value = float(raw)  # type: ignore[arg-type]
+    if not math.isfinite(value):
+        raise ValueError("Cutoff energy must be a finite number.")
+    return value
+
+
 CUTOFF_KEY_CODEC: SweepKeyCodec[float] = SweepKeyCodec(
-    normalize=lambda raw: float(raw),  # type: ignore[arg-type]
-    parse=float,
+    normalize=normalize_cutoff,
+    parse=normalize_cutoff,
     format=lambda cutoff: f"{float(cutoff):.8g}",
     describe=lambda cutoff: f"{float(cutoff):.8g} eV",
     to_state=float,

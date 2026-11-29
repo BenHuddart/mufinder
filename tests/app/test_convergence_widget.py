@@ -347,12 +347,64 @@ def test_a_saved_replace_existing_flag_is_ignored_and_not_written_back(qapp) -> 
 
 def test_add_cutoff_proposes_the_highest_cutoff_plus_its_step(qapp) -> None:
     widget = CutoffConvergenceWidget()
-    widget._add_row(500.0)
-    widget._add_row(300.0)
+    # Saved out of order, so the highest cutoff is not the last row.
+    widget.set_form_state({"cutoff_energies": [500.0, 300.0]})
 
     widget._add_button.click()
 
     assert _table_values(widget) == [300.0, 500.0, 520.0]
+
+
+@pytest.mark.parametrize("text", ["nan", "inf", "-inf"])
+def test_a_non_finite_cutoff_is_not_a_cutoff(qapp, text: str) -> None:
+    widget = CutoffConvergenceWidget()
+    widget.set_form_state({"cutoff_energies": [400.0, 300.0]})
+    widget._table.item(0, widget._KEY_COLUMN).setText(text)
+
+    widget._add_button.click()
+
+    keys = [widget._table.item(row, widget._KEY_COLUMN).text() for row in range(3)]
+    assert keys == ["300", "320", text]
+    assert widget._collect_keys(strict=False) == (300.0, 320.0)
+
+
+def test_a_generator_counts_a_cutoff_typed_with_more_digits_as_listed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = CutoffConvergenceWidget()
+    widget.set_form_state({"cutoff_energies": [300.0]})
+    widget._table.item(0, widget._KEY_COLUMN).setText("300.123456")
+    counts: list[str] = []
+
+    def _exec(dialog) -> QDialog.DialogCode:
+        dialog._start.setText("300.123456")
+        dialog._stop.setText("300.123456")
+        counts.append(dialog._count.text())
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(convergence_widget_module.CutoffRangeDialog, "exec", _exec)
+    monkeypatch.setattr(convergence_widget_module.QMessageBox, "warning", lambda *_a: None)
+
+    widget._open_generator_dialog()
+
+    assert counts == ["Adds nothing: 1 cutoff is already listed."]
+    assert widget._table.rowCount() == 1
+
+
+def test_a_generator_that_adds_nothing_leaves_the_rows_and_state_alone(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = CutoffConvergenceWidget()
+    widget.set_form_state({"cutoff_energies": [300.0, 400.0, 500.0]})
+    widget._table.item(0, widget._KEY_COLUMN).setText("900")
+    states: list[dict] = []
+    widget.form_state_changed.connect(states.append)
+    monkeypatch.setattr(widget, "generate_keys", lambda: (400.0, 500.0, 900.0))
+
+    widget._generate_button.click()
+
+    assert _table_values(widget) == [900.0, 400.0, 500.0]
+    assert states == []
 
 
 def test_convergence_widget_range_defaults_match_cutoff_policy(qapp) -> None:

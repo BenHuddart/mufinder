@@ -190,7 +190,7 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
         return _FIRST_CUTOFF if previous is None else previous + _CUTOFF_STEP
 
     def generate_keys(self) -> tuple[float, ...] | None:
-        dialog = CutoffRangeDialog(self._range_state, self, listed=self._collect_keys(strict=False))
+        dialog = CutoffRangeDialog(self._range_state, self, listed=self._listed_as_shown())
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         self._range_state = dialog.defaults_state()
         if not accepted:

@@ -826,6 +826,7 @@ class SweepConvergenceWidget(QWidget):
         self._sort_rows()
         self._table.blockSignals(False)
         self._refresh_all_rows()
+        self._refresh_batch_button_state()
         if added:
             self._table.scrollToItem(min(added, key=lambda item: item.row()))
         self._emit_state()
@@ -870,8 +871,18 @@ class SweepConvergenceWidget(QWidget):
         generated = self.generate_keys()
         if generated is None:
             return
-        listed = set(self._collect_keys(strict=False))
-        self._add_rows([key for key in dict.fromkeys(generated) if key not in listed])
+        # Compared as the key column shows them, so a value typed with more
+        # digits than the column keeps counts as listed.
+        listed = {self._CODEC.format(key) for key in self._collect_keys(strict=False)}
+        new = [key for key in dict.fromkeys(generated) if self._CODEC.format(key) not in listed]
+        if new:
+            self._add_rows(new)
+
+    def _listed_as_shown(self) -> tuple[Any, ...]:
+        """The listed keys as the key column formats them, for a generator dialog's count."""
+
+        format_, parse = self._CODEC.format, self._CODEC.parse
+        return tuple(parse(format_(key)) for key in self._collect_keys(strict=False))
 
     def _prune_configs(self) -> None:
         available = set(self._collect_keys(strict=False))

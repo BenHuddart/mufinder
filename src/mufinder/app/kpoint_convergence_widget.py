@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -23,9 +24,18 @@ from mufinder.app.convergence_types import KPOINT_GRID_CODEC, KPointGrid
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.sweep_convergence_widget import GeneratorCountLabel, SweepConvergenceWidget
 from mufinder.castep_io.types import ValueWithUnit
-from mufinder.science.kpoint_grids import generate_kpoint_grids, lattice_matches
+from mufinder.science.kpoint_grids import (
+    format_kpoint_grid,
+    generate_kpoint_grids,
+    grid_from_spacing,
+    lattice_matches,
+)
 
 _DEFAULT_KPOINT_SPACING = 0.04
+# The count line lists the grids on every keystroke; past this many k-points
+# along one axis it says so instead.
+_COUNTED_AXIS_LIMIT = 1000
+_SPACING_RANGE_MESSAGE = "Type a minimum spacing between 0.001 and 10 1/Ang."
 _FIRST_GRID: KPointGrid = (1, 1, 1)
 
 
@@ -84,17 +94,33 @@ class KPointSpacingDialog(QDialog):
         self._buttons.accepted.connect(self.accept)
         self._buttons.rejected.connect(self.reject)
         if lattice is not None:
-            # Listing the grids for one spacing is quick, so the line follows
-            # every keystroke.
-            self._count.follow(
-                (self._spacing,), lambda: generate_kpoint_grids(lattice, self.spacing())
-            )
+            self._count.follow((self._spacing,), lambda: self._typed_grids(lattice))
 
     def spacing(self) -> float:
         return float(self._spacing.value())
 
     def defaults_state(self) -> dict[str, object]:
         return {"spacing": float(self._spacing.value())}
+
+    def _typed_grids(self, lattice: Sequence[Sequence[float]]) -> tuple[KPointGrid, ...]:
+        """The grids for the spacing as typed, for the count line.
+
+        Counted from the text itself, not the field's clamped value, so a
+        spacing still being typed is not counted as another one. Raises
+        ``ValueError`` for a spacing out of range, or one so fine that listing
+        its grids on every keystroke would stall the dialog.
+        """
+
+        try:
+            typed = float(self._spacing.text().strip())
+        except ValueError:
+            typed = math.nan
+        if not self._spacing.minimum() <= typed <= self._spacing.maximum():
+            raise ValueError(_SPACING_RANGE_MESSAGE)
+        largest = grid_from_spacing(lattice, typed)
+        if max(largest) > _COUNTED_AXIS_LIMIT:
+            raise ValueError(f"Grids up to {format_kpoint_grid(largest)}: too many to count here.")
+        return generate_kpoint_grids(lattice, typed)
 
 
 class KPointGridDialog(QDialog):
@@ -241,7 +267,7 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
             self._range_state,
             self,
             lattice=self._current_lattice,
-            listed=self._collect_keys(strict=False),
+            listed=self._listed_as_shown(),
         )
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         self._range_state = dialog.defaults_state()
@@ -253,8 +279,16 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
             QMessageBox.warning(self, "Grid generation failed", str(exc))
             return None
 
-        self._generation_cell_id = self._current_cell_id
-        self._generation_lattice = [list(row) for row in self._current_lattice]
+        # The list is recorded as generated for this cell only when it holds no
+        # grids generated for another one: those stay listed, so the warning
+        # stays until they are removed and the grids are generated again.
+        if (
+            self._generation_lattice is None
+            or lattice_matches(self._generation_lattice, self._current_lattice)
+            or not self._collect_keys(strict=False)
+        ):
+            self._generation_cell_id = self._current_cell_id
+            self._generation_lattice = [list(row) for row in self._current_lattice]
         self._refresh_generation_warning()
         return generated
 

@@ -287,7 +287,13 @@ MuFinder records which cell the grids were generated for. If you then select a
 different simulation cell, the page shows *K-point grids were generated for a
 different simulation cell. Remove the old grids and generate them again before
 running new jobs.* Select the old grids, remove them, and click ``Generate From
-Spacing…`` again.
+Spacing…`` again. Generating while grids for the other cell are still listed
+adds the missing grids but keeps the warning, since the old grids are still
+there; it goes once the list is generated with no old grids in it.
+
+The count line in ``Generate K-Point Grids`` follows the spacing as typed. A
+spacing outside 0.001 to 10 1/Ang, or one so fine that a grid would have more
+than 1000 k-points along an axis, shows a note instead of a count.
 
 Parameter dialogs
 ~~~~~~~~~~~~~~~~~
