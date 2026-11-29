@@ -42,6 +42,12 @@ create one in the Supercell Editor
 opens through the ``select_simulation_cell_in_editor`` dep. The
 ``show_simulation_cell_structure`` hook passes the resolved cell to a widget
 that needs more of it than the selector does.
+
+It removes the rows the page's removal signal names
+(:meth:`~SweepConvergenceController.remove_keys`): each row's job leaves the
+project and, when its folder holds files, the user is asked what to do with
+them. The ``remove_key_from_definition`` hook drops one sweep point from a
+definition.
 """
 
 from __future__ import annotations
@@ -55,6 +61,7 @@ from uuid import UUID
 from mufinder.domain.models import CalculationDefinition, Job, Structure
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import to_jsonable
+from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.supercell_assets import WorkflowStructureResolution
 from mufinder.services.definition_mappings import (
@@ -105,6 +112,8 @@ class SweepConvergenceView(Protocol):
 
     def set_parameter_species_options(self, species_options: Sequence[str]) -> None: ...
 
+    def remove_keys(self, keys: Sequence[Any]) -> None: ...
+
 
 class SweepConvergenceDeps(Protocol):
     """The deps fields the shared sweep cycle reads; each sweep's deps add their own."""
@@ -136,6 +145,12 @@ class SweepConvergenceDeps(Protocol):
     @property
     def refresh_journal_view(self) -> Callable[[], None]: ...
 
+    @property
+    def prompt_job_file_disposition(self) -> Callable[..., str | None]: ...
+
+    @property
+    def report_cleanup_outcome(self) -> Callable[[str, JobCleanupOutcome], None]: ...
+
 
 class SweepConvergenceController(WorkflowJobController):
     """Submit, materialize and refresh cycle for one convergence sweep.
@@ -163,7 +178,10 @@ class SweepConvergenceController(WorkflowJobController):
     - ``reuse_matching_definition``: whether :meth:`configure` reuses any
       existing definition with the same configuration and context instead of
       registering a new one; it always reuses the active definition when the
-      configuration and context are unchanged.
+      configuration and context are unchanged;
+    - ``row_noun`` / ``removed_entry_noun``: how the file question and the
+      failure warning of a row removal name a row, and the singular and plural
+      the status bar counts removed rows in.
     """
 
     key_codec: SweepKeyCodec[Any]
@@ -180,6 +198,8 @@ class SweepConvergenceController(WorkflowJobController):
     job_noun = ""
     generated_jobs_name = ""
     reuse_matching_definition = False
+    row_noun = ""
+    removed_entry_noun: tuple[str, str] = ("", "")
 
     def __init__(
         self,
@@ -483,6 +503,147 @@ class SweepConvergenceController(WorkflowJobController):
         )
         for job in written.jobs:
             self.when_going(job, repair)
+
+    # --- row removal ---
+
+    def remove_key_from_definition(self, definition: CalculationDefinition, key: Any) -> bool:
+        """Drop the sweep point ``key`` from ``definition``; return whether it was deleted."""
+
+        raise NotImplementedError
+
+    def remove_keys(self, keys: Sequence[Any]) -> None:
+        """Remove the rows of ``keys``, from the page's removal signal, with their jobs.
+
+        Each row is a :meth:`removal_cleanup_item`. The page has already
+        confirmed the removal and cancelled any queued or running job. A row
+        whose job's folder holds files asks what to do with them (with
+        ``Delete all`` / ``Move all`` when several rows go), and ``Cancel``
+        keeps that row and the rows after it. A row whose job and files are
+        dealt with leaves the page and every equivalent definition
+        (:meth:`remove_key_from_equivalent_definitions`); a row whose files
+        cannot be updated stays, with a warning. Without a project the rows
+        just leave the page.
+        """
+
+        if not keys:
+            return
+        if self._context.document() is None:
+            self._view.remove_keys(keys)
+            return
+
+        plan = [self.removal_cleanup_item(self.normalize(key)) for key in keys]
+        multi = len(plan) > 1
+        outcome = self._context.job_file_cleanup.execute(
+            plan,
+            choose_disposition=lambda item: self._prompt_removal_file_disposition(
+                item.key[0], item.directory, include_apply_all=multi
+            ),
+            stop_on_error=False,
+        )
+        for failure in outcome.failures:
+            self._deps.show_warning(
+                "File cleanup failed",
+                f"Could not update files for {self.row_noun} "
+                f"{self.key_codec.describe(failure.item.key[0])}:\n{failure.reason}",
+            )
+
+        removed: list[Any] = []
+        for item in outcome.cleaned:
+            key, definition = item.key
+            if definition is not None:
+                self.remove_key_from_equivalent_definitions(definition, key)
+            removed.append(key)
+
+        if removed:
+            self._view.remove_keys(removed)
+            self._deps.refresh_jobs_table()
+            self.refresh_view()
+            self._deps.report_cleanup_outcome(
+                f"Removed {plural(len(removed), *self.removed_entry_noun)}", outcome
+            )
+
+    def removal_cleanup_item(self, key: Any) -> JobCleanupItem:
+        """Return the clean-up item for removing the row of ``key``.
+
+        Its directory is ``<definition output>/<job label>``, named after the
+        key's job or, without one, after the label the sweep would give it;
+        archived files stay under the definition's output directory. ``key`` is
+        ``(key, definition)``, so the key can be dropped from the definitions
+        once its files are dealt with.
+        """
+
+        document = self._context.document()
+        cleanup = self._context.job_file_cleanup
+        definition, config = self.definition_for_sweep_key(key)
+        job = self.job_for_sweep_key(definition, key) if definition is not None else None
+
+        job_label = None
+        if job is not None:
+            job_label = job.label
+        elif config is not None:
+            job_label = self.job_name(config.name_prefix, key)
+
+        output_root = (
+            self._context.definition_output_directory(definition)
+            if definition is not None
+            else None
+        )
+        job_dir = output_root / job_label if output_root is not None and job_label else None
+        # The key leaves every equivalent definition with this item, so a job one of
+        # them still binds (a reconfigured sweep's earlier run) gives up the folder too.
+        releases = (
+            frozenset(
+                other.id
+                for equivalent in self.definitions()
+                if sweep_definition_context_matches(document, equivalent, definition)
+                and (other := self.job_for_sweep_key(equivalent, key)) is not None
+            )
+            if document is not None and definition is not None
+            else frozenset()
+        )
+        return JobCleanupItem(
+            label=job_label or self.key_codec.describe(key),
+            jobs=(job,) if job is not None else (),
+            directory=job_dir if cleanup.directory_on_disk(job_dir) else None,
+            archive_root=output_root,
+            key=(key, definition),
+            releases=releases,
+        )
+
+    def remove_key_from_equivalent_definitions(
+        self, source_definition: CalculationDefinition, key: Any
+    ) -> None:
+        """Drop ``key`` from ``source_definition`` and every definition sharing its context.
+
+        A definition without an input structure or an output directory has no
+        context to share, so only it loses the key.
+        """
+
+        document = self._context.document()
+        if document is None:
+            return
+        if (
+            not source_definition.input_structure_ids
+            or self._context.definition_output_directory(source_definition) is None
+        ):
+            self.remove_key_from_definition(source_definition, key)
+            return
+        for definition in self.definitions():
+            if sweep_definition_context_matches(document, definition, source_definition):
+                self.remove_key_from_definition(definition, key)
+
+    def _prompt_removal_file_disposition(
+        self, key: Any, directory: Path, *, include_apply_all: bool
+    ) -> str | None:
+        return self._deps.prompt_job_file_disposition(
+            title=f"Remove {self.row_noun} with files",
+            text=(
+                f"{self.row_noun.capitalize()} {self.key_codec.describe(key)} "
+                f"has associated files in {directory.name}."
+            ),
+            keep_text=f"or Cancel to keep the {self.row_noun} entry.",
+            include_apply_all=include_apply_all,
+        )
 
     # --- view contract ---
 

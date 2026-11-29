@@ -212,13 +212,17 @@ A sweep's rows are restored when the project is reopened. Rows that use the
 default parameters keep their completed jobs across a reload, so adding a
 cutoff and running submits only the new row.
 
-Removing a row whose job is still queued or running cancels the job after a
-confirmation. Removing a cutoff whose job directory contains files also asks
+Removing a row removes its job from the project, on both pages. A job that is
+still queued or running is cancelled first, after a confirmation that says so.
+When the job's directory contains files, removing the cutoff or grid also asks
 what to do with them: ``Delete files`` deletes them, ``Move files`` (the
 default) moves them into a ``removed_from_workflow`` folder, and ``Cancel``
-keeps the cutoff. A folder another job also uses is not offered: the cutoff goes,
-the folder stays and a box says why. A folder that is a link, or is reached
-through one, is refused and the cutoff stays until the link is removed.
+keeps the row and its job. A row without a job, or whose job has no files,
+goes with no question. A folder another job also uses is not offered: the row
+goes, the folder stays and a box says why. A folder that is a link, or is
+reached through one, is refused and the row stays until the link is removed.
+Earlier configurations of the sweep on the same simulation cell lose the
+removed value too.
 
 Adding cutoffs
 ~~~~~~~~~~~~~~

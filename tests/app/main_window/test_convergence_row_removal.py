@@ -51,11 +51,10 @@ def _finished_page(window: MainWindow, tmp_path: Path, kind: str) -> tuple[Sweep
     return page, finish_sweep(window, page)
 
 
-def _job_folder(window: MainWindow, job: Job) -> Path:
-    """Write a file into ``job``'s folder and return the folder."""
+def _job_folder(window: MainWindow, page: SweepPage, job: Job) -> Path:
+    """Write a file into ``job``'s folder, under the sweep's output folder, and return it."""
 
-    folder = window._job_output_directory(job)
-    assert folder is not None
+    folder = window._document.project_root / "files" / page.controller.output_folder / job.label
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{job.label}.castep").write_text("done", encoding="utf-8")
     return folder
@@ -113,7 +112,7 @@ def test_a_finished_rows_files_are_asked_about_and_the_answer_is_done(
     document = main_window._document
     first, *rest = page.finished
     job = jobs[first]
-    folder = _job_folder(main_window, job)
+    folder = _job_folder(main_window, page, job)
     asked = _answer(monkeypatch, answer)
 
     click_remove(page, first)
@@ -141,7 +140,7 @@ def test_cancelling_the_file_question_keeps_the_row_its_job_and_its_files(
     document = main_window._document
     first = page.finished[0]
     job = jobs[first]
-    folder = _job_folder(main_window, job)
+    folder = _job_folder(main_window, page, job)
     definition = page.controller.active_definition()
     asked = _answer(monkeypatch, "cancel")
 

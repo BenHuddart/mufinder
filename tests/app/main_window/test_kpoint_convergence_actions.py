@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import mufinder.app.main_window as main_window_module
+from mufinder.app.convergence_adapter import convergence_job_name
 from mufinder.app.convergence_types import ConvergenceConfig
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import Structure
@@ -230,12 +231,8 @@ def test_main_window_submit_from_kpoint_dedupes_existing_ready_jobs(
     service.add_structure(doc, host)
     doc.project.host_structure_id = host.id
 
-    label_a = main_window_module.convergence_job_name(
-        "kconv", (2, 2, 2), sweep_parameter="kpoint_mp_grid"
-    )
-    label_b = main_window_module.convergence_job_name(
-        "kconv", (3, 3, 2), sweep_parameter="kpoint_mp_grid"
-    )
+    label_a = convergence_job_name("kconv", (2, 2, 2), sweep_parameter="kpoint_mp_grid")
+    label_b = convergence_job_name("kconv", (3, 3, 2), sweep_parameter="kpoint_mp_grid")
     job_a = service.add_job(
         doc,
         label=label_a,

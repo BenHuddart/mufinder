@@ -385,7 +385,7 @@ def test_cutoff_controller_remove_cutoff_deletes_an_emptied_definition(tmp_path:
     )
     document.ui_state[controller.active_key] = str(definition.id)
 
-    assert controller.remove_cutoff_from_definition(definition, 300.0) is True
+    assert controller.remove_key_from_definition(definition, 300.0) is True
 
     assert definition.parameters["job_ids_by_cutoff"] == {}
     assert definition.id not in document.calculations

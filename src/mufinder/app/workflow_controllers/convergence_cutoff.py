@@ -27,6 +27,7 @@ from mufinder.services.convergence_defaults import (
     store_convergence_overview_snapshot,
 )
 from mufinder.services.definition_mappings import remove_cutoff_from_definition
+from mufinder.services.job_file_cleanup import JobCleanupOutcome
 from mufinder.services.project_document import ProjectDocument
 
 from mufinder.app.convergence_types import (
@@ -54,7 +55,9 @@ class ConvergenceCutoffDeps:
     default changes; ``select_simulation_cell_in_editor`` opens the Supercell
     Editor for the sweep's stage and calls back with the cell picked there;
     ``refresh_jobs_table`` and ``refresh_journal_view`` refresh the job
-    dashboard and the journal after a configuration is stored.
+    dashboard and the journal after a configuration is stored;
+    ``prompt_job_file_disposition`` asks what to do with a removed row's files
+    and ``report_cleanup_outcome`` reports the removal in the status bar.
     """
 
     deserialize_convergence_config: Callable[[object], ConvergenceConfig | None]
@@ -67,6 +70,8 @@ class ConvergenceCutoffDeps:
     select_simulation_cell_in_editor: Callable[..., None]
     refresh_jobs_table: Callable[[], None]
     refresh_journal_view: Callable[[], None]
+    prompt_job_file_disposition: Callable[..., str | None]
+    report_cleanup_outcome: Callable[[str, JobCleanupOutcome], None]
 
 
 class ConvergenceCutoffController(SweepConvergenceController):
@@ -93,6 +98,8 @@ class ConvergenceCutoffController(SweepConvergenceController):
     job_noun = "cutoff"
     generated_jobs_name = "convergence"
     reuse_matching_definition = True
+    row_noun = "cutoff"
+    removed_entry_noun = ("convergence cutoff entry", "convergence cutoff entries")
 
     _deps: ConvergenceCutoffDeps
     _view: CutoffConvergenceWidget
@@ -156,10 +163,10 @@ class ConvergenceCutoffController(SweepConvergenceController):
             signatures[cutoff] = params
         return signatures
 
-    def remove_cutoff_from_definition(
-        self, definition: CalculationDefinition, cutoff: float
-    ) -> bool:
+    def remove_key_from_definition(self, definition: CalculationDefinition, cutoff: float) -> bool:
         """Drop ``cutoff`` from ``definition``; return whether the definition was deleted.
+
+        A definition left with no cutoff is deleted.
 
         See :func:`~mufinder.services.definition_mappings.remove_cutoff_from_definition`.
         """

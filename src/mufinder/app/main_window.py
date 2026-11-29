@@ -65,7 +65,6 @@ from mufinder.app.cluster_ui_utils import (
 )
 from mufinder.app.castep_setup_dialog import CastepSetupDialog
 from mufinder.app.keyword_catalog_guard import KeywordCatalogGuard
-from mufinder.app.convergence_adapter import convergence_job_name
 from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
 from mufinder.app.convergence_display import (
     format_cutoff_energy,
@@ -207,9 +206,6 @@ from mufinder.services.convergence_defaults import (
     store_convergence_overview_snapshot,
     validated_cutoff_overview_snapshot,
     validated_kpoint_overview_snapshot,
-)
-from mufinder.services.definition_mappings import (
-    sweep_definition_context_matches,
 )
 from mufinder.services.job_file_cleanup import (
     JobCleanupItem,
@@ -510,7 +506,7 @@ class MainWindow(QMainWindow):
         )
         self._connect_workflow_row_actions(self._convergence_view, self._convergence_controller)
         self._convergence_view.remove_cutoff_requested.connect(
-            self._on_remove_cutoffs_from_convergence
+            self._convergence_controller.remove_keys
         )
         self._kpoint_convergence_view = KPointConvergenceWidget()
         self._kpoint_convergence_view.configure_requested.connect(
@@ -548,7 +544,7 @@ class MainWindow(QMainWindow):
             self._kpoint_convergence_view, self._kpoint_convergence_controller
         )
         self._kpoint_convergence_view.remove_grid_requested.connect(
-            self._on_remove_grids_from_kpoint_convergence
+            self._kpoint_convergence_controller.remove_keys
         )
         self._pristine_relaxation_view = PristineRelaxationWidget()
         self._pristine_relaxation_view.configure_requested.connect(
@@ -2156,118 +2152,6 @@ class MainWindow(QMainWindow):
         )
         return energy_barriers_view
 
-    def _on_remove_cutoffs_from_convergence(self, cutoff_values: list[float]) -> None:
-        if not cutoff_values:
-            return
-
-        if self._document is None:
-            self._convergence_view.remove_cutoffs(cutoff_values)
-            return
-
-        plan = [self._convergence_cutoff_cleanup_item(float(cutoff)) for cutoff in cutoff_values]
-        multi = len(plan) > 1
-        outcome = self._job_file_cleanup.execute(
-            plan,
-            choose_disposition=lambda item: self._prompt_cutoff_file_disposition(
-                item.key[0],
-                item.directory,
-                include_apply_all=multi,
-            ),
-            stop_on_error=False,
-        )
-        for failure in outcome.failures:
-            QMessageBox.warning(
-                self,
-                "File cleanup failed",
-                f"Could not update files for cutoff {failure.item.key[0]:.8g} eV:\n{failure.reason}",
-            )
-
-        removed_cutoffs: list[float] = []
-        for item in outcome.cleaned:
-            cutoff, definition = item.key
-            if definition is not None:
-                self._remove_cutoff_from_equivalent_definitions(definition, cutoff)
-            removed_cutoffs.append(cutoff)
-
-        if removed_cutoffs:
-            self._convergence_view.remove_cutoffs(removed_cutoffs)
-            self._refresh_jobs_table()
-            self._convergence_controller.refresh_view()
-            removed_text = plural(
-                len(removed_cutoffs), "convergence cutoff entry", "convergence cutoff entries"
-            )
-            self._report_cleanup_outcome(f"Removed {removed_text}", outcome)
-
-    def _convergence_cutoff_cleanup_item(self, cutoff: float) -> JobCleanupItem:
-        """Return the clean-up item for one convergence cutoff.
-
-        Its directory is ``<definition output>/<job label>``, named after the
-        cutoff's job or, without one, after the label the sweep would give it;
-        archived files stay under the definition's output directory. ``key`` is
-        ``(cutoff, definition)``, so the cutoff can be dropped from the
-        definitions once its files are dealt with.
-        """
-
-        definition, config = self._convergence_controller.definition_for_sweep_key(cutoff)
-        job = (
-            self._convergence_controller.job_for_cutoff(definition, cutoff)
-            if definition is not None
-            else None
-        )
-
-        job_label = None
-        if job is not None:
-            job_label = job.label
-        elif config is not None:
-            job_label = convergence_job_name(
-                config.name_prefix,
-                cutoff,
-                sweep_parameter="cut_off_energy",
-            )
-
-        output_root = (
-            definition_output_directory(self._document, definition)
-            if definition is not None
-            else None
-        )
-        job_dir = output_root / job_label if output_root is not None and job_label else None
-        # The cutoff leaves every equivalent definition with this item, so a job one of
-        # them still binds (a reconfigured sweep's earlier run) gives up the folder too.
-        releases = (
-            frozenset(
-                other.id
-                for equivalent in self._convergence_controller.definitions()
-                if sweep_definition_context_matches(self._document, equivalent, definition)
-                and (other := self._convergence_controller.job_for_cutoff(equivalent, cutoff))
-                is not None
-            )
-            if definition is not None
-            else frozenset()
-        )
-        return JobCleanupItem(
-            label=job_label or f"{cutoff:.8g} eV",
-            jobs=(job,) if job is not None else (),
-            directory=job_dir if self._job_file_cleanup.directory_on_disk(job_dir) else None,
-            archive_root=output_root,
-            key=(cutoff, definition),
-            releases=releases,
-        )
-
-    def _remove_cutoff_from_equivalent_definitions(self, source_definition, cutoff: float) -> None:
-        if self._document is None:
-            return
-
-        if (
-            not source_definition.input_structure_ids
-            or definition_output_directory(self._document, source_definition) is None
-        ):
-            self._convergence_controller.remove_cutoff_from_definition(source_definition, cutoff)
-            return
-
-        for definition in self._convergence_controller.definitions():
-            if sweep_definition_context_matches(self._document, definition, source_definition):
-                self._convergence_controller.remove_cutoff_from_definition(definition, cutoff)
-
     def _run_blocking_file_op(self, op: Callable[[], object], *, description: str) -> object:
         """Run a blocking filesystem operation off the GUI thread.
 
@@ -2280,20 +2164,6 @@ class MainWindow(QMainWindow):
         """
 
         return run_blocking_call(self, op, title="Working on files", description=description)
-
-    def _prompt_cutoff_file_disposition(
-        self,
-        cutoff: float,
-        job_dir: Path,
-        *,
-        include_apply_all: bool = False,
-    ) -> str | None:
-        return self._jobs.prompt_job_file_disposition(
-            title="Remove cutoff with files",
-            text=f"Cutoff {cutoff:.8g} eV has associated files in {job_dir.name}.",
-            keep_text="or Cancel to keep the cutoff entry.",
-            include_apply_all=include_apply_all,
-        )
 
     def _refresh_views_after_job_reset(self) -> None:
         """Repaint every workflow table that can show a job just prepared to run again.
@@ -2431,6 +2301,12 @@ class MainWindow(QMainWindow):
             ),
             "refresh_jobs_table": lambda: self._refresh_jobs_table(),
             "refresh_journal_view": lambda: self._refresh_journal_view(),
+            "prompt_job_file_disposition": lambda **question: (
+                self._jobs.prompt_job_file_disposition(**question)
+            ),
+            "report_cleanup_outcome": lambda done, outcome: self._report_cleanup_outcome(
+                done, outcome
+            ),
         }
 
     def _run_convergence_examiner(
@@ -2920,16 +2796,6 @@ class MainWindow(QMainWindow):
         if self._document is None or self._shutting_down:
             return
         self._document.ui_state["kpoint_convergence_form"] = state
-        self._kpoint_convergence_controller.refresh_view()
-
-    def _on_remove_grids_from_kpoint_convergence(self, grids: list[tuple[int, int, int]]) -> None:
-        if self._document is None:
-            self._kpoint_convergence_view.remove_grids(grids)
-            return
-
-        self._kpoint_convergence_controller.remove_rows({self._grid_key(grid) for grid in grids})
-
-        self._kpoint_convergence_view.remove_grids(grids)
         self._kpoint_convergence_controller.refresh_view()
 
     def _project_defaults_strips(self) -> tuple[ProjectDefaultsStrip, ...]:
