@@ -256,7 +256,9 @@ Job tables and the dashboard
   part of a multi-row selection, after a prompt offering "all selected rows",
   "this row only" and "cancel". A control on a row outside the selection first
   moves the selection to that row and then acts on it alone. Inherently
-  single-row controls never prompt.
+  single-row controls never prompt. A row's Configure button is one of them:
+  it opens that row alone whatever is selected, and the selection is
+  configured together from ``Configure Selected Parameters…`` or the row menu.
 - Every action that removes, cancels, dismisses or deletes is confirmed
   before it takes effect, from every entry point, with the safe choice as the
   default. An action covering several operations at once (Delete on a mixed

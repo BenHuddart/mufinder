@@ -1471,7 +1471,7 @@ per charge state).
 
 The base owns the table and the shared cells (label, supercell, status,
 Configure, remove), row lookup, the selection and the row menu, the delete
-shortcuts, per-row Configure and remove targeting, removal with its
+shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
 confirmation, the parameter dialog, runtime refresh and the locked-row rule,
 config validation (empty and duplicate labels, then each row's parameters)
 and submission, the form-state plumbing (``_restoring_form`` clears the rows,
@@ -1514,7 +1514,7 @@ The base owns the key lookups (``selected_source_keys``, the key at a row,
 the keys at a set of rows), the run targeting (the selection, else every
 row), Configure Selected, the source table's row menu (Run, Cancel, Inspect,
 Configure, an optional Remove, then the widget's extra entries), the table fill with the per-status colour of the Status cell and
-any per-row Configure button with the shared targeting rule, and the
+any per-row Configure button, which opens its own row alone, and the
 action-state refresh that enables Configure Selected from the selection.
 
 A subclass declares its status and Configure columns (``None`` for a table
@@ -1558,7 +1558,7 @@ already through the shared ``GeneratorCountLabel``. Add starts from
 
 The base owns the simulation-cell picker, the table (key, status, total
 energy, max force, Configure, remove), the selection and row menu, the delete
-shortcuts, per-row Configure and remove targeting, removal with its
+shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
 confirmation (a row whose key does not parse, or that repeats a value an
 earlier row holds, is dropped in place without touching any job; the others
 are emitted on the widget's removal signal and removed through
@@ -2487,9 +2487,8 @@ opened through ``mufinder.app.workflow_dialogs``):
   including hidden ones and either/or pairs of which only one member matches
   the search.
 
-Configuring several rows at once (``Configure Selected Parameters…``, a
-row's ``Configure…`` button on a multi-row selection, or ``Configure…`` in
-the row menu) opens one parameter dialog for all of them:
+Configuring several rows at once (``Configure Selected Parameters…`` or
+``Configure…`` in the row menu) opens one parameter dialog for all of them:
 
 - A parameter the rows agree on is shown with that value. A parameter on which
   they differ is marked ``mixed``, and a note at the top of the dialog explains

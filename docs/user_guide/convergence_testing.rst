@@ -172,7 +172,8 @@ Sweep table (``Cutoff Sweep`` / ``K-Point Grid Sweep``)
       The largest force on any atom in the completed job.
    ``Parameters``
       ``Configure…``, or ``Configured…`` once the row has its own values
-      or has been submitted.
+      or has been submitted. It opens that row's parameters alone, whatever
+      is selected.
    (unlabelled)
       An ``x`` button that removes the row.
 Row controls

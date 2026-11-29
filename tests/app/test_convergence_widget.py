@@ -18,7 +18,9 @@ from PySide6.QtWidgets import (
 
 import mufinder.app.convergence_widget as convergence_widget_module
 import mufinder.app.sweep_convergence_widget as sweep_widget_module
-from tests.support.qt import open_and_take_focus
+from mufinder.app import selection_snapshot
+from tests.support.qt import open_and_take_focus, select_table_rows
+from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -1265,7 +1267,6 @@ def test_convergence_widget_project_xc_functional_keeps_configured_rows(qapp) ->
 def test_convergence_widget_remove_button_scope_prompt_does_not_cover_running_jobs(
     qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
 ) -> None:
-    from mufinder.app import selection_snapshot
     from mufinder.app.selection_snapshot import SelectionScope
 
     widget = CutoffConvergenceWidget()
@@ -1549,6 +1550,78 @@ def test_configure_selected_on_a_repeat_only_says_so(
 
     assert opened == []
     assert told == [widget._REPEATED_VALUE_MESSAGE[0]]
+
+
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_a_selected_repeats_row_configure_says_so_without_asking(
+    qapp, widget_type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The repeat's own Configure refuses as before, even with the whole
+    # sweep selected, and asks nothing about the selection.
+    widget = _sweep_with_repeat(widget_type)
+    opened: list[object] = []
+    told: list[str] = []
+    asked: list[object] = []
+    monkeypatch.setattr(
+        sweep_widget_module,
+        "run_row_parameter_dialog",
+        lambda request, parent=None: opened.append(request),
+    )
+    monkeypatch.setattr(
+        sweep_widget_module.QMessageBox,
+        "information",
+        lambda _parent, title, _text: told.append(title),
+    )
+    monkeypatch.setattr(selection_snapshot, "ask_selection_scope", lambda *a: asked.append(a))
+    widget.show()
+    select_table_rows(widget._table, (0, 1, 2))
+
+    QTest.mouseClick(
+        widget._table.cellWidget(2, widget._CONFIGURE_COLUMN), Qt.MouseButton.LeftButton
+    )
+
+    assert told == [widget._REPEATED_VALUE_MESSAGE[0]]
+    assert opened == [] and asked == []
+    widget.close()
+
+
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_sweep_row_configure_opens_its_row_only(
+    qapp, widget_type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A row's Configure opens that row alone, without asking, whatever is
+    # selected; Configure Selected and the row menu open the selection, and the
+    # row's remove button still asks.
+    widget = widget_type()
+    keys = (
+        (300.0, 360.0, 420.0)
+        if widget_type is CutoffConvergenceWidget
+        else (
+            (2, 2, 2),
+            (3, 3, 3),
+            (4, 4, 4),
+        )
+    )
+    for key in keys:
+        widget._add_row(key)
+    opened: list[set] = []
+    monkeypatch.setattr(
+        sweep_widget_module,
+        "run_row_parameter_dialog",
+        lambda request, parent=None: opened.append(set(request.row_values)),
+    )
+    widget.show()
+
+    check_row_configure_targets(
+        monkeypatch,
+        widget._table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        remove_column=widget._REMOVE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        opened=opened,
+        key_at_row=lambda row: widget._key_at_row(row, strict=False),
+    )
+    widget.close()
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])

@@ -31,6 +31,9 @@ from mufinder.app.workflow_table_utils import EXPORT_RELAXED_STRUCTURE_ACTION_TE
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
+from mufinder.app import workflow_row_widget as workflow_row_widget_module
+from tests.support.qt import select_table_rows
+from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -739,18 +742,6 @@ def _stage_muon_rows(widget: MuonRelaxationWidget, count: int) -> None:
     )
 
 
-def _select_muon_rows(widget: MuonRelaxationWidget, rows: tuple[int, ...]) -> None:
-    table = widget._active_table()
-    selection = table.selectionModel()
-    assert selection is not None
-    selection.clearSelection()
-    for row in rows:
-        selection.select(
-            table.model().index(row, 0),
-            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-        )
-
-
 def test_muon_relaxation_batch_configure_button_tracks_selection(qapp) -> None:
     widget = MuonRelaxationWidget()
     _stage_muon_rows(widget, 2)
@@ -759,7 +750,7 @@ def test_muon_relaxation_batch_configure_button_tracks_selection(qapp) -> None:
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is False
 
-    _select_muon_rows(widget, (0, 1))
+    select_table_rows(widget._active_table(), (0, 1))
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is True
 
@@ -792,7 +783,7 @@ def test_muon_relaxation_batch_configure_applies_to_all_selected_rows(qapp, monk
         lambda _self: (),
     )
 
-    _select_muon_rows(widget, (0, 2))
+    select_table_rows(widget._active_table(), (0, 2))
     widget._configure_selected_rows()
 
     assert widget._row_parameter_values[first_id]["max_scf_cycles"] == 88
@@ -824,40 +815,31 @@ def test_muon_relaxation_batch_configure_empty_selection_shows_info(qapp, monkey
     assert opened == []
 
 
-def test_muon_relaxation_configure_uses_selection_snapshot_not_collapsed(qapp, monkeypatch) -> None:
-    # The per-row Configure button snapshots the selection so a platform
-    # focus-collapse to the clicked row does not shrink a multi-row batch.
-    from PySide6.QtWidgets import QPushButton as _QPushButton
-
-    from mufinder.app.selection_snapshot import SelectionSnapshotPushButton
-
+def test_muon_relaxation_row_configure_opens_its_row_only(qapp, monkeypatch) -> None:
+    # A row's Configure opens that row alone, without asking, whatever is
+    # selected; Configure Selected and the row menu open the selection, and the
+    # row's remove button still asks.
     widget = MuonRelaxationWidget()
-    _stage_muon_rows(widget, 2)
-    first_id = widget._row_id_at(0)
-    second_id = widget._row_id_at(1)
-    assert first_id is not None and second_id is not None
-
-    captured: list[tuple[int, ...]] = []
+    _stage_muon_rows(widget, 3)
+    opened: list[set] = []
     monkeypatch.setattr(
-        MuonRelaxationWidget,
-        "_open_parameter_dialog",
-        lambda _self, ids: captured.append(ids),
+        workflow_row_widget_module,
+        "run_row_parameter_dialog",
+        lambda request, parent=None: opened.append(set(request.row_values)),
     )
-    monkeypatch.setattr(
-        selection_snapshot_module,
-        "ask_selection_scope",
-        lambda *_args, **_kwargs: SelectionScope.ALL_SELECTED,
+    widget.show()
+    table = widget._active_table()
+
+    check_row_configure_targets(
+        monkeypatch,
+        table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        remove_column=widget._REMOVE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        opened=opened,
+        key_at_row=widget._row_id_at,
     )
-
-    _select_muon_rows(widget, (0, 1))
-    configure_button = widget._active_table().cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(configure_button, SelectionSnapshotPushButton)
-    assert isinstance(configure_button, _QPushButton)
-    configure_button.selection_snapshot_rows = (0, 1)
-    configure_button.clicked.emit()
-
-    assert captured, "per-row Configure did not open the dialog"
-    assert set(captured[0]) == {first_id, second_id}
+    widget.close()
 
 
 def test_muon_relaxation_batch_configure_does_not_swallow_delete_shortcut(qapp) -> None:
@@ -868,11 +850,11 @@ def test_muon_relaxation_batch_configure_does_not_swallow_delete_shortcut(qapp) 
     removed: list[list[str]] = []
     widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
 
-    _select_muon_rows(widget, (0,))
+    select_table_rows(widget._active_table(), (0,))
     widget._delete_shortcut.activated.emit()
     assert removed and widget._table.rowCount() == 1
 
-    _select_muon_rows(widget, (0,))
+    select_table_rows(widget._active_table(), (0,))
     widget._backspace_shortcut.activated.emit()
     assert widget._table.rowCount() == 0
 
@@ -1108,7 +1090,7 @@ def test_muon_relaxation_row_menu_cancel_emits_submission_keys(
 def test_muon_relaxation_shared_controls_follow_the_table_on_show(qapp) -> None:
     widget = MuonRelaxationWidget()
     _stage_muon_rows(widget, 2)
-    _select_muon_rows(widget, (0, 1))
+    select_table_rows(widget._active_table(), (0, 1))
     assert widget._selection_count_label.text() == "2 selected"
     assert widget._run_local_button.text() == "Run Selected Locally"
 

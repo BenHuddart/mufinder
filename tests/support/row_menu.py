@@ -104,7 +104,8 @@ class FakeMenu:
 def install_fake_menu(monkeypatch) -> type[FakeMenu]:
     """Patch the ``QMenu`` the shared row-menu helper uses."""
 
-    FakeMenu.instances = []
+    # Through monkeypatch, so the menus a test opened do not outlive it.
+    monkeypatch.setattr(FakeMenu, "instances", [])
     monkeypatch.setattr(workflow_table_utils, "QMenu", FakeMenu)
     return FakeMenu
 
