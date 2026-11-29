@@ -327,24 +327,32 @@ def test_the_file_question_for_several_rows_defaults_to_cancel(
     page, jobs = _finished_page(main_window, tmp_path, kind)
     first, second, *rest = page.finished
     folders = {key: _job_folder(main_window, page, jobs[key]) for key in (first, second)}
-    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _real_confirm_choice)
+    questions: list[str] = []
+
+    def _first_question_only(*args, **kwargs) -> str:
+        # Only the first question is shown; a second one means the first answer did
+        # not cover both rows, and it is recorded and answered Cancel unseen.
+        questions.append(args[1])
+        if len(questions) > 1:
+            return "cancel"
+        return _real_confirm_choice(*args, **kwargs)
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _first_question_only)
     table = page.view._table
     assert main_window.show_page(f"convergence_{kind}")
-    open_and_take_focus(main_window)
     try:
+        open_and_take_focus(main_window)
         table.setFocus()
         select_table_rows(table, page.view._rows_for_keys((first, second)))
 
         # One answer covers both rows: Delete all and Move all answer for the second
         # too, and Cancel at the first keeps it and every row after it.
         seen = answer_next_message_box(**answer)
-        # A second question means the first answer did not cover both rows.
-        later = answer_next_message_box(key=Qt.Key.Key_Escape)
         QTest.keyClick(table, Qt.Key.Key_Delete)
     finally:
         main_window.hide()
 
-    assert "buttons" not in later
+    assert questions == [WORDING[kind]["title"]]
     assert sorted(seen["buttons"]) == [
         "Cancel",
         "Delete all",
