@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
+import math
 import re
-from typing import Generic, TypeAlias, TypeVar
+from typing import Any, Generic, TypeAlias, TypeVar
 from uuid import UUID
 
-from mufinder.science.kpoint_grids import format_kpoint_grid
+from mufinder.science.kpoint_grids import format_kpoint_grid, kpoint_count
 
 
 KPointGrid: TypeAlias = tuple[int, int, int]
@@ -37,6 +38,8 @@ class SweepKeyCodec(Generic[SweepKeyT]):
     describe: Callable[[SweepKeyT], str]
     #: The key's JSON form in the persisted form state.
     to_state: Callable[[SweepKeyT], object]
+    #: The value the table's rows are kept in order of, ascending.
+    order: Callable[[SweepKeyT], Any]
 
     def coerce(self, raw: object) -> SweepKeyT | None:
         """Return the key for ``raw``, or ``None`` when it is not one."""
@@ -85,12 +88,22 @@ def parse_grid_mapping_key(value: str) -> KPointGrid | None:
     return grid
 
 
+def normalize_cutoff(raw: object) -> float:
+    """Return ``raw`` as a finite cutoff in eV; ``nan`` and ``inf`` are not cutoffs."""
+
+    value = float(raw)  # type: ignore[arg-type]
+    if not math.isfinite(value):
+        raise ValueError("Cutoff energy must be a finite number.")
+    return value
+
+
 CUTOFF_KEY_CODEC: SweepKeyCodec[float] = SweepKeyCodec(
-    normalize=lambda raw: float(raw),  # type: ignore[arg-type]
-    parse=float,
+    normalize=normalize_cutoff,
+    parse=normalize_cutoff,
     format=lambda cutoff: f"{float(cutoff):.8g}",
     describe=lambda cutoff: f"{float(cutoff):.8g} eV",
     to_state=float,
+    order=float,
 )
 
 KPOINT_GRID_CODEC: SweepKeyCodec[KPointGrid] = SweepKeyCodec(
@@ -99,6 +112,8 @@ KPOINT_GRID_CODEC: SweepKeyCodec[KPointGrid] = SweepKeyCodec(
     format=format_kpoint_grid,
     describe=format_kpoint_grid,
     to_state=list,
+    # By the number of k-points, then by the grid itself.
+    order=lambda grid: (kpoint_count(grid), grid),
 )
 
 

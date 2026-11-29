@@ -174,7 +174,11 @@ def _supercell_editor(ctx):
 def _kpoint_spacing(ctx):
     from mufinder.app.kpoint_convergence_widget import KPointSpacingDialog
 
-    return KPointSpacingDialog({"spacing": 0.25, "replace_existing": True})
+    return KPointSpacingDialog(
+        {"spacing": 0.25},
+        lattice=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        listed=[(1, 1, 1)],
+    )
 
 
 def _kpoint_grid(ctx):
@@ -313,7 +317,7 @@ def _charge_state(ctx):
 def _cutoff_range(ctx):
     from mufinder.app.convergence_widget import CutoffRangeDialog
 
-    return CutoffRangeDialog({"start": 300.0, "stop": 360.0, "step": 30.0})
+    return CutoffRangeDialog({"start": 300.0, "stop": 360.0, "step": 30.0}, listed=[300.0])
 
 
 def _failed_job(ctx):

@@ -57,6 +57,17 @@ Compatibility ledger
        in when it restores its own plot; an overview snapshot gains it when a
        default is adopted again.
      - Read default. Keep while projects without the key may be loaded.
+   * - ``replace_existing`` in a convergence sweep's generator ``range``
+     - ``mufinder.app.sweep_convergence_widget`` (``_restore_range_state``;
+       ``ui_state["convergence_form"]`` and
+       ``ui_state["kpoint_convergence_form"]``)
+     - The generator dialogs have no option to replace the list, so a saved
+       flag, ticked or not, is ignored when the form state is restored and is
+       not written again; the generator only adds values not listed yet. The
+       dialog's other values (``start``, ``stop``, ``step``; ``spacing``) load
+       as before.
+     - Read and dropped; nothing to migrate. Keep the reader ignoring unknown
+       ``range`` keys while projects saved with the flag may be loaded.
    * - ``ConvergenceWidget``
      - ``mufinder.app.convergence_widget``
      - Import alias for ``CutoffConvergenceWidget``, also exported from

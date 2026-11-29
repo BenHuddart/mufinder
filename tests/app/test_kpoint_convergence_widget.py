@@ -5,12 +5,12 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QPushButton
+from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QPushButton
 
 import mufinder.app.kpoint_convergence_widget as kpoint_widget_module
 import mufinder.app.sweep_convergence_widget as sweep_widget_module
 from mufinder.app import workflow_table_utils
-from mufinder.app.convergence_types import SweepPointRunState
+from mufinder.app.convergence_types import KPOINT_GRID_CODEC, SweepPointRunState
 from mufinder.app.kpoint_convergence_widget import (
     KPointConvergenceWidget,
     KPointGridDialog,
@@ -50,14 +50,6 @@ def test_kpoint_widget_generates_grids_from_spacing(qapp, monkeypatch: pytest.Mo
         lambda _self: QDialog.DialogCode.Accepted,
     )
     monkeypatch.setattr(kpoint_widget_module.KPointSpacingDialog, "spacing", lambda _self: 0.1)
-    monkeypatch.setattr(
-        kpoint_widget_module.KPointSpacingDialog, "replace_existing", lambda _self: True
-    )
-    monkeypatch.setattr(
-        kpoint_widget_module.KPointSpacingDialog,
-        "defaults_state",
-        lambda _self: {"spacing": 0.1, "replace_existing": True},
-    )
 
     widget._open_generator_dialog()
 
@@ -89,6 +81,7 @@ def test_kpoint_widget_defaults_include_generate_symmetry(qapp) -> None:
 
 def test_kpoint_widget_warns_when_cell_changes_after_generation(qapp) -> None:
     widget = KPointConvergenceWidget()
+    widget._add_row((2, 2, 2))
     widget.set_generation_context(
         structure_id="a",
         lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
@@ -101,6 +94,10 @@ def test_kpoint_widget_warns_when_cell_changes_after_generation(qapp) -> None:
     )
 
     assert widget._warning_label.isHidden() is False
+    assert widget._warning_label.text() == (
+        "K-point grids were generated for a different simulation cell. Remove the old grids "
+        "and generate them again before running new jobs."
+    )
 
 
 def test_kpoint_widget_updates_runtime_and_examine_enablement(qapp) -> None:
@@ -119,11 +116,75 @@ def test_kpoint_widget_updates_runtime_and_examine_enablement(qapp) -> None:
 
 
 def test_kpoint_spacing_dialog_round_trip_state(qapp) -> None:
-    dialog = KPointSpacingDialog({"spacing": 0.25, "replace_existing": True})
+    dialog = KPointSpacingDialog({"spacing": 0.25})
 
     assert dialog.spacing() == pytest.approx(0.25)
-    assert dialog.replace_existing() is True
-    assert dialog.defaults_state() == {"spacing": pytest.approx(0.25), "replace_existing": True}
+    assert dialog.defaults_state() == {"spacing": pytest.approx(0.25)}
+
+
+_LATTICE = [[4.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]]
+# The grids the generator lists for _LATTICE down to a spacing of 0.1 1/Ang.
+_GRIDS_AT_0_1 = [(1, 1, 1), (2, 1, 1), (2, 2, 1), (3, 2, 2)]
+
+
+def test_kpoint_spacing_dialog_has_no_replace_box(qapp) -> None:
+    dialog = KPointSpacingDialog({"spacing": 0.1}, lattice=_LATTICE)
+
+    assert dialog.findChildren(QCheckBox) == []
+
+
+@pytest.mark.parametrize(
+    ("listed", "expected"),
+    [
+        ((), "Adds 4 grids."),
+        (((2, 1, 1), (5, 5, 5)), "Adds 3 grids; 1 is already listed."),
+        (((1, 1, 1), (2, 1, 1), (2, 2, 1)), "Adds 1 grid; 3 are already listed."),
+        (tuple(_GRIDS_AT_0_1), "Adds nothing: 4 grids are already listed."),
+    ],
+)
+def test_kpoint_spacing_dialog_counts_new_and_listed_grids(qapp, listed, expected) -> None:
+    dialog = KPointSpacingDialog({"spacing": 0.1}, lattice=_LATTICE, listed=listed)
+
+    assert dialog._count.text() == expected
+    assert dialog._count.accessibleName() == expected
+    assert not dialog._count.isHidden()
+
+
+def test_kpoint_spacing_dialog_count_follows_the_spacing(qapp) -> None:
+    dialog = KPointSpacingDialog({"spacing": 0.1}, lattice=_LATTICE, listed=_GRIDS_AT_0_1)
+
+    dialog._spacing.setText("0.5")
+    assert dialog._count.text() == "Adds nothing: 1 grid is already listed."
+
+    dialog._spacing.setText("0.05")
+    assert dialog._count.text().startswith("Adds ")
+    assert dialog._count.text().endswith("; 4 are already listed.")
+
+
+def test_kpoint_spacing_dialog_without_a_cell_hides_the_count(qapp) -> None:
+    dialog = KPointSpacingDialog({"spacing": 0.1})
+
+    assert dialog._count.isHidden()
+
+
+def test_kpoint_widget_generator_counts_the_listed_grids(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = KPointConvergenceWidget()
+    widget.set_generation_context(structure_id="host", lattice_vectors=_LATTICE)
+    widget.set_form_state({"range": {"spacing": 0.1}, "kpoint_grids": [[2, 2, 1], [6, 6, 6]]})
+    counts: list[str] = []
+
+    def _exec(dialog) -> QDialog.DialogCode:
+        counts.append(dialog._count.text())
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(kpoint_widget_module.KPointSpacingDialog, "exec", _exec)
+
+    widget._open_generator_dialog()
+
+    assert counts == ["Adds 3 grids; 1 is already listed."]
+    assert _table_grids(widget) == [*_GRIDS_AT_0_1, (6, 6, 6)]
 
 
 def test_kpoint_spacing_default_is_0_04(qapp) -> None:
@@ -141,7 +202,7 @@ def test_kpoint_spacing_default_is_0_04(qapp) -> None:
 def test_kpoint_spacing_saved_in_a_project_outlives_the_default(qapp) -> None:
     widget = KPointConvergenceWidget()
 
-    widget.set_form_state({"range": {"spacing": 0.02, "replace_existing": False}})
+    widget.set_form_state({"range": {"spacing": 0.02}})
 
     assert widget.collect_state()["range"]["spacing"] == pytest.approx(0.02)
 
@@ -183,8 +244,10 @@ def test_kpoint_widget_open_add_grid_dialog_adds_row_on_accept(
         ([], (1, 1, 1)),
         ([(1, 1, 1)], (2, 2, 2)),
         ([(3, 3, 4)], (4, 4, 5)),
-        # The last row is not the largest: step past grids already listed.
+        # Added out of order: the next grid up from the largest.
         ([(3, 3, 3), (4, 4, 4), (2, 2, 2)], (5, 5, 5)),
+        # The largest by k-point count, not by its first axis.
+        ([(4, 1, 1), (2, 2, 2)], (3, 3, 3)),
         ([(1, 1, 1), (1, 1, 1)], (2, 2, 2)),
     ],
 )
@@ -201,7 +264,7 @@ def test_add_grid_dialog_prefills_the_next_unlisted_grid_up(
 
     widget._on_add_clicked()
 
-    assert _table_grids(widget) == [*listed, expected]
+    assert _table_grids(widget) == sorted([*listed, expected], key=KPOINT_GRID_CODEC.order)
 
 
 def test_add_grid_dialog_accepted_unedited_leaves_the_sweep_runnable(
@@ -349,11 +412,11 @@ def test_kpoint_widget_open_spacing_dialog_handles_reject_and_generation_error(
     monkeypatch.setattr(
         kpoint_widget_module.KPointSpacingDialog,
         "defaults_state",
-        lambda _self: {"spacing": 0.2, "replace_existing": True},
+        lambda _self: {"spacing": 0.2},
     )
 
     widget._open_generator_dialog()
-    assert widget._range_state == {"spacing": 0.2, "replace_existing": True}
+    assert widget._range_state == {"spacing": 0.2}
 
     monkeypatch.setattr(
         kpoint_widget_module.KPointSpacingDialog,
@@ -361,9 +424,6 @@ def test_kpoint_widget_open_spacing_dialog_handles_reject_and_generation_error(
         lambda _self: QDialog.DialogCode.Accepted,
     )
     monkeypatch.setattr(kpoint_widget_module.KPointSpacingDialog, "spacing", lambda _self: 0.2)
-    monkeypatch.setattr(
-        kpoint_widget_module.KPointSpacingDialog, "replace_existing", lambda _self: True
-    )
     monkeypatch.setattr(
         kpoint_widget_module,
         "generate_kpoint_grids",
@@ -398,14 +458,6 @@ def test_kpoint_widget_open_spacing_dialog_merges_existing_grids(
         lambda _self: QDialog.DialogCode.Accepted,
     )
     monkeypatch.setattr(kpoint_widget_module.KPointSpacingDialog, "spacing", lambda _self: 0.15)
-    monkeypatch.setattr(
-        kpoint_widget_module.KPointSpacingDialog, "replace_existing", lambda _self: False
-    )
-    monkeypatch.setattr(
-        kpoint_widget_module.KPointSpacingDialog,
-        "defaults_state",
-        lambda _self: {"spacing": 0.15, "replace_existing": False},
-    )
     monkeypatch.setattr(
         kpoint_widget_module,
         "generate_kpoint_grids",
@@ -768,7 +820,7 @@ def test_kpoint_widget_set_form_state_restores_structured_values(qapp) -> None:
     widget = KPointConvergenceWidget()
     state = {
         "name_prefix": "kconv",
-        "range": {"spacing": 0.2, "replace_existing": True},
+        "range": {"spacing": 0.2},
         "kpoint_grids": [[2, 2, 2]],
         "kpoint_parameter_rows": [
             {
@@ -996,3 +1048,108 @@ def test_kpoint_widget_empty_form_state_forgets_the_generation_cell(qapp) -> Non
     assert state["kpoint_grids"] == []
     assert state["generated_for_cell_id"] is None
     assert state["generated_for_lattice"] is None
+
+
+@pytest.mark.parametrize("text", ["0.0", "", "20"])
+def test_kpoint_spacing_count_reads_the_spacing_as_typed(qapp, text: str) -> None:
+    dialog = KPointSpacingDialog({"spacing": 0.1}, lattice=_LATTICE)
+
+    dialog._spacing.setText(text)
+
+    assert dialog._count.text() == "Type a minimum spacing between 0.001 and 10 Å⁻¹."
+
+
+def test_kpoint_spacing_count_is_not_listed_for_a_very_fine_grid(qapp) -> None:
+    # A very short axis: at 0.001 1/Ang its grid has thousands of k-points.
+    dialog = KPointSpacingDialog(
+        {"spacing": 0.001}, lattice=[[0.05, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    )
+
+    assert dialog._count.text().endswith(": too many to count here.")
+
+
+def _generate_at(widget: KPointConvergenceWidget, monkeypatch, spacing: float) -> None:
+    monkeypatch.setattr(
+        kpoint_widget_module.KPointSpacingDialog, "exec", lambda _self: QDialog.DialogCode.Accepted
+    )
+    monkeypatch.setattr(kpoint_widget_module.KPointSpacingDialog, "spacing", lambda _self: spacing)
+    widget._open_generator_dialog()
+
+
+def test_the_cell_warning_stays_while_grids_for_the_old_cell_are_listed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = KPointConvergenceWidget()
+    widget.set_generation_context(structure_id="a", lattice_vectors=_LATTICE)
+    _generate_at(widget, monkeypatch, 0.1)
+    other = [[8.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]]
+    widget.set_generation_context(structure_id="b", lattice_vectors=other)
+    assert not widget._warning_label.isHidden()
+
+    _generate_at(widget, monkeypatch, 0.1)
+
+    assert not widget._warning_label.isHidden()
+    assert widget.collect_state()["generated_for_cell_id"] == "a"
+
+    widget.remove_keys(widget._collect_keys(strict=False))
+    _generate_at(widget, monkeypatch, 0.1)
+
+    assert widget._warning_label.isHidden()
+    assert widget.collect_state()["generated_for_cell_id"] == "b"
+
+
+@pytest.mark.parametrize("text", ["", "0.0", "20"])
+def test_kpoint_spacing_dialog_ok_refuses_a_spacing_out_of_range(
+    qapp, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    dialog = KPointSpacingDialog({"spacing": 0.1}, lattice=_LATTICE)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        kpoint_widget_module.QMessageBox,
+        "warning",
+        lambda _parent, _title, message: warnings.append(message),
+    )
+    dialog._spacing.setText(text)
+
+    dialog._buttons.button(QDialogButtonBox.StandardButton.Ok).click()
+
+    assert warnings == ["Type a minimum spacing between 0.001 and 10 Å⁻¹."]
+    assert dialog.result() != QDialog.DialogCode.Accepted
+
+
+def test_the_cell_warning_hides_while_no_grids_are_listed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = KPointConvergenceWidget()
+    widget.set_generation_context(structure_id="a", lattice_vectors=_LATTICE)
+    _generate_at(widget, monkeypatch, 0.1)
+    other = [[8.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]]
+    widget.set_generation_context(structure_id="b", lattice_vectors=other)
+    assert not widget._warning_label.isHidden()
+
+    widget.remove_keys(widget._collect_keys(strict=False))
+
+    assert widget._table.rowCount() == 0
+    assert widget._warning_label.isHidden()
+
+    restored = KPointConvergenceWidget()
+    restored.set_generation_context(structure_id="b", lattice_vectors=other)
+    restored.set_form_state(widget.collect_state())
+
+    assert restored._warning_label.isHidden()
+
+
+def test_removing_every_grid_forgets_the_cell_they_were_generated_for(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = KPointConvergenceWidget()
+    widget.set_generation_context(structure_id="a", lattice_vectors=_LATTICE)
+    _generate_at(widget, monkeypatch, 0.1)
+    other = [[8.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]]
+    widget.set_generation_context(structure_id="b", lattice_vectors=other)
+
+    widget.remove_keys(widget._collect_keys(strict=False))
+    widget._add_row((2, 2, 2))
+
+    assert widget._warning_label.isHidden()
+    assert widget.collect_state()["generated_for_cell_id"] is None

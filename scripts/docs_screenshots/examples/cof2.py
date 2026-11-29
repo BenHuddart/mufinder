@@ -995,6 +995,24 @@ def open_cutoff_parameters(window: MainWindow) -> None:
     view._table.cellWidget(CUTOFFS_EV.index(500.0), view._CONFIGURE_COLUMN).click()
 
 
+def open_cutoff_range(window: MainWindow) -> None:
+    """Click ``Generate From Range…`` on the cutoff sweep, which lists six cutoffs."""
+
+    window._convergence_view._generate_button.click()
+
+
+def open_kpoint_spacing(window: MainWindow) -> None:
+    """Click ``Generate From Spacing…`` on the k-point sweep."""
+
+    window._kpoint_convergence_view._generate_button.click()
+
+
+def ask_for_finer_grids(dialog: QWidget) -> None:
+    """Type a spacing finer than the listed grids', so some grids are new."""
+
+    dialog._spacing.setText("0.03")
+
+
 def collapse_job_dashboard(window: MainWindow) -> None:
     """Collapse the Job Dashboard to its header strip, without remembering it for later scenes."""
 
@@ -1298,6 +1316,16 @@ SCENES: dict[str, Scene] = {
     ),
     "kpoint_convergence_page": Scene(
         fixture_project, "convergence_kpoint", Page("_kpoint_convergence_view", (1100, 820))
+    ),
+    "cutoff_range_dialog": Scene(
+        fixture_project,
+        "convergence_cutoff",
+        Dialog(open_cutoff_range, kind="CutoffRangeDialog", prepare=focus_default_button),
+    ),
+    "kpoint_spacing_dialog": Scene(
+        fixture_project,
+        "convergence_kpoint",
+        Dialog(open_kpoint_spacing, kind="KPointSpacingDialog", prepare=ask_for_finer_grids),
     ),
     "parameter_dialog": Scene(
         fixture_project,

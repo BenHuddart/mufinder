@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -22,11 +21,20 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.convergence_types import KPOINT_GRID_CODEC, KPointGrid
 from mufinder.app.decimal_input import DecimalLineEdit
-from mufinder.app.sweep_convergence_widget import SweepConvergenceWidget
+from mufinder.app.sweep_convergence_widget import GeneratorCountLabel, SweepConvergenceWidget
 from mufinder.castep_io.types import ValueWithUnit
-from mufinder.science.kpoint_grids import generate_kpoint_grids, lattice_matches
+from mufinder.science.kpoint_grids import (
+    format_kpoint_grid,
+    generate_kpoint_grids,
+    grid_from_spacing,
+    lattice_matches,
+)
 
 _DEFAULT_KPOINT_SPACING = 0.04
+# The count line lists the grids on every keystroke; past this many k-points
+# along one axis it says so instead.
+_COUNTED_AXIS_LIMIT = 1000
+_SPACING_RANGE_MESSAGE = "Type a minimum spacing between 0.001 and 10 Å⁻¹."
 _FIRST_GRID: KPointGrid = (1, 1, 1)
 
 
@@ -35,17 +43,26 @@ def _grid_up(grid: KPointGrid) -> KPointGrid:
 
 
 class KPointSpacingDialog(QDialog):
-    """Dialog for generating Monkhorst-Pack grids from a spacing target."""
+    """Dialog for generating Monkhorst-Pack grids from a spacing target.
+
+    Given the cell's ``lattice`` and the ``listed`` grids, a line under the
+    field says how many of the grids for the typed spacing are new and how many
+    are listed already; without a lattice the line is hidden.
+    """
 
     def __init__(
-        self, defaults: Mapping[str, object] | None = None, parent: QWidget | None = None
+        self,
+        defaults: Mapping[str, object] | None = None,
+        parent: QWidget | None = None,
+        *,
+        lattice: Sequence[Sequence[float]] | None = None,
+        listed: Iterable[KPointGrid] = (),
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Generate K-Point Grids")
 
         defaults = defaults or {}
         spacing = float(defaults.get("spacing", _DEFAULT_KPOINT_SPACING))
-        replace_existing = bool(defaults.get("replace_existing", False))
 
         self._spacing = DecimalLineEdit(self)
         self._spacing.setDecimals(4)
@@ -58,8 +75,8 @@ class KPointSpacingDialog(QDialog):
             "(1, 1, 1) up to the grid CASTEP would produce at this spacing."
         )
 
-        self._replace_existing = QCheckBox("Replace existing grid list", self)
-        self._replace_existing.setChecked(replace_existing)
+        self._count = GeneratorCountLabel(("grid", "grids"), listed, self)
+        self._count.setVisible(lattice is not None)
 
         self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
@@ -70,23 +87,53 @@ class KPointSpacingDialog(QDialog):
         form = QFormLayout()
         form.addRow("Minimum spacing (1/Ang)", self._spacing)
         layout.addLayout(form)
-        layout.addWidget(self._replace_existing)
+        layout.addWidget(self._count)
         layout.addWidget(self._buttons)
 
-        self._buttons.accepted.connect(self.accept)
+        self._buttons.accepted.connect(self._accept_typed_spacing)
         self._buttons.rejected.connect(self.reject)
+        if lattice is not None:
+            self._count.follow((self._spacing,), lambda: self._typed_grids(lattice))
 
     def spacing(self) -> float:
         return float(self._spacing.value())
 
-    def replace_existing(self) -> bool:
-        return self._replace_existing.isChecked()
-
     def defaults_state(self) -> dict[str, object]:
-        return {
-            "spacing": float(self._spacing.value()),
-            "replace_existing": self._replace_existing.isChecked(),
-        }
+        return {"spacing": float(self._spacing.value())}
+
+    def _typed_spacing(self) -> float | None:
+        """The spacing as typed, or ``None`` when it is not a number in range."""
+
+        try:
+            typed = float(self._spacing.text().strip())
+        except ValueError:
+            return None
+        if not self._spacing.minimum() <= typed <= self._spacing.maximum():
+            return None
+        return typed
+
+    def _accept_typed_spacing(self) -> None:
+        if self._typed_spacing() is None:
+            QMessageBox.warning(self, "Invalid spacing", _SPACING_RANGE_MESSAGE)
+            return
+        self.accept()
+
+    def _typed_grids(self, lattice: Sequence[Sequence[float]]) -> tuple[KPointGrid, ...]:
+        """The grids for the spacing as typed, for the count line.
+
+        Counted from the text itself, not the field's clamped value, so a
+        spacing still being typed is not counted as another one. Raises
+        ``ValueError`` for a spacing out of range, or one so fine that listing
+        its grids on every keystroke would stall the dialog.
+        """
+
+        typed = self._typed_spacing()
+        if typed is None:
+            raise ValueError(_SPACING_RANGE_MESSAGE)
+        largest = grid_from_spacing(lattice, typed)
+        if max(largest) > _COUNTED_AXIS_LIMIT:
+            raise ValueError(f"Grids up to {format_kpoint_grid(largest)}: too many to count here.")
+        return generate_kpoint_grids(lattice, typed)
 
 
 class KPointGridDialog(QDialog):
@@ -157,7 +204,7 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
     _ROWS_STATE_FIELD = "kpoint_parameter_rows"
     _ROW_KEY_FIELD = "grid"
     _NAME_PREFIX_DEFAULT = "kpoint_convergence"
-    _DEFAULT_RANGE_STATE = {"spacing": _DEFAULT_KPOINT_SPACING, "replace_existing": False}
+    _DEFAULT_RANGE_STATE = {"spacing": _DEFAULT_KPOINT_SPACING}
     _REMOVE_SIGNAL = "remove_grid_requested"
     _KEY_COLUMN_WIDTH = 128
 
@@ -200,6 +247,18 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         self._generation_lattice: list[list[float]] | None = None
         self._current_cell_id: str | None = None
         self._current_lattice: list[list[float]] | None = None
+        # The warning follows the rows: it hides while the table is empty.
+        model = self._table.model()
+        model.rowsInserted.connect(lambda *_: self._refresh_generation_warning())
+        model.rowsRemoved.connect(lambda *_: self._on_rows_removed())
+
+    def _on_rows_removed(self) -> None:
+        # With every grid gone nothing generated is listed, so the record goes
+        # too: grids added by hand next are not taken for another cell's.
+        if self._table.rowCount() == 0:
+            self._generation_cell_id = None
+            self._generation_lattice = None
+        self._refresh_generation_warning()
 
     # -- Sweep hooks -------------------------------------------------------------
 
@@ -217,33 +276,48 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         return grid
 
     def prompt_new_key(self) -> KPointGrid | None:
-        dialog = KPointGridDialog(grid=self.next_key(self._last_key()), parent=self)
+        dialog = KPointGridDialog(grid=self.next_key(self._highest_key()), parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
         return dialog.grid()
 
-    def generate_keys(self) -> tuple[tuple[KPointGrid, ...], bool] | None:
+    def generate_keys(self) -> tuple[KPointGrid, ...] | None:
         if self._current_lattice is None:
             QMessageBox.warning(
                 self, "No simulation cell", "Select or create a simulation cell first."
             )
             return None
 
-        dialog = KPointSpacingDialog(self._range_state, self)
+        dialog = KPointSpacingDialog(
+            self._range_state,
+            self,
+            lattice=self._current_lattice,
+            listed=self._listed_as_shown(),
+        )
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         self._range_state = dialog.defaults_state()
+        spacing = dialog.spacing()
+        dialog.deleteLater()
         if not accepted:
             return None
         try:
-            generated = generate_kpoint_grids(self._current_lattice, dialog.spacing())
+            generated = generate_kpoint_grids(self._current_lattice, spacing)
         except ValueError as exc:
             QMessageBox.warning(self, "Grid generation failed", str(exc))
             return None
 
-        self._generation_cell_id = self._current_cell_id
-        self._generation_lattice = [list(row) for row in self._current_lattice]
+        # The list is recorded as generated for this cell only when it holds no
+        # grids generated for another one: those stay listed, so the warning
+        # stays until they are removed and the grids are generated again.
+        if (
+            self._generation_lattice is None
+            or lattice_matches(self._generation_lattice, self._current_lattice)
+            or not self._collect_keys(strict=False)
+        ):
+            self._generation_cell_id = self._current_cell_id
+            self._generation_lattice = [list(row) for row in self._current_lattice]
         self._refresh_generation_warning()
-        return generated, dialog.replace_existing()
+        return generated
 
     def remove_grids(self, grids: Sequence[KPointGrid]) -> None:
         """Remove the first row for each of ``grids`` (see :meth:`remove_keys`)."""
@@ -287,7 +361,12 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         self._refresh_generation_warning()
 
     def _refresh_generation_warning(self) -> None:
-        if self._generation_lattice is None or self._current_lattice is None:
+        # With no grids listed there is nothing to warn about.
+        if (
+            self._table.rowCount() == 0
+            or self._generation_lattice is None
+            or self._current_lattice is None
+        ):
             self._warning_label.hide()
             return
         if lattice_matches(self._generation_lattice, self._current_lattice):
@@ -295,7 +374,8 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
             return
 
         self._warning_label.setText(
-            "K-point grids were generated for a different simulation cell. Regenerate grids before running new jobs."
+            "K-point grids were generated for a different simulation cell. Remove the old "
+            "grids and generate them again before running new jobs."
         )
         self._warning_label.show()
 

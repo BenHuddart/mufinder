@@ -57,8 +57,8 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
    supercell.
 2. **List the cutoffs.** Click ``Generate From Range…`` and set
    ``Start (eV)``, ``Stop (eV)``, and ``Step (eV)`` (300, 1400, and 100 eV by
-   default), or click ``Add Cutoff`` to add rows one at a time. Double-click a
-   value to edit it.
+   default), or click ``Add Cutoff`` to add rows one at a time. The rows are
+   kept in order of cutoff. Double-click a value to edit it.
 3. **Check the parameters.** Select the rows and click ``Configure Selected
    Parameters…``, or click one row's ``Configure…`` button. The defaults
    are listed in `Parameter dialogs`_. Tick ``Calculate Stress`` if you want
@@ -157,7 +157,8 @@ The sweep pages
    ``Single unit cell`` itself. The cell is fixed for a job when the job is
    defined; changing the selection later does not change jobs already defined.
 Sweep table (``Cutoff Sweep`` / ``K-Point Grid Sweep``)
-   One row per sweep point:
+   One row per sweep point, in order of sweep value after each ``Add`` or
+   generator run that adds a row:
 
    ``Cutoff Energy (eV)`` / ``K-Point Grid``
       The swept value. Double-click to edit. A grid is written as
@@ -221,12 +222,28 @@ through one, is refused and the cutoff stays until the link is removed.
 Adding cutoffs
 ~~~~~~~~~~~~~~
 
-``Add Cutoff`` adds 300 eV to an empty table, otherwise the last row's value
+.. figure:: ../_generated/screenshots/cutoff_range_dialog.webp
+   :alt: The Generate Cutoffs From Range dialog over the CoF2 cutoff sweep,
+         saying it adds 6 cutoffs and 6 are already listed.
+
+   ``Generate Cutoffs From Range`` over the six cutoffs of the CoF₂ example.
+
+``Add Cutoff`` adds 300 eV to an empty table, otherwise the highest cutoff
 plus 20 eV. ``Generate From Range…`` opens ``Generate Cutoffs From Range``,
 which adds every value from ``Start (eV)`` to ``Stop (eV)`` inclusive in steps
-of ``Step (eV)``. New values are appended to the list (values already present
-are not repeated) unless ``Replace existing cutoff list`` is ticked. The dialog
-remembers its last values.
+of ``Step (eV)`` that is not listed yet. A line under the fields says how many
+cutoffs that adds and how many of the range's values are already listed, and
+follows the fields as you type. The dialog remembers its last values.
+
+A generator never changes the rows already listed: their values, parameters
+and results stay as they are. To start a sweep again, select its rows and
+remove them (see `The sweep pages`_), then generate.
+
+After ``Add Cutoff`` or a generator that adds a value, the rows are put in order of cutoff, from
+lowest to highest, so a value below the listed ones goes to the top. A row
+whose value you edit in place stays where it is until the next ``Add Cutoff``
+or ``Generate From Range…``. A row whose value is not a number goes to the
+bottom.
 
 Generating k-point grids
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -238,8 +255,8 @@ Generating k-point grids
    Grids generated for CoF₂ with a minimum spacing of 0.04 1/Ang.
 
 ``Add Grid`` opens ``Add K-Point Grid``, pre-filled with the next grid up: one
-more k-point along each axis than the last row (``1 x 1 x 1`` when the last row
-holds no valid grid), stepping past any grid already listed. Edit the values for
+more k-point along each axis than the largest listed grid (``1 x 1 x 1`` when
+no row holds a valid grid), stepping past any grid already listed. Edit the values for
 an anisotropic step; ``Generate From Spacing…`` follows the cell's own spacing.
 
 ``Generate From Spacing…`` opens ``Generate K-Point Grids``. MuFinder walks
@@ -249,13 +266,35 @@ lattice of the selected simulation cell, and adds every distinct grid it passes
 through, from ``1 x 1 x 1`` up to the grid CASTEP would use at the minimum
 spacing. Every generated grid is therefore one CASTEP can produce from some
 ``KPOINT_MP_SPACING``. In an anisotropic cell each axis steps up at its own
-spacing, so the list can be longer than a simple ``n x n x n`` ramp. New grids
-are appended unless ``Replace existing grid list`` is ticked.
+spacing, so the list can be longer than a simple ``n x n x n`` ramp. Only the
+grids not listed yet are added, and a line under the field says how many that
+is and how many are already listed, following the spacing as you type.
+
+.. figure:: ../_generated/screenshots/kpoint_spacing_dialog.webp
+   :alt: The Generate K-Point Grids dialog over the CoF2 k-point sweep at a
+         minimum spacing of 0.03 1/Ang, saying how many grids it adds and how
+         many are already listed.
+
+   ``Generate K-Point Grids`` at 0.03 1/Ang over the grids listed for 0.04.
+
+As with cutoffs, a generator leaves the listed rows as they are, and after
+``Add Grid`` or a generator the rows are put in order: by the number of
+k-points (the product of the three integers), then by the grid itself, so
+``2 x 1 x 1`` comes before ``1 x 1 x 3``. An edited row stays where it is until
+the next ``Add Grid`` or ``Generate From Spacing…``.
 
 MuFinder records which cell the grids were generated for. If you then select a
 different simulation cell, the page shows *K-point grids were generated for a
-different simulation cell. Regenerate grids before running new jobs.* Generate
-the grids again with ``Replace existing grid list`` ticked.
+different simulation cell. Remove the old grids and generate them again before
+running new jobs.* Select the old grids, remove them, and click ``Generate From
+Spacing…`` again. Generating while grids for the other cell are still listed
+adds the missing grids but keeps the warning, since the old grids are still
+there. Removing every grid hides the warning and clears the record, and the next
+``Generate From Spacing…`` records the cell it generates for.
+
+The count line in ``Generate K-Point Grids`` follows the spacing as typed. A
+spacing outside 0.001 to 10 Å⁻¹, or one so fine that a grid would have more
+than 1000 k-points along an axis, shows a note instead of a count.
 
 Parameter dialogs
 ~~~~~~~~~~~~~~~~~
