@@ -1575,7 +1575,11 @@ buttons that find their row when clicked, so they act on the row they sit in
 after its value is edited, the parameter dialog, runtime refresh with the locked-row
 rule and the Examine button (enabled by two completed rows with energy and
 force), config validation (unparseable, empty and duplicate keys, then each
-row's parameters) and submission, and the form-state round trip. The
+row's parameters) and submission, and the form-state round trip. Run builds the
+sweep's ``ConvergenceConfig`` from each row's effective parameters through
+``shared_sweep_params`` (the values every row shares, with the workflow's task)
+and ``group_sweep_overrides`` (the rows that differ from those in the same way,
+grouped), both in ``mufinder.app.convergence_types``. The
 persisted form state keeps each sweep's own field names:
 ``ui_state["convergence_form"]`` holds ``cutoff_energies`` and
 ``cutoff_parameter_rows`` (each row's ``cutoff``), and

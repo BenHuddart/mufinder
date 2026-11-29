@@ -10,7 +10,9 @@ from mufinder.app.convergence_types import (
     CUTOFF_KEY_CODEC,
     KPOINT_GRID_CODEC,
     ConvergenceConfig,
+    group_sweep_overrides,
     parse_kpoint_grid,
+    shared_sweep_params,
 )
 
 
@@ -104,3 +106,42 @@ def test_convergence_config_holds_every_sweep_in_sweep_values() -> None:
 def test_convergence_config_rejects_an_unknown_sweep_parameter() -> None:
     with pytest.raises(ValueError, match="sweep_parameter"):
         ConvergenceConfig(sweep_parameter="smearing_width")
+
+
+def test_shared_sweep_params_keeps_common_values_and_adds_the_task() -> None:
+    shared = shared_sweep_params(
+        [
+            {"xc_functional": "PBE", "max_scf_cycles": 80},
+            {"xc_functional": "PBE", "max_scf_cycles": 120},
+        ],
+        defaults={"xc_functional": "LDA"},
+        workflow_stage="convergence_cutoff",
+    )
+
+    assert shared == {"xc_functional": "PBE", "task": "SINGLEPOINT"}
+
+
+def test_shared_sweep_params_with_no_points_is_the_defaults() -> None:
+    defaults = {"xc_functional": "LDA"}
+
+    shared = shared_sweep_params([], defaults=defaults, workflow_stage="convergence_cutoff")
+
+    assert shared == defaults
+    assert shared is not defaults
+
+
+def test_group_sweep_overrides_groups_keys_that_differ_alike() -> None:
+    shared = {"task": "SINGLEPOINT", "xc_functional": "PBE"}
+    effective = {
+        300.0: {**shared, "max_scf_cycles": 80},
+        360.0: {**shared, "max_scf_cycles": 120},
+        420.0: {**shared, "max_scf_cycles": 80},
+        480.0: dict(shared),
+    }
+
+    overrides = group_sweep_overrides((300.0, 360.0, 420.0, 480.0), effective, shared)
+
+    assert overrides == {
+        frozenset({300.0, 420.0}): {"max_scf_cycles": 80},
+        frozenset({360.0}): {"max_scf_cycles": 120},
+    }
