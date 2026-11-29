@@ -63,8 +63,10 @@ class ConvergenceKpointDeps:
     Editor for the sweep's stage and calls back with the cell picked there;
     ``refresh_jobs_table`` and ``refresh_journal_view`` refresh the job
     dashboard and the journal after a configuration is stored;
-    ``prompt_job_file_disposition`` asks what to do with a removed row's files
-    and ``report_cleanup_outcome`` reports the removal in the status bar.
+    ``prompt_job_file_disposition`` asks what to do with a removed row's files,
+    ``cancel_jobs`` cancels a removed row's queued or running job once its
+    removal is going ahead, and ``report_cleanup_outcome`` reports the removal
+    in the status bar.
     """
 
     deserialize_convergence_config: Callable[[object], ConvergenceConfig | None]
@@ -78,6 +80,7 @@ class ConvergenceKpointDeps:
     refresh_jobs_table: Callable[[], None]
     refresh_journal_view: Callable[[], None]
     prompt_job_file_disposition: Callable[..., str | None]
+    cancel_jobs: Callable[[list[Job]], None]
     report_cleanup_outcome: Callable[[str, JobCleanupOutcome], None]
 
 

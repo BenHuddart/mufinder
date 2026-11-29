@@ -375,6 +375,7 @@ class JobFileCleanup:
         *,
         choose_disposition: Callable[[JobCleanupItem], FileDisposition | None],
         stop_on_error: bool,
+        before_going: Callable[[JobCleanupItem], None] | None = None,
     ) -> JobCleanupOutcome:
         """Clean each item of ``plan`` and return what happened.
 
@@ -392,6 +393,12 @@ class JobFileCleanup:
         to ``choose_disposition``: the folder stays and is reported as kept, and
         jobs of other items in ``plan`` do not count unless they are refused, since
         the rest go together. Every other item's job records are deleted.
+
+        ``before_going`` is called once for each item that is going ahead, after
+        its question (if any) is answered and before its files or job records
+        change, so a caller can stop a still-running job only once its removal is
+        certain. A file operation that then fails leaves the item, and what
+        ``before_going`` did, in place.
         """
 
         cleaned: list[JobCleanupItem] = []
@@ -408,6 +415,12 @@ class JobFileCleanup:
         }
         bound = self._bound_job_ids()
         shared_disposition: FileDisposition | None = None
+        gone_ahead: list[JobCleanupItem] = []
+
+        def go_ahead(item: JobCleanupItem) -> None:
+            if before_going is not None and not any(item is done for done in gone_ahead):
+                gone_ahead.append(item)
+                before_going(item)
 
         def outcome(*, cancelled: bool = False) -> JobCleanupOutcome:
             return JobCleanupOutcome(
@@ -455,6 +468,7 @@ class JobFileCleanup:
                     disposition = shared_disposition or choose_disposition(item)
                     if disposition is None:
                         return outcome(cancelled=True)
+                    go_ahead(item)
                     try:
                         if disposition in _DELETE_DISPOSITIONS:
                             self.delete_path(item.directory)
@@ -472,6 +486,7 @@ class JobFileCleanup:
                         continue
                     if disposition in _APPLY_TO_ALL_DISPOSITIONS:
                         shared_disposition = disposition
+            go_ahead(item)
             for job in item.jobs:
                 self.delete_job_records(job.id)
             cleaned.append(item)

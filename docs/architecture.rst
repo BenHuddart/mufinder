@@ -834,7 +834,9 @@ defined by two of these modules, and a pinned count may only fall.
        project's job folders, not named after the seed, or used by another
        job); ``execute`` deletes or archives each item's files as a
        ``choose_disposition`` callable answers, applies an *Apply to All*
-       answer to later items, deletes the records (``delete_job_records``)
+       answer to later items, calls an optional ``before_going`` hook for each
+       item going ahead (after its question, before its files or records
+       change), deletes the records (``delete_job_records``)
        and returns a ``JobCleanupOutcome`` naming each folder deleted, archived
        or kept. A link is refused and its item stays; any other folder that is not
        the item's alone or not its own is not offered, so its records go and the
@@ -2040,7 +2042,11 @@ Controller summary
        definitions bind to the key, which give up the folder), and
        ``job_file_cleanup`` deletes the job's records and asks, through the
        ``prompt_job_file_disposition`` dep, what to do with the folder's
-       files. A row whose clean-up went leaves the page and every equivalent
+       files. The page itself cancels nothing: a row's queued or running job
+       is cancelled through the ``cancel_jobs`` dep only once that row's
+       removal is going ahead (``JobFileCleanup.execute``'s ``before_going``
+       hook), so Cancel at either question leaves it running. A row whose
+       clean-up went leaves the page and every equivalent
        definition (``remove_key_from_equivalent_definitions``) through the
        ``remove_key_from_definition`` hook: the cutoff sweep drops the cutoff
        with ``remove_cutoff_from_definition`` and deletes a definition with

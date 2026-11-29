@@ -46,8 +46,9 @@ that needs more of it than the selector does.
 It removes the rows the page's removal signal names
 (:meth:`~SweepConvergenceController.remove_keys`): each row's job leaves the
 project and, when its folder holds files, the user is asked what to do with
-them. The ``remove_key_from_definition`` hook drops one sweep point from a
-definition.
+them. A queued or running job is cancelled, through the ``cancel_jobs`` dep,
+only once its row's removal is going ahead. The ``remove_key_from_definition``
+hook drops one sweep point from a definition.
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
 
+from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationDefinition, Job, Structure
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import to_jsonable
@@ -147,6 +149,9 @@ class SweepConvergenceDeps(Protocol):
 
     @property
     def prompt_job_file_disposition(self) -> Callable[..., str | None]: ...
+
+    @property
+    def cancel_jobs(self) -> Callable[[list[Job]], None]: ...
 
     @property
     def report_cleanup_outcome(self) -> Callable[[str, JobCleanupOutcome], None]: ...
@@ -515,10 +520,12 @@ class SweepConvergenceController(WorkflowJobController):
         """Remove the rows of ``keys``, from the page's removal signal, with their jobs.
 
         Each row is a :meth:`removal_cleanup_item`. The page has already
-        confirmed the removal and cancelled any queued or running job. A row
-        whose job's folder holds files asks what to do with them (with
-        ``Delete all`` / ``Move all`` when several rows go), and ``Cancel``
-        keeps that row and the rows after it. A row whose job and files are
+        confirmed the removal. A row whose job's folder holds files asks what
+        to do with them (with ``Delete all`` / ``Move all`` when several rows
+        go), and ``Cancel`` keeps that row and the rows after it, their jobs
+        still queued or running. A row's queued or running job is cancelled
+        only when that row is going ahead, before its files or job records
+        change. A row whose job and files are
         dealt with leaves the page and every equivalent definition
         (:meth:`remove_key_from_equivalent_definitions`); a row whose files
         cannot be updated stays, with a warning. Without a project the rows
@@ -533,12 +540,25 @@ class SweepConvergenceController(WorkflowJobController):
 
         plan = [self.removal_cleanup_item(self.normalize(key)) for key in keys]
         multi = len(plan) > 1
+        # Found before anything goes, while every row still shows its job.
+        active = {
+            item.key[0]: [
+                job for job in self.jobs_for_keys([item.key[0]]) if job.status == JobStatus.ACTIVE
+            ]
+            for item in plan
+        }
+
+        def cancel_if_active(item: JobCleanupItem) -> None:
+            if jobs := active.get(item.key[0]):
+                self._deps.cancel_jobs(jobs)
+
         outcome = self._context.job_file_cleanup.execute(
             plan,
             choose_disposition=lambda item: self._prompt_removal_file_disposition(
                 item.key[0], item.directory, include_apply_all=multi
             ),
             stop_on_error=False,
+            before_going=cancel_if_active,
         )
         for failure in outcome.failures:
             self._deps.show_warning(

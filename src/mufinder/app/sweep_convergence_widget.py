@@ -1272,23 +1272,20 @@ class SweepConvergenceWidget(QWidget):
     def _request_removals(self, rows: tuple[int, ...], *, confirmed: bool = False) -> None:
         """Remove ``rows`` after one confirmation covering the whole batch.
 
-        Rows whose job is still queued or running have it cancelled first; the
-        confirmation says how many, so nothing is cancelled unannounced. A row
-        whose key does not parse, and a repeat of a value an earlier row holds
-        (it has no job of its own), is dropped here. The others are emitted on
-        the removal signal, and the window removes them by value through
-        :meth:`remove_keys`. ``confirmed`` skips the prompt for a caller that
-        has already asked.
+        The confirmation says how many rows have a job still queued or running,
+        so nothing is cancelled unannounced; the page cancels nothing itself.
+        A row whose key does not parse, and a repeat of a value an earlier row
+        holds (it has no job of its own), is dropped here. The others are
+        emitted on the removal signal, and the controller asks about their
+        files, cancels their jobs once each removal is going ahead, and removes
+        them by value through :meth:`remove_keys`. ``confirmed`` skips the
+        prompt for a caller that has already asked.
         """
 
         if not rows:
             return
         if not confirmed and not self._confirm_removal(rows):
             return
-
-        active = self._active_keys(rows)
-        if active:
-            self.cancel_requested.emit(active)
 
         # By the value as typed: an out-of-range row may have a job of its own
         # that the window removes with it.
