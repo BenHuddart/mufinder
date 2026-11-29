@@ -578,6 +578,7 @@ class SweepConvergenceWidget(QWidget):
             run_cluster_button=self._run_cluster_button,
             selection_buttons=(self._remove_selected_button,),
             on_selection_changed=lambda: self._refresh_batch_button_state(),
+            selection_changed_first=True,
         )
 
         self._name_prefix.textChanged.connect(self._emit_state)

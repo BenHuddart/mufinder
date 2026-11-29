@@ -884,6 +884,18 @@ def test_selection_feedback_release_stops_following_the_table(qapp) -> None:
     assert not shiboken6.isValid(feedback)
 
 
+def test_selection_feedback_release_clears_the_multi_row_mark(qapp) -> None:
+    table, _widgets = _feedback_table(qapp)
+    feedback = workflow_table_utils.SelectionFeedback(table)
+    prop = workflow_table_utils.MULTI_ROW_TARGET_PROPERTY
+    select_table_rows(table, [0, 2])
+    assert bool(table.cellWidget(0, 1).property(prop)) is True
+
+    feedback.release()
+
+    assert [bool(table.cellWidget(row, 1).property(prop)) for row in range(3)] == [False] * 3
+
+
 # ---------------------------------------------------------------------------
 # Wiring a job table into its page
 # ---------------------------------------------------------------------------
@@ -892,7 +904,7 @@ def test_selection_feedback_release_stops_following_the_table(qapp) -> None:
 class _JobTablePage:
     """A small page: tabs of job tables sharing one count label and button set."""
 
-    def __init__(self, qapp) -> None:
+    def __init__(self) -> None:
         from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
 
         self.widget = QWidget()
@@ -912,7 +924,7 @@ class _JobTablePage:
         self.tabs.addTab(table, title)
         return table
 
-    def wire(self, table: QTableWidget) -> workflow_table_utils.JobTableWiring:
+    def wire(self, table: QTableWidget, **options) -> workflow_table_utils.JobTableWiring:
         return workflow_table_utils.wire_job_table(
             table,
             key_for_row=lambda row: table.item(row, 0).text(),
@@ -923,11 +935,21 @@ class _JobTablePage:
             selection_buttons=(self.remove,),
             on_selection_changed=lambda: self.refreshes.append(table),
             is_active=lambda: self.tabs.currentWidget() is table,
+            **options,
         )
 
 
-def test_wire_job_table_gives_the_table_its_menu_and_the_shared_controls(qapp, monkeypatch) -> None:
-    page = _JobTablePage(qapp)
+@pytest.fixture
+def page(qapp):
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    job_page = _JobTablePage()
+    yield job_page
+    job_page.widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_wire_job_table_gives_the_table_its_menu_and_the_shared_controls(page, monkeypatch) -> None:
     table = page.add_table("First")
     page.wire(table)
     install_fake_menu(monkeypatch)
@@ -949,11 +971,10 @@ def test_wire_job_table_gives_the_table_its_menu_and_the_shared_controls(qapp, m
     assert page.menu_keys == [["row0", "row2"]]
 
 
-def test_unwired_table_has_no_menu_and_no_longer_drives_the_controls(qapp, monkeypatch) -> None:
+def test_unwired_table_has_no_menu_and_no_longer_drives_the_controls(page, monkeypatch) -> None:
     import shiboken6
     from PySide6.QtCore import QCoreApplication, QEvent
 
-    page = _JobTablePage(qapp)
     table = page.add_table("First")
     wiring = page.wire(table)
     select_table_rows(table, [1])
@@ -978,8 +999,7 @@ def test_unwired_table_has_no_menu_and_no_longer_drives_the_controls(qapp, monke
     assert fake_menu.instances == []
 
 
-def test_only_the_wired_table_on_show_drives_the_shared_controls(qapp) -> None:
-    page = _JobTablePage(qapp)
+def test_only_the_wired_table_on_show_drives_the_shared_controls(page) -> None:
     first = page.add_table("First")
     second = page.add_table("Second", rows=0)
     wirings = [page.wire(first), page.wire(second)]
@@ -997,8 +1017,7 @@ def test_only_the_wired_table_on_show_drives_the_shared_controls(qapp) -> None:
     assert page.count.text() == ""
 
 
-def test_a_table_can_be_wired_again_after_unwiring(qapp, monkeypatch) -> None:
-    page = _JobTablePage(qapp)
+def test_a_table_can_be_wired_again_after_unwiring(page, monkeypatch) -> None:
     table = page.add_table("First")
     page.wire(table).unwire()
 
@@ -1011,6 +1030,46 @@ def test_a_table_can_be_wired_again_after_unwiring(qapp, monkeypatch) -> None:
     menu.action("Run").triggered.emit()
     assert len(fake_menu.instances) == 1
     assert page.menu_keys == [["row2"]]
+
+
+def test_unwiring_closes_a_row_menu_open_over_the_table(page) -> None:
+    from PySide6.QtWidgets import QMenu
+
+    table = page.add_table("First")
+    wiring = page.wire(table)
+    menu = QMenu(table)
+    menu.addAction("Run")
+    menu.show()
+    assert menu.isVisible()
+
+    wiring.unwire()
+
+    assert not menu.isVisible()
+
+
+@pytest.mark.parametrize(
+    ("selection_changed_first", "label_seen"), [(False, "1 selected"), (True, "")]
+)
+def test_wire_job_table_orders_the_selection_callback_and_the_feedback(
+    page, selection_changed_first, label_seen
+) -> None:
+    table = page.add_table("First")
+    seen: list[str] = []
+    workflow_table_utils.wire_job_table(
+        table,
+        key_for_row=lambda row: row,
+        actions=(),
+        count_label=page.count,
+        run_local_button=page.local,
+        run_cluster_button=page.cluster,
+        selection_buttons=(page.remove,),
+        on_selection_changed=lambda: seen.append(page.count.text()),
+        selection_changed_first=selection_changed_first,
+    )
+
+    select_table_rows(table, [0])
+
+    assert seen and seen[0] == label_seen
 
 
 def test_multi_row_outcome_text_reports_skipped_rows() -> None:

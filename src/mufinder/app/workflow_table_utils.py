@@ -847,12 +847,16 @@ class SelectionFeedback(QObject):
     def release(self) -> None:
         """Stop following the table and schedule this object for deletion.
 
-        Afterwards the table no longer drives the label and buttons, and
-        :meth:`refresh` does nothing. Calling it again does nothing.
+        Row controls lose the multi-row mark; afterwards the table no longer
+        drives the label and buttons, and :meth:`refresh` does nothing.
+        Calling it again does nothing.
         """
 
         if self._released:
             return
+        if shiboken6.isValid(self._table):
+            # Row controls marked as acting on the selection lose the mark.
+            self._refresh_row_controls(set())
         self._released = True
         for connection in self._connections:
             QObject.disconnect(connection)
@@ -930,8 +934,9 @@ class JobTableWiring:
     def unwire(self) -> None:
         """Remove the table's row menu and stop it driving the shared controls.
 
-        The label and buttons keep what they show until another table's
-        feedback refreshes them. Calling it again does nothing.
+        A row menu open over the table is closed without acting. The label and
+        buttons keep what they show until another table's feedback refreshes
+        them. Calling it again does nothing.
         """
 
         if not self._wired:
@@ -942,6 +947,8 @@ class JobTableWiring:
         self._connections.clear()
         self.feedback.release()
         if shiboken6.isValid(self.table):
+            for menu in self.table.findChildren(QMenu):
+                menu.close()
             self.table.setContextMenuPolicy(self._previous_menu_policy)
 
 
@@ -956,6 +963,7 @@ def wire_job_table(
     selection_buttons: Sequence[QPushButton],
     on_selection_changed: Callable[[], None],
     is_active: Callable[[], bool] | None = None,
+    selection_changed_first: bool = False,
 ) -> JobTableWiring:
     """Wire a job table into its page and return the handle that unwires it.
 
@@ -966,10 +974,25 @@ def wire_job_table(
     controls (one table per tab), ``is_active`` says whether this table is the
     one on show; only that one drives them. :meth:`JobTableWiring.unwire`
     removes all of it, so a table can join or leave a page while it is open.
+
+    On a selection change the feedback runs before ``on_selection_changed``,
+    or after it with ``selection_changed_first``; the order decides which of
+    the buttons they disable loses focus first. The table's model must not be
+    replaced while it is wired.
     """
 
     previous_menu_policy = table.contextMenuPolicy()
     connections = [bind_row_context_menu(table, key_for_row=key_for_row, actions=actions)]
+    selection_model = table.selectionModel()
+
+    def connect_selection_changed() -> None:
+        if selection_model is not None:
+            connections.append(
+                selection_model.selectionChanged.connect(lambda *_: on_selection_changed())
+            )
+
+    if selection_changed_first:
+        connect_selection_changed()
     feedback = SelectionFeedback(
         table,
         count_label=count_label,
@@ -978,11 +1001,8 @@ def wire_job_table(
         selection_buttons=selection_buttons,
         is_active=is_active,
     )
-    selection_model = table.selectionModel()
-    if selection_model is not None:
-        connections.append(
-            selection_model.selectionChanged.connect(lambda *_: on_selection_changed())
-        )
+    if not selection_changed_first:
+        connect_selection_changed()
     return JobTableWiring(
         table,
         feedback,
