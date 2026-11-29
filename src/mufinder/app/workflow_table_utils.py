@@ -8,7 +8,7 @@ import math
 from typing import Callable
 
 import shiboken6
-from PySide6.QtCore import QObject, QSize, Qt
+from PySide6.QtCore import QMetaObject, QObject, QSize, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -739,11 +739,15 @@ def bind_row_context_menu(
     *,
     key_for_row: Callable[[int], object | None],
     actions: Sequence[RowMenuAction],
-) -> None:
-    """Install :func:`open_row_context_menu` with ``actions`` as ``table``'s row menu."""
+) -> QMetaObject.Connection:
+    """Install :func:`open_row_context_menu` with ``actions`` as ``table``'s row menu.
+
+    Returns the menu's connection, which ``QObject.disconnect`` takes to remove
+    the menu again.
+    """
 
     table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-    table.customContextMenuRequested.connect(
+    return table.customContextMenuRequested.connect(
         lambda position: open_row_context_menu(
             table, position, key_for_row=key_for_row, actions=actions
         )
@@ -824,23 +828,43 @@ class SelectionFeedback(QObject):
         self._run_cluster_button = run_cluster_button
         self._selection_buttons = tuple(selection_buttons)
 
+        self._released = False
+        self._connections: list[QMetaObject.Connection] = []
         selection_model = table.selectionModel()
         if selection_model is not None:
-            selection_model.selectionChanged.connect(self._on_table_changed)
+            self._connections.append(
+                selection_model.selectionChanged.connect(self._on_table_changed)
+            )
         model = table.model()
-        model.rowsInserted.connect(self._on_table_changed)
-        model.rowsRemoved.connect(self._on_table_changed)
-        model.modelReset.connect(self._on_table_changed)
+        self._connections.append(model.rowsInserted.connect(self._on_table_changed))
+        self._connections.append(model.rowsRemoved.connect(self._on_table_changed))
+        self._connections.append(model.modelReset.connect(self._on_table_changed))
         self.refresh()
 
     def _on_table_changed(self, *_args: object) -> None:
         self.refresh()
 
+    def release(self) -> None:
+        """Stop following the table and schedule this object for deletion.
+
+        Afterwards the table no longer drives the label and buttons, and
+        :meth:`refresh` does nothing. Calling it again does nothing.
+        """
+
+        if self._released:
+            return
+        self._released = True
+        for connection in self._connections:
+            QObject.disconnect(connection)
+        self._connections.clear()
+        if shiboken6.isValid(self):
+            self.deleteLater()
+
     def refresh(self) -> None:
         # The table's model is an older child than this object, so while the
         # table is being destroyed its model is torn down (emitting
         # ``modelReset``) before this object is disconnected.
-        if not shiboken6.isValid(self._table):
+        if self._released or not shiboken6.isValid(self._table):
             return
         rows = set(selected_table_rows(self._table))
         count = len(rows)
@@ -884,6 +908,87 @@ class SelectionFeedback(QObject):
                     # A dynamic property only restyles the widget once repolished.
                     widget.style().unpolish(widget)
                     widget.style().polish(widget)
+
+
+class JobTableWiring:
+    """What :func:`wire_job_table` connected for one table; :meth:`unwire` removes it."""
+
+    def __init__(
+        self,
+        table: QTableWidget,
+        feedback: SelectionFeedback,
+        *,
+        previous_menu_policy: Qt.ContextMenuPolicy,
+        connections: Sequence[QMetaObject.Connection],
+    ) -> None:
+        self.table = table
+        self.feedback = feedback
+        self._previous_menu_policy = previous_menu_policy
+        self._connections = list(connections)
+        self._wired = True
+
+    def unwire(self) -> None:
+        """Remove the table's row menu and stop it driving the shared controls.
+
+        The label and buttons keep what they show until another table's
+        feedback refreshes them. Calling it again does nothing.
+        """
+
+        if not self._wired:
+            return
+        self._wired = False
+        for connection in self._connections:
+            QObject.disconnect(connection)
+        self._connections.clear()
+        self.feedback.release()
+        if shiboken6.isValid(self.table):
+            self.table.setContextMenuPolicy(self._previous_menu_policy)
+
+
+def wire_job_table(
+    table: QTableWidget,
+    *,
+    key_for_row: Callable[[int], object | None],
+    actions: Sequence[RowMenuAction],
+    count_label: QLabel,
+    run_local_button: QPushButton,
+    run_cluster_button: QPushButton,
+    selection_buttons: Sequence[QPushButton],
+    on_selection_changed: Callable[[], None],
+    is_active: Callable[[], bool] | None = None,
+) -> JobTableWiring:
+    """Wire a job table into its page and return the handle that unwires it.
+
+    Binds ``actions`` as the table's row menu (:func:`bind_row_context_menu`),
+    gives it a :class:`SelectionFeedback` driving the page's ``count_label``,
+    run buttons and ``selection_buttons``, and calls ``on_selection_changed``
+    whenever its selection changes. Where several tables share one set of
+    controls (one table per tab), ``is_active`` says whether this table is the
+    one on show; only that one drives them. :meth:`JobTableWiring.unwire`
+    removes all of it, so a table can join or leave a page while it is open.
+    """
+
+    previous_menu_policy = table.contextMenuPolicy()
+    connections = [bind_row_context_menu(table, key_for_row=key_for_row, actions=actions)]
+    feedback = SelectionFeedback(
+        table,
+        count_label=count_label,
+        run_local_button=run_local_button,
+        run_cluster_button=run_cluster_button,
+        selection_buttons=selection_buttons,
+        is_active=is_active,
+    )
+    selection_model = table.selectionModel()
+    if selection_model is not None:
+        connections.append(
+            selection_model.selectionChanged.connect(lambda *_: on_selection_changed())
+        )
+    return JobTableWiring(
+        table,
+        feedback,
+        previous_menu_policy=previous_menu_policy,
+        connections=connections,
+    )
 
 
 def show_status_message(widget: QWidget, text: str, timeout_ms: int = 6000) -> None:

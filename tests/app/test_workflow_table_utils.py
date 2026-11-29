@@ -866,6 +866,153 @@ def test_selection_feedback_survives_the_table_being_deleted(qapp, monkeypatch) 
     assert widgets["count"].text() == "2 selected"
 
 
+def test_selection_feedback_release_stops_following_the_table(qapp) -> None:
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    table, widgets = _feedback_table(qapp)
+    feedback = workflow_table_utils.SelectionFeedback(table, count_label=widgets["count"])
+    select_table_rows(table, [0])
+
+    feedback.release()
+    feedback.release()
+    select_table_rows(table, [0, 1])
+    feedback.refresh()
+    assert widgets["count"].text() == "1 selected"
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not shiboken6.isValid(feedback)
+
+
+# ---------------------------------------------------------------------------
+# Wiring a job table into its page
+# ---------------------------------------------------------------------------
+
+
+class _JobTablePage:
+    """A small page: tabs of job tables sharing one count label and button set."""
+
+    def __init__(self, qapp) -> None:
+        from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
+
+        self.widget = QWidget()
+        layout = QVBoxLayout(self.widget)
+        self.tabs = QTabWidget()
+        self.count = QLabel()
+        self.local = QPushButton()
+        self.cluster = QPushButton()
+        self.remove = QPushButton()
+        for control in (self.tabs, self.count, self.local, self.cluster, self.remove):
+            layout.addWidget(control)
+        self.refreshes: list[QTableWidget] = []
+        self.menu_keys: list[list[object]] = []
+
+    def add_table(self, title: str, rows: int = 3) -> QTableWidget:
+        table, _widgets = _feedback_table(None, rows)
+        self.tabs.addTab(table, title)
+        return table
+
+    def wire(self, table: QTableWidget) -> workflow_table_utils.JobTableWiring:
+        return workflow_table_utils.wire_job_table(
+            table,
+            key_for_row=lambda row: table.item(row, 0).text(),
+            actions=(RowMenuAction("Run", lambda keys: True, self.menu_keys.append),),
+            count_label=self.count,
+            run_local_button=self.local,
+            run_cluster_button=self.cluster,
+            selection_buttons=(self.remove,),
+            on_selection_changed=lambda: self.refreshes.append(table),
+            is_active=lambda: self.tabs.currentWidget() is table,
+        )
+
+
+def test_wire_job_table_gives_the_table_its_menu_and_the_shared_controls(qapp, monkeypatch) -> None:
+    page = _JobTablePage(qapp)
+    table = page.add_table("First")
+    page.wire(table)
+    install_fake_menu(monkeypatch)
+
+    assert page.local.text() == "Run All Locally"
+    assert not page.remove.isEnabled()
+
+    select_table_rows(table, [0, 2])
+    assert page.count.text() == "2 selected"
+    assert page.local.text() == "Run Selected Locally"
+    assert page.cluster.text() == "Run Selected on Cluster"
+    assert page.remove.isEnabled()
+    assert page.refreshes and set(page.refreshes) == {table}
+
+    assert table.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+    menu = open_row_menu(table, row=2)
+    assert menu is not None and menu.texts() == ["Run"]
+    menu.action("Run").triggered.emit()
+    assert page.menu_keys == [["row0", "row2"]]
+
+
+def test_unwired_table_has_no_menu_and_no_longer_drives_the_controls(qapp, monkeypatch) -> None:
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    page = _JobTablePage(qapp)
+    table = page.add_table("First")
+    wiring = page.wire(table)
+    select_table_rows(table, [1])
+    page.refreshes.clear()
+
+    wiring.unwire()
+    wiring.unwire()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not shiboken6.isValid(wiring.feedback)
+
+    select_table_rows(table, [0, 1, 2])
+    table.setRowCount(0)
+    assert page.count.text() == "1 selected"
+    assert page.local.isEnabled()
+    assert page.refreshes == []
+
+    assert table.contextMenuPolicy() == Qt.ContextMenuPolicy.DefaultContextMenu
+    fake_menu = install_fake_menu(monkeypatch)
+    table.setRowCount(1)
+    table.setItem(0, 0, QTableWidgetItem("row0"))
+    open_row_menu(table)
+    assert fake_menu.instances == []
+
+
+def test_only_the_wired_table_on_show_drives_the_shared_controls(qapp) -> None:
+    page = _JobTablePage(qapp)
+    first = page.add_table("First")
+    second = page.add_table("Second", rows=0)
+    wirings = [page.wire(first), page.wire(second)]
+
+    select_table_rows(first, [0, 1])
+    assert page.count.text() == "2 selected"
+
+    page.tabs.setCurrentWidget(second)
+    for wiring in wirings:
+        wiring.feedback.refresh()
+    assert page.count.text() == ""
+    assert not page.local.isEnabled()
+
+    select_table_rows(first, [0])
+    assert page.count.text() == ""
+
+
+def test_a_table_can_be_wired_again_after_unwiring(qapp, monkeypatch) -> None:
+    page = _JobTablePage(qapp)
+    table = page.add_table("First")
+    page.wire(table).unwire()
+
+    page.wire(table)
+    fake_menu = install_fake_menu(monkeypatch)
+    select_table_rows(table, [2])
+    assert page.count.text() == "1 selected"
+
+    menu = open_row_menu(table, row=2)
+    menu.action("Run").triggered.emit()
+    assert len(fake_menu.instances) == 1
+    assert page.menu_keys == [["row2"]]
+
+
 def test_multi_row_outcome_text_reports_skipped_rows() -> None:
     assert workflow_table_utils.multi_row_outcome_text("Supercell set on", 3, 3) == (
         "Supercell set on 3 rows"

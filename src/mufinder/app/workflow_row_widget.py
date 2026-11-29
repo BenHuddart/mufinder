@@ -104,6 +104,7 @@ from mufinder.app.workflow_table_utils import (
     workflow_row_has_submitted_job,
     workflow_row_is_locked,
     workflow_row_status_text,
+    wire_job_table,
 )
 from mufinder.castep_io.gui_metadata import infer_task, validate_gui_values
 from mufinder.castep_io.schema import KeywordSpec
@@ -552,7 +553,9 @@ class RowTableWidget(QWidget):
                 remove=lambda _rows, bound=table: self._delete_selected_rows(bound),
                 confirm_parent=self,
             )
-            bind_row_context_menu(
+            # The count label and run/remove buttons are shared by every table;
+            # whichever is on show drives them.
+            wiring = wire_job_table(
                 table,
                 key_for_row=lambda row, bound=table: self._labelled_key_at_row(row, table=bound),
                 actions=(
@@ -560,24 +563,14 @@ class RowTableWidget(QWidget):
                     *self._extra_row_actions(),
                     *self.job_files_menu.row_actions(self),
                 ),
+                count_label=self._selection_count_label,
+                run_local_button=self._run_local_button,
+                run_cluster_button=self._run_cluster_button,
+                selection_buttons=(self._remove_selected_button,),
+                on_selection_changed=lambda: self._refresh_batch_button_state(),
+                is_active=lambda bound=table: self._active_table() is bound,
             )
-            # The count label and run/remove buttons are shared by every table;
-            # whichever is on show drives them.
-            self._selection_feedbacks.append(
-                SelectionFeedback(
-                    table,
-                    count_label=self._selection_count_label,
-                    run_local_button=self._run_local_button,
-                    run_cluster_button=self._run_cluster_button,
-                    selection_buttons=(self._remove_selected_button,),
-                    is_active=lambda bound=table: self._active_table() is bound,
-                )
-            )
-            selection_model = table.selectionModel()
-            if selection_model is not None:
-                selection_model.selectionChanged.connect(
-                    lambda *_: self._refresh_batch_button_state()
-                )
+            self._selection_feedbacks.append(wiring.feedback)
 
         if self._add_row_button is not None:
             self._add_row_button.clicked.connect(lambda: self._add_row())
