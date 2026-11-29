@@ -8,7 +8,7 @@ row is submitted, tracked and removed under that key.
 :class:`SweepConvergenceWidget` owns everything the two sweeps share: the
 simulation-cell picker, the table and its row scaffold (key, status, total
 energy, max force, Configure and remove cells), the selection, the row menu
-and delete shortcuts, per-row Configure and remove targeting, removal with its
+and delete shortcuts, row remove targeting, removal with its
 confirmation, the parameter dialog, runtime-state refresh and the Examine
 button, config validation and submission, and the form-state round trip.
 
@@ -791,6 +791,7 @@ class SweepConvergenceWidget(QWidget):
         # The buttons find their row when clicked, so they act on the row they
         # sit in whatever its value has been edited to since.
         configure_button = SelectionSnapshotPushButton(self._table)
+        configure_button.propagates_to_selection = False
         self._style_configure_button(configure_button)
         configure_button.clicked.connect(
             lambda _checked=False, btn=configure_button: self._configure_button_clicked(btn)
@@ -1074,10 +1075,9 @@ class SweepConvergenceWidget(QWidget):
         button: SelectionSnapshotPushButton | SelectionSnapshotToolButton,
         *,
         action: str,
-        eligible: Callable[[int], bool] = lambda _row: True,
         confirm_unprompted: Callable[[int], bool] | None = None,
     ) -> tuple[int, ...]:
-        """Return the rows a row button acts on: its own row, or the selection after asking.
+        """Return the rows a row's remove button acts on: its own row, or the selection after asking.
 
         The rows are tracked by their key cells while the prompt is open, so a
         table that changes under the prompt never sends the action to another row.
@@ -1093,7 +1093,7 @@ class SweepConvergenceWidget(QWidget):
             button,
             clicked_key=own,
             snapshot_keys=[item for item in snapshot if item is not None],
-            eligibility=lambda item: eligible(item.row()),
+            eligibility=lambda _item: True,
             parent=self,
             action=action,
             confirm_unprompted=(
@@ -1109,20 +1109,21 @@ class SweepConvergenceWidget(QWidget):
         )
 
     def _configure_button_clicked(self, button: SelectionSnapshotPushButton) -> None:
-        repeats = self._repeat_rows()
-        if self._button_row(button) in repeats:
+        """Open the parameter dialog for the button's own row, whatever is selected.
+
+        The selection is configured from ``Configure Selected Parameters…`` and the
+        row menu; the selection itself is left as it is.
+        """
+
+        row = self._button_row(button)
+        if row is None:
+            return
+        if row in self._repeat_rows():
             # A repeat shares its value's parameters with the first row; editing
             # them here would change that row's.
             QMessageBox.information(self, *self._REPEATED_VALUE_MESSAGE)
             return
-        rows = self._target_rows(
-            button,
-            action="Configure parameters for",
-            eligible=lambda row: (
-                row not in repeats and self._key_at_row(row, strict=False) is not None
-            ),
-        )
-        keys = tuple(dict.fromkeys(self._keys_at_rows(rows)))
+        keys = tuple(self._keys_at_rows((row,)))
         if keys:
             self._open_parameter_dialog(keys)
 

@@ -50,6 +50,7 @@ from mufinder.services.structure_export import (
     RelaxedStructureExport,
 )
 from mufinder.persistence.codec import to_jsonable
+from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -1091,35 +1092,32 @@ def test_relaxation_supercell_click_unselected_row_no_prompt(qapp, monkeypatch):
     assert widget.row_supercell_matrix(second_id) is None
 
 
-def test_relaxation_configure_button_applies_to_snapshot_rows(qapp, monkeypatch):
-    """Configure button: prompt then open dialog for all snapshot rows."""
-    opened_for: list = []
-
-    def _fake_dialog(row_ids, _widget=None):
-        opened_for.extend(row_ids)
-
+def test_relaxation_row_configure_opens_its_row_only(qapp, monkeypatch) -> None:
+    # A row's Configure opens that row alone, without asking, whatever is
+    # selected; Configure Selected and the row menu open the selection, and the
+    # row's remove button still asks.
     widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    widget._add_row()
-    first_id = widget._row_id_at(0)
-    second_id = widget._row_id_at(1)
-    third_id = widget._row_id_at(2)
-
-    monkeypatch.setattr(widget, "_open_parameter_dialog", _fake_dialog)
+    for _ in range(3):
+        widget._add_row()
+    opened: list[set] = []
     monkeypatch.setattr(
-        selection_snapshot_module,
-        "ask_selection_scope",
-        lambda *a, **kw: SelectionScope.ALL_SELECTED,
+        workflow_row_widget_module,
+        "run_row_parameter_dialog",
+        lambda request, parent=None: opened.append(set(request.row_values)),
     )
+    widget.show()
+    table = widget._table
 
-    btn = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(btn, SelectionSnapshotPushButton)
-    btn.selection_snapshot_rows = (0, 1, 2)
-
-    btn.clicked.emit()
-
-    assert set(opened_for) == {first_id, second_id, third_id}
+    check_row_configure_targets(
+        monkeypatch,
+        table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        remove_column=widget._REMOVE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        opened=opened,
+        key_at_row=widget._row_id_at,
+    )
+    widget.close()
 
 
 def test_relaxation_configure_button_single_row_no_prompt(qapp, monkeypatch):
@@ -1268,44 +1266,6 @@ def test_relaxation_batch_configure_empty_selection_shows_info(
 
     assert infos == ["No rows selected"]
     assert opened == []
-
-
-def test_relaxation_batch_configure_uses_selection_snapshot_not_collapsed(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The per-row Configure button snapshots the selection so a platform
-    # focus-collapse to the clicked row does not shrink a multi-row batch.
-    widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    first_id = widget._row_id_at(0)
-    second_id = widget._row_id_at(1)
-    assert first_id is not None and second_id is not None
-
-    captured: list[tuple[int, ...]] = []
-    monkeypatch.setattr(
-        PristineRelaxationWidget,
-        "_open_parameter_dialog",
-        lambda _self, ids: captured.append(ids),
-    )
-    # A multi-row snapshot prompts (via selection_snapshot.resolve_target_keys)
-    # to confirm applying to all selected rows.
-
-    monkeypatch.setattr(
-        selection_snapshot_module,
-        "ask_selection_scope",
-        lambda *_args, **_kwargs: SelectionScope.ALL_SELECTED,
-    )
-
-    _select_relaxation_rows(widget, (0, 1))
-    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(configure_button, SelectionSnapshotPushButton)
-    # Simulate the press-time snapshot capturing both rows.
-    configure_button.selection_snapshot_rows = (0, 1)
-    configure_button.clicked.emit()
-
-    assert captured, "per-row Configure did not open the dialog"
-    assert set(captured[0]) == {first_id, second_id}
 
 
 @pytest.mark.parametrize("status", ENDED_ROW_STATUSES)
@@ -1750,6 +1710,9 @@ def test_relaxation_run_buttons_and_remove_selected_follow_the_selection(
     prop = workflow_table_utils.MULTI_ROW_TARGET_PROPERTY
     assert bool(widget._table.cellWidget(0, widget._SUPERCELL_COLUMN).property(prop)) is True
     assert bool(widget._table.cellWidget(0, widget._FIX_CELL_COLUMN).property(prop)) is True
+    assert bool(widget._table.cellWidget(0, widget._REMOVE_COLUMN).property(prop)) is True
+    # A row's Configure opens its own row only, so it is never marked.
+    assert bool(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN).property(prop)) is False
 
     widget._remove_selected_button.click()
     assert widget._table.rowCount() == 0

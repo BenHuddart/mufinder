@@ -751,7 +751,7 @@ class RowTableWidget(QWidget):
             self.create_row_cells(target, row, row_id)
 
             configure_button = SelectionSnapshotPushButton("Configure…", target)
-            configure_button.selection_snapshot_key = row_id
+            configure_button.propagates_to_selection = False
             configure_button.setSizePolicy(
                 QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed
             )
@@ -963,23 +963,16 @@ class RowTableWidget(QWidget):
         kind: str,
         table: QTableWidget,
     ) -> None:
-        snapshot_keys = [
-            key
-            for row in widget.selection_snapshot_rows
-            if (key := self._row_id_at(row, table=table)) is not None
-        ]
         if kind == "configure":
-            target_row_ids = resolve_target_keys(
-                widget,
-                clicked_key=row_id,
-                snapshot_keys=snapshot_keys,
-                eligibility=lambda _rid: True,
-                parent=self,
-                action="Configure parameters for",
-            )
-            if target_row_ids:
-                self._open_parameter_dialog(target_row_ids)
+            # A row's own Configure opens that row alone, whatever is selected;
+            # the selection is configured from the batch button and the row menu.
+            self._open_parameter_dialog((row_id,))
         elif kind == "remove":
+            snapshot_keys = [
+                key
+                for row in widget.selection_snapshot_rows
+                if (key := self._row_id_at(row, table=table)) is not None
+            ]
             target_row_ids = resolve_target_keys(
                 widget,
                 clicked_key=row_id,
@@ -1736,7 +1729,7 @@ class SourceTableWidget(QWidget):
     def _create_source_configure_button(self, row_index: int, row: Any) -> None:
         table = self._sources_table
         button = SelectionSnapshotPushButton(table)
-        button.selection_snapshot_key = row.key
+        button.propagates_to_selection = False
         name_row_control(button, "Configure", self.source_row_label(row))
         style_workflow_configure_button(
             button,
@@ -1746,16 +1739,8 @@ class SourceTableWidget(QWidget):
         )
 
         def _on_configure_clicked(_checked: bool = False, key: str = row.key) -> None:
-            keys = resolve_target_keys(
-                button,
-                clicked_key=key,
-                snapshot_keys=self._source_keys_at_rows(button.selection_snapshot_rows),
-                eligibility=lambda _key: True,
-                parent=table,
-                action="Configure parameters for",
-            )
-            if keys:
-                getattr(self, self._CONFIGURE_SIGNAL).emit(list(keys))
+            # The row's own Configure opens that row alone, whatever is selected.
+            getattr(self, self._CONFIGURE_SIGNAL).emit([key])
 
         button.clicked.connect(_on_configure_clicked)
         table.setCellWidget(row_index, self._SOURCE_CONFIGURE_COLUMN, button)

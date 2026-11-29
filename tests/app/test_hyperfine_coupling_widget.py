@@ -13,6 +13,7 @@ from mufinder.app.hyperfine_coupling_widget import (
     HyperfineResultRow,
     HyperfineSourceRow,
 )
+from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -143,3 +144,23 @@ def test_an_ended_row_menu_runs_and_configures_without_reset(qapp, monkeypatch, 
     trigger(menu, "Configure…")
     assert submitted == [["a"]]
     assert configured == [["a"]]
+
+
+def test_row_configure_opens_its_row_only(qapp, monkeypatch) -> None:
+    # A row's Configure asks for that row alone, without asking about the
+    # selection; Configure Selected and the row menu ask for the selection.
+    widget = HyperfineCouplingWidget()
+    widget.set_sources([_source_row(key) for key in ("a", "b", "c")])
+    opened: list[set] = []
+    widget.configure_requested.connect(lambda keys: opened.append(set(keys)))
+    widget.show()
+
+    check_row_configure_targets(
+        monkeypatch,
+        widget._sources_table,
+        configure_column=widget._SOURCE_CONFIGURE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        opened=opened,
+        key_at_row=lambda row: "abc"[row],
+    )
+    widget.close()

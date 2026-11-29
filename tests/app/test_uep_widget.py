@@ -20,6 +20,8 @@ from mufinder.app.uep_types import UepConfig, UepRunState, UepSourceRow
 from mufinder.app.uep_widget import UEPWidget
 from mufinder.castep_io import write_cell
 from mufinder.castep_io.types import ValueWithUnit
+from mufinder.app import workflow_row_widget as workflow_row_widget_module
+from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -622,39 +624,32 @@ def test_uep_batch_configure_empty_selection_is_noop(qapp, monkeypatch) -> None:
     assert infos == ["No rows selected"]
 
 
-def test_uep_configure_uses_selection_snapshot_not_collapsed(qapp, monkeypatch) -> None:
-    # The per-row Configure button snapshots the selection so a platform
-    # focus-collapse to the clicked row does not shrink a multi-row batch.
-    from mufinder.app.selection_snapshot import SelectionSnapshotPushButton
-
+def test_uep_row_configure_opens_its_row_only(qapp, monkeypatch) -> None:
+    # A row's Configure opens that row alone, without asking, whatever is
+    # selected; Configure Selected and the row menu open the selection, and the
+    # row's remove button still asks.
     widget = UEPWidget()
-    widget._add_row()
-    widget._add_row()
-    first_id = widget._row_id_at(0)
-    second_id = widget._row_id_at(1)
-    assert first_id is not None and second_id is not None
-
-    captured: list[tuple[int, ...]] = []
-    # Every Configure target, single- or multi-row, routes to _open_parameter_dialog.
+    for _ in range(3):
+        widget._add_row()
+    opened: list[set] = []
     monkeypatch.setattr(
-        UEPWidget,
-        "_open_parameter_dialog",
-        lambda _self, ids: captured.append(tuple(ids)),
+        workflow_row_widget_module,
+        "run_row_parameter_dialog",
+        lambda request, parent=None: opened.append(set(request.row_values)),
     )
-    monkeypatch.setattr(
-        selection_snapshot_module,
-        "ask_selection_scope",
-        lambda *_args, **_kwargs: SelectionScope.ALL_SELECTED,
+    widget.show()
+    table = widget._table
+
+    check_row_configure_targets(
+        monkeypatch,
+        table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        remove_column=widget._REMOVE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        opened=opened,
+        key_at_row=widget._row_id_at,
     )
-
-    _select_uep_rows(widget, (0, 1))
-    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(configure_button, SelectionSnapshotPushButton)
-    configure_button.selection_snapshot_rows = (0, 1)
-    configure_button.clicked.emit()
-
-    assert captured, "per-row Configure did not open the multi-row dialog"
-    assert set(captured[0]) == {first_id, second_id}
+    widget.close()
 
 
 def test_uep_batch_configure_does_not_swallow_delete_shortcut(qapp) -> None:
@@ -783,14 +778,15 @@ def test_uep_remove_button_single_row_is_confirmed(qapp, confirmed_destructive_a
     assert [prompt["text"] for prompt in confirmed_destructive_actions] == ["Remove 1 row?"]
 
 
-def test_uep_wizard_button_is_not_marked_as_a_multi_row_target(qapp) -> None:
+def test_uep_wizard_and_configure_buttons_are_not_marked_as_multi_row_targets(qapp) -> None:
     widget = UEPWidget()
     widget._add_row()
     widget._add_row()
     _select_uep_rows(widget, (0, 1))
     prop = workflow_table_utils.MULTI_ROW_TARGET_PROPERTY
 
-    assert bool(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN).property(prop)) is True
+    assert bool(widget._table.cellWidget(0, widget._REMOVE_COLUMN).property(prop)) is True
+    assert bool(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN).property(prop)) is False
     assert bool(widget._table.cellWidget(0, widget._WIZARD_COLUMN).property(prop)) is False
     assert widget._selection_count_label.text() == "2 selected"
     assert widget._run_cluster_button.text() == "Run Selected on Cluster"
