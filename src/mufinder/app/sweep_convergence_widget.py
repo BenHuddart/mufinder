@@ -77,9 +77,7 @@ from mufinder.app.workflow_parameters import (
 )
 from mufinder.app.workflow_table_utils import (
     REMOVE_SELECTED_TEXT,
-    SelectionFeedback,
     bind_delete_shortcuts,
-    bind_row_context_menu,
     confirm_row_removal,
     create_workflow_table,
     name_row_control,
@@ -88,6 +86,7 @@ from mufinder.app.workflow_table_utils import (
     style_workflow_configure_button,
     workflow_row_is_locked,
     workflow_row_status_text,
+    wire_job_table,
 )
 from mufinder.castep_io.gui_metadata import (
     get_gui_keyword_specs_for_files,
@@ -570,26 +569,22 @@ class SweepConvergenceWidget(QWidget):
             remove=lambda _rows: self._remove_selected_or_current(),
             confirm_parent=self,
         )
-        bind_row_context_menu(
+        self._table_wiring = wire_job_table(
             self._table,
             key_for_row=lambda row: self._key_at_row(row, strict=False),
             actions=(*core_actions, *self.job_files_menu.row_actions(self)),
+            count_label=self._selection_count_label,
+            run_local_button=self._run_local_button,
+            run_cluster_button=self._run_cluster_button,
+            selection_buttons=(self._remove_selected_button,),
+            on_selection_changed=lambda: self._refresh_batch_button_state(),
+            selection_changed_first=True,
         )
-        selection_model = self._table.selectionModel()
-        if selection_model is not None:
-            selection_model.selectionChanged.connect(lambda *_: self._refresh_batch_button_state())
 
         self._name_prefix.textChanged.connect(self._emit_state)
         self._examine_button.clicked.connect(self.examine_requested.emit)
         self._run_local_button.clicked.connect(self._run_local_selected)
         self._run_cluster_button.clicked.connect(self._run_cluster_selected)
-        self._selection_feedback = SelectionFeedback(
-            self._table,
-            count_label=self._selection_count_label,
-            run_local_button=self._run_local_button,
-            run_cluster_button=self._run_cluster_button,
-            selection_buttons=(self._remove_selected_button,),
-        )
 
         self._simulation_cell_combo.currentIndexChanged.connect(
             self._on_simulation_cell_combo_changed

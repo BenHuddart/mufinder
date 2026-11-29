@@ -315,7 +315,13 @@ defined by two of these modules, and a pinned count may only fall.
        confirmations with action-named buttons (``confirm_destructive`` for a
        delete, remove, cancel or dismiss; ``confirm_choice`` for a
        question with other or more answers; no Yes/No buttons), selection feedback
-       (``SelectionFeedback``, ``selected_table_rows``), delete/backspace binding
+       (``SelectionFeedback``, ``selected_table_rows``), wiring a job table
+       into its page (``wire_job_table`` binds the row menu, the selection
+       feedback for the page's shared count label and run and remove buttons,
+       with an "is this the table on show" test, and the selection refresh,
+       run after the feedback or, with ``selection_changed_first``, before it;
+       the ``JobTableWiring`` it returns unwires all of it, so a table can join
+       or leave a page while it is open), delete/backspace binding
        (``bind_delete_shortcuts``) and the locked-row rule
        (``workflow_row_is_locked``: rows with no job yet and ``cancelled``
        rows are editable, every other status locks the row), and energies and
