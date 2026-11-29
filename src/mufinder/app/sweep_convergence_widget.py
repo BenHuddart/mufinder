@@ -21,7 +21,7 @@ sweep has is an override of a private base method with a default.
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -42,6 +42,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import shiboken6
+
 from mufinder.app.convergence_types import ConvergenceConfig, SweepKeyCodec, SweepPointRunState
 from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.export_dialogs import JobFilesMenu
@@ -52,6 +54,7 @@ from mufinder.app.selection_snapshot import (
     resolve_target_keys,
     select_and_reveal_table_rows,
 )
+from mufinder.app.table_keyboard import cell_position
 from mufinder.app.theme import (
     status_brush,
     style_hint_text,
@@ -177,6 +180,10 @@ class SweepConvergenceWidget(QWidget):
     _INVALID_KEYS_MESSAGE = ("Invalid sweep", "Sweep values are not valid.")
     _NO_KEYS_MESSAGE = ("No rows", "Add one or more rows first.")
     _DUPLICATE_KEYS_MESSAGE = ("Duplicate rows", "Sweep values must be unique.")
+    _REPEATED_VALUE_MESSAGE = (
+        "Repeated value",
+        "Another row already holds this value. Change it before configuring this row.",
+    )
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -611,9 +618,27 @@ class SweepConvergenceWidget(QWidget):
     def _row_status(self, row: int) -> str:
         return workflow_row_status_text(self._table, row, self._STATUS_COLUMN)
 
-    def _runtime_status_at_row(self, row: int) -> str:
+    def _repeat_rows(self) -> frozenset[int]:
+        """The rows whose value an earlier row holds (only the first shows its job)."""
+
+        seen: set[Any] = set()
+        repeats: set[int] = set()
+        for row in range(self._table.rowCount()):
+            key = self._key_at_row(row, strict=False)
+            if key is None:
+                continue
+            if key in seen:
+                repeats.add(row)
+            seen.add(key)
+        return frozenset(repeats)
+
+    def _runtime_status_at_row(self, row: int, repeats: frozenset[int]) -> str:
+        """The status of the job behind ``row``; empty for one of ``repeats``, which has none."""
+
         key = self._key_at_row(row, strict=False)
-        runtime = self._runtime_states.get(key) if key is not None else None
+        if key is None or row in repeats:
+            return ""
+        runtime = self._runtime_states.get(key)
         return (runtime.status if runtime is not None else "").strip().lower()
 
     def _make_item(self, text: str, *, editable: bool) -> QTableWidgetItem:
@@ -636,25 +661,21 @@ class SweepConvergenceWidget(QWidget):
         self._table.setItem(row, self._TOTAL_ENERGY_COLUMN, self._make_item("", editable=False))
         self._table.setItem(row, self._MAX_FORCE_COLUMN, self._make_item("", editable=False))
 
+        # The buttons find their row when clicked, so they act on the row they
+        # sit in whatever its value has been edited to since.
         configure_button = SelectionSnapshotPushButton(self._table)
-        configure_button.selection_snapshot_key = key
         self._style_configure_button(configure_button)
         configure_button.clicked.connect(
-            lambda _checked=False, clicked=key, btn=configure_button: (
-                self._configure_button_clicked(btn, clicked)
-            )
+            lambda _checked=False, btn=configure_button: self._configure_button_clicked(btn)
         )
         self._table.setCellWidget(row, self._CONFIGURE_COLUMN, configure_button)
 
         remove_button = SelectionSnapshotToolButton(self._table)
-        remove_button.selection_snapshot_key = key
         remove_button.setText("x")
         remove_button.setAutoRaise(True)
         remove_button.setToolTip(self._REMOVE_ROW_TOOLTIP)
         remove_button.clicked.connect(
-            lambda _checked=False, clicked=key, btn=remove_button: self._remove_button_clicked(
-                btn, clicked
-            )
+            lambda _checked=False, btn=remove_button: self._remove_button_clicked(btn)
         )
         self._table.setCellWidget(row, self._REMOVE_COLUMN, remove_button)
         # Every caller refreshes all rows next, which settles a repeated value.
@@ -864,24 +885,78 @@ class SweepConvergenceWidget(QWidget):
             for key in keys
         )
 
-    def _configure_button_clicked(
-        self, button: SelectionSnapshotPushButton, clicked_key: Any
-    ) -> None:
-        keys = resolve_target_keys(
+    def _button_row(self, button: QWidget) -> int | None:
+        """Return the row whose cell holds ``button``."""
+
+        position = cell_position(self._table, button)
+        return position[0] if position is not None else None
+
+    def _target_rows(
+        self,
+        button: SelectionSnapshotPushButton | SelectionSnapshotToolButton,
+        *,
+        action: str,
+        eligible: Callable[[int], bool] = lambda _row: True,
+        confirm_unprompted: Callable[[int], bool] | None = None,
+    ) -> tuple[int, ...]:
+        """Return the rows a row button acts on: its own row, or the selection after asking.
+
+        The rows are tracked by their key cells while the prompt is open, so a
+        table that changes under the prompt never sends the action to another row.
+        """
+
+        row = self._button_row(button)
+        if row is None:
+            return ()
+        table = self._table
+        own = table.item(row, self._KEY_COLUMN)
+        snapshot = [table.item(index, self._KEY_COLUMN) for index in button.selection_snapshot_rows]
+        items = resolve_target_keys(
             button,
-            clicked_key=clicked_key,
-            snapshot_keys=self._keys_at_rows(button.selection_snapshot_rows),
-            eligibility=lambda _key: True,
+            clicked_key=own,
+            snapshot_keys=[item for item in snapshot if item is not None],
+            eligibility=lambda item: eligible(item.row()),
             parent=self,
-            action="Configure parameters for",
+            action=action,
+            confirm_unprompted=(
+                None if confirm_unprompted is None else lambda: confirm_unprompted(row)
+            ),
         )
+        return tuple(
+            sorted(
+                item.row()
+                for item in items
+                if item is not None and shiboken6.isValid(item) and item.tableWidget() is table
+            )
+        )
+
+    def _configure_button_clicked(self, button: SelectionSnapshotPushButton) -> None:
+        repeats = self._repeat_rows()
+        if self._button_row(button) in repeats:
+            # A repeat shares its value's parameters with the first row; editing
+            # them here would change that row's.
+            QMessageBox.information(self, *self._REPEATED_VALUE_MESSAGE)
+            return
+        rows = self._target_rows(
+            button,
+            action="Configure parameters for",
+            eligible=lambda row: (
+                row not in repeats and self._key_at_row(row, strict=False) is not None
+            ),
+        )
+        keys = tuple(dict.fromkeys(self._keys_at_rows(rows)))
         if keys:
             self._open_parameter_dialog(keys)
 
     def _configure_selected(self) -> None:
-        keys = self._selected_keys()
+        selected = self._selected_rows()
+        repeats = self._repeat_rows()
+        keys = tuple(dict.fromkeys(self._keys_at_rows([r for r in selected if r not in repeats])))
         if not keys:
-            QMessageBox.information(self, *self._NO_SELECTION_MESSAGE)
+            if any(row in repeats for row in selected):
+                QMessageBox.information(self, *self._REPEATED_VALUE_MESSAGE)
+            else:
+                QMessageBox.information(self, *self._NO_SELECTION_MESSAGE)
             return
         self._open_parameter_dialog(keys)
 
@@ -915,40 +990,34 @@ class SweepConvergenceWidget(QWidget):
     # -- Removal -----------------------------------------------------------------
 
     def _active_keys(self, rows: Sequence[int]) -> list[Any]:
+        repeats = self._repeat_rows()
         return [
             key
             for row in rows
             if (key := self._key_at_row(row, strict=False)) is not None
-            and self._runtime_status_at_row(row) in _ACTIVE_JOB_STATUSES
+            and self._runtime_status_at_row(row, repeats) in _ACTIVE_JOB_STATUSES
         ]
 
     def _confirm_removal(self, rows: Sequence[int]) -> bool:
-        submitted = sum(
-            1 for row in rows if self._runtime_status_at_row(row) in _PROGRESSED_JOB_STATUSES
-        )
+        repeats = self._repeat_rows()
+        statuses = [self._runtime_status_at_row(row, repeats) for row in rows]
         return confirm_row_removal(
             self,
             len(rows),
             noun=self._REMOVAL_NOUN,
-            submitted_count=submitted,
-            cancelling_count=len(self._active_keys(rows)),
+            submitted_count=sum(status in _PROGRESSED_JOB_STATUSES for status in statuses),
+            cancelling_count=sum(status in _ACTIVE_JOB_STATUSES for status in statuses),
         )
 
-    def _remove_button_clicked(self, button: SelectionSnapshotToolButton, clicked_key: Any) -> None:
+    def _remove_button_clicked(self, button: SelectionSnapshotToolButton) -> None:
         asked_single: list[bool] = []
-        keys = resolve_target_keys(
+        rows = self._target_rows(
             button,
-            clicked_key=clicked_key,
-            snapshot_keys=self._keys_at_rows(button.selection_snapshot_rows),
-            eligibility=lambda _key: True,
-            parent=self,
             action="Remove",
-            confirm_unprompted=lambda: (
-                asked_single.append(True)
-                or self._confirm_removal(self._rows_for_keys((clicked_key,)))
+            confirm_unprompted=lambda row: (
+                asked_single.append(True) or self._confirm_removal((row,))
             ),
         )
-        rows = self._rows_for_keys(keys)
         if rows:
             # The three-way prompt is the confirmation for a multi-row removal,
             # but it says nothing about running jobs, so it is not consent to
@@ -961,10 +1030,12 @@ class SweepConvergenceWidget(QWidget):
         """Remove ``rows`` after one confirmation covering the whole batch.
 
         Rows whose job is still queued or running have it cancelled first; the
-        confirmation says how many, so nothing is cancelled unannounced. A row whose key does not parse is
-        dropped here; the others are emitted on the removal signal, and the
-        window removes them through :meth:`remove_keys`. ``confirmed`` skips
-        the prompt for a caller that has already asked.
+        confirmation says how many, so nothing is cancelled unannounced. A row
+        whose key does not parse, and a repeat of a value an earlier row holds
+        (it has no job of its own), is dropped here. The others are emitted on
+        the removal signal, and the window removes them by value through
+        :meth:`remove_keys`. ``confirmed`` skips the prompt for a caller that
+        has already asked.
         """
 
         if not rows:
@@ -976,11 +1047,17 @@ class SweepConvergenceWidget(QWidget):
         if active:
             self.cancel_requested.emit(active)
 
-        keys = self._keys_at_rows(rows)
-        invalid_rows = [row for row in rows if self._key_at_row(row, strict=False) is None]
-        for row in sorted(invalid_rows, reverse=True):
+        repeats = self._repeat_rows()
+        local_rows = [
+            row for row in rows if self._key_at_row(row, strict=False) is None or row in repeats
+        ]
+        keys = list(
+            dict.fromkeys(self._keys_at_rows([row for row in rows if row not in local_rows]))
+        )
+        for row in sorted(local_rows, reverse=True):
             self._table.removeRow(row)
-        if invalid_rows:
+        if local_rows:
+            self._refresh_all_rows()
             self._after_rows_removed()
         if keys:
             getattr(self, self._REMOVE_SIGNAL).emit(keys)
@@ -997,21 +1074,26 @@ class SweepConvergenceWidget(QWidget):
             self._request_removals((current_row,))
 
     def remove_keys(self, keys: Sequence[Any]) -> None:
-        """Remove the rows for ``keys`` and forget their parameters."""
+        """Remove the row for each of ``keys`` and forget its parameters.
+
+        Only the first row holding a value goes (the one that shows its job); a
+        repeat of it stays, as an ordinary row that keeps the value's parameters.
+        """
 
         targets = {key for raw in keys if (key := self._CODEC.coerce(raw)) is not None}
         if not targets:
             return
-        removed = False
-        for row in reversed(range(self._table.rowCount())):
+        rows: list[int] = []
+        for row in range(self._table.rowCount()):
             key = self._key_at_row(row, strict=False)
-            if key is None or key not in targets:
-                continue
-            self._parameter_values.pop(key, None)
-            self._added_advanced.pop(key, None)
+            if key in targets:
+                targets.discard(key)
+                rows.append(row)
+        for row in reversed(rows):
             self._table.removeRow(row)
-            removed = True
-        if removed:
+        # _after_rows_removed forgets the parameters of every value no row holds now.
+        if rows:
+            self._refresh_all_rows()
             self._after_rows_removed()
 
     def _after_rows_removed(self) -> None:

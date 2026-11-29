@@ -8,6 +8,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QGroupBox, QLabel, QPushButton, QToolButton, QWidget
 
 import mufinder.app.convergence_widget as convergence_widget_module
+import mufinder.app.sweep_convergence_widget as sweep_widget_module
+from tests.support.qt import open_and_take_focus
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -558,7 +560,7 @@ def test_convergence_widget_batch_configure_selected_cutoffs(
     widget = CutoffConvergenceWidget()
     widget._add_row(300.0)
     widget._add_row(360.0)
-    monkeypatch.setattr(widget, "_selected_keys", lambda: (300.0, 360.0))
+    widget._table.selectAll()
 
     intros: list[str | None] = []
     original_init = ParameterDialog.__init__
@@ -775,7 +777,7 @@ def test_convergence_widget_remove_button_emits_removal_request(qapp) -> None:
     remove_button = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
     assert isinstance(remove_button, QToolButton)
 
-    widget._remove_button_clicked(remove_button, 300.0)
+    widget._remove_button_clicked(remove_button)
 
     assert requested == [[300.0]]
     assert widget._table.rowCount() == 1
@@ -1344,3 +1346,103 @@ def test_convergence_widget_untouched_dialog_still_means_the_defaults(qapp) -> N
     )
 
     assert widget._is_default_parameter_set(widget._sanitize(dialog.collect_values()))
+
+
+def _sweep_with_repeat(widget_type: type[SweepConvergenceWidget]) -> SweepConvergenceWidget:
+    """Two values, then a third row edited to repeat the first."""
+
+    widget = widget_type()
+    first, second, third = (
+        (300.0, 360.0, 420.0)
+        if widget_type is CutoffConvergenceWidget
+        else ((2, 2, 2), (3, 3, 3), (4, 4, 4))
+    )
+    for key in (first, second, third):
+        widget._add_row(key)
+    widget._table.item(2, widget._KEY_COLUMN).setText(widget._CODEC.format(first))
+    return widget
+
+
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_removing_a_repeat_of_a_running_value_cancels_nothing(
+    qapp, widget_type, confirmed_destructive_actions
+) -> None:
+    widget = _sweep_with_repeat(widget_type)
+    first = widget._key_at_row(0, strict=False)
+    widget.set_runtime_states({first: SweepPointRunState(status="running")})
+    cancelled: list[object] = []
+    removed: list[object] = []
+    widget.cancel_requested.connect(cancelled.append)
+    getattr(widget, widget._REMOVE_SIGNAL).connect(removed.append)
+
+    widget._table.clearSelection()
+    widget._table.cellWidget(2, widget._REMOVE_COLUMN).click()
+
+    assert [(p["text"], p["detail"]) for p in confirmed_destructive_actions] == [
+        (f"Remove 1 {widget._REMOVAL_NOUN[0]}?", "")
+    ]
+    assert cancelled == [] and removed == []
+    assert widget._table.rowCount() == 2
+    assert widget._table.item(0, widget._STATUS_COLUMN).text() == "running"
+
+
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_removing_the_original_keeps_the_values_parameters_for_the_repeat(
+    qapp, widget_type
+) -> None:
+    widget = _sweep_with_repeat(widget_type)
+    first = widget._key_at_row(0, strict=False)
+    configured = {**widget._effective_params_for_key(first), "max_scf_cycles": 77}
+    widget._set_parameter_values(first, configured, {"max_scf_cycles"})
+
+    widget.remove_keys([first])
+
+    assert widget._table.rowCount() == 2
+    assert widget._key_at_row(1, strict=False) == first
+    assert widget._parameter_values[first]["max_scf_cycles"] == 77
+    reopened = widget_type()
+    reopened.set_form_state(widget.collect_state())
+    assert reopened._effective_params_for_key(first)["max_scf_cycles"] == 77
+
+
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_configure_selected_on_a_repeat_only_says_so(
+    qapp, widget_type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = _sweep_with_repeat(widget_type)
+    opened: list[object] = []
+    told: list[str] = []
+    monkeypatch.setattr(widget, "_open_parameter_dialog", opened.append)
+    monkeypatch.setattr(
+        sweep_widget_module.QMessageBox,
+        "information",
+        lambda _parent, title, _text: told.append(title),
+    )
+
+    widget._table.selectRow(2)
+    widget._configure_selected()
+
+    assert opened == []
+    assert told == [widget._REPEATED_VALUE_MESSAGE[0]]
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_the_delete_keys_remove_a_selected_repeat_only(
+    qapp, widget_type, key, confirmed_destructive_actions
+) -> None:
+    widget = _sweep_with_repeat(widget_type)
+    removed: list[object] = []
+    getattr(widget, widget._REMOVE_SIGNAL).connect(removed.append)
+    open_and_take_focus(widget)
+    widget._table.setFocus()
+    widget._table.selectRow(2)
+    qapp.processEvents()
+
+    QTest.keyClick(widget._table, key)
+
+    assert [p["text"] for p in confirmed_destructive_actions] == [
+        f"Remove 1 {widget._REMOVAL_NOUN[0]}?"
+    ]
+    assert removed == []
+    assert widget._table.rowCount() == 2

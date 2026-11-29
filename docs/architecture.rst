@@ -1549,9 +1549,12 @@ persisted state, and gives the key's JSON form.
 The base owns the simulation-cell picker, the table (key, status, total
 energy, max force, Configure, remove), the selection and row menu, the delete
 shortcuts, per-row Configure and remove targeting, removal with its
-confirmation (a row whose key does not parse is dropped in place; the others
+confirmation (a row whose key does not parse, or that repeats a value an
+earlier row holds, is dropped in place without touching any job; the others
 are emitted on the widget's removal signal and removed through
-``remove_keys``), the parameter dialog, runtime refresh with the locked-row
+``remove_keys``, which removes the first row holding each value), per-row
+buttons that find their row when clicked, so they act on the row they sit in
+after its value is edited, the parameter dialog, runtime refresh with the locked-row
 rule and the Examine button (enabled by two completed rows with energy and
 force), config validation (unparseable, empty and duplicate keys, then each
 row's parameters) and submission, and the form-state round trip. The

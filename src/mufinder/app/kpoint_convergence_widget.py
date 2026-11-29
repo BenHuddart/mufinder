@@ -187,6 +187,10 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
     _INVALID_KEYS_MESSAGE = ("Invalid grid list", "K-point grids must be integer triplets.")
     _NO_KEYS_MESSAGE = ("No grids", "Add one or more k-point grids first.")
     _DUPLICATE_KEYS_MESSAGE = ("Duplicate grids", "K-point grids must be unique.")
+    _REPEATED_VALUE_MESSAGE = (
+        "Repeated grid",
+        "Another row already holds this grid. Change it before configuring this row.",
+    )
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -242,7 +246,7 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         return generated, dialog.replace_existing()
 
     def remove_grids(self, grids: Sequence[KPointGrid]) -> None:
-        """Remove the rows for ``grids`` and forget their parameters."""
+        """Remove the first row for each of ``grids`` (see :meth:`remove_keys`)."""
 
         self.remove_keys(grids)
 
