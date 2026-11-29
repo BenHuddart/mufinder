@@ -13,7 +13,7 @@ from mufinder.app.convergence_widget import CutoffRangeDialog
 from mufinder.app.kpoint_convergence_widget import KPointGridDialog
 from mufinder.app.main_window import MainWindow
 from mufinder.app.sweep_convergence_widget import SweepConvergenceWidget
-from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from tests.support.main_window import open_project_with_host
 from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
 
@@ -102,7 +102,7 @@ def test_an_invalid_value_is_not_generated_sorts_last_and_is_not_run(
 
     assert _keys(view) == [*_VALID[page], _CORRECTED[page], invalid]
     assert _statuses(view) == ["ready", "ready", "ready", "not generated"]
-    view._run_local_selected()
+    view._run_local_button.click()
     assert told == [view._INVALID_KEYS_MESSAGE]
     assert window._document.jobs == {}
 
@@ -175,6 +175,7 @@ def test_a_saved_out_of_range_cutoff_row_reopens_as_invalid_and_is_kept(
 
     assert _keys(view) == ["300", "-50", "20000"]
     assert _statuses(view) == ["ready", "not generated", "not generated"]
+    assert view._table.cellWidget(1, view._CONFIGURE_COLUMN).text() == "Configured…"
     form = reopened._document.ui_state["convergence_form"]
     assert form["cutoff_energies"] == [300.0, -50.0, 20000.0]
     assert [row["cutoff"] for row in form["cutoff_parameter_rows"]] == [-50.0]
@@ -184,10 +185,9 @@ def test_a_saved_out_of_range_cutoff_row_reopens_as_invalid_and_is_kept(
     reopened.close()
 
 
-def test_a_finished_row_whose_cutoff_is_out_of_range_keeps_its_job(
-    main_window, tmp_path: Path, told, opened
-) -> None:
-    window = main_window
+def _project_with_an_out_of_range_job(window: MainWindow, tmp_path: Path, status: JobStatus):
+    """A cutoff sweep of 300 and 20000 eV whose 20000 eV job has ``status``."""
+
     service, document, host = open_project_with_host(window, tmp_path)
     document.ui_state["convergence_form"] = {
         "name_prefix": "conv",
@@ -199,7 +199,9 @@ def test_a_finished_row_whose_cutoff_is_out_of_range_keeps_its_job(
         workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
         calc_type="castep_convergence_cutoff",
     )
-    job.status = JobStatus.COMPLETED
+    job.status = status
+    if status == JobStatus.ENDED:
+        job.end_reason = EndReason.UNKNOWN
     service.register_convergence_cutoff_definition(
         document,
         host_structure_id=host.id,
@@ -213,7 +215,14 @@ def test_a_finished_row_whose_cutoff_is_out_of_range_keeps_its_job(
         job_ids_by_cutoff={MainWindow._cutoff_key(20000.0): str(job.id)},
     )
     window._refresh_ui_after_project_change()
-    view = window._convergence_view
+    return document, job
+
+
+def test_a_completed_row_whose_cutoff_is_out_of_range_keeps_its_job(
+    main_window, tmp_path: Path, told, opened
+) -> None:
+    document, job = _project_with_an_out_of_range_job(main_window, tmp_path, JobStatus.COMPLETED)
+    view = main_window._convergence_view
 
     assert _keys(view) == ["300", "20000"]
     assert _statuses(view) == ["ready", "completed"]
@@ -221,3 +230,42 @@ def test_a_finished_row_whose_cutoff_is_out_of_range_keeps_its_job(
     assert opened == [{20000.0}]
     assert told == []
     assert job.id in document.jobs
+
+
+@pytest.mark.parametrize("status", [JobStatus.ENDED, JobStatus.DEFINED])
+def test_an_out_of_range_row_whose_job_did_not_complete_is_invalid_and_not_run(
+    main_window, tmp_path: Path, told, opened, status: JobStatus
+) -> None:
+    document, job = _project_with_an_out_of_range_job(main_window, tmp_path, status)
+    view = main_window._convergence_view
+
+    assert _statuses(view) == ["ready", "not generated"]
+    view._table.cellWidget(1, view._CONFIGURE_COLUMN).click()
+    view._run_local_button.click()
+
+    assert told == [view._INVALID_VALUE_MESSAGE, view._INVALID_KEYS_MESSAGE]
+    assert opened == []
+    assert list(document.jobs) == [job.id] and job.status == status
+
+
+@pytest.mark.parametrize(
+    ("page", "highest"), [(_CUTOFF_PAGE, "9990"), (_KPOINT_PAGE, "9999 x 9999 x 9999")]
+)
+def test_add_says_so_rather_than_add_a_value_above_the_range(
+    main_window, tmp_path: Path, told, page: str, highest: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    view: SweepConvergenceWidget = getattr(main_window, page)
+    view._add_row(view._CODEC.parse(highest))
+
+    view._add_button.click()
+
+    assert told == [view._NO_HIGHER_VALUE_MESSAGE]
+    assert _keys(view) == [highest]
+
+
+def test_a_generated_range_never_passes_its_stop(qapp) -> None:
+    dialog = CutoffRangeDialog({"start": 5000.002, "stop": 10_000.0, "step": 5000.0})
+
+    assert dialog.values() == (5000.002, 10_000.0)
+    dialog.deleteLater()

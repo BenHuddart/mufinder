@@ -243,6 +243,11 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         "Repeated grid",
         "Another row already holds this grid. Change it before configuring this row.",
     )
+    _NO_HIGHER_VALUE_MESSAGE = (
+        "No higher grid",
+        f"The next grid would have an axis above {KPOINT_GRID_AXIS_RANGE[1]}, "
+        "the most a sweep accepts.",
+    )
     _INVALID_VALUE_MESSAGE = (
         "Invalid grid",
         f"This row's grid is not three whole numbers from {_GRID_AXIS_RANGE_TEXT}. "

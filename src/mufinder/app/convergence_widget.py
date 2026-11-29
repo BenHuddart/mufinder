@@ -101,7 +101,10 @@ class CutoffRangeDialog(QDialog):
         values: list[float] = []
         current = start
         while current <= stop + (step * 1e-6):
-            values.append(CUTOFF_KEY_CODEC.parse(CUTOFF_KEY_CODEC.format(current)))
+            # The tolerance lets in a last value a rounding error past stop;
+            # it is stop itself, so no value is beyond the range.
+            last = min(current, stop)
+            values.append(CUTOFF_KEY_CODEC.parse(CUTOFF_KEY_CODEC.format(last)))
             current += step
             if len(values) > _MAX_GENERATED_CUTOFFS:
                 raise ValueError(f"Generated range exceeded {_MAX_GENERATED_CUTOFFS} rows.")
@@ -200,6 +203,10 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
     _REPEATED_VALUE_MESSAGE = (
         "Repeated cutoff",
         "Another row already holds this cutoff. Change it before configuring this row.",
+    )
+    _NO_HIGHER_VALUE_MESSAGE = (
+        "No higher cutoff",
+        f"The next cutoff would be above {CUTOFF_RANGE_EV[1]:g} eV, the highest a sweep accepts.",
     )
     _INVALID_VALUE_MESSAGE = (
         "Invalid cutoff",

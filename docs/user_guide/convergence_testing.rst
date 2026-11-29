@@ -168,7 +168,8 @@ Sweep table (``Cutoff Sweep`` / ``K-Point Grid Sweep``)
       (text, ``nan``, a cutoff of ``0`` or ``-50``, a grid of ``10000 1 1``) is
       invalid: its row reads ``not generated``, goes last when rows are put in
       order, cannot be run, and its ``Configure…`` says to change the value
-      first.
+      first. ``Add Cutoff`` / ``Add Grid`` says so instead of adding a value
+      above the range.
    ``Status``
       The row's job status, starting at ``ready``.
    ``Total Energy (eV)``
@@ -207,8 +208,11 @@ selected rows that hold a valid value of their own and leave out repeats and
 invalid values; when the selection holds nothing else, they say why instead.
 
 A project saved with a cutoff or grid outside its range reopens with that row
-as it was: still invalid, with its parameters kept. A row whose job has already
-run keeps its job, status and results even if its value is outside the range.
+as it was: still invalid, with its parameters kept. A row whose job is queued,
+running or completed keeps its job, status and results even if its value is
+outside the range, and is not run again. A row whose job failed, stopped or was
+cancelled is invalid like any other: it reads ``not generated`` until its value
+is corrected, and its job stays in the project and on the Job Dashboard.
 
 A sweep can be extended after it has run. Adding, generating or editing values,
 or removing rows, leaves every row whose value has already run with its status,

@@ -313,6 +313,10 @@ class SweepConvergenceWidget(QWidget):
         "Invalid value",
         "This row's value is not valid. Change it before configuring this row.",
     )
+    _NO_HIGHER_VALUE_MESSAGE = (
+        "No higher value",
+        "The next value would be above the highest a sweep accepts.",
+    )
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -691,16 +695,32 @@ class SweepConvergenceWidget(QWidget):
     def _read_key(self, text: str) -> Any:
         """Return the key ``text`` spells; ``ValueError`` when it is not a valid value.
 
-        A value outside the codec's range is invalid, like text, unless a job
-        has already run for it: that row keeps its job.
+        A value outside the codec's range is invalid, like text, unless its row
+        is locked by a job (queued, running or completed): that row keeps its
+        job and is never run again.
         """
 
         key = self._CODEC.parse(text)
         if not self._CODEC.in_range(key):
             runtime = self._runtime_states.get(key)
-            if runtime is None or runtime.job_id is None:
+            if (
+                runtime is None
+                or runtime.job_id is None
+                or not workflow_row_is_locked(runtime.status.strip().lower())
+            ):
                 raise ValueError(f"{text} is outside the range a sweep accepts.")
         return key
+
+    def _stored_key_at_row(self, row: int) -> Any | None:
+        """The row's value if it parses, out of range or not; ``None`` otherwise."""
+
+        item = self._table.item(row, self._KEY_COLUMN)
+        if item is None:
+            return None
+        try:
+            return self._CODEC.parse(item.text().strip())
+        except ValueError:
+            return None
 
     def _key_at_row(self, row: int, *, strict: bool) -> Any | None:
         item = self._table.item(row, self._KEY_COLUMN)
@@ -722,16 +742,8 @@ class SweepConvergenceWidget(QWidget):
         An out-of-range value is kept, so a row saved with one reopens as it was.
         """
 
-        keys: list[Any] = []
-        for row in range(self._table.rowCount()):
-            item = self._table.item(row, self._KEY_COLUMN)
-            if item is None:
-                continue
-            try:
-                keys.append(self._CODEC.parse(item.text().strip()))
-            except ValueError:
-                continue
-        return tuple(keys)
+        keys = (self._stored_key_at_row(row) for row in range(self._table.rowCount()))
+        return tuple(key for key in keys if key is not None)
 
     def _highest_key(self) -> Any | None:
         """Return the highest listed key in the sweep's order, or ``None``."""
@@ -920,6 +932,9 @@ class SweepConvergenceWidget(QWidget):
             )
 
     def _on_add_clicked(self) -> None:
+        if not self._CODEC.in_range(self.next_key(self._highest_key())):
+            QMessageBox.information(self, *self._NO_HIGHER_VALUE_MESSAGE)
+            return
         key = self.prompt_new_key()
         if key is not None:
             self._add_row(key)
@@ -979,6 +994,7 @@ class SweepConvergenceWidget(QWidget):
         """
 
         key = self._key_at_row(row, strict=False)
+        stored = key if key is not None else self._stored_key_at_row(row)
         runtime = self._runtime_states.get(key) if first and key is not None else None
 
         status_text = _EMPTY_STATUS
@@ -1027,7 +1043,8 @@ class SweepConvergenceWidget(QWidget):
             style_workflow_configure_button(
                 configure_button,
                 workflow_label="CASTEP",
-                configured=key is not None and self._is_customized(key),
+                # An invalid value's parameters are kept, so it shows them too.
+                configured=stored is not None and self._is_customized(stored),
                 locked=locked,
                 noun=self._CONFIGURE_NOUN,
                 used=True,
@@ -1310,7 +1327,9 @@ class SweepConvergenceWidget(QWidget):
             return
         rows: list[int] = []
         for row in range(self._table.rowCount()):
-            key = self._key_at_row(row, strict=False)
+            # By the value as typed: a row whose out-of-range value its job
+            # kept valid is invalid once that job is gone, and still goes.
+            key = self._stored_key_at_row(row)
             if key in targets:
                 targets.discard(key)
                 rows.append(row)
