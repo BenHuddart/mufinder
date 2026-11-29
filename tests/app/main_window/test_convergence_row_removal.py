@@ -199,6 +199,8 @@ def _run(
     Each record is ``(job id, still in the project, job folder on disk)``.
     """
 
+    # No process owns these jobs, so the periodic check must not stop them meanwhile.
+    window._jobs.check_timer.stop()
     for key in keys:
         set_job_state(jobs[key], "running")
     page.controller.refresh_view()

@@ -125,6 +125,35 @@ def test_execute_applies_an_apply_to_all_answer_to_later_items(tmp_path: Path) -
     assert document.jobs == {}
 
 
+def test_a_failed_file_update_after_before_going_keeps_the_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The hook has run (a job may already be cancelled), but the item and its records stay.
+    service, document = _project(tmp_path)
+    job = _job(service, document, "relax_a")
+    directory = _job_directory(document, job.label)
+    cleanup = _cleanup(document, {job.label: directory})
+    gone: list[str] = []
+
+    def _refuse(_path):
+        raise OSError("busy")
+
+    monkeypatch.setattr(cleanup, "delete_path", _refuse)
+
+    outcome = cleanup.execute(
+        [cleanup.plan_item([job])],
+        choose_disposition=lambda _item: "delete",
+        stop_on_error=False,
+        before_going=lambda item: gone.append(item.label),
+    )
+
+    assert gone == ["relax_a"]
+    assert outcome.cleaned == ()
+    assert [failure.item.label for failure in outcome.failures] == ["relax_a"]
+    assert directory.exists()
+    assert job.id in document.jobs
+
+
 def test_execute_calls_before_going_only_for_items_going_ahead(tmp_path: Path) -> None:
     # Each item's question is answered before anything of it changes; the hook runs
     # between the two, and never for an item the user keeps.
