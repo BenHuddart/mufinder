@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication
 import mufinder.castep_io.schema as _schema_module
 from mufinder.app.gui_garbage_collector import GuiGarbageCollector, install_gui_garbage_collector
 from mufinder.app.theme import THEME_LIGHT, apply_theme, cleanup_theme_runtime
-from tests.support.qt import release_keyboard_modifiers
+from tests.support.qt import release_keyboard_modifiers, stop_waiting_message_box_answers
 
 
 # Process-wide CASTEP keyword-schema state. Several tests rebuild it (refresh_keyword_catalog,
@@ -437,6 +437,14 @@ def answered_choices(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]
 
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", _default)
     return prompts
+
+
+@pytest.fixture(autouse=True)
+def _stop_unused_message_box_answers() -> Iterator[None]:
+    """Stop an ``answer_next_message_box`` left waiting, so it cannot answer a later test's box."""
+
+    yield
+    stop_waiting_message_box_answers()
 
 
 def _redirect_qsettings(root: Path) -> None:

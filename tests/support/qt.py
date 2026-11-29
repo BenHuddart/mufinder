@@ -172,7 +172,27 @@ def answer_next_message_box(
     timer.timeout.connect(_poll)
     timer.start()
     seen["_timer"] = timer
+    _waiting_answers.append(timer)
     return seen
+
+
+#: Every timer ``answer_next_message_box`` started; the test teardown stops them.
+_waiting_answers: list[object] = []
+
+
+def stop_waiting_message_box_answers() -> None:
+    """Stop every ``answer_next_message_box`` still waiting for a box that never opened.
+
+    A timer left polling would answer the next test's message box. ``tests/conftest.py``
+    calls this after every test.
+    """
+
+    import shiboken6
+
+    while _waiting_answers:
+        timer = _waiting_answers.pop()
+        if shiboken6.isValid(timer):
+            timer.stop()
 
 
 def press_key(

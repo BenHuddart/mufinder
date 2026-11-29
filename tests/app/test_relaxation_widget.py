@@ -1664,6 +1664,7 @@ def test_relaxation_supercell_prompt_keeps_all_selected_as_default(qapp) -> None
     for _ in range(3):
         widget._add_row()
     ids = [widget._row_id_at(row) for row in range(3)]
+    widget.show()
     select_table_rows(widget._table, (0, 1, 2))
     combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
     combo.selection_snapshot_rows = (0, 1, 2)
@@ -1671,11 +1672,12 @@ def test_relaxation_supercell_prompt_keeps_all_selected_as_default(qapp) -> None
     seen = answer_next_message_box(key=Qt.Key.Key_Return)
     combo.setCurrentIndex(combo.findText("2x2x1"))
 
-    assert seen["default"] == "All 3 selected rows"
-    assert seen["escape"] == "Cancel"
     assert [widget.row_supercell_matrix(row_id) for row_id in ids] == [
         ((2, 0, 0), (0, 2, 0), (0, 0, 1))
     ] * 3
+    assert seen["default"] == "All 3 selected rows"
+    assert seen["escape"] == "Cancel"
+    widget.close()
 
 
 def test_relaxation_row_menu_has_shared_core_then_continue_and_export(qapp, monkeypatch) -> None:

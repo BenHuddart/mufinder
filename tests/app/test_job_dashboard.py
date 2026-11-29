@@ -56,7 +56,11 @@ from tests.support.dashboard import (
     run_button,
     slot_button,
 )
-from tests.support.qt import answer_next_message_box, release_keyboard_modifiers
+from tests.support.qt import (
+    answer_next_message_box,
+    release_keyboard_modifiers,
+    select_table_rows,
+)
 from tests.support.row_menu import FakeMenu
 from tests.support.dashboard import add_dashboard_job, orphaned_cluster_job
 
@@ -2164,29 +2168,26 @@ def test_main_window_dashboard_destructive_prompt_defaults_to_cancel(
     # Cancelling and dismissing act at once, and on a multi-row selection the
     # three-way prompt is their only confirmation: Enter and Escape answer Cancel.
     window = main_window
-    service = ProjectService()
-    doc = service.create_project(tmp_path / f"{kind}_default.mufinder", "Default")
-    jobs = [add_dashboard_job(service, doc, label, status) for label in ("j0", "j1")]
-    window._document = doc
     acted: list[set[object]] = []
     monkeypatch.setattr(window._jobs, handler, lambda ids: acted.append(set(ids)))
-    window._refresh_jobs_table()
-    clicked = jobs[0] if job_row(window, jobs[0].id) == 0 else jobs[1]
+    jobs = _shown_dashboard(window, tmp_path, [status, status])
+    try:
+        clicked = jobs[0] if job_row(window, jobs[0].id) == 0 else jobs[1]
+        select_table_rows(window._job_dashboard.table, (0, 1))
 
-    seen = answer_next_message_box(**answer)
-    button = button_of(window, 0)
-    button.selection_snapshot_rows = (0, 1)
-    button.click()
+        seen = answer_next_message_box(**answer)
+        QTest.mouseClick(button_of(window, 0), Qt.MouseButton.LeftButton)
 
-    assert seen["default"] == "Cancel"
-    assert seen["escape"] == "Cancel"
-    expected = {
-        None: [],
-        "all": [{job.id for job in jobs}],
-        "clicked": [{clicked.id}],
-    }[acts_on]
-    assert acted == expected
-    window.close()
+        expected = {
+            None: [],
+            "all": [{job.id for job in jobs}],
+            "clicked": [{clicked.id}],
+        }[acts_on]
+        assert acted == expected
+        assert seen["default"] == "Cancel"
+        assert seen["escape"] == "Cancel"
+    finally:
+        window.hide()
 
 
 def test_main_window_dashboard_resubmit_prompt_keeps_all_selected_as_default(
@@ -2194,25 +2195,23 @@ def test_main_window_dashboard_resubmit_prompt_keeps_all_selected_as_default(
 ) -> None:
     # Resubmitting removes and cancels nothing, so Enter still acts on the selection.
     window = main_window
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "resubmit_default.mufinder", "Default")
-    jobs = [add_dashboard_job(service, doc, label, "failed") for label in ("j0", "j1")]
-    window._document = doc
     acted: list[set[object]] = []
     give_jobs_rows(window, monkeypatch)
-    window._refresh_jobs_table()
     monkeypatch.setattr(
         window._jobs, "_on_resubmit_from_dashboard", lambda ids: acted.append(set(ids))
     )
+    jobs = _shown_dashboard(window, tmp_path, ["failed", "failed"])
+    try:
+        select_table_rows(window._job_dashboard.table, (0, 1))
 
-    seen = answer_next_message_box(key=Qt.Key.Key_Return)
-    run_button(window).selection_snapshot_rows = (0, 1)
-    run_button(window).click()
+        seen = answer_next_message_box(key=Qt.Key.Key_Return)
+        QTest.mouseClick(run_button(window, 0), Qt.MouseButton.LeftButton)
 
-    assert seen["default"] == "All 2 selected jobs"
-    assert seen["escape"] == "Cancel"
-    assert acted == [{job.id for job in jobs}]
-    window.close()
+        assert acted == [{job.id for job in jobs}]
+        assert seen["default"] == "All 2 selected jobs"
+        assert seen["escape"] == "Cancel"
+    finally:
+        window.hide()
 
 
 def test_main_window_dashboard_single_row_cancel_button_is_confirmed(
