@@ -517,7 +517,7 @@ def test_main_window_file_helpers_cover_file_prompt_and_unique_archive(
 
     def _choose(_parent, _title, _text, choices, *, default, escape, **_kwargs) -> str:
         asked.append([key for key, _label in choices])
-        assert (default, escape) == ("archive", "cancel")
+        assert (default, escape) == ("cancel", "cancel")
         return answers.pop(0)
 
     window = main_window

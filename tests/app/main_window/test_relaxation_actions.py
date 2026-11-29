@@ -9,9 +9,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from PySide6.QtCore import Qt
 import pytest
 
 import mufinder.app.main_window as main_window_module
+from mufinder.app import workflow_table_utils
+from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 import mufinder.services.job_artifacts as job_artifacts_module
 from mufinder.app.workflow_controllers.base import output_predates_run
 from mufinder.castep_io.output_parser import CastepResult
@@ -27,6 +30,8 @@ from mufinder.domain.models import CalculationRun, ComparisonTable, Job, Result,
 from mufinder.science.supercell_matching import normalize_for_comparison
 from mufinder.services.project_service import ProjectService
 from mufinder.services.project_summary import pristine_relaxation_complete
+
+from tests.support.qt import answer_next_message_box
 
 
 def test_main_window_local_finish_pristine_relaxation_uses_first_three_lattice_parameters(
@@ -1060,4 +1065,60 @@ def test_pristine_relaxation_remove_row_cancel_keeps_files_and_restores_form(
     assert job.id in doc.jobs
     assert definition.id in doc.calculations
     assert window._pristine_relaxation_view.collect_state()["rows"][0]["label"] == "row_1"
+    window.close()
+
+
+@pytest.mark.parametrize(
+    ("answer", "removed"),
+    [
+        pytest.param({"key": Qt.Key.Key_Return}, False, id="enter"),
+        pytest.param({"key": Qt.Key.Key_Escape}, False, id="escape"),
+        pytest.param({"click": "Delete files"}, True, id="delete-files"),
+    ],
+)
+def test_pristine_relaxation_file_question_defaults_to_cancel(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer, removed
+) -> None:
+    # The relaxation pages ask the same file question as the sweep pages.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "pristine_remove_keys.mufinder", "PristineRemoveKeys")
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(doc, host)
+    window._document = doc
+    row = PristineRelaxationRow(label="row_1", parameter_values={})
+    definition = service.register_pristine_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+        ),
+        output_directory=doc.project_root / "files" / "pristine_relaxation",
+    )
+    job = service.add_job(
+        doc,
+        label="pristine_relax_row_1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    definition.parameters["job_ids_by_label"] = {"row_1": str(job.id)}
+    job_dir = doc.project_root / "files" / "pristine_relaxation" / job.label
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / f"{job.label}.cell").write_text("cell", encoding="utf-8")
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _real_confirm_choice)
+
+    seen = answer_next_message_box(**answer)
+    window._on_remove_pristine_relaxation_rows(["row_1"])
+
+    assert seen["text"].startswith("Relaxation job 'pristine_relax_row_1' has associated files.")
+    assert seen["default"] == "Cancel"
+    assert seen["escape"] == "Cancel"
+    assert job_dir.exists() is not removed
+    assert (job.id in doc.jobs) is not removed
+    assert (definition.id in doc.calculations) is not removed
     window.close()

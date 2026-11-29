@@ -268,9 +268,10 @@ right-click menu, or Delete/Backspace):
   state how many jobs are still queued or running and will be cancelled). This
   includes rows that were never submitted. Relaxation removals may then ask
   what to do with each job's output files (delete or archive, with an
-  apply-to-all choice); for cutoff rows with associated files the file-handling
-  prompt offers ``Delete files``, ``Move files`` and, for several rows,
-  ``Delete all`` / ``Move all``.
+  apply-to-all choice); for cutoff and k-point rows with associated files the
+  file-handling prompt offers ``Delete files``, ``Move files`` and, for several
+  rows, ``Delete all`` / ``Move all``. On every page that asks it, ``Cancel``
+  is that prompt's default button and its Escape choice, and keeps the row.
 - For a row control on a multi-row selection the three-way prompt is the
   confirmation, so you are not asked twice. The exception is removing cutoff or
   k-point rows whose job is still queued or running: that prompt does not

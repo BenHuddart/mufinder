@@ -231,10 +231,10 @@ cutoff and running submits only the new row.
 Removing a row removes its job from the project, on both pages. A job that is
 still queued or running is cancelled first, after a confirmation that says so.
 When the job's directory contains files, removing the cutoff or grid also asks
-what to do with them: ``Delete files`` deletes them, ``Move files`` (the
-default) moves them into a ``removed_from_workflow`` folder, and ``Cancel``
-keeps the row and its job (a job that was queued or running has already been
-cancelled). A row without a job, or whose job has no files,
+what to do with them: ``Delete files`` deletes them, ``Move files`` moves them
+into a ``removed_from_workflow`` folder, and ``Cancel`` (the default, which
+Enter and Escape choose) keeps the row and its job (a job that was queued or
+running has already been cancelled). A row without a job, or whose job has no files,
 goes with no question. A folder another job also uses is not offered: the row
 goes, the folder stays and a box says why. A folder that is a link, or is
 reached through one, is refused and the row stays until the link is removed.
