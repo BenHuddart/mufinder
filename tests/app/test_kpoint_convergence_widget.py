@@ -799,7 +799,9 @@ def test_kpoint_widget_build_config_warns_for_invalid_parameter_values(
     assert warnings == ["Invalid parameters"]
 
 
-def test_kpoint_widget_emit_and_submit_actions(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_kpoint_widget_submit_actions_configure_then_submit(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
     widget = KPointConvergenceWidget()
     widget._add_row((2, 2, 2))
 
@@ -810,11 +812,11 @@ def test_kpoint_widget_emit_and_submit_actions(qapp, monkeypatch: pytest.MonkeyP
     widget.submit_local_requested.connect(lambda payload: local_submits.append(list(payload)))
     widget.submit_cluster_requested.connect(lambda payload: cluster_submits.append(list(payload)))
 
-    widget._emit_config()
-    widget._run_local_selected()
-    widget._run_cluster_selected()
+    widget._run_local_button.click()
+    widget._run_cluster_button.click()
 
-    assert configured
+    assert [config.sweep_values for config in configured] == [((2, 2, 2),), ((2, 2, 2),)]
+    assert configured[0].sweep_parameter == "kpoint_mp_grid"
     assert local_submits == [[(2, 2, 2)]]
     assert cluster_submits == [[(2, 2, 2)]]
 

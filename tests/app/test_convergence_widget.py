@@ -1047,7 +1047,7 @@ def test_convergence_widget_already_confirmed_removal_does_not_ask_again(
     assert confirmed_destructive_actions == []
 
 
-def test_convergence_widget_emit_config_groups_shared_and_override_values(
+def test_convergence_widget_build_config_groups_shared_and_override_values(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     widget = CutoffConvergenceWidget()
@@ -1064,12 +1064,9 @@ def test_convergence_widget_emit_config_groups_shared_and_override_values(
         set(),
     )
 
-    emitted = []
-    widget.configure_requested.connect(lambda payload: emitted.append(payload))
-    widget._emit_config()
+    config = widget.build_config()
 
-    assert len(emitted) == 1
-    config = emitted[0]
+    assert config is not None
     assert config.shared_params["task"] == "SINGLEPOINT"
     assert config.shared_params["xc_functional"] == "PBE"
     assert config.shared_params.get("max_scf_cycles") is None
@@ -1079,7 +1076,7 @@ def test_convergence_widget_emit_config_groups_shared_and_override_values(
     }
 
 
-def test_convergence_widget_emit_config_warning_paths(
+def test_convergence_widget_build_config_warning_paths(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     widget = CutoffConvergenceWidget()
@@ -1092,18 +1089,18 @@ def test_convergence_widget_emit_config_warning_paths(
 
     widget._add_row()
     widget._table.item(0, widget._KEY_COLUMN).setText("abc")
-    widget._emit_config()
+    assert widget.build_config() is None
     assert warnings[-1] == "Invalid cutoff list"
 
     widget._table.setRowCount(0)
-    widget._emit_config()
+    assert widget.build_config() is None
     assert warnings[-1] == "No cutoffs"
 
     widget._add_row()
     widget._add_row()
     widget._table.item(0, widget._KEY_COLUMN).setText("300")
     widget._table.item(1, widget._KEY_COLUMN).setText("300")
-    widget._emit_config()
+    assert widget.build_config() is None
     assert warnings[-1] == "Duplicate cutoffs"
 
     widget._table.item(1, widget._KEY_COLUMN).setText("360")
@@ -1112,7 +1109,7 @@ def test_convergence_widget_emit_config_warning_paths(
         {"task": "SINGLEPOINT", "metals_method": "NOTREAL"},
         set(),
     )
-    widget._emit_config()
+    assert widget.build_config() is None
     assert warnings[-1] == "Invalid parameters"
 
 

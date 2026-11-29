@@ -563,7 +563,9 @@ defined by two of these modules, and a pinned count may only fall.
      - The sweep-keyed widget base that the cutoff and k-point convergence
        widgets subclass (``SweepConvergenceWidget``; see Sweep convergence
        widgets), parametrised by a ``SweepKeyCodec`` from
-       ``mufinder.app.convergence_types``.
+       ``mufinder.app.convergence_types``, which also builds a sweep's shared
+       parameters and override groups (``shared_sweep_params``,
+       ``group_sweep_overrides``).
    * - ``mufinder.app.workflow_parameters``
      - Parameter specs per workflow stage
        (``build_workflow_parameter_surface``,
@@ -1575,7 +1577,11 @@ buttons that find their row when clicked, so they act on the row they sit in
 after its value is edited, the parameter dialog, runtime refresh with the locked-row
 rule and the Examine button (enabled by two completed rows with energy and
 force), config validation (unparseable, empty and duplicate keys, then each
-row's parameters) and submission, and the form-state round trip. The
+row's parameters) and submission, and the form-state round trip. Run builds the
+sweep's ``ConvergenceConfig`` from each row's effective parameters through
+``shared_sweep_params`` (the values every row shares, with the workflow's task)
+and ``group_sweep_overrides`` (the rows that differ from those in the same way,
+grouped), both in ``mufinder.app.convergence_types``. The
 persisted form state keeps each sweep's own field names:
 ``ui_state["convergence_form"]`` holds ``cutoff_energies`` and
 ``cutoff_parameter_rows`` (each row's ``cutoff``), and

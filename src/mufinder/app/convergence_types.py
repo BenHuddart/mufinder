@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 import math
 import re
 from typing import Any, Generic, TypeAlias, TypeVar
 from uuid import UUID
 
+from mufinder.app.workflow_parameters import shared_parameter_values
+from mufinder.castep_io.gui_metadata import infer_task
 from mufinder.science.kpoint_grids import format_kpoint_grid, kpoint_count
 
 
@@ -156,6 +158,51 @@ class ConvergenceConfig:
             raise ValueError(
                 "Convergence sweep_parameter must be 'cut_off_energy' or 'kpoint_mp_grid'."
             )
+
+
+def shared_sweep_params(
+    maps: Sequence[Mapping[str, Any]],
+    *,
+    defaults: Mapping[str, Any],
+    workflow_stage: str,
+) -> dict[str, Any]:
+    """Return the values every sweep point's ``maps`` share, with the workflow's task.
+
+    With no points, ``defaults`` (the page's default parameters) are returned.
+    """
+
+    if not maps:
+        return dict(defaults)
+    common = shared_parameter_values(maps)
+    if "task" not in common:
+        common["task"] = infer_task(workflow_stage)
+    return common
+
+
+def group_sweep_overrides(
+    keys: Sequence[Any],
+    effective: Mapping[Any, Mapping[str, Any]],
+    shared: Mapping[str, Any],
+) -> dict[frozenset[Any], dict[str, object]]:
+    """Group the keys whose ``effective`` values differ from ``shared`` in the same way.
+
+    Each group maps to the values its keys hold that differ from ``shared``; a
+    key that differs in nothing is in no group. This is the ``overrides`` of a
+    :class:`ConvergenceConfig`.
+    """
+
+    grouped: list[tuple[set[Any], dict[str, object]]] = []
+    for key in keys:
+        diff = {name: value for name, value in effective[key].items() if shared.get(name) != value}
+        if not diff:
+            continue
+        for members, payload in grouped:
+            if payload == diff:
+                members.add(key)
+                break
+        else:
+            grouped.append(({key}, diff))
+    return {frozenset(members): payload for members, payload in grouped}
 
 
 def convergence_config_xc_functional(config: ConvergenceConfig) -> str | None:

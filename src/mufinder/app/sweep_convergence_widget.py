@@ -48,7 +48,13 @@ from PySide6.QtWidgets import (
 
 import shiboken6
 
-from mufinder.app.convergence_types import ConvergenceConfig, SweepKeyCodec, SweepPointRunState
+from mufinder.app.convergence_types import (
+    ConvergenceConfig,
+    SweepKeyCodec,
+    SweepPointRunState,
+    group_sweep_overrides,
+    shared_sweep_params,
+)
 from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.export_dialogs import JobFilesMenu
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
@@ -72,7 +78,6 @@ from mufinder.app.workflow_parameters import (
     reorder_workflow_parameter_specs,
     sanitize_parameter_mapping,
     seed_xc_functional_default,
-    shared_parameter_values,
     workflow_default_params,
 )
 from mufinder.app.workflow_table_utils import (
@@ -1093,14 +1098,9 @@ class SweepConvergenceWidget(QWidget):
             self._added_advanced.pop(key, None)
 
     def _common_params(self, maps: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-        """Return the values every map shares, with the workflow's task."""
-
-        if not maps:
-            return dict(self._default_params)
-        common = shared_parameter_values(maps)
-        if "task" not in common:
-            common["task"] = infer_task(self._WORKFLOW_STAGE)
-        return common
+        return shared_sweep_params(
+            maps, defaults=self._default_params, workflow_stage=self._WORKFLOW_STAGE
+        )
 
     def _is_customized(self, key: Any) -> bool:
         return key in self._parameter_values or key in self._added_advanced
@@ -1370,39 +1370,9 @@ class SweepConvergenceWidget(QWidget):
             sweep_parameter=self._SWEEP_PARAMETER,
             sweep_values=keys,
             shared_params=shared_params,
-            overrides=self._overrides(keys, effective, shared_params),
+            overrides=group_sweep_overrides(keys, effective, shared_params),
             name_prefix=self._name_prefix_text(),
         )
-
-    @staticmethod
-    def _overrides(
-        keys: tuple[Any, ...],
-        effective: Mapping[Any, Mapping[str, Any]],
-        shared: Mapping[str, Any],
-    ) -> dict[frozenset[Any], dict[str, object]]:
-        """Group the keys whose values differ from ``shared`` in the same way."""
-
-        grouped: list[tuple[set[Any], dict[str, object]]] = []
-        for key in keys:
-            diff = {
-                name: value for name, value in effective[key].items() if shared.get(name) != value
-            }
-            if not diff:
-                continue
-            for members, payload in grouped:
-                if payload == diff:
-                    members.add(key)
-                    break
-            else:
-                grouped.append(({key}, diff))
-        return {frozenset(members): payload for members, payload in grouped}
-
-    def _emit_config(self) -> None:
-        config = self.build_config()
-        if config is None:
-            return
-        self.configure_requested.emit(config)
-        self._emit_state()
 
     def _run_local_selected(self) -> None:
         self._submit_selected(self.submit_local_requested)
