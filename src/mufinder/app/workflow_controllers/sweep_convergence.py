@@ -540,16 +540,22 @@ class SweepConvergenceController(WorkflowJobController):
 
         plan = [self.removal_cleanup_item(self.normalize(key)) for key in keys]
         multi = len(plan) > 1
-        # Found before anything goes, while every row still shows its job.
-        active = {
-            item.key[0]: [
-                job for job in self.jobs_for_keys([item.key[0]]) if job.status == JobStatus.ACTIVE
-            ]
-            for item in plan
-        }
+        # Found before anything goes, while every row still shows its job: the job
+        # the row shows (as its row menu's Cancel finds it) and the jobs whose
+        # records go with the row.
+        states = self.build_states()
+        document = self._context.document()
+
+        def active_jobs(item: JobCleanupItem) -> list[Job]:
+            state = states.get(item.key[0])
+            shown = document.jobs.get(state.job_id) if state and state.job_id else None
+            jobs = dedupe_jobs([*([shown] if shown is not None else []), *item.jobs])
+            return [job for job in jobs if job.status == JobStatus.ACTIVE]
+
+        active = {id(item): active_jobs(item) for item in plan}
 
         def cancel_if_active(item: JobCleanupItem) -> None:
-            if jobs := active.get(item.key[0]):
+            if jobs := active.get(id(item)):
                 self._deps.cancel_jobs(jobs)
 
         outcome = self._context.job_file_cleanup.execute(

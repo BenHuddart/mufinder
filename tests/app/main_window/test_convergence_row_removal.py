@@ -216,18 +216,28 @@ def _run(
     return cancelled
 
 
-def _press_delete_on(window: MainWindow, page: SweepPage, keys) -> None:
-    """Select the rows of ``keys`` on the shown page and press Delete."""
+def _press_delete_on(
+    window: MainWindow, page: SweepPage, keys, *, answer: dict | None = None
+) -> dict[str, object]:
+    """Select the rows of ``keys`` on the shown page and press Delete.
+
+    ``answer`` answers the first message box the press opens, as
+    :func:`answer_next_message_box` does, and its record is returned.
+    """
 
     table = page.view._table
     assert window.show_page(f"convergence_{page.kind}")
+    seen: dict[str, object] = {}
     try:
         open_and_take_focus(window)
         table.setFocus()
         select_table_rows(table, page.view._rows_for_keys(tuple(keys)))
+        if answer is not None:
+            seen = answer_next_message_box(**answer)
         QTest.keyClick(table, Qt.Key.Key_Delete)
     finally:
         window.hide()
+    return seen
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -478,8 +488,7 @@ def test_the_file_question_for_several_rows_defaults_to_cancel(
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", _first_question_only)
     # One answer covers both rows: Delete all and Move all answer for the second
     # too, and Cancel at the first keeps it and every row after it.
-    seen = answer_next_message_box(**answer)
-    _press_delete_on(main_window, page, (first, second))
+    seen = _press_delete_on(main_window, page, (first, second), answer=answer)
 
     assert questions == [WORDING[kind]["title"]]
     assert sorted(seen["buttons"]) == [

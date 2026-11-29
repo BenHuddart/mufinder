@@ -237,6 +237,8 @@ Enter and Escape choose) keeps the row and its job; for several rows it keeps
 that row and the ones after it. A row's questions are all answered before
 anything of it changes: a queued or running job is cancelled only when its
 row's removal goes ahead, and ``Cancel`` at either question leaves it running.
+If the files then cannot be deleted or moved, the row stays, with a warning,
+and its job stays cancelled.
 A row without a job, or whose job has no files, goes with no question. A folder another job also uses is not offered: the row
 goes, the folder stays and a box says why. A folder that is a link, or is
 reached through one, is refused and the row stays until the link is removed.
