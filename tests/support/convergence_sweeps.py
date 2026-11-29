@@ -2,7 +2,8 @@
 
 :func:`finish_sweep` configures a sweep through its page, as the Run buttons do,
 and binds a completed job with a total energy, a maximum force and a maximum
-stress to each sweep value, so the page shows finished rows.
+stress to each sweep value, so the page shows finished rows. :func:`click_remove`
+presses a row's ``x``.
 """
 
 from __future__ import annotations
@@ -127,3 +128,12 @@ def finish_sweep(
         jobs[key] = job
     controller.refresh_view()
     return jobs
+
+
+def click_remove(page: SweepPage, key: Any) -> None:
+    """Click the ``x`` of the row holding ``key``; the autouse confirmation fixture accepts."""
+
+    view = page.view
+    view._table.clearSelection()
+    (row,) = view._rows_for_keys((key,))
+    view._table.cellWidget(row, view._REMOVE_COLUMN).click()

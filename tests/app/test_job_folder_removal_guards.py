@@ -613,13 +613,13 @@ class TestCutoffRoute:
         window._refresh_ui_after_project_change()
         project.document = document
         project.files = document.project_root / "files"
-        asked: list[Path] = []
+        asked: list[str] = []
 
-        def _delete(_cutoff, path, **kwargs):
-            asked.append(path)
+        def _delete(**kwargs):
+            asked.append(kwargs["text"])
             return "delete"
 
-        project.monkeypatch.setattr(window, "_prompt_cutoff_file_disposition", _delete)
+        project.monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", _delete)
         return window, job, output_root, asked
 
     def test_its_own_folder_still_deletes(self, project: _Project, tmp_path: Path) -> None:
@@ -629,7 +629,7 @@ class TestCutoffRoute:
         (output_root / "neighbour").mkdir()
         before = _tree(project.files)
 
-        window._on_remove_cutoffs_from_convergence([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0])
 
         assert _tree(project.files) == [path for path in before if job.label not in path]
         assert job.id not in project.document.jobs
@@ -653,7 +653,7 @@ class TestCutoffRoute:
         project.document.jobs[detached.id] = detached
         assert window._job_output_directory(detached) == output_root / job.label
 
-        window._on_remove_cutoffs_from_convergence([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0])
 
         assert not (output_root / job.label).exists()
         assert job.id not in project.document.jobs
@@ -684,7 +684,7 @@ class TestCutoffRoute:
         )
         second.parameters["job_ids_by_cutoff"] = {"300": str(earlier.id)}
 
-        window._on_remove_cutoffs_from_convergence([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0])
 
         assert len(asked) == 1
         assert not (output_root / job.label).exists()
@@ -705,7 +705,7 @@ class TestCutoffRoute:
         project.document.jobs[other.id] = other
         before = _tree(project.files)
 
-        window._on_remove_cutoffs_from_convergence([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0])
 
         assert _tree(project.files) == before
         assert job.id not in project.document.jobs
@@ -723,7 +723,7 @@ class TestCutoffRoute:
         output_root.symlink_to(elsewhere, target_is_directory=True)
         before = _tree(project.files)
 
-        window._on_remove_cutoffs_from_convergence([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0])
 
         assert _tree(project.files) == before
         assert job.id in project.document.jobs
@@ -736,7 +736,7 @@ class TestCutoffRoute:
         (output_root / job.label).symlink_to(output_root / "gone", target_is_directory=True)
         before = _tree(project.files)
 
-        window._on_remove_cutoffs_from_convergence([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0])
 
         assert _tree(project.files) == before
         assert (output_root / job.label).is_symlink()

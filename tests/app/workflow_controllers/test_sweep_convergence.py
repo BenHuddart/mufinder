@@ -25,7 +25,7 @@ from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 
 from tests.support.controllers import accept_submission
-from tests.support.convergence_sweeps import SweepPage, finish_sweep, sweep_page
+from tests.support.convergence_sweeps import SweepPage, click_remove, finish_sweep, sweep_page
 from tests.support.main_window import open_project_with_host
 
 SWEEPS = ("cutoff", "kpoint")
@@ -76,15 +76,6 @@ def _assert_ready(page: SweepPage, key: Any) -> None:
     assert state.job_id is None
     assert state.total_energy is None
     assert _row_texts(page)[key] == ("ready", "", "")
-
-
-def _click_remove(page: SweepPage, key: Any) -> None:
-    """Click the row's ``x``; the autouse confirmation fixture accepts."""
-
-    view = page.view
-    view._table.clearSelection()
-    (row,) = view._rows_for_keys((key,))
-    view._table.cellWidget(row, view._REMOVE_COLUMN).click()
 
 
 def _add(page: SweepPage, monkeypatch: pytest.MonkeyPatch, key: Any) -> None:
@@ -189,7 +180,7 @@ def test_an_edited_row_sorted_by_an_add_is_removed_by_its_own_x(
     _add(page, monkeypatch, page.extra)
     assert list(_row_texts(page)) == [page.below, *page.finished, page.extra]
 
-    _click_remove(page, page.below)
+    click_remove(page, page.below)
 
     assert list(_row_texts(page)) == [*page.finished, page.extra]
     _assert_finished_rows_kept(page, jobs)
@@ -258,7 +249,7 @@ def test_the_selection_and_row_buttons_move_with_their_rows(
         view._table.cellWidget(row, view._CONFIGURE_COLUMN).click()
     assert configured == [(page.below,), (last,)]
 
-    _click_remove(page, page.below)
+    click_remove(page, page.below)
 
     assert list(_row_texts(page)) == list(page.finished)
     _assert_finished_rows_kept(page, jobs)
@@ -331,13 +322,13 @@ def test_removing_rows_while_a_value_is_unsaved_keeps_the_other_finished_rows(
     _add(page, monkeypatch, page.extra)
     first, *rest = page.finished
 
-    _click_remove(page, first)
+    click_remove(page, first)
 
     assert list(_row_texts(page)) == [*rest, page.extra]
     _assert_finished_rows_kept(page, jobs, keys=rest)
     _assert_ready(page, page.extra)
 
-    _click_remove(page, page.extra)
+    click_remove(page, page.extra)
 
     assert list(_row_texts(page)) == rest
     _assert_finished_rows_kept(page, jobs, keys=rest)
@@ -358,7 +349,7 @@ def test_a_prefix_edit_keeps_the_finished_rows_and_examine(
     first, *rest = page.finished
     assert page.controller.jobs_for_keys([first, page.extra]) == [jobs[first]]
 
-    _click_remove(page, first)
+    click_remove(page, first)
 
     assert list(_row_texts(page)) == [*rest, page.extra]
     _assert_finished_rows_kept(page, jobs, keys=rest)
