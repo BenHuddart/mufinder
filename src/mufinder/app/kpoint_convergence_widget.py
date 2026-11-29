@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app.convergence_types import KPOINT_GRID_CODEC, KPointGrid
+from mufinder.app.convergence_types import KPOINT_GRID_AXIS_RANGE, KPOINT_GRID_CODEC, KPointGrid
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.sweep_convergence_widget import GeneratorCountLabel, SweepConvergenceWidget
 from mufinder.castep_io.types import ValueWithUnit
@@ -34,12 +34,17 @@ _DEFAULT_KPOINT_SPACING = 0.04
 # The count line lists the grids on every keystroke; past this many k-points
 # along one axis it says so instead.
 _COUNTED_AXIS_LIMIT = 1000
+#: The values a grid axis may take, as messages write them (``1 to 9999``).
+_GRID_AXIS_RANGE_TEXT = f"{KPOINT_GRID_AXIS_RANGE[0]} to {KPOINT_GRID_AXIS_RANGE[1]}"
 _SPACING_RANGE_MESSAGE = "Type a minimum spacing between 0.001 and 10 Å⁻¹."
 _FIRST_GRID: KPointGrid = (1, 1, 1)
 
 
 def _grid_up(grid: KPointGrid) -> KPointGrid:
-    return (grid[0] + 1, grid[1] + 1, grid[2] + 1)
+    """One more k-point along every axis, short of the most an axis may take."""
+
+    top = KPOINT_GRID_AXIS_RANGE[1]
+    return (min(grid[0] + 1, top), min(grid[1] + 1, top), min(grid[2] + 1, top))
 
 
 class KPointSpacingDialog(QDialog):
@@ -143,14 +148,14 @@ class KPointGridDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Add K-Point Grid")
 
-        validator = QIntValidator(1, 9999, self)
+        validator = QIntValidator(*KPOINT_GRID_AXIS_RANGE, self)
 
         self._nx = QLineEdit(str(int(grid[0])), self)
         self._ny = QLineEdit(str(int(grid[1])), self)
         self._nz = QLineEdit(str(int(grid[2])), self)
         for field in (self._nx, self._ny, self._nz):
             field.setValidator(validator)
-            field.setMaxLength(4)
+            field.setMaxLength(len(str(KPOINT_GRID_AXIS_RANGE[1])))
             field.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self._buttons = QDialogButtonBox(
@@ -231,12 +236,20 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
     _DIALOG_INTRO_PREFIX = "Included grids: "
     _INVALID_PARAMETERS_PREFIX = "Grid"
     _NO_SELECTION_MESSAGE = ("No grids selected", "Select one or more k-point rows first.")
-    _INVALID_KEYS_MESSAGE = ("Invalid grid list", "K-point grids must be integer triplets.")
+    _INVALID_KEYS_MESSAGE = (
+        "Invalid grid list",
+        f"K-point grids must be three whole numbers from {_GRID_AXIS_RANGE_TEXT}.",
+    )
     _NO_KEYS_MESSAGE = ("No grids", "Add one or more k-point grids first.")
     _DUPLICATE_KEYS_MESSAGE = ("Duplicate grids", "K-point grids must be unique.")
     _REPEATED_VALUE_MESSAGE = (
         "Repeated grid",
         "Another row already holds this grid. Change it before configuring this row.",
+    )
+    _INVALID_VALUE_MESSAGE = (
+        "Invalid grid",
+        f"This row's grid is not three whole numbers from {_GRID_AXIS_RANGE_TEXT}. "
+        "Change it before configuring this row.",
     )
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -271,7 +284,7 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
 
         listed = set(self._collect_keys(strict=False))
         grid = _FIRST_GRID if previous is None else _grid_up(previous)
-        while grid in listed:
+        while grid in listed and _grid_up(grid) != grid:
             grid = _grid_up(grid)
         return grid
 

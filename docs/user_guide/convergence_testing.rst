@@ -161,9 +161,15 @@ Sweep table (``Cutoff Sweep`` / ``K-Point Grid Sweep``)
    generator run that adds a row:
 
    ``Cutoff Energy (eV)`` / ``K-Point Grid``
-      The swept value. Double-click to edit. A grid is written as
-      ``4 x 4 x 4``; any three positive integers separated by non-digits are
-      accepted.
+      The swept value. Double-click to edit. A cutoff is a number from 1 to
+      10000 eV, the range ``Generate From Range…`` allows. A grid is written
+      as ``4 x 4 x 4``; any three whole numbers from 1 to 9999 separated by
+      non-digits are accepted, the range ``Add Grid`` allows. Any other value
+      (text, ``nan``, a cutoff of ``0`` or ``-50``, a grid of ``10000 1 1``) is
+      invalid: its row reads ``not generated``, goes last when rows are put in
+      order, cannot be run, and its ``Configure…`` says to change the value
+      first. ``Add Cutoff`` says so instead of adding a cutoff above the range,
+      and ``Add Grid`` suggests no axis above it.
    ``Status``
       The row's job status, starting at ``ready``.
    ``Total Energy (eV)``
@@ -191,12 +197,22 @@ Once a row has been submitted, its value and its parameters are locked while
 the job runs and after it completes: the value cell can no longer be edited
 and its dialog opens read-only as ``Inspect Cutoff Parameters`` / ``Inspect
 K-Point Parameters``. A row whose job failed, stopped or was cancelled stays
-editable, since running it again rebuilds its inputs from the row. Values must be unique within a sweep; MuFinder
-refuses to run a sweep with a duplicate or non-numeric value. When a value is
-listed twice, the first row shows its job and the other has none: removing the
-other row removes that row only, and its ``Configure…`` says to change the
-value first. Removing the first row removes it from the sweep as below, and the
-other becomes an ordinary ``ready`` row.
+editable, since running it again rebuilds its inputs from the row. Values must
+be unique within a sweep; MuFinder refuses to run a sweep with a duplicate or
+invalid value. When a value is listed twice, the first row shows its job and
+the other has none: removing the other row removes that row only, and its
+``Configure…`` says to change the value first. Removing the first row removes
+it from the sweep as below, and the other becomes an ordinary ``ready`` row.
+``Configure Selected Parameters…`` and the right-click ``Configure…`` open the
+selected rows that hold a valid value of their own and leave out repeats and
+invalid values; when the selection holds nothing else, they say why instead.
+
+A project saved with a cutoff or grid outside its range reopens with that row
+as it was: still invalid, with its parameters kept. A row whose job is queued,
+running or completed keeps its job, status and results even if its value is
+outside the range, and is not run again. A row whose job failed, stopped or was
+cancelled is invalid like any other: it reads ``not generated`` until its value
+is corrected, and its job stays in the project and on the Job Dashboard.
 
 A sweep can be extended after it has run. Adding, generating or editing values,
 or removing rows, leaves every row whose value has already run with its status,

@@ -17,6 +17,11 @@ SweepValue: TypeAlias = float | KPointGrid
 
 SweepKeyT = TypeVar("SweepKeyT", bound=Hashable)
 
+#: The cutoffs, in eV, a sweep accepts; the cutoff generator dialog allows the same.
+CUTOFF_RANGE_EV: tuple[float, float] = (1.0, 10_000.0)
+#: The values each axis of a sweep's k-point grid may take; the grid dialog allows the same.
+KPOINT_GRID_AXIS_RANGE: tuple[int, int] = (1, 9999)
+
 
 @dataclass(frozen=True, slots=True)
 class SweepKeyCodec(Generic[SweepKeyT]):
@@ -40,6 +45,9 @@ class SweepKeyCodec(Generic[SweepKeyT]):
     to_state: Callable[[SweepKeyT], object]
     #: The value the table's rows are kept in order of, ascending.
     order: Callable[[SweepKeyT], Any]
+    #: Whether a sweep accepts the key: a typed key outside the range the
+    #: generator dialog allows is an invalid value, like text.
+    in_range: Callable[[SweepKeyT], bool]
 
     def coerce(self, raw: object) -> SweepKeyT | None:
         """Return the key for ``raw``, or ``None`` when it is not one."""
@@ -97,6 +105,20 @@ def normalize_cutoff(raw: object) -> float:
     return value
 
 
+def cutoff_in_range(cutoff: float) -> bool:
+    """Whether ``cutoff`` (eV) is in :data:`CUTOFF_RANGE_EV`."""
+
+    low, high = CUTOFF_RANGE_EV
+    return low <= cutoff <= high
+
+
+def kpoint_grid_in_range(grid: KPointGrid) -> bool:
+    """Whether every axis of ``grid`` is in :data:`KPOINT_GRID_AXIS_RANGE`."""
+
+    low, high = KPOINT_GRID_AXIS_RANGE
+    return all(low <= axis <= high for axis in grid)
+
+
 CUTOFF_KEY_CODEC: SweepKeyCodec[float] = SweepKeyCodec(
     normalize=normalize_cutoff,
     parse=normalize_cutoff,
@@ -104,6 +126,7 @@ CUTOFF_KEY_CODEC: SweepKeyCodec[float] = SweepKeyCodec(
     describe=lambda cutoff: f"{float(cutoff):.8g} eV",
     to_state=float,
     order=float,
+    in_range=cutoff_in_range,
 )
 
 KPOINT_GRID_CODEC: SweepKeyCodec[KPointGrid] = SweepKeyCodec(
@@ -114,6 +137,7 @@ KPOINT_GRID_CODEC: SweepKeyCodec[KPointGrid] = SweepKeyCodec(
     to_state=list,
     # By the number of k-points, then by the grid itself.
     order=lambda grid: (kpoint_count(grid), grid),
+    in_range=kpoint_grid_in_range,
 )
 
 
