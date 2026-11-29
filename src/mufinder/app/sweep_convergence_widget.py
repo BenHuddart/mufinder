@@ -28,7 +28,7 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from typing import Any
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt, Signal
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -131,7 +131,13 @@ class GeneratorCountLabel(QLabel):
     ``listed`` the values the table holds. :meth:`follow` recounts as the
     dialog's fields change. The line's text is also its accessible name, so a
     screen reader reads the count as it changes.
+
+    The line always takes the same room: wide enough for any count on one
+    line and two lines high, so a longer note wraps without the dialog
+    changing size or anything being cut.
     """
+
+    _LINES = 2
 
     def __init__(
         self,
@@ -144,13 +150,26 @@ class GeneratorCountLabel(QLabel):
         self._listed = frozenset(listed)
         self._values: Callable[[], Iterable[Hashable]] = tuple
         self.setWordWrap(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         style_hint_text(self)
-        # Wide enough for a count on one line; a longer problem message wraps.
-        self.setMinimumWidth(
-            self.fontMetrics().horizontalAdvance(
-                f"Adds nothing: 99 {self._plural} are already listed."
-            )
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
+        # Measured from the current font, so a theme or text-scale change holds.
+        metrics = self.fontMetrics()
+        margins = self.contentsMargins()
+        widest = f"Adds nothing: 9999 {self._plural} are already listed."
+        return QSize(
+            metrics.horizontalAdvance(widest) + margins.left() + margins.right() + 2,
+            self._LINES * metrics.lineSpacing() + margins.top() + margins.bottom(),
         )
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
+        return self.sizeHint()
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt API naming.
+        # The height is fixed at two lines, whatever the text.
+        return False
 
     def follow(self, fields: Iterable[QLineEdit], values: Callable[[], Iterable[Hashable]]) -> None:
         """Count ``values()`` now and whenever one of ``fields`` changes.

@@ -247,6 +247,10 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         self._generation_lattice: list[list[float]] | None = None
         self._current_cell_id: str | None = None
         self._current_lattice: list[list[float]] | None = None
+        # The warning follows the rows: it hides while the table is empty.
+        model = self._table.model()
+        model.rowsInserted.connect(lambda *_: self._refresh_generation_warning())
+        model.rowsRemoved.connect(lambda *_: self._refresh_generation_warning())
 
     # -- Sweep hooks -------------------------------------------------------------
 
@@ -349,7 +353,12 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         self._refresh_generation_warning()
 
     def _refresh_generation_warning(self) -> None:
-        if self._generation_lattice is None or self._current_lattice is None:
+        # With no grids listed there is nothing to warn about.
+        if (
+            self._table.rowCount() == 0
+            or self._generation_lattice is None
+            or self._current_lattice is None
+        ):
             self._warning_label.hide()
             return
         if lattice_matches(self._generation_lattice, self._current_lattice):

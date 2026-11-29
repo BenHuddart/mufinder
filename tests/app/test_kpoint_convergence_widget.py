@@ -81,6 +81,7 @@ def test_kpoint_widget_defaults_include_generate_symmetry(qapp) -> None:
 
 def test_kpoint_widget_warns_when_cell_changes_after_generation(qapp) -> None:
     widget = KPointConvergenceWidget()
+    widget._add_row((2, 2, 2))
     widget.set_generation_context(
         structure_id="a",
         lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
@@ -1114,3 +1115,25 @@ def test_kpoint_spacing_dialog_ok_refuses_a_spacing_out_of_range(
 
     assert warnings == ["Type a minimum spacing between 0.001 and 10 1/Ang."]
     assert dialog.result() != QDialog.DialogCode.Accepted
+
+
+def test_the_cell_warning_hides_while_no_grids_are_listed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = KPointConvergenceWidget()
+    widget.set_generation_context(structure_id="a", lattice_vectors=_LATTICE)
+    _generate_at(widget, monkeypatch, 0.1)
+    other = [[8.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]]
+    widget.set_generation_context(structure_id="b", lattice_vectors=other)
+    assert not widget._warning_label.isHidden()
+
+    widget.remove_keys(widget._collect_keys(strict=False))
+
+    assert widget._table.rowCount() == 0
+    assert widget._warning_label.isHidden()
+
+    restored = KPointConvergenceWidget()
+    restored.set_generation_context(structure_id="b", lattice_vectors=other)
+    restored.set_form_state(widget.collect_state())
+
+    assert restored._warning_label.isHidden()

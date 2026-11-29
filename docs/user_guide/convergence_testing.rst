@@ -289,7 +289,8 @@ different simulation cell. Remove the old grids and generate them again before
 running new jobs.* Select the old grids, remove them, and click ``Generate From
 Spacing…`` again. Generating while grids for the other cell are still listed
 adds the missing grids but keeps the warning, since the old grids are still
-there; it goes once the list is generated with no old grids in it.
+there; it goes once the list is generated with no old grids in it. While no
+grids are listed the warning is not shown.
 
 The count line in ``Generate K-Point Grids`` follows the spacing as typed. A
 spacing outside 0.001 to 10 1/Ang, or one so fine that a grid would have more

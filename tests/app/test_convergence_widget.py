@@ -8,6 +8,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
+    QDialogButtonBox,
     QGroupBox,
     QLabel,
     QPushButton,
@@ -1570,3 +1571,82 @@ def test_the_delete_keys_remove_a_selected_repeat_only(
     ]
     assert removed == []
     assert widget._table.rowCount() == 2
+
+
+def _count_layout(dialog: QDialog, label: QLabel, qapp) -> tuple[QSize, bool, bool]:
+    """The dialog's size, whether the label shows all its text, and whether the buttons fit."""
+
+    qapp.processEvents()
+    buttons = dialog.findChild(QDialogButtonBox)
+    top_left = buttons.mapTo(dialog, buttons.rect().topLeft())
+    bottom_right = buttons.mapTo(dialog, buttons.rect().bottomRight())
+    inside = dialog.rect().contains(top_left) and dialog.rect().contains(bottom_right)
+    return dialog.size(), label.heightForWidth(label.width()) <= label.height(), inside
+
+
+_COUNT_MESSAGES = {
+    "cutoff": (
+        lambda label: label.show_values((300.0, 330.0, 360.0)),
+        lambda label: label.show_values((200.0, 300.0)),
+        lambda label: label.show_values((300.0,)),
+        lambda label: label.show_problem("Step must be positive."),
+        lambda label: label.show_problem("Stop must be greater than or equal to start."),
+        lambda label: label.show_problem("Generated range exceeded 5000 rows."),
+    ),
+    "kpoint": (
+        lambda label: label.show_values(((1, 1, 1), (2, 2, 2), (3, 3, 3))),
+        lambda label: label.show_values(((1, 1, 1), (9, 9, 9))),
+        lambda label: label.show_values(((1, 1, 1),)),
+        lambda label: label.show_problem("Type a minimum spacing between 0.001 and 10 1/Ang."),
+        lambda label: label.show_problem(
+            "Grids up to 10000001 x 10000001 x 10000001: too many to count here."
+        ),
+        lambda label: label.show_problem("spacing must be a positive finite value in 1/Ang."),
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", ["cutoff", "kpoint"])
+def test_a_generator_dialog_keeps_one_size_and_shows_every_count_message_whole(
+    qapp, kind: str
+) -> None:
+    from mufinder.app.kpoint_convergence_widget import KPointSpacingDialog
+    from mufinder.app.theme import THEME_LIGHT, apply_theme
+
+    apply_theme(qapp, THEME_LIGHT)
+    if kind == "cutoff":
+        dialog = CutoffRangeDialog({"start": 300.0, "stop": 360.0, "step": 30.0}, listed=[300.0])
+    else:
+        dialog = KPointSpacingDialog(
+            {"spacing": 0.1},
+            lattice=[[4.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]],
+            listed=[(1, 1, 1)],
+        )
+    dialog.show()
+    label = dialog._count
+    sizes = set()
+    for show in _COUNT_MESSAGES[kind]:
+        show(label)
+        size, whole, inside = _count_layout(dialog, label, qapp)
+        sizes.add((size.width(), size.height()))
+        assert whole, label.text()
+        assert inside, label.text()
+    assert len(sizes) == 1
+    dialog.close()
+
+
+def test_the_cutoff_dialog_opens_at_one_size_whatever_its_remembered_range(qapp) -> None:
+    from mufinder.app.theme import THEME_LIGHT, apply_theme
+
+    apply_theme(qapp, THEME_LIGHT)
+    sizes = []
+    for remembered in (
+        {"start": 300.0, "stop": 360.0, "step": 30.0},
+        {"start": 400.0, "stop": 300.0, "step": 100.0},
+    ):
+        dialog = CutoffRangeDialog(remembered)
+        dialog.show()
+        qapp.processEvents()
+        sizes.append(dialog.size())
+        dialog.close()
+    assert sizes[0] == sizes[1]

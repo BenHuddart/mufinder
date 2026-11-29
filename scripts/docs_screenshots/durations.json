@@ -6,7 +6,7 @@
   "convergence_overview": 1.3,
   "cutoff_convergence_page": 1.1,
   "kpoint_convergence_page": 1.1,
-  "cutoff_range_dialog": 2.7,
+  "cutoff_range_dialog": 2.3,
   "kpoint_spacing_dialog": 0.9,
   "parameter_dialog": 1.1,
   "site_generation_page": 2.2,
