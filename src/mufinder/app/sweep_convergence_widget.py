@@ -809,7 +809,8 @@ class SweepConvergenceWidget(QWidget):
     def _runtime_status_at_row(self, row: int, repeats: frozenset[int]) -> str:
         """The status of the job behind ``row``; empty for one of ``repeats``, which has none."""
 
-        key = self._key_at_row(row, strict=False)
+        # By the value as typed, so an invalid row's own job still counts.
+        key = self._stored_key_at_row(row)
         if key is None or row in repeats:
             return ""
         runtime = self._runtime_states.get(key)
@@ -1289,13 +1290,12 @@ class SweepConvergenceWidget(QWidget):
         if active:
             self.cancel_requested.emit(active)
 
+        # By the value as typed: an out-of-range row may have a job of its own
+        # that the window removes with it.
         repeats = self._repeat_rows()
-        local_rows = [
-            row for row in rows if self._key_at_row(row, strict=False) is None or row in repeats
-        ]
-        keys = list(
-            dict.fromkeys(self._keys_at_rows([row for row in rows if row not in local_rows]))
-        )
+        stored = {row: self._stored_key_at_row(row) for row in rows}
+        local_rows = [row for row in rows if stored[row] is None or row in repeats]
+        keys = list(dict.fromkeys(stored[row] for row in rows if row not in local_rows))
         for row in sorted(local_rows, reverse=True):
             self._table.removeRow(row)
         if local_rows:

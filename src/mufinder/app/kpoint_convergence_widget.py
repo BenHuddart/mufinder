@@ -41,7 +41,10 @@ _FIRST_GRID: KPointGrid = (1, 1, 1)
 
 
 def _grid_up(grid: KPointGrid) -> KPointGrid:
-    return (grid[0] + 1, grid[1] + 1, grid[2] + 1)
+    """One more k-point along every axis, short of the most an axis may take."""
+
+    top = KPOINT_GRID_AXIS_RANGE[1]
+    return (min(grid[0] + 1, top), min(grid[1] + 1, top), min(grid[2] + 1, top))
 
 
 class KPointSpacingDialog(QDialog):
@@ -243,11 +246,6 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         "Repeated grid",
         "Another row already holds this grid. Change it before configuring this row.",
     )
-    _NO_HIGHER_VALUE_MESSAGE = (
-        "No higher grid",
-        f"The next grid would have an axis above {KPOINT_GRID_AXIS_RANGE[1]}, "
-        "the most a sweep accepts.",
-    )
     _INVALID_VALUE_MESSAGE = (
         "Invalid grid",
         f"This row's grid is not three whole numbers from {_GRID_AXIS_RANGE_TEXT}. "
@@ -286,7 +284,7 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
 
         listed = set(self._collect_keys(strict=False))
         grid = _FIRST_GRID if previous is None else _grid_up(previous)
-        while grid in listed:
+        while grid in listed and _grid_up(grid) != grid:
             grid = _grid_up(grid)
         return grid
 

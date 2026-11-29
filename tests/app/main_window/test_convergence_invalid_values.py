@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtWidgets import QDialog, QLineEdit
 
 import mufinder.app.sweep_convergence_widget as sweep_widget_module
 from mufinder.app.convergence_types import CUTOFF_RANGE_EV, KPOINT_GRID_AXIS_RANGE
@@ -248,20 +248,46 @@ def test_an_out_of_range_row_whose_job_did_not_complete_is_invalid_and_not_run(
     assert list(document.jobs) == [job.id] and job.status == status
 
 
-@pytest.mark.parametrize(
-    ("page", "highest"), [(_CUTOFF_PAGE, "9990"), (_KPOINT_PAGE, "9999 x 9999 x 9999")]
-)
-def test_add_says_so_rather_than_add_a_value_above_the_range(
-    main_window, tmp_path: Path, told, page: str, highest: str
+def test_add_cutoff_says_so_rather_than_add_a_cutoff_above_the_range(
+    main_window, tmp_path: Path, told
 ) -> None:
     open_project_with_host(main_window, tmp_path)
-    view: SweepConvergenceWidget = getattr(main_window, page)
-    view._add_row(view._CODEC.parse(highest))
+    view = main_window._convergence_view
+    view._add_row(9990.0)
 
     view._add_button.click()
 
     assert told == [view._NO_HIGHER_VALUE_MESSAGE]
-    assert _keys(view) == [highest]
+    assert _keys(view) == ["9990"]
+
+
+def test_add_grid_suggests_no_axis_above_the_range(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, told
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    view = main_window._kpoint_convergence_view
+    view._add_row((9999, 1, 1))
+    monkeypatch.setattr(KPointGridDialog, "exec", lambda _self: QDialog.DialogCode.Accepted)
+
+    view._add_button.click()
+
+    assert told == []
+    assert _keys(view) == ["9999 x 1 x 1", "9999 x 2 x 2"]
+
+
+def test_removing_an_out_of_range_row_removes_its_job(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    document, job = _project_with_an_out_of_range_job(main_window, tmp_path, JobStatus.ENDED)
+    view = main_window._convergence_view
+    monkeypatch.setattr(main_window._jobs, "prompt_job_file_disposition", lambda **kwargs: "delete")
+
+    view._table.clearSelection()
+    view._table.cellWidget(1, view._REMOVE_COLUMN).click()
+
+    assert "1 cutoff already has a submitted job." in confirmed_destructive_actions[0]["detail"]
+    assert job.id not in document.jobs
+    assert _keys(view) == ["300"]
 
 
 def test_a_generated_range_never_passes_its_stop(qapp) -> None:

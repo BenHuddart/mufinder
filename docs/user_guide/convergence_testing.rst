@@ -168,8 +168,8 @@ Sweep table (``Cutoff Sweep`` / ``K-Point Grid Sweep``)
       (text, ``nan``, a cutoff of ``0`` or ``-50``, a grid of ``10000 1 1``) is
       invalid: its row reads ``not generated``, goes last when rows are put in
       order, cannot be run, and its ``Configure…`` says to change the value
-      first. ``Add Cutoff`` / ``Add Grid`` says so instead of adding a value
-      above the range.
+      first. ``Add Cutoff`` says so instead of adding a cutoff above the range,
+      and ``Add Grid`` suggests no axis above it.
    ``Status``
       The row's job status, starting at ``ready``.
    ``Total Energy (eV)``
