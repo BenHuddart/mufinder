@@ -193,6 +193,8 @@ def stop_waiting_message_box_answers() -> None:
         timer = _waiting_answers.pop()
         if shiboken6.isValid(timer):
             timer.stop()
+            # The connected poll holds the timer and its record; let both go.
+            timer.timeout.disconnect()
 
 
 def press_key(

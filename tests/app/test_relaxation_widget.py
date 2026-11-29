@@ -1667,10 +1667,11 @@ def test_relaxation_supercell_prompt_keeps_all_selected_as_default(qapp) -> None
     widget.show()
     select_table_rows(widget._table, (0, 1, 2))
     combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
-    combo.selection_snapshot_rows = (0, 1, 2)
+    assert combo.itemText(combo.currentIndex() + 1) == "2x2x1"
 
     seen = answer_next_message_box(key=Qt.Key.Key_Return)
-    combo.setCurrentIndex(combo.findText("2x2x1"))
+    # Down on the closed drop-down picks the next entry, as a user would.
+    QTest.keyClick(combo, Qt.Key.Key_Down)
 
     assert [widget.row_supercell_matrix(row_id) for row_id in ids] == [
         ((2, 0, 0), (0, 2, 0), (0, 0, 1))
