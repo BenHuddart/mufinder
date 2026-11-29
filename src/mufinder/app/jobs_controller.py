@@ -724,6 +724,13 @@ class JobsController(QObject):
         keep_text: str,
         include_apply_all: bool = False,
     ) -> str | None:
+        """Ask what to do with a removed row's job files; ``None`` keeps the row.
+
+        Every row removal that finds files in a job's folder asks this. Cancel is
+        the default button and the Escape choice, so Enter and Escape keep the
+        row, its job and its files.
+        """
+
         choices = [("delete", "Delete files"), ("archive", "Move files")]
         if include_apply_all:
             choices += [("delete_all", "Delete all"), ("archive_all", "Move all")]
@@ -733,7 +740,7 @@ class JobsController(QObject):
             title,
             text,
             choices,
-            default="archive",
+            default="cancel",
             escape="cancel",
             detail=(
                 "Choose 'Delete files' to delete those files, 'Move files' to move them into a "

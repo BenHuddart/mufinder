@@ -16,16 +16,20 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 import pytest
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.main_window import MainWindow
+from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 
 from tests.support.convergence_sweeps import SweepPage, click_remove, finish_sweep, sweep_page
 from tests.support.jobs import set_job_state
 from tests.support.main_window import open_project_with_host
+from tests.support.qt import answer_next_message_box, open_and_take_focus, select_table_rows
 
 SWEEPS = ("cutoff", "kpoint")
 
@@ -250,3 +254,116 @@ def test_equivalent_older_definitions_lose_the_removed_row_too(
     assert jobs[first].id not in document.jobs
     # The earlier run is no longer the row's, but it stays in the project.
     assert earlier_job.id in document.jobs
+
+
+#: How the file question is answered in the real box, and what each answer does:
+#: ``None`` keeps the row, its job and its files; otherwise the folder is deleted
+#: or moved and the row and its job go.
+ONE_ROW_ANSWERS = [
+    pytest.param({"key": Qt.Key.Key_Return}, None, id="enter"),
+    pytest.param({"key": Qt.Key.Key_Escape}, None, id="escape"),
+    pytest.param({"click": "Cancel"}, None, id="cancel"),
+    pytest.param({"click": "Delete files"}, "delete", id="delete-files"),
+    pytest.param({"click": "Move files"}, "archive", id="move-files"),
+]
+SEVERAL_ROW_ANSWERS = [
+    pytest.param({"key": Qt.Key.Key_Return}, None, id="enter"),
+    pytest.param({"key": Qt.Key.Key_Escape}, None, id="escape"),
+    pytest.param({"click": "Cancel"}, None, id="cancel"),
+    pytest.param({"click": "Delete all"}, "delete", id="delete-all"),
+    pytest.param({"click": "Move all"}, "archive", id="move-all"),
+]
+
+
+def _assert_kept(window: MainWindow, page: SweepPage, jobs: dict, folders: dict) -> None:
+    """Every finished row, and the jobs and files of ``folders``, are as they were."""
+
+    assert _listed(page) == list(page.finished)
+    for key, folder in folders.items():
+        assert (folder / f"{jobs[key].label}.castep").exists()
+        assert jobs[key].id in window._document.jobs
+        assert page.controller.build_states()[key].status == "completed"
+
+
+def _assert_done(window: MainWindow, jobs: dict, folders: dict, done: str) -> None:
+    """The folders of ``folders`` were deleted or moved, and their jobs left the project."""
+
+    for key, folder in folders.items():
+        assert not folder.exists()
+        archived = folder.parent / "removed_from_workflow" / folder.name
+        assert archived.exists() is (done == "archive")
+        assert jobs[key].id not in window._document.jobs
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+@pytest.mark.parametrize(("answer", "done"), ONE_ROW_ANSWERS)
+def test_the_file_question_for_one_row_defaults_to_cancel(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer, done
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    first, *rest = page.finished
+    folders = {first: _job_folder(main_window, page, jobs[first])}
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _real_confirm_choice)
+
+    seen = answer_next_message_box(**answer)
+    click_remove(page, first)
+
+    assert seen["text"] == WORDING[kind]["text"].format(folder=folders[first].name)
+    assert sorted(seen["buttons"]) == ["Cancel", "Delete files", "Move files"]
+    assert seen["default"] == "Cancel"
+    assert seen["escape"] == "Cancel"
+    if done is None:
+        _assert_kept(main_window, page, jobs, folders)
+    else:
+        _assert_done(main_window, jobs, folders, done)
+        assert _listed(page) == rest
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+@pytest.mark.parametrize(("answer", "done"), SEVERAL_ROW_ANSWERS)
+def test_the_file_question_for_several_rows_defaults_to_cancel(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer, done
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    first, second, *rest = page.finished
+    folders = {key: _job_folder(main_window, page, jobs[key]) for key in (first, second)}
+    questions: list[str] = []
+
+    def _first_question_only(*args, **kwargs) -> str:
+        # Only the first question is shown; a second one means the first answer did
+        # not cover both rows, and it is recorded and answered Cancel unseen.
+        questions.append(args[1])
+        if len(questions) > 1:
+            return "cancel"
+        return _real_confirm_choice(*args, **kwargs)
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _first_question_only)
+    table = page.view._table
+    assert main_window.show_page(f"convergence_{kind}")
+    try:
+        open_and_take_focus(main_window)
+        table.setFocus()
+        select_table_rows(table, page.view._rows_for_keys((first, second)))
+
+        # One answer covers both rows: Delete all and Move all answer for the second
+        # too, and Cancel at the first keeps it and every row after it.
+        seen = answer_next_message_box(**answer)
+        QTest.keyClick(table, Qt.Key.Key_Delete)
+    finally:
+        main_window.hide()
+
+    assert questions == [WORDING[kind]["title"]]
+    assert sorted(seen["buttons"]) == [
+        "Cancel",
+        "Delete all",
+        "Delete files",
+        "Move all",
+        "Move files",
+    ]
+    assert seen["default"] == "Cancel"
+    assert seen["escape"] == "Cancel"
+    if done is None:
+        _assert_kept(main_window, page, jobs, folders)
+    else:
+        _assert_done(main_window, jobs, folders, done)
+        assert _listed(page) == rest
