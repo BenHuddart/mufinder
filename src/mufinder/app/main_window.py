@@ -2301,9 +2301,8 @@ class MainWindow(QMainWindow):
             ),
             "refresh_jobs_table": lambda: self._refresh_jobs_table(),
             "refresh_journal_view": lambda: self._refresh_journal_view(),
-            "prompt_job_file_disposition": lambda **question: (
-                self._jobs.prompt_job_file_disposition(**question)
-            ),
+            "prompt_job_file_disposition": lambda **q: self._jobs.prompt_job_file_disposition(**q),
+            "cancel_jobs": lambda jobs: self._jobs.cancel_jobs(jobs),
             "report_cleanup_outcome": lambda done, outcome: self._report_cleanup_outcome(
                 done, outcome
             ),

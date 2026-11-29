@@ -934,9 +934,10 @@ def test_kpoint_widget_removal_is_confirmed_once_per_request(
     assert [prompt["text"] for prompt in confirmed_destructive_actions] == ["Remove 2 grids?"]
 
 
-def test_kpoint_widget_remove_grid_running_emits_cancel_request(
+def test_kpoint_widget_remove_grid_running_is_announced_but_not_cancelled_here(
     qapp, confirmed_destructive_actions
 ) -> None:
+    # The controller cancels a removed row's job once its removal goes ahead.
     widget = KPointConvergenceWidget()
     widget._add_row((2, 2, 2))
     widget._add_row((3, 3, 2))
@@ -954,10 +955,7 @@ def test_kpoint_widget_remove_grid_running_emits_cancel_request(
 
     widget._request_removals((0, 1, 2))
 
-    assert emitted == [
-        ("cancel", [(2, 2, 2), (4, 4, 3)]),
-        ("remove", [(2, 2, 2), (3, 3, 2), (4, 4, 3)]),
-    ]
+    assert emitted == [("remove", [(2, 2, 2), (3, 3, 2), (4, 4, 3)])]
     assert confirmed_destructive_actions[0]["text"] == "Remove 3 grids?"
     assert confirmed_destructive_actions[0]["detail"] == (
         "2 jobs are queued or running and will be cancelled. 1 grid already has a submitted job."
@@ -1009,7 +1007,7 @@ def test_kpoint_widget_remove_button_scope_prompt_does_not_cover_running_jobs(
     assert [prompt["detail"] for prompt in confirmed_destructive_actions] == [
         "1 job is queued or running and will be cancelled."
     ]
-    assert cancelled == [[(2, 2, 2)]]
+    assert cancelled == []
 
 
 def test_kpoint_widget_removes_an_unparseable_row_without_requesting_a_grid(

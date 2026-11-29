@@ -1052,7 +1052,9 @@ menu comes from ``mufinder.app.workflow_table_utils``:
 The main window resolves a widget's ``cancel_requested`` and
 ``inspect_failed_requested`` keys through the workflow's
 ``WorkflowJobController.jobs_for_keys`` and hands the jobs to
-``JobsController``. Muon relaxation binds the menu once per charge-state table.
+``JobsController``. Removing a convergence sweep row emits no ``cancel_requested``: the
+sweep controller cancels the row's queued or running job only once every
+question about the removal is answered and it is going ahead. Muon relaxation binds the menu once per charge-state table.
 
 .. _quantum-singlepoint-records:
 

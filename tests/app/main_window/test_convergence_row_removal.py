@@ -4,7 +4,8 @@ Each test runs a sweep through :func:`tests.support.convergence_sweeps.finish_sw
 in a ``MainWindow`` and removes a row with its ``x``, so the removal goes
 through the page and the window's wiring. A finished row's job leaves the
 project; when the job's folder holds files the user is asked what to do with
-them, and a queued or running job is cancelled first.
+them. A queued or running job is cancelled only once every question has been
+answered and the removal is going ahead.
 """
 
 from __future__ import annotations
@@ -190,31 +191,180 @@ def test_a_row_without_a_job_removes_with_no_question(
     assert all(page.controller.build_states()[key].status == "completed" for key in jobs)
 
 
+def _run(
+    window: MainWindow, page: SweepPage, jobs: dict, keys, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[Any, bool, bool]]:
+    """Put the jobs of ``keys`` in the running state; record each cancellation asked for.
+
+    Each record is ``(job id, still in the project, job folder on disk)``.
+    """
+
+    # No process owns these jobs, so the periodic check must not stop them meanwhile.
+    window._jobs.check_timer.stop()
+    for key in keys:
+        set_job_state(jobs[key], "running")
+    page.controller.refresh_view()
+    cancelled: list[tuple[Any, bool, bool]] = []
+
+    def _cancel(to_cancel) -> None:
+        for each in to_cancel:
+            folder = (
+                window._document.project_root / "files" / page.controller.output_folder / each.label
+            )
+            cancelled.append((each.id, each.id in window._document.jobs, folder.exists()))
+            set_job_state(each, "cancelled")
+
+    monkeypatch.setattr(window._jobs, "cancel_jobs", _cancel)
+    return cancelled
+
+
+def _press_delete_on(
+    window: MainWindow, page: SweepPage, keys, *, answer: dict | None = None
+) -> dict[str, object]:
+    """Select the rows of ``keys`` on the shown page and press Delete.
+
+    ``answer`` answers the first message box the press opens, as
+    :func:`answer_next_message_box` does, and its record is returned.
+    """
+
+    table = page.view._table
+    assert window.show_page(f"convergence_{page.kind}")
+    seen: dict[str, object] = {}
+    try:
+        open_and_take_focus(window)
+        table.setFocus()
+        select_table_rows(table, page.view._rows_for_keys(tuple(keys)))
+        if answer is not None:
+            seen = answer_next_message_box(**answer)
+        QTest.keyClick(table, Qt.Key.Key_Delete)
+    finally:
+        window.hide()
+    return seen
+
+
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_running_job_is_cancelled_before_it_is_removed(
+def test_a_running_job_without_files_is_cancelled_and_removed_after_one_question(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
     page, jobs = _finished_page(main_window, tmp_path, kind)
     document = main_window._document
     first = page.finished[0]
-    job = set_job_state(jobs[first], "running")
-    page.controller.refresh_view()
-    cancelled: list[tuple[list[Any], bool]] = []
+    job = jobs[first]
+    cancelled = _run(main_window, page, jobs, [first], monkeypatch)
+    asked = _answer(monkeypatch, "cancel")
 
-    def _cancel(to_cancel) -> None:
-        cancelled.append(([each.id for each in to_cancel], job.id in document.jobs))
-        for each in to_cancel:
-            set_job_state(each, "cancelled")
+    click_remove(page, first)
 
-    monkeypatch.setattr(main_window._jobs, "cancel_jobs", _cancel)
+    assert len(confirmed_destructive_actions) == 1
+    assert "will be cancelled" in confirmed_destructive_actions[0]["detail"]
+    assert asked == []
+    # Cancelled while the job was still in the project, then removed with its row.
+    assert cancelled == [(job.id, True, False)]
+    assert job.id not in document.jobs
+    assert _listed(page) == list(page.finished[1:])
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_declining_the_row_confirmation_leaves_a_running_job_running(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    first = page.finished[0]
+    folder = _job_folder(main_window, page, jobs[first])
+    cancelled = _run(main_window, page, jobs, [first], monkeypatch)
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
+    asked = _answer(monkeypatch, "archive")
+
+    click_remove(page, first)
+
+    assert cancelled == []
+    assert asked == []
+    assert jobs[first].status == JobStatus.ACTIVE
+    assert folder.exists()
+    assert _listed(page) == list(page.finished)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_cancel_at_the_file_question_leaves_a_running_job_running(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    document = main_window._document
+    first = page.finished[0]
+    job = jobs[first]
+    folder = _job_folder(main_window, page, job)
+    cancelled = _run(main_window, page, jobs, [first], monkeypatch)
+    asked = _answer(monkeypatch, "cancel")
 
     click_remove(page, first)
 
     assert "will be cancelled" in confirmed_destructive_actions[-1]["detail"]
-    # Cancelled while the job was still in the project, then removed with its row.
-    assert cancelled == [([job.id], True)]
+    assert [prompt["title"] for prompt in asked] == [WORDING[kind]["title"]]
+    assert cancelled == []
+    assert job.status == JobStatus.ACTIVE
+    assert job.id in document.jobs
+    assert (folder / f"{job.label}.castep").exists()
+    assert _listed(page) == list(page.finished)
+    assert page.controller.build_states()[first].status == "running"
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+@pytest.mark.parametrize("answer", ["archive", "delete"])
+def test_going_ahead_at_the_file_question_cancels_the_job_before_its_files_go(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    document = main_window._document
+    first = page.finished[0]
+    job = jobs[first]
+    folder = _job_folder(main_window, page, job)
+    cancelled = _run(main_window, page, jobs, [first], monkeypatch)
+    _answer(monkeypatch, answer)
+
+    click_remove(page, first)
+
+    # Cancelled after the answer, with the job and its folder still in place.
+    assert cancelled == [(job.id, True, True)]
+    assert not folder.exists()
+    archived = folder.parent / "removed_from_workflow" / folder.name
+    assert archived.exists() is (answer == "archive")
     assert job.id not in document.jobs
     assert _listed(page) == list(page.finished[1:])
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+@pytest.mark.parametrize(
+    ("answer", "goes"),
+    [("cancel", False), ("archive_all", True), ("delete_all", True)],
+)
+def test_several_running_rows_are_cancelled_only_when_their_removal_goes_ahead(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str, goes: bool
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    document = main_window._document
+    first, second, third = page.finished
+    folders = {key: _job_folder(main_window, page, jobs[key]) for key in (first, second)}
+    # The third row's job has no folder: it goes with the others, or stays with them.
+    cancelled = _run(main_window, page, jobs, [first, second, third], monkeypatch)
+    asked = _answer(monkeypatch, answer)
+
+    _press_delete_on(main_window, page, (first, second, third))
+
+    assert len(asked) == 1
+    if not goes:
+        assert cancelled == []
+        assert all(jobs[key].status == JobStatus.ACTIVE for key in page.finished)
+        assert all(folder.exists() for folder in folders.values())
+        assert _listed(page) == list(page.finished)
+        return
+    assert cancelled == [
+        (jobs[first].id, True, True),
+        (jobs[second].id, True, True),
+        (jobs[third].id, True, False),
+    ]
+    assert not any(folder.exists() for folder in folders.values())
+    assert all(jobs[key].id not in document.jobs for key in page.finished)
+    assert _listed(page) == []
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -338,19 +488,9 @@ def test_the_file_question_for_several_rows_defaults_to_cancel(
         return _real_confirm_choice(*args, **kwargs)
 
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", _first_question_only)
-    table = page.view._table
-    assert main_window.show_page(f"convergence_{kind}")
-    try:
-        open_and_take_focus(main_window)
-        table.setFocus()
-        select_table_rows(table, page.view._rows_for_keys((first, second)))
-
-        # One answer covers both rows: Delete all and Move all answer for the second
-        # too, and Cancel at the first keeps it and every row after it.
-        seen = answer_next_message_box(**answer)
-        QTest.keyClick(table, Qt.Key.Key_Delete)
-    finally:
-        main_window.hide()
+    # One answer covers both rows: Delete all and Move all answer for the second
+    # too, and Cancel at the first keeps it and every row after it.
+    seen = _press_delete_on(main_window, page, (first, second), answer=answer)
 
     assert questions == [WORDING[kind]["title"]]
     assert sorted(seen["buttons"]) == [

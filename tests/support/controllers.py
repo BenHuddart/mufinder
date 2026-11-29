@@ -167,8 +167,9 @@ class RecordingSweepWindow:
     initial matrix, then picks ``editor_selection`` when it is set.
     ``refresh_jobs_table`` and ``refresh_journal_view`` append their names to
     ``window_refreshes``. ``prompt_job_file_disposition`` records the file
-    question and answers ``file_answer``; ``report_cleanup_outcome`` records
-    the status it would show.
+    question and answers ``file_answer``; ``cancel_jobs`` records the ids of
+    the jobs it is asked to cancel; ``report_cleanup_outcome`` records the
+    status it would show.
     """
 
     def __init__(
@@ -182,6 +183,7 @@ class RecordingSweepWindow:
         self.file_answer = file_answer
         self.file_questions: list[dict[str, object]] = []
         self.cleanup_reports: list[str] = []
+        self.cancelled: list[list[UUID]] = []
         self.examiner_state = examiner_state if examiner_state is not None else {}
         self.confirm_answer = confirm_answer
         self.examiner_calls: list[tuple[dict[float, object], dict[str, object]]] = []
@@ -240,6 +242,9 @@ class RecordingSweepWindow:
         self.file_questions.append(question)
         return self.file_answer
 
+    def cancel_jobs(self, jobs: list[Job]) -> None:
+        self.cancelled.append([job.id for job in jobs])
+
     def report_cleanup_outcome(self, done: str, _outcome: object) -> None:
         self.cleanup_reports.append(done)
 
@@ -255,6 +260,7 @@ class RecordingSweepWindow:
             "refresh_jobs_table": self.refresh_jobs_table,
             "refresh_journal_view": self.refresh_journal_view,
             "prompt_job_file_disposition": self.prompt_job_file_disposition,
+            "cancel_jobs": self.cancel_jobs,
             "report_cleanup_outcome": self.report_cleanup_outcome,
         }
 

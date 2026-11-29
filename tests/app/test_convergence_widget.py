@@ -851,9 +851,10 @@ def test_convergence_widget_remove_cutoff_confirms_and_reports_submitted_jobs(
     )
 
 
-def test_convergence_widget_remove_cutoff_running_emits_cancel_request(
+def test_convergence_widget_remove_cutoff_running_is_announced_but_not_cancelled_here(
     qapp, confirmed_destructive_actions
 ) -> None:
+    # The controller cancels a removed row's job once its removal goes ahead.
     widget = CutoffConvergenceWidget()
     widget._add_row(300.0)
     widget._add_row(360.0)
@@ -866,12 +867,13 @@ def test_convergence_widget_remove_cutoff_running_emits_cancel_request(
         }
     )
 
-    cancelled: list[object] = []
-    widget.cancel_requested.connect(lambda payload: cancelled.append(payload))
+    emitted: list[tuple[str, object]] = []
+    widget.cancel_requested.connect(lambda keys: emitted.append(("cancel", list(keys))))
+    widget.remove_cutoff_requested.connect(lambda keys: emitted.append(("remove", list(keys))))
 
     widget._request_removals((0, 1, 2))
 
-    assert cancelled == [[300.0, 420.0]]
+    assert emitted == [("remove", [300.0, 360.0, 420.0])]
     assert confirmed_destructive_actions[0]["text"] == "Remove 3 cutoffs?"
     assert confirmed_destructive_actions[0]["detail"] == (
         "2 jobs are queued or running and will be cancelled. 1 cutoff already has a submitted job."
@@ -1292,7 +1294,7 @@ def test_convergence_widget_remove_button_scope_prompt_does_not_cover_running_jo
     assert [prompt["detail"] for prompt in confirmed_destructive_actions] == [
         "1 job is queued or running and will be cancelled."
     ]
-    assert cancelled == [[300.0]]
+    assert cancelled == []
 
 
 @pytest.mark.parametrize(
