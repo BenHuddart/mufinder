@@ -105,16 +105,18 @@ _EMPTY_STATUS = "not generated"
 class _SweepKeyItem(QTableWidgetItem):
     """The key cell of a sweep row, sorted by the sweep's order, not by its text.
 
-    A cell whose text does not parse sorts after every one that does.
+    ``read`` turns the cell's text into its key and raises ``ValueError`` for
+    an invalid value, which sorts after every valid one.
     """
 
-    def __init__(self, codec: SweepKeyCodec[Any], text: str) -> None:
+    def __init__(self, codec: SweepKeyCodec[Any], read: Callable[[str], Any], text: str) -> None:
         super().__init__(text)
         self._codec = codec
+        self._read = read
 
     def _order(self) -> tuple[Any, ...]:
         try:
-            return (0, self._codec.order(self._codec.parse(self.text().strip())))
+            return (0, self._codec.order(self._read(self.text().strip())))
         except ValueError:
             return (1,)
 
@@ -306,6 +308,10 @@ class SweepConvergenceWidget(QWidget):
     _REPEATED_VALUE_MESSAGE = (
         "Repeated value",
         "Another row already holds this value. Change it before configuring this row.",
+    )
+    _INVALID_VALUE_MESSAGE = (
+        "Invalid value",
+        "This row's value is not valid. Change it before configuring this row.",
     )
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -682,6 +688,20 @@ class SweepConvergenceWidget(QWidget):
 
     # -- Rows and keys -----------------------------------------------------------
 
+    def _read_key(self, text: str) -> Any:
+        """Return the key ``text`` spells; ``ValueError`` when it is not a valid value.
+
+        A value outside the codec's range is invalid, like text, unless a job
+        has already run for it: that row keeps its job.
+        """
+
+        key = self._CODEC.parse(text)
+        if not self._CODEC.in_range(key):
+            runtime = self._runtime_states.get(key)
+            if runtime is None or runtime.job_id is None:
+                raise ValueError(f"{text} is outside the range a sweep accepts.")
+        return key
+
     def _key_at_row(self, row: int, *, strict: bool) -> Any | None:
         item = self._table.item(row, self._KEY_COLUMN)
         if item is None:
@@ -690,11 +710,28 @@ class SweepConvergenceWidget(QWidget):
         if not text:
             return None
         try:
-            return self._CODEC.parse(text)
+            return self._read_key(text)
         except ValueError:
             if strict:
                 raise
             return None
+
+    def _stored_keys(self) -> tuple[Any, ...]:
+        """Every row's value that parses, out-of-range ones included, for the saved state.
+
+        An out-of-range value is kept, so a row saved with one reopens as it was.
+        """
+
+        keys: list[Any] = []
+        for row in range(self._table.rowCount()):
+            item = self._table.item(row, self._KEY_COLUMN)
+            if item is None:
+                continue
+            try:
+                keys.append(self._CODEC.parse(item.text().strip()))
+            except ValueError:
+                continue
+        return tuple(keys)
 
     def _highest_key(self) -> Any | None:
         """Return the highest listed key in the sweep's order, or ``None``."""
@@ -777,7 +814,7 @@ class SweepConvergenceWidget(QWidget):
     def _insert_row(self, key: Any) -> None:
         row = self._table.rowCount()
         self._table.insertRow(row)
-        key_item = _SweepKeyItem(self._CODEC, self._CODEC.format(key))
+        key_item = _SweepKeyItem(self._CODEC, self._read_key, self._CODEC.format(key))
         key_item.setFlags(
             Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable
         )
@@ -909,7 +946,7 @@ class SweepConvergenceWidget(QWidget):
         return tuple(parse(format_(key)) for key in self._collect_keys(strict=False))
 
     def _prune_configs(self) -> None:
-        available = set(self._collect_keys(strict=False))
+        available = set(self._stored_keys())
         for key in [key for key in self._parameter_values if key not in available]:
             self._parameter_values.pop(key, None)
             self._added_advanced.pop(key, None)
@@ -997,7 +1034,8 @@ class SweepConvergenceWidget(QWidget):
             )
 
     def _refresh_batch_button_state(self) -> None:
-        self._batch_configure_button.setEnabled(bool(self._selected_keys()))
+        # Enabled for any selection, so a selection of invalid values is told why.
+        self._batch_configure_button.setEnabled(bool(self._selected_rows()))
 
     def _refresh_examine_button_state(self) -> None:
         completed_with_results = sum(
@@ -1124,20 +1162,28 @@ class SweepConvergenceWidget(QWidget):
             QMessageBox.information(self, *self._REPEATED_VALUE_MESSAGE)
             return
         keys = tuple(self._keys_at_rows((row,)))
-        if keys:
-            self._open_parameter_dialog(keys)
+        if not keys:
+            QMessageBox.information(self, *self._INVALID_VALUE_MESSAGE)
+            return
+        self._open_parameter_dialog(keys)
 
     def _configure_selected(self) -> None:
+        """Open the selected rows' parameters, leaving out repeats and invalid values.
+
+        With nothing else selected, say why those rows cannot be configured.
+        """
+
         selected = self._selected_rows()
         repeats = self._repeat_rows()
         keys = tuple(dict.fromkeys(self._keys_at_rows([r for r in selected if r not in repeats])))
-        if not keys:
-            if any(row in repeats for row in selected):
-                QMessageBox.information(self, *self._REPEATED_VALUE_MESSAGE)
-            else:
-                QMessageBox.information(self, *self._NO_SELECTION_MESSAGE)
-            return
-        self._open_parameter_dialog(keys)
+        if keys:
+            self._open_parameter_dialog(keys)
+        elif not selected:
+            QMessageBox.information(self, *self._NO_SELECTION_MESSAGE)
+        elif all(row in repeats for row in selected):
+            QMessageBox.information(self, *self._REPEATED_VALUE_MESSAGE)
+        else:
+            QMessageBox.information(self, *self._INVALID_VALUE_MESSAGE)
 
     def _open_parameter_dialog(self, keys: tuple[Any, ...]) -> None:
         if not keys:
@@ -1386,7 +1432,7 @@ class SweepConvergenceWidget(QWidget):
             "mode": "manual",
             "name_prefix": self._name_prefix_text(),
             "range": dict(self._range_state),
-            self._KEYS_STATE_FIELD: [to_state(key) for key in self._collect_keys(strict=False)],
+            self._KEYS_STATE_FIELD: [to_state(key) for key in self._stored_keys()],
             self._ROWS_STATE_FIELD: [
                 {
                     self._ROW_KEY_FIELD: to_state(key),

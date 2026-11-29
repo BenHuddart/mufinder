@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app.convergence_types import CUTOFF_KEY_CODEC
+from mufinder.app.convergence_types import CUTOFF_KEY_CODEC, CUTOFF_RANGE_EV
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.sweep_convergence_widget import GeneratorCountLabel, SweepConvergenceWidget
 from mufinder.castep_io.gui_metadata import infer_task
@@ -29,7 +29,9 @@ _DEFAULT_CUTOFF_RANGE: Mapping[str, object] = {
 _FIRST_CUTOFF = 300.0
 _CUTOFF_STEP = 20.0
 _MAX_GENERATED_CUTOFFS = 5000
-_RANGE_FIELDS_MESSAGE = "Start and stop must be 1 to 10000 eV and step 1 to 5000 eV."
+#: The cutoffs a sweep accepts, as messages write them (``1 to 10000 eV``).
+_CUTOFF_RANGE_TEXT = f"{CUTOFF_RANGE_EV[0]:g} to {CUTOFF_RANGE_EV[1]:g} eV"
+_RANGE_FIELDS_MESSAGE = f"Start and stop must be {_CUTOFF_RANGE_TEXT} and step 1 to 5000 eV."
 
 
 class CutoffRangeDialog(QDialog):
@@ -55,11 +57,11 @@ class CutoffRangeDialog(QDialog):
         step = float(defaults.get("step", 100.0))
 
         self._start = DecimalLineEdit(self)
-        self._start.setRange(1.0, 10_000.0)
+        self._start.setRange(*CUTOFF_RANGE_EV)
         self._start.setValue(start)
 
         self._stop = DecimalLineEdit(self)
-        self._stop.setRange(1.0, 10_000.0)
+        self._stop.setRange(*CUTOFF_RANGE_EV)
         self._stop.setValue(stop)
 
         self._step = DecimalLineEdit(self)
@@ -189,12 +191,20 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
     _DIALOG_INTRO_PREFIX = "Included cutoffs: "
     _INVALID_PARAMETERS_PREFIX = "Cutoff"
     _NO_SELECTION_MESSAGE = ("No cutoffs selected", "Select one or more cutoff rows first.")
-    _INVALID_KEYS_MESSAGE = ("Invalid cutoff list", "Cutoff values must be numeric.")
+    _INVALID_KEYS_MESSAGE = (
+        "Invalid cutoff list",
+        f"Cutoff values must be numbers from {_CUTOFF_RANGE_TEXT}.",
+    )
     _NO_KEYS_MESSAGE = ("No cutoffs", "Add one or more cutoff energies first.")
     _DUPLICATE_KEYS_MESSAGE = ("Duplicate cutoffs", "Cutoff energies must be unique.")
     _REPEATED_VALUE_MESSAGE = (
         "Repeated cutoff",
         "Another row already holds this cutoff. Change it before configuring this row.",
+    )
+    _INVALID_VALUE_MESSAGE = (
+        "Invalid cutoff",
+        f"This row's cutoff is not a number from {_CUTOFF_RANGE_TEXT}. "
+        "Change it before configuring this row.",
     )
 
     # -- Sweep hooks -------------------------------------------------------------

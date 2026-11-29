@@ -29,6 +29,36 @@ def test_cutoff_codec_coerce_rejects_non_numbers() -> None:
         CUTOFF_KEY_CODEC.parse("abc")
 
 
+@pytest.mark.parametrize(
+    ("cutoff", "accepted"),
+    [
+        (-50.0, False),
+        (0.0, False),
+        (0.999, False),
+        (1.0, True),
+        (10_000.0, True),
+        (10_001.0, False),
+    ],
+)
+def test_cutoff_codec_accepts_the_generator_range_only(cutoff: float, accepted: bool) -> None:
+    # Parsed and saved either way, so a saved row reopens as it was.
+    assert CUTOFF_KEY_CODEC.parse(CUTOFF_KEY_CODEC.format(cutoff)) == cutoff
+    assert CUTOFF_KEY_CODEC.coerce(cutoff) == cutoff
+    assert CUTOFF_KEY_CODEC.in_range(cutoff) is accepted
+
+
+@pytest.mark.parametrize(
+    ("grid", "accepted"),
+    [((1, 1, 1), True), ((9999, 2, 2), True), ((10_000, 1, 1), False), ((2, 2, 10_000), False)],
+)
+def test_kpoint_codec_accepts_the_grid_dialog_range_only(
+    grid: tuple[int, int, int], accepted: bool
+) -> None:
+    assert KPOINT_GRID_CODEC.parse(KPOINT_GRID_CODEC.format(grid)) == grid
+    assert KPOINT_GRID_CODEC.coerce(list(grid)) == grid
+    assert KPOINT_GRID_CODEC.in_range(grid) is accepted
+
+
 @pytest.mark.parametrize("text", ["2 x 2 x 1", "2x2x1", "2, 2, 1", " 2 2 1 "])
 def test_kpoint_grid_parse_accepts_any_separator(text: str) -> None:
     assert parse_kpoint_grid(text) == (2, 2, 1)
