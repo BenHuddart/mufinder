@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -521,25 +522,22 @@ def test_main_window_file_helpers_cover_file_prompt_and_unique_archive(
 
     window = main_window
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", _choose)
+    ask = partial(
+        window._jobs.prompt_job_file_disposition,
+        title="Remove cutoff with files",
+        text="Cutoff 300 eV has associated files in job.",
+        keep_text="or Cancel to keep the cutoff entry.",
+    )
 
     answers[:] = ["delete", "archive", "cancel"]
-    assert window._prompt_cutoff_file_disposition(300.0, tmp_path / "job") == "delete"
-    assert window._prompt_cutoff_file_disposition(300.0, tmp_path / "job") == "archive"
-    assert window._prompt_cutoff_file_disposition(300.0, tmp_path / "job") is None
+    assert ask() == "delete"
+    assert ask() == "archive"
+    assert ask() is None
     assert asked[0] == ["delete", "archive", "cancel"]
     answers[:] = ["delete", "delete_all", "archive_all"]
-    assert (
-        window._prompt_cutoff_file_disposition(300.0, tmp_path / "job", include_apply_all=True)
-        == "delete"
-    )
-    assert (
-        window._prompt_cutoff_file_disposition(300.0, tmp_path / "job", include_apply_all=True)
-        == "delete_all"
-    )
-    assert (
-        window._prompt_cutoff_file_disposition(300.0, tmp_path / "job", include_apply_all=True)
-        == "archive_all"
-    )
+    assert ask(include_apply_all=True) == "delete"
+    assert ask(include_apply_all=True) == "delete_all"
+    assert ask(include_apply_all=True) == "archive_all"
     assert asked[-1] == ["delete", "archive", "delete_all", "archive_all", "cancel"]
 
     file_path = tmp_path / "orphan.txt"

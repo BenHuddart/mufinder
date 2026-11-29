@@ -449,7 +449,7 @@ def test_kpoint_controller_sync_mappings_respells_keys_and_compares_effective_pa
     assert target.parameters["job_ids_by_grid"] == {"2x2x2": completed}
 
 
-def test_kpoint_controller_remove_rows_keeps_the_definition(tmp_path: Path) -> None:
+def test_kpoint_controller_removing_every_grid_keeps_the_definition(tmp_path: Path) -> None:
     service = ProjectService()
     document, host = muon_host_document(service, tmp_path)
     definition = _kpoint_sync_definition(
@@ -459,7 +459,8 @@ def test_kpoint_controller_remove_rows_keeps_the_definition(tmp_path: Path) -> N
         make_context(document=document), _stub_kpoint_deps(), _FakeKpointView()
     )
 
-    assert controller.remove_rows(["2x2x2", "3x3x3"]) == ()
+    assert controller.remove_key_from_definition(definition, (2, 2, 2)) is False
+    assert controller.remove_key_from_definition(definition, (3, 3, 3)) is False
 
     assert definition.parameters["configuration"]["sweep_values"] == []
     assert definition.parameters["job_ids_by_grid"] == {}

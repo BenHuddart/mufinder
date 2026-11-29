@@ -355,10 +355,10 @@ def test_cutoff_controller_finds_a_legacy_definitions_job_through_job_labels(
     del definition.parameters["job_ids_by_cutoff"]
     definition.parameters["job_labels"] = [job.label]
 
-    assert controller.job_for_cutoff(definition, 300.0) is job
-    assert controller.job_for_cutoff(definition, 400.0) is None
+    assert controller.job_for_sweep_key(definition, 300.0) is job
+    assert controller.job_for_sweep_key(definition, 400.0) is None
     del definition.parameters["job_labels"]
-    assert controller.job_for_cutoff(definition, 300.0) is None
+    assert controller.job_for_sweep_key(definition, 300.0) is None
 
 
 def test_sweep_controllers_resolve_each_job_once(tmp_path: Path) -> None:
@@ -385,7 +385,7 @@ def test_cutoff_controller_remove_cutoff_deletes_an_emptied_definition(tmp_path:
     )
     document.ui_state[controller.active_key] = str(definition.id)
 
-    assert controller.remove_cutoff_from_definition(definition, 300.0) is True
+    assert controller.remove_key_from_definition(definition, 300.0) is True
 
     assert definition.parameters["job_ids_by_cutoff"] == {}
     assert definition.id not in document.calculations

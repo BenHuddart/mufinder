@@ -319,11 +319,6 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         self._refresh_generation_warning()
         return generated
 
-    def remove_grids(self, grids: Sequence[KPointGrid]) -> None:
-        """Remove the first row for each of ``grids`` (see :meth:`remove_keys`)."""
-
-        self.remove_keys(grids)
-
     # -- Project state pushed in -------------------------------------------------
 
     def set_cutoff_default(self, cutoff_energy: float | None) -> None:

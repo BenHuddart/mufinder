@@ -13,7 +13,7 @@ the shared-context + per-controller-deps + view pattern documented in
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -29,6 +29,7 @@ from mufinder.services.convergence_defaults import (
     store_convergence_overview_snapshot,
 )
 from mufinder.services.definition_mappings import remove_grid_keys_from_definition
+from mufinder.services.job_file_cleanup import JobCleanupOutcome
 from mufinder.services.project_document import ProjectDocument
 
 from mufinder.app.convergence_types import (
@@ -61,7 +62,9 @@ class ConvergenceKpointDeps:
     default changes; ``select_simulation_cell_in_editor`` opens the Supercell
     Editor for the sweep's stage and calls back with the cell picked there;
     ``refresh_jobs_table`` and ``refresh_journal_view`` refresh the job
-    dashboard and the journal after a configuration is stored.
+    dashboard and the journal after a configuration is stored;
+    ``prompt_job_file_disposition`` asks what to do with a removed row's files
+    and ``report_cleanup_outcome`` reports the removal in the status bar.
     """
 
     deserialize_convergence_config: Callable[[object], ConvergenceConfig | None]
@@ -74,6 +77,8 @@ class ConvergenceKpointDeps:
     select_simulation_cell_in_editor: Callable[..., None]
     refresh_jobs_table: Callable[[], None]
     refresh_journal_view: Callable[[], None]
+    prompt_job_file_disposition: Callable[..., str | None]
+    report_cleanup_outcome: Callable[[str, JobCleanupOutcome], None]
 
 
 class ConvergenceKpointController(SweepConvergenceController):
@@ -99,6 +104,8 @@ class ConvergenceKpointController(SweepConvergenceController):
     output_folder = "convergence_kpoint"
     job_noun = "k-point"
     generated_jobs_name = "k-point convergence"
+    row_noun = "grid"
+    removed_entry_noun = ("k-point grid entry", "k-point grid entries")
 
     _deps: ConvergenceKpointDeps
     _view: KPointConvergenceWidget
@@ -168,13 +175,16 @@ class ConvergenceKpointController(SweepConvergenceController):
             signatures[grid] = params
         return signatures
 
-    def remove_labels_from_definition(
-        self, definition: CalculationDefinition, labels: Collection[str]
+    def remove_key_from_definition(
+        self, definition: CalculationDefinition, grid: KPointGrid
     ) -> bool:
-        """Drop the grids whose mapping keys are ``labels``; the definition is always kept."""
+        """Drop ``grid`` from ``definition``; the definition is always kept."""
 
         remove_grid_keys_from_definition(
-            definition, labels, mapping_name=self.mapping_name, mapping_key=self.mapping_key
+            definition,
+            {self.mapping_key(grid)},
+            mapping_name=self.mapping_name,
+            mapping_key=self.mapping_key,
         )
         return False
 

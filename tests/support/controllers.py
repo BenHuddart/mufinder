@@ -166,7 +166,9 @@ class RecordingSweepWindow:
     ``select_simulation_cell_in_editor`` records the stage and the editor's
     initial matrix, then picks ``editor_selection`` when it is set.
     ``refresh_jobs_table`` and ``refresh_journal_view`` append their names to
-    ``window_refreshes``.
+    ``window_refreshes``. ``prompt_job_file_disposition`` records the file
+    question and answers ``file_answer``; ``report_cleanup_outcome`` records
+    the status it would show.
     """
 
     def __init__(
@@ -175,7 +177,11 @@ class RecordingSweepWindow:
         examiner_state: dict[str, object] | None = None,
         confirm_answer: str = "change",
         editor_selection: UUID | None = None,
+        file_answer: str | None = "archive",
     ) -> None:
+        self.file_answer = file_answer
+        self.file_questions: list[dict[str, object]] = []
+        self.cleanup_reports: list[str] = []
         self.examiner_state = examiner_state if examiner_state is not None else {}
         self.confirm_answer = confirm_answer
         self.examiner_calls: list[tuple[dict[float, object], dict[str, object]]] = []
@@ -230,6 +236,13 @@ class RecordingSweepWindow:
     def refresh_journal_view(self) -> None:
         self.window_refreshes.append("journal_view")
 
+    def prompt_job_file_disposition(self, **question: object) -> str | None:
+        self.file_questions.append(question)
+        return self.file_answer
+
+    def report_cleanup_outcome(self, done: str, _outcome: object) -> None:
+        self.cleanup_reports.append(done)
+
     def deps(self) -> dict[str, Callable[..., object]]:
         """Return the deps fields both sweeps' deps dataclasses take."""
 
@@ -241,6 +254,8 @@ class RecordingSweepWindow:
             "select_simulation_cell_in_editor": self.select_simulation_cell_in_editor,
             "refresh_jobs_table": self.refresh_jobs_table,
             "refresh_journal_view": self.refresh_journal_view,
+            "prompt_job_file_disposition": self.prompt_job_file_disposition,
+            "report_cleanup_outcome": self.report_cleanup_outcome,
         }
 
 

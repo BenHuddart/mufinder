@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import mufinder.app.main_window as main_window_module
+from mufinder.app.convergence_adapter import convergence_job_name
 from mufinder.app.convergence_types import ConvergenceConfig
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import Structure
@@ -191,7 +192,7 @@ def test_kpoint_deleted_grid_does_not_reinherit_stale_status(main_window, tmp_pa
     )
     doc.ui_state[window._ACTIVE_KPOINT_DEFINITION_KEY] = str(active_definition.id)
 
-    window._on_remove_grids_from_kpoint_convergence([(2, 2, 2)])
+    window._kpoint_convergence_view.remove_grid_requested.emit([(2, 2, 2)])
 
     new_definition = service.register_convergence_kpoint_definition(
         doc,
@@ -230,12 +231,8 @@ def test_main_window_submit_from_kpoint_dedupes_existing_ready_jobs(
     service.add_structure(doc, host)
     doc.project.host_structure_id = host.id
 
-    label_a = main_window_module.convergence_job_name(
-        "kconv", (2, 2, 2), sweep_parameter="kpoint_mp_grid"
-    )
-    label_b = main_window_module.convergence_job_name(
-        "kconv", (3, 3, 2), sweep_parameter="kpoint_mp_grid"
-    )
+    label_a = convergence_job_name("kconv", (2, 2, 2), sweep_parameter="kpoint_mp_grid")
+    label_b = convergence_job_name("kconv", (3, 3, 2), sweep_parameter="kpoint_mp_grid")
     job_a = service.add_job(
         doc,
         label=label_a,
@@ -289,10 +286,10 @@ def test_main_window_remove_kpoint_grids_without_document_delegates_to_widget(
 
     removed: list[list[tuple[int, int, int]]] = []
     monkeypatch.setattr(
-        window._kpoint_convergence_view, "remove_grids", lambda grids: removed.append(list(grids))
+        window._kpoint_convergence_view, "remove_keys", lambda grids: removed.append(list(grids))
     )
 
-    window._on_remove_grids_from_kpoint_convergence([(2, 2, 2)])
+    window._kpoint_convergence_view.remove_grid_requested.emit([(2, 2, 2)])
 
     assert removed == [[(2, 2, 2)]]
     window.close()
@@ -334,7 +331,7 @@ def test_main_window_remove_kpoint_grids_updates_definition_configuration(
     window._document = doc
     window._refresh_ui_after_project_change()
 
-    window._on_remove_grids_from_kpoint_convergence([(2, 2, 2)])
+    window._kpoint_convergence_view.remove_grid_requested.emit([(2, 2, 2)])
 
     configuration = definition.parameters["configuration"]
     assert configuration["sweep_values"] == [[3, 3, 2]]

@@ -1733,7 +1733,7 @@ overriding these hooks.
      - Drop the named rows and their job bindings from one definition and
        report whether it was deleted for having no row left. Called by the
        ``remove_rows(labels)`` template method for each of ``definitions()``.
-     - k-point sweep, pristine and muon relaxation, UEP, energy barriers
+     - pristine and muon relaxation, UEP, energy barriers
    * - ``row_key_matcher(labels)``
      - The predicate picking the job-mapping keys of removed rows, which
        ``jobs_for_removed_rows(labels)`` uses to find the jobs whose files and
@@ -2029,11 +2029,26 @@ Controller summary
        point's effective parameters, which ``sync_mappings`` compares; the
        job-name prefix is not part of them, and a definition under another
        prefix only fills points the synced definition does not bind yet) and
-       ``legacy_job_for_key``. The cutoff
-       sweep removes one cutoff at a time through
-       ``remove_cutoff_from_definition``. The definition a key
+       ``legacy_job_for_key``. The definition a key
        belongs to is the active definition when its configuration sweeps that
-       key. No ``build_result``: the convergence metrics come from the primary
+       key.
+
+       ``SweepConvergenceController.remove_keys`` removes the rows the page's
+       removal signal names, the same way on both pages: each row becomes a
+       clean-up item (``removal_cleanup_item``: the key's job, its folder
+       ``<definition output>/<job label>``, and the jobs equivalent
+       definitions bind to the key, which give up the folder), and
+       ``job_file_cleanup`` deletes the job's records and asks, through the
+       ``prompt_job_file_disposition`` dep, what to do with the folder's
+       files. A row whose clean-up went leaves the page and every equivalent
+       definition (``remove_key_from_equivalent_definitions``) through the
+       ``remove_key_from_definition`` hook: the cutoff sweep drops the cutoff
+       with ``remove_cutoff_from_definition`` and deletes a definition with
+       no cutoff left; the k-point sweep drops the grid with
+       ``remove_grid_keys_from_definition`` and keeps the definition. The
+       ``row_noun`` and ``removed_entry_noun`` attributes word the file
+       question, the failure warning and the status reported through the
+       ``report_cleanup_outcome`` dep. No ``build_result``: the convergence metrics come from the primary
        ``.castep`` parse.
 
        ``SweepConvergenceController`` also owns the Examine button and the
@@ -2319,10 +2334,9 @@ asks what to do with each job's files and reports a failure.
 the matching keys of the named mappings, then ``remove_definition_if_no_rows``
 deletes a definition whose ``rows`` list is empty and clears the workflow's
 ``active_key`` when it names it. ``remove_rows`` returns the deleted
-definitions' ids. The k-point sweep drops grids from ``sweep_values`` and
-keeps the definition; the cutoff sweep drops one cutoff at a time from the
-equivalent definitions and deletes a definition with none left; the
-energy-barrier definitions drop sources and their row settings through
+definitions' ids. The convergence sweeps remove rows through
+``SweepConvergenceController.remove_keys`` instead (see the controller
+summary); the energy-barrier definitions drop sources and their row settings through
 ``remove_source_keys_from_definition`` and are deleted with no source left,
 and the removed paths also leave the Energy Barriers form state
 (``remove_generated_sources``).

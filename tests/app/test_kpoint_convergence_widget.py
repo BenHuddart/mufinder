@@ -705,7 +705,7 @@ def test_kpoint_widget_remove_grids_prunes_configs(qapp) -> None:
         set(),
     )
 
-    widget.remove_grids([(2, 2, 2)])
+    widget.remove_keys([(2, 2, 2)])
 
     assert (2, 2, 2) not in widget._parameter_values
     assert _table_grids(widget) == [(3, 3, 2)]

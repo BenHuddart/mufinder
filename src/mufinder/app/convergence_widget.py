@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from PySide6.QtCore import Signal
@@ -209,11 +209,6 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
         values = dialog.values() if accepted else None
         dialog.deleteLater()
         return values
-
-    def remove_cutoffs(self, cutoffs: Sequence[float]) -> None:
-        """Remove the first row for each of ``cutoffs`` (see :meth:`remove_keys`)."""
-
-        self.remove_keys(cutoffs)
 
     # -- Cutoff-only behaviour ---------------------------------------------------
 
