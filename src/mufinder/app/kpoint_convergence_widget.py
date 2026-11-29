@@ -70,7 +70,7 @@ class KPointSpacingDialog(QDialog):
         self._spacing.setSingleStep(0.01)
         self._spacing.setValue(spacing)
         self._spacing.setToolTip(
-            "Minimum KPOINT_MP_SPACING for the sweep, in 1/Ang. The generator "
+            "Minimum KPOINT_MP_SPACING for the sweep, in Å⁻¹. The generator "
             "walks CASTEP's spacing curve and emits every distinct grid from "
             "(1, 1, 1) up to the grid CASTEP would produce at this spacing."
         )
@@ -85,7 +85,7 @@ class KPointSpacingDialog(QDialog):
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
-        form.addRow("Minimum spacing (1/Ang)", self._spacing)
+        form.addRow("Minimum spacing (Å⁻¹)", self._spacing)
         layout.addLayout(form)
         layout.addWidget(self._count)
         layout.addWidget(self._buttons)
