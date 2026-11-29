@@ -934,9 +934,8 @@ class JobTableWiring:
     def unwire(self) -> None:
         """Remove the table's row menu and stop it driving the shared controls.
 
-        A row menu open over the table is closed without acting. The label and
-        buttons keep what they show until another table's feedback refreshes
-        them. Calling it again does nothing.
+        The label and buttons keep what they show until another table's
+        feedback refreshes them. Calling it again does nothing.
         """
 
         if not self._wired:
@@ -947,8 +946,6 @@ class JobTableWiring:
         self._connections.clear()
         self.feedback.release()
         if shiboken6.isValid(self.table):
-            for menu in self.table.findChildren(QMenu):
-                menu.close()
             self.table.setContextMenuPolicy(self._previous_menu_policy)
 
 

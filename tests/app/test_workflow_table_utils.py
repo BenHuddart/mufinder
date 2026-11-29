@@ -1032,21 +1032,6 @@ def test_a_table_can_be_wired_again_after_unwiring(page, monkeypatch) -> None:
     assert page.menu_keys == [["row2"]]
 
 
-def test_unwiring_closes_a_row_menu_open_over_the_table(page) -> None:
-    from PySide6.QtWidgets import QMenu
-
-    table = page.add_table("First")
-    wiring = page.wire(table)
-    menu = QMenu(table)
-    menu.addAction("Run")
-    menu.show()
-    assert menu.isVisible()
-
-    wiring.unwire()
-
-    assert not menu.isVisible()
-
-
 @pytest.mark.parametrize(
     ("selection_changed_first", "label_seen"), [(False, "1 selected"), (True, "")]
 )
