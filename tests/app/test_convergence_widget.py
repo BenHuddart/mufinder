@@ -19,8 +19,8 @@ from PySide6.QtWidgets import (
 import mufinder.app.convergence_widget as convergence_widget_module
 import mufinder.app.sweep_convergence_widget as sweep_widget_module
 from mufinder.app import selection_snapshot
-from tests.support.qt import open_and_take_focus
-from tests.support.row_configure import check_row_configure_targets, select_rows
+from tests.support.qt import open_and_take_focus, select_table_rows
+from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -1574,7 +1574,7 @@ def test_a_selected_repeats_row_configure_says_so_without_asking(
     )
     monkeypatch.setattr(selection_snapshot, "ask_selection_scope", lambda *a: asked.append(a))
     widget.show()
-    select_rows(widget._table, (0, 1, 2))
+    select_table_rows(widget._table, (0, 1, 2))
 
     QTest.mouseClick(
         widget._table.cellWidget(2, widget._CONFIGURE_COLUMN), Qt.MouseButton.LeftButton

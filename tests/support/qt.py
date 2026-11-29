@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import re
 import time
 from typing import TypeVar
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QItemSelectionModel, QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -74,6 +74,18 @@ def click_header_section(table: QTableView, column: int) -> None:
         Qt.KeyboardModifier.NoModifier,
         QPoint(x, header.height() // 2),
     )
+
+
+def select_table_rows(table: QTableView, rows: Sequence[int]) -> None:
+    """Make ``rows`` the whole selection of ``table``."""
+
+    model = table.selectionModel()
+    model.clearSelection()
+    for row in rows:
+        model.select(
+            table.model().index(row, 0),
+            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        )
 
 
 def click_table_row(table: QTableView, row: int) -> None:

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QComboBox, QDialog, QLabel, QMessageBox, QPushButton, QToolButton
 
@@ -21,6 +21,7 @@ from mufinder.app.uep_widget import UEPWidget
 from mufinder.castep_io import write_cell
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
+from tests.support.qt import select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -532,17 +533,6 @@ def test_uep_widget_restores_structured_parameter_values_from_form_state(qapp) -
     assert widget._row_parameter_values[row_id]["kpoint_mp_grid"] == (2, 2, 2)
 
 
-def _select_uep_rows(widget: UEPWidget, rows: tuple[int, ...]) -> None:
-    selection = widget._table.selectionModel()
-    assert selection is not None
-    selection.clearSelection()
-    for row in rows:
-        selection.select(
-            widget._table.model().index(row, 0),
-            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-        )
-
-
 def test_uep_batch_configure_button_tracks_selection(qapp) -> None:
     widget = UEPWidget()
     widget._add_row()
@@ -552,7 +542,7 @@ def test_uep_batch_configure_button_tracks_selection(qapp) -> None:
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is False
 
-    _select_uep_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is True
 
@@ -587,7 +577,7 @@ def test_uep_batch_configure_applies_to_all_selected_rows(qapp, monkeypatch) -> 
         lambda _self: (),
     )
 
-    _select_uep_rows(widget, (0, 2))
+    select_table_rows(widget._table, (0, 2))
     widget._configure_selected_rows()
 
     # The collected value is round-tripped through the widget's structured
@@ -714,7 +704,7 @@ def test_uep_wizard_button_opens_clicked_row_without_prompt(
     requested: list[str] = []
     widget.wizard_requested.connect(requested.append)
 
-    _select_uep_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     wizard_button = widget._table.cellWidget(1, widget._WIZARD_COLUMN)
     wizard_button.selection_snapshot_rows = (0, 1)
     wizard_button.clicked.emit()
@@ -739,7 +729,7 @@ def test_uep_supercell_cancel_restores_combo_and_changes_nothing(qapp, monkeypat
     states: list[dict] = []
     widget.form_state_changed.connect(states.append)
 
-    _select_uep_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
     combo.selection_snapshot_rows = (0, 1)
     combo.setCurrentIndex(combo.findText("2x2x1"))
@@ -782,7 +772,7 @@ def test_uep_wizard_and_configure_buttons_are_not_marked_as_multi_row_targets(qa
     widget = UEPWidget()
     widget._add_row()
     widget._add_row()
-    _select_uep_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     prop = workflow_table_utils.MULTI_ROW_TARGET_PROPERTY
 
     assert bool(widget._table.cellWidget(0, widget._REMOVE_COLUMN).property(prop)) is True
@@ -897,7 +887,7 @@ def test_uep_supercell_choice_skips_locked_rows_in_a_multi_row_selection(qapp, m
         lambda *a, **kw: SelectionScope.ALL_SELECTED,
     )
 
-    _select_uep_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
     combo.selection_snapshot_rows = (0, 1)
     combo.setCurrentIndex(combo.findText("2x2x1"))

@@ -1112,7 +1112,7 @@ class SweepConvergenceWidget(QWidget):
         """Open the parameter dialog for the button's own row, whatever is selected.
 
         The selection is configured from ``Configure Selected Parameters…`` and the
-        row menu; the selection itself is left as it is.
+        row menu. A click on a selected row leaves the selection as it is.
         """
 
         row = self._button_row(button)

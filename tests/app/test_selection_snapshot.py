@@ -28,6 +28,7 @@ from mufinder.app.selection_snapshot import (
     select_and_reveal_table_rows,
 )
 
+from tests.support.qt import select_table_rows
 
 # ---------------------------------------------------------------------------
 # resolve_target_keys unit tests
@@ -327,17 +328,6 @@ def _make_table_with_rows(n_rows: int) -> QTableWidget:
     return table
 
 
-def _select_rows(table: QTableWidget, rows: list[int]) -> None:
-    model = table.selectionModel()
-    assert model is not None
-    model.clearSelection()
-    for row in rows:
-        model.select(
-            table.model().index(row, 0),
-            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-        )
-
-
 def _make_mouse_event():
     return QMouseEvent(
         QMouseEvent.Type.MouseButtonPress,
@@ -350,7 +340,7 @@ def _make_mouse_event():
 
 def test_snapshot_push_button_captures_multi_row_selection(qapp):
     table = _make_table_with_rows(3)
-    _select_rows(table, [0, 2])
+    select_table_rows(table, [0, 2])
 
     btn = SelectionSnapshotPushButton(table)
     table.setCellWidget(0, 0, btn)
@@ -361,7 +351,7 @@ def test_snapshot_push_button_captures_multi_row_selection(qapp):
 
 def test_snapshot_tool_button_captures_multi_row_selection(qapp):
     table = _make_table_with_rows(3)
-    _select_rows(table, [1, 2])
+    select_table_rows(table, [1, 2])
 
     btn = SelectionSnapshotToolButton(table)
     table.setCellWidget(1, 0, btn)
@@ -372,7 +362,7 @@ def test_snapshot_tool_button_captures_multi_row_selection(qapp):
 
 def test_snapshot_combo_captures_multi_row_selection(qapp):
     table = _make_table_with_rows(3)
-    _select_rows(table, [0, 1, 2])
+    select_table_rows(table, [0, 1, 2])
 
     combo = SelectionSnapshotComboBox(table)
     table.setCellWidget(0, 0, combo)
@@ -389,7 +379,7 @@ def test_snapshot_empty_when_no_table_parent(qapp):
 
 def test_snapshot_push_button_single_selection(qapp):
     table = _make_table_with_rows(3)
-    _select_rows(table, [1])
+    select_table_rows(table, [1])
 
     btn = SelectionSnapshotPushButton(table)
     table.setCellWidget(1, 0, btn)
@@ -410,7 +400,7 @@ def _selected(table: QTableWidget) -> list[int]:
 def test_press_on_unselected_row_moves_selection_to_that_row(qapp):
     table = _make_table_with_rows(3)
     table.setColumnCount(2)
-    _select_rows(table, [0, 1])
+    select_table_rows(table, [0, 1])
 
     btn = SelectionSnapshotPushButton(table)
     table.setCellWidget(2, 1, btn)
@@ -423,7 +413,7 @@ def test_press_on_unselected_row_moves_selection_to_that_row(qapp):
 def test_press_on_selected_row_keeps_multi_selection(qapp):
     table = _make_table_with_rows(3)
     table.setColumnCount(2)
-    _select_rows(table, [0, 2])
+    select_table_rows(table, [0, 2])
 
     btn = SelectionSnapshotPushButton(table)
     table.setCellWidget(2, 1, btn)
@@ -448,11 +438,11 @@ def test_resolve_sets_selection_to_match_the_answer(qapp, monkeypatch, scope, ex
     table.setColumnCount(2)
     btn = SelectionSnapshotPushButton(table)
     table.setCellWidget(1, 1, btn)
-    _select_rows(table, [0, 1, 2])
+    select_table_rows(table, [0, 1, 2])
     btn.mousePressEvent(_make_mouse_event())
     # Emulate the platform collapsing the selection to an unrelated row
     # between the press and the clicked slot.
-    _select_rows(table, [0])
+    select_table_rows(table, [0])
 
     resolve_target_keys(
         btn,
@@ -489,7 +479,7 @@ def test_snapshot_combo_captures_on_wheel(qapp):
     from PySide6.QtGui import QWheelEvent
 
     table = _make_table_with_rows(3)
-    _select_rows(table, [0, 1])
+    select_table_rows(table, [0, 1])
     combo = SelectionSnapshotComboBox(table)
     combo.addItems(["a", "b"])
     table.setCellWidget(0, 0, combo)
@@ -535,7 +525,7 @@ def test_real_click_on_cell_widget_keeps_multi_row_selection(qapp, widget_class)
     table.activateWindow()
     table.setFocus()
     qapp.processEvents()
-    _select_rows(table, [0, 1, 2])
+    select_table_rows(table, [0, 1, 2])
 
     # Focus arrives ahead of the press on a real click; deliver it explicitly so
     # the test does not depend on the platform plugin's window activation.
@@ -559,7 +549,7 @@ def test_focus_on_widget_in_unselected_row_lets_selection_move(qapp):
     table.setCellWidget(2, 1, btn)
     table.show()
     qapp.processEvents()
-    _select_rows(table, [0, 1])
+    select_table_rows(table, [0, 1])
 
     QTest.mouseClick(btn, Qt.MouseButton.LeftButton)
 
@@ -679,12 +669,12 @@ def test_controls_in_a_cell_follow_the_row_rule(qapp):
     assert second._owning_table() is table
 
     # On a row outside the selection the highlight moves to its row.
-    _select_rows(table, [0, 2])
+    select_table_rows(table, [0, 2])
     second._capture_selection_snapshot()
     assert second.selection_snapshot_rows == (1,)
 
     # On a row inside it the whole selection is kept.
-    _select_rows(table, [0, 1])
+    select_table_rows(table, [0, 1])
     first._capture_selection_snapshot()
     assert first.selection_snapshot_rows == (0, 1)
     table.close()

@@ -50,6 +50,7 @@ from mufinder.services.structure_export import (
     RelaxedStructureExport,
 )
 from mufinder.persistence.codec import to_jsonable
+from tests.support.qt import select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -995,17 +996,6 @@ def test_relaxation_widget_keeps_explicit_cutoff_override_when_project_defaults_
 # ---------------------------------------------------------------------------
 
 
-def _select_rows(widget: PristineRelaxationWidget, rows: list[int]) -> None:
-    selection = widget._table.selectionModel()
-    assert selection is not None
-    selection.clearSelection()
-    for row in rows:
-        selection.select(
-            widget._table.model().index(row, 0),
-            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-        )
-
-
 def test_relaxation_supercell_uses_snapshot_when_selection_collapsed(qapp, monkeypatch):
     """Windows: selection collapses to one row before the slot fires.
     The handler must apply to the snapshot rows, not the live selection."""
@@ -1024,13 +1014,13 @@ def test_relaxation_supercell_uses_snapshot_when_selection_collapsed(qapp, monke
         lambda *a, **kw: SelectionScope.ALL_SELECTED,
     )
 
-    _select_rows(widget, [0, 1, 2])
+    select_table_rows(widget._table, [0, 1, 2])
     combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
     assert isinstance(combo, QComboBox)
     # Simulate the press snapshot (before Windows collapses the selection)
     combo.selection_snapshot_rows = (0, 1, 2)
     # Simulate Windows collapsing the selection to just row 0 BEFORE slot fires
-    _select_rows(widget, [0])
+    select_table_rows(widget._table, [0])
 
     combo.setCurrentIndex(combo.findText("2x2x1"))
 
@@ -1053,7 +1043,7 @@ def test_relaxation_supercell_single_row_no_prompt(qapp, monkeypatch):
         selection_snapshot_module, "ask_selection_scope", lambda *a, **kw: prompts.append(1)
     )
 
-    _select_rows(widget, [0])
+    select_table_rows(widget._table, [0])
     combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
     assert isinstance(combo, QComboBox)
     combo.selection_snapshot_rows = (0,)
@@ -1080,7 +1070,7 @@ def test_relaxation_supercell_click_unselected_row_no_prompt(qapp, monkeypatch):
         selection_snapshot_module, "ask_selection_scope", lambda *a, **kw: prompts.append(1)
     )
 
-    _select_rows(widget, [0, 1])  # rows 0, 1 selected
+    select_table_rows(widget._table, [0, 1])  # rows 0, 1 selected
     combo = widget._table.cellWidget(2, widget._SUPERCELL_COLUMN)  # click row 2 (unselected)
     assert isinstance(combo, QComboBox)
     combo.selection_snapshot_rows = (0, 1)  # snapshot captured rows 0,1
@@ -1175,17 +1165,6 @@ def test_relaxation_remove_button_applies_to_snapshot_rows(qapp, monkeypatch):
     assert set(removed) == {first_id, second_id}
 
 
-def _select_relaxation_rows(widget: PristineRelaxationWidget, rows: tuple[int, ...]) -> None:
-    selection = widget._table.selectionModel()
-    assert selection is not None
-    selection.clearSelection()
-    for row in rows:
-        selection.select(
-            widget._table.model().index(row, 0),
-            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-        )
-
-
 def test_relaxation_batch_configure_button_tracks_selection(qapp) -> None:
     widget = PristineRelaxationWidget()
     widget._add_row()
@@ -1196,7 +1175,7 @@ def test_relaxation_batch_configure_button_tracks_selection(qapp) -> None:
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is False
 
-    _select_relaxation_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is True
 
@@ -1233,7 +1212,7 @@ def test_relaxation_batch_configure_applies_to_all_selected_rows(
         lambda _self: ("basis_precision",),
     )
 
-    _select_relaxation_rows(widget, (0, 2))
+    select_table_rows(widget._table, (0, 2))
     widget._configure_selected_rows()
 
     assert widget._row_parameter_values[first_id]["max_scf_cycles"] == 77
@@ -1463,7 +1442,7 @@ def test_relaxation_fix_cell_applies_to_selected_rows(qapp, monkeypatch) -> None
     states: list[dict] = []
     widget.form_state_changed.connect(states.append)
 
-    _select_relaxation_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     check = widget._table.cellWidget(0, widget._FIX_CELL_COLUMN)
     assert isinstance(check, QCheckBox)
     check.selection_snapshot_rows = (0, 1)
@@ -1486,7 +1465,7 @@ def test_relaxation_fix_cell_this_row_only(qapp, monkeypatch) -> None:
         lambda *a, **kw: SelectionScope.CLICKED_ONLY,
     )
 
-    _select_relaxation_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     check = widget._table.cellWidget(0, widget._FIX_CELL_COLUMN)
     check.selection_snapshot_rows = (0, 1)
     check.setChecked(True)
@@ -1505,7 +1484,7 @@ def test_relaxation_fix_cell_cancel_restores_previous_value(qapp, monkeypatch) -
     states: list[dict] = []
     widget.form_state_changed.connect(states.append)
 
-    _select_relaxation_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     check = widget._table.cellWidget(0, widget._FIX_CELL_COLUMN)
     # Emulate the press: the box records the state the user started from.
     check.pre_interaction_checked = check.isChecked()
@@ -1530,7 +1509,7 @@ def test_relaxation_fix_cell_skips_locked_rows(qapp, monkeypatch) -> None:
         lambda _parent, _title, body, *a: bodies.append(body) or SelectionScope.ALL_SELECTED,
     )
 
-    _select_relaxation_rows(widget, (0, 1, 2))
+    select_table_rows(widget._table, (0, 1, 2))
     check = widget._table.cellWidget(0, widget._FIX_CELL_COLUMN)
     check.selection_snapshot_rows = (0, 1, 2)
     check.setChecked(True)
@@ -1554,7 +1533,7 @@ def test_relaxation_supercell_cancel_restores_combo_and_changes_nothing(qapp, mo
         selection_snapshot_module, "ask_selection_scope", lambda *a, **kw: SelectionScope.CANCEL
     )
 
-    _select_relaxation_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
     combo.selection_snapshot_rows = (0, 1)
     combo.setCurrentIndex(combo.findText("2x2x1"))
@@ -1588,7 +1567,7 @@ def test_relaxation_delete_shortcut_confirms_and_declining_removes_nothing(
     widget.set_runtime_states({widget._label_at_row(1): RelaxationRunState(status="completed")})
     removed: list[list[str]] = []
     widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-    _select_relaxation_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
 
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
     widget._backspace_shortcut.activated.emit()
@@ -1704,7 +1683,7 @@ def test_relaxation_run_buttons_and_remove_selected_follow_the_selection(
     assert widget._selection_count_label.text() == ""
     assert not widget._remove_selected_button.isEnabled()
 
-    _select_relaxation_rows(widget, (0, 1))
+    select_table_rows(widget._table, (0, 1))
     assert widget._run_local_button.text() == "Run Selected Locally"
     assert widget._selection_count_label.text() == "2 selected"
     prop = workflow_table_utils.MULTI_ROW_TARGET_PROPERTY

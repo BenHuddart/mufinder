@@ -13,30 +13,15 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable, Sequence
 
 import pytest
-from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QTableWidget
 
 from mufinder.app import selection_snapshot
 from mufinder.app.selection_snapshot import SelectionScope
-from mufinder.app.workflow_table_utils import CONFIGURE_ACTION_TEXT
+from mufinder.app.workflow_table_utils import CONFIGURE_ACTION_TEXT, selected_table_rows
+from tests.support.qt import select_table_rows
 from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
-
-
-def select_rows(table: QTableWidget, rows: Sequence[int]) -> None:
-    """Make ``rows`` the table's selection."""
-
-    model = table.selectionModel()
-    model.clearSelection()
-    for row in rows:
-        model.select(
-            table.model().index(row, 0),
-            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-        )
-
-
-def selected_rows(table: QTableWidget) -> list[int]:
-    return sorted(index.row() for index in table.selectionModel().selectedRows())
 
 
 def _click(button: QAbstractButton) -> None:
@@ -73,11 +58,11 @@ def check_row_configure_targets(
     selection = [key_at_row(row) for row in rows]
 
     # A row's own Configure: that row alone, no question, selection kept.
-    select_rows(table, rows)
+    select_table_rows(table, rows)
     _click(table.cellWidget(clicked_row, configure_column))
     assert asked == []
     assert opened == [{key_at_row(clicked_row)}]
-    assert selected_rows(table) == sorted(rows)
+    assert selected_table_rows(table) == tuple(sorted(rows))
 
     # Configure Selected Parameters…: the selection.
     opened.clear()
@@ -87,7 +72,7 @@ def check_row_configure_targets(
 
     # The row menu's Configure…: the selection.
     opened.clear()
-    select_rows(table, rows)
+    select_table_rows(table, rows)
     install_fake_menu(monkeypatch)
     trigger(open_row_menu(table, row=clicked_row), CONFIGURE_ACTION_TEXT)
     assert asked == []
@@ -97,7 +82,7 @@ def check_row_configure_targets(
         return
     # A row's remove button on the selection still asks; cancelling keeps every row.
     opened.clear()
-    select_rows(table, rows)
+    select_table_rows(table, rows)
     count = table.rowCount()
     _click(table.cellWidget(clicked_row, remove_column))
     assert len(asked) == 1

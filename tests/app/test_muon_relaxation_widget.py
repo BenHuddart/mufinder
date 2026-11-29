@@ -32,6 +32,7 @@ from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
+from tests.support.qt import select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -741,18 +742,6 @@ def _stage_muon_rows(widget: MuonRelaxationWidget, count: int) -> None:
     )
 
 
-def _select_muon_rows(widget: MuonRelaxationWidget, rows: tuple[int, ...]) -> None:
-    table = widget._active_table()
-    selection = table.selectionModel()
-    assert selection is not None
-    selection.clearSelection()
-    for row in rows:
-        selection.select(
-            table.model().index(row, 0),
-            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-        )
-
-
 def test_muon_relaxation_batch_configure_button_tracks_selection(qapp) -> None:
     widget = MuonRelaxationWidget()
     _stage_muon_rows(widget, 2)
@@ -761,7 +750,7 @@ def test_muon_relaxation_batch_configure_button_tracks_selection(qapp) -> None:
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is False
 
-    _select_muon_rows(widget, (0, 1))
+    select_table_rows(widget._active_table(), (0, 1))
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is True
 
@@ -794,7 +783,7 @@ def test_muon_relaxation_batch_configure_applies_to_all_selected_rows(qapp, monk
         lambda _self: (),
     )
 
-    _select_muon_rows(widget, (0, 2))
+    select_table_rows(widget._active_table(), (0, 2))
     widget._configure_selected_rows()
 
     assert widget._row_parameter_values[first_id]["max_scf_cycles"] == 88
@@ -861,11 +850,11 @@ def test_muon_relaxation_batch_configure_does_not_swallow_delete_shortcut(qapp) 
     removed: list[list[str]] = []
     widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
 
-    _select_muon_rows(widget, (0,))
+    select_table_rows(widget._active_table(), (0,))
     widget._delete_shortcut.activated.emit()
     assert removed and widget._table.rowCount() == 1
 
-    _select_muon_rows(widget, (0,))
+    select_table_rows(widget._active_table(), (0,))
     widget._backspace_shortcut.activated.emit()
     assert widget._table.rowCount() == 0
 
@@ -1101,7 +1090,7 @@ def test_muon_relaxation_row_menu_cancel_emits_submission_keys(
 def test_muon_relaxation_shared_controls_follow_the_table_on_show(qapp) -> None:
     widget = MuonRelaxationWidget()
     _stage_muon_rows(widget, 2)
-    _select_muon_rows(widget, (0, 1))
+    select_table_rows(widget._active_table(), (0, 1))
     assert widget._selection_count_label.text() == "2 selected"
     assert widget._run_local_button.text() == "Run Selected Locally"
 

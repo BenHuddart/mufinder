@@ -226,8 +226,10 @@ affected.
   checkbox, the per-row remove button, and every Job Dashboard row button
   (``Cancel``, ``Resubmit…``, ``Inspect…``, ``Check now`` and ``✕``).
 - A row's ``Configure…`` button and ``Open Wizard`` in the UEP table always act
-  on their own row and never prompt, whatever is selected, and leave the
-  selection as it is. To configure the selected rows together, click
+  on their own row and never prompt, whatever is selected. On a selected row
+  they leave the selection as it is; on a row outside the selection that row
+  becomes the selection, as for any row control. To configure the selected
+  rows together, click
   ``Configure Selected Parameters…`` or choose ``Configure…`` from the row menu.
 
 What a click will affect is shown before the click, without changing any text

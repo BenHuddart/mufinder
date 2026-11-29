@@ -48,6 +48,7 @@ from mufinder.app.workflow_table_utils import (
 )
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.science.kpoint_grids import spacing_from_grid
+from tests.support.qt import select_table_rows
 from tests.support.row_menu import install_fake_menu, open_row_menu
 
 
@@ -764,18 +765,6 @@ def _feedback_table(qapp, rows: int = 3):
     return table, widgets
 
 
-def _select(table, rows) -> None:
-    from PySide6.QtCore import QItemSelectionModel
-
-    model = table.selectionModel()
-    model.clearSelection()
-    for row in rows:
-        model.select(
-            table.model().index(row, 0),
-            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-        )
-
-
 def test_selection_feedback_tracks_count_hint_run_labels_and_buttons(qapp) -> None:
     table, widgets = _feedback_table(qapp)
     workflow_table_utils.SelectionFeedback(
@@ -795,14 +784,14 @@ def test_selection_feedback_tracks_count_hint_run_labels_and_buttons(qapp) -> No
     assert widgets["local"].isEnabled()
     assert not widgets["remove"].isEnabled()
 
-    _select(table, [1])
+    select_table_rows(table, [1])
     assert widgets["count"].text() == "1 selected"
     assert widgets["hint"].isHidden()
     assert widgets["local"].text() == "Run Selected Locally"
     assert widgets["cluster"].text() == "Run Selected on Cluster"
     assert widgets["remove"].isEnabled()
 
-    _select(table, [0, 2])
+    select_table_rows(table, [0, 2])
     assert widgets["count"].text() == "2 selected"
     assert not widgets["hint"].isHidden()
     assert widgets["hint"].text() == "2 rows"
@@ -821,14 +810,14 @@ def test_selection_feedback_marks_only_propagating_controls_in_a_multi_row_selec
     def marked(column: int) -> list[bool]:
         return [bool(table.cellWidget(row, column).property(prop)) for row in range(3)]
 
-    _select(table, [1])
+    select_table_rows(table, [1])
     assert marked(1) == [False, False, False]
 
-    _select(table, [0, 2])
+    select_table_rows(table, [0, 2])
     assert marked(1) == [True, False, True]
     assert marked(2) == [False, False, False]
 
-    _select(table, [])
+    select_table_rows(table, [])
     assert marked(1) == [False, False, False]
 
 
@@ -845,7 +834,7 @@ def test_selection_feedback_only_the_active_table_drives_shared_controls(qapp) -
         for table in (first, second)
     ]
 
-    _select(second, [0, 1])
+    select_table_rows(second, [0, 1])
     assert widgets["count"].text() == ""
     prop = workflow_table_utils.MULTI_ROW_TARGET_PROPERTY
     assert bool(second.cellWidget(0, 1).property(prop)) is True
@@ -865,7 +854,7 @@ def test_selection_feedback_survives_the_table_being_deleted(qapp, monkeypatch) 
     monkeypatch.setattr(sys, "excepthook", lambda _type, value, _tb: slot_errors.append(value))
     table, widgets = _feedback_table(qapp)
     feedback = workflow_table_utils.SelectionFeedback(table, count_label=widgets["count"])
-    _select(table, [0, 1])
+    select_table_rows(table, [0, 1])
 
     # Destroying the table tears its model down first, which emits
     # ``modelReset`` while the table's C++ object is already gone (app quit).
