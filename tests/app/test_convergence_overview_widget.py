@@ -397,14 +397,18 @@ _FULL_SUMMARY_ROWS = [
 
 
 def _pin_both_plots(widget: ConvergenceOverviewWidget) -> None:
+    # Each snapshot names its sweep, so each card has its ``Sweep`` row.
     widget.set_cutoff_panel(
         summary_rows=_FULL_SUMMARY_ROWS[:1] + _FULL_SUMMARY_ROWS[2:],
-        snapshot=_cutoff_snapshot(),
+        snapshot={**_cutoff_snapshot(), "sweep_name": "Sweep 1"},
         placeholder_message="unused",
     )
     widget.set_kpoint_panel(
         summary_rows=_FULL_SUMMARY_ROWS,
-        snapshot=_kpoint_snapshot(lattice_vectors=_CUBIC_LATTICE),
+        snapshot={
+            **_kpoint_snapshot(lattice_vectors=_CUBIC_LATTICE),
+            "sweep_name": "Spin-polarised PBE sweep",
+        },
         placeholder_message="unused",
     )
 
@@ -575,3 +579,80 @@ def test_overview_is_a_tab_stop_only_when_it_overflows(fresh_focus_tracker) -> N
 
     widget.close()
     widget.deleteLater()
+
+
+def _summary(card) -> list[str]:
+    layout = card._summary_layout
+    return [layout.itemAt(index).widget().accessibleName() for index in range(layout.count())]
+
+
+@pytest.mark.parametrize("kind", ["cutoff", "kpoint"])
+def test_a_card_names_the_sweep_its_pinned_plot_was_adopted_from(qapp, kind: str) -> None:
+    widget = ConvergenceOverviewWidget()
+    card = widget._cutoff_card if kind == "cutoff" else widget._kpoint_card
+    setter = widget.set_cutoff_panel if kind == "cutoff" else widget.set_kpoint_panel
+    snapshot = _cutoff_snapshot() if kind == "cutoff" else _kpoint_snapshot()
+    rows = [("Project default", "600 eV"), ("Functional", "PBE")]
+
+    setter(
+        summary_rows=rows,
+        snapshot={**snapshot, "sweep_name": "Sweep 2"},
+        placeholder_message="unused",
+    )
+
+    assert _summary(card) == ["Project default: 600 eV", "Sweep: Sweep 2", "Functional: PBE"]
+    assert "<b>Sweep:</b> Sweep 2" in card._summary_labels["Sweep"].text()
+    widget.close()
+
+
+def test_a_long_sweep_name_is_cut_short_and_does_not_widen_the_page(qapp) -> None:
+    long_name = "x" * 64
+    widget = ConvergenceOverviewWidget()
+    _pin_both_plots(widget)
+    widget.set_cutoff_panel(
+        summary_rows=[("Project default", "600 eV")],
+        snapshot={**_cutoff_snapshot(), "sweep_name": long_name},
+        placeholder_message="unused",
+    )
+    widget.resize(QSize(900, 677))
+    widget.show()
+    qapp.processEvents()
+
+    label = widget._cutoff_card._summary_labels["Sweep"]
+    assert not widget._scroll.horizontalScrollBar().isVisible()
+    assert widget._scroll.horizontalScrollBar().maximum() == 0
+    assert long_name not in label.text() and "…" in label.text()
+    assert label.toolTip() == long_name
+    assert label.accessibleName() == f"Sweep: {long_name}"
+    widget.close()
+
+
+@pytest.mark.parametrize("kind", ["cutoff", "kpoint"])
+def test_a_card_names_no_sweep_for_an_older_snapshot_or_none(qapp, kind: str) -> None:
+    widget = ConvergenceOverviewWidget()
+    card = widget._cutoff_card if kind == "cutoff" else widget._kpoint_card
+    setter = widget.set_cutoff_panel if kind == "cutoff" else widget.set_kpoint_panel
+    snapshot = _cutoff_snapshot() if kind == "cutoff" else _kpoint_snapshot()
+    rows = [("Project default", "600 eV"), ("Functional", "PBE")]
+    expected = ["Project default: 600 eV", "Functional: PBE"]
+
+    setter(summary_rows=rows, snapshot=snapshot, placeholder_message="unused")
+    assert _summary(card) == expected
+
+    # A sweep named, then a snapshot from before snapshots named their sweep, then none.
+    setter(
+        summary_rows=rows, snapshot={**snapshot, "sweep_name": "Sweep 2"}, placeholder_message="-"
+    )
+    setter(summary_rows=rows, snapshot=snapshot, placeholder_message="unused")
+    assert _summary(card) == expected
+    setter(summary_rows=rows, snapshot=None, placeholder_message="unused")
+    assert _summary(card) == expected
+    # A named snapshot whose plot cannot be drawn shows the placeholder, and no sweep.
+    setter(
+        summary_rows=rows,
+        snapshot={"sweep_name": "Sweep 2", "plot_data": "unreadable"},
+        placeholder_message="Adopt one.",
+    )
+    assert card._plot._placeholder.text() == "Adopt one."
+    assert _summary(card) == expected
+    widget.close()

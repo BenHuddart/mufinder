@@ -185,6 +185,16 @@ Compatibility ledger
        replaces it. A state saved without the field is given the sweep on show
        when the project opens. Older builds ignore the field.
      - Current project data, not deprecated.
+   * - ``sweep_name`` of a pinned convergence overview snapshot
+     - ``ui_state["convergence_overview_snapshots"]``;
+       ``mufinder.services.convergence_defaults``
+       (``build_cutoff_overview_snapshot``, ``build_kpoint_overview_snapshot``,
+       ``overview_snapshot_sweep_name``)
+     - Names the sweep a default was adopted from, which the overview card
+       shows as its ``Sweep`` row. A snapshot pinned without the field, or
+       with an empty one, shows no ``Sweep`` row until a default is adopted
+       again. Additive, so no migration; older builds ignore the field.
+     - Current project data, not deprecated.
    * - Repeated convergence sweep names
      - ``configuration.name_prefix`` of a listed convergence definition
      - A listed sweep whose name the sweep on show or an earlier listed sweep

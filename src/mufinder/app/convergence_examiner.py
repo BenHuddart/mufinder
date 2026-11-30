@@ -9,7 +9,7 @@ import math
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QRect, Qt, Signal
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
     QBoxLayout,
@@ -36,7 +36,7 @@ from mufinder.app.plot_canvas import (
     nearest_point_on_screen,
 )
 from mufinder.app.screen_utils import clamped_size
-from mufinder.app.theme import current_palette, plot_badge_box
+from mufinder.app.theme import current_palette, plot_badge_box, style_hint_text
 from mufinder.castep_io.output_parser import (
     CASTEP_FORCE_PRINT_RESOLUTION_EV_ANG,
     CASTEP_STRESS_PRINT_RESOLUTION_GPA,
@@ -74,6 +74,9 @@ _RESULTS_HEIGHT = 120
 #: energy legend outgrows its panel so far that no layout settles, and each redraw (a pointer
 #: move) shrinks the panels away. The dialog's minimum height follows from it.
 _CANVAS_MINIMUM_SIZE = (480, 366)
+#: The most lines the list of parameters the rows differ in takes; a longer list
+#: names as many as fit and counts the rest, and its tooltip names them all.
+_DIFFERENCE_LINES = 2
 
 
 _NO_RECOMMENDED_GRID_TOOLTIP = (
@@ -113,8 +116,17 @@ class ConvergenceExaminerDialog(QDialog):
         lattice_vectors: Sequence[Sequence[float]] | None = None,
         initial_state: Mapping[str, object] | None = None,
         notes: Sequence[str] = (),
+        differing_parameters: Sequence[str] = (),
         parent: QWidget | None = None,
     ) -> None:
+        """Examine the completed points of ``sweep_data``.
+
+        ``differing_parameters`` names the parameters, by CASTEP keyword, that
+        the completed rows ran with differently; the dialog lists them under
+        its results, on at most two lines, and shows nothing there when there
+        are none.
+        """
+
         super().__init__(parent)
         # Caller-supplied caveats about the sweep data (for example grids left out
         # because they share a k-point count), repeated in every results summary.
@@ -195,6 +207,16 @@ class ConvergenceExaminerDialog(QDialog):
         self._run_button = QPushButton("Analyse Convergence", self)
         self._results = QTextEdit(self)
         self._results.setReadOnly(True)
+        self._differences = QLabel(self)
+        self._differences.setWordWrap(True)
+        style_hint_text(self._differences)
+        self._differing = tuple(str(name) for name in differing_parameters if str(name).strip())
+        if self._differing:
+            text = self._differences_text(len(self._differing))
+            self._differences.setText(text)
+            self._differences.setToolTip(f"{text}.")
+            self._differences.setAccessibleName(text)
+        self._differences.setVisible(bool(self._differing))
 
         self._figure, self._canvas = create_plot_canvas(
             figsize=(8.0, 5.5),
@@ -216,10 +238,12 @@ class ConvergenceExaminerDialog(QDialog):
 
         self._build_layout()
         # As short as the header, the results and the plot's minimum allow, at any text size;
-        # at the minimum width the actions wrap under the thresholds, the tallest header.
+        # at the minimum width the actions wrap under the thresholds, the tallest header, and
+        # the list of differing parameters wraps to the most lines.
         self._header.setDirection(QBoxLayout.Direction.TopToBottom)
         needed = self.layout().minimumSize()
-        self.setMinimumSize(max(880, needed.width()), needed.height())
+        width = max(880, needed.width())
+        self.setMinimumSize(width, needed.height() + self._difference_lines_height(width))
         self._arrange_header()
         self._connect_signals()
         self._update_availability()
@@ -292,9 +316,63 @@ class ConvergenceExaminerDialog(QDialog):
 
         self._results.setFixedHeight(_RESULTS_HEIGHT)
         layout.addWidget(self._results)
+        layout.addWidget(self._differences)
         layout.addWidget(PlotFrame(self._canvas, title="Convergence plot", parent=self), 1)
 
         self._arrange_header()
+
+    def _differences_text(self, named: int) -> str:
+        """Return the line naming the first ``named`` differing parameters and counting the rest."""
+
+        text = f"Rows differ in {', '.join(self._differing[:named])}"
+        hidden = len(self._differing) - named
+        return f"{text} and {hidden} more" if hidden else text
+
+    def _differences_width(self, width: int) -> int:
+        margins = self.layout().contentsMargins()
+        return max(1, width - margins.left() - margins.right())
+
+    def _wrapped_height(self, text: str, width: int) -> int:
+        bounds = self._differences.fontMetrics().boundingRect(
+            QRect(0, 0, width, 1 << 20), int(Qt.TextFlag.TextWordWrap), text
+        )
+        return bounds.height()
+
+    def _lines_height(self, lines: int) -> int:
+        """Return the height ``lines`` wrapped lines take, measured as text is.
+
+        Multiplying the line spacing instead can fall a pixel short of the
+        measured height at a fractional text scale, which lost a whole line.
+        """
+
+        return self._wrapped_height("\n".join("M" * lines), 1 << 20)
+
+    def _fit_differences(self) -> None:
+        """Name as many differing parameters as fit on the line's lines at the dialog's width."""
+
+        if not self._differing:
+            return
+        width = self._differences_width(self.width())
+        limit = self._lines_height(_DIFFERENCE_LINES)
+        named = len(self._differing)
+        while named > 1 and self._wrapped_height(self._differences_text(named), width) > limit:
+            named -= 1
+        text = self._differences_text(named)
+        if self._differences.text() != text:
+            self._differences.setText(text)
+
+    def _difference_lines_height(self, width: int) -> int:
+        """Return how much taller than one line the differing parameters wrap at ``width``.
+
+        At most :data:`_DIFFERENCE_LINES` lines count.
+        """
+
+        if self._differences.isHidden():
+            return 0
+        wrapped = self._wrapped_height(
+            self._differences_text(len(self._differing)), self._differences_width(width)
+        )
+        return max(0, min(wrapped, self._lines_height(_DIFFERENCE_LINES)) - self._lines_height(1))
 
     def _show_threshold_starts(self) -> None:
         """Show each narrow threshold field from its start, so a long value keeps its point."""
@@ -332,6 +410,7 @@ class ConvergenceExaminerDialog(QDialog):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._arrange_header()
+        self._fit_differences()
 
     def _connect_signals(self) -> None:
         self._run_button.clicked.connect(self._run_analysis)

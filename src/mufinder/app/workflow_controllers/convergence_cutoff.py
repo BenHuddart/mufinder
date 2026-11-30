@@ -205,6 +205,7 @@ class ConvergenceCutoffController(SweepConvergenceController):
         definition_cell_id: str | None,
         xc_functional: str | None,
         point_grids: Mapping[float, KPointGrid],
+        sweep_name: str | None,
     ) -> str:
         self._context.project_service.set_recommended_cutoff(
             document,
@@ -226,6 +227,7 @@ class ConvergenceCutoffController(SweepConvergenceController):
                 force_threshold=float(force_threshold),
                 simulation_cell_structure_id=definition_cell_id,
                 stress_threshold=float(stress_threshold) if stress_threshold is not None else None,
+                sweep_name=sweep_name,
             ),
         )
         return f"Project default cutoff set to {float(key):.8g} eV"

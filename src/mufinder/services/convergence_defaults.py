@@ -5,7 +5,8 @@ convergence examiner pins a snapshot of the examiner's plot to the overview
 page. This module builds, stores and validates those snapshots on the project
 document: a snapshot shows only while it belongs to the active host and still
 describes the project default, and a k-point snapshot's spacings are recomputed
-from the cell its sweep ran on each time it is read.
+from the cell its sweep ran on each time it is read. A snapshot records the name
+of the sweep it was adopted from (:func:`overview_snapshot_sweep_name`).
 """
 
 from __future__ import annotations
@@ -74,11 +75,12 @@ def build_cutoff_overview_snapshot(
     force_threshold: float,
     simulation_cell_structure_id: str | None,
     stress_threshold: float | None = None,
+    sweep_name: str | None = None,
 ) -> dict[str, object] | None:
     """Return the snapshot that pins an adopted cutoff, from the examiner's plot data.
 
-    ``None`` when there is no active host or the cutoff examiner has saved no
-    plot data.
+    ``sweep_name`` names the sweep the cutoff was adopted from. ``None`` when
+    there is no active host or the cutoff examiner has saved no plot data.
     """
 
     return _build_overview_snapshot(
@@ -89,6 +91,7 @@ def build_cutoff_overview_snapshot(
         force_threshold=force_threshold,
         simulation_cell_structure_id=simulation_cell_structure_id,
         stress_threshold=stress_threshold,
+        sweep_name=sweep_name,
     )
 
 
@@ -101,13 +104,15 @@ def build_kpoint_overview_snapshot(
     simulation_cell_structure_id: str | None,
     point_grids: Mapping[float, tuple[int, int, int]],
     stress_threshold: float | None = None,
+    sweep_name: str | None = None,
 ) -> dict[str, object] | None:
     """Return the snapshot that pins an adopted k-point grid, with the point labels.
 
     ``point_grids`` maps each examined k-point count to its grid; the snapshot
     stores them as ``point_labels`` (``{"8.0": "Grid: 2 x 2 x 2"}``), which
-    :func:`recompute_snapshot_spacings` reads back. ``None``
-    when there is no active host or the k-point examiner has saved no plot data.
+    :func:`recompute_snapshot_spacings` reads back. ``sweep_name`` names the
+    sweep the grid was adopted from. ``None`` when there is no active host or
+    the k-point examiner has saved no plot data.
     """
 
     return _build_overview_snapshot(
@@ -118,6 +123,7 @@ def build_kpoint_overview_snapshot(
         force_threshold=force_threshold,
         simulation_cell_structure_id=simulation_cell_structure_id,
         stress_threshold=stress_threshold,
+        sweep_name=sweep_name,
         point_labels={
             str(float(key)): kpoint_grid_label(grid) for key, grid in point_grids.items()
         },
@@ -133,6 +139,7 @@ def _build_overview_snapshot(
     force_threshold: float,
     simulation_cell_structure_id: str | None,
     stress_threshold: float | None,
+    sweep_name: str | None,
     point_labels: Mapping[str, str] | None = None,
 ) -> dict[str, object] | None:
     if document is None:
@@ -160,7 +167,21 @@ def _build_overview_snapshot(
         snapshot["point_labels"] = dict(point_labels)
     if stress_threshold is not None:
         snapshot["stress_threshold"] = float(stress_threshold)
+    if sweep_name is not None and sweep_name.strip():
+        snapshot["sweep_name"] = sweep_name.strip()
     return snapshot
+
+
+def overview_snapshot_sweep_name(snapshot: Mapping[str, object] | None) -> str | None:
+    """Return the name of the sweep a pinned snapshot was adopted from.
+
+    ``None`` for no snapshot, or one pinned before snapshots named their sweep.
+    """
+
+    raw_name = snapshot.get("sweep_name") if isinstance(snapshot, Mapping) else None
+    if isinstance(raw_name, str) and raw_name.strip():
+        return raw_name.strip()
+    return None
 
 
 # --- validation -----------------------------------------------------------------

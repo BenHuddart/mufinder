@@ -581,7 +581,9 @@ defined by two of these modules, and a pinned count may only fall.
        sanitising and restoring persisted parameter values
        (``sanitize_parameter_mapping``, ``restore_structured_value``), the
        values rows edited together share or differ on
-       (``shared_parameter_values``, ``mixed_parameter_names``) and the
+       (``shared_parameter_values``, ``mixed_parameter_names``, which
+       compares through ``differing_parameter_names`` in
+       ``mufinder.castep_io.gui_metadata``) and the
        species-keyword options of a structure (``structure_species_options``,
        ``merge_species_options``).
    * - ``mufinder.app.workflow_config_codecs``
@@ -1088,7 +1090,9 @@ defined by two of these modules, and a pinned count may only fall.
        ``recompute_snapshot_spacings``) and that cell's lattice vectors added
        for the plot's spacing axis. A k-point snapshot stores the
        examined grids as ``Grid: a x b x c`` point labels, which
-       ``kpoint_grids_from_labels`` reads back. The
+       ``kpoint_grids_from_labels`` reads back. A snapshot names the sweep
+       it was adopted from (``sweep_name``, read by
+       ``overview_snapshot_sweep_name``), which the overview card shows. The
        spacing series itself is ``distinct_grid_spacings`` in
        ``mufinder.science.kpoint_grids``, which the examiner also uses.
    * - ``mufinder.services.convergence_sweeps``
@@ -1107,6 +1111,11 @@ defined by two of these modules, and a pinned count may only fall.
        on the file-safe job name; ``sweep_names``).
        ``update_convergence_sweep`` writes a sweep's configuration in place,
        and moves a sweep with no job to another cell.
+       ``differing_sweep_parameters`` names, by upper-case keyword, the
+       parameters a sweep's rows ran with differently, the swept parameter
+       left out; a keyword a row leaves out counts as its metadata default
+       (``keyword_default_gui_value`` in ``mufinder.castep_io.gui_metadata``).
+       The examiner lists them for its completed rows.
        ``settle_convergence_sweeps`` runs when a project loads. For each row
        the sweep on show binds no job for, it adds the job an equivalent
        definition binds (the same cell, folder and row parameters; the same
@@ -2142,9 +2151,12 @@ Controller summary
        ``SweepConvergenceController`` also owns the Examine button and the
        adoption of a result as the project default. ``examine`` opens the
        examiner on the cell the sweep ran on (``sweep_cell``: the
-       definition's input structure, else the host) and keeps the examiner's
-       state in ``ui_state``; ``adopt`` confirms a change of project
-       functional, records the default and pins its overview snapshot through
+       definition's input structure, else the host), passes it the
+       parameters its completed rows ran with differently
+       (``differing_parameters``, through ``differing_sweep_parameters``), and
+       keeps the examiner's state in ``ui_state``; ``adopt`` confirms a change
+       of project functional, records the default and pins its overview
+       snapshot, named after the sweep, through
        ``mufinder.services.convergence_defaults``, saves, and reports in the
        status bar. Two hooks carry what differs: ``examiner_input`` (the
        k-point sweep keeps one grid per k-point count and passes those grids

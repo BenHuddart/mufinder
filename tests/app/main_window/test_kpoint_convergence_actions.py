@@ -431,6 +431,7 @@ def test_main_window_kpoint_examine_button_opens_the_examiner_and_adopts_through
         "point_grids": {8.0: (2, 2, 2)},
         "lattice_vectors": host.lattice_vectors,
         "notes": [],
+        "differing_parameters": (),
         "parent": window,
     }
     assert dialog.opened is True

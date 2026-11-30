@@ -175,6 +175,10 @@ adds under ``Reference`` that a sweep should extend beyond the grid it is meant 
 certify. A ``too short`` sweep length and a recommendation of ``none`` are shown in
 the warning colour.
 
+When the completed rows ran with different parameters, a line under the results
+names them, for example ``Rows differ in MAX_SCF_CYCLES, NEXTRA_BANDS``; see
+:doc:`/user_guide/convergence_testing`. The analysis is the same either way.
+
 The plot
 ~~~~~~~~
 

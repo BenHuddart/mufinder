@@ -27,6 +27,7 @@ from mufinder.services.convergence_sweeps import (
     CONVERGENCE_SWEEPS_KEY,
     add_convergence_sweep,
     delete_convergence_sweep,
+    differing_sweep_parameters,
     drop_convergence_sweep,
     next_sweep_name,
     rename_convergence_sweep,
@@ -1055,3 +1056,80 @@ def test_duplicate_names_in_a_kept_list_are_numbered_the_sweep_on_show_keeping_i
     loaded = _open(project, renamed={other.id: "Sweep 2"})
 
     assert _sweeps(loaded, CUTOFF) == [other.id, shown.id]
+
+
+_CUTOFF_ROW = {
+    "task": "SinglePoint",
+    "xc_functional": "PBE",
+    "kpoint_mp_grid": [4, 4, 6],
+    "max_scf_cycles": 100,
+}
+
+
+def test_rows_that_agree_differ_in_nothing() -> None:
+    assert (
+        differing_sweep_parameters([_CUTOFF_ROW, dict(_CUTOFF_ROW)], swept="cut_off_energy") == ()
+    )
+
+
+def test_fewer_than_two_rows_differ_in_nothing() -> None:
+    assert differing_sweep_parameters([], swept="cut_off_energy") == ()
+    assert differing_sweep_parameters([_CUTOFF_ROW], swept="cut_off_energy") == ()
+
+
+def test_rows_differ_in_the_keywords_set_differently_or_by_one_row_only() -> None:
+    rows = [
+        _CUTOFF_ROW,
+        {**_CUTOFF_ROW, "max_scf_cycles": 300},
+        {**_CUTOFF_ROW, "nextra_bands": 12},
+    ]
+
+    assert differing_sweep_parameters(rows, swept="cut_off_energy") == (
+        "MAX_SCF_CYCLES",
+        "NEXTRA_BANDS",
+    )
+
+
+@pytest.mark.parametrize(
+    ("swept", "rows"),
+    [
+        (
+            "cut_off_energy",
+            [
+                {**_CUTOFF_ROW, "cut_off_energy": {"unit": "eV", "value": 300.0}},
+                {**_CUTOFF_ROW, "cut_off_energy": {"unit": "eV", "value": 400.0}},
+            ],
+        ),
+        (
+            "kpoint_mp_grid",
+            [{**_CUTOFF_ROW, "kpoint_mp_grid": [2, 2, 3]}, _CUTOFF_ROW],
+        ),
+    ],
+    ids=["cutoff", "kpoint"],
+)
+def test_the_swept_parameter_is_never_listed(swept: str, rows: list[dict[str, Any]]) -> None:
+    assert differing_sweep_parameters(rows, swept=swept) == ()
+    assert differing_sweep_parameters(
+        [rows[0], {**rows[1], "spin_polarized": True}], swept=swept
+    ) == ("SPIN_POLARIZED",)
+
+
+def test_a_grid_as_a_tuple_and_as_a_list_is_the_same_value() -> None:
+    rows = [_CUTOFF_ROW, {**_CUTOFF_ROW, "kpoint_mp_grid": (4, 4, 6)}]
+
+    assert differing_sweep_parameters(rows, swept="cut_off_energy") == ()
+
+
+def test_a_row_leaving_a_keyword_out_runs_with_its_default_and_agrees_with_one_setting_it() -> None:
+    # SPIN_POLARIZED is a flag, off by default: left out, a row runs with it off.
+    off = [_CUTOFF_ROW, {**_CUTOFF_ROW, "spin_polarized": False}]
+    on = [_CUTOFF_ROW, {**_CUTOFF_ROW, "spin_polarized": True}]
+
+    assert differing_sweep_parameters(off, swept="cut_off_energy") == ()
+    assert differing_sweep_parameters(on, swept="cut_off_energy") == ("SPIN_POLARIZED",)
+
+
+def test_a_keyword_with_no_known_default_differs_when_one_row_leaves_it_out() -> None:
+    rows = [_CUTOFF_ROW, {**_CUTOFF_ROW, "not_a_castep_keyword": 1}]
+
+    assert differing_sweep_parameters(rows, swept="cut_off_energy") == ("NOT_A_CASTEP_KEYWORD",)

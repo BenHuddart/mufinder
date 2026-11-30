@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Any
 
 from mufinder.castep_io.gui_metadata import (
+    differing_parameter_names,
     get_gui_keyword_specs_for_files,
     infer_task,
     keyword_visible_in_workflow,
@@ -105,16 +106,7 @@ def mixed_parameter_names(
     parameter dialog handles it separately.
     """
 
-    params = [dict(p) for p in effective_params_sequence]
-    if len(params) < 2:
-        return set()
-    names = set().union(*params) - {"task"}
-    missing = object()
-    return {
-        name
-        for name in names
-        if any(p.get(name, missing) != params[0].get(name, missing) for p in params[1:])
-    }
+    return differing_parameter_names(effective_params_sequence, exclude={"task"})
 
 
 def merge_batch_values(

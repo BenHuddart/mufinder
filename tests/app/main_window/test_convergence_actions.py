@@ -1720,7 +1720,12 @@ def test_main_window_examine_button_opens_the_examiner_and_adopts_through_it(
 
     (dialog,) = _FakeExaminerDialog.instances
     assert dialog.points == states
-    assert dialog.kwargs == {"num_atoms": 2, "initial_state": {}, "parent": window}
+    assert dialog.kwargs == {
+        "num_atoms": 2,
+        "initial_state": {},
+        "differing_parameters": (),
+        "parent": window,
+    }
     assert dialog.opened is True
     assert doc.ui_state[CUTOFF_EXAMINER_STATE_KEY] == {"restored": True}
 

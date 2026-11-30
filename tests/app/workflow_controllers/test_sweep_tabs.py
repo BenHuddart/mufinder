@@ -17,10 +17,12 @@ import pytest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
 
 from mufinder.app import workflow_table_utils
+from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
 from mufinder.app.main_window import MainWindow
 from mufinder.app.sweep_convergence_widget import SweepNameDialog
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
+from mufinder.services.convergence_defaults import convergence_overview_snapshots
 from mufinder.services.convergence_sweeps import convergence_sweep_ids
 
 from tests.support.controllers import accept_submission
@@ -1477,3 +1479,159 @@ def test_muon_relaxation_tabs_keep_their_size(qapp) -> None:
         assert bar.tabSizeHint(index).width() >= bar.fontMetrics().horizontalAdvance(
             bar.tabText(index)
         )
+
+
+# -- Examine and adopt: the rows compared and the sweep adopted from -------------------
+
+
+def _examine(page: SweepPage, monkeypatch, act=None) -> ConvergenceExaminerDialog:
+    """Click ``Examine`` and return the examiner it opens, after ``act`` has worked it."""
+
+    opened: list[ConvergenceExaminerDialog] = []
+
+    def _exec(dialog: ConvergenceExaminerDialog) -> int:
+        opened.append(dialog)
+        if act is not None:
+            act(dialog)
+        return int(QDialog.DialogCode.Rejected)
+
+    monkeypatch.setattr(ConvergenceExaminerDialog, "exec", _exec)
+    page.view._examine_button.click()
+    (dialog,) = opened
+    return dialog
+
+
+def _adopt(dialog: ConvergenceExaminerDialog) -> None:
+    """Analyse at thresholds every finished sweep meets and adopt the recommendation."""
+
+    dialog._energy_threshold.setValue(1.0)
+    dialog._force_threshold.setValue(1.0)
+    dialog._run_button.click()
+    assert dialog._adopt_button.isEnabled()
+    dialog._adopt_button.click()
+
+
+def _card(window: MainWindow, kind: str):
+    overview = window._convergence_overview_view
+    return overview._cutoff_card if kind == "cutoff" else overview._kpoint_card
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_examiner_lists_the_parameters_the_finished_rows_ran_with_differently(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    first, second, _third = page.finished
+    finish_sweep(
+        main_window,
+        page,
+        row_parameters={first: {"max_scf_cycles": 66}, second: {"nextra_bands": 12}},
+    )
+
+    dialog = _examine(page, monkeypatch)
+
+    assert not dialog._differences.isHidden()
+    # The swept parameter differs on every row, and is never listed.
+    assert dialog._differences.text() == "Rows differ in MAX_SCF_CYCLES, NEXTRA_BANDS"
+    assert dialog._differences.accessibleName() == dialog._differences.text()
+    dialog.close()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_row_that_sets_a_keyword_to_its_default_does_not_differ_from_rows_that_leave_it_out(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    # As a row's Configure… accepted unchanged stores it: spin polarisation off, the
+    # keyword's default. The K-Point page's defaults leave the keyword out.
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    first, second, _third = page.finished
+    finish_sweep(main_window, page, row_parameters={first: {"spin_polarized": False}})
+
+    dialog = _examine(page, monkeypatch)
+
+    assert dialog._differences.isHidden(), dialog._differences.text()
+    dialog.close()
+
+    # Set to the other value, it differs; so does a keyword with no known default.
+    open_project_with_host(main_window, tmp_path / "again")
+    page = sweep_page(main_window, kind)
+    finish_sweep(
+        main_window,
+        page,
+        row_parameters={first: {"spin_polarized": True}, second: {"nextra_bands": 12}},
+    )
+
+    dialog = _examine(page, monkeypatch)
+
+    assert dialog._differences.text() == "Rows differ in NEXTRA_BANDS, SPIN_POLARIZED"
+    dialog.close()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_examiner_shows_nothing_when_the_finished_rows_agree(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    # A row that has not run is not compared, whatever its own values.
+    finish_sweep(
+        main_window,
+        page,
+        keys=page.finished[:2],
+        row_parameters={page.extra: {"max_scf_cycles": 66}},
+    )
+    assert page.controller.build_states()[page.extra].status == "ready"
+
+    dialog = _examine(page, monkeypatch)
+
+    assert dialog._differences.isHidden()
+    assert dialog._differences.text() == ""
+    dialog.close()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_adopted_default_names_its_sweep_on_the_overview_card(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    finish_sweep(main_window, page, name_prefix="Fine sweep")
+
+    _examine(page, monkeypatch, _adopt).close()
+
+    snapshot = convergence_overview_snapshots(main_window._document)[kind]
+    assert snapshot["sweep_name"] == "Fine sweep"
+    card = _card(main_window, kind)
+    assert card._summary_labels["Sweep"].accessibleName() == "Sweep: Fine sweep"
+    # The name is saved with the project.
+    _reopen(main_window)
+    assert _card(main_window, kind)._summary_labels["Sweep"].accessibleName() == "Sweep: Fine sweep"
+
+    # A snapshot pinned before snapshots named their sweep shows none.
+    del convergence_overview_snapshots(main_window._document)[kind]["sweep_name"]
+    _reopen(main_window)
+    assert "Sweep" not in _card(main_window, kind)._summary_labels
+    assert _card(main_window, kind)._plot._canvas.isVisibleTo(_card(main_window, kind))
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_adopting_from_another_sweep_replaces_the_pinned_plot_and_its_name(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    _show_tab(page, 0)
+    _examine(page, monkeypatch, _adopt).close()
+    first = convergence_overview_snapshots(main_window._document)[kind]
+    assert first["sweep_name"] == "sweep"
+
+    _show_tab(page, 1)
+    finish_sweep(main_window, page, name_prefix="Sweep 2", keys=page.finished[1:])
+    _examine(page, monkeypatch, _adopt).close()
+
+    second = convergence_overview_snapshots(main_window._document)[kind]
+    assert second["sweep_name"] == "Sweep 2"
+    assert second["plot_data"] != first["plot_data"]
+    assert len(second["plot_data"]["cutoffs"]) == 2
+    assert _card(main_window, kind)._summary_labels["Sweep"].accessibleName() == "Sweep: Sweep 2"

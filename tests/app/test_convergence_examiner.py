@@ -11,7 +11,7 @@ from matplotlib.transforms import Bbox
 import pytest
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QComboBox, QPushButton, QScrollArea, QWidget
+from PySide6.QtWidgets import QComboBox, QLabel, QPushButton, QScrollArea, QWidget
 
 import mufinder.app.convergence_examiner as convergence_examiner_module
 from mufinder.app import screen_utils
@@ -158,7 +158,9 @@ _COF2_LATTICE = ((4.6956, 0.0, 0.0), (0.0, 4.6956, 0.0), (0.0, 0.0, 3.1817))
 _COF2_STRESSES = (2.1, 0.9, 0.35, 0.12, 0.07, 0.05)
 
 
-def _cof2_examiner(kind: str, *, stress: bool = False) -> ConvergenceExaminerDialog:
+def _cof2_examiner(
+    kind: str, *, stress: bool = False, differing: tuple[str, ...] = ()
+) -> ConvergenceExaminerDialog:
     if kind == "cutoff":
         points = {
             cutoff: SweepPointRunState(
@@ -169,7 +171,7 @@ def _cof2_examiner(kind: str, *, stress: bool = False) -> ConvergenceExaminerDia
             )
             for index, (cutoff, (energy, force)) in enumerate(_COF2_CUTOFF_SWEEP.items())
         }
-        return ConvergenceExaminerDialog(points, num_atoms=6)
+        return ConvergenceExaminerDialog(points, num_atoms=6, differing_parameters=differing)
     grids = {float(math.prod(grid)): grid for grid in _COF2_KPOINT_SWEEP}
     points = {
         float(math.prod(grid)): _completed_state(_COF2_ENERGY_EV + energy, force)
@@ -181,6 +183,7 @@ def _cof2_examiner(kind: str, *, stress: bool = False) -> ConvergenceExaminerDia
         sweep_kind="kpoint",
         point_grids=grids,
         lattice_vectors=_COF2_LATTICE,
+        differing_parameters=differing,
     )
 
 
@@ -2059,3 +2062,188 @@ def test_convergence_examiner_hover_points_at_the_plotted_distance(qapp) -> None
     assert annotation is not None and annotation.get_visible()
     assert annotation.xy == pytest.approx((400.0, 0.25))
     assert "Energy: -10.01 eV" in annotation.get_text()
+
+
+# Twelve keywords, more than fit on one line at the dialog's minimum width.
+_MANY_KEYWORDS = (
+    "BASIS_PRECISION",
+    "CALCULATE_STRESS",
+    "CHARGE",
+    "ELEC_ENERGY_TOL",
+    "FINE_CUT_OFF_ENERGY",
+    "MAX_SCF_CYCLES",
+    "NEXTRA_BANDS",
+    "NONSCF_EIGENVALUE_TOL",
+    "SMEARING_WIDTH",
+    "SPIN_POLARIZED",
+    "SYMMETRY_GENERATE",
+    "XC_FUNCTIONAL",
+)
+
+
+@pytest.mark.parametrize("kind", ["cutoff", "kpoint"])
+def test_the_examiner_lists_the_parameters_its_rows_differ_in_under_the_results(
+    qapp, designed_text_scale, kind: str
+) -> None:
+    dialog = _cof2_examiner(kind, differing=("MAX_SCF_CYCLES", "NEXTRA_BANDS"))
+    try:
+        dialog.show()
+        _settle(qapp)
+        line = dialog._differences
+
+        assert line.isVisible()
+        assert line.text() == "Rows differ in MAX_SCF_CYCLES, NEXTRA_BANDS"
+        assert line.accessibleName() == line.text()
+        results = _bounds_in_dialog(dialog, dialog._results)
+        canvas = _bounds_in_dialog(dialog, dialog._canvas)
+        assert results.bottom() < _bounds_in_dialog(dialog, line).top()
+        assert _bounds_in_dialog(dialog, line).bottom() < canvas.top()
+        # Analysing leaves the line as it is: it is information only.
+        dialog._run_button.click()
+        _settle(qapp)
+        assert line.isVisible()
+        assert dialog._recommended_value is not None
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("kind", ["cutoff", "kpoint"])
+def test_the_examiner_shows_no_difference_line_when_its_rows_agree(
+    qapp, designed_text_scale, kind: str
+) -> None:
+    dialog = _cof2_examiner(kind)
+    try:
+        dialog.show()
+        _settle(qapp)
+
+        assert not dialog._differences.isVisible()
+        assert (dialog.minimumWidth(), dialog.minimumHeight()) == (880, 646)
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 1.5], ids=["designed-text", "large-text"], indirect=True
+)
+@pytest.mark.parametrize("count", [2, 12])
+def test_a_long_list_of_differing_parameters_wraps_without_widening_or_clipping(
+    qapp, light_theme_at_text_scale, count: int
+) -> None:
+    agreeing = _cof2_examiner("cutoff")
+    minimum_width = agreeing.minimumWidth()
+    agreeing.close()
+    dialog = _cof2_examiner("cutoff", differing=_MANY_KEYWORDS[:count])
+    try:
+        assert dialog.minimumWidth() == minimum_width
+        dialog.show()
+        for size in ((100, 100), (1600, 1000)):
+            dialog.resize(*size)
+            _settle(qapp)
+            dialog._run_button.click()
+            _settle(qapp)
+            line = dialog._differences
+            bounds = _bounds_in_dialog(dialog, line)
+            canvas = _bounds_in_dialog(dialog, dialog._canvas)
+
+            # Every wrapped line shows, between the results and the plot.
+            assert line.height() >= line.heightForWidth(line.width())
+            assert bounds.top() > _bounds_in_dialog(dialog, dialog._results).bottom()
+            assert bounds.bottom() < canvas.top()
+            assert dialog.rect().contains(bounds)
+            # The plot keeps its minimum and stays inside the dialog.
+            assert dialog._canvas.height() >= 366
+            assert dialog.rect().contains(canvas)
+        # At the minimum width twelve keywords wrap; at a large width two lines would be too many.
+        dialog.resize(100, 100)
+        _settle(qapp)
+        lines = round(line.height() / line.fontMetrics().lineSpacing())
+        assert lines >= (2 if count == 12 else 1)
+    finally:
+        dialog.close()
+
+
+# Twenty keywords: more than two lines hold at the dialog's minimum width.
+_TOO_MANY_KEYWORDS = (
+    *_MANY_KEYWORDS,
+    "GEOM_DISP_TOL",
+    "GEOM_ENERGY_TOL",
+    "GEOM_FORCE_TOL",
+    "GEOM_MAX_ITER",
+    "GEOM_STRESS_TOL",
+    "IPRINT",
+    "NUM_FARMS",
+    "SYMMETRY_TOL",
+)
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 2.0], ids=["designed-text", "x2"], indirect=True
+)
+def test_a_list_longer_than_two_lines_is_cut_short_and_named_in_full_elsewhere(
+    qapp, light_theme_at_text_scale
+) -> None:
+    agreeing = _cof2_examiner("cutoff")
+    agreeing_height = agreeing.minimumHeight()
+    agreeing.close()
+    dialog = _cof2_examiner("cutoff", differing=_TOO_MANY_KEYWORDS)
+    try:
+        line = dialog._differences
+        spacing = line.fontMetrics().lineSpacing()
+        full = "Rows differ in " + ", ".join(_TOO_MANY_KEYWORDS)
+        # The line adds at most two lines, and the layout's spacing, to the minimum height.
+        assert dialog.minimumHeight() <= agreeing_height + 2 * spacing + 12 + 2
+        dialog.show()
+        dialog.resize(100, 100)
+        _settle(qapp)
+
+        assert line.height() <= 2 * spacing + 2
+        assert line.height() >= line.heightForWidth(line.width())
+        shown = line.text()
+        assert shown.startswith("Rows differ in BASIS_PRECISION, ")
+        assert shown.endswith(" more")
+        hidden = int(shown.rsplit(" and ", 1)[1].split()[0])
+        assert shown.count(", ") + 1 + hidden == len(_TOO_MANY_KEYWORDS)
+        assert line.toolTip() == f"{full}."
+        assert line.accessibleName() == full
+        assert dialog._canvas.height() >= 366
+        assert dialog.rect().contains(_bounds_in_dialog(dialog, dialog._canvas))
+    finally:
+        dialog.close()
+
+
+def _wrapped_height(dialog: ConvergenceExaminerDialog, text: str, width: int) -> int:
+    """The height of ``text`` wrapped at ``width`` in a label styled as the line is."""
+
+    probe = QLabel(text, dialog)
+    probe.setObjectName(dialog._differences.objectName())
+    probe.setWordWrap(True)
+    probe.ensurePolished()
+    try:
+        return probe.heightForWidth(width)
+    finally:
+        probe.deleteLater()
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
+)
+def test_a_long_list_names_as_many_keywords_as_two_lines_hold_at_every_text_scale(
+    qapp, light_theme_at_text_scale
+) -> None:
+    dialog = _cof2_examiner("cutoff", differing=_TOO_MANY_KEYWORDS)
+    try:
+        dialog.show()
+        two_lines = _wrapped_height(dialog, "M\nM", 1000)
+        for size in ((100, 100), (1600, 1000)):
+            dialog.resize(*size)
+            _settle(qapp)
+            line = dialog._differences
+            shown = line.text()
+            named = shown.count(", ") + 1
+            assert _wrapped_height(dialog, shown, line.width()) <= two_lines, size
+            if named < len(_TOO_MANY_KEYWORDS):
+                # One more keyword would not fit on the two lines.
+                longer = dialog._differences_text(named + 1)
+                assert _wrapped_height(dialog, longer, line.width()) > two_lines, size
+    finally:
+        dialog.close()

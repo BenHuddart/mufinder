@@ -20,6 +20,7 @@ from mufinder.services.convergence_defaults import (
     kpoint_grid_label,
     kpoint_grids_from_labels,
     kpoint_snapshot_cell,
+    overview_snapshot_sweep_name,
     recompute_snapshot_spacings,
     store_convergence_overview_snapshot,
     validated_cutoff_overview_snapshot,
@@ -121,6 +122,38 @@ def test_kpoint_snapshot_stores_the_grid_and_the_point_labels(project) -> None:
     assert snapshot["point_labels"] == {"8.0": "Grid: 2 x 2 x 2"}
     assert snapshot["plot_data"] == {"cutoffs": [8.0]}
     assert "stress_threshold" not in snapshot
+
+
+def test_a_snapshot_names_the_sweep_it_was_adopted_from(project) -> None:
+    _service, doc, host = project
+    doc.ui_state[CUTOFF_EXAMINER_STATE_KEY] = {"plot_data": _PLOT_DATA}
+    doc.ui_state[KPOINT_EXAMINER_STATE_KEY] = {"plot_data": {"cutoffs": [8.0]}}
+    common = {
+        "energy_threshold": 0.001,
+        "force_threshold": 0.05,
+        "simulation_cell_structure_id": str(host.id),
+    }
+
+    cutoff = build_cutoff_overview_snapshot(
+        doc, cutoff_energy=550.0, sweep_name=" Sweep 2 ", **common
+    )
+    kpoint = build_kpoint_overview_snapshot(
+        doc, grid=(2, 2, 2), point_grids={8: (2, 2, 2)}, sweep_name="Fine grids", **common
+    )
+    unnamed = build_cutoff_overview_snapshot(doc, cutoff_energy=550.0, **common)
+
+    assert cutoff is not None and cutoff["sweep_name"] == "Sweep 2"
+    assert kpoint is not None and kpoint["sweep_name"] == "Fine grids"
+    assert unnamed is not None and "sweep_name" not in unnamed
+    assert overview_snapshot_sweep_name(cutoff) == "Sweep 2"
+    assert overview_snapshot_sweep_name(kpoint) == "Fine grids"
+
+
+@pytest.mark.parametrize(
+    "snapshot", [None, {}, {"sweep_name": ""}, {"sweep_name": "  "}, {"sweep_name": 3}]
+)
+def test_a_snapshot_pinned_before_snapshots_named_their_sweep_names_none(snapshot) -> None:
+    assert overview_snapshot_sweep_name(snapshot) is None
 
 
 @pytest.mark.parametrize(

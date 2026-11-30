@@ -114,6 +114,8 @@ The ``Convergence Testing`` page has two cards, ``Cutoff Convergence`` and
 sweep page and lists:
 
 - ``Project default`` — the current default cutoff or grid, or ``Not set``;
+- ``Sweep`` — the name of the sweep the pinned plot was adopted from, when the
+  plot records it; the name stays when that sweep is removed;
 - ``Cutoff default`` (k-point card only) — the cutoff the grid sits alongside;
 - ``Functional`` — the functional the value was converged with, or ``Not
   recorded``;
@@ -474,6 +476,15 @@ and the other parameters from the table above. A default cutoff-sweep
 Examining the results
 ---------------------
 
+.. figure:: ../_generated/screenshots/convergence_examiner.webp
+   :alt: The cutoff examiner after an analysis: the recommended 600 eV first in the
+         results, a line under them reading Rows differ in MAX_SCF_CYCLES,
+         NEXTRA_BANDS, and the energy and force panels below.
+
+   The cutoff examiner of the CoF₂ example (:doc:`/user_guide/examples/cof2`) after
+   ``Analyse Convergence``; the sweep's two coarsest cutoffs ran with their own SCF
+   settings. The sweep is illustrative data.
+
 ``Examine Cutoff Convergence`` and ``Examine K-Point Convergence`` open the
 examiner dialog. It uses only rows with ``completed`` status, and opens with a
 summary of how many completed points have energy, force, and stress values and
@@ -505,6 +516,23 @@ the finest point of the sweep; :doc:`/user_guide/convergence_criteria` gives
 the rule, the thresholds' defaults and limits, the sweep-length check, and how
 to read the results and the plot.
 
+Rows of one sweep can be configured differently, for example to help one of them
+converge. Under the results, a line names the parameters the completed rows
+ran with differently, by CASTEP keyword, such as ``Rows differ in
+MAX_SCF_CYCLES, NEXTRA_BANDS``. Each row is compared with the parameters its
+job ran with: the sweep's shared parameters and the row's own. A keyword a row
+leaves out counts as its default value (the one its parameter dialog shows), so
+a row that sets a keyword to its default does not differ from a row that leaves
+it out. The swept
+cutoff or grid is never listed, and a k-point grid left out because it shares a
+k-point count is not compared. When the rows agree there is no line. It is for
+information only: every completed row is still examined, and MuFinder does not
+judge which differences matter. The line takes at most two lines: a longer list
+names as many keywords as fit and counts the rest (``and 4 more``), and pointing
+at the line names them all. The line describes the rows completed now, so after
+more rows finish it can name a row the saved analysis did not use until you
+analyse again.
+
 The thresholds, results, and plot are saved with the project, so reopening
 the examiner shows the last analysis. A saved analysis that did not use this
 criterion is not shown: the examiner keeps its
@@ -528,7 +556,9 @@ Default K-Point Grid``. Clicking it:
   functional?*; answering ``No`` adopts nothing. If the completed rows used
   different functionals, no functional is recorded and the project functional
   is left unchanged;
-- pins the plot on the overview page and adds an entry to the Journal.
+- pins the plot on the overview page, with the name of the sweep on show,
+  and adds an entry to the Journal. Adopting again, from the same sweep or
+  another, replaces the pinned plot.
 
 From then on, new rows in the pristine-relaxation, UEP, and muon-relaxation
 workflows default to the adopted functional, cutoff, and grid; rows you have
