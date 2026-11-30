@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Any
+from uuid import uuid4
+
 import pytest
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt
 from PySide6.QtTest import QTest
@@ -29,7 +32,7 @@ from tests.support.row_menu import (
     trigger,
 )
 from mufinder.app import workflow_table_utils
-from mufinder.app.convergence_types import ConvergenceConfig, SweepPointRunState
+from mufinder.app.convergence_types import ConvergenceConfig, SweepPointRunState, SweepTab
 from mufinder.app.convergence_widget import CutoffConvergenceWidget, CutoffRangeDialog
 from mufinder.app.kpoint_convergence_widget import KPointConvergenceWidget
 from mufinder.app.param_dialog import ParameterDialog
@@ -1806,3 +1809,175 @@ def test_the_new_sweep_dialogs_cell_choice_keeps_the_dialog_narrow(qapp) -> None
 
     assert dialog.sizeHint().width() == short.sizeHint().width()
     assert dialog._cell.toolTip() == long_name
+
+
+# -- Run entries of the row menu on invalid rows and repeats (both tabs) --------
+
+
+def _keys_for(widget_type: type[SweepConvergenceWidget]) -> tuple[Any, Any]:
+    if widget_type is CutoffConvergenceWidget:
+        return 300.0, 360.0
+    return (2, 2, 2), (3, 3, 3)
+
+
+def _sweep_on_tab(widget_type: type[SweepConvergenceWidget], tab: int) -> SweepConvergenceWidget:
+    """A page with two sweeps, the ``tab``-th on show, its table holding two valid rows."""
+
+    widget = widget_type()
+    sweeps = (
+        SweepTab(sweep_id=uuid4(), name="Sweep 1"),
+        SweepTab(sweep_id=uuid4(), name="Sweep 2"),
+    )
+    widget.set_sweeps(sweeps, sweeps[tab].sweep_id)
+    assert widget.shown_sweep_name() == sweeps[tab].name
+    for key in _keys_for(widget_type):
+        widget._add_row(key)
+    return widget
+
+
+_RUN_ENTRIES = ("Run Local", "Run on Cluster")
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_the_row_menus_run_entries_are_disabled_on_an_invalid_row(
+    qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = _sweep_on_tab(widget_type, tab)
+    widget._table.item(1, widget._KEY_COLUMN).setText("abc")
+    install_fake_menu(monkeypatch)
+
+    menu = open_row_menu(widget._table, row=1)
+
+    for text in _RUN_ENTRIES:
+        action = menu.action(text)
+        assert action is not None and not action.enabled
+        assert action.tooltip == widget._INVALID_KEYS_MESSAGE[1]
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_the_row_menus_run_entries_are_disabled_on_an_out_of_range_row(
+    qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = _sweep_on_tab(widget_type, tab)
+    out_of_range = "100000" if widget_type is CutoffConvergenceWidget else "0 2 2"
+    widget._table.item(1, widget._KEY_COLUMN).setText(out_of_range)
+    install_fake_menu(monkeypatch)
+
+    menu = open_row_menu(widget._table, row=1)
+
+    assert not any(menu.action(text).enabled for text in _RUN_ENTRIES)
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_the_row_menus_run_entries_are_disabled_on_a_repeat(
+    qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = _sweep_on_tab(widget_type, tab)
+    first, _second = _keys_for(widget_type)
+    widget._table.item(1, widget._KEY_COLUMN).setText(widget._CODEC.format(first))
+    install_fake_menu(monkeypatch)
+
+    menu = open_row_menu(widget._table, row=1)
+
+    for text in _RUN_ENTRIES:
+        action = menu.action(text)
+        assert action is not None and not action.enabled
+        assert action.tooltip == widget._DUPLICATE_KEYS_MESSAGE[1]
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_the_row_menus_run_entries_give_both_reasons_for_an_invalid_row_and_a_repeat(
+    qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = _sweep_on_tab(widget_type, tab)
+    first, _second = _keys_for(widget_type)
+    widget._add_row()
+    widget._table.item(1, widget._KEY_COLUMN).setText(widget._CODEC.format(first))
+    widget._table.item(2, widget._KEY_COLUMN).setText("abc")
+    install_fake_menu(monkeypatch)
+    select_table_rows(widget._table, (1, 2))
+
+    menu = open_row_menu(widget._table, row=1)
+
+    action = menu.action("Run Local")
+    assert action is not None and not action.enabled
+    assert action.tooltip == (
+        f"{widget._INVALID_KEYS_MESSAGE[1]} {widget._DUPLICATE_KEYS_MESSAGE[1]}"
+    )
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_the_row_menus_run_entries_are_enabled_on_a_valid_row(
+    qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = _sweep_on_tab(widget_type, tab)
+    first, _second = _keys_for(widget_type)
+    emitted: list[object] = []
+    widget.submit_local_requested.connect(emitted.append)
+    install_fake_menu(monkeypatch)
+
+    menu = open_row_menu(widget._table, row=0)
+
+    for text in _RUN_ENTRIES:
+        action = menu.action(text)
+        assert action is not None and action.enabled
+        assert action.tooltip == ""
+    trigger(menu, "Run Local")
+    assert emitted == [[first]]
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_the_row_menus_run_entries_on_a_mixed_selection_act_as_the_run_buttons(
+    qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = _sweep_on_tab(widget_type, tab)
+    widget._table.item(1, widget._KEY_COLUMN).setText("abc")
+    emitted: list[object] = []
+    warned: list[str] = []
+    widget.submit_local_requested.connect(emitted.append)
+    widget.submit_cluster_requested.connect(emitted.append)
+    monkeypatch.setattr(
+        sweep_widget_module.QMessageBox,
+        "warning",
+        lambda _parent, title, _text: warned.append(title),
+    )
+    install_fake_menu(monkeypatch)
+    select_table_rows(widget._table, (0, 1))
+
+    menu = open_row_menu(widget._table, row=0)
+
+    for text in _RUN_ENTRIES:
+        action = menu.action(text)
+        assert action is not None and action.enabled
+        trigger(menu, text)
+    # The run buttons on the same selection say the same.
+    widget._run_local_button.click()
+    widget._run_cluster_button.click()
+    assert emitted == []
+    assert warned == [widget._INVALID_KEYS_MESSAGE[0]] * 4
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_disabled_run_entries_carry_no_count_beside_a_running_row(
+    qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Run would act on the invalid row only, so it is greyed out without "(1 of 2)".
+    widget = _sweep_on_tab(widget_type, tab)
+    first, _second = _keys_for(widget_type)
+    widget.set_runtime_states({first: SweepPointRunState(status="running", job_id="j")})
+    widget._table.item(1, widget._KEY_COLUMN).setText("abc")
+    install_fake_menu(monkeypatch)
+    select_table_rows(widget._table, (0, 1))
+
+    menu = open_row_menu(widget._table, row=0)
+
+    assert menu.texts()[:2] == list(_RUN_ENTRIES)
+    assert not any(menu.action(text).enabled for text in _RUN_ENTRIES)
+    assert menu.action("Cancel (1 of 2)").enabled
