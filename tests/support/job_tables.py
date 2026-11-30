@@ -27,7 +27,10 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import pytest
-from PySide6.QtCore import QItemSelectionModel, QPoint, Qt
+import hashlib
+
+from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -57,7 +60,7 @@ from tests.support.energy_barriers import seed_energy_barriers_document
 from tests.support.jobs import set_job_state
 from tests.support.main_window import fake_local_submission, flush_dashboard
 from tests.support.qt import open_and_take_focus, select_table_rows
-from tests.support.row_menu import FakeAction, FakeMenu
+from tests.support.row_menu import FakeAction, FakeMenu, install_fake_menu
 
 if TYPE_CHECKING:
     from mufinder.app.main_window import MainWindow
@@ -534,11 +537,18 @@ def row_texts(table: QTableWidget) -> list[tuple[str, ...]]:
     return rows
 
 
-def _project_files(document: ProjectDocument) -> list[str]:
+def _project_files(document: ProjectDocument) -> dict[str, str]:
+    """Every path under the project's ``files`` folder, with a digest of each file's content."""
+
     root = document.project_root / "files"
     if not root.exists():
-        return []
-    return sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+        return {}
+    return {
+        str(path.relative_to(root)): (
+            hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "folder"
+        )
+        for path in sorted(root.rglob("*"))
+    }
 
 
 def snapshot(scene: Scene) -> dict[str, object]:
@@ -595,7 +605,9 @@ def changes(before: Mapping[str, object], after: Mapping[str, object]) -> str:
         elif key == "cancel requests":
             parts.append(f"{len(new) - len(old)} cancellation(s) requested")
         elif key == "files":
-            parts.append(f"files gone {sorted(set(old) - set(new))[:3]}")
+            gone = sorted(set(old) - set(new))[:3]
+            rewritten = sorted(path for path in set(old) & set(new) if old[path] != new[path])[:3]
+            parts.append(f"files gone {gone} rewritten {rewritten}")
         else:
             parts.append(key)
     return "; ".join(parts)
@@ -664,23 +676,27 @@ def press_on_table(scene: Scene, key: Qt.Key, modifiers=Qt.KeyboardModifier.NoMo
 
 
 def install_fake_menus(monkeypatch: pytest.MonkeyPatch) -> type[FakeMenu]:
-    """Record the row menus every job table opens instead of showing them."""
+    """Record the row menus every job table, the dashboard's included, opens."""
 
-    monkeypatch.setattr(FakeMenu, "instances", [])
-    monkeypatch.setattr(workflow_table_utils, "QMenu", FakeMenu)
-    monkeypatch.setattr(job_dashboard_module, "QMenu", FakeMenu)
-    return FakeMenu
+    return install_fake_menu(monkeypatch, also=(job_dashboard_module,))
 
 
 def right_click(scene: Scene, row: int) -> FakeMenu | None:
-    """Raise the row menu over ``row``; return the menu it opened, if any."""
+    """Right-click ``row``; return the menu shown, or ``None`` when none was.
+
+    The context-menu event goes to the table's viewport, as a mouse's does.
+    """
 
     table = scene.table
     before = len(FakeMenu.instances)
-    rect = table.visualRect(table.model().index(row, 0))
-    table.customContextMenuRequested.emit(QPoint(rect.center().x(), rect.center().y()))
+    point = table.visualRect(table.model().index(row, 0)).center()
+    event = QContextMenuEvent(
+        QContextMenuEvent.Reason.Mouse, point, table.viewport().mapToGlobal(point)
+    )
+    QApplication.sendEvent(table.viewport(), event)
     QApplication.processEvents()
-    return FakeMenu.instances[-1] if len(FakeMenu.instances) > before else None
+    shown = [menu for menu in FakeMenu.instances[before:] if menu.shown]
+    return shown[-1] if shown else None
 
 
 def menu_action(menu: FakeMenu, text: str) -> FakeAction | None:
@@ -828,13 +844,14 @@ def answer_parameter_dialogs(
     monkeypatch: pytest.MonkeyPatch,
     *,
     on_open: Callable[[ParameterDialog], None] | None = None,
+    accept: bool = True,
 ) -> list[ParameterDialog]:
     """Answer every parameter dialog with OK after changing a value; return each one opened.
 
     The farm count goes to 3 where the dialog has one, and the SCF energy
     tolerance (or, without one, the k-point grid) changes, so the rows the
     dialog applied to show it (:func:`configured_rows`). ``on_open`` sees each
-    dialog first.
+    dialog first. With ``accept`` false the dialog answers Cancel after the change.
     """
 
     opened: list[ParameterDialog] = []
@@ -858,7 +875,7 @@ def answer_parameter_dialogs(
             return changed
 
         dialog.collect_values = _changed
-        return QDialog.DialogCode.Accepted
+        return QDialog.DialogCode.Accepted if accept else QDialog.DialogCode.Rejected
 
     monkeypatch.setattr(ParameterDialog, "exec", _exec)
     return opened

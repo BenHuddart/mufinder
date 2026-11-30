@@ -339,6 +339,19 @@ def main_window(qapp: QApplication):
 
 
 @pytest.fixture
+def shown_main_window(main_window):
+    """The ``main_window`` for a test that shows it: hidden again before the clean-up closes it.
+
+    A shown window with a project open asks to save when it closes.
+    """
+
+    try:
+        yield main_window
+    finally:
+        main_window.hide()
+
+
+@pytest.fixture
 def tiny_read_pieces(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cut a stoppable CASTEP read into tiny pieces, so a small file is read in many.
 

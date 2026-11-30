@@ -55,6 +55,8 @@ class FakeMenu:
         #: Submenus by title, each with the entry it adds to this menu.
         self.submenus: dict[str, FakeMenu] = {}
         self._menu_action: FakeAction | None = None
+        #: Whether ``exec`` showed the menu.
+        self.shown = False
         FakeMenu.instances.append(self)
 
     def addAction(self, text: str) -> FakeAction:
@@ -78,6 +80,7 @@ class FakeMenu:
         submenu.separators_before = []
         submenu.submenus = {}
         submenu._menu_action = self.addAction(title)
+        submenu.shown = False
         self.submenus[title] = submenu
         return submenu
 
@@ -85,6 +88,7 @@ class FakeMenu:
         return self._menu_action
 
     def exec(self, *_args, **_kwargs) -> None:
+        self.shown = True
         return None
 
     def texts(self) -> list[str]:
@@ -101,12 +105,17 @@ class FakeMenu:
         return None
 
 
-def install_fake_menu(monkeypatch) -> type[FakeMenu]:
-    """Patch the ``QMenu`` the shared row-menu helper uses."""
+def install_fake_menu(monkeypatch, *, also: tuple = ()) -> type[FakeMenu]:
+    """Patch the ``QMenu`` the shared row-menu helper uses, and that of each module in ``also``.
+
+    ``also`` names other modules that build a row menu of their own, such as
+    ``mufinder.app.job_dashboard``.
+    """
 
     # Through monkeypatch, so the menus a test opened do not outlive it.
     monkeypatch.setattr(FakeMenu, "instances", [])
-    monkeypatch.setattr(workflow_table_utils, "QMenu", FakeMenu)
+    for module in (workflow_table_utils, *also):
+        monkeypatch.setattr(module, "QMenu", FakeMenu)
     return FakeMenu
 
 

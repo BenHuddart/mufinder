@@ -22,7 +22,6 @@ fails when a dialog class is added that no workflow here opens.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import importlib
 import pkgutil
 
@@ -114,7 +113,11 @@ def cases(clause: str) -> list:
     for workflow in PARAMETER_DIALOGS:
         marks = []
         if (clause, workflow) in KNOWN_DIVERGENCES:
-            marks.append(pytest.mark.xfail(strict=True, reason=KNOWN_DIVERGENCES[clause, workflow]))
+            marks.append(
+                pytest.mark.xfail(
+                    strict=True, raises=AssertionError, reason=KNOWN_DIVERGENCES[clause, workflow]
+                )
+            )
         params.append(pytest.param(workflow, marks=marks, id=workflow))
     return params
 
@@ -125,12 +128,8 @@ def _no_blocking_dialogs(monkeypatch) -> None:
 
 
 @pytest.fixture
-def window(main_window) -> Iterator:
-    try:
-        yield main_window
-    finally:
-        # A shown window with a project asks to save on close.
-        main_window.hide()
+def window(shown_main_window):
+    return shown_main_window
 
 
 def _scene(window, tmp_path, monkeypatch, workflow: str, *states: str) -> Scene:
@@ -138,10 +137,15 @@ def _scene(window, tmp_path, monkeypatch, workflow: str, *states: str) -> Scene:
     return open_job_table(window, tmp_path, monkeypatch, entry, scene_states(entry, *states))
 
 
-def _open_dialog(scene: Scene, monkeypatch, rows=(0,), on_open=None) -> ParameterDialog:
-    opened = answer_parameter_dialogs(monkeypatch, on_open=on_open)
+def _open_dialog(
+    scene: Scene, monkeypatch, rows=(0,), on_open=None, accept: bool = True
+) -> ParameterDialog:
+    opened = answer_parameter_dialogs(monkeypatch, on_open=on_open, accept=accept)
     configure_rows(scene, list(rows))
     assert len(opened) == 1, f"{len(opened)} dialogs opened"
+    expected = {table: dialog for table, dialog in PARAMETER_DIALOGS.values()}
+    shared = {table: PARAMETER_DIALOGS["muon_relaxations"][1] for table in SHARED_DIALOGS}
+    assert type(opened[0]).__name__ == {**expected, **shared}[scene.entry.name]
     return opened[0]
 
 
@@ -205,9 +209,14 @@ def test_ok_is_the_default_and_escape_cancels(window, tmp_path, monkeypatch, wor
             dialog.hide()
             QApplication.processEvents()
 
-    _open_dialog(scene, monkeypatch, on_open=_press_keys)
+    select_rows(scene, [0])
+    before = snapshot(scene)
+    # Escape rejects, so the dialog answers Cancel even after a value changed in it.
+    _open_dialog(scene, monkeypatch, on_open=_press_keys, accept=False)
 
     assert pressed == {"default": ["QPushButton('OK')"], "escape": "reject"}
+    changed = changes(before, snapshot(scene))
+    assert not changed, changed
 
 
 @pytest.mark.parametrize("workflow", cases("read_only_changes_nothing"))
@@ -244,10 +253,22 @@ def _parameter_dialog_classes() -> set[str]:
 
 def test_every_parameter_dialog_class_is_opened() -> None:
     opened = {dialog for _table, dialog in PARAMETER_DIALOGS.values()}
+    classes = _parameter_dialog_classes()
 
-    assert _parameter_dialog_classes() - opened - set(NOT_FROM_A_TABLE) == set(), (
+    assert classes - opened - set(NOT_FROM_A_TABLE) == set(), (
         "Add the workflow that opens each new parameter dialog to PARAMETER_DIALOGS"
     )
+    assert (opened | set(NOT_FROM_A_TABLE)) - classes == set(), "Remove dialogs that are gone"
+
+
+def test_each_charge_state_tab_opens_the_muon_relaxations_dialog(
+    window, tmp_path, monkeypatch
+) -> None:
+    for name in SHARED_DIALOGS:
+        entry = JOB_TABLES[name]
+        scene = open_job_table(window, tmp_path, monkeypatch, entry, (READY,))
+        # _open_dialog checks the class each table opens.
+        assert parameter_rows(_open_dialog(scene, monkeypatch))
 
 
 def test_every_job_table_with_configure_opens_a_registered_dialog() -> None:

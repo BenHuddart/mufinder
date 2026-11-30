@@ -19,7 +19,6 @@ row menu that is in neither ``JOB_TABLES`` nor ``NOT_JOB_TABLES``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import re
 
 import pytest
@@ -37,6 +36,7 @@ from mufinder.app.workflow_table_utils import (
     REMOVE_SELECTED_TEXT,
     RUN_CLUSTER_ACTION_TEXT,
     RUN_LOCAL_ACTION_TEXT,
+    RUN_SELECTED_LOCAL_TEXT,
     selected_table_rows,
 )
 from tests.support.job_tables import (
@@ -192,7 +192,10 @@ def cases(clause: str, variants: tuple[str, ...] = ()) -> list:
                 marks.append(pytest.mark.skip(reason=f"not applicable: {reason}"))
             elif (key, name) in KNOWN_DIVERGENCES or (clause, name) in KNOWN_DIVERGENCES:
                 divergence = KNOWN_DIVERGENCES.get((key, name)) or KNOWN_DIVERGENCES[(clause, name)]
-                marks.append(pytest.mark.xfail(strict=True, reason=divergence))
+                # Only a failed assertion is the divergence; an error is a broken test.
+                marks.append(
+                    pytest.mark.xfail(strict=True, raises=AssertionError, reason=divergence)
+                )
             values = (name,) if variant is None else (name, variant)
             params.append(
                 pytest.param(
@@ -210,12 +213,8 @@ def messages(monkeypatch) -> list[tuple[str, str]]:
 
 
 @pytest.fixture
-def window(main_window) -> Iterator:
-    try:
-        yield main_window
-    finally:
-        # A shown window with a project asks to save on close.
-        main_window.hide()
+def window(shown_main_window):
+    return shown_main_window
 
 
 def _open(window, tmp_path, monkeypatch, name: str, *states: str) -> Scene:
@@ -257,9 +256,12 @@ def test_cancel_escape_or_enter_at_the_file_question_leaves_the_page_as_it_was(
     window, tmp_path, monkeypatch, name, answer
 ) -> None:
     scene = _open(window, tmp_path, monkeypatch, name, "failed", READY)
-    # A row added since the rows were last run, and so not yet stored with them.
-    scene.entry.add_rows(window, 1)
-    QApplication.processEvents()
+    if scene.entry.fixed_rows is None:
+        # A row added since the rows were last run, and so not yet stored with them.
+        rows = scene.table.rowCount()
+        scene.entry.add_rows(window, 1)
+        QApplication.processEvents()
+        assert scene.table.rowCount() == rows + 1
     asked = answer_questions(scene, monkeypatch, files=(answer,))
     trigger = start_removal(scene, [0], "Delete", monkeypatch)
     before = snapshot(scene)
@@ -284,6 +286,8 @@ def test_removing_a_running_job_cancels_it_first_and_says_so(
     said = " ".join(f"{c['text']} {c['detail']}" for c in asked.confirmations).casefold()
     assert "cancel" in said, f"the confirmation does not say the job will be cancelled: {said!r}"
     assert [(job_id, kept) for job_id, kept, _folder in scene.cancelled] == [(job.id, True)]
+    assert job.id not in scene.document.jobs
+    assert scene.jobs[1].id in scene.document.jobs
 
 
 @pytest.mark.parametrize("name", cases("every_question_before_any_change"))
@@ -336,6 +340,7 @@ def test_the_status_message_uses_the_word_of_the_button_chosen(
         # "Move files" moved the folder.
         assert "moved" in message and "archived" not in message, message
     else:
+        assert asked.confirmations, "removed without the shared confirmation"
         word = str(asked.confirmations[0]["accept_label"]).split()[0].casefold()
         assert word[:-1] in message, (word, message)
 
@@ -400,9 +405,21 @@ def test_a_menu_raised_on_a_row_outside_the_selection_acts_on_that_row(
     install_fake_menus(monkeypatch)
     select_rows(scene, [0])
 
-    assert right_click(scene, 1) is not None
+    menu = right_click(scene, 1)
 
+    assert menu is not None
     assert selected_table_rows(scene.table) == (1,)
+    if scene.entry.is_dashboard:
+        # The dashboard configures nothing: its Dismiss names the job it acts on.
+        asked = answer_questions(scene, monkeypatch, confirm=False)
+        menu_action(menu, "Dismiss").triggered.emit()
+        assert scene.jobs[1].label in str(asked.confirmations[0]["text"])
+        assert scene.jobs[0].label not in str(asked.confirmations[0]["text"])
+        return
+    answer_parameter_dialogs(monkeypatch)
+    menu_action(menu, "Configure…").triggered.emit()
+    QApplication.processEvents()
+    assert configured_rows(scene) == {1}
 
 
 @pytest.mark.parametrize("name", cases("cancel_asks_first"))
@@ -491,7 +508,9 @@ def test_a_selection_of_only_blank_rows_runs_nothing_and_says_why(
     shown = len(messages)
 
     if via == "button":
-        click(page_button(scene, "Run Selected Locally"))
+        button = page_button(scene, RUN_SELECTED_LOCAL_TEXT)
+        assert button is not None, f"{name} has no {RUN_SELECTED_LOCAL_TEXT}"
+        click(button)
     else:
         install_fake_menus(monkeypatch)
         menu = right_click(scene, 0)
@@ -572,42 +591,46 @@ def test_every_control_of_the_table_area_has_a_name(window, tmp_path, monkeypatc
 # ------------------------------------------------------------------- the registry
 
 
-def _tables_with_a_row_menu(window) -> dict[str, QAbstractItemView]:
-    """Every item view with a row menu on a page of ``window``, or in the dashboard."""
+def _tables_with_a_row_menu(window) -> list[tuple[str, int]]:
+    """``(name, C++ address)`` of every item view with a row menu on a page, or the dashboard.
 
-    from tests.app.test_accessible_names import PAGE_ROUTES
+    Every page the navigator lists is opened. A view is named ``route:accessible
+    name``; two views of one name are both listed.
+    """
 
-    found: dict[str, QAbstractItemView] = {}
-    for route in PAGE_ROUTES:
+    from tests.app.test_accessible_names import _address
+
+    found: list[tuple[str, int]] = []
+    routes = [row.route for row in window._project_navigator.rows() if row.route]
+    assert len(routes) > 10, routes
+    for route in routes:
         assert window.show_page(route)
         QApplication.processEvents()
         page = window._main_stack.currentWidget()
         for view in page.findChildren(QAbstractItemView):
             if view.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu:
-                found[f"{route}:{view.accessibleName()}"] = view
-    found["job_dashboard"] = window._job_dashboard.table
+                found.append((f"{route}:{view.accessibleName()}", _address(view)))
+    found.append(("job_dashboard", _address(window._job_dashboard.table)))
     return found
 
 
 def test_every_job_table_is_registered(window, tmp_path, monkeypatch) -> None:
+    from tests.app.test_accessible_names import _address
+
     scene = _open(window, tmp_path, monkeypatch, "pristine_relaxation", READY)
-    registered = {
-        f"{name}" if entry.is_dashboard else name: entry for name, entry in JOB_TABLES.items()
-    }
     found = _tables_with_a_row_menu(scene.window)
-    tables = {id(entry.table(scene.window)): name for name, entry in registered.items()}
+    registered = {_address(entry.table(scene.window)): name for name, entry in JOB_TABLES.items()}
+    seen = {address for _name, address in found}
 
     unregistered = sorted(
-        key for key, view in found.items() if id(view) not in tables and key not in NOT_JOB_TABLES
+        name for name, address in found if address not in registered and name not in NOT_JOB_TABLES
     )
     assert unregistered == [], "Add each new job table to JOB_TABLES in tests/support/job_tables.py"
-    assert sorted(set(NOT_JOB_TABLES) - set(found)) == [], "Remove tables that are gone"
-    assert (
-        sorted(
-            set(tables.values())
-            - {tables[id(view)] for view in found.values() if id(view) in tables}
-        )
-        == []
+    assert sorted(set(NOT_JOB_TABLES) - {name for name, _address in found}) == [], (
+        "Remove tables that are gone from NOT_JOB_TABLES"
+    )
+    assert sorted(name for address, name in registered.items() if address not in seen) == [], (
+        "These registered tables are not on their page with a row menu"
     )
 
 
@@ -642,4 +665,11 @@ def test_every_exception_names_a_table_and_a_clause() -> None:
         assert name in JOB_TABLES, name
         assert clause.split(":")[0] in CLAUSES, clause
     for (clause, name), reason in KNOWN_DIVERGENCES.items():
-        assert reason.strip() and clause not in JOB_TABLES[name].not_applicable, (clause, name)
+        not_applicable = JOB_TABLES[name].not_applicable
+        assert reason.strip(), (clause, name)
+        # A clause that does not apply is skipped, so a divergence under it would never run.
+        assert clause not in not_applicable and clause.split(":")[0] not in not_applicable, (
+            clause,
+            name,
+        )
+        assert not any(key.startswith(f"{clause}:") for key in not_applicable), (clause, name)
