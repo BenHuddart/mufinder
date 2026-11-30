@@ -414,6 +414,7 @@ class ParameterDialog(QDialog):
         else:
             self._task_display = QLineEdit(self._task)
             self._task_display.setReadOnly(True)
+            self._task_display.setAccessibleName("Task")
             task_row.addWidget(self._task_display, 1)
             task_control = self._task_display
         root.addLayout(task_row)
@@ -422,6 +423,7 @@ class ParameterDialog(QDialog):
         search_row.addWidget(QLabel("Search"))
         self._search_input = QLineEdit(self)
         self._search_input.setPlaceholderText("Filter by name, alias, description, or category")
+        self._search_input.setAccessibleName("Search")
         # The search only hides rows; every parameter stays in the dialog's
         # state, so hidden values are still collected and validated.
         self._search_input.textChanged.connect(lambda *_: self._apply_search_filter())
