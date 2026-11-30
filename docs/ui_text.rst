@@ -60,9 +60,9 @@ Actions and confirmations
   action's word: it says what it does and stays the default and the Escape
   choice. A prompt that only cancels jobs uses ``Don't cancel``
   (``DONT_CANCEL_TEXT`` in ``mufinder.app.workflow_table_utils``), which holds
-  whether the jobs are queued, running or retrieving; pass it to
-  ``confirm_destructive`` and, for a row control's three-way prompt, as
-  ``cancel_label`` to ``resolve_target_keys``. A prompt that cancels something
+  whatever an active job is doing; pass it to ``confirm_destructive`` and, for
+  a row control's three-way prompt, as ``cancel_label`` to
+  ``resolve_target_keys``. A prompt that cancels something
   else, or cancels and dismisses together, names what its safe button keeps
   (``Keep generating``, ``Keep them``). A prompt whose action is not a
   cancellation keeps ``Cancel``.

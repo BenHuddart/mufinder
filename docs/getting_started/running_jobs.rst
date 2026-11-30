@@ -641,7 +641,7 @@ For ``Cancel`` the prompt asks ``Cancel all 2 selected jobs?`` with the buttons
 ``All 2 selected jobs``, ``This job only`` and ``Don't cancel``; a single job
 asks ``Cancel job 'name'?`` with ``Cancel job`` and ``Don't cancel``. ``Don't
 cancel`` is the default button and the Escape choice, and leaves every job as
-it was, queued or running.
+it was, whatever it is doing.
 
 Using the dashboard from the keyboard
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
