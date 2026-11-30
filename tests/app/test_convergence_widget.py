@@ -9,6 +9,7 @@ import pytest
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -812,6 +813,72 @@ def test_convergence_widget_ready_rows_lock_cutoff_editing(qapp) -> None:
 
     widget.set_runtime_states({300.0: SweepPointRunState(status="queued")})
     assert not bool(cutoff_item.flags() & Qt.ItemFlag.ItemIsEditable)
+
+
+@pytest.mark.parametrize("status", ["failed", "stopped", "cancelled", "defined"])
+def test_a_cutoff_whose_row_holds_a_job_that_has_not_run_is_locked_and_says_why(
+    qapp, status: str
+) -> None:
+    widget = CutoffConvergenceWidget()
+    widget._add_row(300.0)
+    widget._add_row(400.0)
+    item = widget._table.item(0, widget._KEY_COLUMN)
+
+    widget.set_runtime_states(
+        {
+            300.0: SweepPointRunState(status=status, job_id=uuid4()),
+            400.0: SweepPointRunState(status="ready"),
+        }
+    )
+
+    assert not item.flags() & Qt.ItemFlag.ItemIsEditable
+    assert item.toolTip() == (
+        "Cutoff value is locked once this row has a job.\n"
+        "To change it, remove the row and add the value again."
+    )
+    widget._table.editItem(item)
+    assert widget._table.state() != QAbstractItemView.State.EditingState
+    # Its parameters stay editable, so it can run again with others.
+    button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
+    assert not button.toolTip().startswith("Inspect")
+    # A row without a job stays editable.
+    assert widget._table.item(1, widget._KEY_COLUMN).flags() & Qt.ItemFlag.ItemIsEditable
+
+
+@pytest.mark.parametrize(
+    "status", ["defined", "queued", "running", "completed", "failed", "cancelled"]
+)
+def test_a_row_edited_to_the_value_of_a_lower_row_with_a_job_is_the_repeat(
+    qapp, status: str
+) -> None:
+    widget = CutoffConvergenceWidget()
+    widget._add_row(300.0)
+    widget._add_row(800.0)
+    widget.set_runtime_states({800.0: SweepPointRunState(status=status, job_id=uuid4())})
+
+    widget._table.item(0, widget._KEY_COLUMN).setText("800")
+
+    editable = Qt.ItemFlag.ItemIsEditable
+    assert widget._table.item(1, widget._STATUS_COLUMN).text() == status
+    assert not widget._table.item(1, widget._KEY_COLUMN).flags() & editable
+    assert widget._table.item(0, widget._STATUS_COLUMN).text() != status
+    assert widget._table.item(0, widget._KEY_COLUMN).flags() & editable
+    assert widget._repeat_rows() == frozenset({0})
+
+
+def test_only_the_first_row_of_an_out_of_range_value_with_a_job_is_locked(qapp) -> None:
+    widget = CutoffConvergenceWidget()
+    widget._add_row(300.0)
+    widget._add_row(400.0)
+    widget.set_runtime_states({20000.0: SweepPointRunState(status="failed", job_id=uuid4())})
+
+    widget._table.item(0, widget._KEY_COLUMN).setText("20000")
+    widget._table.item(1, widget._KEY_COLUMN).setText("20000")
+
+    editable = Qt.ItemFlag.ItemIsEditable
+    assert not widget._table.item(0, widget._KEY_COLUMN).flags() & editable
+    # The second row is a repeat with no job of its own, so it can be corrected.
+    assert widget._table.item(1, widget._KEY_COLUMN).flags() & editable
 
 
 def test_convergence_widget_runtime_columns_use_higher_precision(qapp) -> None:

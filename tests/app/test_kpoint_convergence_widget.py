@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtGui import QAccessible
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -1046,6 +1049,34 @@ def test_kpoint_widget_locks_a_queued_grid_and_says_why(qapp) -> None:
     assert not bool(item.flags() & Qt.ItemFlag.ItemIsEditable)
     assert item.toolTip().startswith("K-point grid is locked")
     assert widget._examine_button.toolTip().startswith("Need at least two completed grids")
+
+
+@pytest.mark.parametrize("status", ["failed", "stopped", "cancelled", "defined"])
+def test_a_grid_whose_row_holds_a_job_that_has_not_run_is_locked_and_says_why(
+    qapp, status: str
+) -> None:
+    widget = KPointConvergenceWidget()
+    widget._add_row((2, 2, 2))
+    widget._add_row((3, 3, 3))
+    item = widget._table.item(0, widget._KEY_COLUMN)
+
+    widget.set_runtime_states(
+        {
+            (2, 2, 2): SweepPointRunState(status=status, job_id=uuid4()),
+            (3, 3, 3): SweepPointRunState(status="ready"),
+        }
+    )
+
+    assert not item.flags() & Qt.ItemFlag.ItemIsEditable
+    assert item.toolTip() == (
+        "K-point grid is locked once this row has a job.\n"
+        "To change it, remove the row and add the grid again."
+    )
+    widget._table.editItem(item)
+    assert widget._table.state() != QAbstractItemView.State.EditingState
+    button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
+    assert not button.toolTip().startswith("Inspect")
+    assert widget._table.item(1, widget._KEY_COLUMN).flags() & Qt.ItemFlag.ItemIsEditable
 
 
 def test_kpoint_widget_restores_a_configured_grid_missing_from_the_grid_list(qapp) -> None:

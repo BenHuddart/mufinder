@@ -32,8 +32,10 @@ from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
+from mufinder.services.convergence_sweeps import drop_convergence_sweep
 from mufinder.services.job_file_cleanup import JobFileCleanup
 
+from tests.support.controllers import accept_submission
 from tests.support.convergence_sweeps import SweepPage, click_remove, finish_sweep, sweep_page
 from tests.support.jobs import set_job_state
 from tests.support.main_window import open_project_with_host
@@ -784,6 +786,244 @@ def test_remove_sweep_with_a_job_mapping_removes_a_job_a_legacy_sweep_finds_by_n
     assert twin.id not in window._document.jobs
     assert all(job.id in window._document.jobs for job in jobs.values())
     assert page.controller.active_definition() is legacy
+
+
+# -- A job another listed sweep also shows --------------------------------------------
+
+
+def _sweep_sharing_a_job(
+    window: MainWindow, tmp_path: Path, kind: str
+) -> tuple[SweepPage, dict, Any, Any]:
+    """A finished sweep on show whose first row's job a second listed sweep also binds.
+
+    As a project an older build left can hold. Returns the page, the jobs of the
+    sweep on show by value, its definition and the other sweep's.
+    """
+
+    page, jobs = _finished_page(window, tmp_path, kind)
+    controller = page.controller
+    first = page.finished[0]
+    shown = controller.active_definition()
+    controller.add_sweep("other", page.view.shown_rows_state())
+    page.view.configure_requested.emit(page.view.build_config())
+    other = controller.active_definition()
+    other.parameters[controller.mapping_name] = {controller.mapping_key(first): str(jobs[first].id)}
+    controller.show_sweep(shown.id)
+    window._refresh_jobs_table()
+    controller.refresh_view()
+    assert controller.active_definition() is shown
+    return page, jobs, shown, other
+
+
+#: The status bar's note on jobs a removal leaves to another listed sweep.
+KEPT_FOR_ANOTHER_SWEEP = "kept {count} another sweep also shows"
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_removing_a_row_whose_job_another_sweep_shows_leaves_the_job_to_it(
+    main_window, tmp_path, kind: str, answered_choices, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    document = window._document
+    controller = page.controller
+    first, second, third = page.finished
+    folder = _job_folder(window, page, jobs[first])
+
+    click_remove(page, first)
+
+    # The job, its records and its files stay with the other sweep; nothing is asked.
+    assert jobs[first].id in document.jobs
+    assert other.parameters[controller.mapping_name] == {
+        controller.mapping_key(first): str(jobs[first].id)
+    }
+    assert (folder / f"{jobs[first].label}.castep").exists()
+    assert answered_choices == []
+    assert confirmed_destructive_actions[-1]["detail"] == (
+        "1 job another sweep also shows stays in the project."
+    )
+    assert window.statusBar().currentMessage() == (
+        f"{WORDING[kind]['removed']}; " + KEPT_FOR_ANOTHER_SWEEP.format(count="1 job")
+    )
+    # The row leaves the sweep on show, value and binding both.
+    assert _listed(page) == [second, third]
+    assert controller.mapping_key(first) not in shown.parameters[controller.mapping_name]
+    assert [
+        controller.key_codec.coerce(raw)
+        for raw in shown.parameters["configuration"]["sweep_values"]
+    ] == [second, third]
+    # The other sweep still shows it.
+    controller.show_sweep(other.id)
+    assert controller.build_states()[first].job_id == jobs[first].id
+
+    window._project_service.save_project(document)
+    reopened = window._project_service.load_project(document.project_root)
+    assert jobs[first].id in reopened.jobs
+    assert reopened.calculations[other.id].parameters[controller.mapping_name] == {
+        controller.mapping_key(first): str(jobs[first].id)
+    }
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_running_job_another_sweep_shows_is_not_cancelled_when_its_row_goes(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, _shown, _other = _sweep_sharing_a_job(window, tmp_path, kind)
+    first = page.finished[0]
+    cancelled = _run(window, page, jobs, (first,), monkeypatch)
+
+    click_remove(page, first)
+
+    assert confirmed_destructive_actions[-1]["detail"] == (
+        "1 job another sweep also shows stays in the project."
+    )
+    assert cancelled == []
+    assert jobs[first].status == JobStatus.ACTIVE
+    assert jobs[first].id in window._document.jobs
+    assert _listed(page) == list(page.finished[1:])
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_selection_removes_its_own_jobs_and_leaves_the_one_another_sweep_shows(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, _shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    first, second, third = page.finished
+    folders = {key: _job_folder(window, page, jobs[key]) for key in (first, second)}
+    asked = _answer(monkeypatch, "delete")
+
+    _press_delete_on(window, page, (first, second))
+
+    assert confirmed_destructive_actions[-1]["detail"] == (
+        f"1 {'cutoff' if kind == 'cutoff' else 'grid'} already has a submitted job. "
+        "1 job another sweep also shows stays in the project."
+    )
+    # Only the row's own job's files are asked about.
+    assert len(asked) == 1 and folders[second].name in str(asked[0]["text"])
+    assert jobs[first].id in window._document.jobs
+    assert (folders[first] / f"{jobs[first].label}.castep").exists()
+    assert jobs[second].id not in window._document.jobs
+    assert not folders[second].exists()
+    assert _listed(page) == [third]
+    assert jobs[first] in page.controller.sweep_jobs(other)
+    assert window.statusBar().currentMessage() == (
+        f"Removed 2 {WORDING[kind]['removed'].split(' ', 2)[2].replace('entry', 'entries')}; "
+        + KEPT_FOR_ANOTHER_SWEEP.format(count="1 job")
+        + "; deleted 1 folder"
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_rows_whose_job_another_sweep_shows_are_confirmed_from_a_rows_remove_button(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, _shown, _other = _sweep_sharing_a_job(window, tmp_path, kind)
+    view = page.view
+    table = view._table
+    rows = view._rows_for_keys(tuple(page.finished[:2]))
+    monkeypatch.setattr(
+        selection_snapshot, "ask_selection_scope", lambda *_a, **_k: SelectionScope.ALL_SELECTED
+    )
+    _answer(monkeypatch, "delete")
+    assert window.show_page(f"convergence_{kind}")
+    try:
+        open_and_take_focus(window)
+        select_table_rows(table, rows)
+        QTest.mouseClick(table.cellWidget(rows[0], view._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
+        QApplication.processEvents()
+    finally:
+        window.hide()
+
+    # The three-way question does not say a job stays, so the removal is confirmed again.
+    assert [prompt["detail"] for prompt in confirmed_destructive_actions][-1].endswith(
+        "1 job another sweep also shows stays in the project."
+    )
+    assert jobs[page.finished[0]].id in window._document.jobs
+    assert _listed(page) == [page.finished[2]]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_job_only_an_unlisted_older_sweep_binds_still_goes_with_its_row(
+    main_window, tmp_path, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, _shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    first = page.finished[0]
+    # The other sweep is an older configuration the page no longer lists.
+    drop_convergence_sweep(window._document, page.controller.stage, other.id)
+    page.controller.refresh_view()
+
+    click_remove(page, first)
+
+    assert "another sweep" not in confirmed_destructive_actions[-1]["detail"]
+    assert jobs[first].id not in window._document.jobs
+    assert window.statusBar().currentMessage() == WORDING[kind]["removed"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_remove_sweep_says_a_job_another_sweep_shows_stays(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    _answer(monkeypatch, "delete_all")
+    index = page.controller.listed_sweeps().index(shown)
+    menu = page.view.sweep_tab_menu(index)
+    (remove,) = [action for action in menu.actions() if action.text() == "Remove Sweep"]
+
+    remove.trigger()
+
+    assert confirmed_destructive_actions[-1]["detail"] == (
+        "It holds 3 jobs. 1 job another sweep also shows stays in the project."
+    )
+    assert shown.id not in window._document.calculations
+    assert jobs[page.finished[0]].id in window._document.jobs
+    assert window.statusBar().currentMessage() == (
+        "Removed sweep 'sweep'; " + KEPT_FOR_ANOTHER_SWEEP.format(count="1 job")
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_value_added_again_never_writes_into_the_folder_of_the_job_it_left(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The job stays with the other listed sweep, whatever an unlisted older one binds."""
+
+    window = main_window
+    page, jobs, shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    controller = page.controller
+    first = page.finished[0]
+    # An older configuration the page no longer lists binds the job too.
+    controller.add_sweep("older", page.view.shown_rows_state())
+    page.view.configure_requested.emit(page.view.build_config())
+    older = controller.active_definition()
+    older.parameters[controller.mapping_name] = {controller.mapping_key(first): str(jobs[first].id)}
+    drop_convergence_sweep(window._document, controller.stage, older.id)
+    controller.show_sweep(shown.id)
+    folder = _job_folder(window, page, jobs[first])
+    click_remove(page, first)
+    assert jobs[first].id in window._document.jobs
+
+    monkeypatch.setattr(page.view, "prompt_new_key", lambda: first)
+    page.view._add_button.click()
+    (row,) = page.view._rows_for_keys((first,))
+    page.view._table.clearSelection()
+    page.view._table.selectRow(row)
+    given: list[Job] = []
+    monkeypatch.setattr(
+        window._jobs,
+        "submit_jobs_locally",
+        lambda run, **kwargs: given.extend(run) or accept_submission(run, kwargs),
+    )
+    page.view._run_local_button.click()
+
+    (new_job,) = given
+    assert new_job.id != jobs[first].id
+    assert new_job.label != jobs[first].label
+    assert (folder / f"{jobs[first].label}.castep").read_text(encoding="utf-8") == "done"
 
 
 # -- Several rows: every question first ---------------------------------------------

@@ -2152,9 +2152,16 @@ Controller summary
        hold no job and no folder: the row and its key go, the job and its
        files stay, nothing is cancelled, and the row's run state
        (``found_by_name``), the tab (``jobs_found_by_name``) and the status
-       bar say so. ``remove_sweep`` does the same for such a sweep, and leaves
-       a job to another listed sweep only when that sweep binds it in its job
-       mapping: a name found by a sweep without one is no claim. The
+       bar say so. ``remove_sweep`` does the same for such a sweep. A job
+       another listed sweep binds in its job mapping (``jobs_other_sweeps_show``;
+       a name found by a sweep without one is no claim, and a sweep no list
+       names claims nothing) is left to that sweep by ``remove_sweep`` and by
+       a row removal alike (``leaves_job``): the row's clean-up item holds no
+       job and no folder, nothing is cancelled, and the row's run state
+       (``shown_by_another_sweep``), the tab (``shared_job_count``), the
+       confirmations and the status bar say so. Such a job is never one of a
+       row's own jobs (``jobs_for_removed_rows``), so a value added again
+       never takes its folder. The
        ``row_noun`` and ``removed_entry_noun`` attributes word the file
        question, the failure warning and the status reported through the
        ``report_cleanup_outcome`` dep. No ``build_result``: the convergence metrics come from the primary
@@ -2217,12 +2224,22 @@ Controller summary
        its name. A cell change moves a sweep with no job to the new cell. A
        new sweep is registered (``register_sweep``, through the
        ``register_configured_definition`` hook) and listed when the stage has
-       none, when the one on show was written before job mappings, or when its
-       cell changed after it ran; its name is the page's prefix made unique,
-       which the page's field then shows. A sweep started by a cell change
-       takes the page's configuration without the parameters the old sweep's
-       rows ran with (the widget's ``build_config(ran_with=False)``): each row's
-       own values, else the current defaults. ``write_held_records`` writes a
+       none or when the one on show was written before job mappings; its name
+       is the page's prefix made unique, which the page's field then shows. A
+       sweep that holds a job (one written before job mappings, when its rows
+       find one by name) on a cell no longer available (``cell_unavailable``:
+       after a change of host, or when its saved supercell stops resolving, its
+       cell resolves to another input structure or mode; the supercell's source
+       workflow is provenance and not compared) stores nothing, and
+       ``pre_submit_check`` refuses its submission with a warning, so the run
+       buttons, the row menu and the Job Dashboard's ``Resubmit…`` all refuse
+       it; ``refresh_simulation_cell`` puts the same text on the selector's
+       warning line. When the page's Run starts a new sweep in place of one
+       written before job mappings that holds a job in another context (its
+       output folder), the new one takes the page's configuration without the
+       parameters the old rows ran with (the widget's
+       ``build_config(ran_with=False)``): each row's own values, else the
+       current defaults. ``write_held_records`` writes a
        rebuilt "Configured …" record once a submission is accepted when the
        definition's last ``configure_*`` record does not hold its current
        configuration. The job dashboard and journal refresh through the

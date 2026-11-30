@@ -858,10 +858,14 @@ def test_a_failed_row_with_new_parameters_runs_again_in_its_own_job_and_folder(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_run_after_the_host_changed_starts_a_second_sweep_and_keeps_the_first(
-    main_window, tmp_path, kind: str
+def test_a_configuration_sent_after_the_host_changed_is_not_stored(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """The selector is locked once the sweep ran; a new host is still another cell."""
+    """The selector is locked once the sweep ran; a new host is still another cell.
+
+    Run refuses such a sweep at its submission, which says why; the configuration
+    it sends first stores nothing.
+    """
 
     window = main_window
     page, jobs = _finished_page(window, tmp_path, kind)
@@ -869,19 +873,24 @@ def test_a_run_after_the_host_changed_starts_a_second_sweep_and_keeps_the_first(
     first = controller.active_definition()
     saved = to_jsonable(first)
     document = window._document
-    host = change_host(window)
+    calculations = len(document.calculations)
+    change_host(window)
+    _add(page, monkeypatch, page.extra)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda _parent, title, *_a, **_k: warnings.append(title)
+    )
 
     page.view.configure_requested.emit(page.view.build_config())
 
-    second = controller.active_definition()
-    assert second is not first
-    assert second.input_structure_ids == [host.id]
+    assert controller.active_definition() is first
     assert to_jsonable(first) == saved
-    assert convergence_sweep_ids(document, controller.stage) == [first.id, second.id]
-    assert second.parameters["configuration"]["name_prefix"] == "sweep 2"
-    assert page.view._name_prefix_text() == "sweep 2"
-    assert {state.status for state in controller.build_states().values()} == {"ready"}
+    assert len(document.calculations) == calculations
+    assert convergence_sweep_ids(document, controller.stage) == [first.id]
     assert all(job.id in document.jobs for job in jobs.values())
+    assert warnings == []
+    assert not controller.pre_submit_check([page.extra])
+    assert warnings == ["Simulation cell not available"]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -1008,35 +1017,3 @@ def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(
     assert given
     assert not {job.label for job in jobs.values()} & {job.label for job in given}
     assert (folder / f"{jobs[first].label}.castep").read_text(encoding="utf-8") == "first sweep"
-
-
-def test_a_sweep_started_by_a_host_change_takes_the_current_defaults(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The finished rows keep what they ran with; the new sweep's rows start from today's defaults."""
-
-    window = main_window
-    page, _jobs = _finished_page(window, tmp_path, "kpoint")
-    controller = page.controller
-    first = controller.active_definition()
-    saved = to_jsonable(first)
-    configured = page.finished[1]
-    page.view._set_parameter_values(configured, {"max_scf_cycles": 77}, set())
-    document = window._document
-    document.project.recommended_cutoff_energy = 777.0
-    window._refresh_convergence_project_defaults()
-    change_host(window)
-
-    page.view.configure_requested.emit(page.view.build_config())
-
-    second = controller.active_definition()
-    assert second is not first
-    assert to_jsonable(first) == saved
-    config = deserialize_convergence_config(second.parameters["configuration"])
-    for key in page.finished:
-        if key != configured:
-            params = sweep_point_params(config, key)
-            assert float(params["cut_off_energy"].value) == 777.0
-    # A row the user configured keeps the user's values.
-    expected = page.view._sanitize({"max_scf_cycles": 77})
-    assert sweep_point_params(config, configured)["max_scf_cycles"] == expected["max_scf_cycles"]

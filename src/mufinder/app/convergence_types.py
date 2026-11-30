@@ -260,6 +260,9 @@ class SweepPointRunState:
     #: Whether the row's job was found by its name alone, in a sweep written before
     #: job mappings; removing the row leaves such a job in the project.
     found_by_name: bool = False
+    #: Whether another listed sweep also shows the row's job; removing the row
+    #: leaves the job, its records and its files to that sweep.
+    shown_by_another_sweep: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,3 +284,6 @@ class SweepTab:
     job_count: int = 0
     active_job_count: int = 0
     jobs_found_by_name: bool = False
+    #: How many of its jobs another listed sweep also shows; removing the sweep
+    #: leaves them to that sweep.
+    shared_job_count: int = 0

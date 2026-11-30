@@ -223,7 +223,10 @@ Compatibility ledger
        cutoff by its ``job_labels`` entry, a grid by its job name under the
        configured prefix, the newest job with that label winning. Such a
        definition is never converted to a mapping, and a Run while it is on
-       show starts a new sweep instead. Removing one of its rows drops the
+       show starts a new sweep instead. When its rows find jobs by name and
+       its cell is no longer available (a change of host, a saved supercell
+       that stopped resolving), every run of it is refused, as for any sweep
+       that holds a job; with no job found it is not. Removing one of its rows drops the
        value (and its ``job_labels`` entry) and leaves the job the label found,
        with its files, in the project, since the label may find another
        sweep's job; removing the sweep does the same for each of its rows.

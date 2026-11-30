@@ -186,6 +186,10 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
         "Cutoff value is locked once this row has been queued for execution or has entered "
         "execution history."
     )
+    _HELD_KEY_TOOLTIP = (
+        "Cutoff value is locked once this row has a job.\n"
+        "To change it, remove the row and add the value again."
+    )
     _REMOVE_ROW_TOOLTIP = "Remove this cutoff"
     _ROW_NOUN = "Cutoff"
     _CONFIGURE_NOUN = "cutoff"
