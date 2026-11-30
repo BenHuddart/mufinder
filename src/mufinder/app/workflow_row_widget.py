@@ -136,6 +136,13 @@ class RowEntry:
     label: str
 
 
+@dataclass
+class _AnnouncedRemoval:
+    """A removal ``remove_requested`` is announcing; ``kept`` once a handler keeps its rows."""
+
+    kept: bool = False
+
+
 class RowTableWidget(QWidget):
     """Base for a workflow widget that stages one labelled job per table row.
 
@@ -211,6 +218,9 @@ class RowTableWidget(QWidget):
         self.job_files_menu = JobFilesMenu()
         self._restoring_form_state = False
         self._suppress_state_emission = False
+        #: The removal ``remove_requested`` is announcing; set only while that
+        #: signal's handlers run (see :meth:`keep_removed_rows`).
+        self._announced_removal: _AnnouncedRemoval | None = None
         self._next_row_id = 1
         self._row_parameter_values: dict[int, dict[str, object]] = {}
         self._row_added_advanced: dict[int, set[str]] = {}
@@ -1010,7 +1020,14 @@ class RowTableWidget(QWidget):
         self._remove_rows_by_id(row_ids)
 
     def _remove_rows_by_id(self, row_ids: tuple[int, ...]) -> None:
-        removed = False
+        """Remove the rows ``row_ids``, once every ``remove_requested`` handler has let it go ahead.
+
+        The rows stay in the table while the handlers run (they may ask
+        questions); a handler that calls :meth:`keep_removed_rows` keeps every
+        one of them, and the table is left untouched.
+        """
+
+        removable: list[int] = []
         removed_keys: list[str] = []
         for row_id in self._removable_row_ids(tuple(row_ids)):
             location = self._row_location_for_id(row_id)
@@ -1019,15 +1036,44 @@ class RowTableWidget(QWidget):
             table, row = location
             if self._label_at_row(row, table=table):
                 removed_keys.append(self._submission_key_at_row(row, table=table))
-            table.removeRow(row)
-            self._forget_row(row_id)
-            removed = True
-        if not removed:
+            removable.append(row_id)
+        if not removable:
             return
         if removed_keys:
-            self.remove_requested.emit(removed_keys)
+            removal = _AnnouncedRemoval()
+            previous = self._announced_removal
+            self._announced_removal = removal
+            try:
+                self.remove_requested.emit(removed_keys)
+            finally:
+                self._announced_removal = previous
+            if removal.kept:
+                return
+        for row_id in removable:
+            location = self._row_location_for_id(row_id)
+            if location is None:
+                continue
+            table, row = location
+            table.removeRow(row)
+            self._forget_row(row_id)
         self._refresh_batch_button_state()
         self._emit_state()
+
+    def keep_removed_rows(self) -> bool:
+        """Keep the rows of the removal being announced: the table stays as it is.
+
+        For a ``remove_requested`` handler whose removal does not go ahead (the
+        file question answered Cancel): no row is removed, rows never configured
+        included, and the selection, scroll position and every cell are left as
+        they were. Returns whether it did: ``False`` outside a
+        ``remove_requested`` handler.
+        """
+
+        removal = self._announced_removal
+        if removal is None:
+            return False
+        removal.kept = True
+        return True
 
     # -- Parameters ------------------------------------------------------------
 

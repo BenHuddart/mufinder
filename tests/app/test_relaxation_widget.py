@@ -50,7 +50,7 @@ from mufinder.services.structure_export import (
     RelaxedStructureExport,
 )
 from mufinder.persistence.codec import to_jsonable
-from tests.support.qt import answer_next_message_box, select_table_rows
+from tests.support.qt import answer_next_message_box, open_and_take_focus, select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -547,6 +547,76 @@ def test_relaxation_widget_delete_shortcut_removes_selected_jobs(qapp) -> None:
     assert removed == [[removed_label]]
     assert widget._table.rowCount() == 1
     assert widget._label_at_row(0) == remaining_label
+
+
+def test_a_removal_that_does_not_go_ahead_leaves_the_table_as_it_was(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    widget._table.cellWidget(1, widget._FIX_CELL_COLUMN).setChecked(True)
+    # Draft text the saved form would normalise: a cleared prefix, a padded label.
+    widget._name_prefix.setText("")
+    widget._table.item(1, widget._LABEL_COLUMN).setText(" relax_2 ")
+    before = widget.collect_state()
+    shown_while_asked: list[int] = []
+
+    def decline(_labels) -> None:
+        shown_while_asked.append(widget._table.rowCount())
+        assert widget.keep_removed_rows() is True
+
+    widget.remove_requested.connect(decline)
+    emitted: list[dict] = []
+    widget.form_state_changed.connect(emitted.append)
+    open_and_take_focus(widget)
+    widget._table.selectRow(0)
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    # The rows stay listed while the question is open, and afterwards.
+    assert shown_while_asked == [2]
+    assert widget.collect_state() == before
+    assert widget._name_prefix.text() == ""
+    assert widget._table.item(1, widget._LABEL_COLUMN).text() == " relax_2 "
+    assert emitted == []
+    assert widget._selected_keys() == [before["rows"][0]["label"]]
+    # Outside a remove_requested handler there is no removal to keep.
+    assert widget.keep_removed_rows() is False
+
+
+def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    for _ in range(40):
+        widget._add_row()
+    widget.resize(500, 400)
+    open_and_take_focus(widget)
+    vertical = widget._table.verticalScrollBar()
+    horizontal = widget._table.horizontalScrollBar()
+    assert vertical.maximum() > 10
+    assert horizontal.maximum() > 0
+    announced: list[list[str]] = []
+
+    def decline(labels) -> None:
+        announced.append(list(labels))
+        widget.keep_removed_rows()
+
+    widget.remove_requested.connect(decline)
+    widget._table.selectRow(12)
+    widget._table.setFocus()
+    qapp.processEvents()
+    # Rows 10 onwards on show, scrolled right; the first row is out of view.
+    vertical.setValue(10)
+    horizontal.setValue(horizontal.maximum())
+    qapp.processEvents()
+    positions = (vertical.value(), horizontal.value())
+    assert positions[1] > 0
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+    qapp.processEvents()
+
+    assert announced == [[widget._label_at_row(12)]]
+    assert widget._table.rowCount() == 40
+    assert (vertical.value(), horizontal.value()) == positions
 
 
 def test_relaxation_widget_backspace_shortcut_removes_selected_jobs(qapp) -> None:

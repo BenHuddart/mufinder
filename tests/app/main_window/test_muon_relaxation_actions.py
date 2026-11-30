@@ -12,8 +12,12 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from PySide6.QtCore import Qt
 
 import mufinder.app.main_window as main_window_module
+from mufinder.app import workflow_table_utils
+from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
+from tests.support.qt import answer_next_message_box
 import mufinder.services.job_artifacts as job_artifacts_module
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.charge_states import MUON_RELAXATION_CALC_TYPES
@@ -1268,7 +1272,20 @@ def test_muon_relaxation_row_parameter_edit_touches_only_its_charge_state(
     job.status = JobStatus.ENDED
     job.end_reason = EndReason.UNKNOWN
     definition.parameters["job_ids_by_label"] = {"positivemuon:Site 1": str(job.id)}
-    window._muon_relaxation_controller.restore_form_from_definition()
+    window._muon_relaxation_view.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(site.id),
+                    "label": "Site 1",
+                    "fractional_position": [0.25, 0.25, 0.25],
+                    "charge_state": row.charge_state,
+                    "parameter_values": dict(row.parameter_values),
+                }
+                for row in rows
+            ]
+        }
+    )
     assert window._muon_relaxation_controller.build_states()["positivemuon:Site 1"].job_id == job.id
 
     updated = window._muon_relaxation_controller.update_row_parameters(
@@ -1453,3 +1470,92 @@ def test_muon_relaxation_remove_row_archives_associated_files_and_job(
     assert reloaded.sites[site.id].relaxation_run_id is None
     assert reloaded.sites[site.id].status == "generated"
     window.close()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param({"click": "Cancel"}, id="cancel"),
+        pytest.param({"key": Qt.Key.Key_Escape}, id="escape"),
+        pytest.param({"key": Qt.Key.Key_Return}, id="enter"),
+    ],
+)
+def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
+    project_with_host, monkeypatch: pytest.MonkeyPatch, answer
+) -> None:
+    window, service, doc = project_with_host
+    view = window._muon_relaxation_view
+    configured = MuonSite(label="Site 1", initial_fractional_position=[0.25, 0.25, 0.25])
+    configured.status = "staged"
+    staged = MuonSite(label="Site 2", initial_fractional_position=[0.5, 0.25, 0.25])
+    staged.status = "staged"
+    doc.sites[configured.id] = configured
+    doc.sites[staged.id] = staged
+    row = MuonRelaxationRow(
+        site_id=configured.id,
+        label="Site 1",
+        initial_fractional_position=(0.25, 0.25, 0.25),
+        charge_state="positive_muon",
+        parameter_values={"geom_max_iter": 120},
+    )
+    definition = service.register_muon_relaxation_definition(
+        doc,
+        input_structure_id=doc.project.host_structure_id,
+        parameters=serialize_muon_relaxation_config(
+            main_window_module.MuonRelaxationConfig(rows=(row,))
+        ),
+        output_directory=doc.project_root / "files" / "muon_relaxation",
+    )
+    doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
+    job = service.add_job(
+        doc,
+        label="Site 1",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type("positive_muon"),
+    )
+    definition.parameters["job_ids_by_label"] = {"positivemuon:Site 1": str(job.id)}
+    definition.parameters["job_seed_names_by_label"] = {
+        "positivemuon:Site 1": "positivemuon_Site_1"
+    }
+    job_dir = (
+        doc.project_root / "files" / "muon_relaxation" / "positivemuon" / "positivemuon_Site_1"
+    )
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "positivemuon_Site_1.cell").write_text("cell", encoding="utf-8")
+    # Site 1 is configured; Site 2 is a staged row with a value but never configured.
+    view.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(configured.id),
+                    "label": "Site 1",
+                    "fractional_position": [0.25, 0.25, 0.25],
+                    "charge_state": "positive_muon",
+                    "parameter_values": {"geom_max_iter": 120},
+                },
+                {
+                    "site_id": str(staged.id),
+                    "label": "Site 2",
+                    "fractional_position": [0.5, 0.25, 0.25],
+                    "charge_state": "positive_muon",
+                    "parameter_values": {"geom_max_iter": 450},
+                },
+            ]
+        }
+    )
+    before = view.collect_state()
+    assert [state["label"] for state in before["rows"]] == ["Site 1", "Site 2"]
+    assert before["rows"][1]["parameter_values"] == {"geom_max_iter": 450}
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _real_confirm_choice)
+
+    seen = answer_next_message_box(**answer)
+    view._table.cellWidget(0, view._REMOVE_COLUMN).click()
+
+    assert seen["text"].startswith("Relaxation job 'Site 1' has associated files.")
+    assert view.collect_state() == before
+    assert doc.ui_state["muon_relaxation_form"] == before
+    assert (configured.status, staged.status) == ("staged", "staged")
+    assert (job_dir / "positivemuon_Site_1.cell").read_text(encoding="utf-8") == "cell"
+    assert job.id in doc.jobs
+    assert definition.id in doc.calculations
+    assert definition.parameters["job_ids_by_label"] == {"positivemuon:Site 1": str(job.id)}
