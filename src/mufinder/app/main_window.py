@@ -3012,8 +3012,9 @@ class MainWindow(QMainWindow):
         key_matches = controller.row_key_matcher(labels)
         should_autosave = self._relaxation_removal_touches_project_files(definitions, key_matches)
         if not self._cleanup_relaxation_rows(controller.jobs_for_removed_rows(labels)):
-            # The form's own state-changed signal stores it in ui_state and refreshes the rows.
+            # Every row stays; the refresh shows a job an earlier answer took away.
             self._pristine_relaxation_view.keep_removed_rows()
+            controller.refresh_view()
             return
         controller.remove_rows(labels)
         controller.refresh_view()
@@ -3032,8 +3033,9 @@ class MainWindow(QMainWindow):
         removed_site_ids = controller.site_ids_for_removed_rows(definitions, labels)
         should_autosave = self._relaxation_removal_touches_project_files(definitions, key_matches)
         if not self._cleanup_relaxation_rows(controller.jobs_for_removed_rows(labels)):
-            # The form's own state-changed signal stores it in ui_state and refreshes the rows.
+            # Every row stays; the refresh shows a job an earlier answer took away.
             self._muon_relaxation_view.keep_removed_rows()
+            self._refresh_muon_relaxation_rows()
             return
         controller.remove_rows(labels)
         controller.remove_labels_from_form_state(labels)

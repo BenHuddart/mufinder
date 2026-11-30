@@ -1481,10 +1481,10 @@ per charge state).
 The base owns the table and the shared cells (label, supercell, status,
 Configure, remove), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
-confirmation (a ``remove_requested`` handler whose removal does not go ahead, such as
-Cancel at the file question, calls ``keep_removed_rows`` to put the table back as it was:
-every row with its values, rows never configured included, and the selection and scroll
-position), the parameter dialog, runtime refresh and the locked-row rule,
+confirmation (the rows stay in the table while the ``remove_requested`` handlers run; one
+whose removal does not go ahead, such as Cancel at the file question, calls
+``keep_removed_rows`` and the table is left exactly as it was, rows never configured
+included), the parameter dialog, runtime refresh and the locked-row rule,
 config validation (empty and duplicate labels, then each row's parameters)
 and submission, the form-state plumbing (``_restoring_form`` clears the rows,
 re-normalises them afterwards and emits the restored state once) and the page

@@ -12,6 +12,7 @@ from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_ch
 from mufinder.services.project_service import ProjectService
 
 from tests.support.energy_barriers import add_band, seed_energy_barriers_document
+from tests.support.main_window import select_route
 from tests.support.qt import answer_next_message_box
 
 
@@ -36,9 +37,12 @@ def test_cancelling_the_file_question_keeps_a_path_not_yet_configured(
     configuration["sources"] = configuration["sources"][:1]
     job, _result = add_band(service, doc)
     definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
-    window._document = doc
-    window._ensure_energy_barriers_view()
-    window._refresh_energy_barriers_view()
+    service.save_project(doc)
+    assert window.open_project(doc.project_root)
+    doc = window._document
+    definition = doc.calculations[definition.id]
+    job = doc.jobs[job.id]
+    select_route(window, "energy_barriers")
     job_dir = window._job_output_directory(job)
     assert job_dir is not None
     job_dir.mkdir(parents=True, exist_ok=True)
