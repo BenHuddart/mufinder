@@ -406,10 +406,20 @@ def test_every_parameter_dialog_names_every_control(main_window, qapp, name) -> 
 
 
 def test_the_parameter_dialog_census_counts_an_added_parameter_and_the_changes_table(
-    main_window,
+    main_window, qapp
 ) -> None:
     added = PARAMETER_DIALOGS["Cut-off convergence (added parameter)"](main_window)
     changed = PARAMETER_DIALOGS["Continue relaxation"](main_window)
-
-    assert added.advanced_names()
-    assert not changed._diff_table.isHidden()
+    added.show()
+    changed.show()
+    qapp.processEvents()
+    try:
+        assert [
+            widget.accessibleName()
+            for widget in _counted_controls(added)
+            if widget.accessibleName().startswith("Remove ")
+        ] != []
+        assert changed._diff_table in list(_counted_controls(changed))
+    finally:
+        added.close()
+        changed.close()
