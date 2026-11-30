@@ -1538,13 +1538,14 @@ def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
                     "label": "Site 2",
                     "fractional_position": [0.5, 0.25, 0.25],
                     "charge_state": "positive_muon",
-                    "parameter_values": {"geom_max_iter": 300},
+                    "parameter_values": {"geom_max_iter": 450},
                 },
             ]
         }
     )
     before = view.collect_state()
     assert [state["label"] for state in before["rows"]] == ["Site 1", "Site 2"]
+    assert before["rows"][1]["parameter_values"] == {"geom_max_iter": 450}
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", _real_confirm_choice)
 
     seen = answer_next_message_box(**answer)

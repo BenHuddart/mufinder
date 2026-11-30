@@ -492,7 +492,14 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                     continue
                 charge_state = str(entry.get("charge_state", POSITIVE_MUON_CHARGE_STATE))
                 table = self._table_for_charge_state(charge_state)
-                label = str(entry.get("label", "")).strip() or f"site_{table.rowCount() + 1}"
+                # A stored label is kept as it is, blank included; only a row
+                # stored without one is named.
+                stored_label = entry.get("label")
+                label = (
+                    f"site_{table.rowCount() + 1}"
+                    if stored_label is None
+                    else str(stored_label).strip()
+                )
                 row_id = self._new_site_row_id(
                     site_id=site_id,
                     fractional=(float(fractional[0]), float(fractional[1]), float(fractional[2])),

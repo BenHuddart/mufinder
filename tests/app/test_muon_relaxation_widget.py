@@ -552,6 +552,47 @@ def test_muon_relaxation_widget_runtime_states_are_charge_aware(qapp) -> None:
     assert muonium_table.item(0, widget._FINAL_FX_COLUMN).text() == "0.400"
 
 
+def test_a_removal_that_does_not_go_ahead_keeps_a_blank_label_blank(qapp) -> None:
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": "site_2",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                },
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Site B",
+                    "fractional_position": [0.4, 0.5, 0.6],
+                    "charge_state": "positive_muon",
+                },
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Site C",
+                    "fractional_position": [0.7, 0.8, 0.9],
+                    "charge_state": "positive_muon",
+                },
+            ]
+        }
+    )
+    # The user clears the third row's label while it is still a draft.
+    widget._table.item(2, widget._LABEL_COLUMN).setText("")
+    before = widget.collect_state()
+    assert [row["label"] for row in before["rows"]] == ["site_2", "Site B", ""]
+    widget.remove_requested.connect(lambda _labels: widget.keep_removed_rows())
+    widget.show()
+    widget._table.selectRow(0)
+    widget._table.setFocus()
+    qapp.processEvents()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    assert widget.collect_state() == before
+
+
 def test_muon_relaxation_widget_submits_charge_qualified_selection(qapp) -> None:
     site_id = uuid4()
     widget = MuonRelaxationWidget()

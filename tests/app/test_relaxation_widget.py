@@ -557,15 +557,46 @@ def test_a_removal_that_does_not_go_ahead_puts_every_row_back(qapp) -> None:
     before = widget.collect_state()
     kept: list[bool] = []
     widget.remove_requested.connect(lambda _labels: kept.append(widget.keep_removed_rows()))
-
+    emitted: list[dict] = []
+    widget.form_state_changed.connect(emitted.append)
+    widget.show()
     widget._table.selectRow(0)
-    widget._delete_shortcut.activated.emit()
+    widget._table.setFocus()
+    qapp.processEvents()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
 
     assert kept == [True]
     assert widget.collect_state() == before
+    # The page hears of the form once, as it was, and the selection is back.
+    assert emitted == [before]
+    assert widget._selected_keys() == [before["rows"][0]["label"]]
     # Outside a remove_requested handler there is no removal to undo.
     assert widget.keep_removed_rows() is False
     assert widget.collect_state() == before
+
+
+def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    for _ in range(40):
+        widget._add_row()
+    widget.resize(900, 400)
+    widget.show()
+    qapp.processEvents()
+    scroll_bar = widget._table.verticalScrollBar()
+    assert scroll_bar.maximum() > 0
+    scroll_bar.setValue(scroll_bar.maximum())
+    position = scroll_bar.value()
+    widget.remove_requested.connect(lambda _labels: widget.keep_removed_rows())
+
+    widget._table.selectRow(widget._table.rowCount() - 1)
+    widget._table.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+    qapp.processEvents()
+
+    assert widget._table.rowCount() == 40
+    assert scroll_bar.value() == position
 
 
 def test_relaxation_widget_backspace_shortcut_removes_selected_jobs(qapp) -> None:
