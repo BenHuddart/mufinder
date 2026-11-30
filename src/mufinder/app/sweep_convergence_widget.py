@@ -1079,7 +1079,23 @@ class SweepConvergenceWidget(QWidget):
             drop=STRUCTURE_CONTROLLED_CELL_KEYWORDS,
         )
 
-    def _effective_params_for_key(self, key: Any) -> dict[str, Any]:
+    def _effective_params_for_key(self, key: Any, *, ran_with: bool = True) -> dict[str, Any]:
+        """Return the parameters row ``key`` runs with.
+
+        A running or completed row keeps those its job ran with, which the
+        runtime state carries from the sweep's stored configuration, whatever
+        the defaults or the row's own values say now, unless ``ran_with`` is
+        false. Any other row takes its own values, or the defaults.
+        """
+
+        runtime = self._runtime_states.get(key)
+        if (
+            ran_with
+            and runtime is not None
+            and runtime.parameters is not None
+            and workflow_row_is_locked(runtime.status.strip().lower())
+        ):
+            return self._sanitize(runtime.parameters)
         values = self._parameter_values.get(key)
         return dict(self._default_params) if values is None else dict(values)
 
@@ -1339,7 +1355,7 @@ class SweepConvergenceWidget(QWidget):
 
     # -- Config and submission ---------------------------------------------------
 
-    def build_config(self) -> ConvergenceConfig | None:
+    def build_config(self, *, ran_with: bool = True) -> ConvergenceConfig | None:
         try:
             keys = self._collect_keys()
         except ValueError:
@@ -1352,7 +1368,7 @@ class SweepConvergenceWidget(QWidget):
             QMessageBox.warning(self, *self._DUPLICATE_KEYS_MESSAGE)
             return None
 
-        effective = {key: self._effective_params_for_key(key) for key in keys}
+        effective = {key: self._effective_params_for_key(key, ran_with=ran_with) for key in keys}
         for key, values in effective.items():
             task = str(values.get("task", infer_task(self._WORKFLOW_STAGE)))
             errors = validate_gui_values(values, self._specs_by_name, task=task)
@@ -1396,6 +1412,12 @@ class SweepConvergenceWidget(QWidget):
 
     def _name_prefix_text(self) -> str:
         return self._name_prefix.text().strip() or self._NAME_PREFIX_DEFAULT
+
+    def set_name_prefix(self, text: str) -> None:
+        """Show ``text`` as the job-name prefix, as when the project gave the sweep that name."""
+
+        self._set_name_prefix(text)
+        self._emit_state()
 
     def _set_name_prefix(self, text: str) -> None:
         previous = self._name_prefix.blockSignals(True)

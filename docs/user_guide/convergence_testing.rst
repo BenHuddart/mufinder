@@ -93,8 +93,9 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
     the adopted value, the functional, and the criteria, with the pinned
     plots.
 
-If you change the XC functional later, re-run both sweeps with the new
-functional (see `Stale defaults`_).
+If you change the XC functional later, run both sweeps again with the new
+functional (see `Stale defaults`_). Rows that have already run keep the
+functional they ran with, so remove them and add the values again first.
 
 The overview page
 -----------------
@@ -156,6 +157,14 @@ The sweep pages
    warning line under the row says so until you choose a cell, including
    ``Single unit cell`` itself. The cell is fixed for a job when the job is
    defined; changing the selection later does not change jobs already defined.
+   Changing the cell of a sweep that has jobs and pressing a run button starts
+   a new sweep on the new cell: its rows read ``ready`` and take the page's
+   current defaults (a cutoff adopted since, for example) or the values you
+   configured for them, not what the first sweep's rows ran with, and ``Job
+   name prefix`` gains a number (`` 2``, `` 3``, …) so its jobs are named apart
+   from the first sweep's. The first sweep, its jobs and their results stay in the
+   project and on the Job Dashboard. Before any row has a job, changing the
+   cell moves the sweep to it.
 Sweep table (``Cutoff Sweep`` / ``K-Point Grid Sweep``)
    One row per sweep point, in order of sweep value after each ``Add`` or
    generator run that adds a row:
@@ -196,8 +205,10 @@ Row controls
 Once a row has been submitted, its value and its parameters are locked while
 the job runs and after it completes: the value cell can no longer be edited
 and its dialog opens read-only as ``Inspect Cutoff Parameters`` / ``Inspect
-K-Point Parameters``. A row whose job failed, stopped or was cancelled stays
-editable, since running it again rebuilds its inputs from the row. Values must
+K-Point Parameters``, which shows the parameters its job ran with. A row whose
+job failed, stopped or was cancelled stays editable, since running it again
+rebuilds its inputs from the row: it runs again in its own job and folder,
+under the same job name. Values must
 be unique within a sweep; MuFinder refuses to run a sweep with a duplicate or
 invalid value. When a value is listed twice, the first row shows its job and
 the other has none: removing the other row removes that row only, and its
@@ -224,6 +235,14 @@ leaves the completed ones as they are. ``Job name prefix`` names only the jobs
 created from then on: changing it leaves the finished rows, their results and
 their job names as they are.
 
+A row that is queued, running or completed keeps the parameters its job ran
+with. Changing the project functional, the project cutoff the k-point sweep
+uses, or the shared parameters with ``Configure Selected Parameters…`` never
+sends it back to ``ready``: its result stays, its read-only dialog shows what
+it ran with, and the run buttons submit only the rows that have not run, or
+whose job failed, stopped or was cancelled. To run a whole sweep again with new
+settings, remove its rows (see below) and add the values again.
+
 A sweep's rows are restored when the project is reopened. Rows that use the
 default parameters keep their completed jobs across a reload, so adding a
 cutoff and running submits only the new row.
@@ -242,8 +261,6 @@ and its job stays cancelled.
 A row without a job, or whose job has no files, goes with no question. A folder another job also uses is not offered: the row
 goes, the folder stays and a box says why. A folder that is a link, or is
 reached through one, is refused and the row stays until the link is removed.
-Earlier configurations of the sweep on the same simulation cell lose the
-removed value too.
 
 Adding cutoffs
 ~~~~~~~~~~~~~~
@@ -452,12 +469,12 @@ After a successful analysis the adopt button names the value, for example
 Default K-Point Grid``. Clicking it:
 
 - sets the project default cutoff or grid, and records the thresholds, the
-  simulation cell, and the XC functional the sweep was run
+  simulation cell, and the XC functional the completed rows were run
   with; a grid is stored together with the lattice of the cell it was
   converged on, so later workflows can rescale it to their own cells;
 - makes that functional the project default functional. If it differs from
   the current project functional MuFinder first asks *Change project
-  functional?*; answering ``No`` adopts nothing. If the sweep's rows used
+  functional?*; answering ``No`` adopts nothing. If the completed rows used
   different functionals, no functional is recorded and the project functional
   is left unchanged;
 - pins the plot on the overview page and adds an entry to the Journal.

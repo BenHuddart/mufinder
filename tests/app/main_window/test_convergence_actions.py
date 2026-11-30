@@ -440,10 +440,16 @@ def test_submit_convergence_ignores_stale_same_label_jobs_for_ready_cutoffs(
     window.close()
 
 
-def test_convergence_states_merge_equivalent_definition_mappings(
+def test_opening_a_project_carries_equivalent_bindings_into_rows_without_a_job(
     main_window,
     tmp_path: Path,
 ) -> None:
+    """An older build copied bindings between equivalent sweeps on every read.
+
+    Opening the project adds them to the sweep on show, for the rows it binds no
+    job for; a row it binds keeps its own job, even a lower-ranked one.
+    """
+
     window = main_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "conv_merge_equivalent.mufinder", "ConvMergeEquivalent")
@@ -513,18 +519,29 @@ def test_convergence_states_merge_equivalent_definition_mappings(
     }
     active.parameters["job_ids_by_cutoff"] = {"300": str(stale_300.id)}
     doc.ui_state[window._ACTIVE_CONVERGENCE_DEFINITION_KEY] = str(active.id)
+    doc = _reopened(service, doc)
     window._document = doc
+    active = doc.calculations[active.id]
 
     states = window._convergence_controller.build_states()
 
-    assert states[300.0].status == "running"
-    assert states[300.0].job_id == running_300.id
+    assert states[300.0].job_id == stale_300.id
     assert states[400.0].status == "completed"
     assert states[1400.0].status == "failed"
-    assert active.parameters["job_ids_by_cutoff"]["300"] == str(running_300.id)
-    assert active.parameters["job_ids_by_cutoff"]["400"] == str(completed_400.id)
-    assert active.parameters["job_ids_by_cutoff"]["1400"] == str(failed_1400.id)
+    assert active.parameters["job_ids_by_cutoff"] == {
+        "300": str(stale_300.id),
+        "400": str(completed_400.id),
+        "1400": str(failed_1400.id),
+    }
+    assert doc.calculations[older.id].parameters["job_ids_by_cutoff"]["300"] == str(running_300.id)
     window.close()
+
+
+def _reopened(service: ProjectService, doc):
+    """Save ``doc`` and open it again, as the File menu does."""
+
+    service.save_project(doc)
+    return service.load_project(doc.project_root)
 
 
 def test_materialize_convergence_jobs_repairs_legacy_zero_spin_supercell_asset(
@@ -812,7 +829,7 @@ def test_main_window_convergence_definition_helpers_support_legacy_labels(
     window.close()
 
 
-def test_main_window_build_states_merges_equivalent_convergence_definition_jobs(
+def test_opening_a_project_shows_the_equivalent_older_sweeps_finished_row(
     main_window,
     tmp_path: Path,
 ) -> None:
@@ -869,6 +886,7 @@ def test_main_window_build_states_merges_equivalent_convergence_definition_jobs(
         output_directory=doc.project_root / "files" / "convergence_cutoff",
     )
     doc.ui_state[window._ACTIVE_CONVERGENCE_DEFINITION_KEY] = str(new_definition.id)
+    doc = _reopened(service, doc)
     window._document = doc
 
     states = window._convergence_controller.build_states()
@@ -879,7 +897,7 @@ def test_main_window_build_states_merges_equivalent_convergence_definition_jobs(
     window.close()
 
 
-def test_convergence_states_merge_matching_cutoffs_from_reshaped_configuration(
+def test_opening_a_project_carries_only_rows_that_ran_with_the_same_parameters(
     main_window,
     tmp_path: Path,
 ) -> None:
@@ -940,7 +958,9 @@ def test_convergence_states_merge_matching_cutoffs_from_reshaped_configuration(
         output_directory=doc.project_root / "files" / "convergence_cutoff",
     )
     doc.ui_state[window._ACTIVE_CONVERGENCE_DEFINITION_KEY] = str(active_definition.id)
+    doc = _reopened(service, doc)
     window._document = doc
+    active_definition = doc.calculations[active_definition.id]
 
     states = window._convergence_controller.build_states()
 
@@ -1521,7 +1541,7 @@ def test_main_window_remove_cutoff_from_definition_updates_lists_and_labels(
     window.close()
 
 
-def test_main_window_remove_convergence_cutoff_clears_equivalent_definition_mappings(
+def test_main_window_remove_convergence_cutoff_leaves_other_definitions_alone(
     main_window, tmp_path: Path
 ) -> None:
     window = main_window
@@ -1588,9 +1608,10 @@ def test_main_window_remove_convergence_cutoff_clears_equivalent_definition_mapp
 
     states = window._convergence_controller.build_states()
 
+    # Only the sweep on show loses the row; an older definition keeps what it had.
     assert states[300.0].status == "ready"
     assert new_definition.parameters.get("job_ids_by_cutoff", {}) == {}
-    assert old_definition.id not in doc.calculations
+    assert old_definition.parameters["job_ids_by_cutoff"] == {"300": str(running_job.id)}
     window.close()
 
 

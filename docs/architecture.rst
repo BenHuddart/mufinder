@@ -940,9 +940,9 @@ defined by two of these modules, and a pinned count may only fall.
        (``definition_stores_configuration``), dropping rows and their bindings
        (``remove_labels_from_definition``, ``remove_definition_if_no_rows``),
        the sweep and source-row equivalents, the convergence sweep context
-       checks and the existing sweep definition a new configuration would
-       duplicate (``sweep_definition_has_context``,
-       ``sweep_definition_context_matches``, ``matching_sweep_definition``),
+       checks (``sweep_definition_has_context``, which tells a sweep's Run
+       whether its cell changed, and ``sweep_definition_context_matches``,
+       which the load step uses to carry over older builds' bindings),
        and dropping generated paths from the Energy Barriers form state
        (``remove_generated_sources``; see Definition mappings and row
        removal).
@@ -1092,13 +1092,27 @@ defined by two of these modules, and a pinned count may only fall.
        ``name_prefix``; ``ui_state["convergence_sweeps"]`` lists each stage's
        sweeps by definition id (``convergence_sweep_ids``), and the stage's
        ``active_convergence_*_definition_id`` key names the sweep on show.
-       ``settle_convergence_sweeps`` runs when a project loads: it keeps a
-       stored list that still names the sweep on show, and otherwise derives
-       one (the sweep on show, with the jobs its page shows once the page has
-       copied bindings in from equivalent definitions, worked out on a copy;
-       then each older definition that shows a completed or in-flight job no
-       earlier sweep shows, oldest first). It
-       writes that key and nothing else, and a second run changes nothing.
+       The sweep pages keep the list current as they register and delete
+       sweeps (``add_convergence_sweep``, ``drop_convergence_sweep``) and make
+       names unique on a page (``unique_sweep_name``, ignoring case, on the
+       text and on the file-safe job name; ``sweep_names``).
+       ``update_convergence_sweep`` writes a sweep's configuration in place,
+       and moves a sweep with no job to another cell.
+       ``settle_convergence_sweeps`` runs when a project loads. For each row
+       the sweep on show binds no job for, it adds the job an equivalent
+       definition binds (the same cell, folder and row parameters; the same
+       prefix first, then any prefix), worked out on a copy of the definition
+       with ``sync_equivalent_mappings`` and kept only when the project holds
+       the job; a binding the sweep has is never removed or replaced, and the
+       other sweeps of a kept list are not copied from. It then keeps a stored
+       list that still names the sweep on show, and otherwise derives one (the
+       sweep on show, then each older definition that shows a completed or
+       in-flight job no earlier sweep shows, oldest first), and numbers a
+       listed sweep whose name the sweep on show or an earlier one has
+       (`` 2``, `` 3``), except a definition written before job mappings. It
+       works everything out before it writes, a failure is logged by
+       ``load_project`` and changes nothing, and a second run changes
+       nothing.
        Also the label lookups of a definition written before job mappings
        (``cutoff_job_by_label``, ``kpoint_job_by_label``, both through
        ``newest_job_labelled``), which the sweep controllers call.
@@ -1761,7 +1775,7 @@ overriding these hooks.
    * - ``sync_mappings(definition)``
      - Copy job bindings into a definition from its equivalent definitions
        (see Definition mappings and row removal). The default does nothing.
-     - convergence sweeps, pristine and muon relaxation, UEP
+     - pristine and muon relaxation, UEP
    * - ``remove_labels_from_definition(definition, labels)``
      - Drop the named rows and their job bindings from one definition and
        report whether it was deleted for having no row left. Called by the
@@ -2058,30 +2072,33 @@ Controller summary
        snapshot (the live widget state first, then the persisted form); the
        concrete controllers declare the key codec, sweep parameter, job calc
        type, mapping name and form-state key, and supply ``mapping_key``,
-       ``parse_mapping_key`` (its inverse), ``sweep_point_signatures`` (a
-       point's effective parameters, which ``sync_mappings`` compares; the
-       job-name prefix is not part of them, and a definition under another
-       prefix only fills points the synced definition does not bind yet) and
-       ``legacy_job_for_key``. The definition a key
-       belongs to is the active definition when its configuration sweeps that
-       key.
+       ``parse_mapping_key`` (its inverse) and ``legacy_job_for_key`` (the
+       label lookups of ``mufinder.services.convergence_sweeps``). The
+       definition a key belongs to is the active definition when its
+       configuration sweeps that key. ``build_states`` gives a running or
+       completed row the parameters its job ran with (``sweep_point_params``
+       of the stored configuration), which the widget's dialogs and Run use
+       for that row in place of its defaults; ``describe_rows`` names new jobs
+       with the form's job-name prefix (``job_prefix``). A row's own jobs, which
+       may share its folder, are those of the sweep on show and of the
+       definitions no list names (``row_definitions``): another listed sweep's
+       job never lends its folder to a new job.
 
        ``SweepConvergenceController.remove_keys`` removes the rows the page's
        removal signal names, the same way on both pages: each row becomes a
        clean-up item (``removal_cleanup_item``: the key's job, its folder
-       ``<definition output>/<job label>``, and the jobs equivalent
-       definitions bind to the key, which give up the folder), and
+       ``<definition output>/<job label>``), and
        ``job_file_cleanup`` deletes the job's records and asks, through the
        ``prompt_job_file_disposition`` dep, what to do with the folder's
        files. The page itself cancels nothing: a row's queued or running job
        is cancelled through the ``cancel_jobs`` dep only once that row's
        removal is going ahead (``JobFileCleanup.execute``'s ``before_going``
        hook), so Cancel at either question leaves it running. A row whose
-       clean-up went leaves the page and every equivalent
-       definition (``remove_key_from_equivalent_definitions``) through the
+       clean-up went leaves the page and the sweep on show through the
        ``remove_key_from_definition`` hook: the cutoff sweep drops the cutoff
        with ``remove_cutoff_from_definition`` and deletes a definition with
-       no cutoff left; the k-point sweep drops the grid with
+       no cutoff left, which leaves the stage's sweep list; the k-point sweep
+       drops the grid with
        ``remove_grid_keys_from_definition`` and keeps the definition. The
        ``row_noun`` and ``removed_entry_noun`` attributes word the file
        question, the failure warning and the status reported through the
@@ -2119,17 +2136,27 @@ Controller summary
        ``select_simulation_cell_in_editor`` dep, the window's one editor entry,
        and uses the cell the editor returns with.
 
-       ``configure`` stores the configuration the Configure dialog accepts.
-       It checks it by expanding it on the stage's resolved cell, then makes
-       a definition active without creating jobs or writing inputs. It
-       first looks for an existing definition with the same configuration
-       and context (``matching_sweep_definition``): the active definition on
-       both sweeps, and every other definition after it on the cutoff sweep
-       (``reuse_matching_definition``). A match is reused after syncing its
-       mappings; otherwise
-       ``register_configured_definition`` registers a new one through the
-       project service, and the k-point sweep syncs the new definition's
-       mappings. The job dashboard and journal refresh through the
+       ``configure`` stores the configuration a Run sends. It checks it by
+       expanding it on the stage's resolved cell, without creating jobs or
+       writing inputs, then writes it into the sweep on show in place, its job
+       bindings kept (``updated_config``): every row the page lists, plus any
+       running or completed row it no longer lists, each running or completed
+       row with the parameters its job ran with, regrouped into shared
+       parameters and override groups (``shared_sweep_params``,
+       ``group_sweep_overrides``). While no row has a job the sweep takes the
+       page's prefix as its name, made unique on the page; after that it keeps
+       its name. A cell change moves a sweep with no job to the new cell. A
+       new sweep is registered (``register_sweep``, through the
+       ``register_configured_definition`` hook) and listed when the stage has
+       none, when the one on show was written before job mappings, or when its
+       cell changed after it ran; its name is the page's prefix made unique,
+       which the page's field then shows. A sweep started by a cell change
+       takes the page's configuration without the parameters the old sweep's
+       rows ran with (the widget's ``build_config(ran_with=False)``): each row's
+       own values, else the current defaults. ``write_held_records`` writes a
+       rebuilt "Configured …" record once a submission is accepted when the
+       definition's last ``configure_*`` record does not hold its current
+       configuration. The job dashboard and journal refresh through the
        ``refresh_jobs_table`` and ``refresh_journal_view`` deps.
    * - ``PristineRelaxationController``
      - Keyed by row label; rows sync by row signature under the relaxation
@@ -2335,19 +2362,19 @@ stored (``to_jsonable`` of each, the page's being the workflow codec's
 serialized form), together with the definition's input structure, its input
 sites (the sites of the muon-relaxation rows, ``configured_site_ids``) and its
 output directory (``definition_stores_configuration`` through the controller's
-``store_configuration``; the sweeps also compare the simulation cell mode and
-supercell source through ``matching_sweep_definition``). That Run then adds no
+``store_configuration``). That Run then adds no
 definition and no "Configured …" Journal record and leaves the unsaved-changes
 state as it was; only a project whose UI state does not yet name its active
 definition gets it named. A changed configuration is registered and made active
-at once. The cutoff sweep
-also reuses any other existing definition with an equal configuration and
-context. Quantum Corrections, Hyperfine Coupling and Energy Barriers register a
-definition only when they have none, and add sources to the active one in
-place.
+at once. The convergence sweeps instead update the sweep on show in place (see
+the sweep controllers above). Quantum Corrections, Hyperfine Coupling and
+Energy Barriers register a definition only when they have none, and add sources
+to the active one in place.
 
-``sync_equivalent_mappings`` runs before a controller reads its active
-definition's bindings. A definition is a source when it shares the target's
+``sync_equivalent_mappings`` runs before a row workflow's controller reads its
+active definition's bindings; for the convergence sweeps only the load step
+runs it, once, on a copy (see ``mufinder.services.convergence_sweeps``). A
+definition is a source when it shares the target's
 context (stage, calc type, input structures and output directory for the row
 workflows; input structure, output directory, simulation cell mode and
 supercell source for the sweeps) and its configuration deserialises. A

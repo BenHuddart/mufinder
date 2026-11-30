@@ -124,9 +124,9 @@ class ConvergenceKpointController(SweepConvergenceController):
         simulation_cell_mode: str,
         supercell_source_workflow: str | None,
     ) -> CalculationDefinition:
-        """Register a new k-point sweep definition and copy equivalent job bindings into it."""
+        """Register a new k-point sweep definition and return it."""
 
-        definition = self._context.project_service.register_convergence_kpoint_definition(
+        return self._context.project_service.register_convergence_kpoint_definition(
             document,
             input_structure_id=input_structure_id,
             parameters=parameters,
@@ -136,8 +136,6 @@ class ConvergenceKpointController(SweepConvergenceController):
             # Its "Configured …" record waits for an accepted submission.
             hold_record=self._held_records.append,
         )
-        self.sync_mappings(definition)
-        return definition
 
     def show_simulation_cell_structure(self, structure: Structure | None) -> None:
         """Give the widget the sweep cell's id and lattice for its generation warning."""
@@ -152,32 +150,6 @@ class ConvergenceKpointController(SweepConvergenceController):
 
     def parse_mapping_key(self, raw: object) -> KPointGrid | None:
         return parse_grid_mapping_key(raw) if isinstance(raw, str) else None
-
-    def sweep_point_signatures(self, config: ConvergenceConfig) -> dict[KPointGrid, object]:
-        """Map each grid to its effective parameters; the job-name prefix plays no part.
-
-        A grid's effective parameters are the shared parameters updated by
-        every override group listing it.
-        """
-
-        if config.sweep_parameter != self.sweep_parameter:
-            return {}
-        signatures: dict[KPointGrid, object] = {}
-        for value in config.sweep_values:
-            if not isinstance(value, tuple) or len(value) != 3:
-                continue
-            grid = (int(value[0]), int(value[1]), int(value[2]))
-            params = dict(config.shared_params)
-            for members, override in config.overrides.items():
-                member_grids = {
-                    tuple(int(component) for component in member)
-                    for member in members
-                    if isinstance(member, tuple) and len(member) == 3
-                }
-                if grid in member_grids:
-                    params.update(override)
-            signatures[grid] = params
-        return signatures
 
     def remove_key_from_definition(
         self, definition: CalculationDefinition, grid: KPointGrid

@@ -154,11 +154,17 @@ def test_a_run_of_a_changed_page_stores_its_configuration_and_records_it_once_ac
     view._run_local_button.click()
 
     after = ProjectSnapshot.take(window)
-    (new_definition,) = after.definitions - before.definitions
+    if "convergence" in page:
+        # A convergence sweep is one definition, updated in place by a changed Run.
+        assert after.definitions == before.definitions
+        stored = window._document.ui_state[active_key]
+        assert stored in {str(definition) for definition in before.definitions}
+    else:
+        (new_definition,) = after.definitions - before.definitions
+        assert window._document.ui_state[active_key] == str(new_definition)
     # Every page holds the record until a Run is accepted
     # (test_*_planned_jobs.py); the Run here is cancelled.
     assert [record[0] for record in before.new_journal_records(after)] == []
-    assert window._document.ui_state[active_key] == str(new_definition)
 
     fake_local_submission(window, monkeypatch)
     view._run_local_button.click()

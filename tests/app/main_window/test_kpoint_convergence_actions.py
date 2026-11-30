@@ -134,6 +134,11 @@ def test_kpoint_convergence_preserves_running_grid_across_reconfiguration(
         output_directory=doc.project_root / "files" / "convergence_kpoint",
     )
     doc.ui_state[window._ACTIVE_KPOINT_DEFINITION_KEY] = str(new_definition.id)
+    # Saved by an older build, which copied the binding on every read; opening it adds it.
+    service.save_project(doc)
+    doc = service.load_project(doc.project_root)
+    window._document = doc
+    new_definition = doc.calculations[new_definition.id]
 
     states = window._kpoint_convergence_controller.build_states()
 
@@ -210,9 +215,10 @@ def test_kpoint_deleted_grid_does_not_reinherit_stale_status(main_window, tmp_pa
 
     states = window._kpoint_convergence_controller.build_states()
 
+    # Only the sweep on show loses the row; an older definition keeps what it had.
     assert states[(2, 2, 2)].status == "ready"
     assert new_definition.parameters.get("job_ids_by_grid", {}) == {}
-    assert old_definition.parameters.get("job_ids_by_grid", {}) == {}
+    assert old_definition.parameters["job_ids_by_grid"] == {"2x2x2": str(running_job.id)}
     window.close()
 
 

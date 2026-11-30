@@ -205,6 +205,19 @@ def group_sweep_overrides(
     return {frozenset(members): payload for members, payload in grouped}
 
 
+def sweep_point_params(config: ConvergenceConfig, key: SweepValue) -> dict[str, object]:
+    """Return the parameters sweep point ``key`` of ``config`` runs with.
+
+    The shared parameters, updated by every override group listing ``key``.
+    """
+
+    params = dict(config.shared_params)
+    for members, override in config.overrides.items():
+        if key in members:
+            params.update(override)
+    return params
+
+
 def convergence_config_xc_functional(config: ConvergenceConfig) -> str | None:
     """Return the single XC functional every sweep point in ``config`` uses.
 
@@ -237,3 +250,6 @@ class SweepPointRunState:
     max_stress: float | None = None
     job_id: UUID | None = None
     job_label: str | None = None
+    #: The parameters a running or completed row's job ran with, from the sweep's
+    #: stored configuration; ``None`` for any other row, which takes the page's.
+    parameters: Mapping[str, object] | None = None

@@ -959,13 +959,22 @@ class WorkflowJobController:
 
         return lambda key: str(key) in labels
 
-    def jobs_for_removed_rows(self, labels: Collection[str]) -> list[Job]:
-        """Return the jobs the rows ``labels`` name are bound to, in every definition.
+    def row_definitions(self) -> list[CalculationDefinition]:
+        """Return the definitions whose jobs for a row are that row's own jobs.
 
-        Walks each of :meth:`definitions`' :attr:`mapping_name` mappings for the
-        keys :meth:`row_key_matcher` picks, in definition and mapping order,
+        Default: every one of :meth:`definitions` (a reconfigured row's earlier
+        definitions are the same rows).
+        """
+
+        return self.definitions()
+
+    def jobs_for_removed_rows(self, labels: Collection[str]) -> list[Job]:
+        """Return the jobs the rows ``labels`` name are bound to, in every row definition.
+
+        Walks each of :meth:`row_definitions`' :attr:`mapping_name` mappings for
+        the keys :meth:`row_key_matcher` picks, in definition and mapping order,
         once per job. These are the jobs whose files and records a row removal
-        cleans up.
+        cleans up, and the jobs that may share a row's folder.
         """
 
         document = self._context.document()
@@ -974,7 +983,7 @@ class WorkflowJobController:
         key_matches = self.row_key_matcher(labels)
         jobs: list[Job] = []
         seen: set[UUID] = set()
-        for definition in self.definitions():
+        for definition in self.row_definitions():
             mapping = definition.parameters.get(self.mapping_name, {})
             if not isinstance(mapping, dict):
                 continue
