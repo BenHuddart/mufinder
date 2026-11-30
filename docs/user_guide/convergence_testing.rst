@@ -193,6 +193,17 @@ Sweep table
       order, cannot be run, and its ``Configure…`` says to change the value
       first. ``Add Cutoff`` says so instead of adding a cutoff above the range,
       and ``Add Grid`` suggests no axis above it.
+
+      Editing a value keeps the row's parameters: the row has the same
+      parameters under its new value and still reads ``Configured…``. A value
+      typed as text keeps them with the row until it is corrected; a row is
+      saved only with a value that is a number or a grid, so a row left as
+      text is not saved. A value another row already holds is listed twice:
+      the two rows share that value's parameters, which are left as they were,
+      and the edited row's own go. The lower of the two is the repeat and has
+      no parameters of its own: edited to a new value it starts from the
+      defaults. The upper row edited to a new value takes the parameters with
+      it, and the repeat keeps sharing them.
    ``Status``
       The row's job status, starting at ``ready``.
    ``Total Energy (eV)``
@@ -223,7 +234,11 @@ and its dialog opens read-only as ``Inspect Cutoff Parameters`` / ``Inspect
 K-Point Parameters``, which shows the parameters its job ran with. A row whose
 job failed, stopped or was cancelled stays editable, since running it again
 rebuilds its inputs from the row: it runs again in its own job and folder,
-under the same job name. Values must
+under the same job name. Its value can be edited too: the row keeps its
+parameters, and its ended job stays with the sweep under the old value. That
+job leaves the page (unless another row still lists the old value, which then
+shows it), but stays in the project and on the Job Dashboard, keeps the
+sweep's cell and name fixed, and goes when the sweep is removed. Values must
 be unique within a sweep; MuFinder refuses to run a sweep with a duplicate or
 invalid value. When a value is listed twice, the first row shows its job and
 the other has none: removing the other row removes that row only, and its

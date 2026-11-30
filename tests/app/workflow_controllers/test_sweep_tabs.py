@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
+from mufinder.app.convergence_types import sweep_point_params
 from mufinder.app.main_window import MainWindow
 from mufinder.app.sweep_convergence_widget import SweepNameDialog
 from mufinder.domain.enums import JobStatus
@@ -25,7 +26,7 @@ from mufinder.domain.models import Job
 from mufinder.services.convergence_defaults import convergence_overview_snapshots
 from mufinder.services.convergence_sweeps import convergence_sweep_ids
 
-from tests.support.controllers import accept_submission
+from tests.support.controllers import RecordingBackend, accept_submission
 from tests.support.convergence_sweeps import (
     SweepPage,
     change_host,
@@ -33,6 +34,7 @@ from tests.support.convergence_sweeps import (
     save_supercell,
     sweep_page,
 )
+from tests.support.jobs import set_job_state
 from tests.support.main_window import open_project_with_host
 
 _REAL_CONFIRM = workflow_table_utils.confirm_destructive
@@ -1635,3 +1637,70 @@ def test_adopting_from_another_sweep_replaces_the_pinned_plot_and_its_name(
     assert second["plot_data"] != first["plot_data"]
     assert len(second["plot_data"]["cutoffs"]) == 2
     assert _card(main_window, kind)._summary_labels["Sweep"].accessibleName() == "Sweep: Sweep 2"
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_failed_rows_value_edited_and_run_keeps_its_job_bound_off_the_page(
+    main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
+) -> None:
+    """Known, left for Ben (issue 55): the failed job stays bound to the old value.
+
+    Editing a failed row's value and pressing Run stores the new value in its
+    place. The failed job stays bound to the old value in the sweep's job
+    mapping, off the page: no row shows it. It stays in the project and on the
+    Job Dashboard, it keeps the sweep's cell locked, and Remove Sweep counts and
+    removes it. Removing every row the page shows keeps the sweep, so the binding
+    is never dropped unannounced. Whether the edit should be refused or the job
+    follow the row is for Ben to decide.
+    """
+
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    failed_key = page.finished[0]
+    jobs = finish_sweep(window, page, row_parameters={failed_key: {"max_scf_cycles": 77}})
+    view, controller = page.view, page.controller
+    set_job_state(jobs[failed_key], "failed")
+    controller.refresh_view()
+    definition = controller.active_definition()
+    (row,) = view._rows_for_keys((failed_key,))
+    view._table.item(row, view._KEY_COLUMN).setText(view._CODEC.format(page.extra))
+
+    backend = RecordingBackend()
+    monkeypatch.setattr(window._jobs, "submit_jobs_locally", backend)
+    monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
+    view._table.clearSelection()
+    view._table.selectRow(row)
+    view._run_local_button.click()
+
+    # The edited row runs as a job of its own, with its parameters.
+    ((started, _kwargs),) = backend.calls
+    assert [job.label for job in started] == [controller.job_name("sweep", page.extra)]
+
+    # Issue 55: the row keeps its parameters under its new value, through Run.
+    stored = controller.active_config()[1]
+    assert sweep_point_params(stored, page.extra)["max_scf_cycles"] == 77
+    assert failed_key not in controller.config_keys(stored)
+    mapping = definition.parameters[controller.mapping_name]
+    assert mapping[controller.mapping_key(failed_key)] == str(jobs[failed_key].id)
+    assert failed_key not in view._collect_keys(strict=False)
+    assert jobs[failed_key].id in window._document.jobs
+    assert jobs[failed_key] in controller.sweep_jobs(definition)
+    assert controller.cell_locked()
+
+    # The new job ends too, so removing its row cancels nothing.
+    set_job_state(started[0], "failed")
+    controller.refresh_view()
+    # The new job wrote its inputs: delete them when asked.
+    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **_kw: "delete")
+    view._table.selectAll()
+    view._remove_selected_button.click()
+
+    assert view._table.rowCount() == 0
+    assert definition.id in window._document.calculations
+    assert mapping[controller.mapping_key(failed_key)] == str(jobs[failed_key].id)
+    assert jobs[failed_key].id in window._document.jobs
+    # The hidden job still holds the sweep's cell and name.
+    assert controller.cell_locked()
+    (tab,) = controller.sweep_tabs()[0]
+    assert tab.job_count == 1 and not tab.renamable
