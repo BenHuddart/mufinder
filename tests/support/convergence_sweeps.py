@@ -3,7 +3,8 @@
 :func:`finish_sweep` configures a sweep through its page, as the Run buttons do,
 and binds a completed job with a total energy, a maximum force and a maximum
 stress to each sweep value, so the page shows finished rows. :func:`click_remove`
-presses a row's ``x``.
+presses a row's ``x``. :func:`save_supercell` saves a supercell for a page's
+stage and :func:`change_host` makes another structure the host.
 """
 
 from __future__ import annotations
@@ -16,7 +17,9 @@ from mufinder.app.main_window import MainWindow
 from mufinder.app.sweep_convergence_widget import SweepConvergenceWidget
 from mufinder.app.workflow_controllers.sweep_convergence import SweepConvergenceController
 from mufinder.domain.enums import JobStatus
-from mufinder.domain.models import CalculationRun, Job, Result
+from mufinder.domain.models import CalculationRun, Job, Result, Structure
+
+from tests.support.structures import host_structure
 
 
 @dataclass(frozen=True)
@@ -137,3 +140,29 @@ def click_remove(page: SweepPage, key: Any) -> None:
     view._table.clearSelection()
     (row,) = view._rows_for_keys((key,))
     view._table.cellWidget(row, view._REMOVE_COLUMN).click()
+
+
+def save_supercell(window: MainWindow, page: SweepPage) -> Structure:
+    """Save a 2 x 1 x 1 supercell of the host for ``page``'s stage and return it."""
+
+    document = window._document
+    assert document is not None and document.project.host_structure_id is not None
+    return window._project_service.create_workflow_supercell_asset(
+        document,
+        workflow_stage=page.controller.stage,
+        host_structure_id=document.project.host_structure_id,
+        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+        reuse_existing=False,
+    )
+
+
+def change_host(window: MainWindow) -> Structure:
+    """Make a new structure, of the same lattice, the project's host, and return it."""
+
+    document = window._document
+    assert document is not None
+    host = host_structure(label="Second host")
+    window._project_service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    window._refresh_all_supercell_options()
+    return host

@@ -137,6 +137,14 @@ _PROGRESSED_JOB_STATUSES = _ACTIVE_JOB_STATUSES | {"stopped", "completed", "fail
 _EMPTY_STATUS = "not generated"
 #: About how many characters of a sweep's name its tab shows before cutting it short.
 _TAB_LABEL_CHARS = 24
+#: About how many characters of a cell's name a simulation-cell choice shows.
+_CELL_COMBO_CHARS = 32
+#: Why the simulation-cell selector is disabled for a sweep that holds a job, one
+#: sentence a line as the page's other long tooltips are.
+_CELL_LOCKED_TOOLTIP = (
+    "A sweep keeps its simulation cell once one of its rows has a job.\n"
+    "Use 'New Sweep…' for another cell."
+)
 
 
 class _SweepKeyItem(QTableWidgetItem):
@@ -260,12 +268,14 @@ class GeneratorCountLabel(QLabel):
 
 
 class SweepNameDialog(QDialog):
-    """Ask for a sweep's name, and for a new sweep whether to copy the sweep on show.
+    """Ask for a sweep's name, and for a new sweep its cell and whether to copy the sweep on show.
 
     ``taken`` are the names of the page's other sweeps. A name
     :func:`~mufinder.services.convergence_sweeps.sweep_name_problem` refuses is
-    explained under the field and the dialog stays open. With ``copy_from``,
-    the name of the sweep on show, two choices follow the name: copy that
+    explained under the field and the dialog stays open. ``cells``, the page's
+    simulation cells as ``(label, saved supercell id or None)``, adds a
+    ``Simulation cell`` choice under the name, on ``cell`` to start with. With
+    ``copy_from``, the name of the sweep on show, two choices follow: copy that
     sweep's values and row parameters (the default) or start empty.
     """
 
@@ -277,6 +287,8 @@ class SweepNameDialog(QDialog):
         taken: Iterable[str],
         accept_text: str,
         copy_from: str | None = None,
+        cells: Sequence[tuple[str, str | None]] = (),
+        cell: str | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -290,6 +302,23 @@ class SweepNameDialog(QDialog):
         layout = QVBoxLayout(self)
         form = QFormLayout()
         form.addRow("Name", self._name)
+        self._cell: QComboBox | None = None
+        if cells:
+            self._cell = ElidingComboBox(self)
+            self._cell.setAccessibleName("Simulation cell")
+            # As the page's selector: a long name is cut short, its tooltip whole.
+            self._cell.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            self._cell.setMinimumContentsLength(_CELL_COMBO_CHARS)
+            self._cell.currentTextChanged.connect(self._cell.setToolTip)
+            for label, structure_id in cells:
+                self._cell.addItem(label, structure_id)
+                self._cell.setItemData(self._cell.count() - 1, label, Qt.ItemDataRole.ToolTipRole)
+            chosen = next((index for index, (_label, data) in enumerate(cells) if data == cell), 0)
+            self._cell.setCurrentIndex(chosen)
+            self._cell.setToolTip(self._cell.currentText())
+            form.addRow("Simulation cell", self._cell)
         layout.addLayout(form)
 
         self._copy: QRadioButton | None = None
@@ -329,6 +358,14 @@ class SweepNameDialog(QDialog):
 
         return self._copy is not None and self._copy.isChecked()
 
+    def cell(self) -> str | None:
+        """Return the saved supercell id of the cell chosen, ``None`` for the unit cell or no choice."""
+
+        if self._cell is None:
+            return None
+        data = self._cell.currentData()
+        return str(data) if data else None
+
     def problem_text(self) -> str:
         """Return why the name was refused, or an empty string."""
 
@@ -360,8 +397,6 @@ class _SweepTabState:
     parameter_values: dict[Hashable, dict[str, Any]] = dataclass_field(default_factory=dict)
     added_advanced: dict[Hashable, set[str]] = dataclass_field(default_factory=dict)
     runtime_states: dict[Hashable, SweepPointRunState] = dataclass_field(default_factory=dict)
-    #: A subclass's own saved fields for this sweep (``_extra_state``).
-    extra: dict[str, Any] = dataclass_field(default_factory=dict)
     wiring: JobTableWiring | None = None
 
 
@@ -389,9 +424,7 @@ class SweepConvergenceWidget(QWidget):
     Behaviour one sweep alone has is a private override: the cutoff sweep
     titles a single-row dialog by its cutoff (``_dialog_subject``), repairs
     task-only rows (``_is_default_parameter_set``) and restores legacy
-    shared/override state (``_restore_legacy_parameters``); the k-point sweep
-    persists, per sweep, the cell its grids were generated for (``_extra_state`` /
-    ``_restore_extra_state``).
+    shared/override state (``_restore_legacy_parameters``).
     """
 
     configure_requested = Signal(object)
@@ -406,8 +439,9 @@ class SweepConvergenceWidget(QWidget):
     simulation_cell_use_unit_cell_requested = Signal()
     #: The user showed another sweep's tab: its sweep id (``None`` before one is stored).
     sweep_shown = Signal(object)
-    #: ``New Sweep…`` was accepted: the name and the new sweep's rows (empty, or copied).
-    new_sweep_requested = Signal(str, dict)
+    #: ``New Sweep…`` was accepted: the name, the new sweep's rows (empty, or
+    #: copied) and its cell (a saved supercell id, ``None`` for the unit cell).
+    new_sweep_requested = Signal(str, dict, object)
     #: ``Rename…`` was accepted for a stored sweep: its id and the new name.
     rename_sweep_requested = Signal(object, str)
     #: ``Remove Sweep`` was confirmed: the sweep id.
@@ -423,7 +457,7 @@ class SweepConvergenceWidget(QWidget):
     _KEY_COLUMN_WIDTH = 132
     _CONFIGURE_COLUMN_MIN_WIDTH = 136
     _REMOVE_COLUMN_WIDTH = 34
-    _SIMULATION_CELL_COMBO_CHARS = 32
+    _SIMULATION_CELL_COMBO_CHARS = _CELL_COMBO_CHARS
 
     _CODEC: SweepKeyCodec[Any]
     _WORKFLOW_STAGE = ""
@@ -492,17 +526,13 @@ class SweepConvergenceWidget(QWidget):
             "Add a sweep to this page, empty or with the values of the sweep on show."
         )
         self.project_defaults_strip = ProjectDefaultsStrip()
-        # A warning line under the header, hidden until a subclass has
-        # something to say (the k-point sweep: grids generated for another cell).
-        self._warning_label = QLabel("")
-        self._warning_label.setWordWrap(True)
-        style_warning_text(self._warning_label)
-        self._warning_label.hide()
 
         self._range_state: dict[str, object] = dict(self._DEFAULT_RANGE_STATE)
         self._parameter_species_options: tuple[str, ...] = ()
         self._restoring_form_state = False
         self._updating_simulation_cell = False
+        # What the selector last showed (``set_simulation_cell_options``).
+        self._simulation_cell_shown: tuple[Any, ...] | None = None
         # One tab per sweep; there is always at least one.
         self._sweep_tabs = JobTableTabs(max_tab_chars=_TAB_LABEL_CHARS)
         self._sweep_tabs.setAccessibleName(self._SWEEP_GROUP_TITLE)
@@ -590,21 +620,6 @@ class SweepConvergenceWidget(QWidget):
         carries ``shared_params`` / ``overrides``. Default: nothing to restore."""
 
         del state, keys
-
-    def _extra_state(self) -> dict[str, Any]:
-        """Return the subclass's own saved fields of the sweep the row code works on."""
-
-        return {}
-
-    def _restore_extra_state(self, state: Mapping[str, Any]) -> None:
-        """Restore the subclass's own fields of the sweep the row code works on; may be empty."""
-
-        del state
-
-    def _table_added(self, table: QTableWidget) -> None:
-        """Called for each sweep's table once it is on the page. Default: nothing."""
-
-        del table
 
     # -- Sweep tabs ----------------------------------------------------------------
 
@@ -695,7 +710,6 @@ class SweepConvergenceWidget(QWidget):
             self._updating_tabs = updating
         self._name_tab(tab)
         self._wire_tab(tab)
-        self._table_added(table)
         # A table made after the page goes where it is drawn in the Tab order:
         # after the tab bar and the New Sweep button above it.
         QWidget.setTabOrder(self._sweep_tabs.tabBar(), self._new_sweep_button)
@@ -900,20 +914,27 @@ class SweepConvergenceWidget(QWidget):
     def _on_new_sweep_clicked(self) -> None:
         names = self.sweep_tab_names()
         shown = self._shown_tab()
+        combo = self._simulation_cell_combo
+        # The page's cells, on the cell of the sweep on show to start with.
+        cells = [
+            (combo.itemText(index), combo.itemData(index) or None) for index in range(combo.count())
+        ]
         dialog = SweepNameDialog(
             title="New Sweep",
             name=next_sweep_name(names),
             taken=names,
             accept_text="Add sweep",
             copy_from=shown.name,
+            cells=cells,
+            cell=combo.currentData() or None,
             parent=self,
         )
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
-        name, copies = dialog.name(), dialog.copies()
+        name, copies, cell = dialog.name(), dialog.copies(), dialog.cell()
         dialog.deleteLater()
         if not accepted:
             return
-        self.new_sweep_requested.emit(name, self._rows_state(shown) if copies else {})
+        self.new_sweep_requested.emit(name, self._rows_state(shown) if copies else {}, cell)
 
     # -- Layout and wiring -------------------------------------------------------
 
@@ -974,8 +995,6 @@ class SweepConvergenceWidget(QWidget):
         header_row.addLayout(title_column, 1)
         header_row.addWidget(self.project_defaults_strip, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(header_row)
-
-        layout.addWidget(self._warning_label)
 
         simulation_row = QHBoxLayout()
         simulation_row.setSpacing(8)
@@ -1098,14 +1117,38 @@ class SweepConvergenceWidget(QWidget):
         selected_structure_id: str | None,
         enabled: bool,
         fallback_warning: str = "",
+        locked: bool = False,
     ) -> None:
+        """Show the cell choices, the cell on show and whether it can change.
+
+        ``enabled`` is false without a host structure: then the selector and
+        ``Manage Supercells…`` are both disabled. ``locked`` disables the
+        selector alone, for a sweep that keeps its cell; its tooltip says why.
+        """
+
+        shown = (
+            summary,
+            [dict(asset) for asset in assets],
+            selected_structure_id,
+            enabled,
+            fallback_warning,
+            locked,
+        )
+        if shown == self._simulation_cell_shown and (
+            self._simulation_cell_combo.currentData() or None
+        ) == (selected_structure_id or None):
+            # Unchanged: rebuilding the list would close it under the user.
+            return
+        self._simulation_cell_shown = shown
         self._simulation_cell_warning.setText(fallback_warning)
         self._simulation_cell_warning.setVisible(bool(fallback_warning))
         self._updating_simulation_cell = True
         try:
             # The combo shows the cell; the tooltip keeps what the choice cannot
             # say: a long cell's full name, or why it is disabled.
-            self._simulation_cell_combo.setToolTip(summary)
+            self._simulation_cell_combo.setToolTip(
+                f"{summary.rstrip('.')}.\n{_CELL_LOCKED_TOOLTIP}" if locked and enabled else summary
+            )
             self._simulation_cell_combo.clear()
             self._simulation_cell_combo.addItem("Single unit cell", None)
             for asset in assets:
@@ -1123,7 +1166,7 @@ class SweepConvergenceWidget(QWidget):
                     selected_index = matched
             self._simulation_cell_combo.setCurrentIndex(selected_index)
 
-            self._simulation_cell_combo.setEnabled(enabled)
+            self._simulation_cell_combo.setEnabled(enabled and not locked)
             self._simulation_cell_create_button.setEnabled(enabled)
         finally:
             self._updating_simulation_cell = False
@@ -1923,7 +1966,6 @@ class SweepConvergenceWidget(QWidget):
         to_state = self._CODEC.to_state
         with self._on_tab(tab):
             return {
-                **self._extra_state(),
                 self._KEYS_STATE_FIELD: [to_state(key) for key in self._stored_keys()],
                 self._ROWS_STATE_FIELD: [
                     {
@@ -2004,7 +2046,6 @@ class SweepConvergenceWidget(QWidget):
                 self._set_parameter_values(key, params, advanced_names)
         elif "shared_params" in state or "overrides" in state:
             self._restore_legacy_parameters(state, keys)
-        self._restore_extra_state(state)
         self._refresh_all_rows()
 
     def _restore_tab_rows(self, tab: _SweepTabState, state: Mapping[str, Any]) -> None:

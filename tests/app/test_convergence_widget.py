@@ -231,10 +231,12 @@ def test_sweep_page_fits_the_default_page_and_the_table_takes_the_spare_height(
     qapp, widget_type: type[SweepConvergenceWidget]
 ) -> None:
     widget = widget_type()
-    # The longest state of the page: the warning line shown and a selection in
-    # the controls row.
-    widget._warning_label.setText("K-point grids were generated for a different simulation cell.")
-    widget._warning_label.show()
+    # The longest state of the page: the cell's warning line shown and a
+    # selection in the controls row.
+    widget._simulation_cell_warning.setText(
+        "Using single unit cell: the saved supercell was not available."
+    )
+    widget._simulation_cell_warning.show()
     widget._selection_count_label.setText("12 selected")
 
     minimum = widget.minimumSizeHint()
@@ -1778,3 +1780,29 @@ def test_the_cutoff_range_is_read_as_typed(
     assert dialog._count.text() == message
     assert warnings == [message]
     assert dialog.result() != QDialog.DialogCode.Accepted
+
+
+def test_the_new_sweep_dialogs_cell_choice_keeps_the_dialog_narrow(qapp) -> None:
+    from mufinder.app.sweep_convergence_widget import SweepNameDialog
+
+    long_name = "A supercell with a very long name " * 4
+    dialog = SweepNameDialog(
+        title="New Sweep",
+        name="Sweep 2",
+        taken=["Sweep 1"],
+        accept_text="Add sweep",
+        copy_from="Sweep 1",
+        cells=[("Single unit cell", None), (long_name, "1")],
+        cell="1",
+    )
+    short = SweepNameDialog(
+        title="New Sweep",
+        name="Sweep 2",
+        taken=["Sweep 1"],
+        accept_text="Add sweep",
+        copy_from="Sweep 1",
+        cells=[("Single unit cell", None)],
+    )
+
+    assert dialog.sizeHint().width() == short.sizeHint().width()
+    assert dialog._cell.toolTip() == long_name

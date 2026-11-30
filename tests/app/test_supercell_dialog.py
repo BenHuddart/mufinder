@@ -1332,8 +1332,8 @@ def test_supercell_editor_usage_names_the_workflows(qapp, tmp_path, monkeypatch)
     )
     assert _usage(dialog, "Two") == (
         "Not selected",
-        "No workflow's simulation cell is this supercell and no configured job uses it. "
-        + _ROWS_NOT_COUNTED,
+        "No workflow's simulation cell is this supercell and no configured calculation uses"
+        " it. " + _ROWS_NOT_COUNTED,
     )
     dialog.close()
 
@@ -1364,9 +1364,9 @@ def test_supercell_editor_usage_puts_configured_jobs_first(qapp, tmp_path, monke
     )
 
     assert _usage(dialog, "Three") == (
-        "Jobs in Cutoff Convergence",
-        "Configured jobs of Cutoff Convergence use this supercell, so a changed matrix is"
-        " saved as a copy. K-Point Convergence has it selected. " + _ROWS_NOT_COUNTED,
+        "Used by Cutoff Convergence",
+        "Configured calculations of Cutoff Convergence use this supercell, so a changed"
+        " matrix is saved as a copy. K-Point Convergence has it selected. " + _ROWS_NOT_COUNTED,
     )
     dialog.close()
 

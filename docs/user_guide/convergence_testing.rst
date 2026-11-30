@@ -54,7 +54,8 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
 1. **Open the cutoff sweep.** Select ``Cutoff Energy`` in the navigator (or
    click ``Open Cutoff Convergence`` on the overview page). In the ``Simulation
    cell`` drop-down, leave ``Single unit cell`` selected or choose a saved
-   supercell.
+   supercell. The cell is the sweep's and is fixed once one of its rows has a
+   job.
 2. **List the cutoffs.** Click ``Generate From Range…`` and set
    ``Start (eV)``, ``Stop (eV)``, and ``Step (eV)`` (300, 1400, and 100 eV by
    default), or click ``Add Cutoff`` to add rows one at a time. The rows are
@@ -150,22 +151,26 @@ The sweep pages
    how it was established, or click ``Edit…`` to open the ``Project Defaults``
    dialog (see `Adopting a result as a project default`_).
 ``Simulation cell``
-   A drop-down of the cell the sweep will run on (``Single unit cell`` plus
+   A drop-down of the cell the sweep on show runs on (``Single unit cell`` plus
    every supercell saved for the active host) and ``Manage Supercells…`` to
-   open the :doc:`/user_guide/supercells`. Hover the drop-down for the full
-   name of the selected cell. If the selected supercell stops being available,
-   for example after the host changes, the sweep uses the unit cell and a
-   warning line under the row says so until you choose a cell, including
-   ``Single unit cell`` itself. The cell is fixed for a job when the job is
-   defined; changing the selection later does not change jobs already defined.
-   Changing the cell of a sweep that has jobs and pressing a run button starts
-   a new sweep on the new cell: its rows read ``ready`` and take the page's
-   current defaults (a cutoff adopted since, for example) or the values you
-   configured for them, not what the first sweep's rows ran with. It opens in a
-   tab of its own, named after the first sweep with a number (`` 2``, `` 3``, …)
-   so its jobs are named apart from the first sweep's. The first sweep keeps its
-   tab, its jobs and their results. Before any row has a job, changing the
-   cell moves the sweep to it.
+   open the :doc:`/user_guide/supercells`. The cell belongs to the sweep: the
+   drop-down follows the tab on show. Hover it for the full name of the cell.
+   Until a row of the sweep has a job, choosing another cell moves the sweep to
+   it, and the rows stay listed. A saved supercell that a sweep runs on, with
+   or without jobs, is in use: the editor does not delete it, and saves a
+   changed matrix as a new copy (see :doc:`/user_guide/supercells`). Once one has (a job just defined counts), the
+   drop-down is disabled for that sweep and its tooltip says why: to run on
+   another cell, add a sweep with ``New Sweep…``. ``Manage Supercells…`` then
+   still opens the editor to save, rename or delete supercells, without
+   ``Use Selected``. If the sweep's supercell stops being available, for example
+   after the host changes, the drop-down reads ``Single unit cell`` and a
+   warning line under the row says so. A run button pressed then on a sweep
+   whose rows have jobs starts a new sweep on the cell the page resolves (the
+   new host's unit cell): its rows read ``ready`` and take the page's current
+   defaults or the values you configured for them, not what the first sweep's
+   rows ran with. It opens in a tab of its own, named after the first sweep with
+   a number (`` 2``, `` 3``, …) so its jobs are named apart from the first
+   sweep's, and the first sweep keeps its tab, its jobs and their results.
 Sweep tabs (``Cutoff Sweeps`` / ``K-Point Grid Sweeps``)
    One tab per sweep, named after it (a long name is cut short on the tab and
    its tooltip gives it whole), with ``New Sweep…`` at the right of the
@@ -274,17 +279,20 @@ Several sweeps on a page
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 A page can hold several sweeps side by side, for example the same cutoffs with
-another functional or with spin polarisation. Each is a tab of its own, with its
-own rows, jobs and results; a finished sweep stays on the page whatever you
-start next.
+another functional, with spin polarisation or on a supercell. Each is a tab of
+its own, with its own cell, rows, jobs and results; a finished sweep stays on
+the page whatever you start next.
 
 ``New Sweep…``
-   Asks for a name, ``Sweep 2`` (the next number) to start with, and whether to
-   ``Copy the values and row parameters`` of the sweep on show (the default) or
-   ``Start empty``. Results and jobs are never copied: a copied row reads
-   ``ready``. Rows with their own parameters keep them; the others take the
-   page's current defaults. Change what differs with ``Configure Selected
-   Parameters…`` on the new sweep's rows, then run it. The new sweep is shown.
+   Asks for a name, ``Sweep 2`` (the next number) to start with, the
+   ``Simulation cell`` the new sweep runs on (the sweep on show's to start with;
+   ``Single unit cell`` or any saved supercell of the active host), and whether
+   to ``Copy the values and row parameters`` of the sweep on show (the default)
+   or ``Start empty``. Results and jobs are never copied: a copied row reads
+   ``ready``. Rows with their own parameters keep them, whichever cell is
+   chosen; the others take the page's current defaults. Change what differs
+   with ``Configure Selected Parameters…`` on the new sweep's rows, then run
+   it. The new sweep is shown, and the ``Simulation cell`` drop-down with it.
 Names
    A sweep's name names its jobs, so it needs a letter from A to Z or a digit,
    is at most 64 characters long, and must
@@ -372,14 +380,9 @@ k-points (the product of the three integers), then by the grid itself, so
 ``2 x 1 x 1`` comes before ``1 x 1 x 3``. An edited row stays where it is until
 the next ``Add Grid`` or ``Generate From Spacing…``.
 
-MuFinder records which cell the grids were generated for. If you then select a
-different simulation cell, the page shows *K-point grids were generated for a
-different simulation cell. Remove the old grids and generate them again before
-running new jobs.* Select the old grids, remove them, and click ``Generate From
-Spacing…`` again. Generating while grids for the other cell are still listed
-adds the missing grids but keeps the warning, since the old grids are still
-there. Removing every grid hides the warning and clears the record, and the next
-``Generate From Spacing…`` records the cell it generates for.
+``Generate From Spacing…`` generates for the cell of the sweep on show. If you
+move a sweep that has no jobs to another cell, its listed grids stay listed as
+they are; remove them and generate again to list the grids of the new cell.
 
 The count line in ``Generate K-Point Grids`` follows the spacing as typed. A
 spacing outside 0.001 to 10 Å⁻¹, or one so fine that a grid would have more

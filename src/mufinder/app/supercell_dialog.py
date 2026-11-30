@@ -473,20 +473,21 @@ class SupercellEditorDialog(StructureViewerDialog):
         details = []
         if with_jobs:
             details.append(
-                f"Configured jobs of {_names(with_jobs)} use this supercell, so a changed"
-                " matrix is saved as a copy."
+                f"Configured calculations of {_names(with_jobs)} use this supercell, so a"
+                " changed matrix is saved as a copy."
             )
         if selecting:
             verb = "has" if len(selecting) == 1 else "have"
             details.append(f"{_names(selecting)} {verb} it selected.")
         if with_jobs:
-            text = f"Jobs in {_usage_summary(with_jobs)}"
+            text = f"Used by {_usage_summary(with_jobs)}"
         elif selecting:
             text = f"Selected by {_usage_summary(selecting)}"
         else:
             text = "Not selected"
             details.append(
-                "No workflow's simulation cell is this supercell and no configured job uses it."
+                "No workflow's simulation cell is this supercell and no configured calculation"
+                " uses it."
             )
         details.append(_ROW_CHOICES_NOT_COUNTED)
         return text, " ".join(details)

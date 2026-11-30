@@ -1660,10 +1660,9 @@ private base method with a default: the cutoff sweep titles a one-row
 dialog by its cutoff (``_dialog_subject``), reads a task-only row as the
 defaults (``_is_default_parameter_set``) and restores legacy
 ``shared_params`` / ``overrides`` state (``_restore_legacy_parameters``); the
-k-point sweep persists the cell its grids were generated for and warns when
-the current cell differs (``_extra_state`` / ``_restore_extra_state``), and
-drops the shared defaults that conflict with the project cutoff
-(``set_cutoff_default``).
+k-point sweep generates grids for the lattice of the shown sweep's cell
+(``set_generation_context``) and drops the shared defaults that conflict with
+the project cutoff (``set_cutoff_default``).
 
 Controller naming
 ~~~~~~~~~~~~~~~~~
@@ -2158,18 +2157,29 @@ Controller summary
        through the deps (``run_examiner``, ``show_warning``,
        ``confirm_choice``, ``refresh_after_default_adopted``).
 
-       It also owns the ``Simulation cell`` selector.
-       ``refresh_simulation_cell`` shows the stage's saved supercells, the
-       selection and the species of the resolved cell; the
-       ``show_simulation_cell_structure`` hook hands that cell to a widget that
-       needs more of it (the k-point sweep passes its id and lattice to the
-       widget's generation warning). ``select_simulation_cell`` and
-       ``use_unit_cell`` change the stage's selection through
-       ``mufinder.services.supercell_assets``, and ``create_simulation_cell``
-       opens the Supercell Editor on ``supercell_initial_matrix`` (the selected
-       saved supercell, else the project matrix) through the
+       It also owns the ``Simulation cell`` selector, which shows the cell of
+       the sweep on show (``shown_sweep``): a sweep's cell is its definition's
+       input structure and simulation-cell mode, and every resolution with
+       ``follow_sweep`` first writes it into the stage's ``workflow_supercells``
+       selection (``convergence_sweep_cell`` in
+       ``mufinder.services.convergence_sweeps``). ``refresh_view`` calls
+       ``refresh_simulation_cell``, which shows the stage's saved supercells,
+       that cell and the species of the resolved cell, and passes ``locked``
+       while the sweep holds a job (``cell_locked``, the test ``Rename…``
+       uses); the ``show_simulation_cell_structure`` hook hands the cell to a
+       widget that needs more of it (the k-point sweep generates grids for its
+       lattice). ``select_simulation_cell`` and ``use_unit_cell`` change the
+       stage's selection through ``mufinder.services.supercell_assets`` and
+       move a sweep with no job to it in place (``update_convergence_sweep``),
+       saving the project; on a locked sweep they change nothing.
+       ``create_simulation_cell`` opens the Supercell Editor on
+       ``supercell_initial_matrix`` through the
        ``select_simulation_cell_in_editor`` dep, the window's one editor entry,
-       and uses the cell the editor returns with.
+       and uses the cell the editor returns with; for a locked sweep it passes
+       no ``on_selected``, so the editor opens to manage saved supercells only.
+       ``add_sweep`` stores a ``New Sweep…`` on the cell its dialog chose.
+       ``restore_view`` moves a jobless sweep on show to the cell
+       ``pending_sweep_cell`` returns (see the compatibility ledger).
 
        ``configure`` stores the configuration a Run sends. It checks it by
        expanding it on the stage's resolved cell, without creating jobs or

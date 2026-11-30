@@ -329,6 +329,7 @@ def _new_sweep(ctx):
         taken=["Sweep 1"],
         accept_text="Add sweep",
         copy_from="Sweep 1",
+        cells=[("Single unit cell", None), ("2x1x1 supercell", "1")],
     )
 
 

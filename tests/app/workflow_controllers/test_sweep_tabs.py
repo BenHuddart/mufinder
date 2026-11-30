@@ -14,7 +14,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.main_window import MainWindow
@@ -24,7 +24,13 @@ from mufinder.domain.models import Job
 from mufinder.services.convergence_sweeps import convergence_sweep_ids
 
 from tests.support.controllers import accept_submission
-from tests.support.convergence_sweeps import SweepPage, finish_sweep, sweep_page
+from tests.support.convergence_sweeps import (
+    SweepPage,
+    change_host,
+    finish_sweep,
+    save_supercell,
+    sweep_page,
+)
 from tests.support.main_window import open_project_with_host
 
 _REAL_CONFIRM = workflow_table_utils.confirm_destructive
@@ -36,12 +42,15 @@ def _answer_dialog(
     monkeypatch: pytest.MonkeyPatch,
     *names: str,
     copies: bool = True,
+    cell: object = ...,
     seen: list[SweepNameDialog] | None = None,
 ) -> None:
     """Answer the next sweep-name dialogs by typing ``names`` in turn and pressing accept.
 
-    A refused name leaves the dialog open, so the next name is typed into the
-    same dialog; the dialog is cancelled when the names run out.
+    ``cell``, a saved supercell id or ``None`` for the unit cell, is chosen as
+    the new sweep's cell; left out, the dialog's own choice stays. A refused
+    name leaves the dialog open, so the next name is typed into the same
+    dialog; the dialog is cancelled when the names run out.
     """
 
     def _exec(dialog: SweepNameDialog) -> int:
@@ -49,6 +58,15 @@ def _answer_dialog(
             seen.append(dialog)
         if dialog._copy is not None and not copies:
             dialog.findChildren(type(dialog._copy))[1].setChecked(True)
+        if cell is not ...:
+            assert dialog._cell is not None
+            dialog._cell.setCurrentIndex(
+                next(
+                    index
+                    for index in range(dialog._cell.count())
+                    if (dialog._cell.itemData(index) or None) == cell
+                )
+            )
         for name in names:
             dialog._name.setText(name)
             dialog._accept_button.click()
@@ -59,8 +77,10 @@ def _answer_dialog(
     monkeypatch.setattr(SweepNameDialog, "exec", _exec)
 
 
-def _new_sweep(page: SweepPage, monkeypatch, name: str, *, copies: bool = True) -> None:
-    _answer_dialog(monkeypatch, name, copies=copies)
+def _new_sweep(
+    page: SweepPage, monkeypatch, name: str, *, copies: bool = True, cell: object = ...
+) -> None:
+    _answer_dialog(monkeypatch, name, copies=copies, cell=cell)
     page.view._new_sweep_button.click()
 
 
@@ -607,22 +627,12 @@ def test_the_dashboard_opens_a_job_on_its_sweeps_tab(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_run_on_another_cell_after_the_sweep_ran_opens_a_new_tab(
-    main_window, tmp_path, kind: str
-) -> None:
+def test_a_run_after_the_host_changed_opens_a_new_tab(main_window, tmp_path, kind: str) -> None:
     window = main_window
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
     jobs = finish_sweep(window, page)
-    document = window._document
-    asset = window._project_service.create_workflow_supercell_asset(
-        document,
-        workflow_stage=page.controller.stage,
-        host_structure_id=document.project.host_structure_id,
-        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
-        reuse_existing=False,
-    )
-    page.controller.select_simulation_cell(str(asset.id))
+    change_host(window)
 
     page.view.configure_requested.emit(page.view.build_config())
 
@@ -636,7 +646,479 @@ def test_a_run_on_another_cell_after_the_sweep_ran_opens_a_new_tab(
     ]
 
 
+# -- The simulation cell belongs to the sweep --------------------------------------
+
+
+def _cell_shown(page: SweepPage) -> str | None:
+    """The id of the saved supercell the page's selector shows, ``None`` for the unit cell."""
+
+    data = page.view._simulation_cell_combo.currentData()
+    return str(data) if data else None
+
+
+def _cell_of(definition) -> tuple[list[Any], str]:
+    return list(definition.input_structure_ids), definition.parameters["simulation_cell_mode"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_selector_shows_the_cell_of_the_sweep_on_show(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+
+    page.controller.select_simulation_cell(str(asset.id))
+
+    second = page.controller.active_definition()
+    assert _cell_of(second) == ([asset.id], "saved_supercell")
+    assert _cell_shown(page) == str(asset.id)
+    _show_tab(page, 0)
+    assert _cell_shown(page) is None
+    _show_tab(page, 1)
+    assert _cell_shown(page) == str(asset.id)
+    _reopen(main_window)
+    page = sweep_page(main_window, kind)
+    assert _cell_shown(page) == str(asset.id)
+    _show_tab(page, 0)
+    assert _cell_shown(page) is None
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_selector_is_enabled_until_a_row_of_the_sweep_has_a_job(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    combo = page.view._simulation_cell_combo
+    manage = page.view._simulation_cell_create_button
+
+    assert combo.isEnabled()
+    assert "keeps its simulation cell" not in combo.toolTip()
+    _show_tab(page, 0)
+    assert not combo.isEnabled()
+    assert "A sweep keeps its simulation cell once one of its rows has a job." in combo.toolTip()
+    assert "New Sweep…" in combo.toolTip()
+    assert manage.isEnabled()
+    _show_tab(page, 1)
+    assert combo.isEnabled()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_defined_job_locks_the_cell(main_window, tmp_path, kind: str, monkeypatch) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    page.view.set_form_state(
+        {
+            "name_prefix": "sweep",
+            page.controller.keys_state_field: [page.view._CODEC.to_state(page.finished[0])],
+        }
+    )
+    monkeypatch.setattr(
+        main_window._jobs,
+        "submit_jobs_locally",
+        lambda run, **kwargs: accept_submission(run, kwargs),
+    )
+    monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
+    assert page.view._simulation_cell_combo.isEnabled()
+
+    page.view._run_local_button.click()
+
+    assert page.controller.sweep_jobs(page.controller.active_definition())
+    assert not page.view._simulation_cell_combo.isEnabled()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_choosing_a_cell_for_a_sweep_with_a_job_changes_nothing(
+    main_window, tmp_path, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    jobs = finish_sweep(main_window, page)
+    asset = save_supercell(main_window, page)
+    sweep = page.controller.active_definition()
+    host_id = main_window._document.project.host_structure_id
+
+    page.controller.select_simulation_cell(str(asset.id))
+    page.view.configure_requested.emit(page.view.build_config())
+
+    assert page.controller.active_definition() is sweep
+    assert _cell_of(sweep) == ([host_id], "unit_cell")
+    assert _cell_shown(page) is None
+    assert [page.controller.build_states()[key].job_id for key in page.finished] == [
+        jobs[key].id for key in page.finished
+    ]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_sweep_with_a_job_opens_the_supercell_editor_to_manage_only(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    asked: list[bool] = []
+    monkeypatch.setattr(
+        main_window,
+        "_edit_supercell",
+        lambda stage, *, select_mode=True, **kwargs: asked.append(select_mode),
+    )
+
+    page.view._simulation_cell_create_button.click()
+    finish_sweep(main_window, page)
+    page.view._simulation_cell_create_button.click()
+
+    assert asked == [True, False]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_new_sweep_on_another_cell_keeps_the_first_sweeps_results(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    asset = save_supercell(main_window, page)
+    first, second = (
+        main_window._document.calculations[sweep_id]
+        for sweep_id in convergence_sweep_ids(main_window._document, page.controller.stage)
+    )
+
+    page.controller.select_simulation_cell(str(asset.id))
+
+    assert _cell_of(second) == ([asset.id], "saved_supercell")
+    assert _cell_of(first)[1] == "unit_cell"
+    # The copied rows stay listed on the sweep's new cell.
+    assert _keys(page) == list(page.finished)
+    _show_tab(page, 0)
+    assert [page.controller.build_states()[key].job_id for key in page.finished] == [
+        jobs[key].id for key in page.finished
+    ]
+    assert {state.status for state in page.controller.build_states().values()} == {"completed"}
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_refused_cell_choice_puts_the_selector_back(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+    combo = page.view._simulation_cell_combo
+    index = combo.findData(str(asset.id))
+    # The cell goes before it is chosen, as when another window removed it.
+    main_window._document.structures.pop(asset.id)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda _parent, title, _text: warnings.append(title)
+    )
+
+    combo.setCurrentIndex(index)
+
+    assert warnings == ["Simulation cell unavailable"]
+    assert _cell_shown(page) is None
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_new_sweep_offers_the_pages_cells_on_the_shown_sweeps_cell(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+    page.controller.select_simulation_cell(str(asset.id))
+    seen: list[SweepNameDialog] = []
+    _answer_dialog(monkeypatch, "Sweep 2", seen=seen)
+
+    page.view._new_sweep_button.click()
+
+    (dialog,) = seen
+    assert dialog._cell is not None
+    assert dialog._cell.accessibleName() == "Simulation cell"
+    assert [dialog._cell.itemText(index) for index in range(dialog._cell.count())] == [
+        "Single unit cell",
+        asset.label,
+    ]
+    assert dialog.cell() == str(asset.id)
+    first, second = page.controller.listed_sweeps()
+    assert _cell_of(first) == _cell_of(second) == ([asset.id], "saved_supercell")
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_new_sweep_on_another_cell_copies_the_rows_and_keeps_the_first_sweeps_results(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    jobs = finish_sweep(main_window, page)
+    view = page.view
+    configured = page.finished[1]
+    view._set_parameter_values(
+        configured, {**view._effective_params_for_key(configured), "max_scf_cycles": 77}, set()
+    )
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+    first = page.controller.active_definition()
+    before = _cell_of(first)
+
+    _new_sweep(page, monkeypatch, "On the supercell", cell=str(asset.id))
+
+    second = page.controller.active_definition()
+    assert second is not first
+    assert _cell_of(second) == ([asset.id], "saved_supercell")
+    assert _cell_of(first) == before
+    assert _cell_shown(page) == str(asset.id)
+    assert view._simulation_cell_combo.isEnabled()
+    assert _keys(page) == list(page.finished)
+    assert view._parameter_values[configured]["max_scf_cycles"] == 77
+    assert {state.status for state in page.controller.build_states().values()} == {"ready"}
+    _show_tab(page, 0)
+    assert _cell_shown(page) is None
+    assert [page.controller.build_states()[key].job_id for key in page.finished] == [
+        jobs[key].id for key in page.finished
+    ]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_new_sweep_on_another_cell_from_an_unstored_page_stores_both_on_their_cells(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    _service, _document, host = open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+
+    _new_sweep(page, monkeypatch, "Sweep 2", cell=str(asset.id))
+
+    first, second = page.controller.listed_sweeps()
+    assert _cell_of(first) == ([host.id], "unit_cell")
+    assert _cell_of(second) == ([asset.id], "saved_supercell")
+    assert _tab_names(page) == ["Sweep 1", "Sweep 2"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_new_sweep_on_a_cell_that_is_gone_is_refused(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    finish_sweep(main_window, page)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+    # The cell goes while the dialog is open, as when another window removed it.
+    main_window._document.structures.pop(asset.id)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda _parent, title, _text: warnings.append(title)
+    )
+
+    page.controller.add_sweep("Sweep 2", {}, str(asset.id))
+
+    assert warnings == ["Simulation cell unavailable"]
+    assert len(page.controller.listed_sweeps()) == 1
+    assert _cell_shown(page) is None
+
+
 # -- Review regressions -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_choosing_the_unit_cell_says_so_on_the_status_bar(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+    combo = page.view._simulation_cell_combo
+    combo.setCurrentIndex(combo.findData(str(asset.id)))
+    assert asset.label in main_window.statusBar().currentMessage()
+
+    combo.setCurrentIndex(0)
+
+    name = page.controller.simulation_cell_name
+    assert main_window.statusBar().currentMessage() == (
+        f"Selected {name} simulation cell 'Single unit cell'"
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_lock_tooltip_names_new_sweep_in_quotes_one_sentence_a_line(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+    _new_sweep(page, monkeypatch, "On supercell", cell=str(asset.id))
+    finish_sweep(main_window, page, keys=page.finished[:1], name_prefix="On supercell")
+
+    lines = page.view._simulation_cell_combo.toolTip().split("\n")
+
+    assert lines == [
+        f"Using saved supercell: {asset.label}.",
+        "A sweep keeps its simulation cell once one of its rows has a job.",
+        "Use 'New Sweep…' for another cell.",
+    ]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_jobless_sweeps_supercell_survives_a_reopen_after_it_fell_back(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+    page.controller.select_simulation_cell(str(asset.id))
+    # The supercell belongs to the old host now; the page falls back to the unit cell.
+    change_host(main_window)
+    page.controller.refresh_view()
+
+    _reopen(main_window)
+    page = sweep_page(main_window, kind)
+
+    assert _cell_of(page.controller.active_definition()) == ([asset.id], "saved_supercell")
+    assert not page.view._simulation_cell_warning.isHidden()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_add_sweep_without_a_cell_uses_the_cell_on_show(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+    page.controller.select_simulation_cell(str(asset.id))
+
+    page.controller.add_sweep("Third", {})
+
+    assert _cell_of(page.controller.active_definition()) == ([asset.id], "saved_supercell")
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_failed_save_after_a_cell_change_stays_on_the_status_bar(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+
+    def _fail(_document):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(main_window._project_service, "save_project", _fail)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_args: None)
+    monkeypatch.setattr(QMessageBox, "critical", lambda *_args: None)
+
+    page.controller.select_simulation_cell(str(asset.id))
+
+    assert "autosave failed" in main_window.statusBar().currentMessage()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_fallback_warning_stays_with_the_sweep_whose_supercell_fell_back(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+    page.controller.select_simulation_cell(str(asset.id))
+    warning = page.view._simulation_cell_warning
+    # The supercell belongs to the old host from now on.
+    change_host(main_window)
+    page.controller.refresh_view()
+    assert not warning.isHidden()
+
+    _show_tab(page, 0)
+
+    assert warning.isHidden()
+    _show_tab(page, 1)
+    assert not warning.isHidden()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_cell_chosen_but_not_run_in_an_older_build_moves_the_jobless_sweep_on_open(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """An older build kept the page's cell apart from the sweep's until Run."""
+
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    asset = save_supercell(main_window, page)
+    document = main_window._document
+    first, second = page.controller.listed_sweeps()
+    document.ui_state["workflow_supercells"][page.controller.stage.value] = {
+        "mode": "saved_supercell",
+        "structure_id": str(asset.id),
+    }
+
+    _reopen(main_window)
+    page = sweep_page(main_window, kind)
+
+    first, second = page.controller.listed_sweeps()
+    assert _cell_of(second) == ([asset.id], "saved_supercell")
+    assert _cell_shown(page) == str(asset.id)
+    _show_tab(page, 0)
+    assert _cell_of(first)[1] == "unit_cell"
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_sweep_on_show_with_jobs_keeps_its_cell_on_open_whatever_the_page_saved(
+    main_window, tmp_path, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    finish_sweep(main_window, page)
+    asset = save_supercell(main_window, page)
+    document = main_window._document
+    document.ui_state["workflow_supercells"][page.controller.stage.value] = {
+        "mode": "saved_supercell",
+        "structure_id": str(asset.id),
+    }
+
+    _reopen(main_window)
+    page = sweep_page(main_window, kind)
+
+    assert _cell_of(page.controller.active_definition())[1] == "unit_cell"
+    assert _cell_shown(page) is None
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_cell_change_is_saved_with_the_project_at_once(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    asset = save_supercell(main_window, page)
+    main_window._refresh_all_supercell_options()
+    second = page.controller.active_definition()
+
+    page.controller.select_simulation_cell(str(asset.id))
+
+    on_disk = main_window._project_service.load_project(main_window._document.project_root)
+    assert on_disk.calculations[second.id].input_structure_ids == [asset.id]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_job_on_a_value_edited_away_still_starts_a_new_sweep_after_a_host_change(
+    main_window, tmp_path, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    finish_sweep(main_window, page, keys=page.finished[:1])
+    first = page.controller.active_definition()
+    # The value was edited away after its job ran; the job stays bound.
+    first.parameters["configuration"]["sweep_values"] = []
+    first.parameters["configuration"]["overrides"] = []
+    assert page.controller.cell_locked()
+    page.view.set_form_state(
+        {
+            "name_prefix": "sweep",
+            page.controller.keys_state_field: [page.view._CODEC.to_state(page.extra)],
+        }
+    )
+    host = change_host(main_window)
+
+    page.view.configure_requested.emit(page.view.build_config())
+
+    second = page.controller.active_definition()
+    assert second is not first
+    assert second.input_structure_ids == [host.id]
+    assert first.input_structure_ids != [host.id]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -818,34 +1300,40 @@ def test_a_sweep_saved_without_rows_opens_with_its_rows_own_parameters(
     assert page.view._parameter_values[key]["max_scf_cycles"] == 66
 
 
-def test_the_generated_for_another_cell_warning_follows_each_sweeps_own_grids(
+def test_a_project_saved_with_the_retired_kpoint_generation_record_opens(
     main_window, tmp_path, monkeypatch
 ) -> None:
+    """The record of the cell a sweep's grids were generated for is no longer read or saved."""
+
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, "kpoint")
-    view = page.view
-    unit = [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]]
-    doubled = [[10.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]]
-    view.set_generation_context(structure_id="unit", lattice_vectors=unit)
-    view._generation_cell_id, view._generation_lattice = "unit", unit
-    view._add_row((2, 2, 2))
-    view.set_generation_context(structure_id="doubled", lattice_vectors=doubled)
-    assert not view._warning_label.isHidden()
+    finish_sweep(main_window, page)
+    _new_sweep(page, monkeypatch, "Sweep 2")
+    document = main_window._document
+    first, second = convergence_sweep_ids(document, page.controller.stage)
+    other = [[10.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]]
+    record = {"generated_for_cell_id": "another cell", "generated_for_lattice": other}
+    form = document.ui_state[page.controller.form_state_key]
+    form.update(record)
+    for rows in form["sweep_forms"].values():
+        rows.update(record)
 
-    _new_sweep(page, monkeypatch, "By hand", copies=False)
-    view._add_row((3, 3, 3))
-    assert view._warning_label.isHidden()
-    view.remove_keys([(3, 3, 3)])
-
-    _show_tab(page, 0)
-    assert not view._warning_label.isHidden()
     _reopen(main_window)
     page = sweep_page(main_window, "kpoint")
-    page.view.set_generation_context(structure_id="doubled", lattice_vectors=doubled)
-    _show_tab(page, 0)
-    assert not page.view._warning_label.isHidden()
-    _show_tab(page, 1)
-    assert page.view._warning_label.isHidden()
+
+    for index in (0, 1):
+        _show_tab(page, index)
+        assert _keys(page) == list(page.finished)
+        assert not any(
+            "different simulation cell" in label.text()
+            for label in page.view.findChildren(QLabel)
+            if not label.isHidden()
+        )
+    page.view._add_row(page.extra)
+    saved = main_window._document.ui_state[page.controller.form_state_key]
+    assert not set(record) & set(saved)
+    assert not any(set(record) & set(rows) for rows in saved["sweep_forms"].values())
+    assert set(saved["sweep_forms"]) == {str(first), str(second)}
 
 
 @pytest.mark.parametrize("kind", SWEEPS)

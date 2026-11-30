@@ -25,20 +25,25 @@ It stores the configuration a Run sends
 by expanding it on the sweep's cell, then written into the sweep on show, in
 place, its job bindings kept; a running or completed row keeps the parameters
 its job ran with. A new sweep is registered only when the stage has none, when
-the one on show was written before job mappings, or when its cell changed after
-it ran (the ``register_configured_definition`` hook calls the sweep's
+the one on show was written before job mappings, or when its cell no longer
+resolves as it ran: the selector locks once a row has a job, so only a change
+of host or a saved supercell that stops resolving leads there (the ``register_configured_definition`` hook calls the sweep's
 project-service registration, and the new sweep joins the stage's list).
 
-It also keeps the sweep's ``Simulation cell`` selector in step with the
-project (:meth:`~SweepConvergenceController.refresh_simulation_cell`) and
-handles its three requests: pick a saved supercell
+The simulation cell belongs to the sweep: the page's ``Simulation cell``
+selector shows the cell of the sweep on show
+(:meth:`~SweepConvergenceController.refresh_simulation_cell`, which writes that
+cell into the stage's selection before resolving it), and is locked once a row
+of that sweep has a job. Before that, its three requests move the sweep on show
+to another cell in place: pick a saved supercell
 (:meth:`~SweepConvergenceController.select_simulation_cell`), go back to the
 unit cell (:meth:`~SweepConvergenceController.use_unit_cell`), and pick or
 create one in the Supercell Editor
 (:meth:`~SweepConvergenceController.create_simulation_cell`), which the window
-opens through the ``select_simulation_cell_in_editor`` dep. The
-``show_simulation_cell_structure`` hook passes the resolved cell to a widget
-that needs more of it than the selector does.
+opens through the ``select_simulation_cell_in_editor`` dep; on a locked sweep
+the editor only manages saved supercells. While the project stores no sweep the
+selection is the page's own. The ``show_simulation_cell_structure`` hook passes
+the resolved cell to a widget that needs more of it than the selector does.
 
 It removes the rows the page's removal signal names
 (:meth:`~SweepConvergenceController.remove_keys`): each row's job leaves the
@@ -68,6 +73,8 @@ from mufinder.services.supercell_assets import WorkflowStructureResolution
 from mufinder.services.convergence_sweeps import (
     FIRST_SWEEP_NAME,
     add_convergence_sweep,
+    pending_sweep_cell,
+    convergence_sweep_cell,
     convergence_sweep_ids,
     delete_convergence_sweep,
     drop_convergence_sweep,
@@ -129,6 +136,21 @@ def _records_sweep(record: object, definition: CalculationDefinition) -> bool:
     )
 
 
+#: ``add_sweep``'s cell when the caller names none: the cell on show.
+SHOWN_CELL: Any = object()
+
+
+def _structure_id(payload: object) -> UUID | None:
+    """Return the saved supercell id a cell request names, ``None`` for the unit cell."""
+
+    if payload is None:
+        return None
+    try:
+        return UUID(str(payload))
+    except ValueError:
+        return None
+
+
 class SweepConvergenceView(Protocol):
     """What a sweep controller needs from its widget."""
 
@@ -144,6 +166,7 @@ class SweepConvergenceView(Protocol):
         selected_structure_id: str | None,
         enabled: bool,
         fallback_warning: str = "",
+        locked: bool = False,
     ) -> None: ...
 
     def set_parameter_species_options(self, species_options: Sequence[str]) -> None: ...
@@ -648,6 +671,8 @@ class SweepConvergenceController(WorkflowJobController):
             # Until the page has been given this project's sweeps, its tabs are
             # the last project's, which must not be saved into this one.
             self.refresh_sweeps()
+            # The selector shows the cell of the sweep on show, and locks with it.
+            self.refresh_simulation_cell()
         self._view.set_runtime_states(self.build_states())
 
     # --- sweep tabs ---
@@ -748,10 +773,26 @@ class SweepConvergenceController(WorkflowJobController):
                     ),
                 )
             )
+        shown = self.shown_sweep()
+        return tabs, shown.id if shown is not None else None
+
+    def shown_sweep(self) -> CalculationDefinition | None:
+        """Return the listed sweep on show: the active one, else the first; ``None`` when none is."""
+
+        sweeps = self.listed_sweeps()
         active = self.active_definition()
-        listed = [definition.id for definition in sweeps]
-        shown = active.id if active is not None and active.id in listed else listed[0]
-        return tabs, shown
+        if active is not None and any(definition.id == active.id for definition in sweeps):
+            return active
+        return sweeps[0] if sweeps else None
+
+    def cell_locked(self) -> bool:
+        """Return whether the sweep on show keeps its cell: one of its rows has a job.
+
+        A ``defined`` job counts, as for a rename.
+        """
+
+        shown = self.shown_sweep()
+        return shown is not None and bool(self.sweep_jobs(shown))
 
     def _unstored_sweep_name(self) -> str:
         document = self._context.document()
@@ -787,6 +828,13 @@ class SweepConvergenceController(WorkflowJobController):
         form = dict(saved) if isinstance(saved, dict) else {}
         raw_forms = form.get(SWEEP_FORMS_FIELD)
         forms = raw_forms if isinstance(raw_forms, dict) else {}
+        shown_sweep = self.shown_sweep()
+        if (
+            shown_sweep is not None
+            and not self.sweep_jobs(shown_sweep)
+            and pending_sweep_cell(document, self.stage, shown_sweep) is not None
+        ):
+            self._move_shown_sweep_to_selection(document)
         tabs, shown = self.sweep_tabs()
         self._restored_document = document
         restored: dict[str, Any] = {}
@@ -903,12 +951,13 @@ class SweepConvergenceController(WorkflowJobController):
                 self.show_sweep(definition.id)
                 return
 
-    def add_sweep(self, name: str, rows: Mapping[str, Any]) -> None:
+    def add_sweep(self, name: str, rows: Mapping[str, Any], cell: object = SHOWN_CELL) -> None:
         """Add the sweep ``New Sweep…`` asked for, named ``name``, with ``rows``, and show it.
 
-        The sweep is stored at once, on the page's simulation cell, with no
-        values: its rows are form state until it runs. A page whose sweep was
-        not stored yet stores it first, so both are listed.
+        The sweep is stored at once, with no values, on ``cell``: the saved
+        supercell it names, ``None`` for the unit cell, or the cell on show when
+        it is left out. Its rows are form state until it runs. A page whose sweep was not stored yet stores it first, on the
+        page's cell, so both are listed.
         """
 
         document = self._context.document()
@@ -927,34 +976,55 @@ class SweepConvergenceController(WorkflowJobController):
                 "No host structure", "Load a host structure before adding a sweep."
             )
             return
+        chosen = resolution if cell is SHOWN_CELL else self._resolve_chosen_cell(document, cell)
+        if chosen is None:
+            self.refresh_simulation_cell()
+            return
         if not self.listed_sweeps():
             self._register_empty_sweep(document, resolution, self._view.shown_sweep_name())
-        definition = self._register_empty_sweep(document, resolution, name)
+        definition = self._register_empty_sweep(document, chosen, name)
         document.ui_state[self.active_key] = str(definition.id)
         self.refresh_sweeps(states={definition.id: dict(rows)})
         self.refresh_view()
         self._context.status_message(f"Added sweep '{name}'")
+
+    def _resolve_chosen_cell(
+        self, document: ProjectDocument, cell: object
+    ) -> WorkflowStructureResolution | None:
+        """Select and resolve the cell ``cell`` names; ``None``, with a warning, when it cannot be."""
+
+        structure_id = _structure_id(cell)
+        try:
+            if structure_id is None:
+                self._context.project_service.clear_workflow_supercell_selection(
+                    document, self.stage
+                )
+            else:
+                self._context.project_service.use_workflow_supercell_asset(
+                    document, workflow_stage=self.stage, asset_structure_id=structure_id
+                )
+        except ValueError as exc:
+            self._deps.show_warning("Simulation cell unavailable", str(exc))
+            return None
+        return self._resolve_simulation_cell(document, follow_sweep=False)
 
     def _register_empty_sweep(
         self, document: ProjectDocument, resolution: WorkflowStructureResolution, name: str
     ) -> CalculationDefinition:
         """Store and list a sweep named ``name`` with no values, on the resolved cell."""
 
-        structure = resolution.structure
-        assert structure is not None
+        structure_id, output_directory, mode, source_workflow = self._cell_context(
+            document, resolution
+        )
         definition = self.register_configured_definition(
             document,
-            input_structure_id=structure.id,
+            input_structure_id=structure_id,
             parameters=serialize_convergence_config(
                 ConvergenceConfig(sweep_parameter=self.sweep_parameter, name_prefix=name)
             ),
-            output_directory=document.project_root / "files" / self.output_folder,
-            simulation_cell_mode=resolution.normalized_selection.mode,
-            supercell_source_workflow=(
-                resolution.source_workflow_stage.value
-                if resolution.source_workflow_stage is not None
-                else None
-            ),
+            output_directory=output_directory,
+            simulation_cell_mode=mode,
+            supercell_source_workflow=source_workflow,
         )
         add_convergence_sweep(document, self.stage, definition.id)
         return definition
@@ -1350,7 +1420,8 @@ class SweepConvergenceController(WorkflowJobController):
         sweep on show made unique on the page, and shown in a tab of its own
         with the rows the Run sent, when the stage has
         none, when the one on show was written before job mappings, or when its
-        cell changed after it ran; the earlier one stays listed.
+        cell resolves to another structure after it ran (the host changed); the
+        earlier one stays listed.
         """
 
         document = self._context.document()
@@ -1374,14 +1445,12 @@ class SweepConvergenceController(WorkflowJobController):
             self._deps.show_warning("Convergence setup invalid", str(exc))
             return
 
-        input_structure_id = structure.id
-        output_directory = document.project_root / "files" / self.output_folder
-        simulation_cell_mode = resolution.normalized_selection.mode
-        supercell_source_workflow = (
-            resolution.source_workflow_stage.value
-            if resolution.source_workflow_stage is not None
-            else None
-        )
+        (
+            input_structure_id,
+            output_directory,
+            simulation_cell_mode,
+            supercell_source_workflow,
+        ) = self._cell_context(document, resolution)
 
         shown, stored = self.active_config()
         same_cell = shown is not None and sweep_definition_has_context(
@@ -1393,7 +1462,8 @@ class SweepConvergenceController(WorkflowJobController):
             supercell_source_workflow=supercell_source_workflow,
         )
         mapped = shown is not None and isinstance(shown.parameters.get(self.mapping_name), dict)
-        ran = shown is not None and stored is not None and self.holds_job(shown, stored)
+        # The test the selector locks on: any job of the sweep, whatever its value.
+        ran = shown is not None and stored is not None and bool(self.sweep_jobs(shown))
         new_tab_rows: dict[str, Any] | None = None
         if shown is None or stored is None or not mapped or (ran and not same_cell):
             if ran and not same_cell:
@@ -1425,19 +1495,13 @@ class SweepConvergenceController(WorkflowJobController):
                     f"{plural(count, f'{self.job_noun} job')}"
                 )
             else:
-                # Nothing has run on the sweep when its cell differs, so it moves.
+                # Nothing has run on the sweep when its cell differs (the host
+                # changed, or a supercell fell back), so it moves.
                 update_convergence_sweep(
                     document,
                     shown,
                     configuration=parameters,
-                    cell=None
-                    if same_cell
-                    else (
-                        input_structure_id,
-                        output_directory,
-                        simulation_cell_mode,
-                        supercell_source_workflow,
-                    ),
+                    cell=None if same_cell else self._cell_context(document, resolution),
                 )
                 status = None
             add_convergence_sweep(document, self.stage, shown.id)
@@ -1606,9 +1670,21 @@ class SweepConvergenceController(WorkflowJobController):
         sweep's widget needs the cell too.
         """
 
-    def _resolve_simulation_cell(self, document: ProjectDocument) -> WorkflowStructureResolution:
-        """Resolve the sweep's cell, remembering a saved cell that fell back."""
+    def _resolve_simulation_cell(
+        self, document: ProjectDocument, *, follow_sweep: bool = True
+    ) -> WorkflowStructureResolution:
+        """Resolve the sweep's cell, remembering a saved cell that fell back.
 
+        With ``follow_sweep`` the stage's selection is first set to the cell of
+        the sweep on show, when the project stores one; without it the
+        selection is resolved as it stands, as just chosen.
+        """
+
+        shown = self.shown_sweep() if follow_sweep else None
+        if shown is not None:
+            self._context.project_service.set_workflow_supercell_selection(
+                document, self.stage, convergence_sweep_cell(shown)
+            )
         resolution = self._context.project_service.resolve_workflow_structure(
             document,
             self.stage,
@@ -1616,6 +1692,10 @@ class SweepConvergenceController(WorkflowJobController):
         )
         if resolution.fell_back_to_unit_cell:
             self._simulation_cell_fallback = (document, resolution.status_message)
+        elif shown is not None:
+            # The selection was just written from the sweep on show, so this
+            # resolution sees its fallback, if any: another sweep's is not kept.
+            self._simulation_cell_fallback = None
         return resolution
 
     def _simulation_cell_fallback_warning(
@@ -1666,6 +1746,7 @@ class SweepConvergenceController(WorkflowJobController):
             selected_structure_id=selected_structure_id,
             enabled=resolution.structure is not None,
             fallback_warning=self._simulation_cell_fallback_warning(document, resolution),
+            locked=self.cell_locked(),
         )
         self._view.set_parameter_species_options(structure_species_options(resolution.structure))
         self.show_simulation_cell_structure(resolution.structure)
@@ -1687,17 +1768,21 @@ class SweepConvergenceController(WorkflowJobController):
         return [list(row) for row in IDENTITY_SUPERCELL]
 
     def create_simulation_cell(self) -> None:
-        """Pick or create the sweep's simulation cell in the Supercell Editor."""
+        """Pick or create the sweep's simulation cell in the Supercell Editor.
+
+        While the sweep on show keeps its cell (:meth:`cell_locked`) the editor
+        opens to manage saved supercells only: ``on_selected`` is ``None``.
+        """
 
         self._deps.select_simulation_cell_in_editor(
             self.stage,
             initial_matrix=self.supercell_initial_matrix,
-            on_selected=self._use_simulation_cell_from_editor,
+            on_selected=None if self.cell_locked() else self._use_simulation_cell_from_editor,
         )
 
     def _use_simulation_cell_from_editor(self, structure_id: UUID) -> None:
         document = self._context.document()
-        if document is None:
+        if document is None or self.cell_locked():
             return
         selected = self._context.project_service.use_workflow_supercell_asset(
             document,
@@ -1706,29 +1791,86 @@ class SweepConvergenceController(WorkflowJobController):
         )
         self._show_selected_simulation_cell(selected)
 
+    def _cell_context(
+        self, document: ProjectDocument, resolution: WorkflowStructureResolution
+    ) -> tuple[UUID, Path, str, str | None]:
+        """Return a resolved cell as a sweep stores it.
+
+        Its input structure, output directory, simulation-cell mode and
+        supercell source workflow. The resolution must have a structure.
+        """
+
+        structure = resolution.structure
+        assert structure is not None
+        return (
+            structure.id,
+            document.project_root / "files" / self.output_folder,
+            resolution.normalized_selection.mode,
+            resolution.source_workflow_stage.value
+            if resolution.source_workflow_stage is not None
+            else None,
+        )
+
+    def _move_shown_sweep_to_selection(self, document: ProjectDocument) -> bool:
+        """Move the sweep on show, which has no job, to the cell just selected.
+
+        Returns whether a stored sweep was moved.
+        """
+
+        shown = self.shown_sweep()
+        if shown is None:
+            return False
+        resolution = self._resolve_simulation_cell(document, follow_sweep=False)
+        if resolution.structure is None:
+            return False
+        update_convergence_sweep(
+            document,
+            shown,
+            configuration=None,
+            cell=self._cell_context(document, resolution),
+        )
+        return True
+
+    def _move_shown_sweep_and_save(self, document: ProjectDocument) -> None:
+        """Move the sweep on show to the cell just selected, and save the project."""
+
+        if self._move_shown_sweep_to_selection(document):
+            self._context.persist_ui_state(
+                failure_message="The sweep's simulation cell was changed, but autosave failed."
+            )
+
     def _show_selected_simulation_cell(self, selected: Structure) -> None:
-        self.refresh_simulation_cell()
+        # Said first, so a failed save's message replaces it.
         self._context.status_message(
             f"Selected {self.simulation_cell_name} simulation cell '{selected.label}'"
         )
+        document = self._context.document()
+        if document is not None:
+            self._move_shown_sweep_and_save(document)
+        self.refresh_simulation_cell()
 
     def select_simulation_cell(self, payload: object) -> None:
-        """Use the saved supercell ``payload`` names, or the unit cell when it names none."""
+        """Use the saved supercell ``payload`` names, or the unit cell when it names none.
+
+        The sweep on show moves to that cell. A sweep that keeps its cell
+        (:meth:`cell_locked`) stays where it is; the selector is disabled for it.
+        """
 
         document = self._context.document()
         if document is None:
             return
+        if self.cell_locked():
+            self.refresh_simulation_cell()
+            return
 
-        structure_id = None
-        if payload is not None:
-            try:
-                structure_id = UUID(str(payload))
-            except ValueError:
-                structure_id = None
-
+        structure_id = _structure_id(payload)
         if structure_id is None:
             self._context.project_service.clear_workflow_supercell_selection(document, self.stage)
             self._simulation_cell_fallback = None
+            self._context.status_message(
+                f"Selected {self.simulation_cell_name} simulation cell 'Single unit cell'"
+            )
+            self._move_shown_sweep_and_save(document)
             self.refresh_simulation_cell()
             return
 

@@ -2666,16 +2666,15 @@ class MainWindow(QMainWindow):
         workflow_stage: WorkflowStage,
         *,
         initial_matrix: Callable[[], list[list[int]]],
-        on_selected: Callable[[UUID], None],
+        on_selected: Callable[[UUID], None] | None,
     ) -> None:
         """Pick or create a convergence sweep's simulation cell in the editor.
 
-        ``on_selected`` receives the id of the cell the editor returns with.
+        ``on_selected`` gets the id of the cell the editor returns with; ``None`` only manages.
         """
 
         def apply(dialog: SupercellEditorDialog) -> None:
-            structure_id = dialog.selected_structure_id()
-            if structure_id is not None:
+            if (structure_id := dialog.selected_structure_id()) and on_selected is not None:
                 on_selected(structure_id)
 
         self._edit_supercell(
@@ -2683,6 +2682,7 @@ class MainWindow(QMainWindow):
             initial_matrix=lambda _document: initial_matrix(),
             apply=apply,
             missing_source="Load a host structure before creating a saved supercell.",
+            select_mode=on_selected is not None,
         )
 
     def _edit_row_supercell(

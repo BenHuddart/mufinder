@@ -80,8 +80,9 @@ The ``Name`` column takes the spare width, so the columns reach the table's
 right edge, and hovering over a name that does not fit shows it in full.
 ``Usage`` reads:
 
-- ``Jobs in Cutoff Convergence`` when configured jobs of a workflow use the
-  cell, so its matrix can no longer change;
+- ``Used by Cutoff Convergence`` when configured calculations of a workflow
+  use the cell (jobs, or a convergence sweep stored on it even before it has
+  a job), so its matrix can no longer change;
 - ``Selected by K-Point Convergence`` when a workflow's ``Simulation cell`` is
   this cell, for the jobs it configures next;
 - ``Not selected`` otherwise.
@@ -231,10 +232,12 @@ selection that calculation inputs read.
 
 - The cutoff and k-point convergence pages have a ``Simulation cell`` row: a
   drop-down with ``Single unit cell`` and the saved supercells of the active
-  host, and ``Manage Supercells…`` to open the editor. Choosing ``Single unit
-  cell`` returns to the host unit cell without deleting any saved supercell. A
+  host, and ``Manage Supercells…`` to open the editor. The cell is the sweep
+  on show's: once a row of that sweep has a job the drop-down is disabled and
+  the editor opens without ``Use Selected``. Choosing ``Single unit cell``
+  returns to the host unit cell without deleting any saved supercell. A
   selected supercell that stops being available falls back to the unit cell,
-  with a warning line under the row until you choose a cell.
+  with a warning line under the row (see :doc:`/user_guide/convergence_testing`).
 - The pristine-relaxation, muon-relaxation and UEP tables have a per-row
   ``Supercell`` drop-down with ``Unit cell``, the saved supercells and
   ``Manage Supercells…``.
