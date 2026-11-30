@@ -251,6 +251,7 @@ class ConvergenceKpointController(SweepConvergenceController):
         definition_cell_id: str | None,
         xc_functional: str | None,
         point_grids: Mapping[float, KPointGrid],
+        sweep_name: str | None,
     ) -> str:
         """Set the grid with the lattice it was converged on, and pin its snapshot.
 
@@ -289,6 +290,7 @@ class ConvergenceKpointController(SweepConvergenceController):
                 simulation_cell_structure_id=definition_cell_id,
                 point_grids=point_grids,
                 stress_threshold=float(stress_threshold) if stress_threshold is not None else None,
+                sweep_name=sweep_name,
             ),
         )
         return f"Project default k-point grid set to {key[0]}x{key[1]}x{key[2]}"

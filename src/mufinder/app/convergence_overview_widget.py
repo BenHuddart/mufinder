@@ -32,9 +32,13 @@ from mufinder.app.theme import (
     style_section_title,
 )
 from mufinder.science.kpoint_grids import format_kpoint_grid, kpoint_count
+from mufinder.services.convergence_defaults import overview_snapshot_sweep_name
 
 
 _PINNED_PLOT_TITLES = {"cutoff": "Cut-off convergence", "kpoint": "k-point convergence"}
+#: A sweep name longer than about this many average characters is cut short on
+#: its card, as on its tab; the row's tooltip gives the whole name.
+_SWEEP_NAME_CHARS = 24
 
 
 class _PinnedPlotWidget(QWidget):
@@ -87,14 +91,16 @@ class _PinnedPlotWidget(QWidget):
         snapshot: Mapping[str, object] | None,
         *,
         placeholder_message: str,
-    ) -> None:
+    ) -> bool:
+        """Draw ``snapshot``'s plot, or show the placeholder; return whether the plot shows."""
+
         if not isinstance(snapshot, Mapping):
             self.show_placeholder(placeholder_message)
-            return
+            return False
         data = ConvergencePlotData.from_mapping(snapshot.get("plot_data"))
         if data is None:
             self.show_placeholder(placeholder_message)
-            return
+            return False
 
         try:
             fingerprint: str | None = json.dumps(
@@ -119,6 +125,7 @@ class _PinnedPlotWidget(QWidget):
         self._placeholder.hide()
         self._canvas_frame.show()
         self._canvas.show()
+        return True
 
     def _recommended_point(self, raw: object) -> tuple[float | None, str | None]:
         """Return the adopted value on the plot axis and, for a grid, its name."""
@@ -215,7 +222,39 @@ class _OverviewCard(QFrame):
                 label.setObjectName("overviewSummaryValue")
                 self._summary_labels[key] = label
             label.setText(f"<b>{escape(key)}:</b> {escape(value)}")
+            label.setAccessibleName(f"{key}: {value}")
             self._summary_layout.addWidget(label)
+
+    def set_panel(
+        self,
+        *,
+        summary_rows: list[tuple[str, str]],
+        snapshot: Mapping[str, object] | None,
+        placeholder_message: str,
+    ) -> None:
+        """Show ``summary_rows`` and the pinned ``snapshot``.
+
+        A pinned plot whose snapshot names the sweep it was adopted from adds
+        a ``Sweep`` row after the first row, the project default. A long name
+        is cut short; the row's tooltip and accessible name give all of it.
+        """
+
+        shown = self._plot.set_snapshot(snapshot, placeholder_message=placeholder_message)
+        rows = list(summary_rows)
+        sweep_name = overview_snapshot_sweep_name(snapshot) if shown else None
+        if sweep_name is not None:
+            metrics = self.fontMetrics()
+            short_name = metrics.elidedText(
+                sweep_name,
+                Qt.TextElideMode.ElideRight,
+                metrics.averageCharWidth() * _SWEEP_NAME_CHARS,
+            )
+            rows.insert(1, ("Sweep", short_name))
+        self.set_summary_rows(rows)
+        if sweep_name is not None:
+            label = self._summary_labels["Sweep"]
+            label.setToolTip(sweep_name)
+            label.setAccessibleName(f"Sweep: {sweep_name}")
 
 
 class ConvergenceOverviewWidget(QWidget):
@@ -283,8 +322,9 @@ class ConvergenceOverviewWidget(QWidget):
         snapshot: Mapping[str, object] | None,
         placeholder_message: str,
     ) -> None:
-        self._cutoff_card.set_summary_rows(summary_rows)
-        self._cutoff_card._plot.set_snapshot(snapshot, placeholder_message=placeholder_message)
+        self._cutoff_card.set_panel(
+            summary_rows=summary_rows, snapshot=snapshot, placeholder_message=placeholder_message
+        )
 
     def set_kpoint_panel(
         self,
@@ -293,5 +333,6 @@ class ConvergenceOverviewWidget(QWidget):
         snapshot: Mapping[str, object] | None,
         placeholder_message: str,
     ) -> None:
-        self._kpoint_card.set_summary_rows(summary_rows)
-        self._kpoint_card._plot.set_snapshot(snapshot, placeholder_message=placeholder_message)
+        self._kpoint_card.set_panel(
+            summary_rows=summary_rows, snapshot=snapshot, placeholder_message=placeholder_message
+        )

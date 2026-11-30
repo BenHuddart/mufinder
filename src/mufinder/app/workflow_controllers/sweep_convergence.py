@@ -17,8 +17,11 @@ default (:meth:`~SweepConvergenceController.examine`,
 differs between the sweeps: ``examiner_input`` (the examiner's points and its
 sweep-specific options, among them the k-point grid of each point) and
 ``record_adopted_default`` (the project-default setter and the pinned overview
-snapshot). The examiner emits the adopted sweep key itself. The examiner
-dialog, the confirmation and the window refreshes come in through the deps.
+snapshot, which names the sweep). The examiner emits the adopted sweep key
+itself, and is told which parameters its completed rows ran with differently
+(:func:`~mufinder.services.convergence_sweeps.differing_sweep_parameters`). The
+examiner dialog, the confirmation and the window refreshes come in through the
+deps.
 
 It stores the configuration a Run sends
 (:meth:`~SweepConvergenceController.configure`): the configuration is checked
@@ -77,6 +80,7 @@ from mufinder.services.convergence_sweeps import (
     convergence_sweep_cell,
     convergence_sweep_ids,
     delete_convergence_sweep,
+    differing_sweep_parameters,
     drop_convergence_sweep,
     rename_convergence_sweep,
     sweep_name_problem,
@@ -1193,12 +1197,14 @@ class SweepConvergenceController(WorkflowJobController):
         definition_cell_id: str | None,
         xc_functional: str | None,
         point_grids: Mapping[float, KPointGrid],
+        sweep_name: str | None,
     ) -> str:
         """Set ``key`` as the project default and pin its overview snapshot.
 
         ``cell_id`` is the cell recorded with the default (the sweep's cell,
         else the active host); ``definition_cell_id`` is the sweep's own cell
-        only. Returns the status-bar message.
+        only; ``sweep_name`` names the sweep, for the snapshot. Returns the
+        status-bar message.
         """
 
         raise NotImplementedError
@@ -1221,7 +1227,9 @@ class SweepConvergenceController(WorkflowJobController):
         """Open the examiner on the active sweep and keep its state when it closes.
 
         The page keeps one examiner state, of the sweep it was made on
-        (``sweep_id``); the examiner opens on another sweep without it.
+        (``sweep_id``); the examiner opens on another sweep without it. The
+        examiner lists the parameters its completed rows ran with differently
+        (:meth:`differing_parameters`).
         """
 
         document = self._context.document()
@@ -1261,9 +1269,27 @@ class SweepConvergenceController(WorkflowJobController):
                 key, method, et, ft, st, point_grids=grids
             ),
             on_state_changed=self.store_examiner_state,
+            differing_parameters=self.differing_parameters(points),
             **options,
         )
         self.store_examiner_state(final_state)
+
+    def differing_parameters(self, points: Mapping[Any, SweepPointRunState]) -> tuple[str, ...]:
+        """Return the parameters the completed ``points`` ran with differently, by keyword.
+
+        Each completed row's parameters are those its job ran with: the sweep's
+        shared parameters with that row's own. The swept parameter is never
+        listed.
+        """
+
+        return differing_sweep_parameters(
+            (
+                state.parameters
+                for state in points.values()
+                if state.status.strip().lower() == "completed" and state.parameters is not None
+            ),
+            swept=self.sweep_parameter,
+        )
 
     def store_examiner_state(self, state: dict) -> None:
         """Keep the examiner's state in ``ui_state``, with the sweep it was made on.
@@ -1307,7 +1333,7 @@ class SweepConvergenceController(WorkflowJobController):
         if document is None:
             return
 
-        definition = self.active_definition()
+        definition, config = self.active_config()
         definition_cell_id = None
         if definition is not None and definition.input_structure_ids:
             definition_cell_id = str(definition.input_structure_ids[0])
@@ -1335,6 +1361,7 @@ class SweepConvergenceController(WorkflowJobController):
             definition_cell_id=definition_cell_id,
             xc_functional=xc_functional,
             point_grids=point_grids,
+            sweep_name=config.name_prefix if config is not None else None,
         )
         self._deps.refresh_after_default_adopted()
         self._context.persist_ui_state(failure_message=self.snapshot_persist_failure_message)

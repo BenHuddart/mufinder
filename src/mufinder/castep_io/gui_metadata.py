@@ -8,6 +8,7 @@ from .schema import (
     FileKind,
     KeywordSpec,
     canonical_keyword_name,
+    get_keyword_spec,
     keyword_sort_key,
     keyword_specs,
 )
@@ -310,6 +311,50 @@ def gui_flag_is_unset(spec: KeywordSpec, value: object) -> bool:
     """Return whether an unchecked flag says nothing, so an editor leaves it out."""
 
     return spec.kind == "flag" and not bool(value) and not gui_flag_is_explicitly_off(spec, value)
+
+
+def keyword_default_gui_value(name: str) -> object | None:
+    """Return the GUI value a keyword left out of a row's parameters runs with.
+
+    That is the keyword's default as its metadata gives it, normalised as the
+    parameter dialog shows it: an unchecked flag unless the flag is on by
+    default. ``None`` when the keyword is unknown or has no default.
+    """
+
+    spec = get_keyword_spec("param", name) or get_keyword_spec("cell", name)
+    if spec is None:
+        return None
+    if spec.kind == "flag":
+        return bool(spec.default_value)
+    if spec.default_value is None:
+        return None
+    try:
+        return normalize_gui_value(spec, spec.default_value)
+    except (TypeError, ValueError):
+        return None
+
+
+def differing_parameter_names(
+    rows: Iterable[Mapping[str, object]], *, exclude: Iterable[str] = ()
+) -> set[str]:
+    """Return the parameters whose value differs between ``rows`` of GUI values.
+
+    A parameter differs when the rows do not all hold the same value for it,
+    which includes rows where it is absent. Names in ``exclude`` are never
+    reported. Fewer than two rows differ in nothing.
+    """
+
+    params = [dict(row) for row in rows]
+    if len(params) < 2:
+        return set()
+    first, *others = params
+    names = set().union(*params) - set(exclude)
+    missing = object()
+    return {
+        name
+        for name in names
+        if any(row.get(name, missing) != first.get(name, missing) for row in others)
+    }
 
 
 def validate_gui_values(

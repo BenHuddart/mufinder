@@ -9,7 +9,7 @@ stage and :func:`change_host` makes another structure the host.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -80,12 +80,15 @@ def finish_sweep(
     *,
     keys: Sequence[Any] | None = None,
     name_prefix: str = "sweep",
+    row_parameters: Mapping[Any, Mapping[str, Any]] | None = None,
 ) -> dict[Any, Job]:
     """Run ``keys`` (default ``page.finished``) on ``page``; return each value's job.
 
     The page lists ``keys``, its configuration is stored through the page's
     configure signal, and each value gets a completed job with results bound in
-    the active definition's job mapping. The project must be open with a host.
+    the active definition's job mapping. ``row_parameters`` gives rows their own
+    values over the page's defaults, as a row's Configure does, so they run with
+    them. The project must be open with a host.
     """
 
     document = window._document
@@ -96,6 +99,14 @@ def finish_sweep(
         {
             "name_prefix": name_prefix,
             controller.keys_state_field: [view._CODEC.to_state(key) for key in keys],
+            controller.rows_state_field: [
+                {
+                    controller.row_key_field: view._CODEC.to_state(key),
+                    "params": {**view._default_params, **own},
+                    "added_advanced": sorted(set(own) - set(view._default_params)),
+                }
+                for key, own in (row_parameters or {}).items()
+            ],
         }
     )
     config = view.build_config()

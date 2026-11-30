@@ -520,7 +520,7 @@ def test_examine_opens_the_examiner_on_the_sweep_and_keeps_its_final_state(
     ((points, options),) = window.examiner_calls
     assert points == states
     # The cutoff examiner keeps the dialog's cutoff defaults.
-    assert options == {"num_atoms": 2, "initial_state": {}}
+    assert options == {"num_atoms": 2, "initial_state": {}, "differing_parameters": ()}
     assert document.ui_state[CUTOFF_EXAMINER_STATE_KEY] == {
         "restored": True,
         "sweep_id": str(controller.active_definition().id),

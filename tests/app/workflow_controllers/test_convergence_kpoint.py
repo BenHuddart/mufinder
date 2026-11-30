@@ -537,11 +537,47 @@ def test_kpoint_examine_keys_points_by_count_with_their_grids(
         "point_grids": {8.0: (2, 2, 2), 27.0: (3, 3, 3)},
         "lattice_vectors": host.lattice_vectors,
         "notes": [],
+        "differing_parameters": (),
     }
     assert document.ui_state[KPOINT_EXAMINER_STATE_KEY] == {
         "cached": True,
         "sweep_id": str(controller.active_definition().id),
     }
+
+
+def test_kpoint_examine_compares_the_parameters_of_the_grids_it_examines_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, _host = _kpoint_adopt_document(service, tmp_path)
+    window = RecordingSweepWindow()
+    controller = _examine_controller(document, window, service=service)
+
+    def _state(energy: float, max_scf_cycles: int) -> SweepPointRunState:
+        return SweepPointRunState(
+            status="completed",
+            total_energy=energy,
+            max_force=0.1,
+            parameters={"kpoint_mp_grid": [1, 1, 1], "max_scf_cycles": max_scf_cycles},
+        )
+
+    # 1 x 2 x 4 has 2 x 2 x 2's k-point count and is left out, so its own
+    # MAX_SCF_CYCLES is not compared; the grids themselves always differ.
+    states = {
+        (2, 2, 2): _state(-10.0, 100),
+        (1, 2, 4): _state(-10.0, 30),
+        (3, 3, 3): _state(-10.02, 100),
+    }
+    monkeypatch.setattr(controller, "build_states", lambda: states)
+
+    controller.examine()
+    ((points, options),) = window.examiner_calls
+    assert points == {8.0: states[(2, 2, 2)], 27.0: states[(3, 3, 3)]}
+    assert options["differing_parameters"] == ()
+
+    states[(3, 3, 3)] = _state(-10.02, 200)
+    controller.examine()
+    assert window.examiner_calls[-1][1]["differing_parameters"] == ("MAX_SCF_CYCLES",)
 
 
 def test_kpoint_examiner_state_is_kept_in_ui_state_without_saving(tmp_path: Path) -> None:

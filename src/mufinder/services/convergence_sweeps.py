@@ -16,6 +16,8 @@ user types is checked with :func:`sweep_name_problem`; a new sweep starts as
 is made unique with :func:`unique_sweep_name`. A sweep's cell is its input
 structure and simulation-cell mode (:func:`convergence_sweep_cell` reads it as a
 selection); :func:`update_convergence_sweep` moves a sweep to another cell.
+:func:`differing_sweep_parameters` names the parameters a sweep's rows ran
+with differently, which the examiner lists under its results.
 
 :func:`settle_convergence_sweeps` runs when a project loads. It settles the list
 and carries into the sweep on show the job bindings its page used to copy in
@@ -32,7 +34,12 @@ import math
 from pathlib import Path
 from uuid import UUID
 
+from mufinder.castep_io.gui_metadata import (
+    differing_parameter_names,
+    keyword_default_gui_value,
+)
 from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.persistence.codec import to_jsonable
 from mufinder.domain.models import CalculationDefinition, Job
 from mufinder.services.definition_mappings import (
     convergence_mapping_job_priority,
@@ -331,6 +338,33 @@ def next_sweep_name(taken: Sequence[str]) -> str:
     while sweep_name_problem(f"{SWEEP_NAME_STEM} {number}", taken) is not None:
         number += 1
     return f"{SWEEP_NAME_STEM} {number}"
+
+
+def differing_sweep_parameters(
+    rows: Iterable[Mapping[str, object]], *, swept: str
+) -> tuple[str, ...]:
+    """Return the parameters whose values differ between sweep ``rows``, by keyword name.
+
+    Each of ``rows`` holds the parameters one row ran with. A row that leaves a
+    parameter out runs with the keyword's default
+    (:func:`~mufinder.castep_io.gui_metadata.keyword_default_gui_value`), so it
+    does not differ from a row that sets that default; when no default is known,
+    a parameter one row sets and another leaves out differs. The swept parameter
+    ``swept`` is never listed. Names are upper case and in alphabetical order;
+    there are none when the rows agree or there are fewer than two.
+    """
+
+    maps = [{str(name).lower(): to_jsonable(value) for name, value in row.items()} for row in rows]
+    for name in set().union(*maps) if maps else ():
+        if all(name in row for row in maps):
+            continue
+        default = keyword_default_gui_value(name)
+        if default is None:
+            continue
+        for row in maps:
+            row.setdefault(name, to_jsonable(default))
+    names = differing_parameter_names(maps, exclude={swept.lower()})
+    return tuple(sorted(name.upper() for name in names))
 
 
 def convergence_sweep_cell(definition: CalculationDefinition) -> WorkflowSupercellSelection:

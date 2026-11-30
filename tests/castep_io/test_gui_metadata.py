@@ -9,7 +9,9 @@ import pytest
 
 from mufinder.castep_io.gui_metadata import (
     default_assignments,
+    differing_parameter_names,
     exclusive_partner_labels,
+    keyword_default_gui_value,
     get_gui_keyword_specs,
     gui_flag_is_explicitly_off,
     gui_flag_is_unset,
@@ -304,3 +306,22 @@ def test_exclusive_partner_labels_include_a_one_sided_exclusion() -> None:
     spec = KeywordSpec(name="basis_precision", file="param", kind="scalar", value_type="enum")
 
     assert exclusive_partner_labels(spec) == (cutoff.label,)
+
+
+def test_rows_differ_in_values_set_differently_or_by_some_rows_only_less_those_left_out() -> None:
+    rows = [
+        {"task": "SINGLEPOINT", "max_scf_cycles": 100, "nextra_bands": None},
+        {"task": "GEOMETRYOPTIMIZATION", "max_scf_cycles": 200},
+    ]
+
+    assert differing_parameter_names(rows) == {"task", "max_scf_cycles", "nextra_bands"}
+    assert differing_parameter_names(rows, exclude={"task"}) == {"max_scf_cycles", "nextra_bands"}
+    assert differing_parameter_names(rows[:1]) == set()
+    assert differing_parameter_names([]) == set()
+
+
+def test_a_keyword_left_out_runs_with_its_metadata_default() -> None:
+    # A flag off by default reads as unchecked; an unknown keyword has no default.
+    assert keyword_default_gui_value("spin_polarized") is False
+    assert keyword_default_gui_value("SPIN_POLARIZED") is False
+    assert keyword_default_gui_value("not_a_castep_keyword") is None

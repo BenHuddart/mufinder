@@ -13,8 +13,10 @@ illustrate.
 getting-started and setup scenes open: the host with ``PBE`` and per-atom
 spins, a saved 2x2x2 supercell, cutoff and k-point sweeps, and candidate muon
 sites. :func:`converged_project` adds adopted convergence defaults with
-illustrative pinned plots, and :func:`dashboard_project` binds failed, stopped
-and cancelled jobs to three cutoff rows.
+illustrative pinned plots, each naming the sweep it was adopted from;
+:func:`examined_project` also finishes the cutoff sweep with that data, its two
+coarsest cutoffs given their own SCF settings; and :func:`dashboard_project`
+binds failed, stopped and cancelled jobs to three cutoff rows.
 
 :func:`results_project` drives that converged project through every results
 workflow in a ``MainWindow``, as the buttons do. No scene runs CASTEP: each
@@ -344,9 +346,14 @@ def _converged_fixture(directory: Path) -> tuple[ProjectService, ProjectDocument
     )
 
     def snapshot(
-        default_value: object, sweep: dict[Any, tuple[float, float]], x: Callable[[Any], float]
+        stage: WorkflowStage,
+        default_value: object,
+        sweep: dict[Any, tuple[float, float]],
+        x: Callable[[Any], float],
     ) -> dict:
+        configuration = _sweep_definition(document, stage).parameters["configuration"]
         return {
+            "sweep_name": configuration["name_prefix"],
             "host_structure_id": host_id,
             "simulation_cell_structure_id": host_id,
             "default_value": default_value,
@@ -362,15 +369,71 @@ def _converged_fixture(directory: Path) -> tuple[ProjectService, ProjectDocument
             },
         }
 
-    kpoint = snapshot(list(ADOPTED_GRID), _KPOINT_SWEEP, lambda grid: float(np.prod(grid)))
+    kpoint = snapshot(
+        WorkflowStage.CONVERGENCE_KPOINT,
+        list(ADOPTED_GRID),
+        _KPOINT_SWEEP,
+        lambda grid: float(np.prod(grid)),
+    )
     kpoint["point_labels"] = {
         str(float(np.prod(grid))): format_kpoint_grid(grid) for grid in _KPOINT_SWEEP
     }
     document.ui_state["convergence_overview_snapshots"] = {
-        "cutoff": snapshot(ADOPTED_CUTOFF_EV, _CUTOFF_SWEEP, float),
+        "cutoff": snapshot(
+            WorkflowStage.CONVERGENCE_CUTOFF, ADOPTED_CUTOFF_EV, _CUTOFF_SWEEP, float
+        ),
         "kpoint": kpoint,
     }
     return service, document
+
+
+def _sweep_definition(document: ProjectDocument, stage: WorkflowStage) -> Any:
+    """The one sweep of ``stage`` the fixture configures."""
+
+    return next(item for item in document.calculations.values() if item.workflow_stage == stage)
+
+
+# The examiner scene's cutoff sweep ran with the illustrative data above; its two
+# coarsest rows were given more SCF cycles and extra bands, as a user might to
+# help a hard SCF converge, so the examiner names those keywords.
+EXAMINED_ROW_OVERRIDES = {
+    "cutoffs": [300.0, 400.0],
+    "params": {"max_scf_cycles": 200, "nextra_bands": 8},
+}
+
+
+def examined_project(directory: Path) -> Path:
+    """The converged project with every cutoff row run, two with their own SCF settings."""
+
+    from mufinder.domain.enums import JobStatus
+    from mufinder.domain.models import CalculationRun, Result
+
+    service, document = _converged_fixture(directory)
+    stage = WorkflowStage.CONVERGENCE_CUTOFF
+    definition = _sweep_definition(document, stage)
+    definition.parameters["configuration"]["overrides"] = [dict(EXAMINED_ROW_OVERRIDES)]
+    labels = dict(zip(CUTOFFS_EV, sweep_job_labels(document, stage), strict=True))
+    mapping = definition.parameters.setdefault("job_ids_by_cutoff", {})
+    for cutoff, (energy, force) in _CUTOFF_SWEEP.items():
+        job = service.add_job(
+            document,
+            label=labels[cutoff],
+            workflow_stage=stage,
+            calc_type="castep_convergence_cutoff",
+        )
+        job.status = JobStatus.COMPLETED
+        run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, run_index=1)
+        result = Result(
+            calculation_run_id=run.id,
+            result_type="castep_singlepoint",
+            data={"total_energy": _CONVERGED_ENERGY_EV + energy, "max_force": force},
+        )
+        run.result_id = result.id
+        document.runs[run.id] = run
+        document.results[result.id] = result
+        mapping[f"{cutoff:.12g}"] = str(job.id)
+    service.save_project(document)
+    return document.project_root
 
 
 def converged_project(directory: Path) -> Path:
@@ -991,6 +1054,18 @@ def open_cutoff_parameters(window: MainWindow) -> None:
     view._table.cellWidget(CUTOFFS_EV.index(500.0), view._CONFIGURE_COLUMN).click()
 
 
+def open_cutoff_examiner(window: MainWindow) -> None:
+    """Click ``Examine Cutoff Convergence`` on the run cutoff sweep."""
+
+    window._convergence_view._examine_button.click()
+
+
+def analyse_convergence(dialog: QWidget) -> None:
+    """Click ``Analyse Convergence`` at the default thresholds."""
+
+    dialog._run_button.click()
+
+
 def open_cutoff_range(window: MainWindow) -> None:
     """Click ``Generate From Range…`` on the cutoff sweep, which lists six cutoffs."""
 
@@ -1312,6 +1387,16 @@ SCENES: dict[str, Scene] = {
     ),
     "kpoint_convergence_page": Scene(
         fixture_project, "convergence_kpoint", Page("_kpoint_convergence_view", (1100, 820))
+    ),
+    "convergence_examiner": Scene(
+        examined_project,
+        "convergence_cutoff",
+        Dialog(
+            open_cutoff_examiner,
+            kind="ConvergenceExaminerDialog",
+            size=(1080, 900),
+            prepare=analyse_convergence,
+        ),
     ),
     "cutoff_range_dialog": Scene(
         fixture_project,
