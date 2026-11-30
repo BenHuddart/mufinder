@@ -288,7 +288,9 @@ right-click menu, or Delete/Backspace):
   (``Delete supercell`` / ``Cancel``, ``Remove 3 rows``) rather than Yes/No.
   When the action is itself cancelling jobs, the safe button is ``Don't
   cancel`` instead of ``Cancel`` (``Cancel 2 jobs`` / ``Don't cancel``), so it
-  cannot be read as the action. In the three-way row-control prompt Escape
+  cannot be read as the action. Delete or Backspace on the dashboard over
+  active and ended jobs together asks ``Cancel 1, dismiss 1`` / ``Keep them``.
+  In the three-way row-control prompt Escape
   answers that safe button; it is the default button when the control removes,
   cancels or dismisses, and the all-selected choice is the default otherwise
   (``Supercell``, ``Fix cell``, ``Resubmit…``, ``Inspect…``, ``Check now``).

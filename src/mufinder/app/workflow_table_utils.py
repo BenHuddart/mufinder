@@ -190,8 +190,8 @@ def confirm_destructive(
     The safe choice is the default button and the one Escape maps to. Buttons
     carry action labels (``Delete supercell`` / ``Cancel``) rather than Yes/No,
     and "Cancel" is replaced (by :data:`DONT_CANCEL_TEXT` for jobs) when the
-    action being confirmed is itself a cancellation. ``detailed_text`` goes behind the box's Show Details button.
-    A question with more than two answers uses :func:`confirm_choice`.
+    action being confirmed is itself a cancellation. ``detailed_text`` goes
+    behind the box's Show Details button. A question with more than two answers uses :func:`confirm_choice`.
 
     Kept as a module-level function so tests replace it instead of driving a
     modal dialog; callers must look it up on the module at call time.
