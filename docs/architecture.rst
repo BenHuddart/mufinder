@@ -1086,6 +1086,22 @@ defined by two of these modules, and a pinned count may only fall.
        ``kpoint_grids_from_labels`` reads back. The
        spacing series itself is ``distinct_grid_spacings`` in
        ``mufinder.science.kpoint_grids``, which the examiner also uses.
+   * - ``mufinder.services.convergence_sweeps``
+     - The sweeps each convergence stage lists. A sweep is one cutoff or
+       k-point convergence definition, named by its configuration's
+       ``name_prefix``; ``ui_state["convergence_sweeps"]`` lists each stage's
+       sweeps by definition id (``convergence_sweep_ids``), and the stage's
+       ``active_convergence_*_definition_id`` key names the sweep on show.
+       ``settle_convergence_sweeps`` runs when a project loads: it keeps a
+       stored list that still names the sweep on show, and otherwise derives
+       one (the sweep on show, with the jobs its page shows once the page has
+       copied bindings in from equivalent definitions, worked out on a copy;
+       then each older definition that shows a completed or in-flight job no
+       earlier sweep shows, oldest first). It
+       writes that key and nothing else, and a second run changes nothing.
+       Also the label lookups of a definition written before job mappings
+       (``cutoff_job_by_label``, ``kpoint_job_by_label``, both through
+       ``newest_job_labelled``), which the sweep controllers call.
    * - ``mufinder.services.project_summary``
      - The workflow-stage catalogue the navigator and the project home are built
        from (``WORKFLOW_STAGES``, ``STAGE_GROUPS``: titles and completion goals;
@@ -1685,7 +1701,8 @@ repeats them:
 Controllers whose rows bind jobs differently wrap ``job_for_key``: the two
 convergence sweeps read ``job_ids_by_cutoff`` / ``job_ids_by_grid`` and fall
 back, for a definition written before the mapping, to legacy ``job_labels``
-(cutoff) or the grid's job label under the configured prefix (k-point), muon
+(cutoff) or the grid's job label under the configured prefix (k-point), through
+the lookups in ``mufinder.services.convergence_sweeps``; muon
 relaxation tries the charge-qualified key before the bare label, and energy
 barriers accepts only NEB jobs.
 

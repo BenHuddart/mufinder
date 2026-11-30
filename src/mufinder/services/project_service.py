@@ -89,6 +89,7 @@ from mufinder.services.supercell_assets import (
 )
 from mufinder.science.structure_io import load_structure_file
 from mufinder.services.uep_results import regroup_saved_uep_searches
+from mufinder.services.convergence_sweeps import settle_convergence_sweeps
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 
 _LOG = logging.getLogger(__name__)
@@ -679,6 +680,15 @@ class ProjectService:
         for result_id in regroup_saved_uep_searches(document):
             self._content_hashes.pop((root_key, "results", str(result_id)), None)
             unsaved_keys.add(("results", str(result_id)))
+        # Each convergence stage's sweep list is settled from the definitions and jobs
+        # loaded, so a project an older build changed is listed again. Only that
+        # ui_state key is written; the check below keeps it for the next save. The
+        # list is a convenience: a failure is logged and never stops a project opening.
+        # The step assigns the key last, so a failure leaves it as it was loaded.
+        try:
+            settle_convergence_sweeps(document)
+        except Exception:  # noqa: BLE001 - a convenience key must not stop a project opening.
+            _LOG.exception("Could not settle the convergence sweep lists of %s", project_root)
         # An upgrade made here is kept by the next save, even if nothing else changes:
         # no recorded hash is what ``unsaved_changes`` reports as still to write.
         ui_key = (root_key, self._UI_STATE_ENTITY_TYPE, self._UI_STATE_ENTITY_ID)
