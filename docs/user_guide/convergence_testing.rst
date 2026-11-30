@@ -295,6 +295,13 @@ goes, the folder stays and a box says why. A folder that is a link, or is
 reached through one, is refused and the row stays until the link is removed.
 Removing a sweep's last row leaves the sweep as an empty tab.
 
+A sweep saved by a build that predates job mappings finds each row's job by
+its name alone, and another sweep's job can have the same name. Removing a row
+of such a sweep removes the row from the sweep but leaves its job, with the
+job's files, in the project: nothing is cancelled and no file question is
+asked. The confirmation and the status bar say how many jobs stay on the Job
+Dashboard.
+
 Several sweeps on a page
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -327,7 +334,9 @@ Right-click a tab
    first, with ``Cancel`` as the default, says how many jobs the sweep holds and
    how many are queued or running and will be cancelled, then asks what to do
    with each job's files as a row removal does. ``Cancel`` at a file question
-   keeps the sweep with that row and the ones after it. The last sweep on a page
+   keeps the sweep with that row and the ones after it. A sweep that finds its
+   jobs by name, as above, is removed without its jobs, which stay in the
+   project with their files. The last sweep on a page
    cannot be removed, only emptied by removing its rows. ``Delete`` and
    ``Backspace`` never remove a sweep.
 

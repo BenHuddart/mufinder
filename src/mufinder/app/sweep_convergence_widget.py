@@ -400,6 +400,7 @@ class _SweepTabState:
     renamable: bool = True
     job_count: int = 0
     active_job_count: int = 0
+    jobs_found_by_name: bool = False
     parameter_values: dict[Hashable, dict[str, Any]] = dataclass_field(default_factory=dict)
     added_advanced: dict[Hashable, set[str]] = dataclass_field(default_factory=dict)
     runtime_states: dict[Hashable, SweepPointRunState] = dataclass_field(default_factory=dict)
@@ -790,6 +791,7 @@ class SweepConvergenceWidget(QWidget):
                 tab.renamable = sweep.renamable
                 tab.job_count = sweep.job_count
                 tab.active_job_count = sweep.active_job_count
+                tab.jobs_found_by_name = sweep.jobs_found_by_name
                 self._name_tab(tab)
                 if sweep.sweep_id is not None and (created or reset) and sweep.sweep_id in states:
                     self._restore_tab_rows(tab, states[sweep.sweep_id])
@@ -899,7 +901,14 @@ class SweepConvergenceWidget(QWidget):
     def _remove_tab(self, tab: _SweepTabState) -> None:
         if tab not in self._tab_states or len(self._tab_states) <= 1:
             return
-        held = f"It holds {plural(tab.job_count, 'job')}." if tab.job_count else "It holds no jobs."
+        if not tab.job_count:
+            held = "It holds no jobs."
+        elif tab.jobs_found_by_name:
+            # A sweep written before job mappings: its jobs are found by name and stay.
+            kept = plural(tab.job_count, "job stays", "jobs stay")
+            held = f"Its {kept} in the project, on the Job Dashboard."
+        else:
+            held = f"It holds {plural(tab.job_count, 'job')}."
         cancelled = (
             f" {plural(tab.active_job_count, 'job is', 'jobs are')} queued or running "
             "and will be cancelled."
@@ -1856,23 +1865,48 @@ class SweepConvergenceWidget(QWidget):
     # -- Removal -----------------------------------------------------------------
 
     def _active_keys(self, rows: Sequence[int]) -> list[Any]:
+        """The keys of ``rows`` whose job is queued or running and goes with the row."""
+
         repeats = self._repeat_rows()
         return [
             key
             for row in rows
             if (key := self._key_at_row(row, strict=False)) is not None
             and self._runtime_status_at_row(row, repeats) in _ACTIVE_JOB_STATUSES
+            and self._job_found_by_name_at_row(row, repeats) is None
         ]
+
+    def _job_found_by_name_at_row(self, row: int, repeats: frozenset[int]) -> UUID | None:
+        """The job behind ``row`` when it was found by its name alone, so its removal leaves it."""
+
+        key = self._stored_key_at_row(row)
+        runtime = self._runtime_states.get(key) if key is not None and row not in repeats else None
+        return runtime.job_id if runtime is not None and runtime.found_by_name else None
+
+    def _jobs_found_by_name(self, rows: Sequence[int]) -> set[UUID]:
+        """The distinct jobs behind ``rows`` that were found by name, which their removal leaves."""
+
+        repeats = self._repeat_rows()
+        return {
+            job_id
+            for row in rows
+            if (job_id := self._job_found_by_name_at_row(row, repeats)) is not None
+        }
 
     def _confirm_removal(self, rows: Sequence[int]) -> bool:
         repeats = self._repeat_rows()
-        statuses = [self._runtime_status_at_row(row, repeats) for row in rows]
+        statuses = [
+            self._runtime_status_at_row(row, repeats)
+            for row in rows
+            if self._job_found_by_name_at_row(row, repeats) is None
+        ]
         return confirm_row_removal(
             self,
             len(rows),
             noun=self._REMOVAL_NOUN,
             submitted_count=sum(status in _PROGRESSED_JOB_STATUSES for status in statuses),
             cancelling_count=sum(status in _ACTIVE_JOB_STATUSES for status in statuses),
+            kept_by_name_count=len(self._jobs_found_by_name(rows)),
         )
 
     def _remove_button_clicked(self, button: SelectionSnapshotToolButton) -> None:
@@ -1886,10 +1920,12 @@ class SweepConvergenceWidget(QWidget):
         )
         if rows:
             # The three-way prompt is the confirmation for a multi-row removal,
-            # but it says nothing about running jobs, so it is not consent to
-            # cancel them: those rows are confirmed again with that spelled out.
+            # but it says nothing about running jobs, or about jobs found by name
+            # that stay, so those rows are confirmed again with that spelled out.
             self._request_removals(
-                rows, confirmed=bool(asked_single) or not self._active_keys(rows)
+                rows,
+                confirmed=bool(asked_single)
+                or not (self._active_keys(rows) or self._jobs_found_by_name(rows)),
             )
 
     def _request_removals(self, rows: tuple[int, ...], *, confirmed: bool = False) -> None:

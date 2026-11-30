@@ -257,6 +257,9 @@ class SweepPointRunState:
     #: The parameters a running or completed row's job ran with, from the sweep's
     #: stored configuration; ``None`` for any other row, which takes the page's.
     parameters: Mapping[str, object] | None = None
+    #: Whether the row's job was found by its name alone, in a sweep written before
+    #: job mappings; removing the row leaves such a job in the project.
+    found_by_name: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,7 +270,9 @@ class SweepTab:
     before the project stores one. ``renamable`` is false once a row of the
     sweep has a job (a job just defined counts). ``job_count`` is how many
     jobs the sweep holds and ``active_job_count`` how many of them are queued
-    or running, which removing the sweep cancels.
+    or running, which removing the sweep cancels. ``jobs_found_by_name`` is
+    true for a sweep written before job mappings, whose jobs are found by name
+    and stay in the project when the sweep is removed.
     """
 
     sweep_id: UUID | None
@@ -275,3 +280,4 @@ class SweepTab:
     renamable: bool = True
     job_count: int = 0
     active_job_count: int = 0
+    jobs_found_by_name: bool = False
