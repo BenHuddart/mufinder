@@ -716,7 +716,7 @@ def test_kpoint_refresh_simulation_cell_without_a_project_clears_the_generation_
     assert options["enabled"] is False
     assert options["summary"] == "Load a host structure to choose a simulation cell."
     assert view.species_options == [()]
-    assert view.generation_contexts == [{"structure_id": None, "lattice_vectors": None}]
+    assert view.generation_contexts == [{"lattice_vectors": None}]
 
 
 def test_kpoint_refresh_simulation_cell_gives_the_widget_the_sweep_cell(tmp_path: Path) -> None:
@@ -728,9 +728,7 @@ def test_kpoint_refresh_simulation_cell_gives_the_widget_the_sweep_cell(tmp_path
 
     assert view.simulation_cell_options[-1]["enabled"] is True
     assert view.species_options == [("Si",)]
-    assert view.generation_contexts == [
-        {"structure_id": str(cell.id), "lattice_vectors": cell.lattice_vectors}
-    ]
+    assert view.generation_contexts == [{"lattice_vectors": cell.lattice_vectors}]
 
 
 def test_kpoint_create_simulation_cell_selects_for_the_kpoint_stage(tmp_path: Path) -> None:
@@ -754,7 +752,7 @@ def test_kpoint_create_simulation_cell_selects_for_the_kpoint_stage(tmp_path: Pa
     assert stage is WorkflowStage.CONVERGENCE_KPOINT
     selection = document.ui_state["workflow_supercells"]["convergence_kpoint"]
     assert selection["structure_id"] == str(asset.id)
-    assert view.generation_contexts[-1]["structure_id"] == str(asset.id)
+    assert view.generation_contexts[-1]["lattice_vectors"] == asset.lattice_vectors
     assert statuses == ["Selected k-point simulation cell 'Shared 2x2x1'"]
 
 

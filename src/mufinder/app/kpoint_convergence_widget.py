@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QIntValidator
@@ -15,7 +14,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QTableWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -28,7 +26,6 @@ from mufinder.science.kpoint_grids import (
     format_kpoint_grid,
     generate_kpoint_grids,
     grid_from_spacing,
-    lattice_matches,
 )
 
 _DEFAULT_KPOINT_SPACING = 0.04
@@ -255,50 +252,9 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        # The cell the workflow uses now. The cell a sweep's grids were generated
-        # for is kept with that sweep's tab; a mismatch shows the regenerate warning.
-        self._current_cell_id: str | None = None
+        # The lattice of the cell the sweep on show runs on: the grids are
+        # generated for it.
         self._current_lattice: list[list[float]] | None = None
-        self._sweep_tabs.currentChanged.connect(lambda *_: self._refresh_generation_warning())
-
-    def _table_added(self, table: QTableWidget) -> None:
-        # The warning follows the rows of the sweep on show: it hides while its
-        # table is empty.
-        model = table.model()
-        model.rowsInserted.connect(
-            lambda *_: (
-                self._refresh_generation_warning() if self._sweep_tabs.on_show(table) else None
-            )
-        )
-        model.rowsRemoved.connect(lambda *_: self._on_rows_removed(table))
-
-    def _on_rows_removed(self, table: QTableWidget) -> None:
-        # With every grid of a sweep gone nothing generated is listed, so its
-        # record goes too: grids added by hand next are not taken for another
-        # cell's.
-        tab = next((tab for tab in self._tab_states if tab.table is table), None)
-        if tab is not None and table.rowCount() == 0:
-            tab.extra.pop("generated_for_cell_id", None)
-            tab.extra.pop("generated_for_lattice", None)
-        self._refresh_generation_warning()
-
-    @property
-    def _generation_cell_id(self) -> str | None:
-        """The cell the grids of the sweep the row code works on were generated for."""
-
-        return self._tab().extra.get("generated_for_cell_id")
-
-    @_generation_cell_id.setter
-    def _generation_cell_id(self, value: str | None) -> None:
-        self._tab().extra["generated_for_cell_id"] = value
-
-    @property
-    def _generation_lattice(self) -> list[list[float]] | None:
-        return self._tab().extra.get("generated_for_lattice")
-
-    @_generation_lattice.setter
-    def _generation_lattice(self, value: list[list[float]] | None) -> None:
-        self._tab().extra["generated_for_lattice"] = value
 
     # -- Sweep hooks -------------------------------------------------------------
 
@@ -345,18 +301,6 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         except ValueError as exc:
             QMessageBox.warning(self, "Grid generation failed", str(exc))
             return None
-
-        # The list is recorded as generated for this cell only when it holds no
-        # grids generated for another one: those stay listed, so the warning
-        # stays until they are removed and the grids are generated again.
-        if (
-            self._generation_lattice is None
-            or lattice_matches(self._generation_lattice, self._current_lattice)
-            or not self._collect_keys(strict=False)
-        ):
-            self._generation_cell_id = self._current_cell_id
-            self._generation_lattice = [list(row) for row in self._current_lattice]
-        self._refresh_generation_warning()
         return generated
 
     # -- Project state pushed in -------------------------------------------------
@@ -385,56 +329,7 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         for conflict in spec.mutually_exclusive_with:
             self._default_params.pop(conflict, None)
 
-    def set_generation_context(
-        self,
-        *,
-        structure_id: str | None,
-        lattice_vectors: list[list[float]] | None,
-    ) -> None:
-        self._current_cell_id = structure_id
+    def set_generation_context(self, *, lattice_vectors: list[list[float]] | None) -> None:
+        """Generate grids for the lattice of the sweep on show's cell; ``None`` when there is none."""
+
         self._current_lattice = lattice_vectors
-        self._refresh_generation_warning()
-
-    def _refresh_generation_warning(self) -> None:
-        with self._on_tab(self._shown_tab()):
-            self._refresh_generation_warning_of_shown_sweep()
-
-    def _refresh_generation_warning_of_shown_sweep(self) -> None:
-        # With no grids listed there is nothing to warn about.
-        if (
-            self._shown_tab().table.rowCount() == 0
-            or self._generation_lattice is None
-            or self._current_lattice is None
-        ):
-            self._warning_label.hide()
-            return
-        if lattice_matches(self._generation_lattice, self._current_lattice):
-            self._warning_label.hide()
-            return
-
-        self._warning_label.setText(
-            "K-point grids were generated for a different simulation cell. Remove the old "
-            "grids and generate them again before running new jobs."
-        )
-        self._warning_label.show()
-
-    # -- Form state --------------------------------------------------------------
-
-    def _extra_state(self) -> dict[str, Any]:
-        return {
-            "generated_for_cell_id": self._generation_cell_id,
-            "generated_for_lattice": self._generation_lattice,
-        }
-
-    def _restore_extra_state(self, state: Mapping[str, Any]) -> None:
-        generated_cell = state.get("generated_for_cell_id")
-        self._generation_cell_id = str(generated_cell) if isinstance(generated_cell, str) else None
-
-        generated_lattice = state.get("generated_for_lattice")
-        if isinstance(generated_lattice, list) and len(generated_lattice) == 3:
-            self._generation_lattice = [
-                list(row) for row in generated_lattice if isinstance(row, list)
-            ]
-        else:
-            self._generation_lattice = None
-        self._refresh_generation_warning()

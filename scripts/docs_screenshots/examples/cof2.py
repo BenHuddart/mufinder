@@ -255,11 +255,7 @@ def _build_fixture(directory: Path) -> tuple[ProjectService, ProjectDocument]:
         service,
         document,
         stage=WorkflowStage.CONVERGENCE_KPOINT,
-        form_state={
-            "kpoint_grids": [list(grid) for grid in grids],
-            "generated_for_cell_id": str(host.id),
-            "generated_for_lattice": host.lattice_vectors,
-        },
+        form_state={"kpoint_grids": [list(grid) for grid in grids]},
     )
 
     # One muon 1 Å from each fluorine, the F-mu starts, then random starts by

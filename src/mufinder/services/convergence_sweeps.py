@@ -13,7 +13,9 @@ current as they register, rename and remove sweeps (:func:`add_convergence_sweep
 :func:`rename_convergence_sweep`, :func:`delete_convergence_sweep`). A name the
 user types is checked with :func:`sweep_name_problem`; a new sweep starts as
 :func:`next_sweep_name` (``Sweep 2``, ...), and one the page registers on its own
-is made unique with :func:`unique_sweep_name`.
+is made unique with :func:`unique_sweep_name`. A sweep's cell is its input
+structure and simulation-cell mode (:func:`convergence_sweep_cell` reads it as a
+selection); :func:`update_convergence_sweep` moves a sweep to another cell.
 
 :func:`settle_convergence_sweeps` runs when a project loads. It settles the list
 and carries into the sweep on show the job bindings its page used to copy in
@@ -42,6 +44,13 @@ from mufinder.services.project_document import (
     active_definition,
     definitions_for_stage,
     job_for_mapping_key,
+)
+from mufinder.services.supercell_assets import (
+    WORKFLOW_SUPERCELL_SAVED,
+    WorkflowSupercellSelection,
+    get_workflow_supercell_selection,
+    resolve_workflow_structure,
+    set_workflow_supercell_selection,
 )
 from mufinder.workflow.naming import job_name
 
@@ -324,21 +333,66 @@ def next_sweep_name(taken: Sequence[str]) -> str:
     return f"{SWEEP_NAME_STEM} {number}"
 
 
+def convergence_sweep_cell(definition: CalculationDefinition) -> WorkflowSupercellSelection:
+    """Return the simulation-cell selection the sweep ``definition`` runs on.
+
+    Its saved supercell when it runs on one, else the unit cell.
+    """
+
+    parameters = _parameters(definition)
+    if (
+        str(parameters.get("simulation_cell_mode", "")) == WORKFLOW_SUPERCELL_SAVED
+        and definition.input_structure_ids
+    ):
+        return WorkflowSupercellSelection(
+            mode=WORKFLOW_SUPERCELL_SAVED, structure_id=definition.input_structure_ids[0]
+        )
+    return WorkflowSupercellSelection()
+
+
+def pending_sweep_cell(
+    document: ProjectDocument, stage: WorkflowStage, definition: CalculationDefinition
+) -> WorkflowSupercellSelection | None:
+    """Return the cell an older build's page chose for the sweep ``definition``, or ``None``.
+
+    Older builds kept the stage's selection apart from the sweep on show until
+    a Run. It is that sweep's pending cell when it differs from the sweep's own
+    cell and both resolve on the active host: a selection this build wrote
+    after the sweep's supercell fell back is not a choice, so the sweep keeps
+    its cell. Nothing in ``document`` changes.
+    """
+
+    stored = get_workflow_supercell_selection(document, stage)
+    own = convergence_sweep_cell(definition)
+    if stored == own:
+        return None
+    try:
+        for selection in (own, stored):
+            set_workflow_supercell_selection(document, stage, selection)
+            if resolve_workflow_structure(document, stage).fell_back_to_unit_cell:
+                return None
+    finally:
+        set_workflow_supercell_selection(document, stage, stored)
+    return stored
+
+
 def update_convergence_sweep(
     document: ProjectDocument,
     definition: CalculationDefinition,
     *,
-    configuration: Mapping[str, object],
+    configuration: Mapping[str, object] | None,
     cell: tuple[UUID, Path, str, str | None] | None = None,
 ) -> None:
     """Write a sweep's ``configuration`` in place, keeping its job bindings.
 
-    ``cell`` (input structure, output directory, simulation-cell mode, supercell
-    source workflow) moves the sweep to another cell; the output directory is
-    stored relative to the project root, as registration stores it.
+    ``configuration`` ``None`` keeps the stored one. ``cell`` (input structure,
+    output directory, simulation-cell mode, supercell source workflow) moves the
+    sweep to another cell; the output directory is stored relative to the
+    project root, as registration stores it.
     """
 
-    definition.parameters["configuration"] = dict(configuration)
+    if configuration is not None:
+        definition.parameters["configuration"] = dict(configuration)
     if cell is None:
         return
     structure_id, output_directory, mode, source_workflow = cell

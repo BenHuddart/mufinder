@@ -31,7 +31,13 @@ from mufinder.services.convergence_sweeps import convergence_sweep_ids, rename_c
 
 from tests.support.controllers import accept_submission, start_again_by_reset
 from tests.support.jobs import set_job_state
-from tests.support.convergence_sweeps import SweepPage, click_remove, finish_sweep, sweep_page
+from tests.support.convergence_sweeps import (
+    SweepPage,
+    change_host,
+    click_remove,
+    finish_sweep,
+    sweep_page,
+)
 from tests.support.main_window import open_project_with_host
 
 SWEEPS = ("cutoff", "kpoint")
@@ -852,29 +858,24 @@ def test_a_failed_row_with_new_parameters_runs_again_in_its_own_job_and_folder(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_cell_change_after_a_run_starts_a_second_sweep_and_keeps_the_first(
+def test_a_run_after_the_host_changed_starts_a_second_sweep_and_keeps_the_first(
     main_window, tmp_path, kind: str
 ) -> None:
+    """The selector is locked once the sweep ran; a new host is still another cell."""
+
     window = main_window
     page, jobs = _finished_page(window, tmp_path, kind)
     controller = page.controller
     first = controller.active_definition()
     saved = to_jsonable(first)
     document = window._document
-    asset = window._project_service.create_workflow_supercell_asset(
-        document,
-        workflow_stage=controller.stage,
-        host_structure_id=document.project.host_structure_id,
-        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
-        reuse_existing=False,
-    )
-    controller.select_simulation_cell(str(asset.id))
+    host = change_host(window)
 
     page.view.configure_requested.emit(page.view.build_config())
 
     second = controller.active_definition()
     assert second is not first
-    assert second.input_structure_ids == [asset.id]
+    assert second.input_structure_ids == [host.id]
     assert to_jsonable(first) == saved
     assert convergence_sweep_ids(document, controller.stage) == [first.id, second.id]
     assert second.parameters["configuration"]["name_prefix"] == "sweep 2"
@@ -988,15 +989,7 @@ def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(
         (output / job.label).mkdir(parents=True, exist_ok=True)
         (output / job.label / f"{job.label}.castep").write_text("first sweep", encoding="utf-8")
     folder = output / jobs[first].label
-    document = window._document
-    asset = window._project_service.create_workflow_supercell_asset(
-        document,
-        workflow_stage=controller.stage,
-        host_structure_id=document.project.host_structure_id,
-        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
-        reuse_existing=False,
-    )
-    controller.select_simulation_cell(str(asset.id))
+    controller.add_sweep("sweep 2", page.view.shown_rows_state())
     # The second sweep runs one row, then its prefix is set back to the first sweep's name.
     (row,) = page.view._rows_for_keys((page.finished[-1],))
     page.view._table.selectRow(row)
@@ -1017,7 +1010,7 @@ def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(
     assert (folder / f"{jobs[first].label}.castep").read_text(encoding="utf-8") == "first sweep"
 
 
-def test_a_sweep_started_by_a_cell_change_takes_the_current_defaults(
+def test_a_sweep_started_by_a_host_change_takes_the_current_defaults(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The finished rows keep what they ran with; the new sweep's rows start from today's defaults."""
@@ -1032,14 +1025,7 @@ def test_a_sweep_started_by_a_cell_change_takes_the_current_defaults(
     document = window._document
     document.project.recommended_cutoff_energy = 777.0
     window._refresh_convergence_project_defaults()
-    asset = window._project_service.create_workflow_supercell_asset(
-        document,
-        workflow_stage=controller.stage,
-        host_structure_id=document.project.host_structure_id,
-        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
-        reuse_existing=False,
-    )
-    controller.select_simulation_cell(str(asset.id))
+    change_host(window)
 
     page.view.configure_requested.emit(page.view.build_config())
 

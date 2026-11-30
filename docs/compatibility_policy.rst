@@ -145,12 +145,37 @@ Compatibility ledger
        gives the sweep on show the top-level rows and any other sweep the
        values and parameter groups of its configuration; an entry that lists
        no row is read the same way, with each value's parameters as its
-       configuration stores them. A k-point entry also holds
-       ``generated_for_cell_id`` / ``generated_for_lattice`` of that sweep; the
-       top-level ones are the sweep on show's, and a sweep with no entry takes
-       them from the top level only when it is the sweep on show. An older
-       build drops ``sweep_forms`` when it saves the form state.
+       configuration stores them. An older build drops ``sweep_forms`` when it
+       saves the form state.
      - Current project data; the top-level fields stay for older builds.
+   * - ``generated_for_cell_id`` / ``generated_for_lattice`` of the k-point
+       page's form state
+     - ``ui_state["kpoint_convergence_form"]``, at the top level and in each
+       ``sweep_forms`` entry
+     - Retired. They recorded the cell a sweep's grids were generated for, so
+       the page could warn when another cell was selected. A sweep's cell is now
+       its definition's, and the selector is locked once a row has a job. Grids
+       stay listed, without a warning, when a sweep with no job moves to
+       another cell or ``New Sweep…`` copies them to a sweep on another cell.
+       A project saved with them opens as any other: they are not read, and the
+       next save of the form state leaves them out. An older build that reads
+       a form state without them shows no warning.
+     - Retired fields, ignored. Nothing to keep: no reader remains.
+   * - The simulation cell of a convergence sweep
+     - ``input_structure_ids`` and ``simulation_cell_mode`` of a cutoff or
+       k-point convergence definition; ``workflow_supercells`` in ``ui_state``
+     - A sweep's cell is its definition's input structure and simulation-cell
+       mode. The stage's ``workflow_supercells`` selection is written from the
+       sweep on show whenever the page resolves its cell, so it names the cell
+       of the last sweep shown, and a jobless sweep moves to a newly chosen cell
+       at once. A project an older build saved with a selection that differs
+       from its jobless sweep on show, a cell chosen there and not run yet, gives
+       that sweep the selected cell when it opens
+       (``pending_sweep_cell``), when both cells resolve on the active host; a
+       sweep with a job, or whose own supercell no longer resolves, keeps its
+       own. An older build reads the selection as before and shows the cell of
+       the sweep that was on show.
+     - Current project data, not deprecated.
    * - ``sweep_id`` of a convergence page's examiner state
      - ``ui_state["convergence_examiner_state"]`` and
        ``ui_state["kpoint_examiner_state"]``;
