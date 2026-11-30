@@ -1,0 +1,266 @@
+"""Every workflow's parameter dialog meets one contract, opened as a user opens it.
+
+``PARAMETER_DIALOGS`` names, for each workflow, the job table (in
+``tests/support/job_tables.py``) whose Configure opens its dialog and the dialog
+class it opens. Each dialog is opened from a row of that table in the scene
+project of :func:`~tests.support.job_tables.open_job_table`, and answered in
+place of the user (:func:`~tests.support.job_tables.answer_parameter_dialogs`).
+
+The contract: the shared rows ``basis_precision``, ``cut_off_energy``,
+``elec_energy_tol`` and ``kpoint_mp_grid`` come first, in that order, among the
+rows a dialog shows, and every dialog shows all four; Configure and Inspect
+titles follow one pattern; the dialog names the rows it applies to; OK is the
+default button and Escape cancels; a read-only dialog changes nothing when it
+is accepted. ``tests/app/test_accessible_names.py`` and
+``tests/app/test_keyboard_baseline.py`` check a parameter dialog's names and Tab
+order on dialogs they build directly; this module opens each workflow's own.
+
+As in the job-table baseline, ``KNOWN_DIVERGENCES`` holds the strict expected
+failures, each naming its issue, and ``test_every_parameter_dialog_class_is_opened``
+fails when a dialog class is added that no workflow here opens.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+import importlib
+import pkgutil
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
+
+import mufinder.app
+from mufinder.app.param_dialog import ParameterDialog
+from tests.support.job_tables import (
+    JOB_TABLES,
+    READY,
+    Scene,
+    answer_parameter_dialogs,
+    block_modal_dialogs,
+    changes,
+    configure_rows,
+    dialog_text,
+    open_job_table,
+    parameter_rows,
+    scene_states,
+    select_rows,
+    snapshot,
+)
+from tests.support.keyboard import DialogKeys
+from tests.support.qt import open_and_take_focus
+
+#: The rows every workflow dialog shows first, in this order.
+SHARED_ROWS = ("basis_precision", "cut_off_energy", "elec_energy_tol", "kpoint_mp_grid")
+
+#: Workflow -> (the job table whose Configure opens its dialog, the dialog's class).
+PARAMETER_DIALOGS: dict[str, tuple[str, str]] = {
+    "convergence_cutoff": ("convergence_cutoff", "ParameterDialog"),
+    "convergence_kpoint": ("convergence_kpoint", "ParameterDialog"),
+    "pristine_relaxation": ("pristine_relaxation", "ParameterDialog"),
+    "uep": ("uep", "ParameterDialog"),
+    "muon_relaxations": ("muon_relaxations:positive_muon", "ParameterDialog"),
+    "hyperfine_coupling": ("hyperfine_coupling", "HyperfineCouplingConfigDialog"),
+    "quantum_corrections": ("quantum_corrections", "QuantumCorrectionsConfigDialog"),
+    "energy_barriers": ("energy_barriers", "NudgedElasticBandConfigDialog"),
+}
+
+#: Job tables that open a dialog registered above under another table, with the reason.
+SHARED_DIALOGS: dict[str, str] = {
+    "muon_relaxations:muonium": "Each charge-state tab opens the Muon Relaxations dialog.",
+}
+
+#: Parameter dialog classes no workflow table opens, with where they are opened instead.
+NOT_FROM_A_TABLE: dict[str, str] = {
+    "ContinueRelaxationDialog": (
+        "Continue relaxation… on a relaxation row opens it, with the run's changes beside "
+        "the parameters; tests/app/test_continue_relaxation_dialog.py checks its rows."
+    ),
+}
+
+# (clause, workflow) -> "<issue>: <what the dialog does instead>", or the same
+# line without a number where no issue covers it yet.
+KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
+    ("every_shared_row_shown", "uep"): (
+        "66: shows neither Basis Precision, Cut-off Energy nor SCF Energy Tolerance"
+    ),
+    ("every_shared_row_shown", "convergence_cutoff"): (
+        "shows neither Basis Precision nor the K-point MP grid, with no recorded exception"
+    ),
+    ("every_shared_row_shown", "convergence_kpoint"): (
+        "shows no Cut-off Energy, with no recorded exception"
+    ),
+    ("title_pattern", "convergence_cutoff"): (
+        "74: titled 'Configure Parameters: 300 eV', not 'Configure (workflow) Parameters'"
+    ),
+    ("names_its_rows", "uep"): "51: names no row",
+    ("names_its_rows", "hyperfine_coupling"): "51: says only 'Selected sources: 1'",
+    ("names_its_rows", "quantum_corrections"): "51: says only 'Selected sources: 1'",
+    ("names_its_rows", "energy_barriers"): "51: names one path, but not several",
+}
+
+CLAUSES = (
+    "shared_rows_first",
+    "every_shared_row_shown",
+    "title_pattern",
+    "names_its_rows",
+    "ok_default_escape_cancels",
+    "read_only_changes_nothing",
+)
+
+
+def cases(clause: str) -> list:
+    params = []
+    for workflow in PARAMETER_DIALOGS:
+        marks = []
+        if (clause, workflow) in KNOWN_DIVERGENCES:
+            marks.append(pytest.mark.xfail(strict=True, reason=KNOWN_DIVERGENCES[clause, workflow]))
+        params.append(pytest.param(workflow, marks=marks, id=workflow))
+    return params
+
+
+@pytest.fixture(autouse=True)
+def _no_blocking_dialogs(monkeypatch) -> None:
+    block_modal_dialogs(monkeypatch)
+
+
+@pytest.fixture
+def window(main_window) -> Iterator:
+    try:
+        yield main_window
+    finally:
+        # A shown window with a project asks to save on close.
+        main_window.hide()
+
+
+def _scene(window, tmp_path, monkeypatch, workflow: str, *states: str) -> Scene:
+    entry = JOB_TABLES[PARAMETER_DIALOGS[workflow][0]]
+    return open_job_table(window, tmp_path, monkeypatch, entry, scene_states(entry, *states))
+
+
+def _open_dialog(scene: Scene, monkeypatch, rows=(0,), on_open=None) -> ParameterDialog:
+    opened = answer_parameter_dialogs(monkeypatch, on_open=on_open)
+    configure_rows(scene, list(rows))
+    assert len(opened) == 1, f"{len(opened)} dialogs opened"
+    return opened[0]
+
+
+@pytest.mark.parametrize("workflow", cases("shared_rows_first"))
+def test_the_shared_rows_come_first_in_the_shared_order(
+    window, tmp_path, monkeypatch, workflow
+) -> None:
+    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
+    shown = parameter_rows(_open_dialog(scene, monkeypatch))
+
+    shared = [name for name in shown if name in SHARED_ROWS]
+    assert shared == [name for name in SHARED_ROWS if name in shared]
+    assert shown[: len(shared)] == shared, shown
+
+
+@pytest.mark.parametrize("workflow", cases("every_shared_row_shown"))
+def test_every_shared_row_is_shown(window, tmp_path, monkeypatch, workflow) -> None:
+    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
+    shown = parameter_rows(_open_dialog(scene, monkeypatch))
+
+    assert [name for name in SHARED_ROWS if name not in shown] == []
+
+
+@pytest.mark.parametrize("workflow", cases("title_pattern"))
+def test_configure_and_inspect_titles_follow_one_pattern(
+    window, tmp_path, monkeypatch, workflow
+) -> None:
+    # A running row is locked on every table, so its dialog is the Inspect one.
+    scene = _scene(window, tmp_path, monkeypatch, workflow, READY, "running")
+    configure = _open_dialog(scene, monkeypatch, rows=(0,)).windowTitle()
+    inspect = _open_dialog(scene, monkeypatch, rows=(1,)).windowTitle()
+
+    assert configure.startswith("Configure ") and configure.endswith(" Parameters"), configure
+    assert inspect == "Inspect " + configure.removeprefix("Configure "), (configure, inspect)
+
+
+@pytest.mark.parametrize("workflow", cases("names_its_rows"))
+def test_the_dialog_names_the_rows_it_applies_to(window, tmp_path, monkeypatch, workflow) -> None:
+    scene = _scene(window, tmp_path, monkeypatch, workflow, READY, READY)
+    labels = [scene.table.item(row, 0).text() for row in (0, 1)]
+
+    one = dialog_text(_open_dialog(scene, monkeypatch, rows=(0,)))
+    both = dialog_text(_open_dialog(scene, monkeypatch, rows=(0, 1)))
+
+    assert labels[0] in one, (labels[0], one)
+    assert all(label in both for label in labels), (labels, both)
+
+
+@pytest.mark.parametrize("workflow", cases("ok_default_escape_cancels"))
+def test_ok_is_the_default_and_escape_cancels(window, tmp_path, monkeypatch, workflow) -> None:
+    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
+    pressed: dict[str, object] = {}
+
+    def _press_keys(dialog: ParameterDialog) -> None:
+        keys = DialogKeys(dialog)
+        open_and_take_focus(dialog)
+        try:
+            pressed["default"] = keys.default_buttons()
+            pressed["escape"] = keys.press(Qt.Key.Key_Escape, dialog).closed
+        finally:
+            dialog.hide()
+            QApplication.processEvents()
+
+    _open_dialog(scene, monkeypatch, on_open=_press_keys)
+
+    assert pressed == {"default": ["QPushButton('OK')"], "escape": "reject"}
+
+
+@pytest.mark.parametrize("workflow", cases("read_only_changes_nothing"))
+def test_a_read_only_dialog_changes_nothing_when_accepted(
+    window, tmp_path, monkeypatch, workflow
+) -> None:
+    scene = _scene(window, tmp_path, monkeypatch, workflow, "running", READY)
+    # Opening a row's dialog makes it the selection, as any click into the row does.
+    select_rows(scene, [0])
+    before = snapshot(scene)
+
+    dialog = _open_dialog(scene, monkeypatch, rows=(0,))
+
+    assert dialog.windowTitle().startswith("Inspect"), dialog.windowTitle()
+    changed = changes(before, snapshot(scene))
+    assert not changed, changed
+
+
+# ------------------------------------------------------------------- the registry
+
+
+def _parameter_dialog_classes() -> set[str]:
+    for module in pkgutil.walk_packages(mufinder.app.__path__, "mufinder.app."):
+        importlib.import_module(module.name)
+    found = {ParameterDialog.__name__}
+    pending = list(ParameterDialog.__subclasses__())
+    while pending:
+        cls = pending.pop()
+        pending.extend(cls.__subclasses__())
+        if cls.__module__.startswith("mufinder.app."):
+            found.add(cls.__name__)
+    return found
+
+
+def test_every_parameter_dialog_class_is_opened() -> None:
+    opened = {dialog for _table, dialog in PARAMETER_DIALOGS.values()}
+
+    assert _parameter_dialog_classes() - opened - set(NOT_FROM_A_TABLE) == set(), (
+        "Add the workflow that opens each new parameter dialog to PARAMETER_DIALOGS"
+    )
+
+
+def test_every_job_table_with_configure_opens_a_registered_dialog() -> None:
+    tables = {table for table, _dialog in PARAMETER_DIALOGS.values()} | set(SHARED_DIALOGS)
+    configurable = {
+        name
+        for name, entry in JOB_TABLES.items()
+        if "configure_selected_opens_selection" not in entry.not_applicable
+    }
+
+    assert configurable == tables
+
+
+def test_every_divergence_names_a_workflow_and_a_clause() -> None:
+    for clause, workflow in KNOWN_DIVERGENCES:
+        assert workflow in PARAMETER_DIALOGS and clause in CLAUSES, (clause, workflow)
