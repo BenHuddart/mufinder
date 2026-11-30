@@ -3012,7 +3012,8 @@ class MainWindow(QMainWindow):
         key_matches = controller.row_key_matcher(labels)
         should_autosave = self._relaxation_removal_touches_project_files(definitions, key_matches)
         if not self._cleanup_relaxation_rows(controller.jobs_for_removed_rows(labels)):
-            self._restore_pristine_relaxation_form_from_definition()
+            # The form's own state-changed signal saves it and refreshes the rows.
+            self._pristine_relaxation_view.keep_removed_rows()
             return
         controller.remove_rows(labels)
         controller.refresh_view()
@@ -3031,8 +3032,8 @@ class MainWindow(QMainWindow):
         removed_site_ids = controller.site_ids_for_removed_rows(definitions, labels)
         should_autosave = self._relaxation_removal_touches_project_files(definitions, key_matches)
         if not self._cleanup_relaxation_rows(controller.jobs_for_removed_rows(labels)):
-            if controller.restore_form_from_definition():
-                self._refresh_muon_relaxation_rows()
+            # The form's own state-changed signal saves it and refreshes the rows.
+            self._muon_relaxation_view.keep_removed_rows()
             return
         controller.remove_rows(labels)
         controller.remove_labels_from_form_state(labels)
@@ -3221,24 +3222,6 @@ class MainWindow(QMainWindow):
                 return job_dir.parent
             return base
         return job_dir.parent
-
-    def _restore_pristine_relaxation_form_from_definition(self) -> None:
-        definition = self._pristine_relaxation_controller.active_definition()
-        if definition is None:
-            return
-        config = deserialize_pristine_relaxation_config(
-            definition.parameters.get("configuration", {})
-        )
-        if config is None:
-            return
-        state = serialize_pristine_relaxation_config(config)
-        for row in state.get("rows", []):
-            if isinstance(row, dict) and "params" not in row:
-                row["params"] = dict(row.get("parameter_values", {}))
-        self._pristine_relaxation_view.set_form_state(state)
-        if self._document is not None:
-            self._document.ui_state["pristine_relaxation_form"] = state
-        self._pristine_relaxation_controller.refresh_view()
 
     def _definition_for_pristine_relaxation_label(self, label: str):
         definition = self._pristine_relaxation_controller.active_definition()

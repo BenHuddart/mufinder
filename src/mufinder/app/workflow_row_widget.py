@@ -211,6 +211,9 @@ class RowTableWidget(QWidget):
         self.job_files_menu = JobFilesMenu()
         self._restoring_form_state = False
         self._suppress_state_emission = False
+        #: The form as it was before the removal ``remove_requested`` is announcing;
+        #: set only while that signal's handlers run (see :meth:`keep_removed_rows`).
+        self._state_before_removal: dict[str, Any] | None = None
         self._next_row_id = 1
         self._row_parameter_values: dict[int, dict[str, object]] = {}
         self._row_added_advanced: dict[int, set[str]] = {}
@@ -1010,6 +1013,7 @@ class RowTableWidget(QWidget):
         self._remove_rows_by_id(row_ids)
 
     def _remove_rows_by_id(self, row_ids: tuple[int, ...]) -> None:
+        state_before = self.collect_state()
         removed = False
         removed_keys: list[str] = []
         for row_id in self._removable_row_ids(tuple(row_ids)):
@@ -1025,9 +1029,28 @@ class RowTableWidget(QWidget):
         if not removed:
             return
         if removed_keys:
-            self.remove_requested.emit(removed_keys)
+            self._state_before_removal = state_before
+            try:
+                self.remove_requested.emit(removed_keys)
+            finally:
+                self._state_before_removal = None
         self._refresh_batch_button_state()
         self._emit_state()
+
+    def keep_removed_rows(self) -> bool:
+        """Put the form back as it was before the removal being announced.
+
+        For a ``remove_requested`` handler whose removal does not go ahead (the
+        file question answered Cancel): every row comes back with its values,
+        rows never configured included. Returns whether it did: ``False``
+        outside a ``remove_requested`` handler.
+        """
+
+        state = self._state_before_removal
+        if state is None:
+            return False
+        self.set_form_state(state)
+        return True
 
     # -- Parameters ------------------------------------------------------------
 

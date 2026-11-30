@@ -549,6 +549,25 @@ def test_relaxation_widget_delete_shortcut_removes_selected_jobs(qapp) -> None:
     assert widget._label_at_row(0) == remaining_label
 
 
+def test_a_removal_that_does_not_go_ahead_puts_every_row_back(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    widget._table.cellWidget(1, widget._FIX_CELL_COLUMN).setChecked(True)
+    before = widget.collect_state()
+    kept: list[bool] = []
+    widget.remove_requested.connect(lambda _labels: kept.append(widget.keep_removed_rows()))
+
+    widget._table.selectRow(0)
+    widget._delete_shortcut.activated.emit()
+
+    assert kept == [True]
+    assert widget.collect_state() == before
+    # Outside a remove_requested handler there is no removal to undo.
+    assert widget.keep_removed_rows() is False
+    assert widget.collect_state() == before
+
+
 def test_relaxation_widget_backspace_shortcut_removes_selected_jobs(qapp) -> None:
     widget = PristineRelaxationWidget()
     widget._add_row()

@@ -1847,36 +1847,6 @@ def test_sites_no_row_lists_go_back_to_generated(tmp_path: Path) -> None:
     assert controller.unstage_unlisted_sites({kept.id, freed.id}) is False
 
 
-def test_the_form_restores_from_the_active_definition(tmp_path: Path) -> None:
-    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
-
-    service = ProjectService()
-    document, host = muon_host_document(service, tmp_path)
-    view = _FakeMuonRelaxationView()
-    controller = MuonRelaxationController(
-        make_context(document=document, project_service=service), _stub_muon_deps(), view
-    )
-    assert controller.restore_form_from_definition() is False
-
-    row = MuonRelaxationRow(
-        site_id=uuid4(),
-        label="Site 1",
-        initial_fractional_position=(0.1, 0.2, 0.3),
-        charge_state="muonium",
-    )
-    service.register_muon_relaxation_definition(
-        document,
-        input_structure_id=host.id,
-        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
-        output_directory=document.project_root / "files" / "muon_relaxation",
-    )
-
-    assert controller.restore_form_from_definition() is True
-    assert view.form_state["rows"][0]["fractional_position"] == [0.1, 0.2, 0.3]
-    assert document.ui_state["muon_relaxation_form"] == view.form_state
-    assert controller.form_config() == MuonRelaxationConfig(rows=(row,))
-
-
 def test_form_config_reads_the_live_form_then_the_saved_one(tmp_path: Path) -> None:
     from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
 

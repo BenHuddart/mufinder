@@ -691,8 +691,7 @@ defined by two of these modules, and a pinned count may only fall.
        (``sync_active_dashboard_jobs``), the definition and row a job belongs
        to (``definition_and_row_for_job``), and the row-removal steps that read
        or change rows (``site_ids_for_removed_rows``,
-       ``remove_labels_from_form_state``, ``restore_form_from_definition``,
-       ``unstage_unlisted_sites``). Returning a site no row lists to
+       ``remove_labels_from_form_state``, ``unstage_unlisted_sites``). Returning a site no row lists to
        ``generated`` is ``unstage_sites`` in
        ``mufinder.services.site_generation_service``.
    * - ``mufinder.app.workflow_controllers.analysis_workspaces``
@@ -1482,7 +1481,9 @@ per charge state).
 The base owns the table and the shared cells (label, supercell, status,
 Configure, remove), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
-confirmation, the parameter dialog, runtime refresh and the locked-row rule,
+confirmation (a ``remove_requested`` handler whose removal does not go ahead, such as
+Cancel at the file question, calls ``keep_removed_rows`` to put the form back as it was,
+rows never configured included), the parameter dialog, runtime refresh and the locked-row rule,
 config validation (empty and duplicate labels, then each row's parameters)
 and submission, the form-state plumbing (``_restoring_form`` clears the rows,
 re-normalises them afterwards and emits the restored state once) and the page

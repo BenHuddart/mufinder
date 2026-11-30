@@ -605,31 +605,6 @@ class MuonRelaxationController(WorkflowJobController):
         updated["rows"] = kept
         document.ui_state["muon_relaxation_form"] = updated
 
-    def restore_form_from_definition(self) -> bool:
-        """Put the active definition's rows back in the form and the saved form.
-
-        Returns whether it did: ``False`` with no active definition or one whose
-        configuration does not read.
-        """
-
-        definition = self.active_definition()
-        if definition is None:
-            return False
-        config = deserialize_muon_relaxation_config(definition.parameters.get("configuration", {}))
-        if config is None:
-            return False
-        state = serialize_muon_relaxation_config(config)
-        for row in state.get("rows", []):
-            if isinstance(row, dict) and "fractional_position" not in row:
-                row["fractional_position"] = list(
-                    row.get("initial_fractional_position", (0.0, 0.0, 0.0))
-                )
-        self._view.set_form_state(state)
-        document = self._context.document()
-        if document is not None:
-            document.ui_state["muon_relaxation_form"] = state
-        return True
-
     def listed_site_ids(self) -> set[UUID]:
         """Return every site a row lists, in the saved form or any muon-relaxation definition."""
 
