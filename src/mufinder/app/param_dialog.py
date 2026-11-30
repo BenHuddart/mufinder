@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from html import escape
 import re
 from typing import Any, Iterable
 
@@ -606,7 +607,10 @@ class ParameterDialog(QDialog):
         if label is None or not text:
             return
         label.setAccessibleName(text)
-        label.setToolTip(text if text != self._intro_text else "")
+        # As rich text the tooltip word-wraps; plain text would run on as one line.
+        label.setToolTip(
+            f"<p>{escape(text).replace(chr(10), '<br>')}</p>" if text != self._intro_text else ""
+        )
 
     def untouched_mixed_names(self) -> set[str]:
         """Return the mixed parameters the user left alone.

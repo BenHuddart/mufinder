@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAccessible
+from PySide6.QtGui import QAccessible, QTextDocumentFragment
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLabel, QTableWidget
 
@@ -44,10 +44,11 @@ def dialog_intro(dialog: ParameterDialog) -> DialogIntro:
     assert label is not None, "the parameter dialog has no intro line"
     interface = QAccessible.queryAccessibleInterface(label)
     assert interface is not None
+    tooltip = QTextDocumentFragment.fromHtml(label.toolTip()).toPlainText()
     return DialogIntro(
         label.text().replace("​", ""),
         interface.text(QAccessible.Text.Name),
-        label.toolTip(),
+        tooltip.strip("\n"),
     )
 
 

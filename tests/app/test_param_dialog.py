@@ -2202,3 +2202,19 @@ def test_a_cut_short_intro_line_gives_every_name_in_its_tooltip(qapp) -> None:
 
     assert dialog_intro(dialog) == DialogIntro(shown, every, every)
     dialog.close()
+
+
+def test_the_intro_tooltip_wraps_and_shows_names_as_typed(qapp) -> None:
+    every = "Included rows: " + ", ".join(f"x<{n}>&y" for n in range(30))
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text="Included rows: x<0>&y, x<1>&y, x<2>&y and 27 more",
+        intro_full_text=every,
+    )
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+
+    # Rich text, which a tooltip word-wraps, with each name escaped.
+    assert label.toolTip().startswith("<p>")
+    assert dialog_intro(dialog).tooltip == every
+    dialog.close()
