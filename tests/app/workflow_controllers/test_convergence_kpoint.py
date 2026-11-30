@@ -65,8 +65,20 @@ class _FakeKpointView:
     def set_parameter_species_options(self, species_options) -> None:
         self.species_options.append(tuple(species_options))
 
-    def set_name_prefix(self, text: str) -> None:
-        self._form_state = {**self._form_state, "name_prefix": text}
+    def set_sweeps(self, sweeps, shown, *, states=None, reset=False) -> None:
+        self.sweeps = (list(sweeps), shown)
+
+    def set_form_state(self, state: dict) -> None:
+        self._form_state = dict(state)
+
+    def shown_sweep_name(self) -> str:
+        return str(self._form_state.get("name_prefix", "Sweep 1"))
+
+    def shown_rows_state(self) -> dict:
+        return dict(self._form_state)
+
+    def remove_keys(self, keys, *, sweep_id=None) -> None:
+        self.removed_keys = list(keys)
 
     def build_config(self, *, ran_with: bool = True):
         return None
@@ -526,7 +538,10 @@ def test_kpoint_examine_keys_points_by_count_with_their_grids(
         "lattice_vectors": host.lattice_vectors,
         "notes": [],
     }
-    assert document.ui_state[KPOINT_EXAMINER_STATE_KEY] == {"cached": True}
+    assert document.ui_state[KPOINT_EXAMINER_STATE_KEY] == {
+        "cached": True,
+        "sweep_id": str(controller.active_definition().id),
+    }
 
 
 def test_kpoint_examiner_state_is_kept_in_ui_state_without_saving(tmp_path: Path) -> None:

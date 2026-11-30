@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QMessageBox,
     QPushButton,
-    QTabWidget,
     QTableWidget,
     QWidget,
 )
@@ -39,9 +38,9 @@ from mufinder.app.relaxation_adapter import (
     muon_charge_state_label,
 )
 from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
-from mufinder.app.theme import current_palette, use_tabbed_table_corners
+from mufinder.app.theme import current_palette
 from mufinder.app.workflow_row_widget import RelaxationRowTableWidget, RowEntry
-from mufinder.app.workflow_table_utils import set_workflow_table_item
+from mufinder.app.workflow_table_utils import JobTableTabs, set_workflow_table_item
 from mufinder.domain.text import plural
 
 
@@ -206,8 +205,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._create_analysis_button.clicked.connect(self._create_analysis_workspace_from_selection)
 
     def _create_tables(self) -> tuple[QTableWidget, ...]:
-        self._charge_tabs = QTabWidget()
-        self._charge_tabs.setObjectName("muonRelaxationChargeTabs")
+        self._charge_tabs = JobTableTabs()
         self._tables_by_charge_state: dict[str, QTableWidget] = {}
         groups = (
             (self._INITIAL_FX_COLUMN, self._INITIAL_FZ_COLUMN, "Initial"),
@@ -216,11 +214,10 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         for charge_state, tab_label in _CHARGE_STATE_TABS:
             # The coordinate columns sit under a grouped "Initial"/"Final" header.
             table = self._create_table(lambda parent: _GroupedCoordinateHeader(groups, parent))
-            use_tabbed_table_corners(table)
             table.setAccessibleName(f"{tab_label} Relaxation Jobs")
             table.horizontalHeader().setAccessibleName(f"{tab_label} Relaxation Job Columns")
             self._tables_by_charge_state[charge_state] = table
-            self._charge_tabs.addTab(table, tab_label)
+            self._charge_tabs.add_table(table, tab_label)
         self._table = self._tables_by_charge_state[POSITIVE_MUON_CHARGE_STATE]
         return tuple(
             self._tables_by_charge_state[charge_state]
@@ -228,8 +225,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         )
 
     def _active_table(self) -> QTableWidget:
-        current = self._charge_tabs.currentWidget()
-        return current if isinstance(current, QTableWidget) else self._table
+        return self._charge_tabs.active_table() or self._table
 
     def _table_for_charge_state(self, charge_state: str) -> QTableWidget:
         return self._tables_by_charge_state.get(charge_state, self._table)

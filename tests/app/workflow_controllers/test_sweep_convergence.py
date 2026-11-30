@@ -2,8 +2,8 @@
 
 Each test runs a sweep through :func:`tests.support.convergence_sweeps.finish_sweep`
 in a ``MainWindow``, then changes the page's list as the user would: Add,
-the generator, an in-place edit, a removal, a prefix edit. A row whose value
-is in the active definition shows its job, whatever the job name prefix says;
+the generator, an in-place edit, a removal. A row whose value
+is in the sweep on show shows its job;
 any other row reads ``ready``. The generator only adds values not listed yet,
 and Add and the generator put the rows in order of sweep value.
 """
@@ -27,7 +27,7 @@ from mufinder.persistence.codec import to_jsonable
 
 from mufinder.app.convergence_types import sweep_point_params
 from mufinder.app.workflow_config_codecs import deserialize_convergence_config
-from mufinder.services.convergence_sweeps import convergence_sweep_ids
+from mufinder.services.convergence_sweeps import convergence_sweep_ids, rename_convergence_sweep
 
 from tests.support.controllers import accept_submission, start_again_by_reset
 from tests.support.jobs import set_job_state
@@ -341,41 +341,6 @@ def test_removing_rows_while_a_value_is_unsaved_keeps_the_other_finished_rows(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_prefix_edit_keeps_the_finished_rows_and_examine(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    _add(page, monkeypatch, page.extra)
-
-    page.view._name_prefix.setText("renamed")
-
-    _assert_finished_rows_kept(page, jobs)
-    _assert_ready(page, page.extra)
-    assert page.view._examine_button.isEnabled()
-    first, *rest = page.finished
-    assert page.controller.jobs_for_keys([first, page.extra]) == [jobs[first]]
-
-    click_remove(page, first)
-
-    assert list(_row_texts(page)) == [*rest, page.extra]
-    _assert_finished_rows_kept(page, jobs, keys=rest)
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
-def test_the_dashboard_finds_a_finished_row_after_a_prefix_edit(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
-    page.view._name_prefix.setText("renamed")
-    first = page.finished[-1]
-
-    window._on_open_in_stage_from_dashboard([jobs[first].id])
-
-    assert page.view._selected_keys() == (first,)
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
 def test_jobs_for_keys_finds_the_finished_rows_while_the_list_has_an_added_value(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
@@ -427,16 +392,13 @@ def test_examine_with_an_unrun_row_examines_the_finished_rows_and_adopts_from_th
         assert window._document.project.recommended_kpoint_grid == page.finished[-1]
 
 
-@pytest.mark.parametrize("prefix", [None, "renamed"])
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_run_all_after_adding_a_value_submits_only_the_new_row(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, prefix: str | None
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     window = main_window
     page, jobs = _finished_page(window, tmp_path, kind)
     _add(page, monkeypatch, page.extra)
-    if prefix is not None:
-        page.view._name_prefix.setText(prefix)
     # The backends start only the defined jobs they are given; finished ones stay as they are.
     started: list[list[Job]] = []
     monkeypatch.setattr(
@@ -453,7 +415,7 @@ def test_run_all_after_adding_a_value_submits_only_the_new_row(
     page.view._run_local_button.click()
 
     (batch,) = started
-    new_label = page.controller.job_name(prefix or "sweep", page.extra)
+    new_label = page.controller.job_name("sweep", page.extra)
     assert [job.label for job in batch] == [new_label]
     assert all(job.status == JobStatus.COMPLETED for job in jobs.values())
     _assert_finished_rows_kept(page, jobs)
@@ -475,23 +437,7 @@ def test_run_all_after_adding_a_value_submits_only_the_new_row(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_listed_row_without_a_job_is_labelled_with_the_edited_prefix(
-    main_window, tmp_path, kind: str
-) -> None:
-    page, _jobs = _finished_page(main_window, tmp_path, kind)
-    unrun = page.finished[0]
-    definition = page.controller.active_definition()
-    del definition.parameters[page.controller.mapping_name][page.controller.mapping_key(unrun)]
-
-    page.view._name_prefix.setText("renamed")
-
-    state = page.controller.build_states()[unrun]
-    assert state.status == "ready"
-    assert state.job_label == page.controller.job_name("renamed", unrun)
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
-def test_a_prefix_edit_after_a_run_names_only_new_jobs_and_keeps_the_sweep(
+def test_a_run_sweep_keeps_its_name_whatever_name_the_form_saved(
     main_window, tmp_path, kind: str
 ) -> None:
     window = main_window
@@ -513,7 +459,8 @@ def test_a_prefix_edit_after_a_run_names_only_new_jobs_and_keeps_the_sweep(
     assert sweep.parameters["configuration"]["name_prefix"] == "sweep"
     states = controller.build_states()
     _assert_finished_rows_kept(page, jobs)
-    assert states[page.extra].job_label == controller.job_name("other", page.extra)
+    assert states[page.extra].job_label == controller.job_name("sweep", page.extra)
+    assert page.view.shown_sweep_name() == "sweep"
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -549,8 +496,8 @@ def test_a_legacy_definition_keeps_its_label_bindings_beside_another_prefix(
     controller = page.controller
     legacy = controller.active_definition()
     first, *rest = page.finished
-    # The same points configured under another prefix, binding one job of its own.
-    page.view._name_prefix.setText("other")
+    # The same points in a sweep of another name, binding one job of its own.
+    controller.add_sweep("other", page.view.shown_rows_state())
     page.view.configure_requested.emit(page.view.build_config())
     other = controller.active_definition()
     own = window._project_service.add_job(
@@ -560,9 +507,8 @@ def test_a_legacy_definition_keeps_its_label_bindings_beside_another_prefix(
         calc_type=controller.job_calc_type,
     )
     other.parameters[controller.mapping_name] = {controller.mapping_key(first): str(own.id)}
-    # The first sweep goes back to being active, written before job mappings existed.
-    page.view._name_prefix.setText("sweep")
-    window._document.ui_state[controller.active_key] = str(legacy.id)
+    # The first sweep goes back on show, written before job mappings existed.
+    controller.show_sweep(legacy.id)
     del legacy.parameters[controller.mapping_name]
     legacy.parameters["job_labels"] = [jobs[key].label for key in page.finished]
 
@@ -970,43 +916,6 @@ def test_a_cell_change_before_a_run_moves_the_sweep(main_window, tmp_path, kind:
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_an_unrun_sweep_takes_the_edited_prefix_as_its_name_unique_on_the_page(
-    main_window, tmp_path, kind: str
-) -> None:
-    window = main_window
-    open_project_with_host(window, tmp_path)
-    page = sweep_page(window, kind)
-    controller = page.controller
-    key = page.view._CODEC.to_state(page.finished[0])
-    page.view.set_form_state({"name_prefix": "first", controller.keys_state_field: [key]})
-    page.view.configure_requested.emit(page.view.build_config())
-    sweep = controller.active_definition()
-
-    page.view.set_form_state({"name_prefix": "second", controller.keys_state_field: [key]})
-    page.view.configure_requested.emit(page.view.build_config())
-
-    assert controller.active_definition() is sweep
-    assert sweep.parameters["configuration"]["name_prefix"] == "second"
-
-    # Another sweep of the page holds "Second" (one a cell change left, say).
-    other = window._project_service.register_convergence_cutoff_definition(
-        window._document,
-        input_structure_id=sweep.input_structure_ids[0],
-        parameters={**sweep.parameters["configuration"], "name_prefix": "Second"},
-        output_directory=window._document.project_root / "files" / controller.output_folder,
-    )
-    other.workflow_stage = controller.stage
-    window._document.ui_state["convergence_sweeps"] = {
-        controller.stage.value: [str(sweep.id), str(other.id)]
-    }
-    window._document.ui_state[controller.active_key] = str(sweep.id)
-    page.view.configure_requested.emit(page.view.build_config())
-
-    assert sweep.parameters["configuration"]["name_prefix"] == "second 2"
-    assert page.view._name_prefix_text() == "second 2"
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
 def test_a_run_that_changed_the_sweep_records_it_as_configured_and_one_that_did_not_does_not(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
@@ -1095,8 +1004,11 @@ def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(
         window._jobs, "submit_jobs_locally", lambda run, **kwargs: accept_submission(run, kwargs)
     )
     page.view._run_local_button.click()
-    assert controller.active_definition().parameters["configuration"]["name_prefix"] == "sweep 2"
-    page.view._name_prefix.setText("sweep")
+    second = controller.active_definition()
+    assert second.parameters["configuration"]["name_prefix"] == "sweep 2"
+    # A project from an older build can hold two sweeps of one name.
+    rename_convergence_sweep(second, "sweep")
+    controller.refresh_view()
 
     given = _run_all(window, page, monkeypatch)
 

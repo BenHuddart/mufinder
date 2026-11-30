@@ -232,7 +232,7 @@ _FOCUS_RING_BAND = _FOCUS_RING_WIDTH + _FOCUS_RING_KEYLINE + 1
 _TAB_GAP = 4
 _GAPPED_TAB_WIDGETS = (
     "mufinderTabs",
-    "muonRelaxationChargeTabs",
+    "jobTableTabs",
     "analysisWorkspaceTabs",
     "quantumAnalysisTabs",
 )
@@ -2447,7 +2447,7 @@ def _magnetic_field_styles(p: MuFinderPalette) -> str:
 def _muon_relaxation_styles(p: MuFinderPalette) -> str:
     return f"""
     QTabWidget#mufinderTabs::pane,
-    QTabWidget#muonRelaxationChargeTabs::pane,
+    QTabWidget#jobTableTabs::pane,
     QTabWidget#analysisWorkspaceTabs::pane,
     QTabWidget#quantumAnalysisTabs::pane {{
         border: 1px solid {p.border};
@@ -2456,7 +2456,7 @@ def _muon_relaxation_styles(p: MuFinderPalette) -> str:
         background: {p.bg_surface};
     }}
     QTabWidget#mufinderTabs,
-    QTabWidget#muonRelaxationChargeTabs,
+    QTabWidget#jobTableTabs,
     QTabWidget#analysisWorkspaceTabs,
     QTabWidget#quantumAnalysisTabs {{
         background: transparent;
@@ -2465,13 +2465,13 @@ def _muon_relaxation_styles(p: MuFinderPalette) -> str:
         background: {p.bg_surface};
     }}
     QTabWidget#mufinderTabs QTabBar,
-    QTabWidget#muonRelaxationChargeTabs QTabBar,
+    QTabWidget#jobTableTabs QTabBar,
     QTabWidget#analysisWorkspaceTabs QTabBar,
     QTabWidget#quantumAnalysisTabs QTabBar {{
         background: transparent;
     }}
     QTabWidget#mufinderTabs QTabBar::tab,
-    QTabWidget#muonRelaxationChargeTabs QTabBar::tab,
+    QTabWidget#jobTableTabs QTabBar::tab,
     QTabWidget#analysisWorkspaceTabs QTabBar::tab,
     QTabWidget#quantumAnalysisTabs QTabBar::tab {{
         background: {p.bg_surface_alt};
@@ -2485,7 +2485,7 @@ def _muon_relaxation_styles(p: MuFinderPalette) -> str:
         font-weight: 700;
     }}
     QTabWidget#mufinderTabs QTabBar::tab:selected,
-    QTabWidget#muonRelaxationChargeTabs QTabBar::tab:selected,
+    QTabWidget#jobTableTabs QTabBar::tab:selected,
     QTabWidget#analysisWorkspaceTabs QTabBar::tab:selected {{
         background: {p.bg_surface};
         color: {p.text_primary};
@@ -2497,7 +2497,7 @@ def _muon_relaxation_styles(p: MuFinderPalette) -> str:
         border-color: {p.accent};
     }}
     QTabWidget#mufinderTabs QTabBar::tab:hover:!selected,
-    QTabWidget#muonRelaxationChargeTabs QTabBar::tab:hover:!selected,
+    QTabWidget#jobTableTabs QTabBar::tab:hover:!selected,
     QTabWidget#analysisWorkspaceTabs QTabBar::tab:hover:!selected,
     QTabWidget#quantumAnalysisTabs QTabBar::tab:hover:!selected {{
         background: {p.bg_surface};

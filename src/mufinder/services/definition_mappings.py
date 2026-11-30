@@ -478,6 +478,7 @@ def remove_cutoff_from_definition(
     mapping_name: str,
     mapping_key: Callable[[float], str],
     active_key: str | None,
+    delete_when_empty: bool = True,
 ) -> bool:
     """Drop one cutoff energy from a cutoff-sweep definition.
 
@@ -486,8 +487,8 @@ def remove_cutoff_from_definition(
     Override groups lose the cutoff and an emptied group is dropped; a
     malformed group or value in one is dropped as well. The cutoff's ``mapping_name`` entry is removed.
     A definition left with no cutoff is deleted, clearing
-    ``ui_state[active_key]`` when it names the definition. Returns whether the
-    definition was deleted.
+    ``ui_state[active_key]`` when it names the definition, unless
+    ``delete_when_empty`` is false. Returns whether the definition was deleted.
     """
 
     configuration = definition.parameters.get("configuration")
@@ -546,7 +547,7 @@ def remove_cutoff_from_definition(
     if isinstance(labels, list) and remove_index is not None and remove_index < len(labels):
         labels.pop(remove_index)
 
-    if configuration.get("sweep_values"):
+    if configuration.get("sweep_values") or not delete_when_empty:
         return False
     document.calculations.pop(definition.id, None)
     if active_key is not None and document.ui_state.get(active_key) == str(definition.id):

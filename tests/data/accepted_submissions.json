@@ -126,27 +126,27 @@
    "entities/runs/<id>.json",
    "entities/runs/<id>.json",
    "entities/structures/<id>.json",
-   "files/convergence_cutoff/cutoff_convergence_ecut_300/cutoff_convergence_ecut_300.cell",
-   "files/convergence_cutoff/cutoff_convergence_ecut_300/cutoff_convergence_ecut_300.param",
-   "files/convergence_cutoff/cutoff_convergence_ecut_360/cutoff_convergence_ecut_360.cell",
-   "files/convergence_cutoff/cutoff_convergence_ecut_360/cutoff_convergence_ecut_360.param",
+   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.cell",
+   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.param",
+   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.cell",
+   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.param",
    "project.json",
    "provenance.jsonl",
    "state.json"
   ],
   "inputs": {
-   "files/convergence_cutoff/cutoff_convergence_ecut_300/cutoff_convergence_ecut_300.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/convergence_cutoff/cutoff_convergence_ecut_300/cutoff_convergence_ecut_300.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 300 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n",
-   "files/convergence_cutoff/cutoff_convergence_ecut_360/cutoff_convergence_ecut_360.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/convergence_cutoff/cutoff_convergence_ecut_360/cutoff_convergence_ecut_360.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 360 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n"
+   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
+   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 300 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n",
+   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
+   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 360 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n"
   },
   "jobs": [
    [
-    "cutoff_convergence_ecut_300",
+    "Sweep_1_ecut_300",
     "active"
    ],
    [
-    "cutoff_convergence_ecut_360",
+    "Sweep_1_ecut_360",
     "active"
    ]
   ],
@@ -156,14 +156,14 @@
   ],
   "sent": [
    [
-    "cutoff_convergence_ecut_300",
-    "cutoff_convergence_ecut_300",
-    "/remote/work/cutoff_convergence_ecut_300"
+    "Sweep_1_ecut_300",
+    "Sweep_1_ecut_300",
+    "/remote/work/Sweep_1_ecut_300"
    ],
    [
-    "cutoff_convergence_ecut_360",
-    "cutoff_convergence_ecut_360",
-    "/remote/work/cutoff_convergence_ecut_360"
+    "Sweep_1_ecut_360",
+    "Sweep_1_ecut_360",
+    "/remote/work/Sweep_1_ecut_360"
    ]
   ]
  },
@@ -173,27 +173,27 @@
    "entities/jobs/<id>.json",
    "entities/jobs/<id>.json",
    "entities/structures/<id>.json",
-   "files/convergence_cutoff/cutoff_convergence_ecut_300/cutoff_convergence_ecut_300.cell",
-   "files/convergence_cutoff/cutoff_convergence_ecut_300/cutoff_convergence_ecut_300.param",
-   "files/convergence_cutoff/cutoff_convergence_ecut_360/cutoff_convergence_ecut_360.cell",
-   "files/convergence_cutoff/cutoff_convergence_ecut_360/cutoff_convergence_ecut_360.param",
+   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.cell",
+   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.param",
+   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.cell",
+   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.param",
    "project.json",
    "provenance.jsonl",
    "state.json"
   ],
   "inputs": {
-   "files/convergence_cutoff/cutoff_convergence_ecut_300/cutoff_convergence_ecut_300.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/convergence_cutoff/cutoff_convergence_ecut_300/cutoff_convergence_ecut_300.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 300 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n",
-   "files/convergence_cutoff/cutoff_convergence_ecut_360/cutoff_convergence_ecut_360.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/convergence_cutoff/cutoff_convergence_ecut_360/cutoff_convergence_ecut_360.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 360 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n"
+   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
+   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 300 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n",
+   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
+   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 360 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n"
   },
   "jobs": [
    [
-    "cutoff_convergence_ecut_300",
+    "Sweep_1_ecut_300",
     "defined"
    ],
    [
-    "cutoff_convergence_ecut_360",
+    "Sweep_1_ecut_360",
     "defined"
    ]
   ],
@@ -442,27 +442,27 @@
    "entities/runs/<id>.json",
    "entities/runs/<id>.json",
    "entities/structures/<id>.json",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_2x2x2/kpoint_convergence_kgrid_2x2x2.cell",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_2x2x2/kpoint_convergence_kgrid_2x2x2.param",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_3x3x3/kpoint_convergence_kgrid_3x3x3.cell",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_3x3x3/kpoint_convergence_kgrid_3x3x3.param",
+   "files/convergence_kpoint/Sweep_1_kgrid_2x2x2/Sweep_1_kgrid_2x2x2.cell",
+   "files/convergence_kpoint/Sweep_1_kgrid_2x2x2/Sweep_1_kgrid_2x2x2.param",
+   "files/convergence_kpoint/Sweep_1_kgrid_3x3x3/Sweep_1_kgrid_3x3x3.cell",
+   "files/convergence_kpoint/Sweep_1_kgrid_3x3x3/Sweep_1_kgrid_3x3x3.param",
    "project.json",
    "provenance.jsonl",
    "state.json"
   ],
   "inputs": {
-   "files/convergence_kpoint/kpoint_convergence_kgrid_2x2x2/kpoint_convergence_kgrid_2x2x2.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n\nKPOINT_MP_GRID 2 2 2\n",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_2x2x2/kpoint_convergence_kgrid_2x2x2.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\n",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_3x3x3/kpoint_convergence_kgrid_3x3x3.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n\nKPOINT_MP_GRID 3 3 3\n",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_3x3x3/kpoint_convergence_kgrid_3x3x3.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\n"
+   "files/convergence_kpoint/Sweep_1_kgrid_2x2x2/Sweep_1_kgrid_2x2x2.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n\nKPOINT_MP_GRID 2 2 2\n",
+   "files/convergence_kpoint/Sweep_1_kgrid_2x2x2/Sweep_1_kgrid_2x2x2.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\n",
+   "files/convergence_kpoint/Sweep_1_kgrid_3x3x3/Sweep_1_kgrid_3x3x3.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n\nKPOINT_MP_GRID 3 3 3\n",
+   "files/convergence_kpoint/Sweep_1_kgrid_3x3x3/Sweep_1_kgrid_3x3x3.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\n"
   },
   "jobs": [
    [
-    "kpoint_convergence_kgrid_2x2x2",
+    "Sweep_1_kgrid_2x2x2",
     "active"
    ],
    [
-    "kpoint_convergence_kgrid_3x3x3",
+    "Sweep_1_kgrid_3x3x3",
     "active"
    ]
   ],
@@ -472,14 +472,14 @@
   ],
   "sent": [
    [
-    "kpoint_convergence_kgrid_2x2x2",
-    "kpoint_convergence_kgrid_2x2x2",
-    "/remote/work/kpoint_convergence_kgrid_2x2x2"
+    "Sweep_1_kgrid_2x2x2",
+    "Sweep_1_kgrid_2x2x2",
+    "/remote/work/Sweep_1_kgrid_2x2x2"
    ],
    [
-    "kpoint_convergence_kgrid_3x3x3",
-    "kpoint_convergence_kgrid_3x3x3",
-    "/remote/work/kpoint_convergence_kgrid_3x3x3"
+    "Sweep_1_kgrid_3x3x3",
+    "Sweep_1_kgrid_3x3x3",
+    "/remote/work/Sweep_1_kgrid_3x3x3"
    ]
   ]
  },
@@ -489,27 +489,27 @@
    "entities/jobs/<id>.json",
    "entities/jobs/<id>.json",
    "entities/structures/<id>.json",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_2x2x2/kpoint_convergence_kgrid_2x2x2.cell",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_2x2x2/kpoint_convergence_kgrid_2x2x2.param",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_3x3x3/kpoint_convergence_kgrid_3x3x3.cell",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_3x3x3/kpoint_convergence_kgrid_3x3x3.param",
+   "files/convergence_kpoint/Sweep_1_kgrid_2x2x2/Sweep_1_kgrid_2x2x2.cell",
+   "files/convergence_kpoint/Sweep_1_kgrid_2x2x2/Sweep_1_kgrid_2x2x2.param",
+   "files/convergence_kpoint/Sweep_1_kgrid_3x3x3/Sweep_1_kgrid_3x3x3.cell",
+   "files/convergence_kpoint/Sweep_1_kgrid_3x3x3/Sweep_1_kgrid_3x3x3.param",
    "project.json",
    "provenance.jsonl",
    "state.json"
   ],
   "inputs": {
-   "files/convergence_kpoint/kpoint_convergence_kgrid_2x2x2/kpoint_convergence_kgrid_2x2x2.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n\nKPOINT_MP_GRID 2 2 2\n",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_2x2x2/kpoint_convergence_kgrid_2x2x2.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\n",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_3x3x3/kpoint_convergence_kgrid_3x3x3.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n\nKPOINT_MP_GRID 3 3 3\n",
-   "files/convergence_kpoint/kpoint_convergence_kgrid_3x3x3/kpoint_convergence_kgrid_3x3x3.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\n"
+   "files/convergence_kpoint/Sweep_1_kgrid_2x2x2/Sweep_1_kgrid_2x2x2.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n\nKPOINT_MP_GRID 2 2 2\n",
+   "files/convergence_kpoint/Sweep_1_kgrid_2x2x2/Sweep_1_kgrid_2x2x2.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\n",
+   "files/convergence_kpoint/Sweep_1_kgrid_3x3x3/Sweep_1_kgrid_3x3x3.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n\nKPOINT_MP_GRID 3 3 3\n",
+   "files/convergence_kpoint/Sweep_1_kgrid_3x3x3/Sweep_1_kgrid_3x3x3.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\n"
   },
   "jobs": [
    [
-    "kpoint_convergence_kgrid_2x2x2",
+    "Sweep_1_kgrid_2x2x2",
     "defined"
    ],
    [
-    "kpoint_convergence_kgrid_3x3x3",
+    "Sweep_1_kgrid_3x3x3",
     "defined"
    ]
   ],

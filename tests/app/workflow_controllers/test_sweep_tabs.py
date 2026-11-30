@@ -1,0 +1,991 @@
+"""Sweeps as tabs the user adds, on both convergence pages.
+
+Each test opens a project in a ``MainWindow`` and works the page as the user
+would: ``New Sweep…`` at the right of the tab bar, a tab's right-click menu
+(``Rename…``, ``Remove Sweep``), the tab bar itself, and the page's controls,
+which act on the sweep on show. Dialogs are answered by replacing
+``SweepNameDialog.exec``; the confirmation is the autouse
+``confirm_destructive`` stub, or one that declines.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+
+from mufinder.app import workflow_table_utils
+from mufinder.app.main_window import MainWindow
+from mufinder.app.sweep_convergence_widget import SweepNameDialog
+from mufinder.domain.enums import JobStatus
+from mufinder.domain.models import Job
+from mufinder.services.convergence_sweeps import convergence_sweep_ids
+
+from tests.support.controllers import accept_submission
+from tests.support.convergence_sweeps import SweepPage, finish_sweep, sweep_page
+from tests.support.main_window import open_project_with_host
+
+_REAL_CONFIRM = workflow_table_utils.confirm_destructive
+
+SWEEPS = ("cutoff", "kpoint")
+
+
+def _answer_dialog(
+    monkeypatch: pytest.MonkeyPatch,
+    *names: str,
+    copies: bool = True,
+    seen: list[SweepNameDialog] | None = None,
+) -> None:
+    """Answer the next sweep-name dialogs by typing ``names`` in turn and pressing accept.
+
+    A refused name leaves the dialog open, so the next name is typed into the
+    same dialog; the dialog is cancelled when the names run out.
+    """
+
+    def _exec(dialog: SweepNameDialog) -> int:
+        if seen is not None:
+            seen.append(dialog)
+        if dialog._copy is not None and not copies:
+            dialog.findChildren(type(dialog._copy))[1].setChecked(True)
+        for name in names:
+            dialog._name.setText(name)
+            dialog._accept_button.click()
+            if dialog.result() == QDialog.DialogCode.Accepted:
+                return int(QDialog.DialogCode.Accepted)
+        return int(QDialog.DialogCode.Rejected)
+
+    monkeypatch.setattr(SweepNameDialog, "exec", _exec)
+
+
+def _new_sweep(page: SweepPage, monkeypatch, name: str, *, copies: bool = True) -> None:
+    _answer_dialog(monkeypatch, name, copies=copies)
+    page.view._new_sweep_button.click()
+
+
+def _menu_action(page: SweepPage, index: int, text: str):
+    menu = page.view.sweep_tab_menu(index)
+    (action,) = [action for action in menu.actions() if action.text() == text]
+    return action
+
+
+def _tab_names(page: SweepPage) -> list[str]:
+    tabs = page.view._sweep_tabs
+    return [tabs.tabText(index) for index in range(tabs.count())]
+
+
+def _keys(page: SweepPage) -> list[Any]:
+    view = page.view
+    return [view._stored_key_at_row(row) for row in range(view._table.rowCount())]
+
+
+def _show_tab(page: SweepPage, index: int) -> None:
+    page.view._sweep_tabs.setCurrentIndex(index)
+
+
+def _two_sweeps(
+    window: MainWindow, tmp_path, kind: str, monkeypatch
+) -> tuple[SweepPage, dict[Any, Job]]:
+    """A finished sweep ``sweep`` and a copy of it, ``Sweep 2``, with no job, on show."""
+
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    jobs = finish_sweep(window, page)
+    _new_sweep(page, monkeypatch, "Sweep 2")
+    return page, jobs
+
+
+# -- A page with one sweep ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_new_project_shows_one_tab_sweep_1(main_window, tmp_path, kind: str) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+
+    assert _tab_names(page) == ["Sweep 1"]
+    assert not _menu_action(page, 0, "Remove Sweep").isEnabled()
+    assert "last sweep" in _menu_action(page, 0, "Remove Sweep").toolTip()
+    assert _menu_action(page, 0, "Rename…").isEnabled()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_sweep_that_ran_shows_one_tab_named_after_it(main_window, tmp_path, kind: str) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    finish_sweep(main_window, page)
+
+    assert _tab_names(page) == ["sweep"]
+    assert convergence_sweep_ids(main_window._document, page.controller.stage) == [
+        page.controller.active_definition().id
+    ]
+
+
+# -- New Sweep… ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_new_sweep_copies_the_shown_sweeps_values_and_row_parameters_but_no_results(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    jobs = finish_sweep(main_window, page)
+    view = page.view
+    configured = page.finished[1]
+    view._set_parameter_values(
+        configured, {**view._effective_params_for_key(configured), "max_scf_cycles": 77}, set()
+    )
+    first = page.controller.active_definition()
+    seen: list[SweepNameDialog] = []
+    _answer_dialog(monkeypatch, "Sweep 2", seen=seen)
+
+    view._new_sweep_button.click()
+
+    (dialog,) = seen
+    assert dialog._name.text() == "Sweep 2"
+    assert dialog.copies()
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
+    assert view._sweep_tabs.currentIndex() == 1
+    second = page.controller.active_definition()
+    assert second is not first
+    assert second.parameters["configuration"]["name_prefix"] == "Sweep 2"
+    assert _keys(page) == list(page.finished)
+    states = page.controller.build_states()
+    assert all(states[key].status == "ready" and states[key].job_id is None for key in _keys(page))
+    assert view._parameter_values[configured]["max_scf_cycles"] == 77
+    assert [view._table.item(row, view._STATUS_COLUMN).text() for row in range(3)] == ["ready"] * 3
+    assert not view._examine_button.isEnabled()
+    # The first sweep keeps its rows and results.
+    _show_tab(page, 0)
+    assert page.controller.active_definition() is first
+    assert page.controller.build_states()[page.finished[0]].job_id == jobs[page.finished[0]].id
+    assert view._examine_button.isEnabled()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_new_sweep_can_start_empty(main_window, tmp_path, monkeypatch, kind: str) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    finish_sweep(main_window, page)
+
+    _new_sweep(page, monkeypatch, "Empty", copies=False)
+
+    assert _tab_names(page) == ["sweep", "Empty"]
+    assert page.view._table.rowCount() == 0
+    assert not page.view._run_local_button.isEnabled()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_new_sweep_on_a_page_with_no_stored_sweep_stores_both(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    page.view._add_row(page.finished[0])
+
+    _new_sweep(page, monkeypatch, "Second")
+
+    assert _tab_names(page) == ["Sweep 1", "Second"]
+    assert len(convergence_sweep_ids(main_window._document, page.controller.stage)) == 2
+    _show_tab(page, 0)
+    assert _keys(page) == [page.finished[0]]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_new_sweep_refuses_a_taken_name_and_stays_open(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    finish_sweep(main_window, page)
+    seen: list[SweepNameDialog] = []
+    problems: list[str] = []
+
+    def _exec(dialog: SweepNameDialog) -> int:
+        seen.append(dialog)
+        for name in ("SWEEP", "  ", "!!", "Other"):
+            dialog._name.setText(name)
+            dialog._accept_button.click()
+            problems.append(dialog.problem_text())
+        return dialog.result()
+
+    monkeypatch.setattr(SweepNameDialog, "exec", _exec)
+
+    page.view._new_sweep_button.click()
+
+    assert problems == [
+        "Another sweep on this page is called 'sweep'.",
+        "Type a name for the sweep.",
+        "A sweep's name needs a letter from A to Z or a digit from 0 to 9, since its jobs are named after it.",
+        "",
+    ]
+    assert _tab_names(page) == ["sweep", "Other"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_name_giving_the_same_job_names_is_refused(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    seen: list[SweepNameDialog] = []
+    _answer_dialog(monkeypatch, "sweep_2", seen=seen)
+
+    page.view._new_sweep_button.click()
+
+    assert "'Sweep 2'" in seen[0].problem_text()
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
+
+
+# -- Rename… ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_rename_names_an_unrun_sweep_and_its_new_jobs(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    _answer_dialog(monkeypatch, "Renamed")
+
+    _menu_action(page, 1, "Rename…").trigger()
+
+    assert _tab_names(page) == ["sweep", "Renamed"]
+    second = page.controller.active_definition()
+    assert second.parameters["configuration"]["name_prefix"] == "Renamed"
+    state = page.controller.build_states()[page.finished[0]]
+    assert state.job_label == page.controller.job_name("Renamed", page.finished[0])
+    assert page.view._table.accessibleName().startswith("Renamed ")
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_rename_is_offered_until_a_row_has_a_job(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+
+    rename = _menu_action(page, 0, "Rename…")
+    assert not rename.isEnabled()
+    assert "keeps its name" in rename.toolTip()
+    assert _menu_action(page, 1, "Rename…").isEnabled()
+
+    # A job just defined counts.
+    monkeypatch.setattr(
+        main_window._jobs,
+        "submit_jobs_locally",
+        lambda run, **kwargs: accept_submission(run, kwargs),
+    )
+    monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
+    page.view._table.selectRow(0)
+    page.view._run_local_button.click()
+    assert page.controller.sweep_jobs(page.controller.active_definition())
+    assert not _menu_action(page, 1, "Rename…").isEnabled()
+
+    # The controller refuses as well, whatever asks it.
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, text: warnings.append(title))
+    first = page.controller.listed_sweeps()[0]
+    page.controller.rename_sweep(first.id, "Other")
+    assert first.parameters["configuration"]["name_prefix"] == "sweep"
+    assert warnings == ["Sweep not renamed"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_renaming_the_unstored_sweep_names_its_first_run(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, kind)
+    page.view._add_row(page.finished[0])
+    _answer_dialog(monkeypatch, "Mine")
+
+    _menu_action(page, 0, "Rename…").trigger()
+    page.view.configure_requested.emit(page.view.build_config())
+
+    assert _tab_names(page) == ["Mine"]
+    definition = page.controller.active_definition()
+    assert definition.parameters["configuration"]["name_prefix"] == "Mine"
+
+
+# -- Remove Sweep ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_remove_sweep_declined_keeps_everything(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    prompts: list[tuple[str, str, str, str]] = []
+
+    def _decline(_parent, title, text, detail="", accept_label="Remove", *args, **kwargs):
+        prompts.append((title, text, detail, accept_label))
+        return False
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _decline)
+
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    assert prompts == [
+        ("Remove sweep", "Remove sweep 'sweep'?", "It holds 3 jobs.", "Remove sweep")
+    ]
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
+    assert all(job.id in main_window._document.jobs for job in jobs.values())
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_remove_sweep_asks_with_cancel_as_the_default(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """The real confirmation, from the tab menu: its default and Escape button is Cancel."""
+
+    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _REAL_CONFIRM)
+    boxes: list[tuple[str, str]] = []
+
+    def _exec(box: QMessageBox) -> int:
+        boxes.append((box.defaultButton().text(), box.escapeButton().text()))
+        box.defaultButton().click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", _exec)
+
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    assert boxes == [("Cancel", "Cancel")]
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
+    assert all(job.id in main_window._document.jobs for job in jobs.values())
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_remove_sweep_removes_its_jobs_and_files_and_cancels_running_ones(
+    main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    running = jobs[page.finished[0]]
+    running.status = JobStatus.ACTIVE
+    window._refresh_jobs_table()
+    output = window._document.project_root / "files" / page.controller.output_folder
+    for job in jobs.values():
+        (output / job.label).mkdir(parents=True, exist_ok=True)
+        (output / job.label / f"{job.label}.castep").write_text("x", encoding="utf-8")
+    cancelled: list[list[Job]] = []
+    monkeypatch.setattr(window._jobs, "cancel_jobs", lambda batch, **_kw: cancelled.append(batch))
+    asked: list[dict] = []
+    monkeypatch.setattr(
+        window._jobs,
+        "prompt_job_file_disposition",
+        lambda **kwargs: asked.append(kwargs) or "delete_all",
+    )
+    first = page.controller.listed_sweeps()[0]
+
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    (prompt,) = confirmed_destructive_actions
+    assert prompt["detail"] == (
+        "It holds 3 jobs. 1 job is queued or running and will be cancelled."
+    )
+    assert asked and asked[0]["include_apply_all"]
+    assert [job.id for batch in cancelled for job in batch] == [running.id]
+    assert first.id not in window._document.calculations
+    assert not any(job.id in window._document.jobs for job in jobs.values())
+    assert not any((output / job.label).exists() for job in jobs.values())
+    assert _tab_names(page) == ["Sweep 2"]
+    assert page.controller.active_definition().parameters["configuration"]["name_prefix"] == (
+        "Sweep 2"
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_cancel_at_the_file_question_keeps_the_sweep_with_its_kept_rows(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    output = window._document.project_root / "files" / page.controller.output_folder
+    for job in jobs.values():
+        (output / job.label).mkdir(parents=True, exist_ok=True)
+        (output / job.label / f"{job.label}.castep").write_text("x", encoding="utf-8")
+    answers = iter(["delete", None])
+    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **kwargs: next(answers))
+    first = page.controller.listed_sweeps()[0]
+
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    assert first.id in window._document.calculations
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
+    gone, *kept = page.finished
+    assert jobs[gone].id not in window._document.jobs
+    assert all(jobs[key].id in window._document.jobs for key in kept)
+    _show_tab(page, 0)
+    assert _keys(page) == kept
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_delete_and_backspace_do_not_remove_a_sweep(
+    main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    page.view._table.clearSelection()
+    page.view._sweep_tabs.tabBar().setFocus()
+
+    page.view._delete_shortcut.activated.emit()
+    page.view._backspace_shortcut.activated.emit()
+
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
+    assert confirmed_destructive_actions == []
+
+
+# -- The controls act on the sweep on show ----------------------------------------------
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_run_configure_remove_and_examine_act_on_the_shown_sweep_only(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    controller, view = page.controller, page.view
+    first, second = controller.listed_sweeps()
+    key = page.finished[2]
+
+    # Configuring a row of the second sweep changes only its rows.
+    _show_tab(page, 0)
+    before = {name: dict(values) for name, values in view._parameter_values.items()}
+    _show_tab(page, 1)
+    view._set_parameter_values(
+        key, {**view._effective_params_for_key(key), "max_scf_cycles": 55}, set()
+    )
+    _show_tab(page, 0)
+    assert view._parameter_values == before
+    _show_tab(page, 1)
+    assert view._parameter_values[key]["max_scf_cycles"] == 55
+
+    # Run All on the second sweep runs its rows, named after it.
+    started: list[Job] = []
+    monkeypatch.setattr(
+        window._jobs,
+        "submit_jobs_locally",
+        lambda run, **kwargs: (started.extend(run), accept_submission(run, kwargs)),
+    )
+    monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
+    view._table.clearSelection()
+    view._run_local_button.click()
+    assert sorted(job.label for job in started) == sorted(
+        controller.job_name("Sweep 2", key) for key in page.finished
+    )
+    assert len(controller.sweep_jobs(second)) == 3
+    assert [job.id for job in controller.sweep_jobs(first)] == [
+        jobs[key].id for key in page.finished
+    ]
+
+    # Removing a row on the first sweep leaves the second's.
+    _show_tab(page, 0)
+    getattr(view, page.remove_signal).emit([key])
+    assert key not in _keys(page)
+    assert jobs[key].id not in window._document.jobs
+    _show_tab(page, 1)
+    assert key in _keys(page)
+    assert controller.build_states()[key].job_id is not None
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_examine_opens_on_the_shown_sweep(main_window, tmp_path, monkeypatch, kind: str) -> None:
+    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    examined: list[dict] = []
+
+    def _examiner(points, **kwargs):
+        examined.append(points)
+        return {}
+
+    # Sweep 2 has no result: Examine waits.
+    assert not page.view._examine_button.isEnabled()
+    _show_tab(page, 0)
+    assert page.view._examine_button.isEnabled()
+    monkeypatch.setattr(
+        page.controller, "_deps", replace(page.controller._deps, run_examiner=_examiner)
+    )
+
+    page.view._examine_button.click()
+
+    (points,) = examined
+    assert {state.job_id for state in points.values()} == {job.id for job in jobs.values()}
+
+
+# -- Remembered with the project ------------------------------------------------------
+
+
+def _reopen(window: MainWindow) -> None:
+    document = window._document
+    window._project_service.save_project(document)
+    window._document = window._project_service.load_project(document.project_root)
+    window._refresh_ui_after_project_change()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_shown_tab_and_each_sweeps_rows_survive_save_and_reload(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    page.view._add_row(page.extra)
+    _new_sweep(page, monkeypatch, "Third", copies=False)
+    page.view._add_row(page.another)
+    _show_tab(page, 1)
+
+    _reopen(main_window)
+    page = sweep_page(main_window, kind)
+
+    assert _tab_names(page) == ["sweep", "Sweep 2", "Third"]
+    assert page.view._sweep_tabs.currentIndex() == 1
+    assert page.controller.active_definition().parameters["configuration"]["name_prefix"] == (
+        "Sweep 2"
+    )
+    assert _keys(page) == [*page.finished, page.extra]
+    _show_tab(page, 2)
+    assert _keys(page) == [page.another]
+    _show_tab(page, 0)
+    assert _keys(page) == list(page.finished)
+    states = page.controller.build_states()
+    assert [states[key].job_id for key in page.finished] == [jobs[key].id for key in page.finished]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_project_saved_with_one_sweeps_form_state_opens_each_sweep_with_its_rows(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """A form state with no ``sweep_forms``: the shown sweep takes its rows, another its values."""
+
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    page.view.configure_requested.emit(page.view.build_config())
+    document = main_window._document
+    form = document.ui_state[page.controller.form_state_key]
+    form.pop("sweep_forms")
+    form[page.controller.keys_state_field] = [
+        page.view._CODEC.to_state(key) for key in page.finished[:1]
+    ]
+    form["name_prefix"] = "ignored"
+
+    _reopen(main_window)
+    page = sweep_page(main_window, kind)
+
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
+    assert _keys(page) == [page.finished[0]]
+    _show_tab(page, 0)
+    assert _keys(page) == list(page.finished)
+
+
+# -- Names for screen readers and the dashboard -----------------------------------------
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_tab_bar_the_new_sweep_button_and_each_table_are_named(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    view = page.view
+    noun = view._TABLE_NOUN
+
+    assert view._sweep_tabs.tabBar().accessibleName() == view._SWEEP_GROUP_TITLE
+    assert view._new_sweep_button.accessibleName() or view._new_sweep_button.text() == (
+        "New Sweep…"
+    )
+    tables = [view._sweep_tabs.widget(index) for index in range(view._sweep_tabs.count())]
+    assert [table.accessibleName() for table in tables] == [f"sweep {noun}", f"Sweep 2 {noun}"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_dashboard_opens_a_job_on_its_sweeps_tab(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    job = jobs[page.finished[1]]
+
+    main_window._on_open_in_stage_from_dashboard([job.id])
+
+    assert page.view._sweep_tabs.currentIndex() == 0
+    assert page.view._selected_keys() == (page.finished[1],)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_run_on_another_cell_after_the_sweep_ran_opens_a_new_tab(
+    main_window, tmp_path, kind: str
+) -> None:
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    jobs = finish_sweep(window, page)
+    document = window._document
+    asset = window._project_service.create_workflow_supercell_asset(
+        document,
+        workflow_stage=page.controller.stage,
+        host_structure_id=document.project.host_structure_id,
+        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+        reuse_existing=False,
+    )
+    page.controller.select_simulation_cell(str(asset.id))
+
+    page.view.configure_requested.emit(page.view.build_config())
+
+    assert _tab_names(page) == ["sweep", "sweep 2"]
+    assert page.view._sweep_tabs.currentIndex() == 1
+    assert _keys(page) == list(page.finished)
+    assert all(page.controller.build_states()[key].job_id is None for key in page.finished)
+    _show_tab(page, 0)
+    assert [page.controller.build_states()[key].job_id for key in page.finished] == [
+        jobs[key].id for key in page.finished
+    ]
+
+
+# -- Review regressions -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_partial_removal_of_a_hidden_sweep_keeps_its_rows_and_the_shown_ones_states(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    output = window._document.project_root / "files" / page.controller.output_folder
+    for job in jobs.values():
+        (output / job.label).mkdir(parents=True, exist_ok=True)
+        (output / job.label / f"{job.label}.castep").write_text("x", encoding="utf-8")
+    answers = iter(["delete", None])
+    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **kw: next(answers))
+    hidden = page.view._sweep_tabs.widget(0)
+
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    status = page.view._STATUS_COLUMN
+    assert [hidden.item(row, status).text() for row in range(hidden.rowCount())] == [
+        "completed",
+        "completed",
+    ]
+    shown = page.view._table
+    assert [shown.item(row, status).text() for row in range(shown.rowCount())] == ["ready"] * 3
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_keyboard_opens_the_menu_of_the_current_tab(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QContextMenuEvent
+
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    _new_sweep(page, monkeypatch, "Third")
+    _show_tab(page, 0)
+    bar = page.view._sweep_tabs.tabBar()
+    opened: list[str] = []
+    monkeypatch.setattr(
+        type(page.view),
+        "_exec_tab_menu",
+        lambda self, menu, _position: opened.append(menu.title()),
+    )
+    middle = bar.tabRect(1).center()
+
+    QApplication.sendEvent(
+        bar, QContextMenuEvent(QContextMenuEvent.Reason.Keyboard, middle, bar.mapToGlobal(middle))
+    )
+    QApplication.sendEvent(
+        bar,
+        QContextMenuEvent(QContextMenuEvent.Reason.Mouse, bar.tabRect(2).center(), QPoint(0, 0)),
+    )
+
+    assert opened == ["sweep", "Third"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_delete_with_the_tab_bar_focused_removes_no_row(
+    main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions, request
+) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    view = page.view
+    # The window is shown for real key presses; it closes without a save question.
+    assert main_window.show_page(f"convergence_{kind}")
+    request.addfinalizer(lambda: setattr(main_window, "_document", None))
+    main_window.show()
+    main_window.activateWindow()
+    view._table.setCurrentCell(0, 0)
+    view._table.clearSelection()
+    bar = view._sweep_tabs.tabBar()
+    bar.setFocus()
+    QApplication.processEvents()
+    assert bar.hasFocus()
+
+    for key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+        QTest.keyClick(bar, key)
+
+    assert confirmed_destructive_actions == []
+    assert view._table.rowCount() == 3
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_remove_sweep_removes_a_job_bound_to_a_value_no_longer_listed(
+    main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
+) -> None:
+    """A failed row's value edited and run again leaves the old job bound; it goes too."""
+
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    first = page.controller.listed_sweeps()[0]
+    config = first.parameters["configuration"]
+    dropped = page.finished[0]
+    config["sweep_values"] = [
+        value for value in config["sweep_values"] if value != page.view._CODEC.to_state(dropped)
+    ]
+    window._refresh_jobs_table()
+
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    (prompt,) = confirmed_destructive_actions
+    assert prompt["detail"].startswith("It holds 3 jobs.")
+    assert jobs[dropped].id not in window._document.jobs
+    assert first.id not in window._document.calculations
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_remove_sweep_keeps_a_job_another_listed_sweep_shows(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    page.view.configure_requested.emit(page.view.build_config())
+    first, second = page.controller.listed_sweeps()
+    shared = page.finished[0]
+    mapping = second.parameters[page.controller.mapping_name]
+    mapping[page.controller.mapping_key(shared)] = str(jobs[shared].id)
+    window._refresh_jobs_table()
+
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    assert first.id not in window._document.calculations
+    assert jobs[shared].id in window._document.jobs
+    assert page.controller.build_states()[shared].job_id == jobs[shared].id
+    assert all(jobs[key].id not in window._document.jobs for key in page.finished[1:])
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_examiner_does_not_reopen_another_sweeps_analysis(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    _show_tab(page, 0)
+    page.controller.store_examiner_state({"analysed": True})
+    opened: list[dict] = []
+
+    def _examiner(points, *, initial_state, **kwargs):
+        opened.append(dict(initial_state))
+        return dict(initial_state)
+
+    monkeypatch.setattr(
+        page.controller, "_deps", replace(page.controller._deps, run_examiner=_examiner)
+    )
+    page.controller.examine()
+    _show_tab(page, 1)
+    page.controller.examine()
+    _show_tab(page, 0)
+    page.controller.examine()
+
+    # One saved analysis per page: examining another sweep starts afresh and replaces it.
+    assert [state.get("analysed") for state in opened] == [True, None, None]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_sweep_saved_without_rows_opens_with_its_rows_own_parameters(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    key = page.finished[1]
+    view = page.view
+    view._set_parameter_values(
+        key, {**view._effective_params_for_key(key), "max_scf_cycles": 66}, {"max_scf_cycles"}
+    )
+    view.configure_requested.emit(view.build_config())
+    document = main_window._document
+    form = document.ui_state[page.controller.form_state_key]
+    form.pop("sweep_forms")
+    _show_tab(page, 0)
+    form = document.ui_state[page.controller.form_state_key]
+    form.pop("sweep_forms")
+
+    _reopen(main_window)
+    page = sweep_page(main_window, kind)
+    _show_tab(page, 1)
+
+    assert page.view._parameter_values[key]["max_scf_cycles"] == 66
+
+
+def test_the_generated_for_another_cell_warning_follows_each_sweeps_own_grids(
+    main_window, tmp_path, monkeypatch
+) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, "kpoint")
+    view = page.view
+    unit = [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]]
+    doubled = [[10.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]]
+    view.set_generation_context(structure_id="unit", lattice_vectors=unit)
+    view._generation_cell_id, view._generation_lattice = "unit", unit
+    view._add_row((2, 2, 2))
+    view.set_generation_context(structure_id="doubled", lattice_vectors=doubled)
+    assert not view._warning_label.isHidden()
+
+    _new_sweep(page, monkeypatch, "By hand", copies=False)
+    view._add_row((3, 3, 3))
+    assert view._warning_label.isHidden()
+    view.remove_keys([(3, 3, 3)])
+
+    _show_tab(page, 0)
+    assert not view._warning_label.isHidden()
+    _reopen(main_window)
+    page = sweep_page(main_window, "kpoint")
+    page.view.set_generation_context(structure_id="doubled", lattice_vectors=doubled)
+    _show_tab(page, 0)
+    assert not page.view._warning_label.isHidden()
+    _show_tab(page, 1)
+    assert page.view._warning_label.isHidden()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_examiner_state_saved_before_sweeps_belongs_to_the_sweep_on_show_when_opened(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    _show_tab(page, 0)
+    document = main_window._document
+    document.ui_state[page.controller.examiner_state_key] = {"analysed": True}
+    _reopen(main_window)
+    page = sweep_page(main_window, kind)
+    opened: list[dict] = []
+
+    def _examiner(points, *, initial_state, **kwargs):
+        opened.append(dict(initial_state))
+        return dict(initial_state)
+
+    monkeypatch.setattr(
+        page.controller, "_deps", replace(page.controller._deps, run_examiner=_examiner)
+    )
+    _show_tab(page, 1)
+    page.controller.examine()
+
+    assert opened == [{}]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_open_in_stage_keeps_the_shown_tab_when_it_holds_the_job(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    _show_tab(page, 0)
+    first, second = page.controller.listed_sweeps()
+    shared = page.finished[0]
+    second.parameters[page.controller.mapping_name][page.controller.mapping_key(shared)] = str(
+        jobs[shared].id
+    )
+
+    main_window._on_open_in_stage_from_dashboard([jobs[shared].id])
+
+    assert page.view._sweep_tabs.currentIndex() == 0
+    assert page.view._selected_keys() == (shared,)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_removal_question_counts_only_running_jobs_it_cancels(
+    main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
+) -> None:
+    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    page.view.configure_requested.emit(page.view.build_config())
+    first, second = page.controller.listed_sweeps()
+    shared = page.finished[0]
+    jobs[shared].status = JobStatus.ACTIVE
+    second.parameters[page.controller.mapping_name][page.controller.mapping_key(shared)] = str(
+        jobs[shared].id
+    )
+    main_window._refresh_jobs_table()
+
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    (prompt,) = confirmed_destructive_actions
+    assert "cancelled" not in prompt["detail"]
+
+
+def test_a_sweep_name_with_an_ampersand_shows_as_typed(main_window, tmp_path, monkeypatch) -> None:
+    open_project_with_host(main_window, tmp_path)
+    page = sweep_page(main_window, "cutoff")
+    finish_sweep(main_window, page)
+
+    _new_sweep(page, monkeypatch, "A&B")
+
+    assert page.view._sweep_tabs.tabText(1) == "A&&B"
+    assert page.view.sweep_tab_names() == ["sweep", "A&B"]
+
+
+def test_a_cutoff_sweep_saved_without_rows_keeps_its_rows_added_parameters_shown(
+    main_window, tmp_path, monkeypatch
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, "cutoff", monkeypatch)
+    key = page.finished[1]
+    view = page.view
+    view._set_parameter_values(
+        key, {**view._effective_params_for_key(key), "max_scf_cycles": 66}, set()
+    )
+    view.configure_requested.emit(view.build_config())
+    document = main_window._document
+    for _ in range(2):
+        document.ui_state[page.controller.form_state_key].pop("sweep_forms")
+        _show_tab(page, 0)
+
+    _reopen(main_window)
+    page = sweep_page(main_window, "cutoff")
+    _show_tab(page, 1)
+
+    assert "max_scf_cycles" in page.view._added_advanced[key]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_new_sweep_and_rename_refuse_a_name_over_64_characters(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    seen: list[SweepNameDialog] = []
+    _answer_dialog(monkeypatch, "y" * 300, seen=seen)
+
+    page.view._new_sweep_button.click()
+    _menu_action(page, 1, "Rename…").trigger()
+
+    assert [dialog.problem_text() for dialog in seen] == [
+        "A sweep's name can be at most 64 characters long; this one has 300."
+    ] * 2
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_long_sweep_name_is_cut_short_on_its_tab_and_whole_in_its_tooltip(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    from PySide6.QtCore import Qt
+
+    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    name = "Long " + "n" * 59
+    _new_sweep(page, monkeypatch, name)
+    bar = page.view._sweep_tabs.tabBar()
+
+    assert bar.elideMode() == Qt.TextElideMode.ElideRight
+    assert bar.tabSizeHint(2).width() < bar.fontMetrics().horizontalAdvance(name)
+    assert bar.tabSizeHint(0).width() >= bar.fontMetrics().horizontalAdvance("sweep")
+    assert bar.tabToolTip(2).splitlines()[0] == name
+    assert bar.accessibleTabName(2) == name
+
+
+def test_muon_relaxation_tabs_keep_their_size(qapp) -> None:
+    from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
+
+    widget = MuonRelaxationWidget()
+    bar = widget._charge_tabs.tabBar()
+
+    for index in range(bar.count()):
+        assert bar.tabSizeHint(index).width() >= bar.fontMetrics().horizontalAdvance(
+            bar.tabText(index)
+        )

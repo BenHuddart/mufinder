@@ -1052,6 +1052,16 @@ class WorkflowJobController:
 
         raise NotImplementedError
 
+    def reveal_job(self, job_id: UUID) -> None:
+        """Bring the part of the page that holds ``job_id``'s row on show.
+
+        Called before :meth:`key_for_job` when the Job Dashboard opens a job on
+        its page. A page with one table has nothing to bring on show; a
+        convergence page shows the tab of the sweep holding the job.
+        """
+
+        del job_id
+
     def key_for_job(self, job_id: UUID) -> object | None:
         """Return the key of the row bound to ``job_id``, or ``None`` when no row is."""
 

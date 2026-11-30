@@ -6,7 +6,9 @@ energy for the cutoff sweep, a Monkhorst-Pack grid for the k-point sweep. The
 row is submitted, tracked and removed under that key.
 
 :class:`SweepConvergenceWidget` owns everything the two sweeps share: the
-simulation-cell picker, the table and its row scaffold (key, status, total
+simulation-cell picker, one tab per sweep with ``New Sweep…`` and the tab menu
+(``Rename…``, ``Remove Sweep``; :class:`SweepNameDialog` asks for a name), the
+table of each tab and its row scaffold (key, status, total
 energy, max force, Configure and remove cells), the selection, the row menu
 and delete shortcuts, row remove targeting, removal with its
 confirmation, the parameter dialog, runtime-state refresh and the Examine
@@ -25,20 +27,39 @@ generator. Editing a row's value in place leaves the row where it is until then.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field as dataclass_field
 from typing import Any
+from uuid import UUID
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QItemSelection,
+    QItemSelectionModel,
+    QObject,
+    QPoint,
+    QSize,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
@@ -48,10 +69,13 @@ from PySide6.QtWidgets import (
 
 import shiboken6
 
+from mufinder.app import workflow_table_utils
 from mufinder.app.convergence_types import (
+    SWEEP_FORMS_FIELD,
     ConvergenceConfig,
     SweepKeyCodec,
     SweepPointRunState,
+    SweepTab,
     group_sweep_overrides,
     shared_sweep_params,
 )
@@ -82,6 +106,8 @@ from mufinder.app.workflow_parameters import (
 )
 from mufinder.app.workflow_table_utils import (
     REMOVE_SELECTED_TEXT,
+    JobTableTabs,
+    JobTableWiring,
     bind_delete_shortcuts,
     confirm_row_removal,
     create_workflow_table,
@@ -100,10 +126,17 @@ from mufinder.castep_io.gui_metadata import (
     validate_gui_values,
 )
 from mufinder.domain.text import plural
+from mufinder.services.convergence_sweeps import (
+    FIRST_SWEEP_NAME,
+    next_sweep_name,
+    sweep_name_problem,
+)
 
 _ACTIVE_JOB_STATUSES = {"active", "submitting", "queued", "running", "retrieving"}
 _PROGRESSED_JOB_STATUSES = _ACTIVE_JOB_STATUSES | {"stopped", "completed", "failed", "cancelled"}
 _EMPTY_STATUS = "not generated"
+#: About how many characters of a sweep's name its tab shows before cutting it short.
+_TAB_LABEL_CHARS = 24
 
 
 class _SweepKeyItem(QTableWidgetItem):
@@ -226,6 +259,112 @@ class GeneratorCountLabel(QLabel):
         self.setAccessibleName(text)
 
 
+class SweepNameDialog(QDialog):
+    """Ask for a sweep's name, and for a new sweep whether to copy the sweep on show.
+
+    ``taken`` are the names of the page's other sweeps. A name
+    :func:`~mufinder.services.convergence_sweeps.sweep_name_problem` refuses is
+    explained under the field and the dialog stays open. With ``copy_from``,
+    the name of the sweep on show, two choices follow the name: copy that
+    sweep's values and row parameters (the default) or start empty.
+    """
+
+    def __init__(
+        self,
+        *,
+        title: str,
+        name: str,
+        taken: Iterable[str],
+        accept_text: str,
+        copy_from: str | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self._taken = tuple(taken)
+
+        self._name = QLineEdit(name, self)
+        self._name.setAccessibleName("Sweep name")
+        self._name.selectAll()
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        form.addRow("Name", self._name)
+        layout.addLayout(form)
+
+        self._copy: QRadioButton | None = None
+        if copy_from is not None:
+            self._copy = QRadioButton(f"Copy the values and row parameters of '{copy_from}'", self)
+            empty = QRadioButton("Start empty", self)
+            self._copy.setChecked(True)
+            choices = QButtonGroup(self)
+            choices.addButton(self._copy)
+            choices.addButton(empty)
+            layout.addWidget(self._copy)
+            layout.addWidget(empty)
+            note = QLabel("Results and jobs are never copied.", self)
+            style_hint_text(note)
+            layout.addWidget(note)
+
+        self._problem = QLabel("", self)
+        self._problem.setWordWrap(True)
+        style_warning_text(self._problem)
+        self._problem.hide()
+        layout.addWidget(self._problem)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, parent=self)
+        self._accept_button = buttons.addButton(accept_text, QDialogButtonBox.ButtonRole.AcceptRole)
+        self._accept_button.setDefault(True)
+        layout.addWidget(buttons)
+        buttons.accepted.connect(self._accept_if_valid)
+        buttons.rejected.connect(self.reject)
+
+    def name(self) -> str:
+        """Return the name as typed, without surrounding spaces."""
+
+        return self._name.text().strip()
+
+    def copies(self) -> bool:
+        """Return whether the new sweep copies the sweep on show."""
+
+        return self._copy is not None and self._copy.isChecked()
+
+    def problem_text(self) -> str:
+        """Return why the name was refused, or an empty string."""
+
+        return self._problem.text() if not self._problem.isHidden() else ""
+
+    def _accept_if_valid(self) -> None:
+        problem = sweep_name_problem(self.name(), self._taken)
+        if problem is None:
+            self._problem.hide()
+            self.accept()
+            return
+        self._problem.setText(problem)
+        self._problem.setAccessibleName(problem)
+        self._problem.show()
+        self._name.setFocus()
+        self._name.selectAll()
+
+
+@dataclass(eq=False)
+class _SweepTabState:
+    """One tab of a sweep page: its sweep, its table and the table's rows' own state."""
+
+    table: QTableWidget
+    name: str
+    sweep_id: UUID | None = None
+    renamable: bool = True
+    job_count: int = 0
+    active_job_count: int = 0
+    parameter_values: dict[Hashable, dict[str, Any]] = dataclass_field(default_factory=dict)
+    added_advanced: dict[Hashable, set[str]] = dataclass_field(default_factory=dict)
+    runtime_states: dict[Hashable, SweepPointRunState] = dataclass_field(default_factory=dict)
+    #: A subclass's own saved fields for this sweep (``_extra_state``).
+    extra: dict[str, Any] = dataclass_field(default_factory=dict)
+    wiring: JobTableWiring | None = None
+
+
 class SweepConvergenceWidget(QWidget):
     """Base for a convergence widget that stages one job per sweep value.
 
@@ -237,11 +376,11 @@ class SweepConvergenceWidget(QWidget):
       varies, locked in the parameter dialog);
     - the persisted field names ``_KEYS_STATE_FIELD`` (the key list),
       ``_ROWS_STATE_FIELD`` (the configured rows) and ``_ROW_KEY_FIELD`` (the
-      key inside one configured row), ``_NAME_PREFIX_DEFAULT`` and
+      key inside one configured row) and
       ``_DEFAULT_RANGE_STATE`` (the generator dialog's remembered values, all
       floats);
     - ``_REMOVE_SIGNAL``, the name of the subclass's own removal signal;
-    - the wording: ``_TITLE``, ``_SUBTITLE``, ``_SWEEP_GROUP_TITLE``,
+    - the wording: ``_TITLE``, ``_SUBTITLE``, ``_SWEEP_GROUP_TITLE`` (also the tab bar's name), ``_TABLE_NOUN`` (a tab's table is named ``<sweep> <noun>``),
       ``_KEY_COLUMN_LABEL``, the button texts, the Examine tooltips, the row
       nouns (``_ROW_NOUN`` also names each row's Remove and Configure buttons
       for screen readers), the dialog subject and intro, and the warning
@@ -251,7 +390,7 @@ class SweepConvergenceWidget(QWidget):
     titles a single-row dialog by its cutoff (``_dialog_subject``), repairs
     task-only rows (``_is_default_parameter_set``) and restores legacy
     shared/override state (``_restore_legacy_parameters``); the k-point sweep
-    persists the cell its grids were generated for (``_extra_state`` /
+    persists, per sweep, the cell its grids were generated for (``_extra_state`` /
     ``_restore_extra_state``).
     """
 
@@ -265,6 +404,14 @@ class SweepConvergenceWidget(QWidget):
     simulation_cell_create_requested = Signal()
     simulation_cell_selection_requested = Signal(object)
     simulation_cell_use_unit_cell_requested = Signal()
+    #: The user showed another sweep's tab: its sweep id (``None`` before one is stored).
+    sweep_shown = Signal(object)
+    #: ``New Sweep…`` was accepted: the name and the new sweep's rows (empty, or copied).
+    new_sweep_requested = Signal(str, dict)
+    #: ``Rename…`` was accepted for a stored sweep: its id and the new name.
+    rename_sweep_requested = Signal(object, str)
+    #: ``Remove Sweep`` was confirmed: the sweep id.
+    remove_sweep_requested = Signal(object)
 
     _KEY_COLUMN = 0
     _STATUS_COLUMN = 1
@@ -284,13 +431,13 @@ class SweepConvergenceWidget(QWidget):
     _KEYS_STATE_FIELD = ""
     _ROWS_STATE_FIELD = ""
     _ROW_KEY_FIELD = ""
-    _NAME_PREFIX_DEFAULT = ""
     _DEFAULT_RANGE_STATE: Mapping[str, object] = {}
     _REMOVE_SIGNAL = ""
 
     _TITLE = ""
     _SUBTITLE = ""
     _SWEEP_GROUP_TITLE = ""
+    _TABLE_NOUN = ""
     _KEY_COLUMN_LABEL = ""
     _ADD_BUTTON_TEXT = ""
     _GENERATE_BUTTON_TEXT = ""
@@ -340,6 +487,10 @@ class SweepConvergenceWidget(QWidget):
         # Selected ...") from the selection.
         self._run_local_button = QPushButton()
         self._run_cluster_button = QPushButton()
+        self._new_sweep_button = QPushButton("New Sweep…")
+        self._new_sweep_button.setToolTip(
+            "Add a sweep to this page, empty or with the values of the sweep on show."
+        )
         self.project_defaults_strip = ProjectDefaultsStrip()
         # A warning line under the header, hidden until a subclass has
         # something to say (the k-point sweep: grids generated for another cell).
@@ -350,15 +501,18 @@ class SweepConvergenceWidget(QWidget):
 
         self._range_state: dict[str, object] = dict(self._DEFAULT_RANGE_STATE)
         self._parameter_species_options: tuple[str, ...] = ()
-        self._runtime_states: dict[Hashable, SweepPointRunState] = {}
-        self._parameter_values: dict[Hashable, dict[str, Any]] = {}
-        self._added_advanced: dict[Hashable, set[str]] = {}
         self._restoring_form_state = False
         self._updating_simulation_cell = False
+        # One tab per sweep; there is always at least one.
+        self._sweep_tabs = JobTableTabs(max_tab_chars=_TAB_LABEL_CHARS)
+        self._sweep_tabs.setAccessibleName(self._SWEEP_GROUP_TITLE)
+        self._sweep_tabs.tabBar().setAccessibleName(self._SWEEP_GROUP_TITLE)
+        self._sweep_tabs.setCornerWidget(self._new_sweep_button, Qt.Corner.TopRightCorner)
+        self._tab_states: list[_SweepTabState] = []
+        # The tab the row code works on instead of the one on show, while set.
+        self._working_tab: _SweepTabState | None = None
+        self._updating_tabs = False
 
-        self._table = self._create_table()
-
-        self._name_prefix = QLineEdit(self._NAME_PREFIX_DEFAULT)
         self._simulation_cell_combo = ElidingComboBox()
         self._simulation_cell_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -389,6 +543,7 @@ class SweepConvergenceWidget(QWidget):
 
         self._build_layout()
         self._connect_signals()
+        self._add_tab(FIRST_SWEEP_NAME, None)
         self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
             self, self._remove_selected_or_current
         )
@@ -437,14 +592,328 @@ class SweepConvergenceWidget(QWidget):
         del state, keys
 
     def _extra_state(self) -> dict[str, Any]:
-        """Return the subclass's own persisted form-state fields."""
+        """Return the subclass's own saved fields of the sweep the row code works on."""
 
         return {}
 
     def _restore_extra_state(self, state: Mapping[str, Any]) -> None:
-        """Restore the subclass's own fields; ``state`` may be empty."""
+        """Restore the subclass's own fields of the sweep the row code works on; may be empty."""
 
         del state
+
+    def _table_added(self, table: QTableWidget) -> None:
+        """Called for each sweep's table once it is on the page. Default: nothing."""
+
+        del table
+
+    # -- Sweep tabs ----------------------------------------------------------------
+
+    def _tab(self) -> _SweepTabState:
+        """Return the tab the row code works on: the one on show, unless another is set."""
+
+        if self._working_tab is not None:
+            return self._working_tab
+        return self._shown_tab()
+
+    def _shown_tab(self) -> _SweepTabState:
+        """Return the tab on show."""
+
+        shown = self._sweep_tabs.active_table()
+        for tab in self._tab_states:
+            if tab.table is shown:
+                return tab
+        return self._tab_states[0]
+
+    @contextmanager
+    def _on_tab(self, tab: _SweepTabState) -> Iterator[None]:
+        """Let the row code work on ``tab`` while it stays hidden."""
+
+        previous = self._working_tab
+        self._working_tab = tab
+        try:
+            yield
+        finally:
+            self._working_tab = previous
+
+    @property
+    def _table(self) -> QTableWidget:
+        return self._tab().table
+
+    @property
+    def _parameter_values(self) -> dict[Hashable, dict[str, Any]]:
+        return self._tab().parameter_values
+
+    @_parameter_values.setter
+    def _parameter_values(self, values: dict[Hashable, dict[str, Any]]) -> None:
+        self._tab().parameter_values = values
+
+    @property
+    def _added_advanced(self) -> dict[Hashable, set[str]]:
+        return self._tab().added_advanced
+
+    @_added_advanced.setter
+    def _added_advanced(self, values: dict[Hashable, set[str]]) -> None:
+        self._tab().added_advanced = values
+
+    @property
+    def _runtime_states(self) -> dict[Hashable, SweepPointRunState]:
+        return self._tab().runtime_states
+
+    @_runtime_states.setter
+    def _runtime_states(self, states: dict[Hashable, SweepPointRunState]) -> None:
+        self._tab().runtime_states = states
+
+    def shown_sweep_id(self) -> UUID | None:
+        """Return the id of the sweep on show; ``None`` before the project stores one."""
+
+        return self._shown_tab().sweep_id
+
+    def shown_sweep_name(self) -> str:
+        """Return the name of the sweep on show."""
+
+        return self._shown_tab().name
+
+    def sweep_tab_names(self) -> list[str]:
+        """Return the name of every sweep's tab, in tab order."""
+
+        return [tab.name for tab in self._tab_states]
+
+    def shown_rows_state(self) -> dict[str, Any]:
+        """Return the rows of the sweep on show, as a new sweep copying it starts with."""
+
+        return self._rows_state(self._shown_tab())
+
+    def _add_tab(self, name: str, sweep_id: UUID | None) -> _SweepTabState:
+        table = self._create_table()
+        tab = _SweepTabState(table=table, name=name, sweep_id=sweep_id)
+        self._tab_states.append(tab)
+        # The first tab added becomes the one on show; that is no choice of the user's.
+        updating, self._updating_tabs = self._updating_tabs, True
+        try:
+            self._sweep_tabs.add_table(table, name)
+        finally:
+            self._updating_tabs = updating
+        self._name_tab(tab)
+        self._wire_tab(tab)
+        self._table_added(table)
+        # A table made after the page goes where it is drawn in the Tab order:
+        # after the tab bar and the New Sweep button above it.
+        QWidget.setTabOrder(self._sweep_tabs.tabBar(), self._new_sweep_button)
+        QWidget.setTabOrder(self._new_sweep_button, table)
+        return tab
+
+    def _drop_tab(self, tab: _SweepTabState) -> None:
+        if tab.wiring is not None:
+            tab.wiring.unwire()
+        index = self._sweep_tabs.indexOf(tab.table)
+        if index >= 0:
+            self._sweep_tabs.removeTab(index)
+        self._tab_states.remove(tab)
+        tab.table.deleteLater()
+
+    def _name_tab(self, tab: _SweepTabState) -> None:
+        index = self._sweep_tabs.indexOf(tab.table)
+        if index >= 0:
+            # A name is shown as typed: ``&`` would otherwise mark a mnemonic.
+            self._sweep_tabs.setTabText(index, tab.name.replace("&", "&&"))
+            # The tab may show the name cut short; its tooltip and accessible name
+            # give it whole.
+            self._sweep_tabs.setTabToolTip(
+                index, f"{tab.name}\nRight-click to rename or remove the sweep."
+            )
+            self._sweep_tabs.tabBar().setAccessibleTabName(index, tab.name)
+        tab.table.setAccessibleName(f"{tab.name} {self._TABLE_NOUN}")
+
+    def set_sweeps(
+        self,
+        sweeps: Sequence[SweepTab],
+        shown: UUID | None,
+        *,
+        states: Mapping[UUID, Mapping[str, Any]] | None = None,
+        reset: bool = False,
+    ) -> None:
+        """Show one tab per sweep of ``sweeps``, in order, with ``shown``'s on show.
+
+        A tab already on the page keeps its rows; a tab the page has no sweep
+        for goes. The page's sweep with no stored id becomes the first listed
+        sweep the page has no tab for, so the rows of a sweep the project just
+        stored stay. Any other new tab takes its rows from ``states`` (empty
+        without an entry). ``reset`` drops every tab first, as for another
+        project. A change to the tabs is saved with the form state.
+        """
+
+        if not sweeps:
+            sweeps = (SweepTab(sweep_id=None, name=FIRST_SWEEP_NAME),)
+        states = states or {}
+        before = (
+            [(tab.sweep_id, tab.name) for tab in self._tab_states],
+            self._shown_tab().sweep_id,
+        )
+        self._updating_tabs = True
+        try:
+            if reset:
+                fresh = self._add_tab(sweeps[0].name, sweeps[0].sweep_id)
+                for tab in [tab for tab in self._tab_states if tab is not fresh]:
+                    self._drop_tab(tab)
+            existing = {tab.sweep_id: tab for tab in self._tab_states}
+            unstored = existing.pop(None, None)
+            ordered: list[_SweepTabState] = []
+            for sweep in sweeps:
+                tab = existing.pop(sweep.sweep_id, None)
+                if tab is None and unstored is not None:
+                    tab, unstored = unstored, None
+                    tab.sweep_id = sweep.sweep_id
+                created = tab is None
+                if tab is None:
+                    tab = self._add_tab(sweep.name, sweep.sweep_id)
+                tab.name = sweep.name
+                tab.renamable = sweep.renamable
+                tab.job_count = sweep.job_count
+                tab.active_job_count = sweep.active_job_count
+                self._name_tab(tab)
+                if sweep.sweep_id is not None and (created or reset) and sweep.sweep_id in states:
+                    self._restore_tab_rows(tab, states[sweep.sweep_id])
+                ordered.append(tab)
+            for tab in [*existing.values(), *([unstored] if unstored is not None else [])]:
+                self._drop_tab(tab)
+            bar = self._sweep_tabs.tabBar()
+            for index, tab in enumerate(ordered):
+                current = self._sweep_tabs.indexOf(tab.table)
+                if current != index:
+                    bar.moveTab(current, index)
+            self._tab_states = ordered
+            target = next((tab for tab in ordered if tab.sweep_id == shown), ordered[0])
+            self._sweep_tabs.setCurrentWidget(target.table)
+        finally:
+            self._updating_tabs = False
+        self._refresh_shown_tab()
+        after = (
+            [(tab.sweep_id, tab.name) for tab in self._tab_states],
+            self._shown_tab().sweep_id,
+        )
+        if after != before or (states and not reset):
+            self._emit_state()
+
+    def _on_tab_changed(self, _index: int) -> None:
+        if self._updating_tabs:
+            return
+        self._refresh_shown_tab()
+        self.sweep_shown.emit(self._shown_tab().sweep_id)
+        self._emit_state()
+
+    def _refresh_shown_tab(self) -> None:
+        """Make the shared controls follow the table on show."""
+
+        for tab in self._tab_states:
+            if tab.wiring is not None:
+                tab.wiring.feedback.refresh()
+        self._refresh_batch_button_state()
+        self._refresh_examine_button_state()
+
+    def sweep_tab_menu(self, index: int) -> QMenu:
+        """Return the menu of the tab at ``index``: ``Rename…`` and ``Remove Sweep``."""
+
+        tab = self._tab_states[index] if 0 <= index < len(self._tab_states) else self._shown_tab()
+        menu = QMenu(tab.name, self)
+        menu.setToolTipsVisible(True)
+        rename = menu.addAction("Rename…")
+        rename.setEnabled(tab.renamable)
+        if not tab.renamable:
+            rename.setToolTip(
+                "A sweep keeps its name once one of its rows has a job, as its jobs are named after it."
+            )
+        rename.triggered.connect(lambda _checked=False: self._rename_tab(tab))
+        remove = menu.addAction("Remove Sweep")
+        last = len(self._tab_states) <= 1
+        remove.setEnabled(not last)
+        if last:
+            remove.setToolTip(
+                "The last sweep on a page cannot be removed. Remove its rows to empty it."
+            )
+        remove.triggered.connect(lambda _checked=False: self._remove_tab(tab))
+        return menu
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
+        bar = self._sweep_tabs.tabBar()
+        if watched is bar and event.type() == QEvent.Type.ContextMenu:
+            assert isinstance(event, QContextMenuEvent)
+            index = (
+                bar.currentIndex()
+                if event.reason() == QContextMenuEvent.Reason.Keyboard
+                else bar.tabAt(event.pos())
+            )
+            if index < 0:
+                index = bar.currentIndex()
+            self._exec_tab_menu(self.sweep_tab_menu(index), event.globalPos())
+            return True
+        return super().eventFilter(watched, event)
+
+    def _exec_tab_menu(self, menu: QMenu, position: QPoint) -> None:
+        menu.exec(position)
+        menu.deleteLater()
+
+    def _rename_tab(self, tab: _SweepTabState) -> None:
+        if tab not in self._tab_states or not tab.renamable:
+            return
+        dialog = SweepNameDialog(
+            title="Rename Sweep",
+            name=tab.name,
+            taken=[other.name for other in self._tab_states if other is not tab],
+            accept_text="Rename",
+            parent=self,
+        )
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        name = dialog.name()
+        dialog.deleteLater()
+        if not accepted or name == tab.name or tab not in self._tab_states:
+            return
+        if tab.sweep_id is None:
+            # The project stores no sweep yet: the name is kept with the form state.
+            tab.name = name
+            self._name_tab(tab)
+            self._refresh_all_rows()
+            self._emit_state()
+            return
+        self.rename_sweep_requested.emit(tab.sweep_id, name)
+
+    def _remove_tab(self, tab: _SweepTabState) -> None:
+        if tab not in self._tab_states or len(self._tab_states) <= 1:
+            return
+        held = f"It holds {plural(tab.job_count, 'job')}." if tab.job_count else "It holds no jobs."
+        cancelled = (
+            f" {plural(tab.active_job_count, 'job is', 'jobs are')} queued or running "
+            "and will be cancelled."
+            if tab.active_job_count
+            else ""
+        )
+        if not workflow_table_utils.confirm_destructive(
+            self,
+            "Remove sweep",
+            f"Remove sweep '{tab.name}'?",
+            held + cancelled,
+            "Remove sweep",
+        ):
+            return
+        if tab.sweep_id is not None and tab in self._tab_states:
+            self.remove_sweep_requested.emit(tab.sweep_id)
+
+    def _on_new_sweep_clicked(self) -> None:
+        names = self.sweep_tab_names()
+        shown = self._shown_tab()
+        dialog = SweepNameDialog(
+            title="New Sweep",
+            name=next_sweep_name(names),
+            taken=names,
+            accept_text="Add sweep",
+            copy_from=shown.name,
+            parent=self,
+        )
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        name, copies = dialog.name(), dialog.copies()
+        dialog.deleteLater()
+        if not accepted:
+            return
+        self.new_sweep_requested.emit(name, self._rows_state(shown) if copies else {})
 
     # -- Layout and wiring -------------------------------------------------------
 
@@ -458,7 +927,7 @@ class SweepConvergenceWidget(QWidget):
                 "Parameters",
                 "",
             ),
-            accessible_name=self._SWEEP_GROUP_TITLE,
+            accessible_name=self._TABLE_NOUN,
         )
         # Per-widget settings the shared helper does not cover (or that this
         # editable table overrides): extended multi-select, in-place editing,
@@ -523,7 +992,7 @@ class SweepConvergenceWidget(QWidget):
         sweep_layout = QVBoxLayout(sweep_group)
         sweep_layout.setContentsMargins(10, 8, 10, 8)
         sweep_layout.setSpacing(6)
-        sweep_layout.addWidget(self._table)
+        sweep_layout.addWidget(self._sweep_tabs)
 
         controls_row = QHBoxLayout()
         controls_row.setSpacing(6)
@@ -543,10 +1012,7 @@ class SweepConvergenceWidget(QWidget):
         run_layout.setSpacing(6)
         run_row = QHBoxLayout()
         run_row.setSpacing(8)
-        name_prefix_label = QLabel("Job name prefix")
-        name_prefix_label.setBuddy(self._name_prefix)
-        run_row.addWidget(name_prefix_label)
-        run_row.addWidget(self._name_prefix, 1)
+        run_row.addStretch(1)
         run_row.addWidget(self._run_local_button)
         run_row.addWidget(self._run_cluster_button)
         run_layout.addLayout(run_row)
@@ -556,10 +1022,34 @@ class SweepConvergenceWidget(QWidget):
         self._add_button.clicked.connect(self._on_add_clicked)
         self._generate_button.clicked.connect(self._open_generator_dialog)
         self._batch_configure_button.clicked.connect(self._configure_selected)
-
-        self._table.itemChanged.connect(self._on_table_changed)
         self._remove_selected_button.clicked.connect(self._remove_selected_or_current)
-        self._table.setToolTip(
+        self._new_sweep_button.clicked.connect(self._on_new_sweep_clicked)
+        self._sweep_tabs.currentChanged.connect(self._on_tab_changed)
+        tab_bar = self._sweep_tabs.tabBar()
+        # The menu is opened from the context-menu event, which says whether the
+        # keyboard asked for it: then it is the current tab's.
+        tab_bar.installEventFilter(self)
+
+        self._examine_button.clicked.connect(self.examine_requested.emit)
+        self._run_local_button.clicked.connect(self._run_local_selected)
+        self._run_cluster_button.clicked.connect(self._run_cluster_selected)
+
+        self._simulation_cell_combo.currentIndexChanged.connect(
+            self._on_simulation_cell_combo_changed
+        )
+        self._simulation_cell_combo.activated.connect(self._on_simulation_cell_combo_activated)
+        self._simulation_cell_create_button.clicked.connect(
+            self.simulation_cell_create_requested.emit
+        )
+
+    def _wire_tab(self, tab: _SweepTabState) -> None:
+        """Give ``tab``'s table its row menu and let it drive the shared controls while on show."""
+
+        table = tab.table
+        table.itemChanged.connect(
+            lambda item, bound=tab: self._on_table_changed(item) if bound is self._tab() else None
+        )
+        table.setToolTip(
             "Right-click selected rows to run, cancel, inspect, configure, or remove them."
         )
         # A right-click makes the rows under it the selection, so the menu's
@@ -574,29 +1064,19 @@ class SweepConvergenceWidget(QWidget):
             remove=lambda _rows: self._remove_selected_or_current(),
             confirm_parent=self,
         )
-        self._table_wiring = wire_job_table(
-            self._table,
+        tab.wiring = wire_job_table(
+            table,
             key_for_row=lambda row: self._key_at_row(row, strict=False),
             actions=(*core_actions, *self.job_files_menu.row_actions(self)),
             count_label=self._selection_count_label,
             run_local_button=self._run_local_button,
             run_cluster_button=self._run_cluster_button,
             selection_buttons=(self._remove_selected_button,),
-            on_selection_changed=lambda: self._refresh_batch_button_state(),
+            on_selection_changed=lambda bound=tab: (
+                self._refresh_batch_button_state() if bound is self._tab() else None
+            ),
+            is_active=lambda: self._sweep_tabs.on_show(table),
             selection_changed_first=True,
-        )
-
-        self._name_prefix.textChanged.connect(self._emit_state)
-        self._examine_button.clicked.connect(self.examine_requested.emit)
-        self._run_local_button.clicked.connect(self._run_local_selected)
-        self._run_cluster_button.clicked.connect(self._run_cluster_selected)
-
-        self._simulation_cell_combo.currentIndexChanged.connect(
-            self._on_simulation_cell_combo_changed
-        )
-        self._simulation_cell_combo.activated.connect(self._on_simulation_cell_combo_activated)
-        self._simulation_cell_create_button.clicked.connect(
-            self.simulation_cell_create_requested.emit
         )
 
     # -- Project state pushed in -------------------------------------------------
@@ -654,14 +1134,16 @@ class SweepConvergenceWidget(QWidget):
         )
 
     def set_runtime_states(self, states: Mapping[Any, SweepPointRunState]) -> None:
-        """Update the rows' status, energy and force from project job state."""
+        """Update the rows of the tab on show from project job state: status, energy and force."""
 
-        self._runtime_states = {
+        shown = self._shown_tab()
+        shown.runtime_states = {
             key: value
             for raw, value in states.items()
             if (key := self._CODEC.coerce(raw)) is not None
         }
-        self._refresh_all_rows()
+        with self._on_tab(shown):
+            self._refresh_all_rows()
         self._refresh_examine_button_state()
 
     def _on_simulation_cell_combo_changed(self, index: int) -> None:
@@ -1053,9 +1535,14 @@ class SweepConvergenceWidget(QWidget):
 
     def _refresh_batch_button_state(self) -> None:
         # Enabled for any selection, so a selection of invalid values is told why.
-        self._batch_configure_button.setEnabled(bool(self._selected_rows()))
+        with self._on_tab(self._shown_tab()):
+            self._batch_configure_button.setEnabled(bool(self._selected_rows()))
 
     def _refresh_examine_button_state(self) -> None:
+        with self._on_tab(self._shown_tab()):
+            self._refresh_examine_button()
+
+    def _refresh_examine_button(self) -> None:
         completed_with_results = sum(
             1
             for runtime in self._runtime_states.values()
@@ -1315,6 +1802,9 @@ class SweepConvergenceWidget(QWidget):
     def _remove_selected_or_current(self) -> None:
         if self._table.state() == QAbstractItemView.State.EditingState:
             return
+        if self._sweep_tabs.tabBar().hasFocus():
+            # Delete and Backspace on the tab bar remove neither a row nor a sweep.
+            return
         selected_rows = self._selected_rows()
         if selected_rows:
             self._request_removals(selected_rows)
@@ -1323,13 +1813,20 @@ class SweepConvergenceWidget(QWidget):
         if current_row >= 0:
             self._request_removals((current_row,))
 
-    def remove_keys(self, keys: Sequence[Any]) -> None:
+    def remove_keys(self, keys: Sequence[Any], *, sweep_id: UUID | None = None) -> None:
         """Remove the row for each of ``keys`` and forget its parameters.
 
-        Only the first row holding a value goes (the one that shows its job); a
+        From the sweep ``sweep_id``'s tab, or the tab on show without one. Only
+        the first row holding a value goes (the one that shows its job); a
         repeat of it stays, as an ordinary row that keeps the value's parameters.
         """
 
+        if sweep_id is not None and sweep_id != self._tab().sweep_id:
+            tab = next((tab for tab in self._tab_states if tab.sweep_id == sweep_id), None)
+            if tab is not None:
+                with self._on_tab(tab):
+                    self.remove_keys(keys)
+            return
         targets = {key for raw in keys if (key := self._CODEC.coerce(raw)) is not None}
         if not targets:
             return
@@ -1411,40 +1908,52 @@ class SweepConvergenceWidget(QWidget):
     # -- Form state --------------------------------------------------------------
 
     def _name_prefix_text(self) -> str:
-        return self._name_prefix.text().strip() or self._NAME_PREFIX_DEFAULT
+        """The name of the sweep on show, which names its jobs."""
 
-    def set_name_prefix(self, text: str) -> None:
-        """Show ``text`` as the job-name prefix, as when the project gave the sweep that name."""
-
-        self._set_name_prefix(text)
-        self._emit_state()
-
-    def _set_name_prefix(self, text: str) -> None:
-        previous = self._name_prefix.blockSignals(True)
-        self._name_prefix.setText(text)
-        self._name_prefix.blockSignals(previous)
+        return self._tab().name
 
     def _emit_state(self) -> None:
         if self._restoring_form_state:
             return
         self.form_state_changed.emit(self.collect_state())
 
-    def collect_state(self) -> dict[str, Any]:
+    def _rows_state(self, tab: _SweepTabState) -> dict[str, Any]:
+        """Return ``tab``'s rows: its values and each configured row's parameters."""
+
         to_state = self._CODEC.to_state
+        with self._on_tab(tab):
+            return {
+                **self._extra_state(),
+                self._KEYS_STATE_FIELD: [to_state(key) for key in self._stored_keys()],
+                self._ROWS_STATE_FIELD: [
+                    {
+                        self._ROW_KEY_FIELD: to_state(key),
+                        "params": dict(self._parameter_values[key]),
+                        "added_advanced": sorted(self._added_advanced.get(key, set())),
+                    }
+                    for key in sorted(self._parameter_values)
+                ],
+            }
+
+    def collect_state(self) -> dict[str, Any]:
+        """Return the page's form state.
+
+        The top-level fields are the sweep on show's, as one sweep's page saved
+        them: its name as ``name_prefix``, its values and configured rows.
+        ``sweep_forms`` holds the rows of every stored sweep, by sweep id.
+        """
+
+        shown = self._shown_tab()
         return {
             "mode": "manual",
-            "name_prefix": self._name_prefix_text(),
+            "name_prefix": shown.name,
             "range": dict(self._range_state),
-            self._KEYS_STATE_FIELD: [to_state(key) for key in self._stored_keys()],
-            self._ROWS_STATE_FIELD: [
-                {
-                    self._ROW_KEY_FIELD: to_state(key),
-                    "params": dict(self._parameter_values[key]),
-                    "added_advanced": sorted(self._added_advanced.get(key, set())),
-                }
-                for key in sorted(self._parameter_values)
-            ],
-            **self._extra_state(),
+            **self._rows_state(shown),
+            SWEEP_FORMS_FIELD: {
+                str(tab.sweep_id): self._rows_state(tab)
+                for tab in self._tab_states
+                if tab.sweep_id is not None
+            },
         }
 
     def _restore_range_state(self, raw: object) -> None:
@@ -1459,48 +1968,81 @@ class SweepConvergenceWidget(QWidget):
             except (TypeError, ValueError):
                 continue
 
+    def _restore_rows(self, state: Mapping[str, Any]) -> None:
+        """Fill the tab the row code works on with the rows ``state`` lists."""
+
+        self._parameter_values = {}
+        self._added_advanced = {}
+        raw_keys = state.get(self._KEYS_STATE_FIELD, [])
+        raw_rows = state.get(self._ROWS_STATE_FIELD, [])
+        rows = (
+            [entry for entry in raw_rows if isinstance(entry, dict)]
+            if isinstance(raw_rows, list)
+            else []
+        )
+        listed = [self._CODEC.coerce(raw) for raw in raw_keys] if isinstance(raw_keys, list) else []
+        configured = [self._CODEC.coerce(entry.get(self._ROW_KEY_FIELD)) for entry in rows]
+        keys = tuple(dict.fromkeys(key for key in (*listed, *configured) if key is not None))
+        self._set_keys(keys)
+
+        if rows:
+            for entry, key in zip(rows, configured, strict=True):
+                if key is None:
+                    continue
+                raw_params = entry.get("params", {})
+                params = self._sanitize(
+                    {
+                        str(name): raw
+                        for name, raw in (
+                            raw_params.items() if isinstance(raw_params, dict) else ()
+                        )
+                    }
+                )
+                advanced_names = {
+                    str(name) for name in entry.get("added_advanced", []) if isinstance(name, str)
+                }
+                self._set_parameter_values(key, params, advanced_names)
+        elif "shared_params" in state or "overrides" in state:
+            self._restore_legacy_parameters(state, keys)
+        self._restore_extra_state(state)
+        self._refresh_all_rows()
+
+    def _restore_tab_rows(self, tab: _SweepTabState, state: Mapping[str, Any]) -> None:
+        restoring, self._restoring_form_state = self._restoring_form_state, True
+        try:
+            with self._on_tab(tab):
+                self._restore_rows(state)
+        finally:
+            self._restoring_form_state = restoring
+
     def set_form_state(self, state: dict[str, Any]) -> None:
+        """Restore the page's form state, as :meth:`collect_state` writes it.
+
+        Each stored sweep's tab takes its rows from ``sweep_forms``; the tab on
+        show without an entry there takes the top-level rows, as one sweep's
+        page saved them. Other tabs keep theirs. While the project stores no
+        sweep, the saved ``name_prefix`` names the page's one sweep.
+        """
+
         self._restoring_form_state = True
         try:
             state = state or {}
-            self._parameter_values = {}
-            self._added_advanced = {}
-            self._set_name_prefix(str(state.get("name_prefix", self._NAME_PREFIX_DEFAULT)))
             self._restore_range_state(state.get("range"))
-
-            raw_keys = state.get(self._KEYS_STATE_FIELD, [])
-            raw_rows = state.get(self._ROWS_STATE_FIELD, [])
-            rows = (
-                [entry for entry in raw_rows if isinstance(entry, dict)]
-                if isinstance(raw_rows, list)
-                else []
-            )
-            listed = (
-                [self._CODEC.coerce(raw) for raw in raw_keys] if isinstance(raw_keys, list) else []
-            )
-            configured = [self._CODEC.coerce(entry.get(self._ROW_KEY_FIELD)) for entry in rows]
-            keys = tuple(dict.fromkeys(key for key in (*listed, *configured) if key is not None))
-            self._set_keys(keys)
-
-            if rows:
-                for entry, key in zip(rows, configured, strict=True):
-                    if key is None:
-                        continue
-                    params = self._sanitize(
-                        {str(name): raw for name, raw in dict(entry.get("params", {})).items()}
-                    )
-                    advanced_names = {
-                        str(name)
-                        for name in entry.get("added_advanced", [])
-                        if isinstance(name, str)
-                    }
-                    self._set_parameter_values(key, params, advanced_names)
-            elif "shared_params" in state or "overrides" in state:
-                self._restore_legacy_parameters(state, keys)
-
-            self._restore_extra_state(state)
+            raw_forms = state.get(SWEEP_FORMS_FIELD)
+            forms = raw_forms if isinstance(raw_forms, dict) else {}
+            shown = self._shown_tab()
+            for tab in self._tab_states:
+                saved = forms.get(str(tab.sweep_id)) if tab.sweep_id is not None else None
+                if isinstance(saved, dict):
+                    self._restore_tab_rows(tab, saved)
+                elif tab is shown:
+                    self._restore_tab_rows(tab, state)
+            name = str(state.get("name_prefix", "")).strip()
+            if shown.sweep_id is None and name and sweep_name_problem(name, ()) is None:
+                shown.name = name
+                self._name_tab(shown)
             self._refresh_all_rows()
-            self._refresh_batch_button_state()
+            self._refresh_shown_tab()
         finally:
             self._restoring_form_state = False
 

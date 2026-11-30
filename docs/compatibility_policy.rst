@@ -71,11 +71,13 @@ Compatibility ledger
    * - ``convergence_sweeps``
      - Project ``ui_state``; ``mufinder.services.convergence_sweeps``
        (``settle_convergence_sweeps``, run by ``ProjectService.load_project``;
-       ``add_convergence_sweep`` and ``drop_convergence_sweep``, called by the
+       ``add_convergence_sweep`` and ``delete_convergence_sweep``, called by the
        sweep pages)
      - ``{"convergence_cutoff": [definition id, ...], "convergence_kpoint":
-       [...]}``: each convergence stage's sweeps, in order. The sweep pages add a
-       sweep when they register one and drop one they delete. A project saved
+       [...]}``: each convergence stage's sweeps, in tab order. The sweep pages
+       add a sweep when they register one (a Run, ``New Sweep…``) and drop one
+       ``Remove Sweep`` deletes; an emptied sweep stays listed. A stage whose
+       list is empty while it has a sweep on show lists that sweep. A project saved
        without it, or with a list that no longer names the sweep on show (an
        older build's Run registered a new definition), has it derived when it
        loads; ids that name no definition of the stage are dropped. A stage
@@ -90,9 +92,11 @@ Compatibility ledger
    * - ``active_convergence_cutoff_definition_id`` /
        ``active_convergence_kpoint_definition_id``
      - Project ``ui_state``
-     - Name the sweep on show, the first of a derived list. Their meaning is
-       unchanged: a key naming no definition of its stage falls back to the
-       newest, so an older build shows the same sweep.
+     - Name the sweep on show, the first of a derived list, and the tab the page
+       shows; choosing a tab writes it, so the tab on show is remembered with
+       the project. Their meaning is unchanged: a key naming no definition of
+       its stage falls back to the newest, so an older build shows the same
+       sweep.
      - Current project data, not deprecated.
    * - Convergence sweep definitions updated in place
      - ``configuration`` of the cutoff and k-point convergence definitions
@@ -101,9 +105,12 @@ Compatibility ledger
        new definition for every changed Run. A running or completed row's
        parameters are written as an ordinary override group with the values its
        job ran with, so the stored configuration says what each job ran with.
-       Once a row has a job, ``name_prefix`` keeps the sweep's name and the
-       page's ``Job name prefix`` names only new jobs. An older build reads the
-       definition as any other and shows the same rows.
+       ``name_prefix`` is the sweep's name, shown on its tab and changed only by
+       ``Rename…`` while no row has a job. ``New Sweep…`` stores a sweep at once
+       with no ``sweep_values``; a cutoff sweep whose last row is removed is
+       kept with none, as a k-point sweep always was. An older build reads the
+       definition as any other and shows the same rows; it shows an empty sweep
+       as an empty table.
      - Current project data, not deprecated.
    * - Bindings older builds copied between equivalent convergence sweeps
      - ``job_ids_by_cutoff`` / ``job_ids_by_grid`` of the sweep on show,
@@ -121,6 +128,38 @@ Compatibility ledger
        their own and lend no binding. Running it again adds nothing.
      - Read-side repair, idempotent. Keep while projects saved by builds that
        copied bindings may be loaded.
+   * - ``name_prefix`` and ``sweep_forms`` of a convergence page's form state
+     - ``ui_state["convergence_form"]`` and ``ui_state["kpoint_convergence_form"]``;
+       ``mufinder.app.sweep_convergence_widget`` (``collect_state``,
+       ``set_form_state``) and ``SweepConvergenceController.restore_view``
+     - The pages have no ``Job name prefix`` field: a sweep's name is its
+       definition's ``name_prefix``. The form state's top-level
+       ``name_prefix`` and rows are still written, as the sweep on show's name
+       and rows, so an older build's prefix field shows that sweep's name and
+       its table that sweep's rows. ``name_prefix`` is read only while the
+       project stores no sweep for the page, to name its one sweep (``Sweep 1``
+       without it); a saved prefix that differs from a stored sweep's name, a
+       prefix edit an older build had not run yet, is ignored. ``sweep_forms``
+       (``{sweep id: {<values>, <configured rows>}}``) holds each stored
+       sweep's rows. A form state without it, or without an entry for a sweep,
+       gives the sweep on show the top-level rows and any other sweep the
+       values and parameter groups of its configuration; an entry that lists
+       no row is read the same way, with each value's parameters as its
+       configuration stores them. A k-point entry also holds
+       ``generated_for_cell_id`` / ``generated_for_lattice`` of that sweep; the
+       top-level ones are the sweep on show's, and a sweep with no entry takes
+       them from the top level only when it is the sweep on show. An older
+       build drops ``sweep_forms`` when it saves the form state.
+     - Current project data; the top-level fields stay for older builds.
+   * - ``sweep_id`` of a convergence page's examiner state
+     - ``ui_state["convergence_examiner_state"]`` and
+       ``ui_state["kpoint_examiner_state"]``;
+       ``SweepConvergenceController.examine`` / ``store_examiner_state``
+     - Names the sweep the saved analysis was made on. The examiner opens on
+       another sweep without the saved analysis, and that sweep's analysis then
+       replaces it. A state saved without the field is given the sweep on show
+       when the project opens. Older builds ignore the field.
+     - Current project data, not deprecated.
    * - Repeated convergence sweep names
      - ``configuration.name_prefix`` of a listed convergence definition
      - A listed sweep whose name the sweep on show or an earlier listed sweep

@@ -434,7 +434,10 @@ def test_main_window_kpoint_examine_button_opens_the_examiner_and_adopts_through
         "parent": window,
     }
     assert dialog.opened is True
-    assert doc.ui_state[KPOINT_EXAMINER_STATE_KEY] == {"cached": True}
+    assert doc.ui_state[KPOINT_EXAMINER_STATE_KEY] == {
+        "cached": True,
+        "sweep_id": str(window._kpoint_convergence_controller.active_definition().id),
+    }
 
     (adopted,) = dialog.adopted
     adopted((2, 2, 2), "converged", 0.001, 0.05, None)

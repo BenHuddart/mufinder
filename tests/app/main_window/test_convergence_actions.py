@@ -1321,7 +1321,9 @@ def test_main_window_remove_convergence_cutoff_deletes_files_and_entities(
     assert doc.jobs == {}
     assert doc.runs == {}
     assert doc.results == {}
-    assert doc.calculations == {}
+    # The emptied sweep stays, as an empty tab.
+    (sweep,) = doc.calculations.values()
+    assert sweep.parameters["configuration"]["sweep_values"] == []
     assert window._convergence_view._table.rowCount() == 0
     window.close()
 
@@ -1372,7 +1374,9 @@ def test_main_window_remove_convergence_cutoff_archives_files_when_kept(
     archived = output_root / "removed_from_workflow" / "conv_ecut_300"
     assert archived.exists()
     assert not ready_dir.exists()
-    assert doc.calculations == {}
+    # The emptied sweep stays, as an empty tab.
+    (sweep,) = doc.calculations.values()
+    assert sweep.parameters["configuration"]["sweep_values"] == []
     assert window._convergence_view._table.rowCount() == 0
     window.close()
 
@@ -1657,7 +1661,8 @@ def test_main_window_remove_convergence_cutoff_preserves_other_contexts(
 
     window._convergence_view.remove_cutoff_requested.emit([300.0])
 
-    assert active_definition.id not in doc.calculations
+    assert active_definition.parameters["configuration"]["sweep_values"] == []
+    assert window._convergence_view._sweep_tabs.count() == 1
     assert other_definition.id in doc.calculations
     assert other_definition.parameters["configuration"]["sweep_values"] == [300.0]
     window.close()
@@ -1973,11 +1978,11 @@ def test_cutoff_rows_keep_their_completed_jobs_across_a_refresh_and_a_new_row(
     view._run_cluster_selected()
 
     # Only the new row is submitted; the completed rows keep their jobs.
-    assert sent == [["cutoff_convergence_ecut_420"]]
+    assert sent == [["Sweep_1_ecut_420"]]
     assert sorted((job.label, job.status) for job in doc.jobs.values()) == [
-        ("cutoff_convergence_ecut_300", JobStatus.COMPLETED),
-        ("cutoff_convergence_ecut_360", JobStatus.COMPLETED),
-        ("cutoff_convergence_ecut_420", JobStatus.DEFINED),
+        ("Sweep_1_ecut_300", JobStatus.COMPLETED),
+        ("Sweep_1_ecut_360", JobStatus.COMPLETED),
+        ("Sweep_1_ecut_420", JobStatus.DEFINED),
     ]
     assert [view._table.item(row, status_column).text() for row in range(2)] == [
         "completed",

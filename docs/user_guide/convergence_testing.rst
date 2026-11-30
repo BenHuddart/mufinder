@@ -95,7 +95,8 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
 
 If you change the XC functional later, run both sweeps again with the new
 functional (see `Stale defaults`_). Rows that have already run keep the
-functional they ran with, so remove them and add the values again first.
+functional they ran with, so add a new sweep with ``New Sweep…`` (see
+`Several sweeps on a page`_), which copies the values, and run that.
 
 The overview page
 -----------------
@@ -160,12 +161,18 @@ The sweep pages
    Changing the cell of a sweep that has jobs and pressing a run button starts
    a new sweep on the new cell: its rows read ``ready`` and take the page's
    current defaults (a cutoff adopted since, for example) or the values you
-   configured for them, not what the first sweep's rows ran with, and ``Job
-   name prefix`` gains a number (`` 2``, `` 3``, …) so its jobs are named apart
-   from the first sweep's. The first sweep, its jobs and their results stay in the
-   project and on the Job Dashboard. Before any row has a job, changing the
+   configured for them, not what the first sweep's rows ran with. It opens in a
+   tab of its own, named after the first sweep with a number (`` 2``, `` 3``, …)
+   so its jobs are named apart from the first sweep's. The first sweep keeps its
+   tab, its jobs and their results. Before any row has a job, changing the
    cell moves the sweep to it.
-Sweep table (``Cutoff Sweep`` / ``K-Point Grid Sweep``)
+Sweep tabs (``Cutoff Sweeps`` / ``K-Point Grid Sweeps``)
+   One tab per sweep, named after it (a long name is cut short on the tab and
+   its tooltip gives it whole), with ``New Sweep…`` at the right of the
+   tab bar (see `Several sweeps on a page`_). A page starts with one sweep,
+   ``Sweep 1``. Each tab holds the sweep's table, and the row controls, the
+   selection count, ``Examine`` and the run buttons act on the tab on show.
+Sweep table
    One row per sweep point, in order of sweep value after each ``Add`` or
    generator run that adds a row:
 
@@ -199,8 +206,9 @@ Row controls
    remove them. ``Delete`` (``Backspace`` on macOS)
    removes the selected rows.
 ``Run Jobs``
-   ``Job name prefix`` (``cutoff_convergence`` or ``kpoint_convergence``) and
-   the run buttons. Only rows that have not been submitted yet are run.
+   The run buttons, for the sweep on show. Only rows that have not been
+   submitted yet are run. The sweep's name names its jobs (see `What
+   MuFinder writes`_).
 
 Once a row has been submitted, its value and its parameters are locked while
 the job runs and after it completes: the value cell can no longer be edited
@@ -231,9 +239,7 @@ energy and force; a value that has not run reads ``ready``. ``Examine Cutoff
 Convergence`` / ``Examine K-Point Convergence`` stays available while two or
 more rows have completed with both an energy and a force, and examines those
 rows. ``Run All Locally`` or ``Run All on Cluster`` then submits the new rows and
-leaves the completed ones as they are. ``Job name prefix`` names only the jobs
-created from then on: changing it leaves the finished rows, their results and
-their job names as they are.
+leaves the completed ones as they are.
 
 A row that is queued, running or completed keeps the parameters its job ran
 with. Changing the project functional, the project cutoff the k-point sweep
@@ -241,11 +247,12 @@ uses, or the shared parameters with ``Configure Selected Parameters…`` never
 sends it back to ``ready``: its result stays, its read-only dialog shows what
 it ran with, and the run buttons submit only the rows that have not run, or
 whose job failed, stopped or was cancelled. To run a whole sweep again with new
-settings, remove its rows (see below) and add the values again.
+settings, add a sweep with ``New Sweep…``, which copies the values and the rows'
+own parameters, and run it.
 
-A sweep's rows are restored when the project is reopened. Rows that use the
-default parameters keep their completed jobs across a reload, so adding a
-cutoff and running submits only the new row.
+Every sweep's rows, and which tab is on show, are restored when the project is
+reopened. Rows that use the default parameters keep their completed jobs across
+a reload, so adding a cutoff and running submits only the new row.
 
 Removing a row removes its job from the project, on both pages. The
 confirmation says when a job is still queued or running and will be cancelled.
@@ -261,6 +268,45 @@ and its job stays cancelled.
 A row without a job, or whose job has no files, goes with no question. A folder another job also uses is not offered: the row
 goes, the folder stays and a box says why. A folder that is a link, or is
 reached through one, is refused and the row stays until the link is removed.
+Removing a sweep's last row leaves the sweep as an empty tab.
+
+Several sweeps on a page
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+A page can hold several sweeps side by side, for example the same cutoffs with
+another functional or with spin polarisation. Each is a tab of its own, with its
+own rows, jobs and results; a finished sweep stays on the page whatever you
+start next.
+
+``New Sweep…``
+   Asks for a name, ``Sweep 2`` (the next number) to start with, and whether to
+   ``Copy the values and row parameters`` of the sweep on show (the default) or
+   ``Start empty``. Results and jobs are never copied: a copied row reads
+   ``ready``. Rows with their own parameters keep them; the others take the
+   page's current defaults. Change what differs with ``Configure Selected
+   Parameters…`` on the new sweep's rows, then run it. The new sweep is shown.
+Names
+   A sweep's name names its jobs, so it needs a letter from A to Z or a digit,
+   is at most 64 characters long, and must
+   differ from every other sweep's name on the page, ignoring case and also as
+   a job name (``Sweep 2`` and ``Sweep_2`` give the same job names). A refused
+   name is explained in the dialog, which stays open. A sweep stored with only a
+   job name prefix is named by it, for example ``cutoff_convergence``.
+Right-click a tab
+   ``Rename…`` renames the sweep while none of its rows has a job; once one has
+   (a job just defined counts), the sweep keeps its name, since its jobs are
+   named after it. ``Remove Sweep`` removes the sweep with its jobs: it asks
+   first, with ``Cancel`` as the default, says how many jobs the sweep holds and
+   how many are queued or running and will be cancelled, then asks what to do
+   with each job's files as a row removal does. ``Cancel`` at a file question
+   keeps the sweep with that row and the ones after it. The last sweep on a page
+   cannot be removed, only emptied by removing its rows. ``Delete`` and
+   ``Backspace`` never remove a sweep.
+
+The Job Dashboard's ``Open in Stage`` shows the tab of the sweep that holds the
+job. Its ``Resubmit…`` is offered for a job of the sweep on show. ``Examine``
+opens on the sweep on show; the page keeps the analysis of one sweep, so
+examining another starts afresh.
 
 Adding cutoffs
 ~~~~~~~~~~~~~~
@@ -397,8 +443,10 @@ What MuFinder writes
 --------------------
 
 Each row is one CASTEP ``SINGLEPOINT`` job. Its seed and folder are named
-``<prefix>_ecut_<cutoff>`` (for example ``cutoff_convergence_ecut_300``) or
-``<prefix>_kgrid_<a>x<b>x<c>`` (for example ``kpoint_convergence_kgrid_4x4x4``).
+after its sweep, with characters other than letters, digits, ``.``, ``_`` and
+``-`` written as ``_``: ``<sweep>_ecut_<cutoff>`` (for example
+``Sweep_1_ecut_300``) or ``<sweep>_kgrid_<a>x<b>x<c>`` (for example
+``Sweep_1_kgrid_4x4x4``).
 Folders are created in the project's ``files/convergence_cutoff`` and
 ``files/convergence_kpoint`` folders when the job is first submitted.
 

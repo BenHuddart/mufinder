@@ -117,8 +117,8 @@ def test_apply_theme_sets_active_palette(qapp) -> None:
     assert "QDialog#clusterPositionsDialog" in stylesheet
     assert "QWidget#clusterPositionsCard" in stylesheet
     assert "QFrame#connectedToleranceScanPanel" in stylesheet
-    assert "QTabWidget#muonRelaxationChargeTabs" in stylesheet
-    assert "QTabWidget#muonRelaxationChargeTabs QTabBar" in stylesheet
+    assert "QTabWidget#jobTableTabs" in stylesheet
+    assert "QTabWidget#jobTableTabs QTabBar" in stylesheet
     assert "QTabWidget#analysisWorkspaceTabs" in stylesheet
     assert "QTabWidget#analysisWorkspaceTabs QTabBar" in stylesheet
     assert "QDialog#muonChargeStateDialog" in stylesheet

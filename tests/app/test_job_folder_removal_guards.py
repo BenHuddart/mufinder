@@ -693,7 +693,7 @@ class TestCutoffRoute:
         assert _tree(project.files) == before
         assert asked == []
         assert earlier.id not in project.document.jobs
-        assert second.id not in project.document.calculations
+        assert second.parameters["configuration"]["sweep_values"] == []
         assert job.id in project.document.jobs
         assert first.parameters["job_ids_by_cutoff"] == {"300": str(job.id)}
         assert "kept 1 folder" in project.status()

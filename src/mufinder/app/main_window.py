@@ -546,6 +546,8 @@ class MainWindow(QMainWindow):
         self._kpoint_convergence_view.remove_grid_requested.connect(
             self._kpoint_convergence_controller.remove_keys
         )
+        self._convergence_controller.connect_sweep_tabs()
+        self._kpoint_convergence_controller.connect_sweep_tabs()
         self._pristine_relaxation_view = PristineRelaxationWidget()
         self._pristine_relaxation_view.configure_requested.connect(
             self._on_pristine_relaxation_configured
@@ -1508,14 +1510,13 @@ class MainWindow(QMainWindow):
             with trace.stage("_refresh_muon_generation_table"):
                 self._refresh_muon_generation_table()
             with trace.stage("convergence views"):
-                self._convergence_view.set_form_state(self._convergence_form_restore_state())
-                self._convergence_controller.refresh_simulation_cell()
-                self._convergence_controller.refresh_view()
-                self._kpoint_convergence_view.set_form_state(
-                    self._document.ui_state.get("kpoint_convergence_form", {})
-                )
-                self._kpoint_convergence_controller.refresh_simulation_cell()
-                self._kpoint_convergence_controller.refresh_view()
+                for controller in (
+                    self._convergence_controller,
+                    self._kpoint_convergence_controller,
+                ):
+                    controller.restore_view()
+                    controller.refresh_simulation_cell()
+                    controller.refresh_view()
             with trace.stage("workflow forms"):
                 self._pristine_relaxation_view.set_form_state(
                     self._document.ui_state.get("pristine_relaxation_form", {})
@@ -1645,70 +1646,6 @@ class MainWindow(QMainWindow):
             snapshot=kpoint_snapshot,
             placeholder_message=self._overview_placeholder_message("k-point"),
         )
-
-    @staticmethod
-    def _form_state_has_cutoffs(state: dict[str, object]) -> bool:
-        raw_cutoffs = state.get("cutoff_energies", [])
-        if isinstance(raw_cutoffs, list):
-            for value in raw_cutoffs:
-                try:
-                    float(value)
-                    return True
-                except (TypeError, ValueError):
-                    continue
-
-        raw_rows = state.get("cutoff_parameter_rows", [])
-        if isinstance(raw_rows, list):
-            for entry in raw_rows:
-                if not isinstance(entry, dict):
-                    continue
-                try:
-                    float(entry.get("cutoff"))
-                    return True
-                except (TypeError, ValueError):
-                    continue
-        return False
-
-    def _convergence_form_restore_state(self) -> dict[str, object]:
-        if self._document is None:
-            return {}
-
-        persisted = self._document.ui_state.get("convergence_form", {})
-        if not isinstance(persisted, dict):
-            persisted = {}
-
-        if self._form_state_has_cutoffs(persisted):
-            return persisted
-
-        definition = self._convergence_controller.active_definition()
-        if definition is None:
-            return persisted
-
-        configuration = definition.parameters.get("configuration", {})
-        if not isinstance(configuration, dict):
-            return persisted
-
-        # The definition stores its sweep as ``sweep_values``; the form keeps
-        # its key list under its own field name.
-        recovered = dict(configuration)
-        sweep_values = recovered.pop("sweep_values", [])
-        recovered[self._convergence_controller.keys_state_field] = (
-            list(sweep_values) if isinstance(sweep_values, list) else []
-        )
-
-        range_state = persisted.get("range")
-        if isinstance(range_state, dict):
-            recovered["range"] = dict(range_state)
-
-        cutoff_rows = persisted.get("cutoff_parameter_rows")
-        if isinstance(cutoff_rows, list):
-            recovered["cutoff_parameter_rows"] = cutoff_rows
-
-        persisted_name = str(persisted.get("name_prefix", "")).strip()
-        if persisted_name:
-            recovered["name_prefix"] = persisted_name
-
-        return recovered
 
     def _magnetic_field_workspaces_state(self) -> list[dict[str, object]]:
         if self._document is None:
@@ -2094,6 +2031,7 @@ class MainWindow(QMainWindow):
         keys: list[object] = []
         if page is not None:
             controller, view = page
+            controller.reveal_job(jobs[0].id)
             keys = [key for job in jobs if (key := controller.key_for_job(job.id)) is not None]
             if keys and not view.select_rows_for_keys(keys):
                 keys = []

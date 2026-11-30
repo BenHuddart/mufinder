@@ -167,13 +167,13 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
     _KEYS_STATE_FIELD = "cutoff_energies"
     _ROWS_STATE_FIELD = "cutoff_parameter_rows"
     _ROW_KEY_FIELD = "cutoff"
-    _NAME_PREFIX_DEFAULT = "cutoff_convergence"
     _DEFAULT_RANGE_STATE = _DEFAULT_CUTOFF_RANGE
     _REMOVE_SIGNAL = "remove_cutoff_requested"
 
     _TITLE = "Cutoff Convergence"
     _SUBTITLE = "Check whether cutoff settings are accurate enough before production runs."
-    _SWEEP_GROUP_TITLE = "Cutoff Sweep"
+    _SWEEP_GROUP_TITLE = "Cutoff Sweeps"
+    _TABLE_NOUN = "Cutoffs"
     _KEY_COLUMN_LABEL = "Cutoff Energy (eV)"
     _ADD_BUTTON_TEXT = "Add Cutoff"
     _GENERATE_BUTTON_TEXT = "Generate From Range…"
