@@ -37,24 +37,25 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app.energy_barriers_widget import EnergyBarrierSourceRow
 from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog
+from mufinder.app.energy_barriers_widget import EnergyBarrierSourceRow
 from mufinder.app.hyperfine_coupling_widget import HyperfineResultRow, HyperfineSourceRow
 from mufinder.app.magnetic_analysis_dialogs import NuclearRelaxationDialog
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.quantum_corrections_widget import QuantumSourceRow
+from mufinder.app.workflow_controllers.energy_barriers import EnergyBarriersController
+from mufinder.app.workflow_controllers.hyperfine_coupling import HyperfineCouplingController
+from mufinder.app.workflow_controllers.quantum_corrections import QuantumCorrectionsController
 from mufinder.app.workflow_dialogs import (
     HyperfineCouplingConfigDialog,
     NudgedElasticBandConfigDialog,
     QuantumCorrectionsConfigDialog,
 )
-from mufinder.castep_io.gui_metadata import infer_task
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_PAGE_OWNER,
     store_magnetic_field_results,
 )
-from mufinder.domain.enums import WorkflowStage
 from tests.support.field_results import field_result
 
 PAGE_ROUTES = (
@@ -324,69 +325,71 @@ def test_census_counts_the_row_controls_of_every_page_that_lists_rows(
     )
 
 
-def _row_parameter_dialog(stage: str, *, task_locked: bool) -> ParameterDialog:
-    from tests.app.test_param_dialog import _dialog_specs
+def _row_dialog(window, view_name: str, **options) -> ParameterDialog:
+    """The dialog a row workflow's Configure opens: its own specs and locked values."""
 
-    # Convergence offers the Task choice; a locked task shows as a read-only field.
+    view = getattr(window, view_name)
+    locked = (
+        view._shared_locked_values()
+        if hasattr(view, "_shared_locked_values")
+        else view._dialog_locked_values(())
+    )
     return ParameterDialog(
-        specs=_dialog_specs(),
-        workflow_stage=stage,
-        locked_values={"task": infer_task(stage)} if task_locked else None,
+        specs=list(view._specs),
+        workflow_stage=view._WORKFLOW_STAGE,
+        locked_values=locked,
+        species_options=view._parameter_species_options,
+        **options,
     )
 
 
-def _quantum_corrections_dialog() -> ParameterDialog:
-    from tests.app.test_workflow_dialogs import _quantum_specs
+def _with_an_added_parameter(dialog: ParameterDialog) -> ParameterDialog:
+    """Add the first advanced parameter, so its row's Remove button is counted."""
 
-    return QuantumCorrectionsConfigDialog(specs=_quantum_specs(), num_farms=6)
-
-
-def _hyperfine_dialog() -> ParameterDialog:
-    from tests.app.test_workflow_dialogs import _quantum_specs
-
-    return HyperfineCouplingConfigDialog(specs=_quantum_specs())
+    dialog.set_advanced_names([dialog._available_advanced_specs()[0].name])
+    return dialog
 
 
-def _energy_barriers_dialog() -> ParameterDialog:
-    from tests.app.test_param_dialog import _neb_dialog_specs
-
-    return NudgedElasticBandConfigDialog(specs=_neb_dialog_specs(), num_farms=3)
-
-
-def _continue_relaxation_dialog() -> ContinueRelaxationDialog:
+def _continue_relaxation_dialog(window) -> ContinueRelaxationDialog:
     from tests.app.test_continue_relaxation_dialog import _make_dialog
 
-    return _make_dialog()
+    dialog = _make_dialog(parameter_values={"basis_precision": "FINE"})
+    # An edit shows the dialog's changes table, so it is counted too.
+    dialog._rows["basis_precision"].editor.set_value("PRECISE")
+    return dialog
 
 
-# Every parameter dialog a workflow opens: the shared one each row workflow opens
-# through ``run_row_parameter_dialog``, and the workflow-specific subclasses.
+# Every parameter dialog a workflow opens, built from the workflow's own
+# parameter surface: the shared dialog each row workflow opens through
+# ``run_row_parameter_dialog``, and the workflow-specific subclasses.
 PARAMETER_DIALOGS = {
-    "ParameterDialog (task choice)": lambda: _row_parameter_dialog(
-        WorkflowStage.CONVERGENCE_CUTOFF, task_locked=False
+    "Cut-off convergence": lambda w: _row_dialog(w, "_convergence_view"),
+    "Cut-off convergence (added parameter)": lambda w: _with_an_added_parameter(
+        _row_dialog(w, "_convergence_view")
     ),
-    **{
-        f"ParameterDialog ({stage})": (
-            lambda stage=stage: _row_parameter_dialog(stage, task_locked=True)
-        )
-        for stage in (
-            WorkflowStage.CONVERGENCE_CUTOFF,
-            WorkflowStage.CONVERGENCE_KPOINT,
-            WorkflowStage.PRISTINE_RELAXATION,
-            WorkflowStage.UEP,
-            WorkflowStage.MUON_RELAXATION,
-        )
-    },
-    "QuantumCorrectionsConfigDialog": _quantum_corrections_dialog,
-    "HyperfineCouplingConfigDialog": _hyperfine_dialog,
-    "NudgedElasticBandConfigDialog": _energy_barriers_dialog,
-    "ContinueRelaxationDialog": _continue_relaxation_dialog,
+    "Cut-off convergence (read-only)": lambda w: _row_dialog(
+        w, "_convergence_view", read_only=True
+    ),
+    "k-point convergence": lambda w: _row_dialog(w, "_kpoint_convergence_view"),
+    "Pristine relaxation": lambda w: _row_dialog(w, "_pristine_relaxation_view"),
+    "UEP": lambda w: _row_dialog(w, "_uep_view"),
+    "Muon relaxation": lambda w: _row_dialog(w, "_muon_relaxation_view"),
+    "Hyperfine coupling": lambda w: HyperfineCouplingConfigDialog(
+        specs=HyperfineCouplingController.parameter_specs()
+    ),
+    "Quantum corrections": lambda w: QuantumCorrectionsConfigDialog(
+        specs=QuantumCorrectionsController.parameter_specs(), num_farms=6
+    ),
+    "Energy barriers": lambda w: NudgedElasticBandConfigDialog(
+        specs=EnergyBarriersController.parameter_specs(), num_farms=3
+    ),
+    "Continue relaxation": _continue_relaxation_dialog,
 }
 
 
 @pytest.mark.parametrize("name", sorted(PARAMETER_DIALOGS))
-def test_every_parameter_dialog_names_its_task_field_and_search_box(qapp, name) -> None:
-    dialog = PARAMETER_DIALOGS[name]()
+def test_every_parameter_dialog_names_every_control(main_window, qapp, name) -> None:
+    dialog = PARAMETER_DIALOGS[name](main_window)
     dialog.show()
     qapp.processEvents()
     try:
@@ -394,18 +397,19 @@ def test_every_parameter_dialog_names_its_task_field_and_search_box(qapp, name) 
             _address(label.buddy()) for label in dialog.findChildren(QLabel) if label.buddy()
         }
         assert [_describe(w) for w in _counted_controls(dialog) if _is_unnamed(w, buddies)] == []
-        if dialog._task_editor is None:
-            assert dialog._task_display.accessibleName() == "Task"
-        else:
-            task_controls = list(_counted_controls(dialog._task_editor))
-            assert task_controls
-            assert all(control.accessibleName() for control in task_controls)
+        assert dialog._task_display.accessibleName() == "Task"
         assert dialog._search_input.accessibleName() == "Search"
+        if isinstance(dialog, QuantumCorrectionsConfigDialog):
+            assert dialog._num_farms_spin.accessibleName() == "Farms"
     finally:
         dialog.close()
 
 
-def test_the_quantum_corrections_dialog_names_its_farms_spin(qapp) -> None:
-    dialog = _quantum_corrections_dialog()
+def test_the_parameter_dialog_census_counts_an_added_parameter_and_the_changes_table(
+    main_window,
+) -> None:
+    added = PARAMETER_DIALOGS["Cut-off convergence (added parameter)"](main_window)
+    changed = PARAMETER_DIALOGS["Continue relaxation"](main_window)
 
-    assert dialog._num_farms_spin.accessibleName() == "Farms"
+    assert added.advanced_names()
+    assert not changed._diff_table.isHidden()
