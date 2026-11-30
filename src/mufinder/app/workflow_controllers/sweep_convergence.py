@@ -6,11 +6,10 @@ its jobs are bound in a ``job_ids_by_<key>`` mapping, and its rows are keyed by
 the sweep value itself. :class:`SweepConvergenceController` implements the
 submit, materialize and refresh cycle once; the concrete controllers declare
 the sweep parameter, the job calc type, the mapping name and the form-state key
-as class attributes and supply four hooks: :meth:`mapping_key` (the key's
-spelling in the job mapping), :meth:`parse_mapping_key` (its inverse),
-:meth:`sweep_point_signatures` (what makes two definitions' sweep points
-equivalent, for :meth:`sync_mappings`) and :meth:`legacy_job_for_key` (the
-lookup for a definition written before the mapping existed).
+as class attributes and supply three hooks: :meth:`mapping_key` (the key's
+spelling in the job mapping), :meth:`parse_mapping_key` (its inverse) and
+:meth:`legacy_job_for_key` (the lookup for a definition written before the
+mapping existed).
 
 The controller also examines a sweep and adopts its result as the project
 default (:meth:`~SweepConvergenceController.examine`,
@@ -21,16 +20,14 @@ sweep-specific options, among them the k-point grid of each point) and
 snapshot). The examiner emits the adopted sweep key itself. The examiner
 dialog, the confirmation and the window refreshes come in through the deps.
 
-It stores the configuration the widget's Configure dialog accepts
+It stores the configuration a Run sends
 (:meth:`~SweepConvergenceController.configure`): the configuration is checked
-by expanding it on the sweep's cell, then registered as a new definition
-unless it matches the active definition's configuration and context, which is
-then kept; a sweep that reuses one (``reuse_matching_definition``) is also
-matched to any other existing definition with the same configuration and
-context
-(:func:`~mufinder.services.definition_mappings.matching_sweep_definition`).
-The ``register_configured_definition`` hook calls the sweep's project-service
-registration.
+by expanding it on the sweep's cell, then written into the sweep on show, in
+place, its job bindings kept; a running or completed row keeps the parameters
+its job ran with. A new sweep is registered only when the stage has none, when
+the one on show was written before job mappings, or when its cell changed after
+it ran (the ``register_configured_definition`` hook calls the sweep's
+project-service registration, and the new sweep joins the stage's list).
 
 It also keeps the sweep's ``Simulation cell`` selector in step with the
 project (:meth:`~SweepConvergenceController.refresh_simulation_cell`) and
@@ -54,6 +51,8 @@ hook drops one sweep point from a definition.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
@@ -66,12 +65,15 @@ from mufinder.persistence.codec import to_jsonable
 from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.supercell_assets import WorkflowStructureResolution
-from mufinder.services.definition_mappings import (
-    convergence_mapping_job_priority,
-    matching_sweep_definition,
-    sweep_definition_context_matches,
-    sync_equivalent_mappings,
+from mufinder.services.convergence_sweeps import (
+    add_convergence_sweep,
+    convergence_sweep_ids,
+    drop_convergence_sweep,
+    sweep_names,
+    unique_sweep_name,
+    update_convergence_sweep,
 )
+from mufinder.services.definition_mappings import sweep_definition_has_context
 from mufinder.workflow import StructureBridgeError, structure_to_spec
 from mufinder.workflow.types import JobSpec
 
@@ -82,6 +84,9 @@ from mufinder.app.convergence_types import (
     SweepKeyCodec,
     SweepPointRunState,
     convergence_config_xc_functional,
+    group_sweep_overrides,
+    shared_sweep_params,
+    sweep_point_params,
 )
 from mufinder.app.adapter_common import IDENTITY_SUPERCELL
 from mufinder.app.workflow_config_codecs import serialize_convergence_config
@@ -93,6 +98,26 @@ from mufinder.app.workflow_controllers.base import (
     dedupe_jobs,
 )
 from mufinder.app.workflow_submission import effective_row_status
+
+
+#: The job states whose row keeps the parameters its job ran with.
+_RAN_STATES = frozenset({JobStatus.ACTIVE, JobStatus.COMPLETED})
+
+
+def _records_sweep(record: object, definition: CalculationDefinition) -> bool:
+    """Return whether a ``configure_*`` ``record`` holds ``definition``'s configuration and cell."""
+
+    parameters = record.parameters  # type: ignore[attr-defined]
+    return (
+        to_jsonable(parameters.get("configuration"))
+        == to_jsonable(definition.parameters.get("configuration"))
+        and list(record.input_entity_ids)  # type: ignore[attr-defined]
+        == [*definition.input_structure_ids, *definition.input_site_ids]
+        and parameters.get("simulation_cell_mode", "unit_cell")
+        == definition.parameters.get("simulation_cell_mode", "unit_cell")
+        and parameters.get("supercell_source_workflow")
+        == definition.parameters.get("supercell_source_workflow")
+    )
 
 
 class SweepConvergenceView(Protocol):
@@ -115,6 +140,10 @@ class SweepConvergenceView(Protocol):
     def set_parameter_species_options(self, species_options: Sequence[str]) -> None: ...
 
     def remove_keys(self, keys: Sequence[Any]) -> None: ...
+
+    def set_name_prefix(self, text: str) -> None: ...
+
+    def build_config(self, *, ran_with: bool = True) -> ConvergenceConfig | None: ...
 
 
 class SweepConvergenceDeps(Protocol):
@@ -180,10 +209,6 @@ class SweepConvergenceController(WorkflowJobController):
     - ``job_noun`` / ``generated_jobs_name``: the sweep's name in the status
       shown when a configuration is stored, and in the warning shown when
       there is no host structure to generate its jobs on;
-    - ``reuse_matching_definition``: whether :meth:`configure` reuses any
-      existing definition with the same configuration and context instead of
-      registering a new one; it always reuses the active definition when the
-      configuration and context are unchanged;
     - ``row_noun`` / ``removed_entry_noun``: how the file question and the
       failure warning of a row removal name a row, and the singular and plural
       the status bar counts removed rows in.
@@ -202,7 +227,6 @@ class SweepConvergenceController(WorkflowJobController):
     output_folder = ""
     job_noun = ""
     generated_jobs_name = ""
-    reuse_matching_definition = False
     row_noun = ""
     removed_entry_noun: tuple[str, str] = ("", "")
 
@@ -232,75 +256,6 @@ class SweepConvergenceController(WorkflowJobController):
 
         raise NotImplementedError
 
-    def sweep_point_signatures(self, config: ConvergenceConfig) -> dict[Any, object]:
-        """Map each of ``config``'s sweep keys to what a matching point must share.
-
-        Empty when ``config`` sweeps another parameter.
-        """
-
-        raise NotImplementedError
-
-    def sync_mappings(self, definition: CalculationDefinition) -> None:
-        """Copy job bindings into ``definition`` from equivalent sweep definitions.
-
-        A definition is equivalent when it shares ``definition``'s structure,
-        output directory and simulation cell
-        (:func:`~mufinder.services.definition_mappings.sweep_definition_context_matches`);
-        a sweep point carries over when both configurations list it with the
-        same :meth:`sweep_point_signatures` entry. Candidates rank by
-        :func:`~mufinder.services.definition_mappings.convergence_mapping_job_priority`.
-
-        Definitions with the same job-name prefix are synced first, and a
-        higher-ranked job there replaces ``definition``'s own binding. The job
-        name prefix is not part of a point's signature, so definitions under
-        any prefix are then synced too, but only into points ``definition``
-        does not bind to an existing job yet: a prefix edit carries the
-        finished jobs over without displacing a binding. A definition written
-        before job mappings existed is left to its label lookup.
-        """
-
-        document = self._context.document()
-        if document is None or not isinstance(definition.parameters.get("configuration"), dict):
-            return
-
-        def same_prefix_signatures(config: ConvergenceConfig) -> dict[Any, object]:
-            return {
-                key: (config.name_prefix, signature)
-                for key, signature in self.sweep_point_signatures(config).items()
-            }
-
-        def sync(signatures: Callable[[ConvergenceConfig], Mapping[Any, object]], **extra) -> None:
-            sync_equivalent_mappings(
-                document,
-                self.definitions(),
-                definition,
-                deserialize=self._deps.deserialize_convergence_config,
-                signatures=signatures,
-                priority=convergence_mapping_job_priority,
-                mapping_name=self.mapping_name,
-                context_matches=sweep_definition_context_matches,
-                parse_key=self.parse_mapping_key,
-                format_key=self.mapping_key,
-                unlisted_keys_match=False,
-                **extra,
-            )
-
-        sync(same_prefix_signatures)
-        own = definition.parameters.get(self.mapping_name)
-        if not isinstance(own, dict):
-            # A definition written before job mappings finds its jobs by label
-            # (``legacy_job_for_key``); a partial mapping would hide them.
-            return
-        bound = {
-            mapping_key
-            for mapping_key in own
-            if self.job_for_key(definition, mapping_key, mapping_name=self.mapping_name) is not None
-        }
-        sync(
-            self.sweep_point_signatures,
-            accept_job=lambda mapping_key, _raw_job_id: mapping_key not in bound,
-        )
-
     def legacy_job_for_key(self, definition: CalculationDefinition, key: Any) -> Job | None:
         """Return the job for ``key`` of a definition with no job mapping."""
 
@@ -311,14 +266,13 @@ class SweepConvergenceController(WorkflowJobController):
     def active_config(self) -> tuple[CalculationDefinition | None, ConvergenceConfig | None]:
         """Return the active definition and its sweep configuration.
 
-        The definition's job mapping is synced first. The configuration is
-        ``None`` when it does not deserialise or sweeps another parameter.
+        The configuration is ``None`` when it does not deserialise or sweeps
+        another parameter.
         """
 
         definition = self.active_definition()
         if definition is None:
             return None, None
-        self.sync_mappings(definition)
         config = self._deps.deserialize_convergence_config(
             definition.parameters.get("configuration", {})
         )
@@ -385,7 +339,9 @@ class SweepConvergenceController(WorkflowJobController):
         whatever else the form adds or leaves out and whatever its job-name
         prefix; any other row reads ``ready``, labelled with the form's
         prefix, which names only the jobs created from then on. With no rows
-        in the form, the definition's values are the rows.
+        in the form, the definition's values are the rows. A running or
+        completed row carries the parameters its job ran with, from the
+        definition's configuration.
         """
 
         document = self._context.document()
@@ -419,6 +375,7 @@ class SweepConvergenceController(WorkflowJobController):
                 max_stress=self._deps.max_stress_for_job(job.id),
                 job_id=job.id,
                 job_label=job.label,
+                parameters=(sweep_point_params(config, key) if job.status in _RAN_STATES else None),
             )
         return states
 
@@ -455,8 +412,9 @@ class SweepConvergenceController(WorkflowJobController):
         nothing). The points expand on the sweep's cell as
         ``repair_supercell_asset_if_needed`` would leave it, without changing
         it: the repair itself waits until the submission is accepted
-        (:meth:`rows_written`). Changes nothing beyond the mapping sync every
-        read runs.
+        (:meth:`rows_written`). A new job is named with the form's job-name
+        prefix, which may differ from the sweep's name once a row has run.
+        Changes nothing.
         """
 
         document = self._context.document()
@@ -473,6 +431,7 @@ class SweepConvergenceController(WorkflowJobController):
             return None
         swept = set(self.config_keys(config))
         wanted = [key for raw in keys if (key := self.normalize(raw)) in swept]
+        config = replace(config, name_prefix=self.job_prefix(config))
         specs = expand_convergence_jobs(structure=structure_to_spec(structure), config=config).jobs
         desired = {self.job_name(config.name_prefix, key): key for key in wanted}
         rows = [
@@ -517,9 +476,9 @@ class SweepConvergenceController(WorkflowJobController):
         still queued or running. A row's queued or running job is cancelled
         only when that row is going ahead, before its files or job records
         change. A row whose job and files are
-        dealt with leaves the page and every equivalent definition
-        (:meth:`remove_key_from_equivalent_definitions`); a row whose files
-        cannot be updated stays, with a warning. Without a project the rows
+        dealt with leaves the page and the sweep on show; a cutoff sweep left
+        with no row is deleted and leaves the stage's sweep list. A row whose
+        files cannot be updated stays, with a warning. Without a project the rows
         just leave the page.
         """
 
@@ -567,8 +526,8 @@ class SweepConvergenceController(WorkflowJobController):
         removed: list[Any] = []
         for item in outcome.cleaned:
             key, definition = item.key
-            if definition is not None:
-                self.remove_key_from_equivalent_definitions(definition, key)
+            if definition is not None and self.remove_key_from_definition(definition, key):
+                drop_convergence_sweep(document, self.stage, definition.id)
             removed.append(key)
 
         if removed:
@@ -585,11 +544,10 @@ class SweepConvergenceController(WorkflowJobController):
         Its directory is ``<definition output>/<job label>``, named after the
         key's job or, without one, after the label the sweep would give it;
         archived files stay under the definition's output directory. ``key`` is
-        ``(key, definition)``, so the key can be dropped from the definitions
+        ``(key, definition)``, so the key can be dropped from the definition
         once its files are dealt with.
         """
 
-        document = self._context.document()
         cleanup = self._context.job_file_cleanup
         definition, config = self.definition_for_sweep_key(key)
         job = self.job_for_sweep_key(definition, key) if definition is not None else None
@@ -606,48 +564,13 @@ class SweepConvergenceController(WorkflowJobController):
             else None
         )
         job_dir = output_root / job_label if output_root is not None and job_label else None
-        # The key leaves every equivalent definition with this item, so a job one of
-        # them still binds (a reconfigured sweep's earlier run) gives up the folder too.
-        releases = (
-            frozenset(
-                other.id
-                for equivalent in self.definitions()
-                if sweep_definition_context_matches(document, equivalent, definition)
-                and (other := self.job_for_sweep_key(equivalent, key)) is not None
-            )
-            if document is not None and definition is not None
-            else frozenset()
-        )
         return JobCleanupItem(
             label=job_label or self.key_codec.describe(key),
             jobs=(job,) if job is not None else (),
             directory=job_dir if cleanup.directory_on_disk(job_dir) else None,
             archive_root=output_root,
             key=(key, definition),
-            releases=releases,
         )
-
-    def remove_key_from_equivalent_definitions(
-        self, source_definition: CalculationDefinition, key: Any
-    ) -> None:
-        """Drop ``key`` from ``source_definition`` and every definition sharing its context.
-
-        A definition without an input structure or an output directory has no
-        context to share, so only it loses the key.
-        """
-
-        document = self._context.document()
-        if document is None:
-            return
-        if (
-            not source_definition.input_structure_ids
-            or self._context.definition_output_directory(source_definition) is None
-        ):
-            self.remove_key_from_definition(source_definition, key)
-            return
-        for definition in self.definitions():
-            if sweep_definition_context_matches(document, definition, source_definition):
-                self.remove_key_from_definition(definition, key)
 
     def _prompt_removal_file_disposition(
         self, key: Any, directory: Path, *, include_apply_all: bool
@@ -707,6 +630,17 @@ class SweepConvergenceController(WorkflowJobController):
                 return name_prefix, keys
 
         return self.default_name_prefix, ()
+
+    def job_prefix(self, config: ConvergenceConfig) -> str:
+        """Return the prefix new jobs of the sweep ``config`` stores are named with.
+
+        The form's job-name prefix while the form lists rows, else the sweep's
+        name. Once a row has run, an edited prefix names only the jobs created
+        from then on; the sweep keeps its name.
+        """
+
+        form_prefix, form_keys = self.form_snapshot()
+        return form_prefix if form_keys else config.name_prefix
 
     # --- examine and adopt ---
 
@@ -838,7 +772,11 @@ class SweepConvergenceController(WorkflowJobController):
         definition_cell_id = None
         if definition is not None and definition.input_structure_ids:
             definition_cell_id = str(definition.input_structure_ids[0])
-        xc_functional = self.definition_xc_functional(definition)
+        completed = [
+            point for point, state in self.build_states().items() if state.status == "completed"
+        ]
+        # The functional of the rows the examiner showed; every row when none has finished.
+        xc_functional = self.definition_xc_functional(definition, keys=completed or None)
         if not self.confirm_adopted_xc_functional(xc_functional):
             return
         host_id = document.project.host_structure_id
@@ -863,8 +801,15 @@ class SweepConvergenceController(WorkflowJobController):
         self._context.persist_ui_state(failure_message=self.snapshot_persist_failure_message)
         self._context.status_message(status)
 
-    def definition_xc_functional(self, definition: CalculationDefinition | None) -> str | None:
-        """Return the one functional a convergence definition's sweep ran with."""
+    def definition_xc_functional(
+        self, definition: CalculationDefinition | None, *, keys: Sequence[Any] | None = None
+    ) -> str | None:
+        """Return the one functional a convergence definition's sweep ran with.
+
+        Over the points ``keys`` names (the completed rows the examiner showed),
+        or every point when ``keys`` is ``None``: rows run before a change of
+        project functional keep the one they ran with, so a sweep may hold two.
+        """
 
         if definition is None:
             return None
@@ -873,6 +818,12 @@ class SweepConvergenceController(WorkflowJobController):
         )
         if config is None:
             return None
+        if keys is not None:
+            wanted = {self.normalize(key) for key in keys}
+            config = replace(
+                config,
+                sweep_values=tuple(key for key in self.config_keys(config) if key in wanted),
+            )
         return convergence_config_xc_functional(config)
 
     def confirm_adopted_xc_functional(self, xc_functional: str | None) -> bool:
@@ -913,18 +864,23 @@ class SweepConvergenceController(WorkflowJobController):
         simulation_cell_mode: str,
         supercell_source_workflow: str | None,
     ) -> CalculationDefinition:
-        """Register a new definition for a configuration :meth:`configure` accepted.
+        """Register a new sweep definition for a configuration :meth:`configure` stores.
 
-        Returns the definition :meth:`configure` makes active.
+        Returns the new definition, which :meth:`configure` makes active.
         """
 
         raise NotImplementedError
 
     def configure(self, config: ConvergenceConfig) -> None:
-        """Store ``config``, accepted in the widget's Configure dialog, as the active sweep.
+        """Store ``config``, sent by the page's Run, in the sweep on show.
 
         It is checked by expanding it on the sweep's resolved cell; no job is
-        created and no input is written until the sweep is submitted.
+        created and no input is written until the sweep is submitted. The sweep
+        on show is updated in place and keeps its job bindings
+        (:meth:`updated_config`). A new sweep is registered, named after the
+        form's prefix made unique on the page, and shown, when the stage has
+        none, when the one on show was written before job mappings, or when its
+        cell changed after it ran; the earlier one stays listed.
         """
 
         document = self._context.document()
@@ -949,7 +905,6 @@ class SweepConvergenceController(WorkflowJobController):
             return
 
         input_structure_id = structure.id
-        parameters = serialize_convergence_config(config)
         output_directory = document.project_root / "files" / self.output_folder
         simulation_cell_mode = resolution.normalized_selection.mode
         supercell_source_workflow = (
@@ -957,45 +912,217 @@ class SweepConvergenceController(WorkflowJobController):
             if resolution.source_workflow_stage is not None
             else None
         )
-        count = len(config.sweep_values)
 
-        # The active definition is always reused when the configuration is
-        # unchanged; a sweep that reuses matching definitions looks at the
-        # others as well.
-        active = self.active_definition()
-        definition = matching_sweep_definition(
+        shown, stored = self.active_config()
+        same_cell = shown is not None and sweep_definition_has_context(
             document,
-            (active, *self.definitions()) if self.reuse_matching_definition else (active,),
-            parameters=parameters,
+            shown,
             input_structure_id=input_structure_id,
             output_directory=output_directory,
             simulation_cell_mode=simulation_cell_mode,
             supercell_source_workflow=supercell_source_workflow,
         )
-        if definition is not None:
-            self.sync_mappings(definition)
-            status = (
-                f"Using existing {self.job_noun} setup with {plural(count, f'{self.job_noun} job')}"
-            )
-        else:
-            definition = self.register_configured_definition(
+        mapped = shown is not None and isinstance(shown.parameters.get(self.mapping_name), dict)
+        ran = shown is not None and stored is not None and self.holds_job(shown, stored)
+        if shown is None or stored is None or not mapped or (ran and not same_cell):
+            if ran and not same_cell:
+                # A new sweep on another cell starts from the page's defaults and the
+                # rows' own values, not from what the old sweep's rows ran with.
+                config = self._view.build_config(ran_with=False) or config
+            definition = self.register_sweep(
                 document,
+                config,
                 input_structure_id=input_structure_id,
-                parameters=parameters,
                 output_directory=output_directory,
                 simulation_cell_mode=simulation_cell_mode,
                 supercell_source_workflow=supercell_source_workflow,
             )
+            status = None
+        else:
+            definition = shown
+            parameters = serialize_convergence_config(self.updated_config(shown, stored, config))
+            if same_cell and to_jsonable(parameters) == to_jsonable(
+                shown.parameters.get("configuration")
+            ):
+                count = len(parameters.get("sweep_values", []))
+                status = (
+                    f"Using existing {self.job_noun} setup with "
+                    f"{plural(count, f'{self.job_noun} job')}"
+                )
+            else:
+                # Nothing has run on the sweep when its cell differs, so it moves.
+                update_convergence_sweep(
+                    document,
+                    shown,
+                    configuration=parameters,
+                    cell=None
+                    if same_cell
+                    else (
+                        input_structure_id,
+                        output_directory,
+                        simulation_cell_mode,
+                        supercell_source_workflow,
+                    ),
+                )
+                status = None
+            add_convergence_sweep(document, self.stage, shown.id)
+        document.ui_state[self.active_key] = str(definition.id)
+        stored = self._deps.deserialize_convergence_config(
+            definition.parameters.get("configuration", {})
+        )
+        count = len(stored.sweep_values) if stored is not None else len(config.sweep_values)
+        if status is None:
             status = (
                 f"Configured {count} {self.job_noun} jobs; "
                 "input files will be generated on submission"
             )
-        document.ui_state[self.active_key] = str(definition.id)
 
         self._deps.refresh_jobs_table()
         self.refresh_view()
         self._deps.refresh_journal_view()
         self._context.status_message(status)
+
+    def row_definitions(self) -> list[CalculationDefinition]:
+        """Return the definitions whose jobs for a row are that row's own.
+
+        Every definition of the stage but the other sweeps the stage lists: their
+        jobs are another sweep's, so a new job never takes their folder.
+        """
+
+        document = self._context.document()
+        active = self.active_definition()
+        if document is None:
+            return []
+        others = set(convergence_sweep_ids(document, self.stage)) - (
+            {active.id} if active is not None else set()
+        )
+        return [definition for definition in self.definitions() if definition.id not in others]
+
+    def holds_job(self, definition: CalculationDefinition, config: ConvergenceConfig) -> bool:
+        """Return whether any of ``definition``'s rows has a job, whatever its state."""
+
+        return any(
+            self.job_for_sweep_key(definition, key) is not None for key in self.config_keys(config)
+        )
+
+    def other_sweep_names(self, definition_id: UUID | None) -> list[str]:
+        """Return the names of the stage's listed sweeps other than ``definition_id``."""
+
+        document = self._context.document()
+        if document is None:
+            return []
+        return [
+            name
+            for other, name in sweep_names(document, self.stage).items()
+            if other != definition_id
+        ]
+
+    def register_sweep(
+        self,
+        document: ProjectDocument,
+        config: ConvergenceConfig,
+        *,
+        input_structure_id: UUID,
+        output_directory: Path,
+        simulation_cell_mode: str,
+        supercell_source_workflow: str | None,
+    ) -> CalculationDefinition:
+        """Register ``config`` as a new sweep of the stage and list it.
+
+        Its name is the form's prefix made unique on the page
+        (:func:`~mufinder.services.convergence_sweeps.unique_sweep_name`); the
+        page's prefix field shows the name when it had to change.
+        """
+
+        name = unique_sweep_name(config.name_prefix, self.other_sweep_names(None))
+        definition = self.register_configured_definition(
+            document,
+            input_structure_id=input_structure_id,
+            parameters=serialize_convergence_config(replace(config, name_prefix=name)),
+            output_directory=output_directory,
+            simulation_cell_mode=simulation_cell_mode,
+            supercell_source_workflow=supercell_source_workflow,
+        )
+        add_convergence_sweep(document, self.stage, definition.id)
+        if name != config.name_prefix:
+            self._view.set_name_prefix(name)
+        return definition
+
+    def updated_config(
+        self,
+        definition: CalculationDefinition,
+        stored: ConvergenceConfig,
+        config: ConvergenceConfig,
+    ) -> ConvergenceConfig:
+        """Return the configuration ``definition`` stores after a Run sent ``config``.
+
+        Its rows are the page's, with each running or completed row's own values
+        kept as its job ran with them, whatever the page's defaults or shared
+        parameters say now; the other rows take the page's. Every value is
+        written as the shared parameters and override groups say. A running or
+        completed row the page no longer lists is kept. While no row has a job
+        the sweep takes the page's prefix as its name, made unique on the page
+        (the page's field shows it when it had to change); after that the sweep
+        keeps its name.
+        """
+
+        ran_with = {
+            key: sweep_point_params(stored, key)
+            for key in self.config_keys(stored)
+            if (job := self.job_for_sweep_key(definition, key)) is not None
+            and job.status in _RAN_STATES
+        }
+        keys = list(self.config_keys(config))
+        keys += [key for key in ran_with if key not in keys]
+        effective = {key: ran_with.get(key) or sweep_point_params(config, key) for key in keys}
+        shared = shared_sweep_params(
+            list(effective.values()), defaults=config.shared_params, workflow_stage=self.stage
+        )
+        if self.holds_job(definition, stored):
+            name = stored.name_prefix
+        else:
+            name = unique_sweep_name(config.name_prefix, self.other_sweep_names(definition.id))
+            if name != config.name_prefix:
+                self._view.set_name_prefix(name)
+        return replace(
+            config,
+            sweep_values=tuple(keys),
+            shared_params=shared,
+            overrides=group_sweep_overrides(keys, effective, shared),
+            name_prefix=name,
+        )
+
+    def write_held_records(self) -> None:
+        """Record the sweep on show as configured when it is not recorded as it is.
+
+        Called once a submission is accepted. A "Configured …" record, rebuilt
+        from the definition as it is now, is written when this definition's last
+        ``configure_*`` record holds another configuration or another cell: a Run
+        that changed the sweep reads as configured, one that changed nothing adds
+        no record.
+        """
+
+        self._held_records = []
+        document = self._context.document()
+        definition = self.active_definition()
+        if document is None or definition is None:
+            return
+        last = next(
+            (
+                record
+                for record in reversed(document.provenance)
+                if record.action.startswith("configure")
+                and definition.id in record.output_entity_ids
+            ),
+            None,
+        )
+        if last is not None and _records_sweep(last, definition):
+            return
+        record = self.configuration_record(definition)
+        if record is not None:
+            self._context.project_service.append_provenance(
+                document, replace(record, timestamp=datetime.now(UTC))
+            )
 
     # --- simulation cell ---
 

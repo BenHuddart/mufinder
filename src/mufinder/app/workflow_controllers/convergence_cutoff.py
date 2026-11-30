@@ -101,7 +101,6 @@ class ConvergenceCutoffController(SweepConvergenceController):
     output_folder = "convergence_cutoff"
     job_noun = "cutoff"
     generated_jobs_name = "convergence"
-    reuse_matching_definition = True
     row_noun = "cutoff"
     removed_entry_noun = ("convergence cutoff entry", "convergence cutoff entries")
 
@@ -118,9 +117,9 @@ class ConvergenceCutoffController(SweepConvergenceController):
         simulation_cell_mode: str,
         supercell_source_workflow: str | None,
     ) -> CalculationDefinition:
-        """Register a new cutoff sweep definition; return the newest cutoff definition."""
+        """Register a new cutoff sweep definition and return it."""
 
-        self._context.project_service.register_convergence_cutoff_definition(
+        return self._context.project_service.register_convergence_cutoff_definition(
             document,
             input_structure_id=input_structure_id,
             parameters=parameters,
@@ -129,14 +128,6 @@ class ConvergenceCutoffController(SweepConvergenceController):
             supercell_source_workflow=supercell_source_workflow,
             # Its "Configured …" record waits for an accepted submission.
             hold_record=self._held_records.append,
-        )
-        return max(
-            (
-                definition
-                for definition in document.calculations.values()
-                if definition.workflow_stage == self.stage
-            ),
-            key=lambda definition: definition.created_at,
         )
 
     def mapping_key(self, key: float) -> str:
@@ -147,25 +138,6 @@ class ConvergenceCutoffController(SweepConvergenceController):
             return float(raw)  # type: ignore[arg-type]
         except (TypeError, ValueError):
             return None
-
-    def sweep_point_signatures(self, config: ConvergenceConfig) -> dict[float, object]:
-        """Map each cutoff to its effective parameters; the job-name prefix plays no part.
-
-        A cutoff's effective parameters are the shared parameters updated by
-        every override group listing it.
-        """
-
-        if config.sweep_parameter != self.sweep_parameter:
-            return {}
-        signatures: dict[float, object] = {}
-        for value in config.sweep_values:
-            cutoff = float(value)
-            params = dict(config.shared_params)
-            for members, override in config.overrides.items():
-                if cutoff in {float(member) for member in members}:  # type: ignore[arg-type]
-                    params.update(override)
-            signatures[cutoff] = params
-        return signatures
 
     def remove_key_from_definition(self, definition: CalculationDefinition, cutoff: float) -> bool:
         """Drop ``cutoff`` from ``definition``; return whether the definition was deleted.

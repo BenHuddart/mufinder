@@ -25,6 +25,10 @@ from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, R
 from mufinder.persistence.codec import to_jsonable
 from mufinder.services.convergence_sweeps import (
     CONVERGENCE_SWEEPS_KEY,
+    add_convergence_sweep,
+    drop_convergence_sweep,
+    sweep_names,
+    unique_sweep_name,
     convergence_sweep_ids,
     cutoff_job_by_label,
     kpoint_job_by_label,
@@ -177,15 +181,22 @@ def _without_list(state: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in state.items() if key != CONVERGENCE_SWEEPS_KEY}
 
 
-def _open(project: _Project) -> ProjectDocument:
+def _open(
+    project: _Project,
+    *,
+    carried: dict[UUID, dict[str, Job]] | None = None,
+    renamed: dict[UUID, str] | None = None,
+) -> ProjectDocument:
     """Save ``project`` as built, reopen it, and check what every settled project holds.
 
-    Opening changes nothing in memory but ``ui_state["convergence_sweeps"]``.
-    The next save rewrites no file but ``state.json``, which gains only that key,
-    and the manifest's save time: every definition, job, run, result and
-    structure file, the Journal and the job files are byte-identical. Settling
-    again changes nothing, and saving and reopening round-trips with nothing left
-    to write.
+    Opening changes nothing in memory but ``ui_state["convergence_sweeps"]`` and
+    exactly what ``carried`` and ``renamed`` say: the bindings the sweep on show
+    gains (its page used to copy them in on every read) and the further sweeps
+    renamed. Nothing is written by the load itself. The next save rewrites no file
+    but ``state.json``, which gains only the list, the manifest's save time and the
+    definitions changed: every other definition, job, run, result and structure
+    file, the Journal and the job files are byte-identical. Settling again changes
+    nothing, and saving and reopening round-trips with nothing left to write.
     """
 
     service, document = project.service, project.document
@@ -193,14 +204,26 @@ def _open(project: _Project) -> ProjectDocument:
     root = document.project_root
     on_disk = project_files(root)
     saved = copy.deepcopy(_model(document))
+    expected = copy.deepcopy(saved)
+    changed = set(carried or {}) | set(renamed or {})
+    for definition_id, bindings in (carried or {}).items():
+        definition = expected["calculations"][str(definition_id)]
+        mapping = _STAGE[WorkflowStage(definition["workflow_stage"])]["mapping"]
+        added = {key: str(job.id) for key, job in bindings.items()}
+        assert not set(added) & set(definition["parameters"][mapping]), "only adds"
+        definition["parameters"][mapping].update(added)
+    for definition_id, name in (renamed or {}).items():
+        expected["calculations"][str(definition_id)]["parameters"]["configuration"][
+            "name_prefix"
+        ] = name
 
     loaded = service.load_project(root)
 
     assert project_files(root) == on_disk
     model = _model(loaded)
-    assert _without_list(model["ui_state"]) == _without_list(saved["ui_state"])
+    assert _without_list(model["ui_state"]) == _without_list(expected["ui_state"])
     assert {k: v for k, v in model.items() if k != "ui_state"} == {
-        k: v for k, v in saved.items() if k != "ui_state"
+        k: v for k, v in expected.items() if k != "ui_state"
     }
     if CONVERGENCE_SWEEPS_KEY in saved["ui_state"]:
         assert CONVERGENCE_SWEEPS_KEY in model["ui_state"]
@@ -208,6 +231,7 @@ def _open(project: _Project) -> ProjectDocument:
     service.save_project(loaded)
     written = project_files(root)
     assert written.keys() == on_disk.keys()
+    changed_files = {f"entities/calculations/{definition_id}.json" for definition_id in changed}
     for path, data in on_disk.items():
         if path == "state.json":
             assert _without_list(json.loads(written[path])) == _without_list(json.loads(data))
@@ -216,17 +240,29 @@ def _open(project: _Project) -> ProjectDocument:
             before.pop("modified_at", None)
             after.pop("modified_at", None)
             assert after == before
-        else:
+        elif path not in changed_files:
             assert written[path] == data, path
 
     settled = copy.deepcopy(_model(loaded))
-    assert settle_convergence_sweeps(loaded) is False
+    assert settle_convergence_sweeps(loaded) == set()
     assert _model(loaded) == settled
 
     reopened = service.load_project(root)
     assert _model(reopened) == settled
     assert service.unsaved_changes(reopened) == UnsavedChanges.NONE
+    service.save_project(reopened)
+    assert project_files(root) == written or {
+        path for path, data in project_files(root).items() if written.get(path) != data
+    } <= {"project.json"}
     return reopened
+
+
+def _page(document: ProjectDocument, stage: WorkflowStage) -> dict[str, UUID]:
+    """The job each row of the sweep on show shows, by mapping key, as its page reads it."""
+
+    definition_id = UUID(str(document.ui_state[_STAGE[stage]["active_key"]]))
+    mapping = document.calculations[definition_id].parameters.get(_STAGE[stage]["mapping"], {})
+    return {key: UUID(job_id) for key, job_id in mapping.items() if UUID(job_id) in document.jobs}
 
 
 def _sweeps(document: ProjectDocument, stage: WorkflowStage) -> list[UUID]:
@@ -247,7 +283,7 @@ def test_a_project_with_no_convergence_definition_keeps_a_stale_list_as_it_was(
     loaded = project.service.load_project(root)
 
     assert project.service.unsaved_changes(loaded) == UnsavedChanges.NONE
-    assert settle_convergence_sweeps(loaded) is False
+    assert settle_convergence_sweeps(loaded) == set()
     project.service.save_project(loaded)
     after = project_files(root)
     assert json.loads(after["state.json"]) == json.loads(on_disk["state.json"])
@@ -286,7 +322,7 @@ def test_a_project_with_no_convergence_definition_is_left_exactly_as_it_was(
 
     assert CONVERGENCE_SWEEPS_KEY not in loaded.ui_state
     assert project.service.unsaved_changes(loaded) == UnsavedChanges.NONE
-    assert settle_convergence_sweeps(loaded) is False
+    assert settle_convergence_sweeps(loaded) == set()
     assert project_files(root) == on_disk
     assert _sweeps(_open(project), CUTOFF) == []
 
@@ -338,12 +374,15 @@ def test_older_jobless_definitions_stay_unlisted(project: _Project) -> None:
     project.sweep(CUTOFF, [300.0, 400.0], prefix="none_bound")
     project.sweep(CUTOFF, [400.0], prefix="only_shared", jobs={400.0: shared})
     project.sweep(CUTOFF, [300.0], prefix="gone", jobs={300.0: deleted})
-    project.sweep(CUTOFF, [500.0], prefix="defined", jobs={500.0: "defined"})
+    defined = project.job(CUTOFF, "defined_ecut_500", "defined")
+    project.sweep(CUTOFF, [500.0], prefix="defined", jobs={500.0: defined})
     active = project.sweep(CUTOFF, [400.0, 500.0], jobs={400.0: shared})
 
-    loaded = _open(project)
+    # The page copied the equivalent defined job into its 500 eV row; it is now bound.
+    loaded = _open(project, carried={active.id: {"500": defined}})
 
     assert _sweeps(loaded, CUTOFF) == [active.id]
+    assert _page(loaded, CUTOFF) == {"400": shared.id, "500": defined.id}
 
 
 @pytest.mark.parametrize("state", ["completed", "running", "queued"])
@@ -367,54 +406,47 @@ def test_a_result_the_page_on_show_copies_in_under_another_prefix_is_its_own(
     # The page fills a row with no job from an equivalent definition under any
     # prefix, so the older definition's result is shown there, and only there.
     value = 300.0 if stage == CUTOFF else (2, 2, 2)
-    project.sweep(stage, [value], prefix="first_try", jobs={value: "completed"})
+    job = project.job(stage, _job_label("first_try", value))
+    project.sweep(stage, [value], prefix="first_try", jobs={value: job})
     active = project.sweep(stage, [value], prefix="renamed")
 
-    loaded = _open(project)
+    loaded = _open(project, carried={active.id: {_mapping_key(value): job}})
 
     assert _sweeps(loaded, stage) == [active.id]
-    assert loaded.calculations[active.id].parameters[_STAGE[stage]["mapping"]] == {}
+    assert _page(loaded, stage) == {_mapping_key(value): job.id}
 
 
-def test_a_higher_ranked_result_under_the_same_prefix_is_the_page_on_shows(
+def test_a_row_the_sweep_on_show_binds_keeps_its_job_over_a_higher_ranked_one(
     project: _Project,
 ) -> None:
-    # Under the same prefix the page replaces a failed job with a completed one.
-    project.sweep(CUTOFF, [300.0], prefix="sweep", jobs={300.0: "completed"})
-    active = project.sweep(CUTOFF, [300.0], prefix="sweep", jobs={300.0: "failed"})
+    # An older build's page showed the completed job in place of the failed one
+    # under the same prefix. Opening the project replaces no binding, so the row
+    # shows its own failed job and the older sweep, holding a result of its own,
+    # is listed.
+    older = project.sweep(CUTOFF, [300.0], prefix="sweep", jobs={300.0: "completed"})
+    failed = project.job(CUTOFF, "sweep_ecut_300_2", "failed")
+    active = project.sweep(CUTOFF, [300.0], prefix="sweep", jobs={300.0: failed})
 
-    loaded = _open(project)
-
-    assert _sweeps(loaded, CUTOFF) == [active.id]
-
-
-def test_a_result_copied_into_a_row_the_saved_form_leaves_out_is_not_shown(
-    project: _Project,
-) -> None:
-    # The page shows only the form's rows, so the older sweep's 300 eV result is
-    # nowhere on it although the replayed copy would bind it.
-    older = project.sweep(CUTOFF, [300.0], prefix="first_try", jobs={300.0: "completed"})
-    active = project.sweep(CUTOFF, [300.0, 400.0], prefix="renamed")
-    project.document.ui_state["convergence_form"] = {
-        "name_prefix": "renamed",
-        "cutoff_energies": [400.0],
-    }
-
-    loaded = _open(project)
+    loaded = _open(project, renamed={older.id: "sweep 2"})
 
     assert _sweeps(loaded, CUTOFF) == [active.id, older.id]
+    assert _page(loaded, CUTOFF) == {"300": failed.id}
 
 
-def test_a_row_the_saved_form_configures_is_shown(project: _Project) -> None:
-    project.sweep(CUTOFF, [300.0], prefix="first_try", jobs={300.0: "completed"})
+def test_a_row_the_saved_form_leaves_out_still_gains_the_binding_its_page_copied(
+    project: _Project,
+) -> None:
+    # The old page copied bindings for every row the definition sweeps, whatever
+    # the form showed; a row added back to the form shows the job.
+    job = project.job(CUTOFF, "first_try_ecut_300")
+    project.sweep(CUTOFF, [300.0], prefix="first_try", jobs={300.0: job})
     active = project.sweep(CUTOFF, [300.0, 400.0], prefix="renamed")
     project.document.ui_state["convergence_form"] = {
         "name_prefix": "renamed",
         "cutoff_energies": [400.0],
-        "cutoff_parameter_rows": [{"cutoff": 300.0, "params": {}}],
     }
 
-    loaded = _open(project)
+    loaded = _open(project, carried={active.id: {"300": job}})
 
     assert _sweeps(loaded, CUTOFF) == [active.id]
 
@@ -461,12 +493,14 @@ def test_an_older_definition_with_its_own_result_on_another_cell_is_a_further_sw
     )
     active = project.sweep(KPOINT, [(2, 2, 2)], prefix="kpoint_convergence", cell=supercell.id)
 
-    loaded = _open(project)
+    # Another cell: nothing is copied; the older sweep's name is taken, so it is numbered.
+    loaded = _open(project, renamed={older.id: "kpoint_convergence 2"})
 
     assert _sweeps(loaded, KPOINT) == [active.id, older.id]
+    assert _page(loaded, KPOINT) == {}
 
 
-def test_an_older_definition_with_its_own_result_and_other_parameters_keeps_its_name(
+def test_an_older_definition_with_its_own_result_and_other_parameters_is_numbered(
     project: _Project,
 ) -> None:
     older = project.sweep(
@@ -478,12 +512,12 @@ def test_an_older_definition_with_its_own_result_and_other_parameters_keeps_its_
     )
     active = project.sweep(CUTOFF, [300.0, 400.0], prefix="cutoff_convergence")
 
-    loaded = _open(project)
+    loaded = _open(project, renamed={older.id: "cutoff_convergence 2"})
 
     assert _sweeps(loaded, CUTOFF) == [active.id, older.id]
-    for definition in (older, active):
-        configuration = loaded.calculations[definition.id].parameters["configuration"]
-        assert configuration["name_prefix"] == "cutoff_convergence"
+    # Other parameters: the page copied nothing. The older sweep's job keeps its label.
+    assert _page(loaded, CUTOFF) == {}
+    assert [job.label for job in loaded.jobs.values()] == ["cutoff_convergence_ecut_300"]
 
 
 def test_further_sweeps_follow_the_first_oldest_first(project: _Project) -> None:
@@ -501,12 +535,15 @@ def test_further_sweeps_follow_the_first_oldest_first(project: _Project) -> None
 def test_an_older_definition_whose_own_jobs_did_not_finish_stays_unlisted(
     project: _Project, state: str
 ) -> None:
-    project.sweep(CUTOFF, [300.0], prefix="first_try", jobs={300.0: state})
+    job = project.job(CUTOFF, "first_try_ecut_300", state)
+    project.sweep(CUTOFF, [300.0], prefix="first_try", jobs={300.0: job})
     active = project.sweep(CUTOFF, [300.0], prefix="cutoff_convergence")
 
-    loaded = _open(project)
+    # The page showed the job in the equivalent row, so the row keeps showing it.
+    loaded = _open(project, carried={active.id: {"300": job}})
 
     assert _sweeps(loaded, CUTOFF) == [active.id]
+    assert _page(loaded, CUTOFF) == {"300": job.id}
 
 
 def test_a_job_two_older_configurations_share_counts_for_the_newer_only(
@@ -628,13 +665,35 @@ def test_a_legacy_label_counts_the_newest_job_with_it(project: _Project) -> None
     assert _sweeps(loaded, CUTOFF) == [active.id]
 
 
-def test_duplicate_names_are_listed_as_they_are(project: _Project) -> None:
+def test_duplicate_names_are_numbered_ignoring_case(project: _Project) -> None:
     older = project.sweep(CUTOFF, [300.0], prefix="sweep", jobs={300.0: "completed"})
     active = project.sweep(CUTOFF, [300.0], prefix="Sweep", jobs={300.0: "completed"})
 
-    loaded = _open(project)
+    loaded = _open(project, renamed={older.id: "sweep 2"})
 
     assert _sweeps(loaded, CUTOFF) == [active.id, older.id]
+
+
+def test_a_number_already_taken_as_a_job_name_is_skipped(project: _Project) -> None:
+    # "Sweep_2" and "Sweep 2" name the same jobs, so the duplicate becomes "Sweep 3".
+    taken = project.sweep(CUTOFF, [300.0], prefix="Sweep_2", jobs={300.0: "completed"})
+    older = project.sweep(CUTOFF, [300.0], prefix="Sweep", jobs={300.0: "completed"})
+    active = project.sweep(CUTOFF, [300.0], prefix="Sweep", jobs={300.0: "completed"})
+
+    loaded = _open(project, renamed={older.id: "Sweep 3"})
+
+    assert _sweeps(loaded, CUTOFF) == [active.id, taken.id, older.id]
+
+
+def test_a_legacy_duplicate_keeps_the_name_its_jobs_are_found_by(project: _Project) -> None:
+    older = project.sweep(
+        KPOINT, [(2, 2, 2)], prefix="kpoint", jobs={(2, 2, 2): "completed"}, legacy=True
+    )
+    active = project.sweep(KPOINT, [(2, 2, 2)], prefix="Kpoint", jobs={(2, 2, 2): "completed"})
+
+    loaded = _open(project)
+
+    assert _sweeps(loaded, KPOINT) == [active.id, older.id]
 
 
 def test_examiner_states_and_overview_snapshots_are_untouched(project: _Project) -> None:
@@ -678,7 +737,8 @@ def test_kpoint_form_generation_fields_are_untouched(project: _Project) -> None:
 
 
 def test_a_stored_list_naming_the_sweep_on_show_keeps_its_order(project: _Project) -> None:
-    first = project.sweep(CUTOFF, [300.0], prefix="a", jobs={300.0: "completed"})
+    job = project.job(CUTOFF, "a_ecut_300")
+    first = project.sweep(CUTOFF, [300.0], prefix="a", jobs={300.0: job})
     jobless = project.sweep(CUTOFF, [300.0], prefix="b")
     shown = project.sweep(CUTOFF, [300.0], prefix="c")
     project.document.ui_state[CONVERGENCE_SWEEPS_KEY] = {
@@ -691,8 +751,10 @@ def test_a_stored_list_naming_the_sweep_on_show_keeps_its_order(project: _Projec
         ]
     }
 
+    # The list was kept by a build that binds its own jobs: its sweeps lend none.
     loaded = _open(project)
 
+    assert _page(loaded, CUTOFF) == {}
     assert loaded.ui_state[CONVERGENCE_SWEEPS_KEY]["convergence_cutoff"] == [
         str(jobless.id),
         str(shown.id),
@@ -713,7 +775,7 @@ def test_a_list_an_older_build_left_behind_is_derived_again(project: _Project) -
         str(first.id),
     ]
 
-    loaded = _open(project)
+    loaded = _open(project, renamed={second.id: "b 2"})
 
     assert _sweeps(loaded, CUTOFF) == [newer.id, first.id, second.id]
 
@@ -822,25 +884,6 @@ def test_a_failure_half_way_through_the_step_leaves_no_partial_list(
     assert project.service.unsaved_changes(loaded) == UnsavedChanges.NONE
 
 
-def test_a_cutoff_the_form_restores_to_eight_figures_matches_only_that_value(
-    project: _Project,
-) -> None:
-    # The page reads 300.123456789 back as 300.12346, which the active definition
-    # does not sweep, so the job copied onto 300.123456789 is not on the page.
-    older = project.sweep(
-        CUTOFF, [300.123456789], prefix="first_try", jobs={300.123456789: "completed"}
-    )
-    active = project.sweep(CUTOFF, [300.123456789, 400.0], prefix="renamed")
-    project.document.ui_state["convergence_form"] = {
-        "name_prefix": "renamed",
-        "cutoff_energies": [300.123456789, 400.0],
-    }
-
-    loaded = _open(project)
-
-    assert _sweeps(loaded, CUTOFF) == [active.id, older.id]
-
-
 def test_reading_the_list_does_not_order_the_definitions(project: _Project) -> None:
     older = project.sweep(CUTOFF, [300.0], prefix="old", jobs={300.0: "completed"})
     newer = project.sweep(CUTOFF, [300.0], jobs={300.0: "completed"})
@@ -850,3 +893,90 @@ def test_reading_the_list_does_not_order_the_definitions(project: _Project) -> N
     older.created_at = older.created_at.replace(tzinfo=None)
 
     assert _sweeps(project.document, CUTOFF) == [newer.id, older.id]
+
+
+# --- names and the list within a session ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "taken", "unique"),
+    [
+        ("Sweep", [], "Sweep"),
+        ("Sweep", ["sweep"], "Sweep 2"),
+        ("Sweep", ["sweep", "Sweep 2"], "Sweep 3"),
+        ("Sweep", ["Sweep", "Sweep_2"], "Sweep 3"),
+        ("Sweep 2", ["Sweep_2"], "Sweep 2 2"),
+        ("cutoff convergence", ["cutoff_convergence"], "cutoff convergence 2"),
+        ("a", ["b", "c"], "a"),
+    ],
+)
+def test_unique_sweep_names_match_on_the_text_and_the_job_name_ignoring_case(
+    name: str, taken: list[str], unique: str
+) -> None:
+    assert unique_sweep_name(name, taken) == unique
+
+
+def test_sweeps_join_and_leave_the_list_within_a_session(project: _Project) -> None:
+    first = project.sweep(CUTOFF, [300.0], prefix="a")
+    second = project.sweep(CUTOFF, [300.0], prefix="b")
+    document = project.document
+
+    add_convergence_sweep(document, CUTOFF, first.id)
+    add_convergence_sweep(document, CUTOFF, second.id)
+    add_convergence_sweep(document, CUTOFF, first.id)
+
+    assert _sweeps(document, CUTOFF) == [first.id, second.id]
+    assert sweep_names(document, CUTOFF) == {first.id: "a", second.id: "b"}
+
+    drop_convergence_sweep(document, CUTOFF, first.id)
+    drop_convergence_sweep(document, KPOINT, second.id)
+
+    assert _sweeps(document, CUTOFF) == [second.id]
+    assert CONVERGENCE_SWEEPS_KEY in document.ui_state
+
+
+# --- review fixes -----------------------------------------------------------------
+
+
+def test_a_copied_binding_naming_no_job_is_not_carried(project: _Project) -> None:
+    older = project.sweep(CUTOFF, [300.0, 400.0, 500.0], prefix="cutoff")
+    older.parameters["job_ids_by_cutoff"] = {"300": "not-a-uuid", "400": str(uuid4())}
+    job = project.job(CUTOFF, "cutoff_ecut_500")
+    older.parameters["job_ids_by_cutoff"]["500"] = str(job.id)
+    active = project.sweep(CUTOFF, [300.0, 400.0, 500.0], prefix="cutoff")
+
+    loaded = _open(project, carried={active.id: {"500": job}})
+
+    assert _sweeps(loaded, CUTOFF) == [active.id]
+    assert _page(loaded, CUTOFF) == {"500": job.id}
+
+
+def test_a_sweep_this_build_listed_gains_no_job_from_another_listed_sweep(
+    project: _Project,
+) -> None:
+    # A sweep started on the same cell as an earlier one (after a cell change and
+    # back) keeps its rows ready across a reopen.
+    first = project.sweep(CUTOFF, [300.0], prefix="sweep", jobs={300.0: "completed"})
+    started = project.sweep(CUTOFF, [300.0], prefix="sweep 2")
+    project.document.ui_state[CONVERGENCE_SWEEPS_KEY] = {
+        "convergence_cutoff": [str(first.id), str(started.id)]
+    }
+
+    loaded = _open(project)
+
+    assert _page(loaded, CUTOFF) == {}
+    assert _sweeps(loaded, CUTOFF) == [first.id, started.id]
+
+
+def test_duplicate_names_in_a_kept_list_are_numbered_the_sweep_on_show_keeping_its(
+    project: _Project,
+) -> None:
+    other = project.sweep(CUTOFF, [300.0], prefix="Sweep", jobs={300.0: "completed"})
+    shown = project.sweep(CUTOFF, [400.0], prefix="sweep", jobs={400.0: "completed"})
+    project.document.ui_state[CONVERGENCE_SWEEPS_KEY] = {
+        "convergence_cutoff": [str(other.id), str(shown.id)]
+    }
+
+    loaded = _open(project, renamed={other.id: "Sweep 2"})
+
+    assert _sweeps(loaded, CUTOFF) == [other.id, shown.id]

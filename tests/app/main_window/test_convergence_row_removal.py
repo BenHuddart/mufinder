@@ -368,7 +368,7 @@ def test_several_running_rows_are_cancelled_only_when_their_removal_goes_ahead(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_equivalent_older_definitions_lose_the_removed_row_too(
+def test_removing_a_row_leaves_older_definitions_as_they_were(
     main_window, tmp_path, kind: str
 ) -> None:
     page, jobs = _finished_page(main_window, tmp_path, kind)
@@ -392,17 +392,20 @@ def test_equivalent_older_definitions_lose_the_removed_row_too(
     older.parameters[controller.mapping_name][controller.mapping_key(first)] = str(earlier_job.id)
     document.calculations[older.id] = older
 
+    saved = copy.deepcopy(older.parameters)
+
     click_remove(page, first)
 
-    for definition in (active, older):
-        assert controller.mapping_key(first) not in definition.parameters[controller.mapping_name]
-        values = [
-            controller.key_codec.coerce(raw)
-            for raw in definition.parameters["configuration"]["sweep_values"]
-        ]
-        assert values == rest
+    assert controller.mapping_key(first) not in active.parameters[controller.mapping_name]
+    values = [
+        controller.key_codec.coerce(raw)
+        for raw in active.parameters["configuration"]["sweep_values"]
+    ]
+    assert values == rest
     assert jobs[first].id not in document.jobs
-    # The earlier run is no longer the row's, but it stays in the project.
+    # Only the sweep on show loses the row: an older definition keeps its configuration
+    # and its binding, and the earlier run stays in the project.
+    assert older.parameters == saved
     assert earlier_job.id in document.jobs
 
 

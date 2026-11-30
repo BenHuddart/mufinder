@@ -8,18 +8,23 @@ written before job mappings, the jobs its labels find
 (:func:`cutoff_job_by_label`, :func:`kpoint_job_by_label`). Each stage lists its
 sweeps, by definition id, in ``ui_state["convergence_sweeps"]``; the sweep on show
 is the one the stage's ``active_convergence_*_definition_id`` key names, as it
-always was.
+always was. The sweep pages keep the list current as they register and delete
+sweeps (:func:`add_convergence_sweep`, :func:`drop_convergence_sweep`); sweep names
+are made unique on a page with :func:`unique_sweep_name`.
 
-:func:`settle_convergence_sweeps` runs when a project loads. It reads the
-definitions and jobs and writes that one ``ui_state`` key, nothing else.
+:func:`settle_convergence_sweeps` runs when a project loads. It settles the list
+and carries into the sweep on show the job bindings its page used to copy in
+from equivalent definitions on every read, so a project an older build saved
+shows the same rows; it only ever adds bindings.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 import copy
 from dataclasses import dataclass
 import math
+from pathlib import Path
 from uuid import UUID
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
@@ -54,10 +59,6 @@ class _SweepStage:
     mapping_name: str
     sweep_parameter: str
     default_prefix: str
-    form_state_key: str
-    keys_state_field: str
-    rows_state_field: str
-    row_key_field: str
 
     def mapping_key(self, key: _SweepKey) -> str:
         if isinstance(key, tuple):
@@ -84,10 +85,6 @@ _STAGES = (
         mapping_name="job_ids_by_cutoff",
         sweep_parameter="cut_off_energy",
         default_prefix="cutoff_convergence",
-        form_state_key="convergence_form",
-        keys_state_field="cutoff_energies",
-        rows_state_field="cutoff_parameter_rows",
-        row_key_field="cutoff",
     ),
     _SweepStage(
         stage=WorkflowStage.CONVERGENCE_KPOINT,
@@ -95,10 +92,6 @@ _STAGES = (
         mapping_name="job_ids_by_grid",
         sweep_parameter="kpoint_mp_grid",
         default_prefix="kpoint_convergence",
-        form_state_key="kpoint_convergence_form",
-        keys_state_field="kpoint_grids",
-        rows_state_field="kpoint_parameter_rows",
-        row_key_field="grid",
     ),
 )
 
@@ -184,27 +177,126 @@ def convergence_sweep_ids(document: ProjectDocument, stage: WorkflowStage) -> li
     return [definition_id for definition_id in _ids(raw) if definition_id in by_id]
 
 
-def settle_convergence_sweeps(document: ProjectDocument) -> bool:
-    """Settle each convergence stage's sweep list in ``ui_state``; return whether it changed.
+def sweep_stage_for(stage: WorkflowStage) -> _SweepStage:
+    return next(sweep_stage for sweep_stage in _STAGES if sweep_stage.stage == stage)
+
+
+def add_convergence_sweep(
+    document: ProjectDocument, stage: WorkflowStage, definition_id: UUID
+) -> None:
+    """List ``definition_id`` as a sweep of ``stage``, last, unless it is listed already."""
+
+    lists = _stored_lists(document)
+    ids = [str(item) for item in convergence_sweep_ids(document, stage)]
+    if str(definition_id) not in ids:
+        ids.append(str(definition_id))
+    lists[stage.value] = ids
+    document.ui_state[CONVERGENCE_SWEEPS_KEY] = lists
+
+
+def drop_convergence_sweep(
+    document: ProjectDocument, stage: WorkflowStage, definition_id: UUID
+) -> None:
+    """Take ``definition_id`` out of ``stage``'s sweep list, if it is listed."""
+
+    lists = _stored_lists(document)
+    raw = lists.get(stage.value)
+    if not isinstance(raw, list) or str(definition_id) not in raw:
+        return
+    lists[stage.value] = [item for item in raw if item != str(definition_id)]
+    document.ui_state[CONVERGENCE_SWEEPS_KEY] = lists
+
+
+def sweep_names(document: ProjectDocument, stage: WorkflowStage) -> dict[UUID, str]:
+    """Return the name of each sweep ``stage`` lists: its configuration's job-name prefix."""
+
+    sweep_stage = sweep_stage_for(stage)
+    names: dict[UUID, str] = {}
+    for definition_id in convergence_sweep_ids(document, stage):
+        configuration = _parameters(document.calculations[definition_id]).get("configuration")
+        if isinstance(configuration, dict):
+            names[definition_id] = _name_prefix(sweep_stage, configuration)
+    return names
+
+
+def unique_sweep_name(name: str, taken: Iterable[str]) -> str:
+    """Return ``name``, or ``name`` with `` 2`` (`` 3``, ...) when another sweep has it.
+
+    Two names are the same when they match ignoring case, or when the job names
+    they give do (``Sweep 2`` and ``Sweep_2`` both name ``Sweep_2_...`` jobs).
+    """
+
+    spellings = set()
+    for other in taken:
+        spellings |= _spellings(other)
+    if not _spellings(name) & spellings:
+        return name
+    number = 2
+    while _spellings(f"{name} {number}") & spellings:
+        number += 1
+    return f"{name} {number}"
+
+
+def update_convergence_sweep(
+    document: ProjectDocument,
+    definition: CalculationDefinition,
+    *,
+    configuration: Mapping[str, object],
+    cell: tuple[UUID, Path, str, str | None] | None = None,
+) -> None:
+    """Write a sweep's ``configuration`` in place, keeping its job bindings.
+
+    ``cell`` (input structure, output directory, simulation-cell mode, supercell
+    source workflow) moves the sweep to another cell; the output directory is
+    stored relative to the project root, as registration stores it.
+    """
+
+    definition.parameters["configuration"] = dict(configuration)
+    if cell is None:
+        return
+    structure_id, output_directory, mode, source_workflow = cell
+    definition.input_structure_ids = [structure_id]
+    try:
+        output = str(output_directory.relative_to(document.project_root))
+    except ValueError:
+        output = str(output_directory)
+    definition.parameters["output_directory"] = output
+    definition.parameters["simulation_cell_mode"] = mode
+    definition.parameters["supercell_source_workflow"] = source_workflow
+
+
+def settle_convergence_sweeps(document: ProjectDocument) -> set[UUID]:
+    """Settle each convergence stage's sweeps when a project loads; return the definitions changed.
 
     For each stage with definitions:
 
-    - A stored list keeps its order. Ids that name no definition of the stage, and
-      repeats, are dropped. When what is left names the sweep on show
+    - The sweep on show
       (:func:`~mufinder.services.project_document.active_definition`, so the
-      newest definition when the active key names none) it is kept.
+      newest definition when the active key names none) gains the bindings its
+      page used to copy in from equivalent definitions on every read: the same
+      cell, output folder and row parameters, the same job-name prefix first,
+      then any prefix into a row with no job. Only a row the definition does not
+      bind at all gains one, and only a binding to a job the project holds; no
+      binding is removed or replaced, and a definition written before job
+      mappings gains none. When the stored list names the sweep on show, its
+      other sweeps are not copied from.
+    - A stored list keeps its order. Ids that name no definition of the stage, and
+      repeats, are dropped. When what is left names the sweep on show it is kept.
     - Otherwise the list is derived. The sweep on show is first and keeps every
-      job it shows. Every other definition, newest first, whose configuration
+      job it binds. Every other definition, newest first, whose configuration
       reads and which shows a completed or in-flight job that no sweep placed
       before it shows becomes a further sweep; the further sweeps follow the
       first, oldest first.
+    - A listed sweep whose name the sweep on show, or one listed before it, has
+      (:func:`unique_sweep_name`) gains `` 2`` (`` 3``, ...); its jobs keep
+      their names. A definition written before job mappings keeps its name, as
+      its jobs are found by it.
 
-    The jobs the sweep on show shows are the ones its page shows, after the page
-    copies bindings in from equivalent definitions; that copy is made on a copy
-    of the definition here. A stage with no definition lists no sweep: when the
-    other stage has definitions, its entry, if any, is dropped. A project with no
-    convergence definition at all keeps its ``ui_state`` exactly as it was. Only ``ui_state["convergence_sweeps"]`` is ever written: definitions,
-    jobs, results and files are read, never changed, and a second run changes
+    Everything is worked out before anything is written, so a failure changes
+    nothing. A stage with no definition lists no sweep: when the other stage has
+    definitions, its entry, if any, is dropped. A project with no convergence
+    definition at all keeps its ``ui_state`` exactly as it was. Jobs, results,
+    files and every other definition are never changed, and a second run changes
     nothing.
     """
 
@@ -212,23 +304,68 @@ def settle_convergence_sweeps(document: ProjectDocument) -> bool:
         sweep_stage: definitions_for_stage(document, sweep_stage.stage) for sweep_stage in _STAGES
     }
     if not any(by_stage.values()):
-        return False
+        return set()
     stored = document.ui_state.get(CONVERGENCE_SWEEPS_KEY)
     lists = dict(stored) if isinstance(stored, dict) else {}
+    carried: list[tuple[CalculationDefinition, str, dict[str, str]]] = []
+    renames: list[tuple[CalculationDefinition, str]] = []
     for sweep_stage, definitions in by_stage.items():
         if not definitions:
             lists.pop(sweep_stage.stage.value, None)
             continue
-        sweeps = _settled_list(
-            document, sweep_stage, definitions, lists.get(sweep_stage.stage.value)
+        shown = active_definition(document, sweep_stage.stage, active_key=sweep_stage.active_key)
+        assert shown is not None  # definitions is not empty
+        stored_ids = _ids(lists.get(sweep_stage.stage.value))
+        # A list that names the sweep on show was kept by a build that binds its own
+        # jobs: its other sweeps are sweeps of their own, never a source to copy from.
+        others = set(stored_ids) - {shown.id} if shown.id in stored_ids else set()
+        bindings = _carried_bindings(
+            document,
+            sweep_stage,
+            shown,
+            [definition for definition in definitions if definition.id not in others],
+        )
+        if bindings:
+            carried.append((shown, sweep_stage.mapping_name, bindings))
+        sweeps, _derived = _settled_list(
+            document,
+            sweep_stage,
+            definitions,
+            lists.get(sweep_stage.stage.value),
+            shown,
+            bindings,
+        )
+        renames.extend(
+            _unique_names(
+                sweep_stage, [shown, *(sweep for sweep in sweeps if sweep.id != shown.id)]
+            )
         )
         lists[sweep_stage.stage.value] = [str(definition.id) for definition in sweeps]
-    if lists == stored:
-        return False
-    # Assigned last, as a new mapping holding new lists, so a failure above
-    # leaves the key as it was.
-    document.ui_state[CONVERGENCE_SWEEPS_KEY] = lists
-    return True
+
+    changed: set[UUID] = set()
+    for definition, mapping_name, bindings in carried:
+        definition.parameters[mapping_name].update(bindings)
+        changed.add(definition.id)
+    for definition, name in renames:
+        definition.parameters["configuration"]["name_prefix"] = name
+        changed.add(definition.id)
+    if lists != stored:
+        document.ui_state[CONVERGENCE_SWEEPS_KEY] = lists
+    return changed
+
+
+def _stored_lists(document: ProjectDocument) -> dict[str, object]:
+    stored = document.ui_state.get(CONVERGENCE_SWEEPS_KEY)
+    return dict(stored) if isinstance(stored, dict) else {}
+
+
+def _spellings(name: str) -> set[str]:
+    spellings = {name.strip().casefold()}
+    try:
+        spellings.add(job_name(name).casefold())
+    except ValueError:
+        pass
+    return spellings
 
 
 def _ids(raw: object) -> list[UUID]:
@@ -250,15 +387,20 @@ def _settled_list(
     sweep_stage: _SweepStage,
     definitions: Sequence[CalculationDefinition],
     stored: object,
-) -> list[CalculationDefinition]:
-    shown = active_definition(document, sweep_stage.stage, active_key=sweep_stage.active_key)
-    assert shown is not None  # definitions is not empty
+    shown: CalculationDefinition,
+    carried: Mapping[str, str],
+) -> tuple[list[CalculationDefinition], bool]:
+    """Return the stage's sweeps and whether they were derived rather than kept."""
+
     by_id = {definition.id: definition for definition in definitions}
     kept = [by_id[definition_id] for definition_id in _ids(stored) if definition_id in by_id]
     if any(definition.id == shown.id for definition in kept):
-        return kept
+        return kept, False
 
-    held = set(_page_jobs(document, sweep_stage, shown, definitions))
+    held = {
+        *(_shown_jobs(document, sweep_stage, shown) or {}),
+        *(UUID(job_id) for job_id in carried.values()),
+    }
     further: list[CalculationDefinition] = []
     for definition in definitions:
         if definition.id == shown.id:
@@ -269,7 +411,36 @@ def _settled_list(
         if any(job_id not in held and job.status in _RESULT_STATES for job_id, job in jobs.items()):
             further.append(definition)
             held |= set(jobs)
-    return [shown, *reversed(further)]
+    return [shown, *reversed(further)], True
+
+
+def _unique_names(
+    sweep_stage: _SweepStage, sweeps: Sequence[CalculationDefinition]
+) -> list[tuple[CalculationDefinition, str]]:
+    """Return the further sweeps to rename so that no two names on the page match."""
+
+    names = [
+        _name_prefix(sweep_stage, configuration)
+        if isinstance(configuration := _parameters(sweep).get("configuration"), dict)
+        else None
+        for sweep in sweeps
+    ]
+    taken = [name for name in names if name is not None]
+    placed: list[str] = []
+    renames: list[tuple[CalculationDefinition, str]] = []
+    for sweep, name in zip(sweeps, names, strict=True):
+        if name is None:
+            continue
+        renamable = isinstance(_parameters(sweep).get(sweep_stage.mapping_name), dict)
+        unique = unique_sweep_name(name, placed)
+        if unique != name and renamable:
+            # Not one another sweep keeps: every listed name and every new one is taken.
+            unique = unique_sweep_name(name, [*taken, *placed])
+            renames.append((sweep, unique))
+            placed.append(unique)
+        else:
+            placed.append(name)
+    return renames
 
 
 def _parameters(definition: CalculationDefinition) -> Mapping[str, object]:
@@ -277,23 +448,23 @@ def _parameters(definition: CalculationDefinition) -> Mapping[str, object]:
     return parameters if isinstance(parameters, dict) else {}
 
 
-def _page_jobs(
+def _carried_bindings(
     document: ProjectDocument,
     sweep_stage: _SweepStage,
     shown: CalculationDefinition,
     definitions: Sequence[CalculationDefinition],
-) -> dict[UUID, Job]:
-    """Return the jobs the page of the sweep on show shows, by id.
+) -> dict[str, str]:
+    """Return the bindings ``shown``'s page used to copy in, for rows it does not bind.
 
-    The page first copies bindings into the definition from equivalent ones (the
-    sweep controller's ``sync_mappings``, in its two passes: the same job-name
-    prefix first, then any prefix into rows with no job). The same copy is made
-    here, on a copy of ``shown``, so nothing in the project changes. A job copied in
-    counts when the page shows its row: with a saved form listing keys, only for
-    those keys. The jobs ``shown`` itself binds always count.
+    The sweep pages copied bindings into the definition on show from equivalent
+    ones on every read, in two passes: the same job-name prefix first, then any
+    prefix into rows with no job. The same copy is made on a copy of ``shown``,
+    with the shared mapping copy, and of what it binds only the rows ``shown`` has
+    no binding for at all are returned: nothing it binds is replaced.
     """
 
-    if not isinstance(shown.parameters, dict):
+    own = _parameters(shown).get(sweep_stage.mapping_name)
+    if not isinstance(own, dict) or not isinstance(_parameters(shown).get("configuration"), dict):
         return {}
     target = copy.deepcopy(shown)
     sources = [
@@ -330,55 +501,22 @@ def _page_jobs(
             **extra,  # type: ignore[arg-type]
         )
 
-    if isinstance(target.parameters.get("configuration"), dict):
-        sync(same_prefix)
-        own = target.parameters.get(sweep_stage.mapping_name)
-        if isinstance(own, dict):
-            bound = {
-                key
-                for key in own
-                if job_for_mapping_key(document, target, key, mapping_name=sweep_stage.mapping_name)
-                is not None
-            }
-            sync(signatures, accept_job=lambda key, _job: key not in bound)
-    own_jobs = _shown_jobs(document, sweep_stage, shown) or {}
-    form_keys = _form_keys(document, sweep_stage)
-    page = _shown_jobs(document, sweep_stage, target, only=form_keys or None) or {}
-    return {**page, **own_jobs}
-
-
-def _form_keys(document: ProjectDocument, sweep_stage: _SweepStage) -> set[_SweepKey]:
-    """Return the keys the stage's saved form lists, in its key list or its configured rows.
-
-    The page shows a definition's rows only for these keys, when there are any.
-    """
-
-    form = document.ui_state.get(sweep_stage.form_state_key)
-    if not isinstance(form, dict):
-        return set()
-    raw_keys = form.get(sweep_stage.keys_state_field)
-    raw_rows = form.get(sweep_stage.rows_state_field)
-    values = list(raw_keys) if isinstance(raw_keys, list) else []
-    for row in raw_rows if isinstance(raw_rows, list) else []:
-        if isinstance(row, dict) and sweep_stage.row_key_field in row:
-            values.append(row[sweep_stage.row_key_field])
-    keys: set[_SweepKey] = set()
-    if sweep_stage.sweep_parameter == "cut_off_energy":
-        # The page reads its cutoff column back from text written to eight figures.
-        values = [_eight_figures(value) for value in values]
-    for value in values:
-        parsed = _sweep_keys(
-            sweep_stage, {"sweep_parameter": sweep_stage.sweep_parameter, "sweep_values": [value]}
-        )
-        keys.update(parsed or ())
-    return keys
-
-
-def _eight_figures(value: object) -> object:
-    try:
-        return float(f"{float(value):.8g}")  # type: ignore[arg-type]
-    except (TypeError, ValueError, OverflowError):
-        return value
+    sync(same_prefix)
+    bound = {
+        key
+        for key in target.parameters.get(sweep_stage.mapping_name, {})
+        if job_for_mapping_key(document, target, key, mapping_name=sweep_stage.mapping_name)
+        is not None
+    }
+    sync(signatures, accept_job=lambda key, _job: key not in bound)
+    copied = target.parameters.get(sweep_stage.mapping_name, {})
+    return {
+        key: job_id
+        for key, job_id in copied.items()
+        if key not in own
+        and job_for_mapping_key(document, target, key, mapping_name=sweep_stage.mapping_name)
+        is not None
+    }
 
 
 def _name_prefix(sweep_stage: _SweepStage, configuration: Mapping[str, object]) -> str:
@@ -463,8 +601,6 @@ def _shown_jobs(
     document: ProjectDocument,
     sweep_stage: _SweepStage,
     definition: CalculationDefinition,
-    *,
-    only: set[_SweepKey] | None = None,
 ) -> dict[UUID, Job] | None:
     """Return the jobs ``definition``'s rows show, by id; ``None`` when its configuration does not read.
 
@@ -479,8 +615,6 @@ def _shown_jobs(
     mapped = isinstance(parameters.get(sweep_stage.mapping_name), dict)
     jobs: dict[UUID, Job] = {}
     for key in keys:
-        if only is not None and key not in only:
-            continue
         if mapped:
             job = job_for_mapping_key(
                 document,
@@ -504,7 +638,12 @@ def _shown_jobs(
 
 __all__ = [
     "CONVERGENCE_SWEEPS_KEY",
+    "add_convergence_sweep",
     "convergence_sweep_ids",
+    "drop_convergence_sweep",
+    "sweep_names",
+    "unique_sweep_name",
+    "update_convergence_sweep",
     "cutoff_job_by_label",
     "kpoint_job_by_label",
     "newest_job_labelled",

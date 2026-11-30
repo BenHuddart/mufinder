@@ -15,7 +15,6 @@ from mufinder.services.definition_mappings import (
     definition_stores_configuration,
     definition_workflow_context_matches,
     ensure_job_mapping,
-    matching_sweep_definition,
     relaxation_mapping_job_priority,
     remove_cutoff_from_definition,
     remove_definition_if_no_rows,
@@ -209,75 +208,6 @@ def test_sweep_has_context_needs_exactly_one_input_structure(document: ProjectDo
     definition.input_structure_ids = [STRUCTURE_ID, uuid4()]
 
     assert not sweep_definition_has_context(document, definition, **_sweep_context(document))
-
-
-def test_matching_sweep_definition_needs_the_same_configuration_and_context(
-    document: ProjectDocument,
-) -> None:
-    other_config = _definition(document, (_Row("b"),))
-    elsewhere = _definition(document, (_Row("a"),), output_directory="files/other")
-    match = _definition(document, (_Row("a"),))
-    parameters = _serialize(_Config(rows=(_Row("a"),)))
-
-    found = matching_sweep_definition(
-        document,
-        [other_config, elsewhere, match],
-        parameters=parameters,
-        **_sweep_context(document),  # type: ignore[arg-type]
-    )
-
-    assert found is match
-
-
-def test_matching_sweep_definition_returns_the_first_match_and_skips_gaps(
-    document: ProjectDocument,
-) -> None:
-    first = _definition(document, (_Row("a"),))
-    second = _definition(document, (_Row("a"),))
-    parameters = _serialize(_Config(rows=(_Row("a"),)))
-
-    found = matching_sweep_definition(
-        document,
-        [None, second, first, second],
-        parameters=parameters,
-        **_sweep_context(document),  # type: ignore[arg-type]
-    )
-
-    assert found is second
-
-
-def test_matching_sweep_definition_returns_none_without_a_match(
-    document: ProjectDocument,
-) -> None:
-    _definition(document, (_Row("a"),))
-
-    assert (
-        matching_sweep_definition(
-            document,
-            [None, *document.calculations.values()],
-            parameters=_serialize(_Config(rows=(_Row("z"),))),
-            **_sweep_context(document),  # type: ignore[arg-type]
-        )
-        is None
-    )
-
-
-def test_matching_sweep_definition_compares_the_stored_form_of_the_configuration(
-    document: ProjectDocument,
-) -> None:
-    """A tuple in the new configuration matches the list a saved project reads back."""
-
-    stored = _definition(document)
-    stored.parameters["configuration"] = {"shared_params": {"kpoint_mp_grid": [4, 4, 4]}}
-
-    found = matching_sweep_definition(
-        document,
-        [stored],
-        parameters={"shared_params": {"kpoint_mp_grid": (4, 4, 4)}},
-        **_sweep_context(document),  # type: ignore[arg-type]
-    )
-
-    assert found is stored
 
 
 # --------------------------------------------------------------------------- #

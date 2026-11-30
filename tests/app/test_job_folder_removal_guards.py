@@ -659,10 +659,10 @@ class TestCutoffRoute:
         assert job.id not in project.document.jobs
         assert len(asked) == 1
 
-    def test_a_reconfigured_sweeps_earlier_job_gives_up_the_folder_with_the_cutoff(
+    def test_an_earlier_definitions_job_keeps_the_folder_when_the_cutoff_goes(
         self, project: _Project, tmp_path: Path
     ) -> None:
-        """Both definitions lose the cutoff, so the earlier job cannot keep the folder."""
+        """Only the sweep on show loses the cutoff; another definition's job keeps the folder."""
 
         window, job, output_root, asked = self._sweep(project, tmp_path)
         (output_root / job.label).mkdir(parents=True)
@@ -684,11 +684,19 @@ class TestCutoffRoute:
         )
         second.parameters["job_ids_by_cutoff"] = {"300": str(earlier.id)}
 
+        before = _tree(project.files)
+
         window._convergence_view.remove_cutoff_requested.emit([300.0])
 
-        assert len(asked) == 1
-        assert not (output_root / job.label).exists()
-        assert "kept" not in project.status()
+        # The newest definition is on show: its row and its job go, and the
+        # earlier definition's job keeps the folder it still uses.
+        assert _tree(project.files) == before
+        assert asked == []
+        assert earlier.id not in project.document.jobs
+        assert second.id not in project.document.calculations
+        assert job.id in project.document.jobs
+        assert first.parameters["job_ids_by_cutoff"] == {"300": str(job.id)}
+        assert "kept 1 folder" in project.status()
 
     def test_a_folder_another_job_uses_stays_and_the_cutoff_goes(
         self, project: _Project, tmp_path: Path

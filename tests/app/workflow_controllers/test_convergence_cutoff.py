@@ -16,6 +16,7 @@ import pytest
 
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import Structure
+from mufinder.persistence.codec import to_jsonable
 from mufinder.persistence.migrations import RETIRED_UI_STATE_KEYS
 from mufinder.services.convergence_defaults import (
     CONVERGENCE_OVERVIEW_SNAPSHOTS_KEY,
@@ -24,7 +25,11 @@ from mufinder.services.convergence_defaults import (
 from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.project_service import ProjectDocument, ProjectService
 
-from mufinder.app.convergence_types import ConvergenceConfig, SweepPointRunState
+from mufinder.app.convergence_types import (
+    ConvergenceConfig,
+    SweepPointRunState,
+    sweep_point_params,
+)
 from mufinder.app.workflow_config_codecs import deserialize_convergence_config
 from mufinder.app.workflow_controllers import sweep_convergence as sweep_convergence_module
 from mufinder.app.workflow_controllers.base import WorkflowControllerContext
@@ -34,7 +39,7 @@ from mufinder.app.workflow_controllers.convergence_cutoff import (
 )
 from mufinder.app.workflow_submission import WorkflowSubmissionCoordinator
 
-from tests.support.jobs import make_job
+from tests.support.jobs import make_job, set_job_state
 from tests.support.controllers import RecordingBackend, RecordingSweepWindow, make_context
 
 
@@ -63,6 +68,12 @@ class _FakeConvergenceView:
 
     def set_parameter_species_options(self, species_options) -> None:
         self.species_options.append(tuple(species_options))
+
+    def set_name_prefix(self, text: str) -> None:
+        self._form_state = {**self._form_state, "name_prefix": text}
+
+    def build_config(self, *, ran_with: bool = True):
+        return None
 
 
 def _stub_deps() -> ConvergenceCutoffDeps:
@@ -1065,7 +1076,7 @@ def test_configure_reuses_the_definition_with_the_same_configuration(tmp_path: P
     assert window.window_refreshes == ["jobs_table", "journal_view"] * 2
 
 
-def test_configure_registers_a_new_definition_for_a_changed_configuration(
+def test_configure_updates_the_sweep_in_place_for_a_changed_configuration(
     tmp_path: Path,
 ) -> None:
     service = ProjectService()
@@ -1073,14 +1084,20 @@ def test_configure_registers_a_new_definition_for_a_changed_configuration(
     controller = _examine_controller(document, RecordingSweepWindow(), service=service)
     controller.configure(_cutoff_config(300.0))
     (first,) = document.calculations.values()
+    job = service.add_job(
+        document,
+        label="conv_ecut_300",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    first.parameters["job_ids_by_cutoff"]["300"] = str(job.id)
 
     controller.configure(_cutoff_config(300.0, 400.0))
 
-    (second,) = [
-        definition for definition in document.calculations.values() if definition is not first
-    ]
-    assert document.ui_state[controller.active_key] == str(second.id)
-    assert second.parameters["configuration"]["sweep_values"] == [300.0, 400.0]
+    assert list(document.calculations.values()) == [first]
+    assert document.ui_state[controller.active_key] == str(first.id)
+    assert first.parameters["configuration"]["sweep_values"] == [300.0, 400.0]
+    assert first.parameters["job_ids_by_cutoff"] == {"300": str(job.id)}
 
 
 def test_convergence_controller_materialize_leaves_a_folder_a_detached_reset_job_finds(
@@ -1103,3 +1120,112 @@ def test_convergence_controller_materialize_leaves_a_folder_a_detached_reset_job
 
     assert job.id != detached.id
     assert job.label == detached.label
+
+
+@pytest.mark.parametrize(
+    ("state", "kept"), [("completed", True), ("running", True), ("failed", False)]
+)
+def test_configure_keeps_what_a_finished_row_ran_with_whatever_the_page_sends(
+    tmp_path: Path, state: str, kept: bool
+) -> None:
+    service = ProjectService()
+    document = _host_document(service, tmp_path)
+    controller = _examine_controller(document, RecordingSweepWindow(), service=service)
+    pbe = {"task": "SINGLEPOINT", "xc_functional": "PBE"}
+    controller.configure(replace(_cutoff_config(300.0, 400.0), shared_params=pbe))
+    (definition,) = document.calculations.values()
+    job = make_job(
+        "conv_ecut_300",
+        service=service,
+        document=document,
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    set_job_state(job, state)
+    definition.parameters["job_ids_by_cutoff"]["300"] = str(job.id)
+
+    lda = {"task": "SINGLEPOINT", "xc_functional": "LDA"}
+    controller.configure(replace(_cutoff_config(300.0, 400.0), shared_params=lda))
+
+    config = deserialize_convergence_config(definition.parameters["configuration"])
+    assert list(document.calculations.values()) == [definition]
+    assert sweep_point_params(config, 300.0)["xc_functional"] == ("PBE" if kept else "LDA")
+    assert sweep_point_params(config, 400.0)["xc_functional"] == "LDA"
+    assert definition.parameters["job_ids_by_cutoff"] == {"300": str(job.id)}
+
+
+def test_configure_on_a_sweep_written_before_job_mappings_starts_a_new_sweep(
+    tmp_path: Path,
+) -> None:
+    """Such a sweep finds its jobs by name and is never changed, so a Run starts another."""
+
+    service = ProjectService()
+    document = _host_document(service, tmp_path)
+    controller = _examine_controller(document, RecordingSweepWindow(), service=service)
+    controller.configure(_cutoff_config(300.0))
+    (legacy,) = document.calculations.values()
+    del legacy.parameters["job_ids_by_cutoff"]
+    legacy.parameters["job_labels"] = ["conv_ecut_300"]
+    saved = to_jsonable(legacy)
+
+    controller.configure(_cutoff_config(300.0, 400.0))
+
+    (new,) = [d for d in document.calculations.values() if d is not legacy]
+    assert to_jsonable(legacy) == saved
+    assert document.ui_state[controller.active_key] == str(new.id)
+    assert new.parameters["configuration"]["name_prefix"] == "conv 2"
+    assert document.ui_state["convergence_sweeps"]["convergence_cutoff"] == [
+        str(legacy.id),
+        str(new.id),
+    ]
+
+
+def test_moving_a_sweep_without_jobs_to_the_configured_cell_moves_its_folder_too(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document = _host_document(service, tmp_path)
+    controller = _examine_controller(document, RecordingSweepWindow(), service=service)
+    controller.configure(_cutoff_config(300.0))
+    (definition,) = document.calculations.values()
+    definition.parameters["output_directory"] = "files/elsewhere"
+
+    controller.configure(_cutoff_config(300.0))
+
+    assert definition.parameters["output_directory"] == "files/convergence_cutoff"
+    job = make_job(
+        "conv_ecut_300",
+        service=service,
+        document=document,
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    set_job_state(job, "completed")
+    definition.parameters["job_ids_by_cutoff"]["300"] = str(job.id)
+    controller.configure(_cutoff_config(300.0))
+    assert list(document.calculations.values()) == [definition]
+
+
+def test_the_status_counts_every_row_the_sweep_stores(tmp_path: Path) -> None:
+    service = ProjectService()
+    document = _host_document(service, tmp_path)
+    statuses: list[str] = []
+    controller = _examine_controller(
+        document, RecordingSweepWindow(), service=service, statuses=statuses
+    )
+    controller.configure(_cutoff_config(300.0, 400.0))
+    (definition,) = document.calculations.values()
+    job = make_job(
+        "conv_ecut_300",
+        service=service,
+        document=document,
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    set_job_state(job, "completed")
+    definition.parameters["job_ids_by_cutoff"]["300"] = str(job.id)
+
+    # The page sends one new row; the completed 300 eV row stays in the sweep.
+    controller.configure(_cutoff_config(500.0))
+
+    assert statuses[-1].startswith("Configured 2 cutoff jobs")

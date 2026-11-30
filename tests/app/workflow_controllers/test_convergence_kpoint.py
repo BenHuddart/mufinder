@@ -33,7 +33,6 @@ from tests.support.jobs import make_job
 from tests.support.controllers import (
     RecordingBackend,
     RecordingSweepWindow,
-    job_with_status,
     make_context,
     muon_host_document,
 )
@@ -65,6 +64,12 @@ class _FakeKpointView:
 
     def set_parameter_species_options(self, species_options) -> None:
         self.species_options.append(tuple(species_options))
+
+    def set_name_prefix(self, text: str) -> None:
+        self._form_state = {**self._form_state, "name_prefix": text}
+
+    def build_config(self, *, ran_with: bool = True):
+        return None
 
     def set_generation_context(self, **context) -> None:
         self.generation_contexts.append(context)
@@ -405,48 +410,6 @@ def _kpoint_sync_definition(service, document, host, *, overrides, job_ids_by_gr
         output_directory=document.project_root / "files" / "convergence_kpoint",
         job_ids_by_grid=job_ids_by_grid,
     )
-
-
-def test_kpoint_controller_sync_mappings_respells_keys_and_compares_effective_params(
-    tmp_path: Path,
-) -> None:
-    service = ProjectService()
-    document, host = muon_host_document(service, tmp_path)
-
-    def job() -> str:
-        return job_with_status(
-            service,
-            document,
-            JobStatus.COMPLETED,
-            stage=WorkflowStage.CONVERGENCE_KPOINT,
-            calc_type="castep_convergence_kpoint",
-        )
-
-    completed = job()
-    overridden = job()
-    _kpoint_sync_definition(
-        service,
-        document,
-        host,
-        overrides=[{"sweep_values": [[3, 3, 3]], "params": {"max_scf_cycles": 50}}],
-        job_ids_by_grid={"02x2x2": completed, "3x3x3": overridden, "bad": completed},
-    )
-    target = _kpoint_sync_definition(service, document, host, overrides=[])
-    controller = ConvergenceKpointController(
-        make_context(document=document),
-        ConvergenceKpointDeps(
-            deserialize_convergence_config=deserialize_convergence_config,
-            grid_key=_grid_key,
-            max_stress_for_job=lambda _job_id: None,
-            **RecordingSweepWindow().deps(),
-        ),
-        _FakeKpointView(),
-    )
-
-    controller.sync_mappings(target)
-
-    # The source's 3x3x3 point ran with an override the target does not have.
-    assert target.parameters["job_ids_by_grid"] == {"2x2x2": completed}
 
 
 def test_kpoint_controller_removing_every_grid_keeps_the_definition(tmp_path: Path) -> None:
@@ -893,7 +856,7 @@ def test_kpoint_configure_registers_an_active_definition_without_creating_jobs(
     assert statuses == ["Configured 2 k-point jobs; input files will be generated on submission"]
 
 
-def test_kpoint_configure_registers_a_new_definition_carrying_equivalent_jobs(
+def test_kpoint_configure_updates_the_sweep_in_place_keeping_its_jobs(
     tmp_path: Path,
 ) -> None:
     service = ProjectService()
@@ -915,11 +878,10 @@ def test_kpoint_configure_registers_a_new_definition_carrying_equivalent_jobs(
 
     controller.configure(_kpoint_config((2, 2, 2), (4, 4, 4)))
 
-    (second,) = [
-        definition for definition in document.calculations.values() if definition is not first
-    ]
-    assert document.ui_state[controller.active_key] == str(second.id)
-    assert second.parameters["job_ids_by_grid"] == {"2x2x2": str(job.id)}
+    assert list(document.calculations.values()) == [first]
+    assert document.ui_state[controller.active_key] == str(first.id)
+    assert first.parameters["job_ids_by_grid"] == {"2x2x2": str(job.id)}
+    assert first.parameters["configuration"]["sweep_values"] == [[2, 2, 2], [4, 4, 4]]
     assert statuses[-1] == "Configured 2 k-point jobs; input files will be generated on submission"
 
 

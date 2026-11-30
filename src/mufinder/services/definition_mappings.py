@@ -25,12 +25,11 @@ form, for the same input structures and output directory; a workflow then keeps
 its active definition instead of registering a new one, so an unchanged Run
 writes no "Configured …" Journal record and leaves nothing unsaved.
 
-The convergence sweeps match definitions by context (input structure, output
-directory, simulation cell mode and supercell source) through
-:func:`sweep_definition_has_context` and :func:`sweep_definition_context_matches`;
-:func:`matching_sweep_definition` finds the definition a new sweep
-configuration would duplicate, so reconfiguring it unchanged reuses that
-definition.
+A convergence sweep's context (input structure, output directory, simulation
+cell mode and supercell source) is checked through
+:func:`sweep_definition_has_context`, which tells a Run whether the sweep's cell
+changed, and :func:`sweep_definition_context_matches`, which the load step uses
+to carry over the bindings older builds copied between equivalent sweeps.
 
 The functions take a workflow's configuration codec and row helpers as
 callables, because the configuration types belong to the application layer.
@@ -222,45 +221,6 @@ def definition_stores_configuration(
         and definition.input_site_ids == list(input_site_ids)
         and definition_output_directory(document, definition) == output_directory
     )
-
-
-def matching_sweep_definition(
-    document: ProjectDocument,
-    definitions: Iterable[CalculationDefinition | None],
-    *,
-    parameters: Mapping[str, object],
-    input_structure_id: UUID,
-    output_directory: Path,
-    simulation_cell_mode: str,
-    supercell_source_workflow: str | None,
-) -> CalculationDefinition | None:
-    """Return the first sweep definition a new configuration would duplicate.
-
-    That is the first of ``definitions`` whose stored ``configuration`` equals
-    ``parameters``, both as they would be stored (``to_jsonable``), and that runs in the
-    given context
-    (:func:`sweep_definition_has_context`). ``None`` entries and repeated
-    definitions are skipped, so a caller can put the active definition first
-    and then list them all. Returns ``None`` when no definition matches.
-    """
-
-    seen: set[UUID] = set()
-    for definition in definitions:
-        if definition is None or definition.id in seen:
-            continue
-        seen.add(definition.id)
-        if _stores_configuration(definition, parameters) and (
-            sweep_definition_has_context(
-                document,
-                definition,
-                input_structure_id=input_structure_id,
-                output_directory=output_directory,
-                simulation_cell_mode=simulation_cell_mode,
-                supercell_source_workflow=supercell_source_workflow,
-            )
-        ):
-            return definition
-    return None
 
 
 def ensure_job_mapping(
@@ -659,7 +619,6 @@ __all__ = [
     "convergence_mapping_job_priority",
     "definition_workflow_context_matches",
     "ensure_job_mapping",
-    "matching_sweep_definition",
     "relaxation_mapping_job_priority",
     "remove_cutoff_from_definition",
     "remove_definition_if_no_rows",

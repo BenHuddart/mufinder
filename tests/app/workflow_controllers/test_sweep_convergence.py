@@ -23,8 +23,14 @@ from mufinder.app.kpoint_convergence_widget import KPointSpacingDialog
 from mufinder.app.main_window import MainWindow
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
+from mufinder.persistence.codec import to_jsonable
 
-from tests.support.controllers import accept_submission
+from mufinder.app.convergence_types import sweep_point_params
+from mufinder.app.workflow_config_codecs import deserialize_convergence_config
+from mufinder.services.convergence_sweeps import convergence_sweep_ids
+
+from tests.support.controllers import accept_submission, start_again_by_reset
+from tests.support.jobs import set_job_state
 from tests.support.convergence_sweeps import SweepPage, click_remove, finish_sweep, sweep_page
 from tests.support.main_window import open_project_with_host
 
@@ -485,31 +491,29 @@ def test_a_listed_row_without_a_job_is_labelled_with_the_edited_prefix(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_sweep_under_another_prefix_fills_bindings_but_never_displaces_one(
+def test_a_prefix_edit_after_a_run_names_only_new_jobs_and_keeps_the_sweep(
     main_window, tmp_path, kind: str
 ) -> None:
     window = main_window
     page, jobs = _finished_page(window, tmp_path, kind)
-    first, second, *_ = page.finished
     controller = page.controller
-    # The same sweep configured under another prefix, with its own staged job for one value.
-    page.view._name_prefix.setText("other")
-    page.view.configure_requested.emit(page.view.build_config())
-    other = controller.active_definition()
-    staged = window._project_service.add_job(
-        window._document,
-        label=controller.job_name("other", first),
-        workflow_stage=controller.stage,
-        calc_type=controller.job_calc_type,
+    sweep = controller.active_definition()
+    page.view.set_form_state(
+        {
+            "name_prefix": "other",
+            controller.keys_state_field: [
+                page.view._CODEC.to_state(key) for key in (*page.finished, page.extra)
+            ],
+        }
     )
-    mapping = other.parameters[controller.mapping_name]
-    mapping[controller.mapping_key(first)] = str(staged.id)
-    del mapping[controller.mapping_key(second)]
 
+    page.view.configure_requested.emit(page.view.build_config())
+
+    assert controller.active_definition() is sweep
+    assert sweep.parameters["configuration"]["name_prefix"] == "sweep"
     states = controller.build_states()
-
-    assert states[first].job_id == staged.id
-    assert states[second].job_id == jobs[second].id
+    _assert_finished_rows_kept(page, jobs)
+    assert states[page.extra].job_label == controller.job_name("other", page.extra)
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -744,3 +748,397 @@ def test_configure_on_a_repeated_value_says_so_and_changes_nothing(
 
     assert opened == []
     assert told == [view._REPEATED_VALUE_MESSAGE[0]]
+
+
+# -- One definition per sweep, updated in place ---------------------------------------
+
+
+def _run_all(window: MainWindow, page: SweepPage, monkeypatch: pytest.MonkeyPatch) -> list[Job]:
+    """Press Run All Locally; return the jobs it starts (new or ended), which the backend accepts.
+
+    The backends start only the defined and ended jobs they are given; a finished
+    one in the batch stays as it is.
+    """
+
+    given: list[Job] = []
+    monkeypatch.setattr(
+        window._jobs,
+        "submit_jobs_locally",
+        lambda jobs, **kwargs: (
+            given.extend(job for job in jobs if job.status in {JobStatus.DEFINED, JobStatus.ENDED}),
+            accept_submission(jobs, kwargs),
+        ),
+    )
+    monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
+    page.view._table.clearSelection()
+    page.view._run_local_button.click()
+    return given
+
+
+def _stage_definitions(window: MainWindow, page: SweepPage) -> list[Any]:
+    return [
+        definition
+        for definition in window._document.calculations.values()
+        if definition.workflow_stage == page.controller.stage
+    ]
+
+
+def _ran_with(page: SweepPage, key: Any) -> dict[str, object]:
+    definition = page.controller.active_definition()
+    config = deserialize_convergence_config(definition.parameters["configuration"])
+    return sweep_point_params(config, key)
+
+
+def _configure_records(window: MainWindow, page: SweepPage) -> list[Any]:
+    return [
+        record
+        for record in window._document.provenance
+        if record.action == f"configure_{page.controller.stage.value}"
+    ]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_sweep_keeps_one_definition_through_runs_added_values_and_row_parameters(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    sweep = page.controller.active_definition()
+
+    _add(page, monkeypatch, page.extra)
+    (first_run,) = _run_all(window, page, monkeypatch)
+    set_job_state(first_run, "completed")
+    _add(page, monkeypatch, page.another)
+    page.view._set_parameter_values(page.another, {"max_scf_cycles": 123}, set())
+    (second_run,) = _run_all(window, page, monkeypatch)
+
+    assert _stage_definitions(window, page) == [sweep]
+    assert convergence_sweep_ids(window._document, page.controller.stage) == [sweep.id]
+    mapping = sweep.parameters[page.controller.mapping_name]
+    assert mapping[page.controller.mapping_key(page.extra)] == str(first_run.id)
+    assert mapping[page.controller.mapping_key(page.another)] == str(second_run.id)
+    assert _ran_with(page, page.another)["max_scf_cycles"] == 123
+    _assert_finished_rows_kept(page, jobs)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_finished_rows_keep_their_results_and_parameters_when_the_functional_changes(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    before = {key: _ran_with(page, key) for key in page.finished}
+    functional = "LDA" if before[page.finished[0]].get("xc_functional") != "LDA" else "PBE"
+    window._document.project.recommended_xc_functional = functional
+    window._refresh_convergence_project_defaults()
+    _add(page, monkeypatch, page.extra)
+
+    given = _run_all(window, page, monkeypatch)
+
+    assert [job.label for job in given] == [page.controller.job_name("sweep", page.extra)]
+    _assert_finished_rows_kept(page, jobs)
+    assert {key: _ran_with(page, key) for key in page.finished} == before
+    assert _ran_with(page, page.extra)["xc_functional"] == functional
+    # A finished row's dialog shows what it ran with.
+    assert page.view._effective_params_for_key(page.finished[0]) == page.view._sanitize(
+        before[page.finished[0]]
+    )
+
+
+def test_finished_kpoint_rows_keep_their_cutoff_when_the_adopted_cutoff_changes(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, "kpoint")
+    before = {key: _ran_with(page, key) for key in page.finished}
+    window._document.project.recommended_cutoff_energy = 777.0
+    window._refresh_convergence_project_defaults()
+    _add(page, monkeypatch, page.extra)
+
+    given = _run_all(window, page, monkeypatch)
+
+    assert len(given) == 1
+    _assert_finished_rows_kept(page, jobs)
+    assert {key: _ran_with(page, key) for key in page.finished} == before
+    assert float(_ran_with(page, page.extra)["cut_off_energy"].value) == 777.0
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_run_with_every_row_finished_offers_nothing(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, _jobs = _finished_page(window, tmp_path, kind)
+    window._document.project.recommended_xc_functional = "PBE0"
+    window._refresh_convergence_project_defaults()
+
+    assert _run_all(window, page, monkeypatch) == []
+    assert {state.status for state in page.controller.build_states().values()} == {"completed"}
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_failed_row_with_new_parameters_runs_again_in_its_own_job_and_folder(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    first = page.finished[0]
+    failed = set_job_state(jobs[first], "failed")
+    page.controller.refresh_view()
+    page.view._set_parameter_values(first, {"max_scf_cycles": 321}, set())
+    monkeypatch.setattr(
+        window._jobs,
+        "prepare_jobs_for_resubmission",
+        start_again_by_reset(window._project_service),
+    )
+
+    given = _run_all(window, page, monkeypatch)
+
+    assert [job.id for job in given] == [failed.id]
+    assert failed.label == page.controller.job_name("sweep", first)
+    assert _ran_with(page, first)["max_scf_cycles"] == 321
+    folder = window._job_output_directory(failed)
+    assert folder is not None and folder.name == failed.label
+    param = (folder / f"{failed.label}.param").read_text(encoding="utf-8")
+    assert "321" in param
+    assert len(window._document.jobs) == len(jobs)
+    assert _stage_definitions(window, page) == [page.controller.active_definition()]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_cell_change_after_a_run_starts_a_second_sweep_and_keeps_the_first(
+    main_window, tmp_path, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    controller = page.controller
+    first = controller.active_definition()
+    saved = to_jsonable(first)
+    document = window._document
+    asset = window._project_service.create_workflow_supercell_asset(
+        document,
+        workflow_stage=controller.stage,
+        host_structure_id=document.project.host_structure_id,
+        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+        reuse_existing=False,
+    )
+    controller.select_simulation_cell(str(asset.id))
+
+    page.view.configure_requested.emit(page.view.build_config())
+
+    second = controller.active_definition()
+    assert second is not first
+    assert second.input_structure_ids == [asset.id]
+    assert to_jsonable(first) == saved
+    assert convergence_sweep_ids(document, controller.stage) == [first.id, second.id]
+    assert second.parameters["configuration"]["name_prefix"] == "sweep 2"
+    assert page.view._name_prefix_text() == "sweep 2"
+    assert {state.status for state in controller.build_states().values()} == {"ready"}
+    assert all(job.id in document.jobs for job in jobs.values())
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_cell_change_before_a_run_moves_the_sweep(main_window, tmp_path, kind: str) -> None:
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    controller = page.controller
+    page.view.set_form_state(
+        {
+            "name_prefix": "sweep",
+            controller.keys_state_field: [page.view._CODEC.to_state(page.finished[0])],
+        }
+    )
+    page.view.configure_requested.emit(page.view.build_config())
+    sweep = controller.active_definition()
+    document = window._document
+    asset = window._project_service.create_workflow_supercell_asset(
+        document,
+        workflow_stage=controller.stage,
+        host_structure_id=document.project.host_structure_id,
+        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+        reuse_existing=False,
+    )
+    controller.select_simulation_cell(str(asset.id))
+
+    page.view.configure_requested.emit(page.view.build_config())
+
+    assert controller.active_definition() is sweep
+    assert sweep.input_structure_ids == [asset.id]
+    assert sweep.parameters["simulation_cell_mode"] == "saved_supercell"
+    assert _stage_definitions(window, page) == [sweep]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_unrun_sweep_takes_the_edited_prefix_as_its_name_unique_on_the_page(
+    main_window, tmp_path, kind: str
+) -> None:
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    controller = page.controller
+    key = page.view._CODEC.to_state(page.finished[0])
+    page.view.set_form_state({"name_prefix": "first", controller.keys_state_field: [key]})
+    page.view.configure_requested.emit(page.view.build_config())
+    sweep = controller.active_definition()
+
+    page.view.set_form_state({"name_prefix": "second", controller.keys_state_field: [key]})
+    page.view.configure_requested.emit(page.view.build_config())
+
+    assert controller.active_definition() is sweep
+    assert sweep.parameters["configuration"]["name_prefix"] == "second"
+
+    # Another sweep of the page holds "Second" (one a cell change left, say).
+    other = window._project_service.register_convergence_cutoff_definition(
+        window._document,
+        input_structure_id=sweep.input_structure_ids[0],
+        parameters={**sweep.parameters["configuration"], "name_prefix": "Second"},
+        output_directory=window._document.project_root / "files" / controller.output_folder,
+    )
+    other.workflow_stage = controller.stage
+    window._document.ui_state["convergence_sweeps"] = {
+        controller.stage.value: [str(sweep.id), str(other.id)]
+    }
+    window._document.ui_state[controller.active_key] = str(sweep.id)
+    page.view.configure_requested.emit(page.view.build_config())
+
+    assert sweep.parameters["configuration"]["name_prefix"] == "second 2"
+    assert page.view._name_prefix_text() == "second 2"
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_run_that_changed_the_sweep_records_it_as_configured_and_one_that_did_not_does_not(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    _add(page, monkeypatch, page.extra)
+
+    _run_all(window, page, monkeypatch)
+    assert len(_configure_records(window, page)) == 1
+
+    # A run of a failed row, the sweep unchanged, adds no record.
+    set_job_state(jobs[page.finished[0]], "failed")
+    page.controller.refresh_view()
+    monkeypatch.setattr(
+        window._jobs,
+        "prepare_jobs_for_resubmission",
+        start_again_by_reset(window._project_service),
+    )
+    _run_all(window, page, monkeypatch)
+    assert len(_configure_records(window, page)) == 1
+
+    _add(page, monkeypatch, page.another)
+    _run_all(window, page, monkeypatch)
+    records = _configure_records(window, page)
+    assert len(records) == 2
+    assert len(records[-1].parameters["configuration"]["sweep_values"]) == len(page.finished) + 2
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_moving_a_recorded_sweep_to_another_cell_records_it_as_configured(
+    main_window, tmp_path, kind: str
+) -> None:
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    controller = page.controller
+    key = page.view._CODEC.to_state(page.finished[0])
+    page.view.set_form_state({"name_prefix": "sweep", controller.keys_state_field: [key]})
+    page.view.configure_requested.emit(page.view.build_config())
+    controller.write_held_records()
+    document = window._document
+    asset = window._project_service.create_workflow_supercell_asset(
+        document,
+        workflow_stage=controller.stage,
+        host_structure_id=document.project.host_structure_id,
+        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+        reuse_existing=False,
+    )
+    controller.select_simulation_cell(str(asset.id))
+
+    page.view.configure_requested.emit(page.view.build_config())
+    controller.write_held_records()
+
+    records = _configure_records(window, page)
+    assert len(records) == 2
+    assert asset.id in records[-1].input_entity_ids
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    controller = page.controller
+    first = page.finished[0]
+    # Each finished job of the first sweep has its folder, as a run leaves it.
+    output = window._document.project_root / "files" / controller.output_folder
+    for job in jobs.values():
+        (output / job.label).mkdir(parents=True, exist_ok=True)
+        (output / job.label / f"{job.label}.castep").write_text("first sweep", encoding="utf-8")
+    folder = output / jobs[first].label
+    document = window._document
+    asset = window._project_service.create_workflow_supercell_asset(
+        document,
+        workflow_stage=controller.stage,
+        host_structure_id=document.project.host_structure_id,
+        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+        reuse_existing=False,
+    )
+    controller.select_simulation_cell(str(asset.id))
+    # The second sweep runs one row, then its prefix is set back to the first sweep's name.
+    (row,) = page.view._rows_for_keys((page.finished[-1],))
+    page.view._table.selectRow(row)
+    monkeypatch.setattr(
+        window._jobs, "submit_jobs_locally", lambda run, **kwargs: accept_submission(run, kwargs)
+    )
+    page.view._run_local_button.click()
+    assert controller.active_definition().parameters["configuration"]["name_prefix"] == "sweep 2"
+    page.view._name_prefix.setText("sweep")
+
+    given = _run_all(window, page, monkeypatch)
+
+    assert given
+    assert not {job.label for job in jobs.values()} & {job.label for job in given}
+    assert (folder / f"{jobs[first].label}.castep").read_text(encoding="utf-8") == "first sweep"
+
+
+def test_a_sweep_started_by_a_cell_change_takes_the_current_defaults(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The finished rows keep what they ran with; the new sweep's rows start from today's defaults."""
+
+    window = main_window
+    page, _jobs = _finished_page(window, tmp_path, "kpoint")
+    controller = page.controller
+    first = controller.active_definition()
+    saved = to_jsonable(first)
+    configured = page.finished[1]
+    page.view._set_parameter_values(configured, {"max_scf_cycles": 77}, set())
+    document = window._document
+    document.project.recommended_cutoff_energy = 777.0
+    window._refresh_convergence_project_defaults()
+    asset = window._project_service.create_workflow_supercell_asset(
+        document,
+        workflow_stage=controller.stage,
+        host_structure_id=document.project.host_structure_id,
+        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+        reuse_existing=False,
+    )
+    controller.select_simulation_cell(str(asset.id))
+
+    page.view.configure_requested.emit(page.view.build_config())
+
+    second = controller.active_definition()
+    assert second is not first
+    assert to_jsonable(first) == saved
+    config = deserialize_convergence_config(second.parameters["configuration"])
+    for key in page.finished:
+        if key != configured:
+            params = sweep_point_params(config, key)
+            assert float(params["cut_off_energy"].value) == 777.0
+    # A row the user configured keeps the user's values.
+    expected = page.view._sanitize({"max_scf_cycles": 77})
+    assert sweep_point_params(config, configured)["max_scf_cycles"] == expected["max_scf_cycles"]
