@@ -197,7 +197,9 @@ def test_relaxation_widget_supercell_selection_can_apply_to_selected_rows(
     monkeypatch.setattr(
         selection_snapshot_module,
         "ask_selection_scope",
-        lambda _parent, title, *_args: questions.append(title) or SelectionScope.ALL_SELECTED,
+        lambda _parent, title, *_args, **_kw: (
+            questions.append(title) or SelectionScope.ALL_SELECTED
+        ),
     )
 
     selection = widget._table.selectionModel()
@@ -242,7 +244,7 @@ def test_relaxation_widget_supercell_selection_can_stay_on_current_row(
     monkeypatch.setattr(
         selection_snapshot_module,
         "ask_selection_scope",
-        lambda *_args: SelectionScope.CLICKED_ONLY,
+        lambda *_args, **_kw: SelectionScope.CLICKED_ONLY,
     )
 
     selection = widget._table.selectionModel()
@@ -1506,7 +1508,7 @@ def test_relaxation_fix_cell_skips_locked_rows(qapp, monkeypatch) -> None:
     monkeypatch.setattr(
         selection_snapshot_module,
         "ask_selection_scope",
-        lambda _parent, _title, body, *a: bodies.append(body) or SelectionScope.ALL_SELECTED,
+        lambda _parent, _title, body, *a, **_kw: bodies.append(body) or SelectionScope.ALL_SELECTED,
     )
 
     select_table_rows(widget._table, (0, 1, 2))

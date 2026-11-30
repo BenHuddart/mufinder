@@ -417,7 +417,7 @@ def test_confirm_destructive_maps_buttons_and_defaults_to_the_safe_choice(
         seen["escape"] = box.escapeButton().text()
         # The window title is not asserted: macOS message boxes do not show one.
         seen["text"] = (box.text(), box.informativeText())
-        chosen = labels["Cancel 2 jobs" if click_accept else "Keep running"]
+        chosen = labels["Cancel 2 jobs" if click_accept else "Don't cancel"]
         monkeypatch.setattr(QMessageBox, "clickedButton", lambda _self: chosen)
         return 0
 
@@ -430,13 +430,13 @@ def test_confirm_destructive_maps_buttons_and_defaults_to_the_safe_choice(
         "Cancel 2 jobs?",
         "They are running.",
         "Cancel 2 jobs",
-        "Keep running",
+        "Don't cancel",
     )
 
     assert result is expected
-    assert seen["labels"] == ["Cancel 2 jobs", "Keep running"]
-    assert seen["default"] == "Keep running"
-    assert seen["escape"] == "Keep running"
+    assert seen["labels"] == ["Cancel 2 jobs", "Don't cancel"]
+    assert seen["default"] == "Don't cancel"
+    assert seen["escape"] == "Don't cancel"
     assert seen["text"] == ("Cancel 2 jobs?", "They are running.")
 
 

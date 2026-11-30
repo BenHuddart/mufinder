@@ -285,11 +285,13 @@ right-click menu, or Delete/Backspace):
   or an analysis, and removing imported relaxations, are confirmed the same way.
 - In every confirmation the safe choice is the default button and the one
   Escape selects, and the buttons are labelled with the action
-  (``Delete supercell`` / ``Cancel``, ``Remove 3 rows``, ``Keep running``)
-  rather than Yes/No. In the three-way row-control prompt Escape is
-  ``Cancel``; the default button is ``Cancel`` when the control removes,
-  cancels or dismisses, and the all-selected choice otherwise (``Supercell``,
-  ``Fix cell``, ``Resubmit…``, ``Inspect…``, ``Check now``).
+  (``Delete supercell`` / ``Cancel``, ``Remove 3 rows``) rather than Yes/No.
+  When the action is itself cancelling jobs, the safe button is ``Don't
+  cancel`` instead of ``Cancel`` (``Cancel 2 jobs`` / ``Don't cancel``), so it
+  cannot be read as the action. In the three-way row-control prompt Escape
+  answers that safe button; it is the default button when the control removes,
+  cancels or dismisses, and the all-selected choice is the default otherwise
+  (``Supercell``, ``Fix cell``, ``Resubmit…``, ``Inspect…``, ``Check now``).
 - Questions that change nothing destructive also name their answers:
   ``Save`` / ``Don't save`` / ``Cancel`` when closing a project whose layouts or
   viewer choices changed since the last save, ``Switch
@@ -633,6 +635,11 @@ runs a job again or deletes its records.
 A ``Cancel`` or ``✕`` on a single row asks for confirmation; on a row inside
 a multi-row selection the "all selected jobs / this job only / cancel" prompt
 serves as that confirmation. Every row button acts this way on a selection.
+For ``Cancel`` the prompt asks ``Cancel all 2 selected jobs?`` with the buttons
+``All 2 selected jobs``, ``This job only`` and ``Don't cancel``; a single job
+asks ``Cancel job 'name'?`` with ``Cancel job`` and ``Don't cancel``. ``Don't
+cancel`` is the default button and the Escape choice, and leaves every job as
+it was, queued or running.
 
 Using the dashboard from the keyboard
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

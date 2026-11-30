@@ -233,9 +233,14 @@ def test_resolve_prompt_wording_names_action_count_and_noun(qapp, monkeypatch):
     asked: list[tuple[str, str, str, str]] = []
     destructive: list[bool] = []
 
-    def _fake(_parent, title, body, all_label, one_label, is_destructive=False):
+    safe_labels: list[str] = []
+
+    def _fake(
+        _parent, title, body, all_label, one_label, is_destructive=False, *, cancel_label="Cancel"
+    ):
         asked.append((title, body, all_label, one_label))
         destructive.append(is_destructive)
+        safe_labels.append(cancel_label)
         return SelectionScope.ALL_SELECTED
 
     monkeypatch.setattr(selection_snapshot, "ask_selection_scope", _fake)
@@ -274,6 +279,35 @@ def test_resolve_prompt_wording_names_action_count_and_noun(qapp, monkeypatch):
     )
     # Passing confirm_unprompted marks the action destructive.
     assert destructive == [False, True]
+    # The safe answer is "Cancel" unless the caller names another.
+    assert safe_labels == ["Cancel", "Cancel"]
+
+
+def test_resolve_passes_the_safe_label_to_the_prompt(qapp, monkeypatch):
+    # A cancellation is confirmed with a safe answer that is not "Cancel" too.
+    seen: list[str] = []
+
+    def _fake(_parent, _title, _body, _all, _one, _destructive=False, *, cancel_label="Cancel"):
+        seen.append(cancel_label)
+        return SelectionScope.CANCEL
+
+    monkeypatch.setattr(selection_snapshot, "ask_selection_scope", _fake)
+
+    btn = _make_widget(qapp)
+    result = resolve_target_keys(
+        btn,
+        clicked_key="a",
+        snapshot_keys=["a", "b"],
+        eligibility=lambda k: True,
+        parent=btn,
+        action="Cancel",
+        noun=("job", "jobs"),
+        confirm_unprompted=lambda: True,
+        cancel_label="Don't cancel",
+    )
+
+    assert result == ()
+    assert seen == ["Don't cancel"]
 
 
 @pytest.mark.parametrize(
@@ -327,6 +361,38 @@ def test_ask_selection_scope_maps_each_button(
     # A destructive action defaults to Cancel; Escape always answers Cancel.
     assert seen["default"] == default
     assert seen["escape"] == "Cancel"
+
+
+@pytest.mark.parametrize("click", ["Don't cancel", None])
+def test_ask_selection_scope_names_its_safe_answer(qapp, monkeypatch, click):
+    seen: dict[str, object] = {}
+
+    def _fake_exec(box):
+        by_text = {button.text(): button for button in box.buttons()}
+        seen["labels"] = sorted(by_text)
+        seen["default"] = box.defaultButton().text()
+        seen["escape"] = box.escapeButton().text()
+        chosen = by_text[click] if click is not None else None
+        monkeypatch.setattr(QMessageBox, "clickedButton", lambda _self: chosen)
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
+
+    result = selection_snapshot.ask_selection_scope(
+        QPushButton(),
+        "Apply to selected jobs?",
+        "Cancel all 2 selected jobs?",
+        "All 2 selected jobs",
+        "This job only",
+        True,
+        cancel_label="Don't cancel",
+    )
+
+    # Clicking the safe answer, or closing the box, cancels nothing.
+    assert result is SelectionScope.CANCEL
+    assert seen["labels"] == ["All 2 selected jobs", "Don't cancel", "This job only"]
+    assert seen["default"] == "Don't cancel"
+    assert seen["escape"] == "Don't cancel"
 
 
 # ---------------------------------------------------------------------------

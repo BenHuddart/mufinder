@@ -189,8 +189,8 @@ def confirm_destructive(
     button, menu, or Delete/Backspace), so the question always looks the same.
     The safe choice is the default button and the one Escape maps to. Buttons
     carry action labels (``Delete supercell`` / ``Cancel``) rather than Yes/No,
-    and "Cancel" is replaced when the action being confirmed is itself a
-    cancellation. ``detailed_text`` goes behind the box's Show Details button.
+    and "Cancel" is replaced (by :data:`DONT_CANCEL_TEXT` for jobs) when the
+    action being confirmed is itself a cancellation. ``detailed_text`` goes behind the box's Show Details button.
     A question with more than two answers uses :func:`confirm_choice`.
 
     Kept as a module-level function so tests replace it instead of driving a
@@ -555,6 +555,10 @@ class RowMenuAction:
 RUN_LOCAL_ACTION_TEXT = "Run Local"
 RUN_CLUSTER_ACTION_TEXT = "Run on Cluster"
 CANCEL_ACTION_TEXT = "Cancel"
+#: The safe answer of a prompt that confirms cancelling jobs. It is not
+#: "Cancel", the action's own word, and holds whether the jobs are queued,
+#: running or anywhere between.
+DONT_CANCEL_TEXT = "Don't cancel"
 INSPECT_FAILURE_ACTION_TEXT = "Inspect Failure"
 CONFIGURE_ACTION_TEXT = "Configure…"
 REMOVE_ACTION_TEXT = "Remove"
@@ -606,7 +610,7 @@ def standard_row_actions(
             f"Cancel {phrase}?",
             "",
             f"Cancel {phrase}",
-            "Keep running",
+            DONT_CANCEL_TEXT,
         ):
             return
         assert cancel is not None

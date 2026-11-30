@@ -708,7 +708,7 @@ def test_muon_relaxation_widget_supercell_selection_can_apply_to_selected_rows(
     monkeypatch.setattr(
         selection_snapshot_module,
         "ask_selection_scope",
-        lambda *_args: SelectionScope.ALL_SELECTED,
+        lambda *_args, **_kw: SelectionScope.ALL_SELECTED,
     )
 
     selection = widget._table.selectionModel()
