@@ -2143,7 +2143,15 @@ Controller summary
        ``remove_key_from_definition`` hook: the cutoff sweep drops the cutoff
        with ``remove_cutoff_from_definition`` and the k-point sweep drops the
        grid with ``remove_grid_keys_from_definition``; both keep the
-       definition, so an emptied sweep stays as an empty tab. The
+       definition, so an emptied sweep stays as an empty tab. A sweep written
+       before job mappings finds its jobs by name (``finds_jobs_by_name``),
+       and a name may find another sweep's job, so its rows' clean-up items
+       hold no job and no folder: the row and its key go, the job and its
+       files stay, nothing is cancelled, and the row's run state
+       (``found_by_name``), the tab (``jobs_found_by_name``) and the status
+       bar say so. ``remove_sweep`` does the same for such a sweep, and leaves
+       a job to another listed sweep only when that sweep binds it in its job
+       mapping: a name found by a sweep without one is no claim. The
        ``row_noun`` and ``removed_entry_noun`` attributes word the file
        question, the failure warning and the status reported through the
        ``report_cleanup_outcome`` dep. No ``build_result``: the convergence metrics come from the primary

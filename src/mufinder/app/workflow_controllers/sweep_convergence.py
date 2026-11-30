@@ -144,6 +144,14 @@ def _records_sweep(record: object, definition: CalculationDefinition) -> bool:
 SHOWN_CELL: Any = object()
 
 
+def _with_jobs_left(status: str, left: Sequence[Job]) -> str:
+    """Return a removal's ``status`` with a note of the jobs found by name that it left."""
+
+    if not left:
+        return status
+    return f"{status}; kept {plural(len(left), 'job')} on the Job Dashboard"
+
+
 def _structure_id(payload: object) -> UUID | None:
     """Return the saved supercell id a cell request names, ``None`` for the unit cell."""
 
@@ -374,6 +382,17 @@ class SweepConvergenceController(WorkflowJobController):
             )
         return self.legacy_job_for_key(definition, key)
 
+    def finds_jobs_by_name(self, definition: CalculationDefinition | None) -> bool:
+        """Return whether ``definition`` was written before job mappings, so finds jobs by name.
+
+        A job found by name alone may belong to another sweep whose job has the same
+        name, so removing a row or the sweep leaves it, and its files, in the project.
+        """
+
+        return definition is not None and not isinstance(
+            definition.parameters.get(self.mapping_name), dict
+        )
+
     def job_name(self, name_prefix: str, key: Any) -> str:
         return convergence_job_name(name_prefix, key, sweep_parameter=self.sweep_parameter)
 
@@ -415,6 +434,7 @@ class SweepConvergenceController(WorkflowJobController):
 
         config_keys = self.config_keys(config)
         shown = [key for key in config_keys if key in states] if form_keys else config_keys
+        by_name = self.finds_jobs_by_name(definition)
         for key in shown:
             job = self.job_for_sweep_key(definition, key)
             if job is None:
@@ -431,6 +451,7 @@ class SweepConvergenceController(WorkflowJobController):
                 job_id=job.id,
                 job_label=job.label,
                 parameters=(sweep_point_params(config, key) if job.status in _RAN_STATES else None),
+                found_by_name=by_name,
             )
         return states
 
@@ -546,6 +567,7 @@ class SweepConvergenceController(WorkflowJobController):
         plan = [self.removal_cleanup_item(self.normalize(key)) for key in keys]
         # Found before anything goes, while every row still shows its job.
         outcome = self._clean_up_rows(plan, self.build_states())
+        left = self._jobs_left_by_name(outcome.cleaned)
 
         removed: list[Any] = []
         for item in outcome.cleaned:
@@ -559,8 +581,24 @@ class SweepConvergenceController(WorkflowJobController):
             self._deps.refresh_jobs_table()
             self.refresh_view()
             self._deps.report_cleanup_outcome(
-                f"Removed {plural(len(removed), *self.removed_entry_noun)}", outcome
+                _with_jobs_left(f"Removed {plural(len(removed), *self.removed_entry_noun)}", left),
+                outcome,
             )
+
+    def _jobs_left_by_name(self, items: Sequence[JobCleanupItem]) -> list[Job]:
+        """Return the jobs the rows of ``items`` found by name, which their removal leaves.
+
+        Found before the rows leave their sweep, which stops their names finding them.
+        """
+
+        return dedupe_jobs(
+            [
+                job
+                for item in items
+                if self.finds_jobs_by_name(definition := item.key[1])
+                and (job := self.job_for_sweep_key(definition, item.key[0])) is not None
+            ]
+        )
 
     def _clean_up_rows(
         self, plan: Sequence[JobCleanupItem], states: Mapping[Any, SweepPointRunState]
@@ -570,8 +608,9 @@ class SweepConvergenceController(WorkflowJobController):
         ``states`` are the rows' states while every row still shows its job:
         the job a row shows (as its row menu's Cancel finds it) and the jobs
         whose records go with the row are cancelled, when queued or running,
-        once the row's removal is going ahead. A row whose folder holds files
-        asks what to do with them (with ``Delete all`` / ``Move all`` when
+        once the row's removal is going ahead; a job a row found by name
+        (:meth:`finds_jobs_by_name`) is left as it is. A row whose folder holds
+        files asks what to do with them (with ``Delete all`` / ``Move all`` when
         several rows go); ``Cancel`` keeps that row and the rows after it. A
         failure is warned about and keeps its row.
         """
@@ -580,6 +619,8 @@ class SweepConvergenceController(WorkflowJobController):
         multi = len(plan) > 1
 
         def active_jobs(item: JobCleanupItem) -> list[Job]:
+            if self.finds_jobs_by_name(item.key[1]):
+                return []
             state = states.get(item.key[0])
             shown = (
                 document.jobs.get(state.job_id)
@@ -624,12 +665,18 @@ class SweepConvergenceController(WorkflowJobController):
         without one, after the label the sweep would give it; archived files
         stay under the definition's output directory. ``key`` is ``(key,
         definition)``, so the key can be dropped from the definition once its
-        files are dealt with.
+        files are dealt with. A sweep that finds its jobs by name
+        (:meth:`finds_jobs_by_name`) owns neither the job a name finds nor the
+        folder of that name, which may be another sweep's: its item only drops
+        the key, and the job and folder stay.
         """
 
         cleanup = self._context.job_file_cleanup
         definition, config = self.definition_for_sweep_key(key) if sweep is None else sweep
         job = self.job_for_sweep_key(definition, key) if definition is not None else None
+        if self.finds_jobs_by_name(definition):
+            label = job.label if job is not None else self.key_codec.describe(key)
+            return JobCleanupItem(label=label, key=(key, definition))
 
         job_label = None
         if job is not None:
@@ -759,12 +806,12 @@ class SweepConvergenceController(WorkflowJobController):
         tabs: list[SweepTab] = []
         for definition in sweeps:
             jobs = jobs_by_sweep[definition.id]
-            # A job another sweep also shows stays with it when this one goes.
+            # A job another sweep binds stays with it when this one goes; a name is no claim.
             shared = {
                 job.id
-                for other, other_jobs in jobs_by_sweep.items()
-                if other != definition.id
-                for job in other_jobs
+                for other in sweeps
+                if other.id != definition.id and not self.finds_jobs_by_name(other)
+                for job in jobs_by_sweep[other.id]
             }
             tabs.append(
                 SweepTab(
@@ -772,9 +819,14 @@ class SweepConvergenceController(WorkflowJobController):
                     name=names.get(definition.id, self.default_name_prefix),
                     renamable=not jobs,
                     job_count=len(jobs),
-                    active_job_count=sum(
-                        job.status == JobStatus.ACTIVE and job.id not in shared for job in jobs
+                    active_job_count=(
+                        0
+                        if self.finds_jobs_by_name(definition)
+                        else sum(
+                            job.status == JobStatus.ACTIVE and job.id not in shared for job in jobs
+                        )
                     ),
+                    jobs_found_by_name=self.finds_jobs_by_name(definition),
                 )
             )
         shown = self.shown_sweep()
@@ -1088,10 +1140,16 @@ class SweepConvergenceController(WorkflowJobController):
         )
         if config is not None and config.sweep_parameter != self.sweep_parameter:
             config = None
-        # A job another listed sweep also shows stays with it; only this sweep lets go.
+        # A job another listed sweep binds stays with it; only this sweep lets go. A sweep
+        # that finds its jobs by name claims none of them.
         others = {
-            job.id for other in sweeps if other is not definition for job in self.sweep_jobs(other)
+            job.id
+            for other in sweeps
+            if other is not definition and not self.finds_jobs_by_name(other)
+            for job in self.sweep_jobs(other)
         }
+        # Every job a sweep found by name stays, the ones another sweep binds included.
+        left = self.sweep_jobs(definition) if self.finds_jobs_by_name(definition) else []
         keys = [
             key
             for key in self.sweep_keys(definition)
@@ -1118,7 +1176,7 @@ class SweepConvergenceController(WorkflowJobController):
             status = f"Removed {plural(len(removed), *self.removed_entry_noun)}"
         self._deps.refresh_jobs_table()
         self.refresh_view()
-        self._deps.report_cleanup_outcome(status, outcome)
+        self._deps.report_cleanup_outcome(_with_jobs_left(status, left), outcome)
 
     def form_snapshot(self) -> tuple[str, tuple[Any, ...]]:
         """Return the name of the sweep on show and its keys, as the form holds them.

@@ -222,8 +222,11 @@ Compatibility ledger
      - A definition written before job mappings finds a row's job by label: a
        cutoff by its ``job_labels`` entry, a grid by its job name under the
        configured prefix, the newest job with that label winning. Such a
-       definition is never converted to a mapping and never changed: a Run while
-       it is on show starts a new sweep instead.
+       definition is never converted to a mapping, and a Run while it is on
+       show starts a new sweep instead. Removing one of its rows drops the
+       value (and its ``job_labels`` entry) and leaves the job the label found,
+       with its files, in the project, since the label may find another
+       sweep's job; removing the sweep does the same for each of its rows.
      - Read-side fallback. Keep while projects with such definitions may be
        loaded.
    * - ``ConvergenceWidget``

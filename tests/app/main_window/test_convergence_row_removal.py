@@ -19,10 +19,12 @@ from uuid import uuid4
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 import pytest
 
-from mufinder.app import workflow_table_utils
+from mufinder.app import selection_snapshot, workflow_table_utils
 from mufinder.app.main_window import MainWindow
+from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
@@ -510,3 +512,270 @@ def test_the_file_question_for_several_rows_defaults_to_cancel(
     else:
         _assert_done(main_window, jobs, folders, done)
         assert _listed(page) == rest
+
+
+# -- A sweep written before job mappings ----------------------------------------------
+
+
+def _legacy_sweep_with_a_twin(
+    window: MainWindow, tmp_path: Path, kind: str
+) -> tuple[SweepPage, dict, Any, Any, Job]:
+    """A sweep written before job mappings, on show, beside a sweep binding a namesake job.
+
+    The legacy sweep finds its rows' jobs by name. The other sweep binds a newer job
+    named as the legacy sweep's first row's job, so that row's name finds the other
+    sweep's job. Returns the page, the legacy sweep's own jobs by value, the legacy
+    and the other definition, and the namesake job.
+    """
+
+    page, jobs = _finished_page(window, tmp_path, kind)
+    document = window._document
+    controller = page.controller
+    first = page.finished[0]
+    legacy = controller.active_definition()
+    controller.add_sweep("other", page.view.shown_rows_state())
+    page.view.configure_requested.emit(page.view.build_config())
+    other = controller.active_definition()
+    twin = window._project_service.add_job(
+        document,
+        label=jobs[first].label,
+        workflow_stage=controller.stage,
+        calc_type=controller.job_calc_type,
+    )
+    twin.status = JobStatus.COMPLETED
+    other.parameters[controller.mapping_name] = {controller.mapping_key(first): str(twin.id)}
+    controller.show_sweep(legacy.id)
+    del legacy.parameters[controller.mapping_name]
+    legacy.parameters["job_labels"] = [jobs[key].label for key in page.finished]
+    window._refresh_jobs_table()
+    controller.refresh_view()
+    assert controller.active_definition() is legacy
+    assert controller.build_states()[first].job_id == twin.id
+    return page, jobs, legacy, other, twin
+
+
+#: The status bar's note on jobs a removal leaves because they were found by name.
+KEPT_BY_NAME = "kept {count} on the Job Dashboard"
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_removing_a_row_known_by_name_leaves_its_job_and_files(
+    main_window, tmp_path, kind: str, answered_choices, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, legacy, other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    document = window._document
+    controller = page.controller
+    first, second, third = page.finished
+    folder = _job_folder(window, page, twin)
+
+    click_remove(page, first)
+
+    # The other sweep's job, which the row found by its name, stays with its folder.
+    assert twin.id in document.jobs
+    assert jobs[first].id in document.jobs
+    assert other.parameters[controller.mapping_name] == {
+        controller.mapping_key(first): str(twin.id)
+    }
+    assert (folder / f"{twin.label}.castep").exists()
+    assert answered_choices == []
+    assert "will be cancelled" not in confirmed_destructive_actions[-1]["detail"]
+    assert confirmed_destructive_actions[-1]["detail"] == (
+        "1 job stays in the project, on the Job Dashboard."
+    )
+    # The row is removed and unbound.
+    assert _listed(page) == [second, third]
+    configuration = legacy.parameters["configuration"]
+    assert [controller.key_codec.coerce(raw) for raw in configuration["sweep_values"]] == [
+        second,
+        third,
+    ]
+    if kind == "cutoff":
+        # A cutoff finds its job through the label list parallel to its values.
+        assert legacy.parameters["job_labels"] == [jobs[second].label, jobs[third].label]
+    assert controller.mapping_name not in legacy.parameters
+    assert window.statusBar().currentMessage() == (
+        f"{WORDING[kind]['removed']}; " + KEPT_BY_NAME.format(count="1 job")
+    )
+
+    # A row whose name finds its own job leaves that job too.
+    click_remove(page, second)
+
+    assert jobs[second].id in document.jobs
+    assert _listed(page) == [third]
+
+    window._project_service.save_project(document)
+    reopened = window._project_service.load_project(document.project_root)
+    assert {twin.id, jobs[first].id, jobs[second].id} <= set(reopened.jobs)
+    saved = reopened.calculations[legacy.id]
+    assert [
+        controller.key_codec.coerce(raw)
+        for raw in saved.parameters["configuration"]["sweep_values"]
+    ] == [third]
+    if kind == "cutoff":
+        assert saved.parameters["job_labels"] == [jobs[third].label]
+    assert controller.mapping_name not in saved.parameters
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_running_job_known_by_name_is_not_cancelled_when_its_row_goes(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, _legacy, _other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    first = page.finished[0]
+    window._jobs.check_timer.stop()
+    set_job_state(twin, "running")
+    page.controller.refresh_view()
+    cancelled: list[Job] = []
+    monkeypatch.setattr(window._jobs, "cancel_jobs", lambda batch, **_kw: cancelled.extend(batch))
+
+    click_remove(page, first)
+
+    assert confirmed_destructive_actions[-1]["detail"] == (
+        "1 job stays in the project, on the Job Dashboard."
+    )
+    assert cancelled == []
+    assert twin.status == JobStatus.ACTIVE
+    assert twin.id in window._document.jobs
+    assert _listed(page) == list(page.finished[1:])
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_remove_sweep_leaves_the_jobs_a_sweep_knows_by_name(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, legacy, other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    document = window._document
+    folders = {key: _job_folder(window, page, job) for key, job in jobs.items()}
+    asked = _answer(monkeypatch, "delete_all")
+    cancelled: list[Job] = []
+    monkeypatch.setattr(window._jobs, "cancel_jobs", lambda batch, **_kw: cancelled.extend(batch))
+    index = page.controller.listed_sweeps().index(legacy)
+    menu = page.view.sweep_tab_menu(index)
+    (remove,) = [action for action in menu.actions() if action.text() == "Remove Sweep"]
+
+    remove.trigger()
+
+    assert confirmed_destructive_actions[-1]["detail"] == (
+        "Its 3 jobs stay in the project, on the Job Dashboard."
+    )
+    assert legacy.id not in document.calculations
+    assert asked == []
+    assert cancelled == []
+    assert {twin.id, *(job.id for job in jobs.values())} <= set(document.jobs)
+    assert all(folder.exists() for folder in folders.values())
+    assert page.controller.active_definition() is other
+    assert window.statusBar().currentMessage() == (
+        "Removed sweep 'sweep'; " + KEPT_BY_NAME.format(count="3 jobs")
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_sweep_with_a_job_mapping_still_removes_its_rows_job(
+    main_window, tmp_path, kind: str
+) -> None:
+    window = main_window
+    page, jobs, _legacy, other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    page.controller.show_sweep(other.id)
+
+    click_remove(page, page.finished[0])
+
+    assert twin.id not in window._document.jobs
+    assert jobs[page.finished[0]].id in window._document.jobs
+    assert window.statusBar().currentMessage() == WORDING[kind]["removed"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_row_known_by_name_with_no_job_leaves_a_folder_of_its_name(
+    main_window, tmp_path, kind: str, answered_choices
+) -> None:
+    window = main_window
+    page, jobs, legacy, _other, _twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    third = page.finished[2]
+    # The row's name finds no job any more, but a folder of that name is on disk.
+    folder = _job_folder(window, page, jobs[third])
+    del window._document.jobs[jobs[third].id]
+    page.controller.refresh_view()
+    assert page.controller.build_states()[third].job_id is None
+
+    click_remove(page, third)
+
+    assert answered_choices == []
+    assert (folder / f"{jobs[third].label}.castep").exists()
+    assert _listed(page) == list(page.finished[:2])
+    assert window.statusBar().currentMessage() == WORDING[kind]["removed"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_several_rows_known_by_name_are_confirmed_from_a_rows_remove_button(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, _legacy, _other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    view = page.view
+    table = view._table
+    rows = view._rows_for_keys(tuple(page.finished))
+    scopes: list[str] = []
+
+    def _all_selected(_parent, title, *_args, **_kwargs) -> SelectionScope:
+        # The three-way question answered "the selected rows", none of whose jobs runs.
+        scopes.append(title)
+        return SelectionScope.ALL_SELECTED
+
+    monkeypatch.setattr(selection_snapshot, "ask_selection_scope", _all_selected)
+    assert window.show_page(f"convergence_{kind}")
+    try:
+        open_and_take_focus(window)
+        select_table_rows(table, rows)
+        QTest.mouseClick(table.cellWidget(rows[0], view._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
+        QApplication.processEvents()
+    finally:
+        window.hide()
+
+    assert len(scopes) == 1
+    assert [prompt["detail"] for prompt in confirmed_destructive_actions] == [
+        "3 jobs stay in the project, on the Job Dashboard."
+    ]
+    assert {twin.id, *(job.id for job in jobs.values())} <= set(window._document.jobs)
+    assert _listed(page) == []
+
+
+def test_two_cutoffs_whose_names_find_one_job_count_it_once(
+    main_window, tmp_path, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, legacy, _other, twin = _legacy_sweep_with_a_twin(window, tmp_path, "cutoff")
+    first, second, third = page.finished
+    legacy.parameters["job_labels"] = [twin.label, twin.label, jobs[third].label]
+    page.controller.refresh_view()
+
+    _press_delete_on(window, page, (first, second))
+
+    assert confirmed_destructive_actions[-1]["detail"] == (
+        "1 job stays in the project, on the Job Dashboard."
+    )
+    assert window.statusBar().currentMessage() == (
+        "Removed 2 convergence cutoff entries; " + KEPT_BY_NAME.format(count="1 job")
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_remove_sweep_with_a_job_mapping_removes_a_job_a_legacy_sweep_finds_by_name(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, legacy, other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    index = page.controller.listed_sweeps().index(other)
+    menu = page.view.sweep_tab_menu(index)
+    (remove,) = [action for action in menu.actions() if action.text() == "Remove Sweep"]
+
+    remove.trigger()
+
+    # A name is no claim: the sweep that binds the job removes it.
+    assert confirmed_destructive_actions[-1]["detail"].startswith("It holds 1 job.")
+    assert other.id not in window._document.calculations
+    assert twin.id not in window._document.jobs
+    assert all(job.id in window._document.jobs for job in jobs.values())
+    assert page.controller.active_definition() is legacy
