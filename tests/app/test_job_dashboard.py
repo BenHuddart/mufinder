@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 import mufinder.app.main_window as main_window_module
 import mufinder.app.job_dashboard as job_dashboard_module
 import mufinder.app.workflow_table_utils as workflow_table_utils
+from mufinder.app.workflow_table_utils import confirm_destructive as _real_confirm_destructive
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.job_dashboard import JobDashboard
@@ -808,7 +809,7 @@ def test_dashboard_row_button_on_a_selected_row_asks_about_the_selection(
     monkeypatch.setattr(
         selection_snapshot_module,
         "ask_selection_scope",
-        lambda _parent, _title, body, *_a: asked.append(body) or SelectionScope.ALL_SELECTED,
+        lambda _parent, _title, body, *_a, **_kw: asked.append(body) or SelectionScope.ALL_SELECTED,
     )
 
     run_button(window).selection_snapshot_rows = (0, 1)
@@ -1889,7 +1890,7 @@ def test_dashboard_confirmations_centre_on_the_main_window(
     [
         (
             "running",
-            ("Cancel job", "Cancel job 'job_0_running'?", "", "Cancel job", "Keep running"),
+            ("Cancel job", "Cancel job 'job_0_running'?", "", "Cancel job", "Don't cancel"),
         ),
         (
             "failed",
@@ -2133,7 +2134,9 @@ def test_main_window_dashboard_scope_prompt_cancel_does_nothing(
     monkeypatch.setattr(
         selection_snapshot_module,
         "ask_selection_scope",
-        lambda _parent, title, body, *a: asked.append((title, body)) or SelectionScope.CANCEL,
+        lambda _parent, title, body, *a, **_kw: (
+            asked.append((title, body)) or SelectionScope.CANCEL
+        ),
     )
     window._refresh_jobs_table()
 
@@ -2147,10 +2150,19 @@ def test_main_window_dashboard_scope_prompt_cancel_does_nothing(
 
 
 @pytest.mark.parametrize(
-    ("kind", "status", "button_of", "handler"),
+    ("kind", "statuses", "button_of", "handler", "safe"),
     [
-        ("cancel", "running", run_button, "_on_cancel_from_dashboard"),
-        ("dismiss", "failed", dismiss_button, "_on_dismiss_from_dashboard"),
+        # A queued job is not running, so the safe answer says what it does
+        # whatever state the jobs are in; it is not "Cancel", the action's own word.
+        ("cancel", ["queued", "running"], run_button, "_on_cancel_from_dashboard", "Don't cancel"),
+        (
+            "cancel",
+            ["submitting", "retrieving"],
+            run_button,
+            "_on_cancel_from_dashboard",
+            "Don't cancel",
+        ),
+        ("dismiss", ["failed", "failed"], dismiss_button, "_on_dismiss_from_dashboard", "Cancel"),
     ],
 )
 @pytest.mark.parametrize(
@@ -2158,23 +2170,36 @@ def test_main_window_dashboard_scope_prompt_cancel_does_nothing(
     [
         ({"key": Qt.Key.Key_Return}, None),
         ({"key": Qt.Key.Key_Escape}, None),
+        ({"click": "safe"}, None),
         ({"click": "All 2 selected jobs"}, "all"),
         ({"click": "This job only"}, "clicked"),
     ],
 )
-def test_main_window_dashboard_destructive_prompt_defaults_to_cancel(
-    main_window, tmp_path: Path, monkeypatch, kind, status, button_of, handler, answer, acts_on
+def test_main_window_dashboard_destructive_prompt_defaults_to_the_safe_answer(
+    main_window,
+    tmp_path: Path,
+    monkeypatch,
+    kind,
+    statuses,
+    button_of,
+    handler,
+    safe,
+    answer,
+    acts_on,
 ) -> None:
     # Cancelling and dismissing act at once, and on a multi-row selection the
-    # three-way prompt is their only confirmation: Enter and Escape answer Cancel.
+    # three-way prompt is their only confirmation: Enter and Escape answer the
+    # safe button, which acts on nothing.
     window = main_window
     acted: list[set[object]] = []
     monkeypatch.setattr(window._jobs, handler, lambda ids: acted.append(set(ids)))
-    jobs = _shown_dashboard(window, tmp_path, [status, status])
+    jobs = _shown_dashboard(window, tmp_path, statuses)
     try:
         clicked = jobs[0] if job_row(window, jobs[0].id) == 0 else jobs[1]
         select_table_rows(window._job_dashboard.table, (0, 1))
 
+        if answer.get("click") == "safe":
+            answer = {"click": safe}
         seen = answer_next_message_box(**answer)
         QTest.mouseClick(button_of(window, 0), Qt.MouseButton.LeftButton)
 
@@ -2183,9 +2208,65 @@ def test_main_window_dashboard_destructive_prompt_defaults_to_cancel(
             "all": [{job.id for job in jobs}],
             "clicked": [{clicked.id}],
         }[acts_on]
+        assert "missing" not in seen
         assert acted == expected
-        assert seen["default"] == "Cancel"
-        assert seen["escape"] == "Cancel"
+        assert sorted(seen["buttons"]) == sorted(["All 2 selected jobs", "This job only", safe])
+        assert seen["default"] == safe
+        assert seen["escape"] == safe
+    finally:
+        window.hide()
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+@pytest.mark.parametrize(
+    "answer", [{"key": Qt.Key.Key_Return}, {"key": Qt.Key.Key_Escape}, {"click": "Don't cancel"}]
+)
+def test_main_window_dashboard_single_cancel_prompt_safe_answer_cancels_nothing(
+    main_window, tmp_path: Path, monkeypatch, status, answer
+) -> None:
+    # One job's Cancel asks "Cancel job 'j0'?"; its safe answer is not a second "Cancel".
+    window = main_window
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
+    cancelled: list[list[object]] = []
+    monkeypatch.setattr(
+        window._jobs, "_on_cancel_from_dashboard", lambda ids: cancelled.append(list(ids))
+    )
+    _shown_dashboard(window, tmp_path, [status])
+    try:
+        select_table_rows(window._job_dashboard.table, (0,))
+
+        seen = answer_next_message_box(**answer)
+        QTest.mouseClick(run_button(window, 0), Qt.MouseButton.LeftButton)
+
+        assert "missing" not in seen
+        assert cancelled == []
+        assert seen["text"] == "Cancel job 'j0'?"
+        assert sorted(seen["buttons"]) == ["Cancel job", "Don't cancel"]
+        assert seen["default"] == "Don't cancel"
+        assert seen["escape"] == "Don't cancel"
+    finally:
+        window.hide()
+
+
+def test_main_window_dashboard_menu_cancel_of_several_jobs_safe_answer_cancels_nothing(
+    main_window, tmp_path: Path, monkeypatch
+) -> None:
+    window = main_window
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
+    cancelled: list[list[object]] = []
+    monkeypatch.setattr(
+        window._jobs, "_on_cancel_from_dashboard", lambda ids: cancelled.append(list(ids))
+    )
+    jobs = _shown_dashboard(window, tmp_path, ["queued", "running"])
+    try:
+        seen = answer_next_message_box(key=Qt.Key.Key_Escape)
+        window._job_dashboard.run_menu_action("cancel", [job.id for job in jobs])
+
+        assert cancelled == []
+        assert seen["text"] == "Cancel 2 jobs?"
+        assert sorted(seen["buttons"]) == ["Cancel 2 jobs", "Don't cancel"]
+        assert seen["default"] == "Don't cancel"
+        assert seen["escape"] == "Don't cancel"
     finally:
         window.hide()
 
@@ -2243,7 +2324,7 @@ def test_main_window_dashboard_single_row_cancel_button_is_confirmed(
     button.selection_snapshot_rows = (0,)
     button.clicked.emit()
     assert acted == [[job.id]]
-    assert prompts[0] == ("Cancel job", "Cancel job 'j0'?", "", "Cancel job", "Keep running")
+    assert prompts[0] == ("Cancel job", "Cancel job 'j0'?", "", "Cancel job", "Don't cancel")
     window.close()
 
 
@@ -2446,7 +2527,7 @@ def test_main_window_dashboard_menu_confirms_cancel_and_dismiss(
     menu.action("Dismiss (1 of 2)").triggered.emit()
 
     assert calls == [("cancel", [running.id]), ("dismiss", [failed.id])]
-    assert prompts[0] == ("Cancel job", "Cancel job 'j0'?", "", "Cancel job", "Keep running")
+    assert prompts[0] == ("Cancel job", "Cancel job 'j0'?", "", "Cancel job", "Don't cancel")
     assert prompts[2][1] == "Dismiss job 'j1' from the dashboard?"
     window.close()
 

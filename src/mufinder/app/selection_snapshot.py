@@ -493,12 +493,16 @@ def ask_selection_scope(
     all_label: str,
     one_label: str,
     destructive: bool = False,
+    *,
+    cancel_label: str = "Cancel",
 ) -> SelectionScope:
     """Ask whether an in-row action applies to the selection, one row, or nothing.
 
     Escape answers Cancel. Enter answers Cancel too when the action is
     *destructive* (it removes, cancels, dismisses or deletes), and the
-    all-selected choice otherwise.
+    all-selected choice otherwise. ``cancel_label`` names the Cancel button; a
+    prompt whose action is itself a cancellation names it otherwise
+    (``Don't cancel``), so the safe answer does not share the action's word.
 
     Kept as a module-level function so tests can replace it instead of driving
     a modal dialog.
@@ -509,7 +513,11 @@ def ask_selection_scope(
     box.setText(body)
     all_button = box.addButton(all_label, QMessageBox.ButtonRole.AcceptRole)
     one_button = box.addButton(one_label, QMessageBox.ButtonRole.ActionRole)
-    cancel_button = box.addButton(QMessageBox.StandardButton.Cancel)
+    cancel_button = (
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        if cancel_label == "Cancel"
+        else box.addButton(cancel_label, QMessageBox.ButtonRole.RejectRole)
+    )
     box.setDefaultButton(cancel_button if destructive else all_button)
     box.setEscapeButton(cancel_button)
     box.exec()
@@ -573,6 +581,7 @@ def resolve_target_keys(
     title: str | None = None,
     noun: tuple[str, str] = ("row", "rows"),
     confirm_unprompted: Callable[[], bool] | None = None,
+    cancel_label: str = "Cancel",
 ) -> tuple[KeyT, ...]:
     """Return the row keys the action should apply to, prompting when appropriate.
 
@@ -595,6 +604,9 @@ def resolve_target_keys(
     prompt is that confirmation when it is shown, so its default button is then
     Cancel; in rules 1 and 2, where it is not shown, this callable is asked
     instead and a False answer returns () just as Cancel does.
+
+    *cancel_label* names the prompt's Cancel button; pass ``Don't cancel``
+    when *action* is itself a cancellation.
 
     *action* is the verb phrase the prompt is built from ("Remove", "Set this
     supercell on", …) and *noun* the singular/plural name of a row, so every
@@ -648,6 +660,7 @@ def resolve_target_keys(
         all_label,
         f"This {singular} only",
         confirm_unprompted is not None,
+        cancel_label=cancel_label,
     )
 
     # A refresh during the prompt can have removed the control's row.

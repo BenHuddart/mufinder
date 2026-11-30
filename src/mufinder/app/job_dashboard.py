@@ -1134,6 +1134,7 @@ class JobDashboard(QWidget):
             action=actions[kind],
             noun=("job", "jobs"),
             confirm_unprompted=single_confirmations.get(kind),
+            cancel_label=(workflow_table_utils.DONT_CANCEL_TEXT if kind == "cancel" else "Cancel"),
         )
         if not target_ids:
             return
@@ -1340,7 +1341,7 @@ class JobDashboard(QWidget):
                     f"Cancel job '{cancel_labels[0]}'?",
                     "",
                     "Cancel job",
-                    "Keep running",
+                    workflow_table_utils.DONT_CANCEL_TEXT,
                 )
             return workflow_table_utils.confirm_destructive(
                 parent,
@@ -1359,7 +1360,7 @@ class JobDashboard(QWidget):
                 f"Cancel {cancel_phrase}?",
                 "",
                 f"Cancel {cancel_phrase}",
-                "Keep running",
+                workflow_table_utils.DONT_CANCEL_TEXT,
             )
         if not cancel_labels:
             return workflow_table_utils.confirm_destructive(

@@ -55,6 +55,17 @@ Actions and confirmations
   safe answer is ``Cancel`` and is the default button. Ask through
   ``confirm_destructive`` or ``confirm_choice`` in
   ``mufinder.app.workflow_table_utils``.
+- **Confirming a cancel.** When the action being confirmed is itself a
+  cancellation, the safe button is not ``Cancel``, which would share the
+  action's word: it says what it does and stays the default and the Escape
+  choice. A prompt that only cancels jobs uses ``Don't cancel``
+  (``DONT_CANCEL_TEXT`` in ``mufinder.app.workflow_table_utils``), which holds
+  whatever an active job is doing; pass it to ``confirm_destructive`` and, for
+  a row control's three-way prompt, as ``cancel_label`` to
+  ``resolve_target_keys``. A prompt that cancels something
+  else, or cancels and dismisses together, names what its safe button keeps
+  (``Keep generating``, ``Keep them``). A prompt whose action is not a
+  cancellation keeps ``Cancel``.
 - **Remove** takes something out of a list or out of the project and keeps its
   files, or asks what to do with them (``Remove rows``, ``Remove cluster``).
 - **Delete** destroys saved data or files (``Delete jobs``, ``Delete

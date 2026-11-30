@@ -1358,7 +1358,7 @@ def test_convergence_widget_context_cancel_is_confirmed(
         "Cancel 2 calculations?",
         "",
         "Cancel 2 calculations",
-        "Keep running",
+        "Don't cancel",
     )
 
 
@@ -1604,7 +1604,9 @@ def test_a_selected_repeats_row_configure_says_so_without_asking(
         "information",
         lambda _parent, title, _text: told.append(title),
     )
-    monkeypatch.setattr(selection_snapshot, "ask_selection_scope", lambda *a: asked.append(a))
+    monkeypatch.setattr(
+        selection_snapshot, "ask_selection_scope", lambda *a, **_kw: asked.append(a)
+    )
     widget.show()
     select_table_rows(widget._table, (0, 1, 2))
 
