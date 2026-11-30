@@ -13,6 +13,9 @@ headers, are not counted.
 ``UNNAMED_CONTROL_BUDGET`` is a ratchet: a page may have at most its budget
 of unnamed controls, a page that is not listed (every new page) has none, and
 a budget above a page's count fails until it is lowered.
+
+The same count runs on every parameter dialog a workflow opens, and each must
+have no unnamed control.
 """
 
 from __future__ import annotations
@@ -35,14 +38,23 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.energy_barriers_widget import EnergyBarrierSourceRow
+from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog
 from mufinder.app.hyperfine_coupling_widget import HyperfineResultRow, HyperfineSourceRow
 from mufinder.app.magnetic_analysis_dialogs import NuclearRelaxationDialog
+from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.quantum_corrections_widget import QuantumSourceRow
+from mufinder.app.workflow_dialogs import (
+    HyperfineCouplingConfigDialog,
+    NudgedElasticBandConfigDialog,
+    QuantumCorrectionsConfigDialog,
+)
+from mufinder.castep_io.gui_metadata import infer_task
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_PAGE_OWNER,
     store_magnetic_field_results,
 )
+from mufinder.domain.enums import WorkflowStage
 from tests.support.field_results import field_result
 
 PAGE_ROUTES = (
@@ -310,3 +322,90 @@ def test_census_counts_the_row_controls_of_every_page_that_lists_rows(
     assert view._table.cellWidget(0, view._REMOVE_COLUMN).accessibleName() == (
         "Remove Manual Site 1 (positive muon)"
     )
+
+
+def _row_parameter_dialog(stage: str, *, task_locked: bool) -> ParameterDialog:
+    from tests.app.test_param_dialog import _dialog_specs
+
+    # Convergence offers the Task choice; a locked task shows as a read-only field.
+    return ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage=stage,
+        locked_values={"task": infer_task(stage)} if task_locked else None,
+    )
+
+
+def _quantum_corrections_dialog() -> ParameterDialog:
+    from tests.app.test_workflow_dialogs import _quantum_specs
+
+    return QuantumCorrectionsConfigDialog(specs=_quantum_specs(), num_farms=6)
+
+
+def _hyperfine_dialog() -> ParameterDialog:
+    from tests.app.test_workflow_dialogs import _quantum_specs
+
+    return HyperfineCouplingConfigDialog(specs=_quantum_specs())
+
+
+def _energy_barriers_dialog() -> ParameterDialog:
+    from tests.app.test_param_dialog import _neb_dialog_specs
+
+    return NudgedElasticBandConfigDialog(specs=_neb_dialog_specs(), num_farms=3)
+
+
+def _continue_relaxation_dialog() -> ContinueRelaxationDialog:
+    from tests.app.test_continue_relaxation_dialog import _make_dialog
+
+    return _make_dialog()
+
+
+# Every parameter dialog a workflow opens: the shared one each row workflow opens
+# through ``run_row_parameter_dialog``, and the workflow-specific subclasses.
+PARAMETER_DIALOGS = {
+    "ParameterDialog (task choice)": lambda: _row_parameter_dialog(
+        WorkflowStage.CONVERGENCE_CUTOFF, task_locked=False
+    ),
+    **{
+        f"ParameterDialog ({stage})": (
+            lambda stage=stage: _row_parameter_dialog(stage, task_locked=True)
+        )
+        for stage in (
+            WorkflowStage.CONVERGENCE_CUTOFF,
+            WorkflowStage.CONVERGENCE_KPOINT,
+            WorkflowStage.PRISTINE_RELAXATION,
+            WorkflowStage.UEP,
+            WorkflowStage.MUON_RELAXATION,
+        )
+    },
+    "QuantumCorrectionsConfigDialog": _quantum_corrections_dialog,
+    "HyperfineCouplingConfigDialog": _hyperfine_dialog,
+    "NudgedElasticBandConfigDialog": _energy_barriers_dialog,
+    "ContinueRelaxationDialog": _continue_relaxation_dialog,
+}
+
+
+@pytest.mark.parametrize("name", sorted(PARAMETER_DIALOGS))
+def test_every_parameter_dialog_names_its_task_field_and_search_box(qapp, name) -> None:
+    dialog = PARAMETER_DIALOGS[name]()
+    dialog.show()
+    qapp.processEvents()
+    try:
+        buddies = {
+            _address(label.buddy()) for label in dialog.findChildren(QLabel) if label.buddy()
+        }
+        assert [_describe(w) for w in _counted_controls(dialog) if _is_unnamed(w, buddies)] == []
+        if dialog._task_editor is None:
+            assert dialog._task_display.accessibleName() == "Task"
+        else:
+            task_controls = list(_counted_controls(dialog._task_editor))
+            assert task_controls
+            assert all(control.accessibleName() for control in task_controls)
+        assert dialog._search_input.accessibleName() == "Search"
+    finally:
+        dialog.close()
+
+
+def test_the_quantum_corrections_dialog_names_its_farms_spin(qapp) -> None:
+    dialog = _quantum_corrections_dialog()
+
+    assert dialog._num_farms_spin.accessibleName() == "Farms"

@@ -231,8 +231,12 @@ budget of unnamed controls, a page it does not list has none (so a new page
 arrives with every control named), and a budget above a page's count fails
 until it is lowered. Every page is at zero, so the table is empty. A failure
 lists each unnamed control with its kind, text and tooltip; name it where it
-is built (see :doc:`/architecture`, Widget contract). Dialogs are not part of
-the census.
+is built (see :doc:`/architecture`, Widget contract). The census holds no
+dialogs, but the same count runs on every parameter dialog a workflow opens,
+which must have no unnamed control: the shared dialog of the row workflows
+and each workflow's own subclass. Their read-only ``Task`` field, search box
+and the Quantum Corrections ``Farms`` spin box are named after their visible
+labels.
 
 Documentation screenshots
 -------------------------

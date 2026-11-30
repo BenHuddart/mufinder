@@ -242,6 +242,7 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         )
         self._num_farms_spin = QSpinBox(self)
         self._num_farms_spin.setRange(1, 9999)
+        self._num_farms_spin.setAccessibleName("Farms")
         self._num_farms_spin.setValue(max(1, int(num_farms)))
         self._num_farms_spin.setEnabled(not read_only)
         self._num_farms_edited = False
