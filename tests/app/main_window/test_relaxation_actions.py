@@ -31,6 +31,8 @@ from mufinder.science.supercell_matching import normalize_for_comparison
 from mufinder.services.project_service import ProjectService
 from mufinder.services.project_summary import pristine_relaxation_complete
 
+from tests.support.controllers import pristine_sync_definition
+from tests.support.main_window import open_project_with_host
 from tests.support.qt import answer_next_message_box
 
 
@@ -1072,6 +1074,75 @@ def test_pristine_relaxation_file_question_defaults_to_cancel(
     assert (definition.id in doc.calculations) is not removed
     shown = [state["label"] for state in view.collect_state()["rows"]]
     assert shown == ([] if removed else ["row_1"])
+
+
+def _two_pristine_rows_one_with_files(window, tmp_path: Path):
+    """Two pristine rows with jobs; only the second job's folder holds files."""
+
+    service, doc, host = open_project_with_host(window, tmp_path)
+    definition = pristine_sync_definition(service, doc, host, rows=("row_1", "row_2"))
+    doc.ui_state[window._ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY] = str(definition.id)
+    jobs = {
+        label: service.add_job(
+            doc,
+            label=f"pristine_relax_{label}",
+            workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+            calc_type="castep_pristine_relaxation",
+        )
+        for label in ("row_1", "row_2")
+    }
+    definition.parameters["job_ids_by_label"] = {label: str(job.id) for label, job in jobs.items()}
+    job_dir = doc.project_root / "files" / "pristine_relaxation" / jobs["row_2"].label
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / f"{jobs['row_2'].label}.cell").write_text("cell", encoding="utf-8")
+    return doc, definition, jobs, job_dir
+
+
+def test_pristine_relaxation_cancel_at_a_later_file_question_keeps_every_row(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    doc, definition, jobs, job_dir = _two_pristine_rows_one_with_files(window, tmp_path)
+    asked: list[str] = []
+    monkeypatch.setattr(
+        window._jobs,
+        "prompt_job_file_disposition",
+        lambda **kwargs: asked.append(kwargs["text"]) or None,
+    )
+
+    window._on_remove_pristine_relaxation_rows(["row_1", "row_2"])
+
+    # The first row, with no files, is not removed before the second row's question.
+    assert len(asked) == 1
+    assert all(job.id in doc.jobs for job in jobs.values())
+    assert definition.parameters["job_ids_by_label"] == {
+        label: str(job.id) for label, job in jobs.items()
+    }
+    assert job_dir.exists()
+    window.close()
+
+
+def test_pristine_relaxation_rows_go_together_once_every_question_is_answered(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    doc, _definition, jobs, job_dir = _two_pristine_rows_one_with_files(window, tmp_path)
+    gone_at_question: list[int] = []
+    monkeypatch.setattr(
+        window._jobs,
+        "prompt_job_file_disposition",
+        lambda **_kwargs: (
+            gone_at_question.append(sum(job.id not in doc.jobs for job in jobs.values()))
+            or "delete"
+        ),
+    )
+
+    window._on_remove_pristine_relaxation_rows(["row_1", "row_2"])
+
+    assert gone_at_question == [0]
+    assert not job_dir.exists()
+    assert all(job.id not in doc.jobs for job in jobs.values())
+    window.close()
 
 
 @pytest.mark.parametrize(

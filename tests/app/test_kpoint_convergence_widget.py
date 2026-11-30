@@ -1002,13 +1002,38 @@ def test_kpoint_widget_removes_an_unparseable_row_without_requesting_a_grid(
     widget._add_row((3, 3, 2))
     widget._table.item(0, widget._KEY_COLUMN).setText("2 x 2")
     requested: list[object] = []
+
+    def _remove(grids) -> None:
+        # As the controller does once the removal goes ahead.
+        requested.append(list(grids))
+        widget.remove_keys(grids)
+
+    widget.remove_grid_requested.connect(_remove)
+
+    widget._request_removals((0, 1))
+
+    assert _table_grids(widget) == []
+    assert widget._table.rowCount() == 0
+    assert requested == [[(3, 3, 2)]]
+    assert [prompt["text"] for prompt in confirmed_destructive_actions] == ["Remove 2 grids?"]
+
+
+def test_kpoint_widget_keeps_an_unparseable_row_when_the_removal_is_cancelled(
+    qapp, confirmed_destructive_actions
+) -> None:
+    widget = KPointConvergenceWidget()
+    widget._add_row((2, 2, 2))
+    widget._add_row((3, 3, 2))
+    widget._table.item(0, widget._KEY_COLUMN).setText("2 x 2")
+    requested: list[object] = []
+    # Cancelled at a file question: the controller removes nothing.
     widget.remove_grid_requested.connect(lambda grids: requested.append(list(grids)))
 
     widget._request_removals((0, 1))
 
-    assert _table_grids(widget) == [(3, 3, 2)]
     assert requested == [[(3, 3, 2)]]
-    assert [prompt["text"] for prompt in confirmed_destructive_actions] == ["Remove 2 grids?"]
+    assert widget._table.rowCount() == 2
+    assert widget._table.item(0, widget._KEY_COLUMN).text() == "2 x 2"
 
 
 def test_kpoint_widget_locks_a_queued_grid_and_says_why(qapp) -> None:

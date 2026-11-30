@@ -1933,12 +1933,14 @@ class SweepConvergenceWidget(QWidget):
 
         The confirmation says how many rows have a job still queued or running,
         so nothing is cancelled unannounced; the page cancels nothing itself.
-        A row whose key does not parse, and a repeat of a value an earlier row
-        holds (it has no job of its own), is dropped here. The others are
-        emitted on the removal signal, and the controller asks about their
-        files, cancels their jobs once each removal is going ahead, and removes
-        them by value through :meth:`remove_keys`. ``confirmed`` skips the
-        prompt for a caller that has already asked.
+        The rows with a value of their own are emitted on the removal signal,
+        and the controller asks about their files, cancels their jobs once the
+        removal is going ahead, and removes them by value through
+        :meth:`remove_keys`. A row whose key does not parse, and a repeat of a
+        value an earlier row holds (it has no job of its own), is dropped here
+        afterwards, unless the removal was cancelled at a file question, which
+        keeps every row. ``confirmed`` skips the prompt for a caller that has
+        already asked.
         """
 
         if not rows:
@@ -1952,13 +1954,29 @@ class SweepConvergenceWidget(QWidget):
         stored = {row: self._stored_key_at_row(row) for row in rows}
         local_rows = [row for row in rows if stored[row] is None or row in repeats]
         keys = list(dict.fromkeys(stored[row] for row in rows if row not in local_rows))
-        for row in sorted(local_rows, reverse=True):
-            self._table.removeRow(row)
+        table = self._table
+        # Tracked by their key cells: the removal below moves rows.
+        local_items = [table.item(row, self._KEY_COLUMN) for row in local_rows]
+        if keys:
+            count = table.rowCount()
+            getattr(self, self._REMOVE_SIGNAL).emit(keys)
+            if table.rowCount() == count:
+                # Cancelled at a file question (or nothing could go): every row stays.
+                return
+        local_rows = sorted(
+            {
+                table.row(item)
+                for item in local_items
+                if item is not None and shiboken6.isValid(item) and item.tableWidget() is table
+            },
+            reverse=True,
+        )
+        for row in local_rows:
+            if row >= 0:
+                table.removeRow(row)
         if local_rows:
             self._refresh_all_rows()
             self._after_rows_removed()
-        if keys:
-            getattr(self, self._REMOVE_SIGNAL).emit(keys)
 
     def _remove_selected_or_current(self) -> None:
         if self._table.state() == QAbstractItemView.State.EditingState:

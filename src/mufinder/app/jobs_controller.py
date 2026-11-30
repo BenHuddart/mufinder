@@ -176,6 +176,9 @@ from mufinder.workflow.naming import cluster_workflow_directory_fragment
 
 _LOG = logging.getLogger(__name__)
 
+#: The end of the file question when several rows go: Cancel keeps all of them.
+MULTI_ROW_KEEP_TEXT = "or Cancel to keep every row being removed, with its job and files."
+
 
 def checkpoint_line(probes: Sequence[CheckpointProbeResult]) -> str:
     """Return the run-again question's line on the jobs' checkpoints.
@@ -728,12 +731,15 @@ class JobsController(QObject):
 
         Every row removal that finds files in a job's folder asks this. Cancel is
         the default button and the Escape choice, so Enter and Escape keep the
-        row, its job and its files.
+        row, its job and its files. ``keep_text`` says so for one row; for
+        several (``include_apply_all``) Cancel keeps every row being removed,
+        since every question is asked before anything changes, and says so.
         """
 
         choices = [("delete", "Delete files"), ("archive", "Move files")]
         if include_apply_all:
             choices += [("delete_all", "Delete all"), ("archive_all", "Move all")]
+            keep_text = MULTI_ROW_KEEP_TEXT
         choices.append(("cancel", "Cancel"))
         answer = workflow_table_utils.confirm_choice(
             self._parent(),

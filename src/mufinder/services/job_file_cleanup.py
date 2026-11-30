@@ -43,6 +43,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
+import contextlib
 import os
 from pathlib import Path
 import posixpath
@@ -94,6 +95,9 @@ KEPT_IN_ANOTHER_PLACE = (
     "it belongs to another workflow or charge state",
     "they belong to other workflows or charge states",
 )
+
+#: Why an item stays whose files were not on disk when the questions were asked.
+FILES_APPEARED = "its files appeared after you were asked about files; remove it again"
 
 _DELETE_DISPOSITIONS = frozenset({"delete", "delete_all"})
 _APPLY_TO_ALL_DISPOSITIONS = frozenset({"delete_all", "archive_all"})
@@ -177,8 +181,9 @@ class JobCleanupOutcome:
     """What :meth:`JobFileCleanup.execute` did, in the order it did it.
 
     ``cleaned`` holds every item whose records went, ``kept`` those of them whose
-    folder stayed. ``cancelled`` means ``choose_disposition`` returned ``None``:
-    that item and every later one were left alone.
+    folder stayed. ``cancelled`` means ``choose_disposition`` returned ``None``
+    to one of the questions, all asked before anything changed: nothing in the
+    plan changed, and ``cleaned`` is empty.
     """
 
     cleaned: tuple[JobCleanupItem, ...] = ()
@@ -379,27 +384,38 @@ class JobFileCleanup:
     ) -> JobCleanupOutcome:
         """Clean each item of ``plan`` and return what happened.
 
-        In order, except that items whose folders overlap are taken one after another,
-        so no prompt can stop the plan between a shared folder going and the last item
-        that used it.
+        Every question is asked before anything changes. First, for each item
+        whose files are on disk, ``choose_disposition`` says whether to delete
+        or archive them, until it answers with an ``*_all`` disposition, which
+        applies to every later item (:meth:`_ask_dispositions`). ``None``
+        cancels: nothing in the plan changes, and the outcome is ``cancelled``
+        with nothing cleaned. Then the items are cleaned with those answers, in
+        order, except that items whose folders overlap are taken one after
+        another. An item whose folder goes with an earlier item's (the same
+        folder, or one inside it) is not asked about and goes the same way.
 
-        For an item whose files are still on disk when its turn comes,
-        ``choose_disposition`` says whether to delete or
-        archive them, until it answers with an ``*_all`` disposition, which
-        applies to every later item. ``None`` cancels: that item and the rest
-        are left alone. A refused item, or one whose files cannot be updated,
-        keeps its files and records and is reported; with ``stop_on_error`` the
-        plan stops there. An item whose folder is not its alone is not offered
-        to ``choose_disposition``: the folder stays and is reported as kept, and
-        jobs of other items in ``plan`` do not count unless they are refused, since
-        the rest go together. Every other item's job records are deleted.
+        A refused item, or one whose files cannot be updated, keeps its files
+        and records and is reported; with ``stop_on_error`` the plan stops there,
+        and no question is asked about the items after a refused one. An item
+        whose files were not on disk when the questions were asked but are when
+        its turn comes is never asked about then: it keeps its files and records
+        and is reported, so the user can remove it again.
+        An item whose folder is not its alone is not offered to
+        ``choose_disposition``: the folder stays and is reported as kept, and
+        jobs of other items in ``plan`` do not count unless they are refused,
+        since the rest go together. Every other item's job records are deleted.
 
-        ``before_going`` is called once for each item that is going ahead, after
-        its question (if any) is answered and before its files or job records
+        ``before_going`` is called once for each item that is going ahead, once
+        every question is answered and before that item's files or job records
         change, so a caller can stop a still-running job only once its removal is
         certain. A file operation that then fails leaves the item, and what
         ``before_going`` did, in place.
         """
+
+        ordered = _overlapping_folders_together(plan)
+        answers = self._ask_dispositions(ordered, choose_disposition, stop_on_error=stop_on_error)
+        if answers is None:
+            return JobCleanupOutcome(cancelled=True)
 
         cleaned: list[JobCleanupItem] = []
         failures: list[JobCleanupFailure] = []
@@ -414,7 +430,6 @@ class JobFileCleanup:
             for job_id in ({job.id for job in item.jobs} | item.releases)
         }
         bound = self._bound_job_ids()
-        shared_disposition: FileDisposition | None = None
         gone_ahead: list[JobCleanupItem] = []
 
         def go_ahead(item: JobCleanupItem) -> None:
@@ -433,7 +448,7 @@ class JobFileCleanup:
                 tuple(entry for entry in kept if entry.directory.exists()),
             )
 
-        for item in _overlapping_folders_together(plan):
+        for item in ordered:
             if item.refusal is not None:
                 failures.append(JobCleanupFailure(item, refusal=item.refusal))
                 if stop_on_error:
@@ -465,9 +480,17 @@ class JobFileCleanup:
                     )
                     kept.append(JobCleanupKept(item, item.directory, because, label))
                 else:
-                    disposition = shared_disposition or choose_disposition(item)
+                    disposition = answers.get(id(item))
                     if disposition is None:
-                        return outcome(cancelled=True)
+                        # Its files appeared after the questions were asked: no question
+                        # now, once things have started to change; the item stays.
+                        failures.append(
+                            JobCleanupFailure(item, refusal=f"- {item.label}: {FILES_APPEARED}")
+                        )
+                        together -= {job.id for job in item.jobs} | item.releases
+                        if stop_on_error:
+                            break
+                        continue
                     go_ahead(item)
                     try:
                         if disposition in _DELETE_DISPOSITIONS:
@@ -484,13 +507,70 @@ class JobFileCleanup:
                         if stop_on_error:
                             break
                         continue
-                    if disposition in _APPLY_TO_ALL_DISPOSITIONS:
-                        shared_disposition = disposition
             go_ahead(item)
             for job in item.jobs:
                 self.delete_job_records(job.id)
             cleaned.append(item)
         return outcome()
+
+    def _ask_dispositions(
+        self,
+        plan: Sequence[JobCleanupItem],
+        choose_disposition: Callable[[JobCleanupItem], FileDisposition | None],
+        *,
+        stop_on_error: bool,
+    ) -> dict[int, FileDisposition] | None:
+        """Ask what to do with the files of each item of ``plan``; ``None`` when one was cancelled.
+
+        Returns each answer by the item's ``id``. Nothing changes. An item is asked
+        about as :meth:`execute` would deal with it: not when it is refused, has
+        no files on disk, or keeps a folder that is not its own or that holds a
+        folder an earlier answer moves; and not when an earlier answer deletes or
+        moves a folder holding its own, whose answer it takes. Once an answer is
+        an ``*_all`` one, it is every later item's. With ``stop_on_error`` no
+        item after a refused one is asked about, since the plan stops there.
+        """
+
+        together = {
+            job_id
+            for item in plan
+            if item.refusal is None and self._folder_refusal(item) is None
+            for job_id in ({job.id for job in item.jobs} | item.releases)
+        }
+        bound = self._bound_job_ids()
+        answers: dict[int, FileDisposition] = {}
+        going: list[tuple[Path, FileDisposition]] = []
+        archive_folders: list[Path] = []
+        shared: FileDisposition | None = None
+        for item in plan:
+            refused = item.refusal is not None or self._folder_refusal(item) is not None
+            if refused and stop_on_error:
+                break
+            if refused or item.directory is None or not self.directory_on_disk(item.directory):
+                continue
+            folder = resolved_path(item.directory)
+            covering = next(
+                (answer for going_folder, answer in going if folder.is_relative_to(going_folder)),
+                None,
+            )
+            if covering is not None:
+                answers[id(item)] = covering
+                continue
+            if self._folder_kept_because(item, together, bound) is not None or any(
+                archive_folder.is_relative_to(folder) for archive_folder in archive_folders
+            ):
+                continue
+            answer = shared or choose_disposition(item)
+            if answer is None:
+                return None
+            if answer in _APPLY_TO_ALL_DISPOSITIONS:
+                shared = answer
+            answers[id(item)] = answer
+            going.append((folder, answer))
+            if answer not in _DELETE_DISPOSITIONS:
+                root = item.archive_root if item.archive_root is not None else item.directory.parent
+                archive_folders.append(resolved_path(root / ARCHIVE_FOLDER_NAME))
+        return answers
 
     def _folder_refusal(self, item: JobCleanupItem) -> str | None:
         """Return why ``item``'s folder has to stay with the item, whichever route planned it."""
@@ -778,19 +858,35 @@ def _overlapping_folders_together(plan: Sequence[JobCleanupItem]) -> list[JobCle
     return ordered
 
 
+#: The ``shutil.rmtree`` primitives that take a path alone, so a failed one can be
+#: run again on that path: deleting a file or an empty folder.
+_RETRYABLE_REMOVALS = frozenset({os.unlink, os.remove, os.rmdir})
+
+
 def _force_writable_and_retry(func, path, exc_info) -> None:
     # shutil.rmtree onexc handler: Windows refuses to delete read-only files
-    # (CASTEP often marks output read-only) and raises PermissionError. Clear
-    # the read-only attribute and retry the failed primitive once. Anything
-    # else, including a second failure, propagates to the retry loop.
+    # (CASTEP often marks output read-only) and raises PermissionError. Add the
+    # write bit, keeping the others, and retry a failed delete once; if that
+    # fails too, the old mode is put back and the retry's error propagates.
+    # Anything else (opening or listing a folder, which needs more than a path,
+    # or a link, whose mode change would reach its target) propagates as the
+    # original error to the retry loop.
     exc = exc_info[1] if isinstance(exc_info, tuple) else exc_info
-    if not isinstance(exc, PermissionError):
+    if not isinstance(exc, PermissionError) or func not in _RETRYABLE_REMOVALS:
         raise exc
     try:
-        os.chmod(path, stat.S_IWRITE)
+        mode = os.lstat(path).st_mode
+        if stat.S_ISLNK(mode):
+            raise exc
+        os.chmod(path, stat.S_IMODE(mode) | stat.S_IWRITE)
     except OSError:
-        raise exc
-    func(path)
+        raise exc from None
+    try:
+        func(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.chmod(path, stat.S_IMODE(mode))
+        raise
 
 
 def _unique_destination(path: Path) -> Path:
