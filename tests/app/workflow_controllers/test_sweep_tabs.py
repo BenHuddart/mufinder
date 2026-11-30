@@ -14,20 +14,29 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialog, QLabel, QMessageBox
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
 from mufinder.app.convergence_types import sweep_point_params
 import mufinder.app.main_window as main_window_module
 from mufinder.app.main_window import MainWindow
+import mufinder.app.sweep_convergence_widget as sweep_widget_module
 from mufinder.app.sweep_convergence_widget import SweepNameDialog
+from mufinder.app.workflow_config_codecs import deserialize_convergence_config
+from mufinder.app.workflow_dialogs import RowParameterResult
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
+from mufinder.persistence.codec import to_jsonable
 from mufinder.services.convergence_defaults import convergence_overview_snapshots
 from mufinder.services.convergence_sweeps import convergence_sweep_ids
 
-from tests.support.controllers import RecordingBackend, accept_submission
+from tests.support.controllers import (
+    RecordingBackend,
+    accept_submission,
+    start_again_by_reset,
+)
 from tests.support.convergence_sweeps import (
     SweepPage,
     change_host,
@@ -37,6 +46,7 @@ from tests.support.convergence_sweeps import (
 )
 from tests.support.jobs import set_job_state
 from tests.support.main_window import open_project_with_host
+from tests.support.row_menu import install_fake_menu, open_row_menu
 
 _REAL_CONFIRM = workflow_table_utils.confirm_destructive
 
@@ -633,24 +643,366 @@ def test_the_dashboard_opens_a_job_on_its_sweeps_tab(
     assert page.view._selected_keys() == (page.finished[1],)
 
 
-@pytest.mark.parametrize("kind", SWEEPS)
-def test_a_run_after_the_host_changed_opens_a_new_tab(main_window, tmp_path, kind: str) -> None:
-    window = main_window
+#: What Run says, and the page's warning line shows, for a sweep whose cell has gone.
+CELL_GONE = "simulation cell is not available on this host structure"
+CELL_GONE_TITLE = "Simulation cell not available"
+
+
+def _refusals(window: MainWindow, monkeypatch) -> tuple[RecordingBackend, list[tuple[str, str]]]:
+    """Record what reaches the local backend and every warning box, answering each at once."""
+
+    backend = RecordingBackend()
+    monkeypatch.setattr(window._jobs, "submit_jobs_locally", backend)
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, title, text, *_a, **_k: warnings.append((title, text)),
+    )
+    return backend, warnings
+
+
+def _sweep_whose_host_changed(
+    window: MainWindow, tmp_path, kind: str
+) -> tuple[SweepPage, dict[Any, Job], dict[str, Any]]:
+    """A finished sweep whose first row failed, after a change of host; and how it was saved."""
+
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
     jobs = finish_sweep(window, page)
+    set_job_state(jobs[page.finished[0]], "failed")
+    page.controller.refresh_view()
+    saved = to_jsonable(page.controller.active_definition())
     change_host(window)
+    page.controller.refresh_view()
+    return page, jobs, saved
+
+
+def _assert_refused(
+    window: MainWindow,
+    page: SweepPage,
+    backend: RecordingBackend,
+    warnings: list[tuple[str, str]],
+    saved: dict[str, Any],
+    calculations: int,
+) -> None:
+    assert backend.calls == []
+    ((title, text),) = warnings
+    assert title == CELL_GONE_TITLE
+    assert CELL_GONE in text and "'New Sweep…'" in text and "current cell" in text
+    assert _tab_names(page) == ["sweep"]
+    assert len(window._document.calculations) == calculations
+    assert to_jsonable(page.controller.active_definition()) == saved
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_run_refuses_a_sweep_whose_cell_is_gone_after_a_host_change(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, _jobs, saved = _sweep_whose_host_changed(window, tmp_path, kind)
+    calculations = len(window._document.calculations)
+    backend, warnings = _refusals(window, monkeypatch)
+
+    page.view._table.selectAll()
+    page.view._run_local_button.click()
+
+    _assert_refused(window, page, backend, warnings, saved, calculations)
+    assert [state.job_id for state in page.controller.build_states().values()] == [
+        job.id for job in _jobs.values()
+    ]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_row_menus_run_refuses_a_sweep_whose_cell_is_gone(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, _jobs, saved = _sweep_whose_host_changed(window, tmp_path, kind)
+    calculations = len(window._document.calculations)
+    backend, warnings = _refusals(window, monkeypatch)
+    install_fake_menu(monkeypatch)
+
+    menu = open_row_menu(page.view._table, row=0)
+    action = menu.action("Run Local")
+    assert action is not None and action.enabled
+    action.triggered.emit()
+
+    _assert_refused(window, page, backend, warnings, saved, calculations)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_dashboards_resubmit_refuses_a_sweep_whose_cell_is_gone(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs, saved = _sweep_whose_host_changed(window, tmp_path, kind)
+    failed = jobs[page.finished[0]]
+    failed.execution_target = "local"
+    calculations = len(window._document.calculations)
+    backend, warnings = _refusals(window, monkeypatch)
+    monkeypatch.setattr(window._jobs, "_castep_executable_ready", lambda: True)
+    assert window._jobs.can_resubmit(failed)
+    window._refresh_jobs_table()
+
+    # The dashboard's row menu Resubmit…
+    window._job_dashboard.run_menu_action("resubmit", [failed.id])
+
+    _assert_refused(window, page, backend, warnings, saved, calculations)
+    assert failed.status == JobStatus.ENDED
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_run_refuses_a_sweep_whose_saved_supercell_no_longer_resolves(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    asset = save_supercell(window, page)
+    window._refresh_all_supercell_options()
+    page.controller.select_simulation_cell(str(asset.id))
+    jobs = finish_sweep(window, page)
+    set_job_state(jobs[page.finished[0]], "failed")
+    saved = to_jsonable(page.controller.active_definition())
+    # The supercell belongs to the old host from now on.
+    change_host(window)
+    page.controller.refresh_view()
+    calculations = len(window._document.calculations)
+    backend, warnings = _refusals(window, monkeypatch)
+
+    page.view._table.selectAll()
+    page.view._run_local_button.click()
+
+    _assert_refused(window, page, backend, warnings, saved, calculations)
+    assert _cell_of(page.controller.active_definition()) == ([asset.id], "saved_supercell")
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_saved_supercell_whose_recorded_source_differs_still_runs(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """The cell is the input structure and the mode; the source workflow is provenance."""
+
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    asset = save_supercell(window, page)
+    window._refresh_all_supercell_options()
+    page.controller.select_simulation_cell(str(asset.id))
+    jobs = finish_sweep(window, page)
+    set_job_state(jobs[page.finished[0]], "failed")
+    # As when the supercell's source was deleted, or a project saved without the field.
+    page.controller.active_definition().parameters["supercell_source_workflow"] = None
+    page.controller.refresh_view()
+    assert page.view._simulation_cell_warning.isHidden()
+    backend, warnings = _refusals(window, monkeypatch)
+    monkeypatch.setattr(
+        window._jobs, "prepare_jobs_for_resubmission", start_again_by_reset(window._project_service)
+    )
+
+    (row,) = page.view._rows_for_keys((page.finished[0],))
+    page.view._table.selectRow(row)
+    page.view._run_local_button.click()
+
+    assert warnings == []
+    assert backend.calls
+
+
+def _legacy_sweep_after_a_host_change(window: MainWindow, tmp_path, kind: str):
+    """A finished sweep saved in the old form: no job mapping, its jobs found by name."""
+
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    jobs = finish_sweep(window, page)
+    legacy = page.controller.active_definition()
+    del legacy.parameters[page.controller.mapping_name]
+    legacy.parameters["job_labels"] = [jobs[key].label for key in page.finished]
+    page.controller.refresh_view()
+    return page, jobs, legacy
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_old_form_sweep_whose_cell_is_gone_is_refused_like_any_sweep(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """Ben, 2026-11-30: the same warning line, tooltip and refusal as a mapped sweep."""
+
+    window = main_window
+    page, jobs, legacy = _legacy_sweep_after_a_host_change(window, tmp_path, kind)
+    assert page.controller.cell_locked()
+    saved = to_jsonable(legacy)
+    change_host(window)
+    page.controller.refresh_view()
+    view = page.view
+    calculations = len(window._document.calculations)
+
+    assert CELL_GONE in view._simulation_cell_warning.text()
+    assert not view._simulation_cell_warning.isHidden()
+    assert CELL_GONE in view._simulation_cell_combo.toolTip()
+
+    backend, warnings = _refusals(window, monkeypatch)
+    view._table.selectAll()
+    view._run_local_button.click()
+    install_fake_menu(monkeypatch)
+    menu = open_row_menu(view._table, row=0)
+    menu.action("Run Local").triggered.emit()
+
+    assert backend.calls == []
+    assert [title for title, _text in warnings] == [CELL_GONE_TITLE, CELL_GONE_TITLE]
+    assert _tab_names(page) == ["sweep"]
+    assert len(window._document.calculations) == calculations
+    assert page.controller.active_definition() is legacy
+    assert to_jsonable(legacy) == saved
+    assert all(job.id in window._document.jobs for job in jobs.values())
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_an_old_form_sweep_on_its_own_cell_still_starts_a_new_sweep(
+    main_window, tmp_path, kind: str
+) -> None:
+    """The issue 29 decision: a Run never updates such a sweep in place."""
+
+    page, _jobs, legacy = _legacy_sweep_after_a_host_change(main_window, tmp_path, kind)
+    assert page.view._simulation_cell_warning.isHidden()
 
     page.view.configure_requested.emit(page.view.build_config())
 
-    assert _tab_names(page) == ["sweep", "sweep 2"]
-    assert page.view._sweep_tabs.currentIndex() == 1
-    assert _keys(page) == list(page.finished)
-    assert all(page.controller.build_states()[key].job_id is None for key in page.finished)
+    second = page.controller.active_definition()
+    assert second is not legacy
+    assert second.input_structure_ids == legacy.input_structure_ids
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_jobless_old_form_sweep_is_not_refused_after_a_host_change(
+    main_window, tmp_path, kind: str
+) -> None:
+    page, jobs, legacy = _legacy_sweep_after_a_host_change(main_window, tmp_path, kind)
+    for job in jobs.values():
+        del main_window._document.jobs[job.id]
+    page.controller.refresh_view()
+    assert not page.controller.cell_locked()
+    host = change_host(main_window)
+    page.controller.refresh_view()
+
+    assert page.view._simulation_cell_warning.isHidden()
+    page.view.configure_requested.emit(page.view.build_config())
+
+    assert page.controller.active_definition().input_structure_ids == [host.id]
+    assert page.controller.pre_submit_check(list(page.finished))
+
+
+def test_a_new_sweep_started_from_an_old_form_sweep_elsewhere_takes_the_current_defaults(
+    main_window, tmp_path
+) -> None:
+    """Its finished rows keep what they ran with; the new sweep starts from today's defaults.
+
+    On the same cell but another output folder, so the old sweep's context differs.
+    """
+
+    window = main_window
+    page, _jobs, legacy = _legacy_sweep_after_a_host_change(window, tmp_path, "kpoint")
+    legacy.parameters["output_directory"] = "files/older_kpoint_sweeps"
+    window._document.project.recommended_cutoff_energy = 777.0
+    window._refresh_convergence_project_defaults()
+    page.controller.refresh_view()
+
+    page.view.configure_requested.emit(page.view.build_config())
+
+    second = page.controller.active_definition()
+    assert second is not legacy
+    config = deserialize_convergence_config(second.parameters["configuration"])
+    for key in page.finished:
+        assert float(sweep_point_params(config, key)["cut_off_energy"].value) == 777.0
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_dashboards_resubmit_refuses_a_job_found_by_name_whose_cell_is_gone(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """Resubmit runs the existing sweep's row, with no new sweep in between."""
+
+    window = main_window
+    page, jobs, legacy = _legacy_sweep_after_a_host_change(window, tmp_path, kind)
+    failed = jobs[page.finished[0]]
+    set_job_state(failed, "failed")
+    failed.execution_target = "local"
+    change_host(window)
+    page.controller.refresh_view()
+    backend, warnings = _refusals(window, monkeypatch)
+    monkeypatch.setattr(window._jobs, "_castep_executable_ready", lambda: True)
+    window._refresh_jobs_table()
+    assert window._jobs.can_resubmit(failed)
+
+    window._job_dashboard.run_menu_action("resubmit", [failed.id])
+
+    assert backend.calls == []
+    assert [title for title, _text in warnings] == [CELL_GONE_TITLE]
+    assert page.controller.active_definition() is legacy
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_locked_sweep_whose_cell_is_gone_says_so_under_the_selector(
+    main_window, tmp_path, kind: str
+) -> None:
+    window = main_window
+    page, _jobs, _saved = _sweep_whose_host_changed(window, tmp_path, kind)
+    view = page.view
+    warning = view._simulation_cell_warning
+
+    assert not warning.isHidden()
+    assert CELL_GONE in warning.text() and "'New Sweep…'" in warning.text()
+    combo = view._simulation_cell_combo
+    assert not combo.isEnabled()
+    assert CELL_GONE in combo.toolTip()
+    assert "Using single unit cell" not in combo.toolTip()
+
+    # A sweep on the current cell shows no warning: a new sweep, then the first again.
+    page.controller.add_sweep("Sweep 2", {})
+    assert warning.isHidden()
     _show_tab(page, 0)
-    assert [page.controller.build_states()[key].job_id for key in page.finished] == [
-        jobs[key].id for key in page.finished
-    ]
+    assert not warning.isHidden()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_locked_sweep_whose_supercell_is_gone_says_its_cell_is_gone(
+    main_window, tmp_path, kind: str
+) -> None:
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    asset = save_supercell(window, page)
+    window._refresh_all_supercell_options()
+    page.controller.select_simulation_cell(str(asset.id))
+    finish_sweep(window, page)
+    change_host(window)
+    page.controller.refresh_view()
+
+    text = page.view._simulation_cell_warning.text()
+    assert CELL_GONE in text
+    assert "Using single unit cell" not in text
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_jobless_sweep_runs_on_the_new_hosts_cell_after_a_host_change(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, _jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    second = page.controller.active_definition()
+    host = change_host(window)
+    page.controller.refresh_view()
+    assert page.view._simulation_cell_warning.isHidden()
+    backend, warnings = _refusals(window, monkeypatch)
+
+    page.view._table.selectAll()
+    page.view._run_local_button.click()
+
+    assert warnings == []
+    assert backend.calls
+    assert page.controller.active_definition() is second
+    assert second.input_structure_ids == [host.id]
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
 
 
 # -- The simulation cell belongs to the sweep --------------------------------------
@@ -1031,11 +1383,15 @@ def test_the_fallback_warning_stays_with_the_sweep_whose_supercell_fell_back(
     change_host(main_window)
     page.controller.refresh_view()
     assert not warning.isHidden()
+    fallback = warning.text()
+    assert CELL_GONE not in fallback
 
     _show_tab(page, 0)
 
-    assert warning.isHidden()
+    # The first sweep holds jobs on the old host's cell: its line says that cell is gone.
+    assert CELL_GONE in warning.text()
     _show_tab(page, 1)
+    assert warning.text() == fallback
     assert not warning.isHidden()
 
 
@@ -1101,14 +1457,14 @@ def test_a_cell_change_is_saved_with_the_project_at_once(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_job_on_a_value_edited_away_still_starts_a_new_sweep_after_a_host_change(
-    main_window, tmp_path, kind: str
+def test_a_job_on_a_value_edited_away_still_refuses_run_after_a_host_change(
+    main_window, tmp_path, monkeypatch, kind: str
 ) -> None:
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, kind)
     finish_sweep(main_window, page, keys=page.finished[:1])
     first = page.controller.active_definition()
-    # The value was edited away after its job ran; the job stays bound.
+    # An earlier build let the value be edited away after its job ran; the job stays bound.
     first.parameters["configuration"]["sweep_values"] = []
     first.parameters["configuration"]["overrides"] = []
     assert page.controller.cell_locked()
@@ -1119,13 +1475,17 @@ def test_a_job_on_a_value_edited_away_still_starts_a_new_sweep_after_a_host_chan
         }
     )
     host = change_host(main_window)
+    page.controller.refresh_view()
+    backend, warnings = _refusals(main_window, monkeypatch)
 
-    page.view.configure_requested.emit(page.view.build_config())
+    page.view._table.selectAll()
+    page.view._run_local_button.click()
 
-    second = page.controller.active_definition()
-    assert second is not first
-    assert second.input_structure_ids == [host.id]
+    assert backend.calls == []
+    assert [title for title, _text in warnings] == [CELL_GONE_TITLE]
+    assert page.controller.active_definition() is first
     assert first.input_structure_ids != [host.id]
+    assert page.controller.listed_sweeps() == [first]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -1657,20 +2017,25 @@ def test_adopting_from_another_sweep_replaces_the_pinned_plot_and_its_name(
     assert _card(main_window, kind)._summary_labels["Sweep"].accessibleName() == "Sweep: Sweep 2"
 
 
-@pytest.mark.parametrize("kind", SWEEPS)
-def test_a_failed_rows_value_edited_and_run_keeps_its_job_bound_off_the_page(
-    main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
-) -> None:
-    """Known, left for Ben (issue 55): the failed job stays bound to the old value.
+#: The lock tooltip of a row whose job has not run (failed, stopped, cancelled, defined).
+HELD_VALUE_TOOLTIP = {
+    "cutoff": (
+        "Cutoff value is locked once this row has a job.\n"
+        "To change it, remove the row and add the value again."
+    ),
+    "kpoint": (
+        "K-point grid is locked once this row has a job.\n"
+        "To change it, remove the row and add the grid again."
+    ),
+}
 
-    Editing a failed row's value and pressing Run stores the new value in its
-    place. The failed job stays bound to the old value in the sweep's job
-    mapping, off the page: no row shows it. It stays in the project and on the
-    Job Dashboard, it keeps the sweep's cell locked, and Remove Sweep counts and
-    removes it. Removing every row the page shows keeps the sweep, so the binding
-    is never dropped unannounced. Whether the edit should be refused or the job
-    follow the row is for Ben to decide.
-    """
+
+@pytest.mark.parametrize("kind", SWEEPS)
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+def test_a_failed_rows_value_is_locked_and_its_parameters_are_not(
+    main_window, tmp_path, monkeypatch, kind: str, status: str
+) -> None:
+    """Issue 55: no job can become bound to a value no row shows."""
 
     window = main_window
     open_project_with_host(window, tmp_path)
@@ -1678,47 +2043,236 @@ def test_a_failed_rows_value_edited_and_run_keeps_its_job_bound_off_the_page(
     failed_key = page.finished[0]
     jobs = finish_sweep(window, page, row_parameters={failed_key: {"max_scf_cycles": 77}})
     view, controller = page.view, page.controller
-    set_job_state(jobs[failed_key], "failed")
+    set_job_state(jobs[failed_key], status)
     controller.refresh_view()
-    definition = controller.active_definition()
     (row,) = view._rows_for_keys((failed_key,))
-    view._table.item(row, view._KEY_COLUMN).setText(view._CODEC.format(page.extra))
+    item = view._table.item(row, view._KEY_COLUMN)
 
+    assert not item.flags() & Qt.ItemFlag.ItemIsEditable
+    assert item.toolTip() == HELD_VALUE_TOOLTIP[kind]
+    view._table.editItem(item)
+    assert view._table.state() != QAbstractItemView.State.EditingState
+    # Its parameters can still change before it runs again, through its Configure….
+    opened: list[bool] = []
+
+    def _dialog(request, *, parent=None):
+        opened.append(request.read_only)
+        values = {**request.row_values[failed_key], "max_scf_cycles": 88}
+        return RowParameterResult(
+            values=values,
+            advanced_names=frozenset({"max_scf_cycles"}),
+            row_values={failed_key: values},
+            row_advanced={failed_key: {"max_scf_cycles"}},
+        )
+
+    monkeypatch.setattr(sweep_widget_module, "run_row_parameter_dialog", _dialog)
+    view._table.cellWidget(row, view._CONFIGURE_COLUMN).click()
+    assert opened == [False]
+
+    # It runs again under its own value and job, with its parameters.
+    monkeypatch.setattr(
+        window._jobs, "prepare_jobs_for_resubmission", start_again_by_reset(window._project_service)
+    )
     backend = RecordingBackend()
     monkeypatch.setattr(window._jobs, "submit_jobs_locally", backend)
-    monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
     view._table.clearSelection()
     view._table.selectRow(row)
     view._run_local_button.click()
 
-    # The edited row runs as a job of its own, with its parameters.
     ((started, _kwargs),) = backend.calls
-    assert [job.label for job in started] == [controller.job_name("sweep", page.extra)]
-
-    # Issue 55: the row keeps its parameters under its new value, through Run.
-    stored = controller.active_config()[1]
-    assert sweep_point_params(stored, page.extra)["max_scf_cycles"] == 77
-    assert failed_key not in controller.config_keys(stored)
+    assert [job.id for job in started] == [jobs[failed_key].id]
+    definition = controller.active_definition()
     mapping = definition.parameters[controller.mapping_name]
-    assert mapping[controller.mapping_key(failed_key)] == str(jobs[failed_key].id)
-    assert failed_key not in view._collect_keys(strict=False)
+    assert set(mapping) == {controller.mapping_key(key) for key in page.finished}
+    assert set(controller.sweep_keys(definition)) == set(page.finished)
+    stored = controller.active_config()[1]
+    assert int(sweep_point_params(stored, failed_key)["max_scf_cycles"]) == 88
+
+    # Reopened, the row is still locked.
+    _reopen(window)
+    page = sweep_page(window, kind)
+    (row,) = page.view._rows_for_keys((failed_key,))
+    assert (
+        not page.view._table.item(row, page.view._KEY_COLUMN).flags() & Qt.ItemFlag.ItemIsEditable
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def _rows_of(view, key) -> list[int]:
+    return [row for row in range(view._table.rowCount()) if view._stored_key_at_row(row) == key]
+
+
+def _shows(view, row: int) -> tuple[str, bool, str]:
+    """A row's status, whether its value can be edited, and its Parameters button text."""
+
+    item = view._table.item(row, view._KEY_COLUMN)
+    return (
+        view._table.item(row, view._STATUS_COLUMN).text(),
+        bool(item.flags() & Qt.ItemFlag.ItemIsEditable),
+        view._table.cellWidget(row, view._CONFIGURE_COLUMN).text(),
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+@pytest.mark.parametrize("status", ["failed", "completed"])
+def test_a_value_typed_into_a_row_above_the_row_with_its_job_is_a_repeat(
+    main_window, tmp_path, monkeypatch, kind: str, status: str, answered_choices
+) -> None:
+    """A job stays with the row that held it, whichever row is higher in the table."""
+
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    held = page.finished[-1]
+    jobs = finish_sweep(window, page, row_parameters={held: {"max_scf_cycles": 77}})
+    set_job_state(jobs[held], status)
+    page.controller.refresh_view()
+    view = page.view
+    folder = window._document.project_root / "files" / page.controller.output_folder
+    (folder / jobs[held].label).mkdir(parents=True, exist_ok=True)
+    (folder / jobs[held].label / "out.castep").write_text("ran", encoding="utf-8")
+    monkeypatch.setattr(view, "prompt_new_key", lambda: page.below)
+    view._add_button.click()
+    assert view._stored_key_at_row(0) == page.below
+
+    # The typo: the job's value typed into the row above.
+    view._table.item(0, view._KEY_COLUMN).setText(view._CODEC.format(held))
+
+    typo, holder = _rows_of(view, held)
+    assert typo == 0
+    assert _shows(view, holder) == (status, False, "Configured…")
+    typo_status, typo_editable, _button = _shows(view, typo)
+    assert typo_status != status and typo_editable
+    assert view._table.item(typo, view._KEY_COLUMN).toolTip() == ""
+
+    # Still so after Add puts the rows in order again.
+    monkeypatch.setattr(view, "prompt_new_key", lambda: page.extra)
+    view._add_button.click()
+    typo, holder = _rows_of(view, held)
+    assert _shows(view, holder)[:2] == (status, False)
+    assert _shows(view, typo)[1]
+
+    # Removing the typo row leaves the job, its records and its files.
+    view._table.clearSelection()
+    view._table.cellWidget(typo, view._REMOVE_COLUMN).click()
+    assert jobs[held].id in window._document.jobs
+    assert (folder / jobs[held].label / "out.castep").exists()
+    assert answered_choices == []
+    (holder,) = _rows_of(view, held)
+    assert _shows(view, holder)[:2] == (status, False)
+    assert page.controller.build_states()[held].job_id == jobs[held].id
+
+    # A typo corrected to a new value starts from the defaults, as any repeat does.
+    monkeypatch.setattr(view, "prompt_new_key", lambda: page.another)
+    view._add_button.click()
+    (added,) = _rows_of(view, page.another)
+    view._table.item(added, view._KEY_COLUMN).setText(view._CODEC.format(held))
+    if added < holder:
+        assert _shows(view, holder)[:2] == (status, False)
+    view._table.item(_rows_of(view, held)[0 if added < holder else 1], view._KEY_COLUMN).setText(
+        view._CODEC.format(page.between)
+    )
+    (corrected,) = _rows_of(view, page.between)
+    assert _shows(view, corrected) == ("ready", True, "Configure…")
+
+    # Saved and reopened, the job's row still shows it and keeps its value.
+    _reopen(window)
+    page = sweep_page(window, kind)
+    (holder,) = _rows_of(page.view, held)
+    assert _shows(page.view, holder)[:2] == (status, False)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_failed_row_saved_out_of_range_is_locked_too(main_window, tmp_path, kind: str) -> None:
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    out_of_range = 20000.0 if kind == "cutoff" else (10000, 1, 1)
+    finish_sweep(window, page, keys=page.finished[:1])
+    controller = page.controller
+    definition = controller.active_definition()
+    # As a project saved with a value outside the range, whose job then failed.
+    failed = window._project_service.add_job(
+        window._document,
+        label=controller.job_name("sweep", out_of_range),
+        workflow_stage=controller.stage,
+        calc_type=controller.job_calc_type,
+    )
+    set_job_state(failed, "failed")
+    state = page.view._CODEC.to_state(out_of_range)
+    definition.parameters["configuration"]["sweep_values"].append(state)
+    definition.parameters[controller.mapping_name][controller.mapping_key(out_of_range)] = str(
+        failed.id
+    )
+    form = window._document.ui_state[controller.form_state_key]
+    form.pop("sweep_forms", None)
+    form[controller.keys_state_field] = [page.view._CODEC.to_state(page.finished[0]), state]
+    _reopen(window)
+    page = sweep_page(window, kind)
+    view = page.view
+    (row,) = [
+        row for row in range(view._table.rowCount()) if view._stored_key_at_row(row) == out_of_range
+    ]
+
+    item = view._table.item(row, view._KEY_COLUMN)
+    assert not item.flags() & Qt.ItemFlag.ItemIsEditable
+    assert item.toolTip() == HELD_VALUE_TOOLTIP[kind]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_project_holding_a_failed_job_bound_off_the_page_still_opens(
+    main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
+) -> None:
+    """A build before the lock let a failed row's value be edited and run.
+
+    The failed job stays bound to the old value in the sweep's job mapping, with
+    no row showing it. Such a project opens: the page shows the sweep's listed
+    values only; the hidden job stays in the project and on the Job Dashboard,
+    keeps the sweep's cell and name locked, and Remove Sweep counts and removes it.
+    """
+
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, kind)
+    failed_key = page.finished[0]
+    jobs = finish_sweep(window, page)
+    set_job_state(jobs[failed_key], "failed")
+    definition = page.controller.active_definition()
+    # As the earlier build saved it: the value replaced, its job still bound under it.
+    configuration = definition.parameters["configuration"]
+    configuration["sweep_values"] = [
+        page.view._CODEC.to_state(key) for key in (page.extra, *page.finished[1:])
+    ]
+    configuration["overrides"] = []
+    form = window._document.ui_state.get(page.controller.form_state_key, {})
+    form.pop("sweep_forms", None)
+    form[page.controller.keys_state_field] = configuration["sweep_values"]
+
+    _reopen(window)
+    page = sweep_page(window, kind)
+    controller, view = page.controller, page.view
+    definition = controller.active_definition()
+
+    assert [view._stored_key_at_row(row) for row in range(view._table.rowCount())] == [
+        page.extra,
+        *page.finished[1:],
+    ]
+    assert controller.build_states()[page.extra].job_id is None
     assert jobs[failed_key].id in window._document.jobs
     assert jobs[failed_key] in controller.sweep_jobs(definition)
-    assert controller.cell_locked()
-
-    # The new job ends too, so removing its row cancels nothing.
-    set_job_state(started[0], "failed")
-    controller.refresh_view()
-    # The new job wrote its inputs: delete them when asked.
-    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **_kw: "delete")
-    view._table.selectAll()
-    view._remove_selected_button.click()
-
-    assert view._table.rowCount() == 0
-    assert definition.id in window._document.calculations
-    assert mapping[controller.mapping_key(failed_key)] == str(jobs[failed_key].id)
-    assert jobs[failed_key].id in window._document.jobs
-    # The hidden job still holds the sweep's cell and name.
+    window._refresh_jobs_table()
+    dashboard = window._job_dashboard
+    assert jobs[failed_key].id in {
+        dashboard.job_id_at_row(row) for row in range(dashboard.table.rowCount())
+    }
     assert controller.cell_locked()
     (tab,) = controller.sweep_tabs()[0]
-    assert tab.job_count == 1 and not tab.renamable
+    assert tab.job_count == len(page.finished) and not tab.renamable
+
+    # Remove Sweep counts and removes it; a second sweep keeps the page.
+    _new_sweep(page, monkeypatch, "Sweep 2")
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    assert f"It holds {len(page.finished)} jobs." in confirmed_destructive_actions[-1]["detail"]
+    assert definition.id not in window._document.calculations
+    assert jobs[failed_key].id not in window._document.jobs

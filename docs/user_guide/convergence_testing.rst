@@ -164,15 +164,21 @@ The sweep pages
    drop-down is disabled for that sweep and its tooltip says why: to run on
    another cell, add a sweep with ``New Sweep…``. ``Manage Supercells…`` then
    still opens the editor to save, rename or delete supercells, without
-   ``Use Selected``. If the sweep's supercell stops being available, for example
-   after the host changes, the drop-down reads ``Single unit cell`` and a
-   warning line under the row says so. A run button pressed then on a sweep
-   whose rows have jobs starts a new sweep on the cell the page resolves (the
-   new host's unit cell): its rows read ``ready`` and take the page's current
-   defaults or the values you configured for them, not what the first sweep's
-   rows ran with. It opens in a tab of its own, named after the first sweep with
-   a number (`` 2``, `` 3``, …) so its jobs are named apart from the first
-   sweep's, and the first sweep keeps its tab, its jobs and their results.
+   ``Use Selected``.
+
+   If a sweep's cell stops being available, after the active host changes or
+   when its saved supercell no longer resolves, the drop-down reads ``Single
+   unit cell``. A sweep that has no jobs moves to the cell shown at its next
+   run; when it was on a saved supercell, a warning line under the row says
+   that supercell was not available. A sweep whose rows have
+   jobs (a sweep saved before job mappings included, when its rows find jobs by
+   name) keeps its cell: the warning line reads "This sweep's simulation cell is
+   not available on this host structure. 'New Sweep…' starts a sweep on the
+   current cell.", and every way of running it (the run buttons, the row menu's
+   ``Run Local`` / ``Run on Cluster`` and the Job Dashboard's ``Resubmit…``)
+   refuses with a box that says the same. Nothing is stored or submitted. To
+   run its values on the current cell, use ``New Sweep…``, which copies them;
+   the sweep keeps its jobs and results, and runs again if its host comes back.
 Sweep tabs (``Cutoff Sweeps`` / ``K-Point Grid Sweeps``)
    One tab per sweep, named after it (a long name is cut short on the tab and
    its tooltip gives it whole), with ``New Sweep…`` at the right of the
@@ -184,7 +190,8 @@ Sweep table
    generator run that adds a row:
 
    ``Cutoff Energy (eV)`` / ``K-Point Grid``
-      The swept value. Double-click to edit. A cutoff is a number from 1 to
+      The swept value. Double-click to edit it while the row has no job
+      (see below). A cutoff is a number from 1 to
       10000 eV, the range ``Generate From Range…`` allows. A grid is written
       as ``4 x 4 x 4``; any three whole numbers from 1 to 9999 separated by
       non-digits are accepted, the range ``Add Grid`` allows. Any other value
@@ -200,10 +207,11 @@ Sweep table
       saved only with a value that is a number or a grid, so a row left as
       text is not saved. A value another row already holds is listed twice:
       the two rows share that value's parameters, which are left as they were,
-      and the edited row's own go. The lower of the two is the repeat and has
-      no parameters of its own: edited to a new value it starts from the
-      defaults. The upper row edited to a new value takes the parameters with
-      it, and the repeat keeps sharing them.
+      and the edited row's own go. The repeat is the edited row when the
+      other row has a job, wherever the two are in the table, else the lower
+      of the two; it has no parameters of its own: edited to a new value it
+      starts from the defaults. The other row edited to a new value takes the
+      parameters with it, and the repeat keeps sharing them.
    ``Status``
       The row's job status, starting at ``ready``.
    ``Total Energy (eV)``
@@ -232,18 +240,26 @@ Once a row has been submitted, its value and its parameters are locked while
 the job runs and after it completes: the value cell can no longer be edited
 and its dialog opens read-only as ``Inspect Cutoff Parameters`` / ``Inspect
 K-Point Parameters``, which shows the parameters its job ran with. A row whose
-job failed, stopped or was cancelled stays editable, since running it again
-rebuilds its inputs from the row: it runs again in its own job and folder,
-under the same job name. Its value can be edited too: the row keeps its
-parameters, and its ended job stays with the sweep under the old value. That
-job leaves the page (unless another row still lists the old value, which then
-shows it), but stays in the project and on the Job Dashboard, keeps the
-sweep's cell and name fixed, and goes when the sweep is removed. Values must
+job failed, stopped or was cancelled keeps its parameters editable, since
+running it again rebuilds its inputs from the row: it runs again in its own job
+and folder, under the same job name. Its value is locked, as is the value of a
+row whose job is defined but not yet submitted: the job belongs to that value.
+Hover the value for why; to run another value, remove the row and add the value
+again.
+
+A sweep can hold an ended job that no row shows, bound to a value the sweep no
+longer lists. The page lists the sweep's values only; that job stays in the
+project and on the Job Dashboard, keeps the sweep's cell and name fixed, and
+goes, counted in the confirmation, when the sweep is removed. Values must
 be unique within a sweep; MuFinder refuses to run a sweep with a duplicate or
-invalid value. When a value is listed twice, the first row shows its job and
-the other has none: removing the other row removes that row only, and its
-``Configure…`` says to change the value first. Removing the first row removes
-it from the sweep as below, and the other becomes an ordinary ``ready`` row.
+invalid value. When a value is listed twice, one row shows its job and the
+other, the repeat, has none: a job stays with the row that showed it, even when
+a row above is edited to its value, and with no job the first row shows the
+value. The repeat stays editable, so a value typed by mistake can be
+corrected; removing it removes that row only, never the other row's job or
+files, and its ``Configure…`` says to change the value first. Removing the row
+that shows the job removes it from the sweep as below, and the other becomes
+an ordinary ``ready`` row.
 ``Configure Selected Parameters…`` and the right-click ``Configure…`` open the
 selected rows that hold a valid value of their own and leave out repeats and
 invalid values; when the selection holds nothing else, they say why instead.
@@ -255,8 +271,9 @@ A project saved with a cutoff or grid outside its range reopens with that row
 as it was: still invalid, with its parameters kept. A row whose job is queued,
 running or completed keeps its job, status and results even if its value is
 outside the range, and is not run again. A row whose job failed, stopped or was
-cancelled is invalid like any other: it reads ``not generated`` until its value
-is corrected, and its job stays in the project and on the Job Dashboard.
+cancelled is invalid like any other: it reads ``not generated`` and cannot run.
+Its value is locked like any row with a job, so remove the row (its job goes
+with it, as described under row removal below) and add a value in range.
 
 A sweep can be extended after it has run. Adding, generating or editing values,
 or removing rows, leaves every row whose value has already run with its status,
@@ -304,6 +321,14 @@ job's files, in the project: nothing is cancelled and no file question is
 asked. The confirmation and the status bar say how many jobs stay on the Job
 Dashboard.
 
+When two sweeps on the page both show one job, removing its row from one sweep
+leaves the job to the other: the row goes, but the job, its records and its
+files stay, nothing is cancelled and no file question is asked for it. The
+confirmation and the status bar say how many jobs another sweep also shows
+stay. A value added to the sweep again runs in a job and folder of its own. A
+job that only a sweep no tab shows holds is removed with the row, as any other
+job is.
+
 Several sweeps on a page
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -338,7 +363,8 @@ Right-click a tab
    with each job's files as a row removal does, every question before anything
    changes. ``Cancel`` at a file question keeps the whole sweep as it was. A sweep that finds its
    jobs by name, as above, is removed without its jobs, which stay in the
-   project with their files. The last sweep on a page
+   project with their files, and a job another sweep also shows stays with
+   that sweep, as for a row. The last sweep on a page
    cannot be removed, only emptied by removing its rows. ``Delete`` and
    ``Backspace`` never remove a sweep.
 

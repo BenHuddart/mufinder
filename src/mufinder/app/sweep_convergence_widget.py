@@ -156,6 +156,9 @@ class _SweepKeyItem(QTableWidgetItem):
     ``owner`` is the value the cell held when it last changed, ``None`` when
     it did not parse. ``kept`` holds the parameters and added advanced
     keywords of a row whose value does not parse, until it parses again.
+    ``holds`` is the value whose job the row showed when it was last
+    refreshed, ``None`` while it showed none: of two rows with that value,
+    this one keeps showing the job wherever it is in the table.
     """
 
     def __init__(self, codec: SweepKeyCodec[Any], read: Callable[[str], Any], text: str) -> None:
@@ -164,6 +167,7 @@ class _SweepKeyItem(QTableWidgetItem):
         self._read = read
         self.owner: Any | None = None
         self.kept: tuple[dict[str, Any] | None, set[str] | None] = (None, None)
+        self.holds: Any | None = None
 
     def _order(self) -> tuple[Any, ...]:
         try:
@@ -401,6 +405,7 @@ class _SweepTabState:
     job_count: int = 0
     active_job_count: int = 0
     jobs_found_by_name: bool = False
+    shared_job_count: int = 0
     parameter_values: dict[Hashable, dict[str, Any]] = dataclass_field(default_factory=dict)
     added_advanced: dict[Hashable, set[str]] = dataclass_field(default_factory=dict)
     runtime_states: dict[Hashable, SweepPointRunState] = dataclass_field(default_factory=dict)
@@ -486,6 +491,8 @@ class SweepConvergenceWidget(QWidget):
     _EXAMINE_READY_TOOLTIP = ""
     _EXAMINE_WAITING_TOOLTIP = ""
     _LOCKED_KEY_TOOLTIP = ""
+    #: The value cell's tooltip on a row whose job has not run to completion.
+    _HELD_KEY_TOOLTIP = ""
     _REMOVE_ROW_TOOLTIP = ""
     _ROW_NOUN = ""
     _CONFIGURE_NOUN = "row"
@@ -792,6 +799,7 @@ class SweepConvergenceWidget(QWidget):
                 tab.job_count = sweep.job_count
                 tab.active_job_count = sweep.active_job_count
                 tab.jobs_found_by_name = sweep.jobs_found_by_name
+                tab.shared_job_count = sweep.shared_job_count
                 self._name_tab(tab)
                 if sweep.sweep_id is not None and (created or reset) and sweep.sweep_id in states:
                     self._restore_tab_rows(tab, states[sweep.sweep_id])
@@ -909,6 +917,13 @@ class SweepConvergenceWidget(QWidget):
             held = f"Its {kept} in the project, on the Job Dashboard."
         else:
             held = f"It holds {plural(tab.job_count, 'job')}."
+            if tab.shared_job_count:
+                kept = plural(
+                    tab.shared_job_count,
+                    "job another sweep also shows stays",
+                    "jobs another sweep also shows stay",
+                )
+                held += f" {kept} in the project."
         cancelled = (
             f" {plural(tab.active_job_count, 'job is', 'jobs are')} queued or running "
             "and will be cancelled."
@@ -1333,19 +1348,40 @@ class SweepConvergenceWidget(QWidget):
     def _row_status(self, row: int) -> str:
         return workflow_row_status_text(self._table, row, self._STATUS_COLUMN)
 
-    def _repeat_rows(self) -> frozenset[int]:
-        """The rows whose value an earlier row holds (only the first shows its job)."""
+    def _value_rows(self) -> dict[Any, int]:
+        """The row of each value as typed (out of range or not) that shows the value's job.
 
-        seen: set[Any] = set()
-        repeats: set[int] = set()
+        The row that showed the job when the rows were last refreshed keeps it,
+        wherever it is in the table (``holds``): a row edited to a value another
+        row holds is a repeat even above that row, so a job never moves to it.
+        Otherwise the first row with the value.
+        """
+
+        rows: dict[Any, int] = {}
         for row in range(self._table.rowCount()):
-            key = self._key_at_row(row, strict=False)
-            if key is None:
+            typed = self._stored_key_at_row(row)
+            if typed is None:
                 continue
-            if key in seen:
-                repeats.add(row)
-            seen.add(key)
-        return frozenset(repeats)
+            item = self._table.item(row, self._KEY_COLUMN)
+            holds = isinstance(item, _SweepKeyItem) and item.holds == typed
+            if typed not in rows:
+                rows[typed] = row
+            elif holds:
+                first = self._table.item(rows[typed], self._KEY_COLUMN)
+                if not (isinstance(first, _SweepKeyItem) and first.holds == typed):
+                    rows[typed] = row
+        return rows
+
+    def _repeat_rows(self) -> frozenset[int]:
+        """The rows whose value another row holds; that row shows the job (:meth:`_value_rows`)."""
+
+        owners = self._value_rows()
+        return frozenset(
+            row
+            for row in range(self._table.rowCount())
+            if self._key_at_row(row, strict=False) is not None
+            and owners.get(self._stored_key_at_row(row)) != row
+        )
 
     def _run_blocked_reason(self, rows: Sequence[int]) -> str:
         """Why none of ``rows`` can run: each is invalid or a repeat; empty when one can.
@@ -1465,7 +1501,8 @@ class SweepConvergenceWidget(QWidget):
         """Put the rows in order of sweep value, keeping the selection and current cell.
 
         The sort is stable, so of two rows with the same value the first stays
-        first (it is the one that shows the job). Each row's Configure and
+        first; the cells move with their rows, so the one that shows the job
+        keeps it (:meth:`_value_rows`). Each row's Configure and
         remove buttons move with it. A row whose value does not parse goes last.
         """
 
@@ -1540,7 +1577,18 @@ class SweepConvergenceWidget(QWidget):
         if new == old:
             return
         if old is not None:
-            was_repeat = any(self._stored_key_at_row(above) == old for above in range(row))
+            # A repeat of the old value: another row holds it, by showing its job,
+            # else by coming first.
+            others = [
+                other
+                for other in range(self._table.rowCount())
+                if other != row and self._stored_key_at_row(other) == old
+            ]
+            was_repeat = any(other < row for other in others) or any(
+                isinstance(held := self._table.item(other, self._KEY_COLUMN), _SweepKeyItem)
+                and held.holds == old
+                for other in others
+            )
             item.kept = (
                 (None, None)
                 if was_repeat
@@ -1591,18 +1639,24 @@ class SweepConvergenceWidget(QWidget):
 
     def _refresh_all_rows(self) -> None:
         self._table.blockSignals(True)
-        seen: set[Any] = set()
+        owners = self._value_rows()
         for row in range(self._table.rowCount()):
-            key = self._key_at_row(row, strict=False)
-            self._refresh_row(row, first=key not in seen)
-            seen.add(key)
+            typed = self._stored_key_at_row(row)
+            shows = typed is None or owners.get(typed) == row
+            holds_job = self._refresh_row(row, first=shows, first_typed=shows)
+            item = self._table.item(row, self._KEY_COLUMN)
+            if isinstance(item, _SweepKeyItem):
+                item.holds = typed if holds_job else None
         self._table.blockSignals(False)
 
-    def _refresh_row(self, row: int, *, first: bool) -> None:
-        """Show ``row``'s state; ``first`` says no earlier row holds its value.
+    def _refresh_row(self, row: int, *, first: bool, first_typed: bool = True) -> bool:
+        """Show ``row``'s state; return whether it shows a job, which locks its value.
 
-        A repeated value shows its job on its first row only, so the repeat
-        stays editable and can be corrected.
+        ``first`` says the row is the one showing its value's job (no other row
+        holds the value: :meth:`_value_rows`); ``first_typed`` says the same of
+        its value as typed, out of range or not: only that row's value is
+        locked by the job behind it. A repeat shows no job, so it stays
+        editable and can be corrected.
         """
 
         key = self._key_at_row(row, strict=False)
@@ -1620,12 +1674,20 @@ class SweepConvergenceWidget(QWidget):
             if runtime.max_force is not None:
                 force_text = f"{runtime.max_force:.12g}"
         locked = workflow_row_is_locked(status_text.strip().lower())
+        # A row that holds a job whatever its state (failed, stopped, cancelled or
+        # just defined) keeps its value too, so no job is ever bound to a value no
+        # row shows; its parameters stay editable. By the value as typed, so an
+        # out-of-range row's own job counts.
+        held = self._runtime_states.get(stored) if stored is not None and first_typed else None
+        holds_job = held is not None and held.job_id is not None
 
         key_item = self._table.item(row, self._KEY_COLUMN)
         if key_item is not None:
             flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
             if locked:
                 key_item.setToolTip(self._LOCKED_KEY_TOOLTIP)
+            elif holds_job:
+                key_item.setToolTip(self._HELD_KEY_TOOLTIP)
             else:
                 flags |= Qt.ItemFlag.ItemIsEditable
                 key_item.setToolTip("")
@@ -1666,6 +1728,7 @@ class SweepConvergenceWidget(QWidget):
                 noun=self._CONFIGURE_NOUN,
                 used=True,
             )
+        return holds_job
 
     def _refresh_batch_button_state(self) -> None:
         # Enabled for any selection, so a selection of invalid values is told why.
@@ -1873,40 +1936,57 @@ class SweepConvergenceWidget(QWidget):
             for row in rows
             if (key := self._key_at_row(row, strict=False)) is not None
             and self._runtime_status_at_row(row, repeats) in _ACTIVE_JOB_STATUSES
-            and self._job_found_by_name_at_row(row, repeats) is None
+            and self._kept_job_at_row(row, repeats) is None
         ]
 
-    def _job_found_by_name_at_row(self, row: int, repeats: frozenset[int]) -> UUID | None:
-        """The job behind ``row`` when it was found by its name alone, so its removal leaves it."""
+    def _kept_job_at_row(
+        self, row: int, repeats: frozenset[int]
+    ) -> tuple[UUID, SweepPointRunState] | None:
+        """The job behind ``row`` that its removal leaves, with the row's state; else ``None``.
+
+        A job found by its name alone, or one another listed sweep also shows,
+        stays in the project when the row goes.
+        """
 
         key = self._stored_key_at_row(row)
         runtime = self._runtime_states.get(key) if key is not None and row not in repeats else None
-        return runtime.job_id if runtime is not None and runtime.found_by_name else None
+        if runtime is None or runtime.job_id is None:
+            return None
+        if runtime.found_by_name or runtime.shown_by_another_sweep:
+            return runtime.job_id, runtime
+        return None
 
-    def _jobs_found_by_name(self, rows: Sequence[int]) -> set[UUID]:
-        """The distinct jobs behind ``rows`` that were found by name, which their removal leaves."""
+    def _kept_jobs(self, rows: Sequence[int]) -> tuple[set[UUID], set[UUID]]:
+        """The distinct jobs behind ``rows`` that their removal leaves.
+
+        First the jobs found by name, then those another listed sweep also shows.
+        """
 
         repeats = self._repeat_rows()
-        return {
-            job_id
-            for row in rows
-            if (job_id := self._job_found_by_name_at_row(row, repeats)) is not None
-        }
+        by_name: set[UUID] = set()
+        shared: set[UUID] = set()
+        for row in rows:
+            kept = self._kept_job_at_row(row, repeats)
+            if kept is not None:
+                (by_name if kept[1].found_by_name else shared).add(kept[0])
+        return by_name, shared
 
     def _confirm_removal(self, rows: Sequence[int]) -> bool:
         repeats = self._repeat_rows()
         statuses = [
             self._runtime_status_at_row(row, repeats)
             for row in rows
-            if self._job_found_by_name_at_row(row, repeats) is None
+            if self._kept_job_at_row(row, repeats) is None
         ]
+        by_name, shared = self._kept_jobs(rows)
         return confirm_row_removal(
             self,
             len(rows),
             noun=self._REMOVAL_NOUN,
             submitted_count=sum(status in _PROGRESSED_JOB_STATUSES for status in statuses),
             cancelling_count=sum(status in _ACTIVE_JOB_STATUSES for status in statuses),
-            kept_by_name_count=len(self._jobs_found_by_name(rows)),
+            kept_by_name_count=len(by_name),
+            kept_for_another_sweep_count=len(shared),
         )
 
     def _remove_button_clicked(self, button: SelectionSnapshotToolButton) -> None:
@@ -1920,12 +2000,13 @@ class SweepConvergenceWidget(QWidget):
         )
         if rows:
             # The three-way prompt is the confirmation for a multi-row removal,
-            # but it says nothing about running jobs, or about jobs found by name
-            # that stay, so those rows are confirmed again with that spelled out.
+            # but it says nothing about running jobs, or about jobs that stay
+            # (found by name, or another sweep's too), so those rows are
+            # confirmed again with that spelled out.
             self._request_removals(
                 rows,
                 confirmed=bool(asked_single)
-                or not (self._active_keys(rows) or self._jobs_found_by_name(rows)),
+                or not (self._active_keys(rows) or any(self._kept_jobs(rows))),
             )
 
     def _request_removals(self, rows: tuple[int, ...], *, confirmed: bool = False) -> None:

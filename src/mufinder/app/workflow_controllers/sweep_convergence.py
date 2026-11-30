@@ -27,11 +27,13 @@ It stores the configuration a Run sends
 (:meth:`~SweepConvergenceController.configure`): the configuration is checked
 by expanding it on the sweep's cell, then written into the sweep on show, in
 place, its job bindings kept; a running or completed row keeps the parameters
-its job ran with. A new sweep is registered only when the stage has none, when
-the one on show was written before job mappings, or when its cell no longer
-resolves as it ran: the selector locks once a row has a job, so only a change
-of host or a saved supercell that stops resolving leads there (the ``register_configured_definition`` hook calls the sweep's
-project-service registration, and the new sweep joins the stage's list).
+its job ran with. A new sweep is registered only when the stage has none or
+when the one on show was written before job mappings (the
+``register_configured_definition`` hook calls the sweep's project-service
+registration, and the new sweep joins the stage's list). A sweep that holds a
+job keeps its cell: after a change of host, or when its saved supercell stops
+resolving, it cannot run (:meth:`~SweepConvergenceController.pre_submit_check`
+says why) and the selector's warning line says so.
 
 The simulation cell belongs to the sweep: the page's ``Simulation cell``
 selector shows the cell of the sweep on show
@@ -144,13 +146,28 @@ def _records_sweep(record: object, definition: CalculationDefinition) -> bool:
 #: ``add_sweep``'s cell when the caller names none: the cell on show.
 SHOWN_CELL: Any = object()
 
+#: The title of the box a run of a sweep whose cell is no longer available shows.
+CELL_UNAVAILABLE_TITLE = "Simulation cell not available"
+#: Why such a sweep cannot run, after "its" or "This sweep's".
+CELL_UNAVAILABLE_REASON = "simulation cell is not available on this host structure."
+#: The box's and the page's warning line's text, after "its" or "This sweep's".
+CELL_UNAVAILABLE_TEXT = (
+    f"{CELL_UNAVAILABLE_REASON} 'New Sweep…' starts a sweep on the current cell."
+)
 
-def _with_jobs_left(status: str, left: Sequence[Job]) -> str:
-    """Return a removal's ``status`` with a note of the jobs found by name that it left."""
 
-    if not left:
-        return status
-    return f"{status}; kept {plural(len(left), 'job')} on the Job Dashboard"
+def _with_jobs_left(status: str, left: Sequence[Job], shared: Sequence[Job] = ()) -> str:
+    """Return a removal's ``status`` with a note of the jobs it left.
+
+    ``left`` are the jobs found by name, ``shared`` the jobs another listed
+    sweep also shows.
+    """
+
+    if left:
+        status = f"{status}; kept {plural(len(left), 'job')} on the Job Dashboard"
+    if shared:
+        status = f"{status}; kept {plural(len(shared), 'job')} another sweep also shows"
+    return status
 
 
 def _structure_id(payload: object) -> UUID | None:
@@ -436,6 +453,7 @@ class SweepConvergenceController(WorkflowJobController):
         config_keys = self.config_keys(config)
         shown = [key for key in config_keys if key in states] if form_keys else config_keys
         by_name = self.finds_jobs_by_name(definition)
+        others = set() if by_name else self.jobs_other_sweeps_show(definition)
         for key in shown:
             job = self.job_for_sweep_key(definition, key)
             if job is None:
@@ -453,6 +471,7 @@ class SweepConvergenceController(WorkflowJobController):
                 job_label=job.label,
                 parameters=(sweep_point_params(config, key) if job.status in _RAN_STATES else None),
                 found_by_name=by_name,
+                shown_by_another_sweep=job.id in others,
             )
         return states
 
@@ -545,8 +564,10 @@ class SweepConvergenceController(WorkflowJobController):
     def remove_keys(self, keys: Sequence[Any]) -> None:
         """Remove the rows of ``keys``, from the page's removal signal, with their jobs.
 
-        Each row is a :meth:`removal_cleanup_item`. The page has already
-        confirmed the removal. Each row whose job's folder holds files asks
+        Each row is a :meth:`removal_cleanup_item`; a row whose job was found by
+        name, or another listed sweep also shows, goes without it
+        (:meth:`leaves_job`), and the status bar counts the jobs left. The page
+        has already confirmed the removal. Each row whose job's folder holds files asks
         what to do with them (with ``Delete all`` / ``Move all`` when several
         rows go), every question before anything changes, and ``Cancel`` at
         any of them keeps every row, its job (still queued or running) and its
@@ -566,10 +587,13 @@ class SweepConvergenceController(WorkflowJobController):
             self._view.remove_keys(keys)
             return
 
-        plan = [self.removal_cleanup_item(self.normalize(key)) for key in keys]
+        active = self.active_definition()
+        # Once for the whole removal: which jobs another listed sweep holds.
+        others = self.jobs_other_sweeps_show(active) if active is not None else set()
+        plan = [self.removal_cleanup_item(self.normalize(key), others=others) for key in keys]
         # Found before anything goes, while every row still shows its job.
         outcome = self._clean_up_rows(plan, self.build_states())
-        left = self._jobs_left_by_name(outcome.cleaned)
+        left, shared = self._jobs_left(outcome.cleaned, others)
 
         removed: list[Any] = []
         for item in outcome.cleaned:
@@ -583,24 +607,80 @@ class SweepConvergenceController(WorkflowJobController):
             self._deps.refresh_jobs_table()
             self.refresh_view()
             self._deps.report_cleanup_outcome(
-                _with_jobs_left(f"Removed {plural(len(removed), *self.removed_entry_noun)}", left),
+                _with_jobs_left(
+                    f"Removed {plural(len(removed), *self.removed_entry_noun)}", left, shared
+                ),
                 outcome,
             )
 
-    def _jobs_left_by_name(self, items: Sequence[JobCleanupItem]) -> list[Job]:
-        """Return the jobs the rows of ``items`` found by name, which their removal leaves.
+    def _jobs_left(
+        self, items: Sequence[JobCleanupItem], others: Collection[UUID]
+    ) -> tuple[list[Job], list[Job]]:
+        """Return the jobs the removal of the rows of ``items`` leaves in the project.
 
-        Found before the rows leave their sweep, which stops their names finding them.
+        First the jobs found by name, then the jobs another listed sweep also
+        shows (``others``, from :meth:`jobs_other_sweeps_show`). Found before the
+        rows leave their sweep, which stops it finding them.
         """
 
-        return dedupe_jobs(
-            [
-                job
-                for item in items
-                if self.finds_jobs_by_name(definition := item.key[1])
-                and (job := self.job_for_sweep_key(definition, item.key[0])) is not None
-            ]
-        )
+        by_name: list[Job] = []
+        shared: list[Job] = []
+        for item in items:
+            key, definition = item.key
+            if definition is None or (job := self.job_for_sweep_key(definition, key)) is None:
+                continue
+            if self.finds_jobs_by_name(definition):
+                by_name.append(job)
+            elif job.id in others:
+                shared.append(job)
+        return dedupe_jobs(by_name), dedupe_jobs(shared)
+
+    def jobs_other_sweeps_show(self, definition: CalculationDefinition) -> set[UUID]:
+        """Return the ids of the jobs a listed sweep other than ``definition`` binds.
+
+        Only a sweep with a job mapping claims a job: a name is no claim. A job
+        bound only by a sweep the page does not list is not counted.
+        """
+
+        return {
+            job.id
+            for other in self.listed_sweeps()
+            if other.id != definition.id and not self.finds_jobs_by_name(other)
+            for job in self.sweep_jobs(other)
+        }
+
+    def leaves_job(
+        self,
+        definition: CalculationDefinition,
+        job: Job,
+        others: Collection[UUID] | None = None,
+    ) -> bool:
+        """Return whether removing a row of ``definition`` that shows ``job`` leaves the job.
+
+        It does when the sweep finds its jobs by name (:meth:`finds_jobs_by_name`)
+        or another listed sweep also shows the job (``others``, else
+        :meth:`jobs_other_sweeps_show`): the job, its records and its files stay,
+        and nothing is cancelled.
+        """
+
+        if self.finds_jobs_by_name(definition):
+            return True
+        return job.id in (self.jobs_other_sweeps_show(definition) if others is None else others)
+
+    def jobs_for_removed_rows(self, labels: Collection[str]) -> list[Job]:
+        """Return the jobs the rows ``labels`` name, leaving out those another listed sweep holds.
+
+        A job another listed sweep binds is that sweep's, whatever an older
+        definition the page does not list says, so a row's new job never takes
+        its folder.
+        """
+
+        jobs = super().jobs_for_removed_rows(labels)
+        active = self.active_definition()
+        if active is None:
+            return jobs
+        others = self.jobs_other_sweeps_show(active)
+        return [job for job in jobs if job.id not in others]
 
     def _clean_up_rows(
         self, plan: Sequence[JobCleanupItem], states: Mapping[Any, SweepPointRunState]
@@ -611,7 +691,8 @@ class SweepConvergenceController(WorkflowJobController):
         the job a row shows (as its row menu's Cancel finds it) and the jobs
         whose records go with the row are cancelled, when queued or running,
         once every question is answered and the row's removal is going ahead; a
-        job a row found by name (:meth:`finds_jobs_by_name`) is left as it is.
+        job a row found by name (:meth:`finds_jobs_by_name`), or that another
+        listed sweep also shows, is left as it is.
         Each row whose folder holds files asks what to do with them (with
         ``Delete all`` / ``Move all`` when several rows go), all before anything
         changes; ``Cancel`` at any of them keeps every row. A failure is warned
@@ -625,6 +706,8 @@ class SweepConvergenceController(WorkflowJobController):
             if self.finds_jobs_by_name(item.key[1]):
                 return []
             state = states.get(item.key[0])
+            if state is not None and state.shown_by_another_sweep:
+                return []
             shown = (
                 document.jobs.get(state.job_id)
                 if document is not None and state and state.job_id
@@ -659,6 +742,8 @@ class SweepConvergenceController(WorkflowJobController):
         self,
         key: Any,
         sweep: tuple[CalculationDefinition, ConvergenceConfig | None] | None = None,
+        *,
+        others: Collection[UUID] | None = None,
     ) -> JobCleanupItem:
         """Return the clean-up item for removing the row of ``key``.
 
@@ -671,13 +756,18 @@ class SweepConvergenceController(WorkflowJobController):
         files are dealt with. A sweep that finds its jobs by name
         (:meth:`finds_jobs_by_name`) owns neither the job a name finds nor the
         folder of that name, which may be another sweep's: its item only drops
-        the key, and the job and folder stay.
+        the key, and the job and folder stay. So does the item of a row whose
+        job another listed sweep also shows (:meth:`leaves_job`, with ``others``
+        when the caller has them): the job stays with that sweep, with its
+        records and its files.
         """
 
         cleanup = self._context.job_file_cleanup
         definition, config = self.definition_for_sweep_key(key) if sweep is None else sweep
         job = self.job_for_sweep_key(definition, key) if definition is not None else None
-        if self.finds_jobs_by_name(definition):
+        if self.finds_jobs_by_name(definition) or (
+            definition is not None and job is not None and self.leaves_job(definition, job, others)
+        ):
             label = job.label if job is not None else self.key_codec.describe(key)
             return JobCleanupItem(label=label, key=(key, definition))
 
@@ -830,6 +920,11 @@ class SweepConvergenceController(WorkflowJobController):
                         )
                     ),
                     jobs_found_by_name=self.finds_jobs_by_name(definition),
+                    shared_job_count=(
+                        0
+                        if self.finds_jobs_by_name(definition)
+                        else sum(job.id in shared for job in jobs)
+                    ),
                 )
             )
         shown = self.shown_sweep()
@@ -852,6 +947,62 @@ class SweepConvergenceController(WorkflowJobController):
 
         shown = self.shown_sweep()
         return shown is not None and bool(self.sweep_jobs(shown))
+
+    def cell_unavailable(self) -> bool:
+        """Return whether the sweep on show holds a job on a cell that is no longer available.
+
+        After a change of host, or when its saved supercell no longer resolves, a
+        sweep's cell resolves to another cell. A sweep with a job (:meth:`cell_locked`)
+        keeps its cell, so it cannot run here; a jobless one moves.
+        """
+
+        document = self._context.document()
+        if document is None or self.shown_sweep() is None:
+            return False
+        return self._cell_gone(document, self._resolve_simulation_cell(document))
+
+    def _cell_gone(
+        self, document: ProjectDocument, resolution: WorkflowStructureResolution
+    ) -> bool:
+        """Return whether the sweep on show holds a job and ``resolution`` is not its cell.
+
+        Its cell is its input structure and simulation-cell mode; the supercell's
+        source workflow is provenance, which may change while the cell does not.
+        Without a resolved structure the question does not arise. A sweep saved
+        before job mappings holds a job when its rows find one by name
+        (:meth:`sweep_jobs`), and is treated as any other.
+        """
+
+        shown = self.shown_sweep()
+        if shown is None or resolution.structure is None or not self.sweep_jobs(shown):
+            return False
+        structure_id, _output, mode, _source_workflow = self._cell_context(document, resolution)
+        return not (
+            shown.input_structure_ids == [structure_id]
+            and str(shown.parameters.get("simulation_cell_mode", "unit_cell")) == mode
+        )
+
+    def pre_submit_check(self, keys: list[object]) -> bool:
+        """Refuse to run a sweep whose cell is no longer available (:meth:`cell_unavailable`).
+
+        Every run of the page's rows comes here: the run buttons, the row menu
+        and the Job Dashboard's ``Resubmit…``. Nothing is registered or submitted.
+        """
+
+        if not self.cell_unavailable():
+            return True
+        document = self._context.document()
+        shown = self.shown_sweep()
+        name = (
+            sweep_names(document, self.stage).get(shown.id, "")
+            if document is not None and shown is not None
+            else ""
+        )
+        self._deps.show_warning(
+            CELL_UNAVAILABLE_TITLE,
+            f"Sweep '{name}' cannot run: its {CELL_UNAVAILABLE_TEXT}",
+        )
+        return False
 
     def _unstored_sweep_name(self) -> str:
         document = self._context.document()
@@ -1146,21 +1297,17 @@ class SweepConvergenceController(WorkflowJobController):
             config = None
         # A job another listed sweep binds stays with it; only this sweep lets go. A sweep
         # that finds its jobs by name claims none of them.
-        others = {
-            job.id
-            for other in sweeps
-            if other is not definition and not self.finds_jobs_by_name(other)
-            for job in self.sweep_jobs(other)
-        }
+        others = self.jobs_other_sweeps_show(definition)
         # Every job a sweep found by name stays, the ones another sweep binds included.
         left = self.sweep_jobs(definition) if self.finds_jobs_by_name(definition) else []
+        shared = [] if left else [job for job in self.sweep_jobs(definition) if job.id in others]
         keys = [
             key
             for key in self.sweep_keys(definition)
             if (job := self.job_for_sweep_key(definition, key)) is None or job.id not in others
         ]
         shown = self.active_definition() is definition
-        plan = [self.removal_cleanup_item(key, (definition, config)) for key in keys]
+        plan = [self.removal_cleanup_item(key, (definition, config), others=others) for key in keys]
         outcome = self._clean_up_rows(plan, self.build_states() if shown else {})
         if outcome.cancelled:
             return
@@ -1182,7 +1329,7 @@ class SweepConvergenceController(WorkflowJobController):
             status = f"Removed {plural(len(removed), *self.removed_entry_noun)}"
         self._deps.refresh_jobs_table()
         self.refresh_view()
-        self._deps.report_cleanup_outcome(_with_jobs_left(status, left), outcome)
+        self._deps.report_cleanup_outcome(_with_jobs_left(status, left, shared), outcome)
 
     def form_snapshot(self) -> tuple[str, tuple[Any, ...]]:
         """Return the name of the sweep on show and its keys, as the form holds them.
@@ -1509,10 +1656,13 @@ class SweepConvergenceController(WorkflowJobController):
         on show is updated in place and keeps its job bindings
         (:meth:`updated_config`). A new sweep is registered, named after the
         sweep on show made unique on the page, and shown in a tab of its own
-        with the rows the Run sent, when the stage has
-        none, when the one on show was written before job mappings, or when its
-        cell resolves to another structure after it ran (the host changed); the
-        earlier one stays listed.
+        with the rows the Run sent, when the stage has none or when the one on
+        show was written before job mappings; the earlier one stays listed.
+        Nothing is stored for a sweep that holds a job on a cell that is no
+        longer available (:meth:`cell_unavailable`): the Run's submission
+        refuses it and says why (:meth:`pre_submit_check`). A jobless sweep
+        whose cell resolves elsewhere moves to the cell it resolves to; one
+        that holds a job keeps its cell and output folder.
         """
 
         document = self._context.document()
@@ -1527,6 +1677,8 @@ class SweepConvergenceController(WorkflowJobController):
                 "No host structure",
                 f"Load a host structure before generating {self.generated_jobs_name} jobs.",
             )
+            return
+        if self._cell_gone(document, resolution):
             return
 
         try:
@@ -1554,10 +1706,10 @@ class SweepConvergenceController(WorkflowJobController):
         )
         mapped = shown is not None and isinstance(shown.parameters.get(self.mapping_name), dict)
         # The test the selector locks on: any job of the sweep, whatever its value.
-        ran = shown is not None and stored is not None and bool(self.sweep_jobs(shown))
+        held = shown is not None and bool(self.sweep_jobs(shown))
         new_tab_rows: dict[str, Any] | None = None
-        if shown is None or stored is None or not mapped or (ran and not same_cell):
-            if ran and not same_cell:
+        if shown is None or stored is None or not mapped:
+            if held and not same_cell:
                 # A new sweep on another cell starts from the page's defaults and the
                 # rows' own values, not from what the old sweep's rows ran with.
                 config = self._view.build_config(ran_with=False) or config
@@ -1586,13 +1738,14 @@ class SweepConvergenceController(WorkflowJobController):
                     f"{plural(count, f'{self.job_noun} job')}"
                 )
             else:
-                # Nothing has run on the sweep when its cell differs (the host
-                # changed, or a supercell fell back), so it moves.
+                # A jobless sweep whose cell resolves elsewhere (the host changed,
+                # or a supercell fell back) moves; one that holds a job is on its
+                # own cell here (``_cell_gone``), and keeps its output folder.
                 update_convergence_sweep(
                     document,
                     shown,
                     configuration=parameters,
-                    cell=None if same_cell else self._cell_context(document, resolution),
+                    cell=None if same_cell or held else self._cell_context(document, resolution),
                 )
                 status = None
             add_convergence_sweep(document, self.stage, shown.id)
@@ -1802,7 +1955,12 @@ class SweepConvergenceController(WorkflowJobController):
         return fallback[1]
 
     def refresh_simulation_cell(self) -> None:
-        """Show the sweep's simulation-cell choices and the species its cell holds."""
+        """Show the sweep's simulation-cell choices and the species its cell holds.
+
+        For a sweep that holds a job on a cell no longer available
+        (:meth:`cell_unavailable`) the warning line under the selector, and its
+        tooltip, say so in place of the cell it resolves to.
+        """
 
         document = self._context.document()
         if document is None:
@@ -1831,12 +1989,18 @@ class SweepConvergenceController(WorkflowJobController):
             if resolution.normalized_selection.structure_id is not None
             else None
         )
+        summary = resolution.status_message
+        warning = self._simulation_cell_fallback_warning(document, resolution)
+        if self._cell_gone(document, resolution):
+            # The tooltip adds the lock's own lines, which name 'New Sweep…'.
+            summary = f"This sweep's {CELL_UNAVAILABLE_REASON}"
+            warning = f"This sweep's {CELL_UNAVAILABLE_TEXT}"
         self._view.set_simulation_cell_options(
-            summary=resolution.status_message,
+            summary=summary,
             assets=assets,
             selected_structure_id=selected_structure_id,
             enabled=resolution.structure is not None,
-            fallback_warning=self._simulation_cell_fallback_warning(document, resolution),
+            fallback_warning=warning,
             locked=self.cell_locked(),
         )
         self._view.set_parameter_species_options(structure_species_options(resolution.structure))

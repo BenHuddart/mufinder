@@ -226,6 +226,10 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         "K-point grid is locked once this row has been queued for execution or has entered "
         "execution history."
     )
+    _HELD_KEY_TOOLTIP = (
+        "K-point grid is locked once this row has a job.\n"
+        "To change it, remove the row and add the grid again."
+    )
     _REMOVE_ROW_TOOLTIP = "Remove this k-point grid"
     _ROW_NOUN = "K-Point Grid"
     _CONFIGURE_NOUN = "grid"

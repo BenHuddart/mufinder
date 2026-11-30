@@ -269,6 +269,7 @@ def confirm_row_removal(
     submitted_count: int = 0,
     cancelling_count: int = 0,
     kept_by_name_count: int = 0,
+    kept_for_another_sweep_count: int = 0,
 ) -> bool:
     """Confirm removing ``count`` rows from a workflow table.
 
@@ -277,8 +278,10 @@ def confirm_row_removal(
     will be cancelled by the removal; both are reported so the prompt says what
     is at stake rather than just how many rows. ``kept_by_name_count`` is how
     many distinct jobs the rows found by name alone, which the removal leaves
-    in the project (a convergence sweep written before job mappings); their
-    rows count in neither of the others.
+    in the project (a convergence sweep written before job mappings), and
+    ``kept_for_another_sweep_count`` how many distinct jobs another listed
+    convergence sweep also shows, which the removal leaves to it; their rows
+    count in neither of the first two.
     """
 
     if count <= 0:
@@ -297,6 +300,13 @@ def confirm_row_removal(
     if kept_by_name_count:
         kept = plural(kept_by_name_count, "job stays", "jobs stay")
         details.append(f"{kept} in the project, on the Job Dashboard.")
+    if kept_for_another_sweep_count:
+        kept = plural(
+            kept_for_another_sweep_count,
+            "job another sweep also shows stays",
+            "jobs another sweep also shows stay",
+        )
+        details.append(f"{kept} in the project.")
     return confirm_destructive(
         parent,
         f"Remove {noun[0] if count == 1 else noun[1]}",
