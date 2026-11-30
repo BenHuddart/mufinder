@@ -31,13 +31,16 @@ class DialogIntro:
 
 
 def dialog_intro(dialog: ParameterDialog) -> DialogIntro:
-    """Return ``dialog``'s intro line; it must have one."""
+    """Return ``dialog``'s intro line as it reads; it must have one.
+
+    The text drops the zero-width spaces that let a long name wrap.
+    """
 
     label = dialog.findChild(QLabel, "parameterDialogIntro")
     assert label is not None, "the parameter dialog has no intro line"
     interface = QAccessible.queryAccessibleInterface(label)
     assert interface is not None
-    return DialogIntro(label.text(), interface.text(QAccessible.Text.Name))
+    return DialogIntro(label.text().replace("​", ""), interface.text(QAccessible.Text.Name))
 
 
 def record_parameter_dialog_intros(monkeypatch: pytest.MonkeyPatch) -> list[DialogIntro]:

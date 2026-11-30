@@ -1441,13 +1441,11 @@ def test_muon_relaxation_parameter_dialog_names_the_rows_it_opens_for(qapp, monk
     widget = MuonRelaxationWidget()
     _stage_muon_rows(widget, 3)
     widget.show()
-    table = widget._active_table()
-    names = [widget._row_display_label(row, table=table) for row in range(3)]
-    assert all(names)
+    names = [f"{widget._active_table().item(row, 0).text()} (positive muon)" for row in range(3)]
 
     check_dialog_names_rows(
         monkeypatch,
-        table,
+        widget._active_table(),
         configure_column=widget._CONFIGURE_COLUMN,
         batch_button=widget._batch_configure_button,
         one=f"Included rows: {names[0]}",

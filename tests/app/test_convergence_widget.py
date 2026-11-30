@@ -2478,3 +2478,22 @@ def test_sweep_parameter_dialog_counts_rows_past_the_third(
         "Included cutoffs: 300 eV, 360 eV, 420 eV and 2 more"
     ]
     widget.close()
+
+
+def test_kpoint_parameter_dialog_names_the_grids_in_table_order(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = KPointConvergenceWidget()
+    for grid in ((3, 1, 1), (2, 2, 2), (1, 1, 12), (1, 2, 12)):
+        widget._add_row(grid)
+    widget.show()
+    opened = record_parameter_dialog_intros(monkeypatch)
+    shown = [widget._table.item(row, widget._KEY_COLUMN).text() for row in range(4)]
+
+    select_table_rows(widget._table, range(4))
+    QTest.mouseClick(widget._batch_configure_button, Qt.MouseButton.LeftButton)
+
+    assert [intro.text for intro in opened] == [
+        f"Included grids: {', '.join(shown[:3])} and 1 more"
+    ]
+    widget.close()

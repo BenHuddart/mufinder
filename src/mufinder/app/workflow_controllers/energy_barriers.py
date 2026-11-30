@@ -1577,7 +1577,8 @@ def _hop_heading(
         names = energy_barrier_source_site_labels(document, candidate.source)
         hop_name = f"{names[0]} → {names[1]}" if names is not None else "Unnamed path"
     length_ang = float_from_source(candidate.source, "path_length_ang")
-    return hop_name if length_ang is None else f"{hop_name} · {length_ang:.2f} Å"
+    # The length as the table's Length column gives it.
+    return hop_name if length_ang is None else f"{hop_name} · {length_ang:.4g} Å"
 
 
 def _source_ids(

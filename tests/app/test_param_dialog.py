@@ -2159,3 +2159,15 @@ def test_a_long_row_name_does_not_widen_the_dialog(qapp) -> None:
     assert long_name.sizeHint().width() == plain.sizeHint().width()
     plain.close()
     long_name.close()
+
+
+def test_a_long_row_name_wraps_inside_the_dialog_rather_than_being_cut(qapp) -> None:
+    intro = "Included rows: " + "relaxation_of_the_muon_site_" * 20
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+
+    assert label.heightForWidth(300) > 4 * label.fontMetrics().height()
+    assert dialog_intro(dialog).accessible_name == intro
+    dialog.close()

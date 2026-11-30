@@ -1922,6 +1922,15 @@ class SweepConvergenceWidget(QWidget):
     def _open_parameter_dialog(self, keys: tuple[Any, ...]) -> None:
         if not keys:
             return
+        # Named in the table's order, so the rows the line counts are its last.
+        in_table = list(
+            dict.fromkeys(
+                key
+                for row in range(self._table.rowCount())
+                if (key := self._key_at_row(row, strict=False)) in keys
+            )
+        )
+        named = in_table + sorted(key for key in keys if key not in in_table)
         result = run_row_parameter_dialog(
             RowParameterRequest(
                 specs=self._specs,
@@ -1934,7 +1943,7 @@ class SweepConvergenceWidget(QWidget):
                 locked_values=self._shared_locked_values(),
                 read_only=self._parameters_locked(keys),
                 intro_text=included_rows_text(
-                    self._DIALOG_ROW_NOUN, [self._CODEC.describe(key) for key in sorted(keys)]
+                    self._DIALOG_ROW_NOUN, [self._CODEC.describe(key) for key in named]
                 ),
                 species_options=self._parameter_species_options,
             ),

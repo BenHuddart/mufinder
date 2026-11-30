@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+import re
 from typing import Any, Iterable
 
 from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, QTimer
@@ -265,6 +266,20 @@ class _WrappedRowDelegate(QStyledItemDelegate):
 _ROW_PADDING = 6
 
 
+#: A run of characters with no space in it this long may wrap between any two of them.
+_LONG_WORD_CHARACTERS = 24
+
+
+def _breakable(text: str) -> str:
+    """Return ``text`` with a zero-width space between the characters of each long word.
+
+    A word-wrapped label breaks only at spaces, so a row name with none would run
+    past the dialog's edge; the zero-width spaces let it wrap without showing.
+    """
+
+    return re.sub(rf"\S{{{_LONG_WORD_CHARACTERS},}}", lambda word: "​".join(word.group(0)), text)
+
+
 def _tab_stops_in(widget: QWidget) -> list[QWidget]:
     """The controls in ``widget`` that take Tab focus, in the order they were created.
 
@@ -382,9 +397,10 @@ class ParameterDialog(QDialog):
             root.addWidget(self._catalog_notice)
 
         if intro_text:
-            self._intro_label = QLabel(intro_text, self)
+            self._intro_label = QLabel(_breakable(intro_text), self)
             # Row names are shown as typed: a name with markup in it stays text.
             self._intro_label.setTextFormat(Qt.TextFormat.PlainText)
+            self._intro_label.setAccessibleName(intro_text)
             self._intro_label.setWordWrap(True)
             # The line wraps at the dialog's width and never sets it: a row name
             # with no space in it would otherwise widen the dialog to fit.
