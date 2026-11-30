@@ -26,6 +26,7 @@ from mufinder.services.convergence_defaults import (
     build_cutoff_overview_snapshot,
     store_convergence_overview_snapshot,
 )
+from mufinder.services.convergence_sweeps import cutoff_job_by_label
 from mufinder.services.definition_mappings import remove_cutoff_from_definition
 from mufinder.services.job_file_cleanup import JobCleanupOutcome
 from mufinder.services.project_document import ProjectDocument
@@ -189,23 +190,22 @@ class ConvergenceCutoffController(SweepConvergenceController):
     def legacy_job_for_key(self, definition: CalculationDefinition, key: float) -> Job | None:
         """Return the newest job labelled as the cutoff's entry in ``job_labels``."""
 
-        labels = definition.parameters.get("job_labels", [])
+        document = self._context.document()
         configuration = self._deps.deserialize_convergence_config(
             definition.parameters.get("configuration", {})
         )
         if (
-            not isinstance(labels, list)
+            document is None
             or configuration is None
             or configuration.sweep_parameter != self.sweep_parameter
         ):
             return None
-        try:
-            index = list(configuration.sweep_values).index(float(key))
-        except ValueError:
-            return None
-        if index >= len(labels):
-            return None
-        return self.newest_job_labelled(str(labels[index]))
+        return cutoff_job_by_label(
+            document,
+            definition,
+            key,
+            sweep_values=[float(value) for value in configuration.sweep_values],
+        )
 
     # --- examine and adopt hooks ---
 

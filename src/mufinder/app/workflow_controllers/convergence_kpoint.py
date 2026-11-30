@@ -28,6 +28,7 @@ from mufinder.services.convergence_defaults import (
     build_kpoint_overview_snapshot,
     store_convergence_overview_snapshot,
 )
+from mufinder.services.convergence_sweeps import kpoint_job_by_label
 from mufinder.services.definition_mappings import remove_grid_keys_from_definition
 from mufinder.services.job_file_cleanup import JobCleanupOutcome
 from mufinder.services.project_document import ProjectDocument
@@ -194,13 +195,12 @@ class ConvergenceKpointController(SweepConvergenceController):
     def legacy_job_for_key(self, definition: CalculationDefinition, key: KPointGrid) -> Job | None:
         """Return the newest job labelled as the grid's job under the definition's prefix."""
 
-        configuration = definition.parameters.get("configuration", {})
-        name_prefix = (
-            configuration.get("name_prefix", self.default_name_prefix)
-            if isinstance(configuration, dict)
-            else self.default_name_prefix
+        document = self._context.document()
+        if document is None:
+            return None
+        return kpoint_job_by_label(
+            document, definition, key, default_prefix=self.default_name_prefix
         )
-        return self.newest_job_labelled(self.job_name(name_prefix, key))
 
     # --- examine and adopt hooks ---
 

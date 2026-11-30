@@ -68,6 +68,55 @@ Compatibility ledger
        as before.
      - Read and dropped; nothing to migrate. Keep the reader ignoring unknown
        ``range`` keys while projects saved with the flag may be loaded.
+   * - ``convergence_sweeps``
+     - Project ``ui_state``; ``mufinder.services.convergence_sweeps``
+       (``settle_convergence_sweeps``, run by ``ProjectService.load_project``)
+     - ``{"convergence_cutoff": [definition id, ...], "convergence_kpoint":
+       [...]}``: each convergence stage's sweeps, in order. A project saved
+       without it, or with a list that no longer names the sweep on show (a
+       Run that registered a new definition, in this build or an older one),
+       has it derived when it loads; ids that name no definition of the stage
+       are dropped. A stage with no definition lists no sweep: when the other
+       stage has definitions its entry is dropped, and a project with no
+       convergence definition at all keeps its ``ui_state`` exactly as it was,
+       a stale list included. The step
+       writes this key and nothing else: no definition, job, result or file
+       changes. An older build ignores the key and saves it as it is. No
+       schema version: the list is derived from the jobs and their states,
+       which the payload migrations cannot read. A failure of the step is logged
+       and never stops a project opening; the key then keeps its loaded value.
+     - Current project data, not deprecated. Re-derived whenever it is stale.
+   * - ``active_convergence_cutoff_definition_id`` /
+       ``active_convergence_kpoint_definition_id``
+     - Project ``ui_state``
+     - Name the sweep on show, the first of a derived list. Their meaning is
+       unchanged: a key naming no definition of its stage falls back to the
+       newest, so an older build shows the same sweep.
+     - Current project data, not deprecated.
+   * - Convergence definitions no sweep list names
+     - Project ``calculations``
+     - When the list is derived, an older definition becomes a further sweep
+       only when it shows a completed or in-flight (queued or running) job that
+       no sweep placed before it shows. The sweep on show is placed first and
+       keeps every job it binds and every job its page copies in from
+       equivalent definitions onto a row its saved form shows. The others, registered for every changed Run,
+       stay in the project as they were, with their jobs, and still take part in
+       what the sweep pages do today: Run on the cutoff page reuses one whose
+       configuration it matches, and both pages copy bindings from equivalent
+       ones.
+     - Kept as they are. Never changed or deleted by the load step.
+   * - ``job_labels`` and convergence definitions without a job mapping
+     - Cutoff and k-point convergence definitions; read through
+       ``cutoff_job_by_label`` and ``kpoint_job_by_label`` in
+       ``mufinder.services.convergence_sweeps``, by the sweep pages and the
+       load step
+     - A definition written before job mappings finds a row's job by label: a
+       cutoff by its ``job_labels`` entry, a grid by its job name under the
+       configured prefix, the newest job with that label winning. Such a
+       definition is never converted to a mapping; the load step reads the
+       same lookup to decide whether it is a further sweep.
+     - Read-side fallback. Keep while projects with such definitions may be
+       loaded.
    * - ``ConvergenceWidget``
      - ``mufinder.app.convergence_widget``
      - Import alias for ``CutoffConvergenceWidget``, also exported from

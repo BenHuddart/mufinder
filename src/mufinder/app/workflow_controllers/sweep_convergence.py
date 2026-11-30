@@ -365,15 +365,6 @@ class SweepConvergenceController(WorkflowJobController):
             )
         return self.legacy_job_for_key(definition, key)
 
-    def newest_job_labelled(self, label: str) -> Job | None:
-        document = self._context.document()
-        if document is None:
-            return None
-        for job in reversed(tuple(document.jobs.values())):
-            if job.label == label:
-                return job
-        return None
-
     def job_name(self, name_prefix: str, key: Any) -> str:
         return convergence_job_name(name_prefix, key, sweep_parameter=self.sweep_parameter)
 
