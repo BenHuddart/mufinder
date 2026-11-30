@@ -158,7 +158,7 @@ the cluster's scheduler.
   ``--partition`` (as the built-in SCARF template does), so a hand-written
   partition wins.
 - The job template's ``$job_name`` is the job's CASTEP seed name, so a SLURM
-  queue lists each job under its own label (``cutoff_convergence_ecut_400``,
+  queue lists each job under its own label (``Sweep_1_ecut_400``,
   ``quantum_phonon_…``, ``barrier_…``), and a batch mixing workflows keeps each
   job's own name.
 - On Redwood, MuFinder submits with ``addqueue``, using the chosen queue,

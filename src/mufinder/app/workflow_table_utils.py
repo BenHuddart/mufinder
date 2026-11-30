@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QStatusBar,
+    QTabBar,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QWidget,
@@ -1011,6 +1013,72 @@ def wire_job_table(
         previous_menu_policy=previous_menu_policy,
         connections=connections,
     )
+
+
+#: Object name of every :class:`JobTableTabs`; the theme styles its tabs by it.
+JOB_TABLE_TABS_OBJECT_NAME = "jobTableTabs"
+
+
+class _CappedTabBar(QTabBar):
+    """A tab bar whose tabs are at most about ``max_chars`` average characters wide."""
+
+    def __init__(self, max_chars: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._max_chars = max_chars
+        self.setElideMode(Qt.TextElideMode.ElideRight)
+        self.setUsesScrollButtons(True)
+        # A tab widget's own bar draws no base line; one set on it afterwards
+        # would, as a light line above the tabs that are not on show.
+        self.setDrawBase(False)
+
+    def tabSizeHint(self, index: int) -> QSize:  # noqa: N802 - Qt API naming.
+        hint = super().tabSizeHint(index)
+        widest = self.fontMetrics().averageCharWidth() * self._max_chars
+        hint.setWidth(min(hint.width(), widest))
+        return hint
+
+    def minimumTabSizeHint(self, index: int) -> QSize:  # noqa: N802 - Qt API naming.
+        # Tabs that do not fit scroll rather than shrink: a short name stays whole.
+        return self.tabSizeHint(index)
+
+
+class JobTableTabs(QTabWidget):
+    """The tabs of a page that shows one job table per tab.
+
+    Each tab holds one table (:meth:`add_table`), drawn with the square top
+    corners a table inside a tab pane takes. The page's shared controls act on
+    the table on show (:meth:`active_table`); a table wired with
+    :func:`wire_job_table` passes ``is_active=lambda: tabs.on_show(table)``, and
+    the page refreshes its controls on ``currentChanged``.
+    With ``max_tab_chars``, for tabs the user names, a tab is at most about that
+    many characters wide: a longer label is cut short with "…" and the bar
+    scrolls when the tabs do not fit.
+    """
+
+    def __init__(self, parent: QWidget | None = None, *, max_tab_chars: int | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName(JOB_TABLE_TABS_OBJECT_NAME)
+        if max_tab_chars is not None:
+            # Tabs named by the user: a long name is cut short with "…" at about
+            # this many characters, and the bar scrolls when the tabs still do not fit.
+            self.setTabBar(_CappedTabBar(max_tab_chars, self))
+
+    def add_table(self, table: QTableWidget, label: str) -> int:
+        """Add ``table`` as the last tab, labelled ``label``; return its index."""
+
+        use_tabbed_table_corners(table)
+        return self.addTab(table, label)
+
+    def active_table(self) -> QTableWidget | None:
+        """Return the table on show, or ``None`` when there is no tab."""
+
+        current = self.currentWidget()
+        return current if isinstance(current, QTableWidget) else None
+
+    def on_show(self, table: QTableWidget) -> bool:
+        """Return whether ``table`` is the table on show."""
+
+        return self.currentWidget() is table
 
 
 def show_status_message(widget: QWidget, text: str, timeout_ms: int = 6000) -> None:

@@ -66,9 +66,13 @@ from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.supercell_assets import WorkflowStructureResolution
 from mufinder.services.convergence_sweeps import (
+    FIRST_SWEEP_NAME,
     add_convergence_sweep,
     convergence_sweep_ids,
+    delete_convergence_sweep,
     drop_convergence_sweep,
+    rename_convergence_sweep,
+    sweep_name_problem,
     sweep_names,
     unique_sweep_name,
     update_convergence_sweep,
@@ -79,10 +83,12 @@ from mufinder.workflow.types import JobSpec
 
 from mufinder.app.convergence_adapter import convergence_job_name, expand_convergence_jobs
 from mufinder.app.convergence_types import (
+    SWEEP_FORMS_FIELD,
     ConvergenceConfig,
     KPointGrid,
     SweepKeyCodec,
     SweepPointRunState,
+    SweepTab,
     convergence_config_xc_functional,
     group_sweep_overrides,
     shared_sweep_params,
@@ -99,6 +105,9 @@ from mufinder.app.workflow_controllers.base import (
 )
 from mufinder.app.workflow_submission import effective_row_status
 
+
+#: The field of a page's saved examiner state naming the sweep it was made on.
+EXAMINER_SWEEP_FIELD = "sweep_id"
 
 #: The job states whose row keeps the parameters its job ran with.
 _RAN_STATES = frozenset({JobStatus.ACTIVE, JobStatus.COMPLETED})
@@ -139,11 +148,24 @@ class SweepConvergenceView(Protocol):
 
     def set_parameter_species_options(self, species_options: Sequence[str]) -> None: ...
 
-    def remove_keys(self, keys: Sequence[Any]) -> None: ...
-
-    def set_name_prefix(self, text: str) -> None: ...
+    def remove_keys(self, keys: Sequence[Any], *, sweep_id: UUID | None = None) -> None: ...
 
     def build_config(self, *, ran_with: bool = True) -> ConvergenceConfig | None: ...
+
+    def set_sweeps(
+        self,
+        sweeps: Sequence[SweepTab],
+        shown: UUID | None,
+        *,
+        states: Mapping[UUID, Mapping[str, Any]] | None = None,
+        reset: bool = False,
+    ) -> None: ...
+
+    def set_form_state(self, state: dict[str, Any]) -> None: ...
+
+    def shown_sweep_name(self) -> str: ...
+
+    def shown_rows_state(self) -> dict[str, Any]: ...
 
 
 class SweepConvergenceDeps(Protocol):
@@ -196,9 +218,11 @@ class SweepConvergenceController(WorkflowJobController):
     - ``sweep_parameter``: ``"cut_off_energy"`` or ``"kpoint_mp_grid"``;
     - ``job_calc_type``: the calc type its jobs are created with;
     - ``mapping_name``: the definition's ``job_ids_by_<key>`` mapping;
-    - ``form_state_key`` / ``keys_state_field`` / ``default_name_prefix``: where
-      the widget's form state lives in ``ui_state``, its key list and its
-      default job-name prefix;
+    - ``form_state_key`` / ``keys_state_field`` / ``rows_state_field`` /
+      ``row_key_field`` / ``default_name_prefix``: where the widget's form
+      state lives in ``ui_state``, its key list, its configured rows and the
+      key inside one of them, and the job-name prefix a sweep saved without
+      one is read with;
     - ``examiner_state_key``: where the examiner's state lives in ``ui_state``;
     - ``snapshot_persist_failure_message``: the status shown when saving an
       adopted default's overview snapshot fails;
@@ -220,6 +244,8 @@ class SweepConvergenceController(WorkflowJobController):
     mapping_name = ""
     form_state_key = ""
     keys_state_field = ""
+    rows_state_field = ""
+    row_key_field = ""
     default_name_prefix = ""
     examiner_state_key = ""
     snapshot_persist_failure_message = ""
@@ -243,6 +269,8 @@ class SweepConvergenceController(WorkflowJobController):
         # rewrites the selection to the unit cell, so only the first resolution can
         # see the fallback; this keeps it until the user chooses a cell.
         self._simulation_cell_fallback: tuple[ProjectDocument, str] | None = None
+        # The project whose sweeps the page shows (:meth:`restore_view`).
+        self._restored_document: ProjectDocument | None = None
 
     # --- hooks ---
 
@@ -412,9 +440,8 @@ class SweepConvergenceController(WorkflowJobController):
         nothing). The points expand on the sweep's cell as
         ``repair_supercell_asset_if_needed`` would leave it, without changing
         it: the repair itself waits until the submission is accepted
-        (:meth:`rows_written`). A new job is named with the form's job-name
-        prefix, which may differ from the sweep's name once a row has run.
-        Changes nothing.
+        (:meth:`rows_written`). A new job is named after the sweep
+        (:meth:`job_prefix`). Changes nothing.
         """
 
         document = self._context.document()
@@ -476,52 +503,22 @@ class SweepConvergenceController(WorkflowJobController):
         still queued or running. A row's queued or running job is cancelled
         only when that row is going ahead, before its files or job records
         change. A row whose job and files are
-        dealt with leaves the page and the sweep on show; a cutoff sweep left
-        with no row is deleted and leaves the stage's sweep list. A row whose
-        files cannot be updated stays, with a warning. Without a project the rows
-        just leave the page.
+        dealt with leaves the page and the sweep on show, which stays listed
+        when its last row goes: an empty sweep is an empty tab. A row whose
+        files cannot be updated stays, with a warning. Without a project the
+        rows just leave the page.
         """
 
         if not keys:
             return
-        if self._context.document() is None:
+        document = self._context.document()
+        if document is None:
             self._view.remove_keys(keys)
             return
 
         plan = [self.removal_cleanup_item(self.normalize(key)) for key in keys]
-        multi = len(plan) > 1
-        # Found before anything goes, while every row still shows its job: the job
-        # the row shows (as its row menu's Cancel finds it) and the jobs whose
-        # records go with the row.
-        states = self.build_states()
-        document = self._context.document()
-
-        def active_jobs(item: JobCleanupItem) -> list[Job]:
-            state = states.get(item.key[0])
-            shown = document.jobs.get(state.job_id) if state and state.job_id else None
-            jobs = dedupe_jobs([*([shown] if shown is not None else []), *item.jobs])
-            return [job for job in jobs if job.status == JobStatus.ACTIVE]
-
-        active = {id(item): active_jobs(item) for item in plan}
-
-        def cancel_if_active(item: JobCleanupItem) -> None:
-            if jobs := active.get(id(item)):
-                self._deps.cancel_jobs(jobs)
-
-        outcome = self._context.job_file_cleanup.execute(
-            plan,
-            choose_disposition=lambda item: self._prompt_removal_file_disposition(
-                item.key[0], item.directory, include_apply_all=multi
-            ),
-            stop_on_error=False,
-            before_going=cancel_if_active,
-        )
-        for failure in outcome.failures:
-            self._deps.show_warning(
-                "File cleanup failed",
-                f"Could not update files for {self.row_noun} "
-                f"{self.key_codec.describe(failure.item.key[0])}:\n{failure.reason}",
-            )
+        # Found before anything goes, while every row still shows its job.
+        outcome = self._clean_up_rows(plan, self.build_states())
 
         removed: list[Any] = []
         for item in outcome.cleaned:
@@ -538,18 +535,73 @@ class SweepConvergenceController(WorkflowJobController):
                 f"Removed {plural(len(removed), *self.removed_entry_noun)}", outcome
             )
 
-    def removal_cleanup_item(self, key: Any) -> JobCleanupItem:
+    def _clean_up_rows(
+        self, plan: Sequence[JobCleanupItem], states: Mapping[Any, SweepPointRunState]
+    ) -> JobCleanupOutcome:
+        """Deal with the jobs and files of the rows ``plan`` removes; return the outcome.
+
+        ``states`` are the rows' states while every row still shows its job:
+        the job a row shows (as its row menu's Cancel finds it) and the jobs
+        whose records go with the row are cancelled, when queued or running,
+        once the row's removal is going ahead. A row whose folder holds files
+        asks what to do with them (with ``Delete all`` / ``Move all`` when
+        several rows go); ``Cancel`` keeps that row and the rows after it. A
+        failure is warned about and keeps its row.
+        """
+
+        document = self._context.document()
+        multi = len(plan) > 1
+
+        def active_jobs(item: JobCleanupItem) -> list[Job]:
+            state = states.get(item.key[0])
+            shown = (
+                document.jobs.get(state.job_id)
+                if document is not None and state and state.job_id
+                else None
+            )
+            jobs = dedupe_jobs([*([shown] if shown is not None else []), *item.jobs])
+            return [job for job in jobs if job.status == JobStatus.ACTIVE]
+
+        active = {id(item): active_jobs(item) for item in plan}
+
+        def cancel_if_active(item: JobCleanupItem) -> None:
+            if jobs := active.get(id(item)):
+                self._deps.cancel_jobs(jobs)
+
+        outcome = self._context.job_file_cleanup.execute(
+            list(plan),
+            choose_disposition=lambda item: self._prompt_removal_file_disposition(
+                item.key[0], item.directory, include_apply_all=multi
+            ),
+            stop_on_error=False,
+            before_going=cancel_if_active,
+        )
+        for failure in outcome.failures:
+            self._deps.show_warning(
+                "File cleanup failed",
+                f"Could not update files for {self.row_noun} "
+                f"{self.key_codec.describe(failure.item.key[0])}:\n{failure.reason}",
+            )
+        return outcome
+
+    def removal_cleanup_item(
+        self,
+        key: Any,
+        sweep: tuple[CalculationDefinition, ConvergenceConfig | None] | None = None,
+    ) -> JobCleanupItem:
         """Return the clean-up item for removing the row of ``key``.
 
-        Its directory is ``<definition output>/<job label>``, named after the
-        key's job or, without one, after the label the sweep would give it;
-        archived files stay under the definition's output directory. ``key`` is
-        ``(key, definition)``, so the key can be dropped from the definition
-        once its files are dealt with.
+        Of the sweep ``sweep`` (its definition and configuration), or of the
+        sweep on show when it sweeps ``key``. Its directory is
+        ``<definition output>/<job label>``, named after the key's job or,
+        without one, after the label the sweep would give it; archived files
+        stay under the definition's output directory. ``key`` is ``(key,
+        definition)``, so the key can be dropped from the definition once its
+        files are dealt with.
         """
 
         cleanup = self._context.job_file_cleanup
-        definition, config = self.definition_for_sweep_key(key)
+        definition, config = self.definition_for_sweep_key(key) if sweep is None else sweep
         job = self.job_for_sweep_key(definition, key) if definition is not None else None
 
         job_label = None
@@ -592,12 +644,412 @@ class SweepConvergenceController(WorkflowJobController):
         if document is None:
             self._view.set_runtime_states({})
             return
+        if self._restored_document is document:
+            # Until the page has been given this project's sweeps, its tabs are
+            # the last project's, which must not be saved into this one.
+            self.refresh_sweeps()
         self._view.set_runtime_states(self.build_states())
 
-    def form_snapshot(self) -> tuple[str, tuple[Any, ...]]:
-        """Return the form's job-name prefix and keys.
+    # --- sweep tabs ---
 
-        The live widget state is read first and the persisted
+    def connect_sweep_tabs(self) -> None:
+        """Answer the page's tab requests: show, add, rename and remove a sweep."""
+
+        view: Any = self._view
+        view.sweep_shown.connect(self.show_sweep)
+        view.new_sweep_requested.connect(self.add_sweep)
+        view.rename_sweep_requested.connect(self.rename_sweep)
+        view.remove_sweep_requested.connect(self.remove_sweep)
+
+    def listed_sweeps(self) -> list[CalculationDefinition]:
+        """Return the sweeps the page shows, in tab order.
+
+        The stage's sweep list; a sweep on show that the list lacks (a stage
+        stored before the list existed) is added to it.
+        """
+
+        document = self._context.document()
+        if document is None:
+            return []
+        ids = convergence_sweep_ids(document, self.stage)
+        if not ids:
+            active = self.active_definition()
+            if active is None:
+                return []
+            add_convergence_sweep(document, self.stage, active.id)
+            ids = [active.id]
+        return [document.calculations[definition_id] for definition_id in ids]
+
+    def sweep_keys(self, definition: CalculationDefinition) -> tuple[Any, ...]:
+        """Return the keys of the sweep ``definition``: its values, then any other bound key.
+
+        A value edited away after its job ran stays bound in the job mapping;
+        it counts, so the sweep's jobs are all found.
+        """
+
+        config = self._deps.deserialize_convergence_config(
+            definition.parameters.get("configuration", {})
+        )
+        keys = (
+            list(self.config_keys(config))
+            if config is not None and config.sweep_parameter == self.sweep_parameter
+            else []
+        )
+        mapping = definition.parameters.get(self.mapping_name)
+        for raw in mapping if isinstance(mapping, dict) else ():
+            key = self.parse_mapping_key(raw)
+            if key is not None and (key := self.normalize(key)) not in keys:
+                keys.append(key)
+        return tuple(keys)
+
+    def sweep_jobs(self, definition: CalculationDefinition) -> list[Job]:
+        """Return the jobs the rows of the sweep ``definition`` hold, whatever their state."""
+
+        return dedupe_jobs(
+            [
+                job
+                for key in self.sweep_keys(definition)
+                if (job := self.job_for_sweep_key(definition, key)) is not None
+            ]
+        )
+
+    def sweep_tabs(self) -> tuple[list[SweepTab], UUID | None]:
+        """Return the page's tabs and the id of the one on show.
+
+        One tab per listed sweep, named after it; a sweep is renamable while
+        none of its rows has a job. While the project stores no sweep the page
+        has one, named as the form state saved it, else ``Sweep 1``.
+        """
+
+        document = self._context.document()
+        sweeps = self.listed_sweeps()
+        if document is None or not sweeps:
+            return [SweepTab(sweep_id=None, name=self._unstored_sweep_name())], None
+        names = sweep_names(document, self.stage)
+        jobs_by_sweep = {definition.id: self.sweep_jobs(definition) for definition in sweeps}
+        tabs: list[SweepTab] = []
+        for definition in sweeps:
+            jobs = jobs_by_sweep[definition.id]
+            # A job another sweep also shows stays with it when this one goes.
+            shared = {
+                job.id
+                for other, other_jobs in jobs_by_sweep.items()
+                if other != definition.id
+                for job in other_jobs
+            }
+            tabs.append(
+                SweepTab(
+                    sweep_id=definition.id,
+                    name=names.get(definition.id, self.default_name_prefix),
+                    renamable=not jobs,
+                    job_count=len(jobs),
+                    active_job_count=sum(
+                        job.status == JobStatus.ACTIVE and job.id not in shared for job in jobs
+                    ),
+                )
+            )
+        active = self.active_definition()
+        listed = [definition.id for definition in sweeps]
+        shown = active.id if active is not None and active.id in listed else listed[0]
+        return tabs, shown
+
+    def _unstored_sweep_name(self) -> str:
+        document = self._context.document()
+        persisted = document.ui_state.get(self.form_state_key) if document is not None else None
+        name = str(persisted.get("name_prefix", "")).strip() if isinstance(persisted, dict) else ""
+        return name if name and sweep_name_problem(name, ()) is None else FIRST_SWEEP_NAME
+
+    def refresh_sweeps(
+        self, *, states: Mapping[UUID, Mapping[str, Any]] | None = None, reset: bool = False
+    ) -> None:
+        """Show the page's tabs as the project lists its sweeps (see :meth:`sweep_tabs`).
+
+        ``states`` gives the rows of a tab the page has no tab for yet;
+        ``reset`` drops every tab first.
+        """
+
+        tabs, shown = self.sweep_tabs()
+        self._view.set_sweeps(tabs, shown, states=states, reset=reset)
+
+    def restore_view(self) -> None:
+        """Show the sweeps of the project just opened, each with its saved rows.
+
+        A sweep's rows are its entry in the form state's ``sweep_forms``; the
+        sweep on show without one takes the form state's own rows, as one
+        sweep's page saved them, and any other sweep, or one whose saved form
+        lists no row, takes its configuration's values and parameters.
+        """
+
+        document = self._context.document()
+        if document is None:
+            return
+        saved = document.ui_state.get(self.form_state_key, {})
+        form = dict(saved) if isinstance(saved, dict) else {}
+        raw_forms = form.get(SWEEP_FORMS_FIELD)
+        forms = raw_forms if isinstance(raw_forms, dict) else {}
+        tabs, shown = self.sweep_tabs()
+        self._restored_document = document
+        restored: dict[str, Any] = {}
+        for tab in tabs:
+            if tab.sweep_id is None:
+                continue
+            rows = forms.get(str(tab.sweep_id))
+            if isinstance(rows, dict) and self._form_lists_rows(rows):
+                restored[str(tab.sweep_id)] = rows
+            elif tab.sweep_id == shown and self._form_lists_rows(form):
+                restored[str(tab.sweep_id)] = form
+            else:
+                definition = document.calculations[tab.sweep_id]
+                restored[str(tab.sweep_id)] = self._rows_from_definition(
+                    definition, form if tab.sweep_id == shown else {}
+                )
+        examiner_state = document.ui_state.get(self.examiner_state_key)
+        if (
+            shown is not None
+            and isinstance(examiner_state, dict)
+            and EXAMINER_SWEEP_FIELD not in examiner_state
+        ):
+            # A state saved before sweeps had tabs was made on the sweep on show.
+            examiner_state[EXAMINER_SWEEP_FIELD] = str(shown)
+        self._view.set_sweeps(tabs, shown, reset=True)
+        self._view.set_form_state({**form, SWEEP_FORMS_FIELD: restored})
+
+    def _form_lists_rows(self, state: Mapping[str, Any]) -> bool:
+        """Return whether a saved form state lists a value or a configured row."""
+
+        raw_keys = state.get(self.keys_state_field, [])
+        if isinstance(raw_keys, list) and any(
+            self.key_codec.coerce(raw) is not None for raw in raw_keys
+        ):
+            return True
+        raw_rows = state.get(self.rows_state_field, [])
+        return isinstance(raw_rows, list) and any(
+            isinstance(entry, dict)
+            and self.key_codec.coerce(entry.get(self.row_key_field)) is not None
+            for entry in raw_rows
+        )
+
+    def _rows_from_definition(
+        self, definition: CalculationDefinition, saved: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Return the rows of a sweep saved with none: its configuration's values and groups.
+
+        The saved form state's configured rows, when ``saved`` has them, are kept.
+        """
+
+        configuration = definition.parameters.get("configuration", {})
+        if not isinstance(configuration, dict):
+            return {}
+        # The definition stores its sweep as ``sweep_values``; the form keeps
+        # its key list under its own field name.
+        recovered = dict(configuration)
+        sweep_values = recovered.pop("sweep_values", [])
+        recovered[self.keys_state_field] = (
+            list(sweep_values) if isinstance(sweep_values, list) else []
+        )
+        rows = saved.get(self.rows_state_field)
+        if isinstance(rows, list):
+            recovered[self.rows_state_field] = rows
+            return recovered
+        config = self._deps.deserialize_convergence_config(configuration)
+        if config is not None and config.sweep_parameter == self.sweep_parameter:
+            # Each value with the parameters the sweep stores for it; a row whose
+            # parameters are the page's defaults reads as using them.
+            # A row's own values beyond the shared ones stay shown in its dialog.
+            recovered[self.rows_state_field] = [
+                {
+                    self.row_key_field: self.key_codec.to_state(key),
+                    "params": sweep_point_params(config, key),
+                    "added_advanced": sorted(
+                        name
+                        for members, override in config.overrides.items()
+                        if key in members
+                        for name in override
+                    ),
+                }
+                for key in self.config_keys(config)
+            ]
+        return recovered
+
+    def show_sweep(self, sweep_id: object) -> None:
+        """Show the listed sweep ``sweep_id``, the user's choice of tab; it is remembered."""
+
+        document = self._context.document()
+        if document is None or not isinstance(sweep_id, UUID):
+            return
+        if sweep_id not in {definition.id for definition in self.listed_sweeps()}:
+            return
+        document.ui_state[self.active_key] = str(sweep_id)
+        self.refresh_view()
+
+    def reveal_job(self, job_id: UUID) -> None:
+        """Show the listed sweep whose row holds ``job_id``, unless the sweep on show has one."""
+
+        if self.key_for_job(job_id) is not None:
+            return
+        active = self.active_definition()
+        for definition in self.listed_sweeps():
+            if definition is active:
+                continue
+            config = self._deps.deserialize_convergence_config(
+                definition.parameters.get("configuration", {})
+            )
+            if config is None or config.sweep_parameter != self.sweep_parameter:
+                continue
+            if any(
+                (job := self.job_for_sweep_key(definition, key)) is not None and job.id == job_id
+                for key in self.config_keys(config)
+            ):
+                self.show_sweep(definition.id)
+                return
+
+    def add_sweep(self, name: str, rows: Mapping[str, Any]) -> None:
+        """Add the sweep ``New Sweep…`` asked for, named ``name``, with ``rows``, and show it.
+
+        The sweep is stored at once, on the page's simulation cell, with no
+        values: its rows are form state until it runs. A page whose sweep was
+        not stored yet stores it first, so both are listed.
+        """
+
+        document = self._context.document()
+        if document is None:
+            self._context.show_info("No project", "Create or open a project first.")
+            return
+        name = name.strip()
+        tabs, _shown = self.sweep_tabs()
+        problem = sweep_name_problem(name, [tab.name for tab in tabs])
+        if problem is not None:
+            self._deps.show_warning("Sweep name refused", problem)
+            return
+        resolution = self._resolve_simulation_cell(document)
+        if resolution.structure is None:
+            self._deps.show_warning(
+                "No host structure", "Load a host structure before adding a sweep."
+            )
+            return
+        if not self.listed_sweeps():
+            self._register_empty_sweep(document, resolution, self._view.shown_sweep_name())
+        definition = self._register_empty_sweep(document, resolution, name)
+        document.ui_state[self.active_key] = str(definition.id)
+        self.refresh_sweeps(states={definition.id: dict(rows)})
+        self.refresh_view()
+        self._context.status_message(f"Added sweep '{name}'")
+
+    def _register_empty_sweep(
+        self, document: ProjectDocument, resolution: WorkflowStructureResolution, name: str
+    ) -> CalculationDefinition:
+        """Store and list a sweep named ``name`` with no values, on the resolved cell."""
+
+        structure = resolution.structure
+        assert structure is not None
+        definition = self.register_configured_definition(
+            document,
+            input_structure_id=structure.id,
+            parameters=serialize_convergence_config(
+                ConvergenceConfig(sweep_parameter=self.sweep_parameter, name_prefix=name)
+            ),
+            output_directory=document.project_root / "files" / self.output_folder,
+            simulation_cell_mode=resolution.normalized_selection.mode,
+            supercell_source_workflow=(
+                resolution.source_workflow_stage.value
+                if resolution.source_workflow_stage is not None
+                else None
+            ),
+        )
+        add_convergence_sweep(document, self.stage, definition.id)
+        return definition
+
+    def rename_sweep(self, sweep_id: object, name: str) -> None:
+        """Rename the listed sweep ``sweep_id`` to ``name``, while none of its rows has a job."""
+
+        document = self._context.document()
+        definition = next((sweep for sweep in self.listed_sweeps() if sweep.id == sweep_id), None)
+        if document is None or definition is None:
+            return
+        name = name.strip()
+        names = sweep_names(document, self.stage)
+        if self.sweep_jobs(definition):
+            self._deps.show_warning(
+                "Sweep not renamed",
+                f"Sweep '{names.get(definition.id, '')}' has a job, and its jobs are named "
+                "after it, so it keeps its name.",
+            )
+            return
+        problem = sweep_name_problem(
+            name, [other for other_id, other in names.items() if other_id != definition.id]
+        )
+        if problem is not None:
+            self._deps.show_warning("Sweep name refused", problem)
+            return
+        rename_convergence_sweep(definition, name)
+        self.refresh_view()
+        self._context.status_message(f"Renamed sweep to '{name}'")
+
+    def remove_sweep(self, sweep_id: object) -> None:
+        """Remove the listed sweep ``sweep_id``, its jobs and, as the user chooses, their files.
+
+        The page has confirmed the removal. Each of its rows goes as a row
+        removal goes (:meth:`_clean_up_rows`): queued or running jobs are
+        cancelled once their row is going ahead, and a row whose folder holds
+        files asks what to do with them. When every row has gone the sweep is
+        deleted and the sweep listed before it (else after it) is shown; a row
+        kept at a file question keeps the sweep, with the rows that were kept.
+        The last sweep on the page is never removed.
+        """
+
+        document = self._context.document()
+        sweeps = self.listed_sweeps()
+        definition = next((sweep for sweep in sweeps if sweep.id == sweep_id), None)
+        if document is None or definition is None:
+            return
+        name = sweep_names(document, self.stage).get(definition.id, "")
+        if len(sweeps) <= 1:
+            self._deps.show_warning(
+                "Sweep not removed",
+                "The last sweep on a page cannot be removed. Remove its rows to empty it.",
+            )
+            return
+        config = self._deps.deserialize_convergence_config(
+            definition.parameters.get("configuration", {})
+        )
+        if config is not None and config.sweep_parameter != self.sweep_parameter:
+            config = None
+        # A job another listed sweep also shows stays with it; only this sweep lets go.
+        others = {
+            job.id for other in sweeps if other is not definition for job in self.sweep_jobs(other)
+        }
+        keys = [
+            key
+            for key in self.sweep_keys(definition)
+            if (job := self.job_for_sweep_key(definition, key)) is None or job.id not in others
+        ]
+        shown = self.active_definition() is definition
+        plan = [self.removal_cleanup_item(key, (definition, config)) for key in keys]
+        outcome = self._clean_up_rows(plan, self.build_states() if shown else {})
+        removed: list[Any] = []
+        for item in outcome.cleaned:
+            key, _definition = item.key
+            self.remove_key_from_definition(definition, key)
+            removed.append(key)
+        if len(removed) == len(plan):
+            neighbour = delete_convergence_sweep(document, self.stage, definition.id)
+            if shown or document.ui_state.get(self.active_key) == str(definition.id):
+                if neighbour is not None:
+                    document.ui_state[self.active_key] = str(neighbour)
+                else:
+                    document.ui_state.pop(self.active_key, None)
+            status = f"Removed sweep '{name}'"
+        else:
+            self._view.remove_keys(removed, sweep_id=definition.id)
+            status = f"Removed {plural(len(removed), *self.removed_entry_noun)}"
+        self._deps.refresh_jobs_table()
+        self.refresh_view()
+        self._deps.report_cleanup_outcome(status, outcome)
+
+    def form_snapshot(self) -> tuple[str, tuple[Any, ...]]:
+        """Return the name of the sweep on show and its keys, as the form holds them.
+
+        The form saves the name as ``name_prefix``. The live widget state is read first and the persisted
         ``ui_state[form_state_key]`` second; the first holding any key wins.
         """
 
@@ -634,9 +1086,9 @@ class SweepConvergenceController(WorkflowJobController):
     def job_prefix(self, config: ConvergenceConfig) -> str:
         """Return the prefix new jobs of the sweep ``config`` stores are named with.
 
-        The form's job-name prefix while the form lists rows, else the sweep's
-        name. Once a row has run, an edited prefix names only the jobs created
-        from then on; the sweep keeps its name.
+        The name the form holds for the sweep on show while the form lists
+        rows, else the sweep's stored name; the page shows the stored name, so
+        the two agree once the page has shown the sweep.
         """
 
         form_prefix, form_keys = self.form_snapshot()
@@ -696,7 +1148,11 @@ class SweepConvergenceController(WorkflowJobController):
         return document.structures.get(definition.input_structure_ids[0])
 
     def examine(self) -> None:
-        """Open the examiner on the active sweep and keep its state when it closes."""
+        """Open the examiner on the active sweep and keep its state when it closes.
+
+        The page keeps one examiner state, of the sweep it was made on
+        (``sweep_id``); the examiner opens on another sweep without it.
+        """
 
         document = self._context.document()
         if document is None:
@@ -719,6 +1175,13 @@ class SweepConvergenceController(WorkflowJobController):
         persisted_state = document.ui_state.get(self.examiner_state_key, {})
         if not isinstance(persisted_state, dict):
             persisted_state = {}
+        active = self.active_definition()
+        made_on = persisted_state.get(EXAMINER_SWEEP_FIELD)
+        if made_on is not None and (active is None or made_on != str(active.id)):
+            persisted_state = {}
+        persisted_state = {
+            name: value for name, value in persisted_state.items() if name != EXAMINER_SWEEP_FIELD
+        }
 
         final_state = self._deps.run_examiner(
             points,
@@ -733,7 +1196,10 @@ class SweepConvergenceController(WorkflowJobController):
         self.store_examiner_state(final_state)
 
     def store_examiner_state(self, state: dict) -> None:
-        """Keep the examiner's state in ``ui_state``; the project is not saved."""
+        """Keep the examiner's state in ``ui_state``, with the sweep it was made on.
+
+        The project is not saved.
+        """
 
         document = self._context.document()
         if document is None:
@@ -742,6 +1208,9 @@ class SweepConvergenceController(WorkflowJobController):
         serialized_state = to_jsonable(state)
         if not isinstance(serialized_state, dict):
             return
+        active = self.active_definition()
+        if active is not None:
+            serialized_state[EXAMINER_SWEEP_FIELD] = str(active.id)
 
         document.ui_state[self.examiner_state_key] = serialized_state
 
@@ -878,7 +1347,8 @@ class SweepConvergenceController(WorkflowJobController):
         created and no input is written until the sweep is submitted. The sweep
         on show is updated in place and keeps its job bindings
         (:meth:`updated_config`). A new sweep is registered, named after the
-        form's prefix made unique on the page, and shown, when the stage has
+        sweep on show made unique on the page, and shown in a tab of its own
+        with the rows the Run sent, when the stage has
         none, when the one on show was written before job mappings, or when its
         cell changed after it ran; the earlier one stays listed.
         """
@@ -924,11 +1394,16 @@ class SweepConvergenceController(WorkflowJobController):
         )
         mapped = shown is not None and isinstance(shown.parameters.get(self.mapping_name), dict)
         ran = shown is not None and stored is not None and self.holds_job(shown, stored)
+        new_tab_rows: dict[str, Any] | None = None
         if shown is None or stored is None or not mapped or (ran and not same_cell):
             if ran and not same_cell:
                 # A new sweep on another cell starts from the page's defaults and the
                 # rows' own values, not from what the old sweep's rows ran with.
                 config = self._view.build_config(ran_with=False) or config
+            if shown is not None:
+                # The new sweep gets a tab of its own, with the rows the Run sent;
+                # the earlier sweep's tab keeps its rows.
+                new_tab_rows = self._view.shown_rows_state()
             definition = self.register_sweep(
                 document,
                 config,
@@ -977,6 +1452,8 @@ class SweepConvergenceController(WorkflowJobController):
                 "input files will be generated on submission"
             )
 
+        if new_tab_rows is not None:
+            self.refresh_sweeps(states={definition.id: new_tab_rows})
         self._deps.refresh_jobs_table()
         self.refresh_view()
         self._deps.refresh_journal_view()
@@ -1029,9 +1506,9 @@ class SweepConvergenceController(WorkflowJobController):
     ) -> CalculationDefinition:
         """Register ``config`` as a new sweep of the stage and list it.
 
-        Its name is the form's prefix made unique on the page
-        (:func:`~mufinder.services.convergence_sweeps.unique_sweep_name`); the
-        page's prefix field shows the name when it had to change.
+        Its name is the name of the sweep on show made unique on the page
+        (:func:`~mufinder.services.convergence_sweeps.unique_sweep_name`); its
+        tab shows the name once the page is refreshed.
         """
 
         name = unique_sweep_name(config.name_prefix, self.other_sweep_names(None))
@@ -1044,8 +1521,6 @@ class SweepConvergenceController(WorkflowJobController):
             supercell_source_workflow=supercell_source_workflow,
         )
         add_convergence_sweep(document, self.stage, definition.id)
-        if name != config.name_prefix:
-            self._view.set_name_prefix(name)
         return definition
 
     def updated_config(
@@ -1061,9 +1536,8 @@ class SweepConvergenceController(WorkflowJobController):
         parameters say now; the other rows take the page's. Every value is
         written as the shared parameters and override groups say. A running or
         completed row the page no longer lists is kept. While no row has a job
-        the sweep takes the page's prefix as its name, made unique on the page
-        (the page's field shows it when it had to change); after that the sweep
-        keeps its name.
+        the sweep takes the name the page shows for it, made unique on the page;
+        after that the sweep keeps its name.
         """
 
         ran_with = {
@@ -1082,8 +1556,6 @@ class SweepConvergenceController(WorkflowJobController):
             name = stored.name_prefix
         else:
             name = unique_sweep_name(config.name_prefix, self.other_sweep_names(definition.id))
-            if name != config.name_prefix:
-                self._view.set_name_prefix(name)
         return replace(
             config,
             sweep_values=tuple(keys),

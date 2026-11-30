@@ -1417,3 +1417,11 @@ def test_fill_with_last_column_leaves_a_hidden_last_column_alone(qapp) -> None:
 
     assert table.columnWidth(1) == width
     assert table.property("mufinderFilledLastColumnWidth") is None
+
+
+def test_tabs_named_by_the_user_draw_no_base_line_like_the_fixed_ones(qapp) -> None:
+    fixed = workflow_table_utils.JobTableTabs()
+    named = workflow_table_utils.JobTableTabs(max_tab_chars=24)
+
+    assert fixed.tabBar().drawBase() is False
+    assert named.tabBar().drawBase() is False

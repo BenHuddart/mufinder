@@ -69,8 +69,20 @@ class _FakeConvergenceView:
     def set_parameter_species_options(self, species_options) -> None:
         self.species_options.append(tuple(species_options))
 
-    def set_name_prefix(self, text: str) -> None:
-        self._form_state = {**self._form_state, "name_prefix": text}
+    def set_sweeps(self, sweeps, shown, *, states=None, reset=False) -> None:
+        self.sweeps = (list(sweeps), shown)
+
+    def set_form_state(self, state: dict) -> None:
+        self._form_state = dict(state)
+
+    def shown_sweep_name(self) -> str:
+        return str(self._form_state.get("name_prefix", "Sweep 1"))
+
+    def shown_rows_state(self) -> dict:
+        return dict(self._form_state)
+
+    def remove_keys(self, keys, *, sweep_id=None) -> None:
+        self.removed_keys = list(keys)
 
     def build_config(self, *, ran_with: bool = True):
         return None
@@ -386,7 +398,9 @@ def test_sweep_controllers_resolve_each_job_once(tmp_path: Path) -> None:
     assert controller.jobs_for_keys([300.0, "300", 450.0, "not a cutoff"]) == [job]
 
 
-def test_cutoff_controller_remove_cutoff_deletes_an_emptied_definition(tmp_path: Path) -> None:
+def test_cutoff_controller_remove_cutoff_keeps_an_emptied_definition(tmp_path: Path) -> None:
+    """A sweep whose last cutoff goes stays, as an empty tab."""
+
     service = ProjectService()
     document = service.create_project(tmp_path / "c.mufinder", "C")
     definition, _config = _seed_convergence_document(service, document)
@@ -396,11 +410,12 @@ def test_cutoff_controller_remove_cutoff_deletes_an_emptied_definition(tmp_path:
     )
     document.ui_state[controller.active_key] = str(definition.id)
 
-    assert controller.remove_key_from_definition(definition, 300.0) is True
+    assert controller.remove_key_from_definition(definition, 300.0) is False
 
     assert definition.parameters["job_ids_by_cutoff"] == {}
-    assert definition.id not in document.calculations
-    assert controller.active_key not in document.ui_state
+    assert definition.parameters["configuration"]["sweep_values"] == []
+    assert definition.id in document.calculations
+    assert document.ui_state[controller.active_key] == str(definition.id)
 
 
 # --------------------------------------------------------------------------- #
@@ -506,7 +521,10 @@ def test_examine_opens_the_examiner_on_the_sweep_and_keeps_its_final_state(
     assert points == states
     # The cutoff examiner keeps the dialog's cutoff defaults.
     assert options == {"num_atoms": 2, "initial_state": {}}
-    assert document.ui_state[CUTOFF_EXAMINER_STATE_KEY] == {"restored": True}
+    assert document.ui_state[CUTOFF_EXAMINER_STATE_KEY] == {
+        "restored": True,
+        "sweep_id": str(controller.active_definition().id),
+    }
 
 
 def test_examiner_state_is_kept_in_ui_state_without_saving(tmp_path: Path) -> None:

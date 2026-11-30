@@ -8,9 +8,12 @@ written before job mappings, the jobs its labels find
 (:func:`cutoff_job_by_label`, :func:`kpoint_job_by_label`). Each stage lists its
 sweeps, by definition id, in ``ui_state["convergence_sweeps"]``; the sweep on show
 is the one the stage's ``active_convergence_*_definition_id`` key names, as it
-always was. The sweep pages keep the list current as they register and delete
-sweeps (:func:`add_convergence_sweep`, :func:`drop_convergence_sweep`); sweep names
-are made unique on a page with :func:`unique_sweep_name`.
+always was. The sweep pages show one tab per listed sweep and keep the list
+current as they register, rename and remove sweeps (:func:`add_convergence_sweep`,
+:func:`rename_convergence_sweep`, :func:`delete_convergence_sweep`). A name the
+user types is checked with :func:`sweep_name_problem`; a new sweep starts as
+:func:`next_sweep_name` (``Sweep 2``, ...), and one the page registers on its own
+is made unique with :func:`unique_sweep_name`.
 
 :func:`settle_convergence_sweeps` runs when a project loads. It settles the list
 and carries into the sweep on show the job bindings its page used to copy in
@@ -44,6 +47,16 @@ from mufinder.workflow.naming import job_name
 
 #: ``ui_state`` key of the sweep lists: ``{stage value: [definition id text, ...]}``.
 CONVERGENCE_SWEEPS_KEY = "convergence_sweeps"
+
+#: The start of a new sweep's name: ``Sweep 1``, ``Sweep 2``, ...
+SWEEP_NAME_STEM = "Sweep"
+
+#: The longest name a sweep may have, in characters: its jobs' folders and seed
+#: files are named after it.
+SWEEP_NAME_MAX_LENGTH = 64
+
+#: The name of a page's sweep before the project stores any: ``Sweep 1``.
+FIRST_SWEEP_NAME = f"{SWEEP_NAME_STEM} 1"
 
 #: The job states that make a job a sweep's own result: completed, or in flight
 #: (queued or running).
@@ -207,6 +220,35 @@ def drop_convergence_sweep(
     document.ui_state[CONVERGENCE_SWEEPS_KEY] = lists
 
 
+def delete_convergence_sweep(
+    document: ProjectDocument, stage: WorkflowStage, definition_id: UUID
+) -> UUID | None:
+    """Delete the sweep ``definition_id`` and take it out of ``stage``'s list.
+
+    Returns the sweep to show in its place: the one listed before it, else the
+    one after it, else ``None``. The caller deals with the sweep's jobs and
+    files first.
+    """
+
+    ids = convergence_sweep_ids(document, stage)
+    neighbour: UUID | None = None
+    if definition_id in ids:
+        index = ids.index(definition_id)
+        others = ids[:index] + ids[index + 1 :]
+        neighbour = others[index - 1] if index > 0 else (others[0] if others else None)
+    drop_convergence_sweep(document, stage, definition_id)
+    document.calculations.pop(definition_id, None)
+    return neighbour
+
+
+def rename_convergence_sweep(definition: CalculationDefinition, name: str) -> None:
+    """Give the sweep ``definition`` the name ``name``, which names the jobs it creates."""
+
+    configuration = definition.parameters.get("configuration")
+    if isinstance(configuration, dict):
+        definition.parameters["configuration"] = {**configuration, "name_prefix": name}
+
+
 def sweep_names(document: ProjectDocument, stage: WorkflowStage) -> dict[UUID, str]:
     """Return the name of each sweep ``stage`` lists: its configuration's job-name prefix."""
 
@@ -235,6 +277,51 @@ def unique_sweep_name(name: str, taken: Iterable[str]) -> str:
     while _spellings(f"{name} {number}") & spellings:
         number += 1
     return f"{name} {number}"
+
+
+def sweep_name_problem(name: str, taken: Iterable[str]) -> str | None:
+    """Return why ``name`` cannot name a sweep beside the ``taken`` names, or ``None``.
+
+    A name needs a letter from A to Z or a digit, since it names the sweep's jobs
+    and their folders (other characters are written as ``_`` there), is at most
+    :data:`SWEEP_NAME_MAX_LENGTH` characters once trimmed, so a job's folder and
+    file names stay within what a file system allows, and must differ from every
+    taken name as :func:`unique_sweep_name` compares them: ignoring case, and by
+    the job names it gives.
+    """
+
+    text = name.strip()
+    if not text:
+        return "Type a name for the sweep."
+    if len(text) > SWEEP_NAME_MAX_LENGTH:
+        return (
+            f"A sweep's name can be at most {SWEEP_NAME_MAX_LENGTH} characters long; "
+            f"this one has {len(text)}."
+        )
+    if not any(character.isascii() and character.isalnum() for character in text):
+        return (
+            "A sweep's name needs a letter from A to Z or a digit from 0 to 9, "
+            "since its jobs are named after it."
+        )
+    spellings = _spellings(text)
+    for other in taken:
+        if other.strip().casefold() == text.casefold():
+            return f"Another sweep on this page is called '{other}'."
+        if _spellings(other) & spellings:
+            return f"Sweep '{other}' on this page would give its jobs the same names."
+    return None
+
+
+def next_sweep_name(taken: Sequence[str]) -> str:
+    """Return the name a new sweep beside the ``taken`` ones starts with: ``Sweep N``.
+
+    ``N`` is one more than the number of sweeps, stepped past any name taken.
+    """
+
+    number = len(taken) + 1
+    while sweep_name_problem(f"{SWEEP_NAME_STEM} {number}", taken) is not None:
+        number += 1
+    return f"{SWEEP_NAME_STEM} {number}"
 
 
 def update_convergence_sweep(
@@ -638,9 +725,16 @@ def _shown_jobs(
 
 __all__ = [
     "CONVERGENCE_SWEEPS_KEY",
+    "FIRST_SWEEP_NAME",
+    "SWEEP_NAME_MAX_LENGTH",
+    "SWEEP_NAME_STEM",
     "add_convergence_sweep",
     "convergence_sweep_ids",
+    "delete_convergence_sweep",
     "drop_convergence_sweep",
+    "next_sweep_name",
+    "rename_convergence_sweep",
+    "sweep_name_problem",
     "sweep_names",
     "unique_sweep_name",
     "update_convergence_sweep",

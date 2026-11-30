@@ -321,7 +321,12 @@ defined by two of these modules, and a pinned count may only fall.
        with an "is this the table on show" test, and the selection refresh,
        run after the feedback or, with ``selection_changed_first``, before it;
        the ``JobTableWiring`` it returns unwires all of it, so a table can join
-       or leave a page while it is open), delete/backspace binding
+       or leave a page while it is open), the tabs of a page that shows one job
+       table per tab (``JobTableTabs``: ``add_table``, the table on show from
+       ``active_table`` and the ``on_show`` test ``wire_job_table`` takes;
+       ``max_tab_chars`` caps the width of tabs the user names, cutting a long
+       label short and scrolling the bar rather than shrinking short ones; Muon
+       Relaxations has one tab per charge state), delete/backspace binding
        (``bind_delete_shortcuts``) and the locked-row rule
        (``workflow_row_is_locked``: rows with no job yet and ``cancelled``
        rows are editable, every other status locks the row), and energies and
@@ -1092,10 +1097,14 @@ defined by two of these modules, and a pinned count may only fall.
        ``name_prefix``; ``ui_state["convergence_sweeps"]`` lists each stage's
        sweeps by definition id (``convergence_sweep_ids``), and the stage's
        ``active_convergence_*_definition_id`` key names the sweep on show.
-       The sweep pages keep the list current as they register and delete
-       sweeps (``add_convergence_sweep``, ``drop_convergence_sweep``) and make
-       names unique on a page (``unique_sweep_name``, ignoring case, on the
-       text and on the file-safe job name; ``sweep_names``).
+       The sweep pages show one tab per listed sweep and keep the list current
+       as they register, rename and remove sweeps (``add_convergence_sweep``,
+       ``rename_convergence_sweep``, ``delete_convergence_sweep``, which returns
+       the sweep to show instead, ``drop_convergence_sweep``). A typed name is
+       checked by ``sweep_name_problem`` and a new sweep starts as
+       ``next_sweep_name`` (``Sweep 2``, ...); a sweep the page registers itself
+       is made unique by ``unique_sweep_name`` (ignoring case, on the text and
+       on the file-safe job name; ``sweep_names``).
        ``update_convergence_sweep`` writes a sweep's configuration in place,
        and moves a sweep with no job to another cell.
        ``settle_convergence_sweeps`` runs when a project loads. For each row
@@ -1618,10 +1627,28 @@ persisted form state keeps each sweep's own field names:
 ``ui_state["convergence_form"]`` holds ``cutoff_energies`` and
 ``cutoff_parameter_rows`` (each row's ``cutoff``), and
 ``ui_state["kpoint_convergence_form"]`` holds ``kpoint_grids`` and
-``kpoint_parameter_rows`` (each row's ``grid``); both also hold the job-name
-prefix, the generator dialog's ``range`` values, and per configured row its
-parameters and sorted ``added_advanced`` names. Restoring lists every key the
-key list or a configured row names, once, in that order.
+``kpoint_parameter_rows`` (each row's ``grid``); both also hold the generator
+dialog's ``range`` values, and per configured row its parameters and sorted
+``added_advanced`` names. Restoring lists every key the key list or a
+configured row names, once, in that order.
+
+Each sweep is a tab in a ``JobTableTabs`` (``mufinder.app.workflow_table_utils``),
+one table per tab, each wired with ``wire_job_table`` and an ``on_show`` test,
+so the shared controls, the selection count, Examine and the run buttons act on
+the tab on show. The base keeps each tab's rows' own state (parameters, added
+advanced names, runtime states) with its table; the row code works on the tab
+on show, or on a hidden tab while restoring or removing its rows. The
+controller pushes the tabs (``set_sweeps`` with ``SweepTab`` records from
+``mufinder.app.convergence_types``: id, name, whether it may be renamed, and
+its job counts for the removal question); a tab the page already has keeps its
+rows, and the page's one sweep before the project stores any (id ``None``)
+becomes the first sweep stored. The page emits ``sweep_shown``,
+``new_sweep_requested`` (a name and the rows to start with: a copy of the tab
+on show, or none), ``rename_sweep_requested`` and ``remove_sweep_requested``;
+``SweepNameDialog`` asks for a name and refuses one
+``sweep_name_problem`` refuses, staying open. The form state's top-level fields
+are the tab on show's, with its name as ``name_prefix``, and ``sweep_forms``
+holds every stored sweep's rows by id (see :doc:`/compatibility_policy`).
 
 A subclass declares its codec, workflow stage, sweep keyword, persisted field
 names, removal signal name and wording as class attributes and implements
@@ -2079,7 +2106,16 @@ Controller summary
        completed row the parameters its job ran with (``sweep_point_params``
        of the stored configuration), which the widget's dialogs and Run use
        for that row in place of its defaults; ``describe_rows`` names new jobs
-       with the form's job-name prefix (``job_prefix``). A row's own jobs, which
+       after the sweep on show (``job_prefix``). The controller also owns the
+       page's tabs: ``sweep_tabs`` and ``refresh_sweeps`` push the listed
+       sweeps, ``restore_view`` gives each its saved rows when a project opens
+       (the rows of a sweep saved with none come from its configuration),
+       ``show_sweep`` writes the tab the user picks as the active key,
+       ``add_sweep`` stores a sweep with no values on the page's cell,
+       ``rename_sweep`` renames one with no job, ``remove_sweep`` removes one
+       row by row as ``remove_keys`` does and deletes it once every row has
+       gone (never the last), and ``reveal_job`` shows the tab holding a job
+       the Job Dashboard opens. A row's own jobs, which
        may share its folder, are those of the sweep on show and of the
        definitions no list names (``row_definitions``): another listed sweep's
        job never lends its folder to a new job.
@@ -2096,10 +2132,9 @@ Controller summary
        hook), so Cancel at either question leaves it running. A row whose
        clean-up went leaves the page and the sweep on show through the
        ``remove_key_from_definition`` hook: the cutoff sweep drops the cutoff
-       with ``remove_cutoff_from_definition`` and deletes a definition with
-       no cutoff left, which leaves the stage's sweep list; the k-point sweep
-       drops the grid with
-       ``remove_grid_keys_from_definition`` and keeps the definition. The
+       with ``remove_cutoff_from_definition`` and the k-point sweep drops the
+       grid with ``remove_grid_keys_from_definition``; both keep the
+       definition, so an emptied sweep stays as an empty tab. The
        ``row_noun`` and ``removed_entry_noun`` attributes word the file
        question, the failure warning and the status reported through the
        ``report_cleanup_outcome`` dep. No ``build_result``: the convergence metrics come from the primary

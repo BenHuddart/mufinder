@@ -99,6 +99,8 @@ class ConvergenceKpointController(SweepConvergenceController):
     mapping_name = "job_ids_by_grid"
     form_state_key = "kpoint_convergence_form"
     keys_state_field = "kpoint_grids"
+    rows_state_field = "kpoint_parameter_rows"
+    row_key_field = "grid"
     default_name_prefix = "kpoint_convergence"
     examiner_state_key = KPOINT_EXAMINER_STATE_KEY
     snapshot_persist_failure_message = (

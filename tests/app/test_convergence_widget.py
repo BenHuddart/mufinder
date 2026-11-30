@@ -223,7 +223,7 @@ def test_examine_button_shares_the_table_controls_row(
 
     assert _on_same_row(widget._examine_button, widget._add_button)
     assert widget._examine_button.x() > widget._batch_configure_button.x()
-    assert widget._examine_button.geometry().right() <= widget._table.geometry().right()
+    assert widget._examine_button.geometry().right() <= widget._sweep_tabs.geometry().right()
 
 
 @pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
@@ -444,7 +444,7 @@ def test_convergence_widget_generates_range_from_dialog(
 def test_convergence_widget_uses_cutoff_standard_defaults(qapp) -> None:
     widget = CutoffConvergenceWidget()
 
-    assert widget._name_prefix.text() == "cutoff_convergence"
+    assert widget.shown_sweep_name() == "Sweep 1"
     assert widget._default_params["task"] == "SINGLEPOINT"
     assert widget._default_params["xc_functional"] == "LDA"
     assert widget._default_params["elec_energy_tol"].value == 1e-6
@@ -1462,7 +1462,7 @@ def test_convergence_widget_remove_button_is_named_after_its_cutoff(qapp) -> Non
     widget._add_row(300.0)
     key_item = widget._table.item(0, widget._KEY_COLUMN)
 
-    assert widget._table.accessibleName() == "Cutoff Sweep"
+    assert widget._table.accessibleName() == "Sweep 1 Cutoffs"
     assert (
         widget._table.cellWidget(0, widget._REMOVE_COLUMN).accessibleName()
         == f"Remove Cutoff {key_item.text()}"

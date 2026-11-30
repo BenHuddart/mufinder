@@ -642,11 +642,11 @@ TABLES = {
     ),
     "cut-off convergence": (
         _page("convergence_widget", "CutoffConvergenceWidget"),
-        ("Cutoff Sweep",),
+        ("Sweep 1 Cutoffs",),
     ),
     "k-point convergence": (
         _page("kpoint_convergence_widget", "KPointConvergenceWidget"),
-        ("K-Point Grid Sweep",),
+        ("Sweep 1 K-Point Grids",),
     ),
     "muon sites": (
         _page("muon_sites_summary_widget", "MuonSitesSummaryWidget"),

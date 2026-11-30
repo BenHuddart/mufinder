@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QTableWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -208,14 +209,14 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
     _KEYS_STATE_FIELD = "kpoint_grids"
     _ROWS_STATE_FIELD = "kpoint_parameter_rows"
     _ROW_KEY_FIELD = "grid"
-    _NAME_PREFIX_DEFAULT = "kpoint_convergence"
     _DEFAULT_RANGE_STATE = {"spacing": _DEFAULT_KPOINT_SPACING}
     _REMOVE_SIGNAL = "remove_grid_requested"
     _KEY_COLUMN_WIDTH = 128
 
     _TITLE = "K-Point Convergence"
     _SUBTITLE = "Refine k-point sampling so energies and forces are stable."
-    _SWEEP_GROUP_TITLE = "K-Point Grid Sweep"
+    _SWEEP_GROUP_TITLE = "K-Point Grid Sweeps"
+    _TABLE_NOUN = "K-Point Grids"
     _KEY_COLUMN_LABEL = "K-Point Grid"
     _ADD_BUTTON_TEXT = "Add Grid"
     _GENERATE_BUTTON_TEXT = "Generate From Spacing…"
@@ -254,24 +255,50 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        # The cell the listed grids were generated for, and the cell the
-        # workflow uses now; a mismatch shows the regenerate warning.
-        self._generation_cell_id: str | None = None
-        self._generation_lattice: list[list[float]] | None = None
+        # The cell the workflow uses now. The cell a sweep's grids were generated
+        # for is kept with that sweep's tab; a mismatch shows the regenerate warning.
         self._current_cell_id: str | None = None
         self._current_lattice: list[list[float]] | None = None
-        # The warning follows the rows: it hides while the table is empty.
-        model = self._table.model()
-        model.rowsInserted.connect(lambda *_: self._refresh_generation_warning())
-        model.rowsRemoved.connect(lambda *_: self._on_rows_removed())
+        self._sweep_tabs.currentChanged.connect(lambda *_: self._refresh_generation_warning())
 
-    def _on_rows_removed(self) -> None:
-        # With every grid gone nothing generated is listed, so the record goes
-        # too: grids added by hand next are not taken for another cell's.
-        if self._table.rowCount() == 0:
-            self._generation_cell_id = None
-            self._generation_lattice = None
+    def _table_added(self, table: QTableWidget) -> None:
+        # The warning follows the rows of the sweep on show: it hides while its
+        # table is empty.
+        model = table.model()
+        model.rowsInserted.connect(
+            lambda *_: (
+                self._refresh_generation_warning() if self._sweep_tabs.on_show(table) else None
+            )
+        )
+        model.rowsRemoved.connect(lambda *_: self._on_rows_removed(table))
+
+    def _on_rows_removed(self, table: QTableWidget) -> None:
+        # With every grid of a sweep gone nothing generated is listed, so its
+        # record goes too: grids added by hand next are not taken for another
+        # cell's.
+        tab = next((tab for tab in self._tab_states if tab.table is table), None)
+        if tab is not None and table.rowCount() == 0:
+            tab.extra.pop("generated_for_cell_id", None)
+            tab.extra.pop("generated_for_lattice", None)
         self._refresh_generation_warning()
+
+    @property
+    def _generation_cell_id(self) -> str | None:
+        """The cell the grids of the sweep the row code works on were generated for."""
+
+        return self._tab().extra.get("generated_for_cell_id")
+
+    @_generation_cell_id.setter
+    def _generation_cell_id(self, value: str | None) -> None:
+        self._tab().extra["generated_for_cell_id"] = value
+
+    @property
+    def _generation_lattice(self) -> list[list[float]] | None:
+        return self._tab().extra.get("generated_for_lattice")
+
+    @_generation_lattice.setter
+    def _generation_lattice(self, value: list[list[float]] | None) -> None:
+        self._tab().extra["generated_for_lattice"] = value
 
     # -- Sweep hooks -------------------------------------------------------------
 
@@ -369,9 +396,13 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         self._refresh_generation_warning()
 
     def _refresh_generation_warning(self) -> None:
+        with self._on_tab(self._shown_tab()):
+            self._refresh_generation_warning_of_shown_sweep()
+
+    def _refresh_generation_warning_of_shown_sweep(self) -> None:
         # With no grids listed there is nothing to warn about.
         if (
-            self._table.rowCount() == 0
+            self._shown_tab().table.rowCount() == 0
             or self._generation_lattice is None
             or self._current_lattice is None
         ):

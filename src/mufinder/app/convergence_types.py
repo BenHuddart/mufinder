@@ -24,6 +24,10 @@ CUTOFF_RANGE_EV: tuple[float, float] = (1.0, 10_000.0)
 #: The values each axis of a sweep's k-point grid may take; the grid dialog allows the same.
 KPOINT_GRID_AXIS_RANGE: tuple[int, int] = (1, 9999)
 
+#: The field of a sweep page's saved form state that holds the rows of each of
+#: its sweeps, by sweep id: ``{id: {<keys field>: [...], <rows field>: [...]}}``.
+SWEEP_FORMS_FIELD = "sweep_forms"
+
 
 @dataclass(frozen=True, slots=True)
 class SweepKeyCodec(Generic[SweepKeyT]):
@@ -253,3 +257,21 @@ class SweepPointRunState:
     #: The parameters a running or completed row's job ran with, from the sweep's
     #: stored configuration; ``None`` for any other row, which takes the page's.
     parameters: Mapping[str, object] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SweepTab:
+    """One sweep of a convergence page, as its tab shows it.
+
+    ``sweep_id`` is the sweep's definition id; ``None`` for the page's sweep
+    before the project stores one. ``renamable`` is false once a row of the
+    sweep has a job (a job just defined counts). ``job_count`` is how many
+    jobs the sweep holds and ``active_job_count`` how many of them are queued
+    or running, which removing the sweep cancels.
+    """
+
+    sweep_id: UUID | None
+    name: str
+    renamable: bool = True
+    job_count: int = 0
+    active_job_count: int = 0

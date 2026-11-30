@@ -320,6 +320,26 @@ def _cutoff_range(ctx):
     return CutoffRangeDialog({"start": 300.0, "stop": 360.0, "step": 30.0}, listed=[300.0])
 
 
+def _new_sweep(ctx):
+    from mufinder.app.sweep_convergence_widget import SweepNameDialog
+
+    return SweepNameDialog(
+        title="New Sweep",
+        name="Sweep 2",
+        taken=["Sweep 1"],
+        accept_text="Add sweep",
+        copy_from="Sweep 1",
+    )
+
+
+def _rename_sweep(ctx):
+    from mufinder.app.sweep_convergence_widget import SweepNameDialog
+
+    return SweepNameDialog(
+        title="Rename Sweep", name="Sweep 2", taken=["Sweep 1"], accept_text="Rename"
+    )
+
+
 def _failed_job(ctx):
     from tests.app.test_failed_job_dialog import _dialog, _report
 
@@ -605,6 +625,8 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "StructureViewerDialog": _structure_viewer,
     "SupercellEditorDialog": _supercell_editor,
     "SupercellSuggestionDialog": _supercell_suggestion,
+    "SweepNameDialog": _new_sweep,
+    "SweepNameDialog (rename)": _rename_sweep,
     "UepAnalysisDialog": _uep_analysis,
     "_AddSlicePlaneDialog": _add_slice_plane,
     "_AdvancedSelectionDialog": _advanced_selection,

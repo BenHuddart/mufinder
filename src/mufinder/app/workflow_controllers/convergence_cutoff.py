@@ -94,6 +94,8 @@ class ConvergenceCutoffController(SweepConvergenceController):
     mapping_name = "job_ids_by_cutoff"
     form_state_key = "convergence_form"
     keys_state_field = "cutoff_energies"
+    rows_state_field = "cutoff_parameter_rows"
+    row_key_field = "cutoff"
     default_name_prefix = "cutoff_convergence"
     examiner_state_key = CUTOFF_EXAMINER_STATE_KEY
     snapshot_persist_failure_message = "Could not persist convergence overview snapshot to disk"
@@ -140,9 +142,9 @@ class ConvergenceCutoffController(SweepConvergenceController):
             return None
 
     def remove_key_from_definition(self, definition: CalculationDefinition, cutoff: float) -> bool:
-        """Drop ``cutoff`` from ``definition``; return whether the definition was deleted.
+        """Drop ``cutoff`` from ``definition``; the definition is always kept.
 
-        A definition left with no cutoff is deleted.
+        A sweep left with no cutoff stays on the page as an empty tab.
 
         See :func:`~mufinder.services.definition_mappings.remove_cutoff_from_definition`.
         """
@@ -157,6 +159,7 @@ class ConvergenceCutoffController(SweepConvergenceController):
             mapping_name=self.mapping_name,
             mapping_key=self.mapping_key,
             active_key=self.active_key,
+            delete_when_empty=False,
         )
 
     def legacy_job_for_key(self, definition: CalculationDefinition, key: float) -> Job | None:

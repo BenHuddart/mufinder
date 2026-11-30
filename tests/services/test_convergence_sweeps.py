@@ -26,7 +26,11 @@ from mufinder.persistence.codec import to_jsonable
 from mufinder.services.convergence_sweeps import (
     CONVERGENCE_SWEEPS_KEY,
     add_convergence_sweep,
+    delete_convergence_sweep,
     drop_convergence_sweep,
+    next_sweep_name,
+    rename_convergence_sweep,
+    sweep_name_problem,
     sweep_names,
     unique_sweep_name,
     convergence_sweep_ids,
@@ -914,6 +918,77 @@ def test_unique_sweep_names_match_on_the_text_and_the_job_name_ignoring_case(
     name: str, taken: list[str], unique: str
 ) -> None:
     assert unique_sweep_name(name, taken) == unique
+
+
+@pytest.mark.parametrize(
+    ("name", "taken", "problem"),
+    [
+        ("Sweep 2", ["Sweep 1"], None),
+        ("  ", [], "Type a name for the sweep."),
+        (
+            "--",
+            [],
+            "A sweep's name needs a letter from A to Z or a digit from 0 to 9, since its jobs are named after it.",
+        ),
+        (
+            "é",
+            [],
+            "A sweep's name needs a letter from A to Z or a digit from 0 to 9, since its jobs are named after it.",
+        ),
+        ("x" * 64, [], None),
+        (
+            "x" * 65,
+            [],
+            "A sweep's name can be at most 64 characters long; this one has 65.",
+        ),
+        ("  " + "x" * 64 + "  ", [], None),
+        ("sweep 1", ["Sweep 1"], "Another sweep on this page is called 'Sweep 1'."),
+        (
+            "Sweep_1",
+            ["Sweep 1"],
+            "Sweep 'Sweep 1' on this page would give its jobs the same names.",
+        ),
+    ],
+)
+def test_a_sweep_name_is_refused_when_it_names_no_job_or_another_sweeps_jobs(
+    name: str, taken: list[str], problem: str | None
+) -> None:
+    assert sweep_name_problem(name, taken) == problem
+
+
+@pytest.mark.parametrize(
+    ("taken", "name"),
+    [
+        ([], "Sweep 1"),
+        (["cutoff_convergence"], "Sweep 2"),
+        (["Sweep 1", "Sweep 2"], "Sweep 3"),
+        (["a", "sweep_2"], "Sweep 3"),
+    ],
+)
+def test_a_new_sweep_is_named_after_how_many_the_page_has(taken: list[str], name: str) -> None:
+    assert next_sweep_name(taken) == name
+
+
+def test_deleting_a_sweep_lists_the_one_before_it_to_show(project: _Project) -> None:
+    sweeps = [project.sweep(CUTOFF, [300.0], prefix=prefix) for prefix in ("a", "b", "c")]
+    document = project.document
+    for sweep in sweeps:
+        add_convergence_sweep(document, CUTOFF, sweep.id)
+
+    assert delete_convergence_sweep(document, CUTOFF, sweeps[1].id) == sweeps[0].id
+    assert sweeps[1].id not in document.calculations
+    assert convergence_sweep_ids(document, CUTOFF) == [sweeps[0].id, sweeps[2].id]
+    assert delete_convergence_sweep(document, CUTOFF, sweeps[0].id) == sweeps[2].id
+    assert delete_convergence_sweep(document, CUTOFF, sweeps[2].id) is None
+
+
+def test_renaming_a_sweep_changes_only_its_name(project: _Project) -> None:
+    sweep = project.sweep(CUTOFF, [300.0], prefix="a")
+    before = dict(sweep.parameters["configuration"])
+
+    rename_convergence_sweep(sweep, "Renamed")
+
+    assert sweep.parameters["configuration"] == {**before, "name_prefix": "Renamed"}
 
 
 def test_sweeps_join_and_leave_the_list_within_a_session(project: _Project) -> None:
