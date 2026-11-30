@@ -271,7 +271,8 @@ right-click menu, or Delete/Backspace):
   energy-barrier paths), one prompt then asks what to do with them:
   ``Delete files``, ``Move files`` (into a ``removed_from_workflow`` folder)
   and, for several rows, ``Delete all`` / ``Move all``. ``Cancel`` is its
-  default button and its Escape choice, and keeps the row.
+  default button and its Escape choice, and keeps the row with its job and
+  files; every other row stays as it was, rows not yet configured included.
 - For a row control on a multi-row selection the three-way prompt is the
   confirmation, so you are not asked twice. The exception is removing cutoff or
   k-point rows whose job is still queued or running: that prompt does not
