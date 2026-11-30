@@ -394,8 +394,17 @@ def scene_states(entry: JobTable, *states: str) -> tuple[str, ...]:
     return (*states, *([READY] * (entry.fixed_rows - len(states))))
 
 
+class SceneError(Exception):
+    """The scene could not be built: an error in the test, never a table's divergence."""
+
+
+def _require(condition: object, detail: object) -> None:
+    if not condition:
+        raise SceneError(detail)
+
+
 def _put_table_on_show(window: MainWindow, entry: JobTable) -> None:
-    assert window.show_page(entry.route)
+    _require(window.show_page(entry.route), entry.route)
     QApplication.processEvents()
     page = window._main_stack.currentWidget()
     for box in page.findChildren(QCheckBox):
@@ -445,7 +454,7 @@ def open_job_table(
     page_table = window._convergence_view._table if entry.is_dashboard else entry.table(window)
     entry.add_rows(window, len(states))
     QApplication.processEvents()
-    assert page_table.rowCount() == len(states), (entry.name, page_table.rowCount(), states)
+    _require(page_table.rowCount() == len(states), (entry.name, page_table.rowCount(), states))
 
     to_run = [row for row, state in enumerate(states) if state != READY]
     jobs: list[Job | None] = [None] * len(states)
@@ -460,24 +469,26 @@ def open_job_table(
         before = len(submitted)
         run.click()
         QApplication.processEvents()
-        assert len(submitted) == before + 1, f"{entry.name}: Run Selected Locally ran nothing"
+        _require(len(submitted) == before + 1, f"{entry.name}: Run Selected Locally ran nothing")
         ran = submitted[-1]
-        assert len(ran) == len(to_run), (entry.name, [job.label for job in ran])
+        _require(len(ran) == len(to_run), (entry.name, [job.label for job in ran]))
         for row, job in zip(to_run, ran, strict=True):
             jobs[row] = job
             set_job_state(job, states[row])
     page_table.clearSelection()
     flush_dashboard(window)
+    # A removal's message must be its own, not the submission's.
+    window.statusBar().clearMessage()
     QApplication.processEvents()
 
     if entry.is_dashboard:
-        assert READY not in states, "the dashboard lists jobs only"
+        _require(READY not in states, "the dashboard lists jobs only")
         dashboard = window._job_dashboard
         window._job_tray.dock.show()
         if not dashboard.table.isVisible():
             window._job_tray.toggle()
         QApplication.processEvents()
-        assert dashboard.table.isVisible()
+        _require(dashboard.table.isVisible(), "scene")
         by_id = {job.id: job for job in jobs if job is not None}
         jobs = [by_id[dashboard.job_id_at_row(row)] for row in range(dashboard.table.rowCount())]
         states = tuple(str(job_state_word(job)) for job in jobs if job is not None)
@@ -496,14 +507,14 @@ def job_state_word(job: Job) -> str:
 
 def _assert_rows_show_their_states(scene: Scene) -> None:
     table = scene.table
-    assert table.rowCount() == len(scene.states), (scene.entry.name, table.rowCount())
+    _require(table.rowCount() == len(scene.states), (scene.entry.name, table.rowCount()))
     for row, state in enumerate(scene.states):
         texts = [
             table.item(row, column).text()
             for column in range(table.columnCount())
             if table.item(row, column)
         ]
-        assert state in texts, (scene.entry.name, row, state, texts)
+        _require(state in texts, (scene.entry.name, row, state, texts))
 
 
 # ------------------------------------------------------------------- reading the page

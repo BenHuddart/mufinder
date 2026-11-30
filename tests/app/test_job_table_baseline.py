@@ -66,7 +66,7 @@ from tests.support.job_tables import (
     start_removal,
     status_message,
 )
-from tests.support.row_menu import FakeMenu
+from tests.support.row_menu import FakeMenu, trigger
 
 SWEEPS = ("convergence_cutoff", "convergence_kpoint")
 RELAXATIONS = (
@@ -124,6 +124,7 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
         for name in (*SWEEPS, *RELAXATIONS, "energy_barriers")
     },
     ("status_uses_word_of_button", "uep"): "UEP removal shows no status message",
+    ("status_counts_rows_removed", "uep"): "UEP removal shows no status message",
     **{
         ("focus_on_table_after_removal", name): f"72: focus moves to {where}"
         for name, where in (
@@ -285,7 +286,8 @@ def test_removing_a_running_job_cancels_it_first_and_says_so(
     assert asked.confirmations
     said = " ".join(f"{c['text']} {c['detail']}" for c in asked.confirmations).casefold()
     assert "cancel" in said, f"the confirmation does not say the job will be cancelled: {said!r}"
-    assert [(job_id, kept) for job_id, kept, _folder in scene.cancelled] == [(job.id, True)]
+    # Asked for while the job's record and its folder are both still there.
+    assert scene.cancelled == [(job.id, True, True)]
     assert job.id not in scene.document.jobs
     assert scene.jobs[1].id in scene.document.jobs
 
@@ -323,6 +325,7 @@ def test_the_status_message_counts_the_rows_removed(window, tmp_path, monkeypatc
 
     assert scene.table.rowCount() == rows - 2
     message = status_message(scene)
+    assert re.search(r"remov|dismiss", message, re.IGNORECASE), f"no removal message: {message!r}"
     assert set(re.findall(r"\d+", message)) == {"2"}, message
 
 
@@ -412,12 +415,12 @@ def test_a_menu_raised_on_a_row_outside_the_selection_acts_on_that_row(
     if scene.entry.is_dashboard:
         # The dashboard configures nothing: its Dismiss names the job it acts on.
         asked = answer_questions(scene, monkeypatch, confirm=False)
-        menu_action(menu, "Dismiss").triggered.emit()
+        trigger(menu, menu_action(menu, "Dismiss").text)
         assert scene.jobs[1].label in str(asked.confirmations[0]["text"])
         assert scene.jobs[0].label not in str(asked.confirmations[0]["text"])
         return
     answer_parameter_dialogs(monkeypatch)
-    menu_action(menu, "Configure…").triggered.emit()
+    trigger(menu, "Configure…")
     QApplication.processEvents()
     assert configured_rows(scene) == {1}
 
