@@ -225,6 +225,7 @@ def _capture_exec(
 @pytest.mark.parametrize(
     ("names", "expected"),
     [
+        ([], ""),
         (["relax_2"], "Included rows: relax_2"),
         (["a", "b", "c"], "Included rows: a, b, c"),
         (["a", "b", "c", "d"], "Included rows: a, b, c and 1 more"),

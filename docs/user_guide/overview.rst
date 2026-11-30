@@ -495,8 +495,9 @@ CASTEP input and parameters
 Every workflow configures CASTEP through the same metadata-driven parameter
 dialog: job-type-aware basic and advanced parameters, typed controls, help
 from the keyword metadata, a search filter, and one dialog for several rows in
-which values that differ are marked ``mixed`` and kept unless edited. A dialog
-opened from a job table starts by naming the rows it applies to, as the table
+which values that differ are marked ``mixed`` and kept unless edited. A
+Configure or Inspect dialog opened for a job table's rows starts by naming the
+rows it applies to, as the table
 names them (``Included rows: relax_1, relax_2``); for more than three rows it
 names the first three and counts the rest (``… relax_3 and 27 more``). The
 shared parameters come first in every workflow. The keyword metadata comes

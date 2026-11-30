@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QSizePolicy,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -382,7 +383,14 @@ class ParameterDialog(QDialog):
 
         if intro_text:
             self._intro_label = QLabel(intro_text, self)
+            # Row names are shown as typed: a name with markup in it stays text.
+            self._intro_label.setTextFormat(Qt.TextFormat.PlainText)
             self._intro_label.setWordWrap(True)
+            # The line wraps at the dialog's width and never sets it: a row name
+            # with no space in it would otherwise widen the dialog to fit.
+            intro_policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            intro_policy.setHeightForWidth(True)
+            self._intro_label.setSizePolicy(intro_policy)
             self._intro_label.setObjectName("parameterDialogIntro")
             root.addWidget(self._intro_label)
 

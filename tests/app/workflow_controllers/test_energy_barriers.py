@@ -1426,3 +1426,24 @@ def test_neb_dialog_names_the_paths_it_opens_for(
     opened = record_parameter_dialog_intros(monkeypatch)
     controller.configure_paths(["source-key", "source-key-2"])
     assert several.intro_text in opened[0].accessible_name
+
+
+def test_neb_dialog_names_a_finished_path_without_its_sites_as_the_table_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    job, _result = _add_band(service, document)
+    definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
+    del document.sites[UUID(source["reactant_site_id"])]
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    monkeypatch.setattr(controller, "candidates", lambda: [])
+
+    controller.refresh_view()
+    request = controller.configure_request(["source-key"])
+
+    (row,) = view.sources[-1]
+    assert row.hop.startswith("barrier_neb")
+    assert request is not None
+    assert request.intro_text == f"Included paths: {row.hop} · 2.50 Å"

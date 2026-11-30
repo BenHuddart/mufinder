@@ -25,6 +25,7 @@ from mufinder.app.param_dialog import ParameterDialog
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from tests.support.keyword_catalogs import catalog_entry, refresh_from_catalog
+from tests.support.parameter_dialogs import dialog_intro
 from tests.support.qt import (
     buttons_left_to_right,
     open_and_take_focus,
@@ -2127,3 +2128,34 @@ def test_a_rebuild_while_the_dialog_is_inactive_returns_its_focus_to_the_task(qa
     assert "cut_off_energy" not in dialog._rows
     assert focused is task_choice
     dialog.close()
+
+
+def test_the_intro_line_shows_row_names_exactly_as_typed(qapp) -> None:
+    intro = "Included rows: Si<i>O</i> & <b>x</b>\nA note on the next line."
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+
+    shown = dialog_intro(dialog)
+
+    assert shown.text == intro
+    assert shown.accessible_name == intro
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+    assert label.textFormat() == Qt.TextFormat.PlainText
+    dialog.close()
+
+
+def test_a_long_row_name_does_not_widen_the_dialog(qapp) -> None:
+    plain = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text="Included rows: a"
+    )
+    long_name = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text="Included rows: " + "relaxation_of_the_muon_site_" * 20,
+    )
+
+    assert long_name.minimumSizeHint().width() == plain.minimumSizeHint().width()
+    assert long_name.sizeHint().width() == plain.sizeHint().width()
+    plain.close()
+    long_name.close()

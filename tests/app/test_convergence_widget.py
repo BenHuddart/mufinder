@@ -2468,9 +2468,11 @@ def test_sweep_parameter_dialog_counts_rows_past_the_third(
     widget = CutoffConvergenceWidget()
     for cutoff in (300.0, 360.0, 420.0, 480.0, 540.0):
         widget._add_row(cutoff)
+    widget.show()
     opened = record_parameter_dialog_intros(monkeypatch)
 
-    widget._open_parameter_dialog((540.0, 300.0, 480.0, 360.0, 420.0))
+    select_table_rows(widget._table, range(5))
+    QTest.mouseClick(widget._batch_configure_button, Qt.MouseButton.LeftButton)
 
     assert [intro.text for intro in opened] == [
         "Included cutoffs: 300 eV, 360 eV, 420 eV and 2 more"

@@ -2821,15 +2821,19 @@ opened through ``mufinder.app.workflow_dialogs``):
   including hidden ones and either/or pairs of which only one member matches
   the search.
 
-A parameter dialog opened from a job table starts with a line naming the rows
-it applies to, built by ``included_rows_text`` in
+A Configure or Inspect dialog opened for a job table's rows starts with a line
+naming the rows it applies to, built by ``included_rows_text`` in
 ``mufinder.app.workflow_dialogs``: ``Included <rows>:`` with the noun the page
 uses for its rows (``rows``, ``cutoffs``, ``grids``, ``UEP source jobs``,
-``sources``, ``paths``), then the names the table shows, comma-separated. Past
-the third name the rest are counted (``Included rows: a, b, c and 27 more``).
-A workflow's own note follows on the next line. The line is a word-wrapped
-label, so its accessible name carries the same names. The row widgets,
-the sweep widgets and the source tables' Configure requests all build it there.
+``sources``, ``paths``), then the names the table shows, comma-separated; a
+muon relaxation, Hyperfine Coupling or Quantum Corrections row adds its charge
+state in brackets (``siteA (positive muon)``). Past the third name the rest are
+counted (``Included rows: a, b, c and 27 more``). A workflow's own note follows
+on the next line. The line is plain text, so a name shows as typed and its
+accessible name carries the same names; it wraps at the dialog's width and
+never widens the dialog. The row widgets, the sweep widgets and the source
+tables' Configure requests all build it there. The Continue Relaxation dialog
+keeps its own note instead.
 
 Configuring several rows at once (``Configure Selected Parameters…`` or
 ``Configure…`` in the row menu) opens one parameter dialog for all of them:

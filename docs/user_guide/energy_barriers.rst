@@ -243,10 +243,11 @@ file alongside the product image.
 Configuration UI
 ----------------
 
-The heading of the configuration dialog names the hop as the endpoint selectors
-do, with its length (``8g · site 1 → 16m · site 2 · 1.72 Å``, and the direction for hops the page tells
-apart by it); with
-several paths selected it gives their number. Its rows start with the settings
+The first line of the configuration dialog names the paths it is for as the
+endpoint selectors do, each with its length (``Included paths: 8g · site 1 →
+16m · site 2 · 1.72 Å``, and the direction for hops the page tells apart by
+it); for more than three paths it names the first three and counts the rest.
+Its rows start with the settings
 shared by every workflow, then the three a band usually needs:
 
 - the precision and cutoff controls, the electronic energy tolerance and the

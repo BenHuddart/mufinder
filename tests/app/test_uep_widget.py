@@ -953,7 +953,7 @@ def test_uep_parameter_dialog_names_the_rows_it_opens_for(qapp, monkeypatch) -> 
         widget._table,
         configure_column=widget._CONFIGURE_COLUMN,
         batch_button=widget._batch_configure_button,
-        one="Included UEP source jobs: source_01\n",
-        several="Included UEP source jobs: source_01, source_02, source_03\n",
+        one="Included UEP source jobs: source_01",
+        several="Included UEP source jobs: source_01, source_02, source_03",
     )
     widget.close()

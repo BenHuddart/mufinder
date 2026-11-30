@@ -753,8 +753,29 @@ def test_configure_dialog_names_the_sources_it_opens_for(
     several = controller.configure_request([key, str(other.id)])
 
     assert one is not None and several is not None
-    assert one.intro_text.startswith("Included sources: siteA\n")
-    assert several.intro_text.startswith("Included sources: siteA, siteB\n")
+    assert one.intro_text.startswith("Included sources: siteA (positive muon)\n")
+    assert several.intro_text.startswith(
+        "Included sources: siteA (positive muon), siteB (positive muon)\n"
+    )
     opened = record_parameter_dialog_intros(monkeypatch)
     controller.run_configure_dialog(several)
-    assert "Included sources: siteA, siteB" in opened[0].accessible_name
+    assert opened[0].accessible_name.startswith(several.intro_text.split("\n")[0])
+
+
+def test_configure_dialog_tells_a_site_s_two_charge_states_apart(tmp_path: Path) -> None:
+    from tests.support.muon_sites import MUONIUM_RELAXATION_CALC_TYPE
+
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    muonium = add_relaxed_muon_site(
+        document,
+        label="siteA",
+        charge_calc_type=MUONIUM_RELAXATION_CALC_TYPE,
+        species=("Fe", "Fe", "H:mu"),
+    )
+
+    request = controller.configure_request([key, str(muonium.id)])
+
+    assert request is not None
+    assert request.intro_text.startswith(
+        "Included sources: siteA (positive muon), siteA (muonium)\n"
+    )

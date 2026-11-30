@@ -39,10 +39,13 @@ def included_rows_text(noun: str, names: Sequence[str]) -> str:
     ``noun`` is what the page calls its rows, in the plural (``"rows"``,
     ``"cutoffs"``, ``"sources"``), and ``names`` names them as the table does:
     ``Included rows: relax_1, relax_2``. Past the third name the rest are
-    counted: ``Included rows: relax_1, relax_2, relax_3 and 27 more``. Every
-    parameter dialog opened from a job table starts with this line.
+    counted: ``Included rows: relax_1, relax_2, relax_3 and 27 more``. With no
+    names there is no line (``""``). Every Configure or Inspect dialog opened
+    from a job table's rows starts with this line.
     """
 
+    if not names:
+        return ""
     shown = ", ".join(names[:INCLUDED_ROWS_NAMED])
     hidden = len(names) - INCLUDED_ROWS_NAMED
     return f"Included {noun}: {shown}" + (f" and {hidden} more" if hidden > 0 else "")

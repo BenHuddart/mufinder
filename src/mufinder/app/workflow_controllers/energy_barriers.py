@@ -996,6 +996,11 @@ class EnergyBarriersController(WorkflowJobController):
             for candidate in candidates
         )
         hop_names = self._hop_names()
+        # A path whose endpoints are no longer eligible is named as its table row
+        # names it: by its finished band, when it has one.
+        sources = energy_barrier_neb_sources_by_job_id(document, self.definitions())
+        for key, band in self._completed_bands().items():
+            hop_names.setdefault(key, _band_hop_name(document, band, sources.get(band.job.id)))
         return SourceConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),

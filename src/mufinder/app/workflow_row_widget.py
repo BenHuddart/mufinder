@@ -1327,7 +1327,7 @@ class RowTableWidget(QWidget):
             if (location := self._row_location_for_id(row_id)) is not None
         ]
         names = included_rows_text(self._DIALOG_ROW_NOUN, labels)
-        return names if self._DIALOG_INTRO is None else f"{names}\n{self._DIALOG_INTRO}"
+        return "\n".join(part for part in (names, self._DIALOG_INTRO) if part)
 
     def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
         result = run_row_parameter_dialog(

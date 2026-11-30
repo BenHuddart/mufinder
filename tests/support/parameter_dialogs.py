@@ -66,9 +66,9 @@ def check_dialog_names_rows(
     """Check a job table's parameter dialog names the rows it opens for.
 
     A row's own Configure button opens the dialog for that row (the first of
-    ``rows``), whose intro line must start with ``one``; ``Configure Selected
-    Parameters…`` with ``rows`` selected must start with ``several``. The
-    accessible name carries the same names. ``table`` must be shown.
+    ``rows``), whose first line must be ``one``; ``Configure Selected
+    Parameters…`` with ``rows`` selected must open with ``several``. The
+    accessible name carries the same line. ``table`` must be shown.
     """
 
     opened = record_parameter_dialog_intros(monkeypatch)
@@ -81,5 +81,5 @@ def check_dialog_names_rows(
 
     assert len(opened) == 2
     for intro, expected in zip(opened, (one, several), strict=True):
-        assert intro.text.startswith(expected), intro.text
-        assert expected in intro.accessible_name
+        assert intro.text.split("\n")[0] == expected, intro.text
+        assert intro.accessible_name.split("\n")[0] == expected, intro.accessible_name
