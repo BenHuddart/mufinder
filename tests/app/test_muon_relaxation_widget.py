@@ -33,6 +33,7 @@ from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
 from tests.support.controllers import StubRowRemover
+from tests.support.parameter_dialogs import check_dialog_names_rows
 from tests.support.qt import (
     answer_next_message_box,
     open_and_take_focus,
@@ -1434,3 +1435,22 @@ def test_a_refused_label_does_not_pull_the_focus_to_a_tab_left_behind(qapp) -> N
     assert positive.item(1, widget._LABEL_COLUMN).text() == "Site B"
     assert not positive.isVisible()
     assert QApplication.focusWidget() is not positive
+
+
+def test_muon_relaxation_parameter_dialog_names_the_rows_it_opens_for(qapp, monkeypatch) -> None:
+    widget = MuonRelaxationWidget()
+    _stage_muon_rows(widget, 3)
+    widget.show()
+    table = widget._active_table()
+    names = [widget._row_display_label(row, table=table) for row in range(3)]
+    assert all(names)
+
+    check_dialog_names_rows(
+        monkeypatch,
+        table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        one=f"Included rows: {names[0]}",
+        several=f"Included rows: {', '.join(names)}",
+    )
+    widget.close()

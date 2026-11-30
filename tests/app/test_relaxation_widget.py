@@ -50,6 +50,7 @@ from mufinder.services.structure_export import (
     RelaxedStructureExport,
 )
 from mufinder.persistence.codec import to_jsonable
+from tests.support.parameter_dialogs import check_dialog_names_rows, record_parameter_dialog_intros
 from tests.support.qt import (
     answer_next_message_box,
     open_and_take_focus,
@@ -2338,3 +2339,36 @@ def test_relaxation_widget_disabled_symmetry_survives_saving_and_reaches_the_cel
 
 def test_pristine_row_keeps_symmetry_on_when_it_says_nothing() -> None:
     assert "SYMMETRY_GENERATE" in _expand_pristine_row({"task": "GEOMETRYOPTIMIZATION"})
+
+
+def test_relaxation_parameter_dialog_names_the_rows_it_opens_for(qapp, monkeypatch) -> None:
+    widget = PristineRelaxationWidget()
+    for _ in range(3):
+        widget._add_row()
+    widget.show()
+
+    check_dialog_names_rows(
+        monkeypatch,
+        widget._table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        one="Included rows: relax_1",
+        several="Included rows: relax_1, relax_2, relax_3",
+    )
+    widget.close()
+
+
+def test_relaxation_parameter_dialog_counts_rows_past_the_third(qapp, monkeypatch) -> None:
+    widget = PristineRelaxationWidget()
+    for _ in range(5):
+        widget._add_row()
+    widget.show()
+    opened = record_parameter_dialog_intros(monkeypatch)
+
+    select_table_rows(widget._table, range(5))
+    QTest.mouseClick(widget._batch_configure_button, Qt.MouseButton.LeftButton)
+
+    assert [intro.text for intro in opened] == [
+        "Included rows: relax_1, relax_2, relax_3 and 2 more"
+    ]
+    widget.close()

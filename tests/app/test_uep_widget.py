@@ -21,6 +21,7 @@ from mufinder.app.uep_widget import UEPWidget
 from mufinder.castep_io import write_cell
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
+from tests.support.parameter_dialogs import check_dialog_names_rows
 from tests.support.qt import record_warnings, select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
@@ -939,3 +940,20 @@ def test_a_label_another_row_has_is_refused_and_add_job_never_repeats_one(
     widget._add_row()
     shown = [widget._label_at_row(row) for row in range(3)]
     assert len(set(shown)) == 3
+
+
+def test_uep_parameter_dialog_names_the_rows_it_opens_for(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    for _ in range(3):
+        widget._add_row()
+    widget.show()
+
+    check_dialog_names_rows(
+        monkeypatch,
+        widget._table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        one="Included UEP source jobs: source_01\n",
+        several="Included UEP source jobs: source_01, source_02, source_03\n",
+    )
+    widget.close()

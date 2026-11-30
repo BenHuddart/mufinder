@@ -1,0 +1,85 @@
+"""Reading the line a parameter dialog opens with, as shown and as a screen reader hears it.
+
+Every parameter dialog opened from a job table names the rows it applies to in
+its intro line (``included_rows_text`` in ``mufinder.app.workflow_dialogs``).
+:func:`record_parameter_dialog_intros` cancels each dialog as it opens and
+records that line, so a test can open the dialog through the page's own
+buttons and check what it said.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAccessible
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLabel, QTableWidget
+
+from mufinder.app.param_dialog import ParameterDialog
+from tests.support.qt import select_table_rows
+
+
+@dataclass(frozen=True)
+class DialogIntro:
+    """A parameter dialog's intro line: its text and its accessible name."""
+
+    text: str
+    accessible_name: str
+
+
+def dialog_intro(dialog: ParameterDialog) -> DialogIntro:
+    """Return ``dialog``'s intro line; it must have one."""
+
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+    assert label is not None, "the parameter dialog has no intro line"
+    interface = QAccessible.queryAccessibleInterface(label)
+    assert interface is not None
+    return DialogIntro(label.text(), interface.text(QAccessible.Text.Name))
+
+
+def record_parameter_dialog_intros(monkeypatch: pytest.MonkeyPatch) -> list[DialogIntro]:
+    """Cancel every parameter dialog as it opens, recording its intro line."""
+
+    opened: list[DialogIntro] = []
+
+    def _exec(dialog: ParameterDialog) -> QDialog.DialogCode:
+        opened.append(dialog_intro(dialog))
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(ParameterDialog, "exec", _exec)
+    return opened
+
+
+def check_dialog_names_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    table: QTableWidget,
+    *,
+    configure_column: int,
+    batch_button: QAbstractButton,
+    one: str,
+    several: str,
+    rows: Sequence[int] = (0, 1, 2),
+) -> None:
+    """Check a job table's parameter dialog names the rows it opens for.
+
+    A row's own Configure button opens the dialog for that row (the first of
+    ``rows``), whose intro line must start with ``one``; ``Configure Selected
+    Parameters…`` with ``rows`` selected must start with ``several``. The
+    accessible name carries the same names. ``table`` must be shown.
+    """
+
+    opened = record_parameter_dialog_intros(monkeypatch)
+
+    QTest.mouseClick(table.cellWidget(rows[0], configure_column), Qt.MouseButton.LeftButton)
+    QApplication.processEvents()
+    select_table_rows(table, rows)
+    QTest.mouseClick(batch_button, Qt.MouseButton.LeftButton)
+    QApplication.processEvents()
+
+    assert len(opened) == 2
+    for intro, expected in zip(opened, (one, several), strict=True):
+        assert intro.text.startswith(expected), intro.text
+        assert expected in intro.accessible_name

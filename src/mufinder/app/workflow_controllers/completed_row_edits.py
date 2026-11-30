@@ -197,6 +197,12 @@ class CompletedRowEditsController(WorkflowJobController):
         charge = charge_state_label_for_job(candidate.job)
         return f"{label}, {charge}" if charge else label
 
+    def site_names(self, candidates: Sequence[QuantumSourceCandidate]) -> list[str]:
+        """Return how the table's Site column names each of ``candidates``' rows."""
+
+        scope = downstream_site_scope(self._context.document(), self.site_scope, self.candidates())
+        return [scope.site_name(candidate) for candidate in candidates]
+
     def dialog_parent(self) -> object:
         """Return the window the workflow's dialogs and questions open over."""
 

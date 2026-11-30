@@ -470,7 +470,9 @@ row or for a selection. When any row it opens is locked, it is read-only and
 titled ``Inspect Cutoff Parameters`` / ``Inspect K-Point Parameters``.
 
 The row dialog follows the shared workflow layout, with the swept keyword
-shown as ``Variable (set by sweep)``. ``+ Add Parameter`` adds any other
+shown as ``Variable (set by sweep)``. Its first line names the rows it is for
+(``Included cutoffs: 500 eV``, ``Included grids: 4 x 4 x 4``); for more than
+three it names the first three and counts the rest. ``+ Add Parameter`` adds any other
 catalogued keyword. When several rows are configured together, a parameter
 whose value differs between them is marked ``mixed`` and, if left alone, keeps
 each row's own value.

@@ -160,6 +160,7 @@ from mufinder.app.workflow_dialogs import (
     NudgedElasticBandConfigDialog,
     SourceConfigureRequest,
     SourceConfigureResult,
+    included_rows_text,
     run_source_configure_dialog,
 )
 from mufinder.app.workflow_parameters import (
@@ -994,16 +995,18 @@ class EnergyBarriersController(WorkflowJobController):
             not workflow_row_state_is_configurable(states, candidate.key)
             for candidate in candidates
         )
-        first = candidates[0]
+        hop_names = self._hop_names()
         return SourceConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
             advanced_names=frozenset(advanced_names),
             title="Inspect NEB Parameters" if read_only else "Configure NEB Parameters",
-            intro_text=(
-                _hop_heading(document, first, self._hop_names().get(first.key))
-                if len(candidates) == 1
-                else f"Selected paths: {len(candidates)}"
+            intro_text=included_rows_text(
+                "paths",
+                [
+                    _hop_heading(document, candidate, hop_names.get(candidate.key))
+                    for candidate in candidates
+                ],
             ),
             read_only=read_only,
             num_farms=(
@@ -1567,7 +1570,7 @@ def _hop_heading(
 
     if hop_name is None:
         names = energy_barrier_source_site_labels(document, candidate.source)
-        hop_name = f"{names[0]} → {names[1]}" if names is not None else "Selected path"
+        hop_name = f"{names[0]} → {names[1]}" if names is not None else "Unnamed path"
     length_ang = float_from_source(candidate.source, "path_length_ang")
     return hop_name if length_ang is None else f"{hop_name} · {length_ang:.2f} Å"
 

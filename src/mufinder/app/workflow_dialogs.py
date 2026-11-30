@@ -29,6 +29,25 @@ from mufinder.science.energy_barriers import neb_farm_distribution
 #: Row key of a workflow table: a row id, a cutoff energy or a k-point grid.
 RowKeyT = TypeVar("RowKeyT", bound=Hashable)
 
+#: How many rows a parameter dialog's first line names before it counts the rest.
+INCLUDED_ROWS_NAMED = 3
+
+
+def included_rows_text(noun: str, names: Sequence[str]) -> str:
+    """Return the line a parameter dialog opens with, naming the rows it applies to.
+
+    ``noun`` is what the page calls its rows, in the plural (``"rows"``,
+    ``"cutoffs"``, ``"sources"``), and ``names`` names them as the table does:
+    ``Included rows: relax_1, relax_2``. Past the third name the rest are
+    counted: ``Included rows: relax_1, relax_2, relax_3 and 27 more``. Every
+    parameter dialog opened from a job table starts with this line.
+    """
+
+    shown = ", ".join(names[:INCLUDED_ROWS_NAMED])
+    hidden = len(names) - INCLUDED_ROWS_NAMED
+    return f"Included {noun}: {shown}" + (f" and {hidden} more" if hidden > 0 else "")
+
+
 #: A source table's Configure dialog.
 DialogT = TypeVar("DialogT", bound=ParameterDialog)
 

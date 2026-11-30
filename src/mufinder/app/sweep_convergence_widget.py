@@ -97,7 +97,11 @@ from mufinder.app.theme import (
     style_section_title,
     style_warning_text,
 )
-from mufinder.app.workflow_dialogs import RowParameterRequest, run_row_parameter_dialog
+from mufinder.app.workflow_dialogs import (
+    RowParameterRequest,
+    included_rows_text,
+    run_row_parameter_dialog,
+)
 from mufinder.app.workflow_parameters import (
     STRUCTURE_CONTROLLED_CELL_KEYWORDS,
     reorder_workflow_parameter_specs,
@@ -504,7 +508,7 @@ class SweepConvergenceWidget(QWidget):
     _CONFIGURE_NOUN = "row"
     _REMOVAL_NOUN: tuple[str, str] = ("row", "rows")
     _DIALOG_SUBJECT = "Parameters"
-    _DIALOG_INTRO_PREFIX = "Included rows: "
+    _DIALOG_ROW_NOUN = "rows"
     _INVALID_PARAMETERS_PREFIX = "Row"
     _NO_SELECTION_MESSAGE = ("No rows selected", "Select one or more rows first.")
     _INVALID_KEYS_MESSAGE = ("Invalid sweep", "Sweep values are not valid.")
@@ -1929,8 +1933,9 @@ class SweepConvergenceWidget(QWidget):
                 sanitize=self._sanitize,
                 locked_values=self._shared_locked_values(),
                 read_only=self._parameters_locked(keys),
-                intro_text=self._DIALOG_INTRO_PREFIX
-                + ", ".join(self._CODEC.describe(key) for key in sorted(keys)),
+                intro_text=included_rows_text(
+                    self._DIALOG_ROW_NOUN, [self._CODEC.describe(key) for key in sorted(keys)]
+                ),
                 species_options=self._parameter_species_options,
             ),
             parent=self,

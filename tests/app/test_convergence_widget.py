@@ -31,6 +31,7 @@ from tests.support.qt import (
     select_table_rows,
 )
 from tests.support.job_tables import table_row_control
+from tests.support.parameter_dialogs import check_dialog_names_rows, record_parameter_dialog_intros
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -2423,3 +2424,55 @@ def test_a_row_saved_while_its_value_is_text_is_not_saved_with_its_old_value(
 
     assert second not in reopened._collect_keys(strict=False)
     assert reopened.collect_state()[reopened._ROWS_STATE_FIELD] == []
+
+
+@pytest.mark.parametrize(
+    ("widget_type", "keys", "one", "several"),
+    [
+        (
+            CutoffConvergenceWidget,
+            (300.0, 360.0, 420.0),
+            "Included cutoffs: 300 eV",
+            "Included cutoffs: 300 eV, 360 eV, 420 eV",
+        ),
+        (
+            KPointConvergenceWidget,
+            ((2, 2, 2), (3, 3, 3), (4, 4, 4)),
+            "Included grids: 2 x 2 x 2",
+            "Included grids: 2 x 2 x 2, 3 x 3 x 3, 4 x 4 x 4",
+        ),
+    ],
+)
+def test_sweep_parameter_dialog_names_the_rows_it_opens_for(
+    qapp, widget_type, keys, one, several, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = widget_type()
+    for key in keys:
+        widget._add_row(key)
+    widget.show()
+
+    check_dialog_names_rows(
+        monkeypatch,
+        widget._table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        one=one,
+        several=several,
+    )
+    widget.close()
+
+
+def test_sweep_parameter_dialog_counts_rows_past_the_third(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = CutoffConvergenceWidget()
+    for cutoff in (300.0, 360.0, 420.0, 480.0, 540.0):
+        widget._add_row(cutoff)
+    opened = record_parameter_dialog_intros(monkeypatch)
+
+    widget._open_parameter_dialog((540.0, 300.0, 480.0, 360.0, 420.0))
+
+    assert [intro.text for intro in opened] == [
+        "Included cutoffs: 300 eV, 360 eV, 420 eV and 2 more"
+    ]
+    widget.close()

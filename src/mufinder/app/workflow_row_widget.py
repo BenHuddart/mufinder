@@ -79,7 +79,11 @@ from mufinder.app.theme import (
     style_section_subtitle,
     style_section_title,
 )
-from mufinder.app.workflow_dialogs import RowParameterRequest, run_row_parameter_dialog
+from mufinder.app.workflow_dialogs import (
+    RowParameterRequest,
+    included_rows_text,
+    run_row_parameter_dialog,
+)
 from mufinder.app.workflow_parameters import (
     drop_default_conflicts,
     drop_explicit_conflicts,
@@ -198,8 +202,9 @@ class RowTableWidget(QWidget):
       ``_COLUMN_HEADERS``;
     - ``_WORKFLOW_STAGE`` (its CASTEP task follows from it) and
       ``_PINNED_PARAMS``, values every row carries whatever the dialog says;
-    - the parameter dialog's ``_DIALOG_SUBJECT``, ``_LOCKED_DIALOG_VALUES`` and
-      fixed ``_DIALOG_INTRO`` (default: the included row labels);
+    - the parameter dialog's ``_DIALOG_SUBJECT``, ``_LOCKED_DIALOG_VALUES``,
+      ``_DIALOG_ROW_NOUN`` (what its first line calls the rows it names) and
+      ``_DIALOG_INTRO``, a note shown below those names (default: none);
     - ``_EMPTY_STATUS`` for a row with no job, ``_CONFIGURE_NOUN``,
       ``_ROW_LABEL_TEMPLATE``, ``_NAME_PREFIX_DEFAULT`` (``None``: no job-name
       prefix field), ``_ADD_ROW_TEXT`` (``None``: no Add button),
@@ -243,6 +248,7 @@ class RowTableWidget(QWidget):
     _WORKFLOW_STAGE = ""
     _PINNED_PARAMS: Mapping[str, object] = {}
     _DIALOG_SUBJECT = "Parameters"
+    _DIALOG_ROW_NOUN = "rows"
     _DIALOG_INTRO: str | None = None
     _LOCKED_DIALOG_VALUES: Mapping[str, str] = {}
 
@@ -1315,14 +1321,13 @@ class RowTableWidget(QWidget):
         return common
 
     def _dialog_intro_text(self, row_ids: tuple[int, ...]) -> str:
-        if self._DIALOG_INTRO is not None:
-            return self._DIALOG_INTRO
         labels = [
             self._row_display_label(location[1], table=location[0])
             for row_id in row_ids
             if (location := self._row_location_for_id(row_id)) is not None
         ]
-        return "Included rows: " + ", ".join(labels)
+        names = included_rows_text(self._DIALOG_ROW_NOUN, labels)
+        return names if self._DIALOG_INTRO is None else f"{names}\n{self._DIALOG_INTRO}"
 
     def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
         result = run_row_parameter_dialog(

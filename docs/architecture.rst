@@ -631,9 +631,10 @@ defined by two of these modules, and a pinned count may only fall.
        ``RowParameterRequest`` and returning a ``RowParameterResult``), the
        source tables' Configure dialog runner (``run_source_configure_dialog``,
        driven by a ``SourceConfigureRequest`` and returning a
-       ``SourceConfigureResult``), the workflow configure dialogs and the
-       label of their farm-count control (``FARM_COUNT_LABEL``,
-       ``label_farm_count``).
+       ``SourceConfigureResult``), the line every parameter dialog opened from
+       a job table starts with, naming its rows (``included_rows_text``), the
+       workflow configure dialogs and the label of their farm-count control
+       (``FARM_COUNT_LABEL``, ``label_farm_count``).
    * - ``mufinder.app.param_dialog``
      - The CASTEP parameter dialog the configure dialogs build on
        (``ParameterDialog``).
@@ -2819,6 +2820,16 @@ opened through ``mufinder.app.workflow_dialogs``):
   search active still validates and saves every parameter in the dialog,
   including hidden ones and either/or pairs of which only one member matches
   the search.
+
+A parameter dialog opened from a job table starts with a line naming the rows
+it applies to, built by ``included_rows_text`` in
+``mufinder.app.workflow_dialogs``: ``Included <rows>:`` with the noun the page
+uses for its rows (``rows``, ``cutoffs``, ``grids``, ``UEP source jobs``,
+``sources``, ``paths``), then the names the table shows, comma-separated. Past
+the third name the rest are counted (``Included rows: a, b, c and 27 more``).
+A workflow's own note follows on the next line. The line is a word-wrapped
+label, so its accessible name carries the same names. The row widgets,
+the sweep widgets and the source tables' Configure requests all build it there.
 
 Configuring several rows at once (``Configure Selected Parameters…`` or
 ``Configure…`` in the row menu) opens one parameter dialog for all of them:

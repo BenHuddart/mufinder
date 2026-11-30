@@ -30,6 +30,7 @@ from mufinder.app.workflow_controllers.hyperfine_coupling import (
 
 from tests.support.controllers import RecordingBackend, completed_castep_result, make_context
 from tests.support.muon_sites import add_relaxed_muon_site, relaxation_job_id
+from tests.support.parameter_dialogs import record_parameter_dialog_intros
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "hyperfine"
 
@@ -740,3 +741,20 @@ def test_an_edited_rows_job_starts_again_and_a_cancelled_submission_changes_noth
     assert result.id in document.results
     assert _files(directory) == files
     assert controller.build_states()[key].status == "edited"
+
+
+def test_configure_dialog_names_the_sources_it_opens_for(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
+
+    one = controller.configure_request([key])
+    several = controller.configure_request([key, str(other.id)])
+
+    assert one is not None and several is not None
+    assert one.intro_text.startswith("Included sources: siteA\n")
+    assert several.intro_text.startswith("Included sources: siteA, siteB\n")
+    opened = record_parameter_dialog_intros(monkeypatch)
+    controller.run_configure_dialog(several)
+    assert "Included sources: siteA, siteB" in opened[0].accessible_name

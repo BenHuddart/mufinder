@@ -155,6 +155,7 @@ from mufinder.app.workflow_dialogs import (
     QuantumCorrectionsConfigDialog,
     SourceConfigureRequest,
     SourceConfigureResult,
+    included_rows_text,
     run_source_configure_dialog,
 )
 from mufinder.app.workflow_parameters import (
@@ -640,7 +641,7 @@ class QuantumCorrectionsController(CompletedRowEditsController):
                 else "Configure Quantum Corrections Parameters"
             ),
             intro_text=(
-                f"Selected sources: {len(candidates)}\n"
+                included_rows_text("sources", self.site_names(candidates)) + "\n"
                 f"Displacements required for the phonon run: {3 * len(candidates[0].structure.species)}"
                 + (f"\n\n{locked_reason}" if locked_reason else "")
             ),

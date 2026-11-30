@@ -22,6 +22,7 @@ from mufinder.app.workflow_dialogs import (
     QuantumCorrectionsConfigDialog,
     RowParameterRequest,
     SourceConfigureRequest,
+    included_rows_text,
     run_row_parameter_dialog,
     run_source_configure_dialog,
 )
@@ -30,6 +31,7 @@ from mufinder.app.workflow_parameters import (
     workflow_basic_parameter_names,
 )
 from mufinder.castep_io.schema import KeywordSpec
+from tests.support.parameter_dialogs import DialogIntro, record_parameter_dialog_intros
 from tests.support.qt import (
     buttons_left_to_right,
     open_and_take_focus,
@@ -218,6 +220,27 @@ def _capture_exec(
 
     monkeypatch.setattr(ParameterDialog, "exec", fake_exec)
     return opened
+
+
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        (["relax_2"], "Included rows: relax_2"),
+        (["a", "b", "c"], "Included rows: a, b, c"),
+        (["a", "b", "c", "d"], "Included rows: a, b, c and 1 more"),
+        ([f"row_{n}" for n in range(30)], "Included rows: row_0, row_1, row_2 and 27 more"),
+    ],
+)
+def test_included_rows_text_names_three_rows_and_counts_the_rest(names, expected) -> None:
+    assert included_rows_text("rows", names) == expected
+
+
+def test_the_row_parameter_dialog_reads_out_the_rows_it_names(qapp, monkeypatch) -> None:
+    opened = record_parameter_dialog_intros(monkeypatch)
+
+    run_row_parameter_dialog(_row_request({1: {}, 2: {}}))
+
+    assert opened == [DialogIntro("Included rows: a, b", "Included rows: a, b")]
 
 
 def test_run_row_parameter_dialog_merges_batch_edit_into_each_row(qapp, monkeypatch) -> None:
