@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt
@@ -32,7 +32,12 @@ from tests.support.row_menu import (
     trigger,
 )
 from mufinder.app import workflow_table_utils
-from mufinder.app.convergence_types import ConvergenceConfig, SweepPointRunState, SweepTab
+from mufinder.app.convergence_types import (
+    ConvergenceConfig,
+    SweepPointRunState,
+    SweepTab,
+    sweep_point_params,
+)
 from mufinder.app.convergence_widget import CutoffConvergenceWidget, CutoffRangeDialog
 from mufinder.app.kpoint_convergence_widget import KPointConvergenceWidget
 from mufinder.app.param_dialog import ParameterDialog
@@ -1981,3 +1986,272 @@ def test_disabled_run_entries_carry_no_count_beside_a_running_row(
     assert menu.texts()[:2] == list(_RUN_ENTRIES)
     assert not any(menu.action(text).enabled for text in _RUN_ENTRIES)
     assert menu.action("Cancel (1 of 2)").enabled
+
+
+# -- A row's parameters stay with it when its value is edited (both tabs) ------
+
+
+def _fresh_key(widget_type: type[SweepConvergenceWidget]) -> Any:
+    return 420.0 if widget_type is CutoffConvergenceWidget else (4, 4, 4)
+
+
+def _configured_sweep(
+    widget_type: type[SweepConvergenceWidget], tab: int, *, first_cycles: int | None = None
+) -> tuple[SweepConvergenceWidget, Any, Any, Any]:
+    """Two sweeps, the ``tab``-th on show, each opened with two rows as a saved page would.
+
+    The second row has MAX_SCF_CYCLES 77 of its own; with ``first_cycles`` the
+    first row has that of its own too.
+    """
+
+    widget = widget_type()
+    first, second = _keys_for(widget_type)
+    to_state = widget._CODEC.to_state
+    own = {second: 77} if first_cycles is None else {first: first_cycles, second: 77}
+    rows = {
+        widget._KEYS_STATE_FIELD: [to_state(first), to_state(second)],
+        widget._ROWS_STATE_FIELD: [
+            {
+                widget._ROW_KEY_FIELD: to_state(key),
+                "params": {**widget._default_params, "max_scf_cycles": cycles},
+                "added_advanced": ["max_scf_cycles"],
+            }
+            for key, cycles in own.items()
+        ],
+    }
+    sweeps = (
+        SweepTab(sweep_id=uuid4(), name="Sweep 1"),
+        SweepTab(sweep_id=uuid4(), name="Sweep 2"),
+    )
+    widget.set_sweeps(
+        sweeps, sweeps[tab].sweep_id, states={s.sweep_id: rows for s in sweeps}, reset=True
+    )
+    assert widget.shown_sweep_name() == sweeps[tab].name
+    return widget, first, second, _fresh_key(widget_type)
+
+
+def _type_value(widget: SweepConvergenceWidget, row: int, text: str) -> None:
+    """Commit ``text`` to ``row``'s value cell, as an edit in place does."""
+
+    widget._table.item(row, widget._KEY_COLUMN).setText(text)
+
+
+def _button_text(widget: SweepConvergenceWidget, row: int) -> str:
+    return widget._table.cellWidget(row, widget._CONFIGURE_COLUMN).text()
+
+
+def _saved_cycles(widget: SweepConvergenceWidget, key: Any) -> int | None:
+    """The MAX_SCF_CYCLES the page saves as row ``key``'s own, or ``None`` when it saves none."""
+
+    for entry in widget.collect_state()[widget._ROWS_STATE_FIELD]:
+        if widget._CODEC.coerce(entry[widget._ROW_KEY_FIELD]) == key:
+            return entry["params"]["max_scf_cycles"]
+    return None
+
+
+def _run_cycles(widget: SweepConvergenceWidget, key: Any) -> int:
+    """The MAX_SCF_CYCLES row ``key`` would run with."""
+
+    config = widget.build_config()
+    assert config is not None
+    return sweep_point_params(config, key)["max_scf_cycles"]
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_editing_a_rows_value_keeps_its_parameters(qapp, widget_type, tab) -> None:
+    widget, _first, second, fresh = _configured_sweep(widget_type, tab)
+    assert _button_text(widget, 1) == "Configured…"
+
+    _type_value(widget, 1, widget._CODEC.format(fresh))
+
+    assert _run_cycles(widget, fresh) == 77
+    assert _saved_cycles(widget, fresh) == 77
+    assert _saved_cycles(widget, second) is None
+    assert _button_text(widget, 1) == "Configured…"
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_a_value_edited_to_invalid_and_back_keeps_its_parameters(qapp, widget_type, tab) -> None:
+    widget, _first, second, fresh = _configured_sweep(widget_type, tab)
+
+    _type_value(widget, 1, "abc")
+    assert _button_text(widget, 1) == "Configured…"
+    _type_value(widget, 1, "still wrong")
+    assert _button_text(widget, 1) == "Configured…"
+    _type_value(widget, 1, widget._CODEC.format(second))
+    assert _run_cycles(widget, second) == 77
+    assert _button_text(widget, 1) == "Configured…"
+
+    # Out of range, then on to another value.
+    out_of_range = "100000" if widget_type is CutoffConvergenceWidget else "0 2 2"
+    _type_value(widget, 1, out_of_range)
+    assert _button_text(widget, 1) == "Configured…"
+    _type_value(widget, 1, widget._CODEC.format(fresh))
+    assert _run_cycles(widget, fresh) == 77
+    assert _button_text(widget, 1) == "Configured…"
+    assert _saved_cycles(widget, second) is None
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_a_value_edited_to_another_rows_leaves_that_rows_parameters_untouched(
+    qapp, widget_type, tab
+) -> None:
+    widget, first, second, _fresh = _configured_sweep(widget_type, tab, first_cycles=55)
+
+    _type_value(widget, 1, widget._CODEC.format(first))
+
+    # The edited row is a repeat: it shares the first row's parameters.
+    assert widget._repeat_rows() == frozenset({1})
+    assert _saved_cycles(widget, first) == 55
+    assert _saved_cycles(widget, second) is None
+    assert _button_text(widget, 0) == _button_text(widget, 1) == "Configured…"
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_a_value_edited_to_an_unconfigured_rows_gives_that_row_nothing(
+    qapp, widget_type, tab
+) -> None:
+    widget, first, _second, _fresh = _configured_sweep(widget_type, tab)
+
+    _type_value(widget, 1, widget._CODEC.format(first))
+
+    assert widget.collect_state()[widget._ROWS_STATE_FIELD] == []
+    assert _button_text(widget, 0) == _button_text(widget, 1) == "Configure…"
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_an_upper_row_edited_to_a_lower_rows_value_leaves_that_rows_parameters(
+    qapp, widget_type, tab
+) -> None:
+    # The edited row is above, so it is the one that holds the value now.
+    widget, first, second, _fresh = _configured_sweep(widget_type, tab, first_cycles=55)
+
+    _type_value(widget, 0, widget._CODEC.format(second))
+
+    assert _saved_cycles(widget, second) == 77
+    assert _saved_cycles(widget, first) is None
+    assert _button_text(widget, 0) == _button_text(widget, 1) == "Configured…"
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_a_repeat_corrected_to_a_new_value_has_no_parameters_of_its_own(
+    qapp, widget_type, tab
+) -> None:
+    # An unconfigured row typed by mistake as a configured row's value, then
+    # corrected: it was a repeat in between, so it comes back unconfigured, and
+    # the configured row keeps its own.
+    widget, _first, second, fresh = _configured_sweep(widget_type, tab)
+    widget._add_row(fresh)
+    _type_value(widget, 2, widget._CODEC.format(second))
+    assert _button_text(widget, 2) == "Configured…"
+
+    _type_value(widget, 2, widget._CODEC.format(fresh))
+
+    assert _run_cycles(widget, second) == 77
+    assert _saved_cycles(widget, fresh) is None
+    assert _button_text(widget, 1) == "Configured…"
+    assert _button_text(widget, 2) == "Configure…"
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_a_row_edited_away_from_a_value_a_repeat_shares_takes_its_parameters_with_it(
+    qapp, widget_type, tab
+) -> None:
+    # The upper row holds the value and its parameters; the repeat below keeps
+    # sharing them, as it does when the upper row is removed.
+    widget, _first, second, fresh = _configured_sweep(widget_type, tab)
+    widget._add_row(fresh)
+    _type_value(widget, 2, widget._CODEC.format(second))
+
+    _type_value(widget, 1, "999" if widget_type is CutoffConvergenceWidget else "9 9 9")
+
+    edited = widget._key_at_row(1, strict=False)
+    assert _saved_cycles(widget, edited) == 77
+    assert _saved_cycles(widget, second) == 77
+    assert _button_text(widget, 1) == _button_text(widget, 2) == "Configured…"
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_a_value_freed_by_a_row_being_corrected_is_free_for_another_row(
+    qapp, widget_type, tab
+) -> None:
+    # The first row (55) is typed as text; the second (77) is edited to the
+    # first's old value. Only the second row shows it, so it keeps its own 77,
+    # and the first row keeps its 55 until it is corrected.
+    widget, first, second, fresh = _configured_sweep(widget_type, tab, first_cycles=55)
+    _type_value(widget, 0, "abc")
+
+    _type_value(widget, 1, widget._CODEC.format(first))
+
+    assert _saved_cycles(widget, first) == 77
+    assert _saved_cycles(widget, second) is None
+    assert _button_text(widget, 0) == _button_text(widget, 1) == "Configured…"
+    _type_value(widget, 0, widget._CODEC.format(fresh))
+    assert _run_cycles(widget, fresh) == 55
+    assert _run_cycles(widget, first) == 77
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_a_row_added_at_the_old_value_of_a_row_being_corrected_starts_unconfigured(
+    qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget, _first, second, _fresh = _configured_sweep(widget_type, tab)
+    _type_value(widget, 1, "abc")
+    monkeypatch.setattr(widget, "prompt_new_key", lambda: second)
+
+    widget._add_button.click()
+
+    (row,) = widget._rows_for_keys((second,))
+    assert _button_text(widget, row) == "Configure…"
+    assert _saved_cycles(widget, second) is None
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_an_edited_rows_parameters_survive_save_and_reopen(qapp, widget_type, tab) -> None:
+    widget, _first, second, fresh = _configured_sweep(widget_type, tab)
+    _type_value(widget, 1, widget._CODEC.format(fresh))
+    sweeps = [SweepTab(sweep_id=t.sweep_id, name=t.name) for t in widget._tab_states]
+    state = widget.collect_state()
+
+    reopened = widget_type()
+    reopened.set_sweeps(
+        sweeps,
+        widget.shown_sweep_id(),
+        states={UUID(raw): rows for raw, rows in state["sweep_forms"].items()},
+        reset=True,
+    )
+
+    (row,) = reopened._rows_for_keys((fresh,))
+    assert _run_cycles(reopened, fresh) == 77
+    assert _saved_cycles(reopened, second) is None
+    assert _button_text(reopened, row) == "Configured…"
+    # The top-level fields (one sweep's page) say the same.
+    single = widget_type()
+    single.set_form_state(state)
+    assert _run_cycles(single, fresh) == 77
+
+
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_a_row_saved_while_its_value_is_text_is_not_saved_with_its_old_value(
+    qapp, widget_type
+) -> None:
+    # A row whose value does not parse is not saved, as before; the parameters
+    # it keeps while open are not saved under its old value either.
+    widget, _first, second, _fresh = _configured_sweep(widget_type, 0)
+    _type_value(widget, 1, "abc")
+
+    reopened = widget_type()
+    reopened.set_form_state(widget.collect_state())
+
+    assert second not in reopened._collect_keys(strict=False)
+    assert reopened.collect_state()[reopened._ROWS_STATE_FIELD] == []

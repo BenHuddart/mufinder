@@ -152,12 +152,18 @@ class _SweepKeyItem(QTableWidgetItem):
 
     ``read`` turns the cell's text into its key and raises ``ValueError`` for
     an invalid value, which sorts after every valid one.
+
+    ``owner`` is the value the cell held when it last changed, ``None`` when
+    it did not parse. ``kept`` holds the parameters and added advanced
+    keywords of a row whose value does not parse, until it parses again.
     """
 
     def __init__(self, codec: SweepKeyCodec[Any], read: Callable[[str], Any], text: str) -> None:
         super().__init__(text)
         self._codec = codec
         self._read = read
+        self.owner: Any | None = None
+        self.kept: tuple[dict[str, Any] | None, set[str] | None] = (None, None)
 
     def _order(self) -> tuple[Any, ...]:
         try:
@@ -1376,6 +1382,7 @@ class SweepConvergenceWidget(QWidget):
             Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable
         )
         self._table.setItem(row, self._KEY_COLUMN, key_item)
+        key_item.owner = self._stored_key_at_row(row)
         self._table.setItem(
             row, self._STATUS_COLUMN, self._make_item(_EMPTY_STATUS, editable=False)
         )
@@ -1505,6 +1512,56 @@ class SweepConvergenceWidget(QWidget):
         format_, parse = self._CODEC.format, self._CODEC.parse
         return tuple(parse(format_(key)) for key in self._collect_keys(strict=False))
 
+    def _carry_parameters(self, item: QTableWidgetItem) -> None:
+        """Keep the parameters of the row whose value ``item`` was just edited to.
+
+        The parameters move to the new value, or are copied when a repeat
+        below still shares the old one. A value that does not parse takes them
+        out of the sweep and keeps them with the row until its value parses
+        again. A repeat has no parameters of its own, as before: a value
+        another row holds makes the row a repeat, which shares that row's,
+        and a repeat edited to a new value starts from the defaults. Nothing
+        is merged or overwritten.
+        """
+
+        if not isinstance(item, _SweepKeyItem):
+            return
+        row = item.row()
+        old, new = item.owner, self._stored_key_at_row(row)
+        if new == old:
+            return
+        if old is not None:
+            was_repeat = any(self._stored_key_at_row(above) == old for above in range(row))
+            item.kept = (
+                (None, None)
+                if was_repeat
+                else (self._parameter_values.get(old), self._added_advanced.get(old))
+            )
+        item.owner = new
+        if new is None:
+            return
+        values, advanced = item.kept
+        item.kept = (None, None)
+        if new in self._stored_keys_other_than(item.row()):
+            return
+        if values is not None:
+            self._parameter_values[new] = dict(values)
+        if advanced is not None:
+            self._added_advanced[new] = set(advanced)
+
+    def _stored_keys_other_than(self, row: int) -> set[Any]:
+        return {
+            key
+            for other in range(self._table.rowCount())
+            if other != row and (key := self._stored_key_at_row(other)) is not None
+        }
+
+    def _kept_parameters_at_row(self, row: int) -> bool:
+        """Whether ``row``, whose value does not parse, keeps parameters of its own."""
+
+        item = self._table.item(row, self._KEY_COLUMN)
+        return isinstance(item, _SweepKeyItem) and item.kept != (None, None)
+
     def _prune_configs(self) -> None:
         available = set(self._stored_keys())
         for key in [key for key in self._parameter_values if key not in available]:
@@ -1516,6 +1573,7 @@ class SweepConvergenceWidget(QWidget):
     def _on_table_changed(self, item: QTableWidgetItem) -> None:
         if item.column() != self._KEY_COLUMN:
             return
+        self._carry_parameters(item)
         self._prune_configs()
         self._refresh_all_rows()
         self._emit_state()
@@ -1588,8 +1646,13 @@ class SweepConvergenceWidget(QWidget):
             style_workflow_configure_button(
                 configure_button,
                 workflow_label="CASTEP",
-                # An invalid value's parameters are kept, so it shows them too.
-                configured=stored is not None and self._is_customized(stored),
+                # An invalid value's parameters are kept, so it shows them too,
+                # and so does a value being corrected, which keeps the row's.
+                configured=(
+                    self._is_customized(stored)
+                    if stored is not None
+                    else self._kept_parameters_at_row(row)
+                ),
                 locked=locked,
                 noun=self._CONFIGURE_NOUN,
                 used=True,
