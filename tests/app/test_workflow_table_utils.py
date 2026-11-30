@@ -663,6 +663,42 @@ def test_standard_row_menu_enables_actions_from_row_status(
     assert {action.text for action in menu.actions if action.enabled} == enabled
 
 
+def test_a_run_blocked_reason_disables_both_run_entries_for_the_rows_run_would_act_on(
+    qapp, monkeypatch
+) -> None:
+    # Row 1 is running, so Run would act on rows 0 and 2 only.
+    table = _status_table(qapp, ["ready", "running", "ready"])
+    asked: list[list[int]] = []
+
+    def reason(rows):
+        asked.append(list(rows))
+        return "" if 0 in rows else "Not this one."
+
+    actions = workflow_table_utils.standard_row_actions(
+        status_for_row=lambda row: workflow_row_status_text(table, row, 1),
+        run_local=lambda _rows: None,
+        run_cluster=lambda _rows: None,
+        run_blocked_reason=reason,
+    )
+    bind_row_context_menu(table, key_for_row=lambda row: row, actions=actions)
+    install_fake_menu(monkeypatch)
+
+    table.selectAll()
+    menu = open_row_menu(table)
+    assert [(a.text, a.enabled, a.tooltip) for a in menu.actions] == [
+        ("Run Local (2 of 3)", True, ""),
+        ("Run on Cluster (2 of 3)", True, ""),
+    ]
+    assert [0, 2] in asked
+
+    table.clearSelection()
+    menu = open_row_menu(table, row=2)
+    assert [(a.text, a.enabled, a.tooltip) for a in menu.actions] == [
+        ("Run Local", False, "Not this one."),
+        ("Run on Cluster", False, "Not this one."),
+    ]
+
+
 def test_standard_row_menu_offers_actions_for_the_eligible_rows_of_a_mixed_selection(
     qapp, monkeypatch, confirmed_destructive_actions
 ) -> None:

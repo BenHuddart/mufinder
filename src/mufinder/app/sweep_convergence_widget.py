@@ -1082,6 +1082,7 @@ class SweepConvergenceWidget(QWidget):
             configure=lambda _rows: self._configure_selected(),
             remove=lambda _rows: self._remove_selected_or_current(),
             confirm_parent=self,
+            run_blocked_reason=self._run_blocked_reason,
         )
         tab.wiring = wire_job_table(
             table,
@@ -1330,6 +1331,24 @@ class SweepConvergenceWidget(QWidget):
                 repeats.add(row)
             seen.add(key)
         return frozenset(repeats)
+
+    def _run_blocked_reason(self, rows: Sequence[int]) -> str:
+        """Why none of ``rows`` can run: each is invalid or a repeat; empty when one can.
+
+        The reasons are those the run buttons give for the whole list.
+        """
+
+        repeats = self._repeat_rows()
+        invalid = [row for row in rows if self._key_at_row(row, strict=False) is None]
+        repeated = [row for row in rows if row in repeats]
+        if not rows or len(invalid) + len(repeated) < len(rows):
+            return ""
+        reasons = []
+        if invalid:
+            reasons.append(self._INVALID_KEYS_MESSAGE[1])
+        if repeated:
+            reasons.append(self._DUPLICATE_KEYS_MESSAGE[1])
+        return " ".join(reasons)
 
     def _runtime_status_at_row(self, row: int, repeats: frozenset[int]) -> str:
         """The status of the job behind ``row``; empty for one of ``repeats``, which has none."""

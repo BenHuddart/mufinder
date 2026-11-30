@@ -250,8 +250,10 @@ the rows it applies to and says how many it left out:
 - Run, Cancel and Inspect in the row menu are offered when at least one
   selected row qualifies, act on those rows only, and carry the count when it
   is partial, for example ``Cancel (2 of 5)``. An entry is greyed
-  out only when no selected row qualifies. A row with no label yet has no job
-  and counts as not qualifying.
+  out, with no count, only when no selected row qualifies. A row with no label yet has no job
+  and counts as not qualifying. On the convergence pages a row whose value is
+  invalid or repeats another row's cannot run, so Run is greyed out when every
+  row it would run is one of those.
 - The run buttons and the menu's run entries submit the rows that are ready and
   the status bar reports the rest: ``Submitted 3 local job(s); skipped 2
   selected rows that were not ready``.

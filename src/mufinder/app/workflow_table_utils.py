@@ -582,6 +582,7 @@ def standard_row_actions(
     configure: Callable[[Sequence[int]], None] | None = None,
     remove: Callable[[Sequence[int]], None] | None = None,
     confirm_parent: QWidget | None = None,
+    run_blocked_reason: Callable[[Sequence[int]], str] | None = None,
 ) -> tuple[RowMenuAction, ...]:
     """Build the shared core of a job table's row menu.
 
@@ -600,6 +601,12 @@ def standard_row_actions(
     The run callbacks of the workflow tables act on the table selection rather
     than on the rows they are handed; that is equivalent, because the
     submission step drops rows that are not ready and reports how many.
+
+    ``run_blocked_reason`` is given the rows Run would act on and returns why
+    none of them can run, or an empty string when one can. A non-empty reason
+    disables both Run entries and is their tooltip. It judges those rows only:
+    an enabled entry's callback can still refuse, as the sweep tables' run
+    buttons do when another row of the table is invalid or a repeat.
     """
 
     def _status_is(predicate: Callable[[str], bool]) -> Callable[[int], bool]:
@@ -625,23 +632,33 @@ def standard_row_actions(
     # Run follows the submit filter, which accepts rows whose job ended: the
     # submit cycle runs the job again.
     is_ready = _status_is(lambda status: not status or status in READY_WORKFLOW_ROW_STATUSES)
+
+    def _can_run(rows: Sequence[object]) -> bool:
+        if not rows:
+            return False
+        return run_blocked_reason is None or not run_blocked_reason([int(row) for row in rows])
+
+    run_tooltip = (
+        None
+        if run_blocked_reason is None
+        else lambda rows: run_blocked_reason([int(row) for row in rows]) if rows else ""
+    )
     actions: list[RowMenuAction] = []
-    if run_local is not None:
-        actions.append(
-            RowMenuAction(
-                RUN_LOCAL_ACTION_TEXT, bool, _rows(run_local), on_rows=True, applies_to_row=is_ready
+    for text, callback in (
+        (RUN_LOCAL_ACTION_TEXT, run_local),
+        (RUN_CLUSTER_ACTION_TEXT, run_cluster),
+    ):
+        if callback is not None:
+            actions.append(
+                RowMenuAction(
+                    text,
+                    _can_run,
+                    _rows(callback),
+                    on_rows=True,
+                    applies_to_row=is_ready,
+                    tooltip_for=run_tooltip,
+                )
             )
-        )
-    if run_cluster is not None:
-        actions.append(
-            RowMenuAction(
-                RUN_CLUSTER_ACTION_TEXT,
-                bool,
-                _rows(run_cluster),
-                on_rows=True,
-                applies_to_row=is_ready,
-            )
-        )
     if cancel is not None:
         actions.append(
             RowMenuAction(
@@ -686,7 +703,10 @@ def add_row_menu_action(
         keys = list(rows)
         if action.applies_to_row is not None:
             keys = [row for row in rows if action.applies_to_row(row)]
-            text += partial_count_suffix(len(keys), len(rows))
+    enabled = action.is_enabled(keys)
+    if action.on_rows and action.applies_to_row is not None and enabled:
+        # A greyed-out entry acts on no row, so it carries no count.
+        text += partial_count_suffix(len(keys), len(rows))
     if action.separator_before:
         menu.addSeparator()
     if action.submenu:
@@ -699,7 +719,7 @@ def add_row_menu_action(
         qt_action.triggered.connect(
             lambda _checked=False, selected=list(keys), trigger=action.trigger: trigger(selected)
         )
-    qt_action.setEnabled(action.is_enabled(keys))
+    qt_action.setEnabled(enabled)
     if action.tooltip_for is not None and (tooltip := action.tooltip_for(keys)):
         qt_action.setToolTip(tooltip)
         menu.setToolTipsVisible(True)

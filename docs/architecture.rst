@@ -310,7 +310,8 @@ defined by two of these modules, and a pinned count may only fall.
        table and ``name_row_control`` names a row's own controls after the
        row), the shared right-click menu
        (``standard_row_actions``, ``bind_row_context_menu``; a
-       ``RowMenuAction`` may carry a tooltip and a submenu),
+       ``RowMenuAction`` may carry a tooltip and a submenu; a table's
+       ``run_blocked_reason`` disables both Run entries and says why),
        the supercell column and its k-point suggestions (``SupercellColumn``),
        confirmations with action-named buttons (``confirm_destructive`` for a
        delete, remove, cancel or dismiss; ``confirm_choice`` for a
