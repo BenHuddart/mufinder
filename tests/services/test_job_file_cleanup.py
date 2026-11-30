@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import stat
 
 import pytest
 
@@ -154,16 +156,19 @@ def test_a_failed_file_update_after_before_going_keeps_the_item(
     assert job.id in document.jobs
 
 
-def test_execute_calls_before_going_only_for_items_going_ahead(tmp_path: Path) -> None:
-    # Each item's question is answered before anything of it changes; the hook runs
-    # between the two, and never for an item the user keeps.
+@pytest.mark.parametrize("last_answer", ["delete", None])
+def test_execute_asks_every_question_before_any_item_goes(
+    tmp_path: Path, last_answer: str | None
+) -> None:
+    # Every question is answered before anything changes; the hook runs after the last
+    # answer for each item going ahead, and never when one answer is Cancel.
     service, document = _project(tmp_path)
     jobs = [_job(service, document, label) for label in ("relax_a", "relax_b", "relax_c")]
     directories = {
         job.label: _job_directory(document, job.label) for job in jobs if job.label != "relax_b"
     }
     cleanup = _cleanup(document, directories)
-    answers = iter(["archive", None])
+    answers = iter(["archive", last_answer])
     events: list[tuple[str, str, bool, bool]] = []
 
     def choose(item):
@@ -183,17 +188,23 @@ def test_execute_calls_before_going_only_for_items_going_ahead(tmp_path: Path) -
         before_going=before_going,
     )
 
-    assert outcome.cancelled
+    asked = [("asked", "relax_a", True, True), ("asked", "relax_c", True, True)]
+    if last_answer is None:
+        assert outcome.cancelled
+        assert events == asked
+        assert outcome.cleaned == ()
+        assert all(directory.exists() for directory in directories.values())
+        assert all(job.id in document.jobs for job in jobs)
+        return
     assert events == [
-        ("asked", "relax_a", True, True),
+        *asked,
         ("going", "relax_a", True, True),
         # No files, so no question: the hook still runs before its records go.
         ("going", "relax_b", False, True),
-        ("asked", "relax_c", True, True),
+        ("going", "relax_c", True, True),
     ]
-    assert [item.label for item in outcome.cleaned] == ["relax_a", "relax_b"]
-    assert directories["relax_c"].exists()
-    assert jobs[2].id in document.jobs
+    assert [item.label for item in outcome.cleaned] == ["relax_a", "relax_b", "relax_c"]
+    assert not any(job.id in document.jobs for job in jobs)
 
 
 def test_execute_skips_the_prompt_for_an_item_without_files(tmp_path: Path) -> None:
@@ -231,7 +242,7 @@ def test_execute_does_not_ask_again_for_a_directory_an_earlier_item_removed(tmp_
     assert document.jobs == {}
 
 
-def test_execute_stops_on_cancel_and_keeps_the_rest(tmp_path: Path) -> None:
+def test_cancel_at_a_later_question_changes_nothing(tmp_path: Path) -> None:
     service, document = _project(tmp_path)
     first, second = _job(service, document, "relax_a"), _job(service, document, "relax_b")
     directories = {job.label: _job_directory(document, job.label) for job in (first, second)}
@@ -246,8 +257,9 @@ def test_execute_stops_on_cancel_and_keeps_the_rest(tmp_path: Path) -> None:
 
     assert outcome.cancelled
     assert not outcome.completed
-    assert [item.label for item in outcome.cleaned] == ["relax_a"]
-    assert directories["relax_b"].exists()
+    assert outcome.cleaned == ()
+    assert all(directory.exists() for directory in directories.values())
+    assert first.id in document.jobs
     assert second.id in document.jobs
 
 
@@ -378,6 +390,72 @@ def test_delete_path_retries_a_transient_permission_error(
     ).delete_path(target)
 
     assert calls["n"] >= 2
+    assert not target.exists()
+
+
+#: A folder's mode stops its files being deleted: not on Windows, nor for root.
+PERMISSIONS_ENFORCED = os.name != "nt" and os.geteuid() != 0
+needs_permissions = pytest.mark.skipif(
+    not PERMISSIONS_ENFORCED, reason="folder modes do not stop deletion here"
+)
+
+
+@needs_permissions
+def test_delete_path_on_a_read_only_folder_raises_its_permission_error_and_keeps_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "read_only_dir"
+    target.mkdir()
+    (target / "inner.txt").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(cleanup_module.time, "sleep", lambda _delay: None)
+    target.chmod(0o555)
+    try:
+        with pytest.raises(PermissionError):
+            JobFileCleanup(
+                document_getter=lambda: None,
+                job_output_directory=lambda _job: None,
+                job_seed_name=lambda job: job.label,
+            ).delete_path(target)
+        mode = stat.S_IMODE(target.stat().st_mode)
+    finally:
+        target.chmod(0o755)
+
+    assert mode == 0o555
+    assert (target / "inner.txt").exists()
+
+
+def test_delete_path_deletes_a_read_only_file_after_making_it_writable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "with_read_only_file"
+    target.mkdir()
+    inner = target / "inner.txt"
+    inner.write_text("x", encoding="utf-8")
+    inner.chmod(0o444)
+    real_unlink = cleanup_module.os.unlink
+    refused: list[str] = []
+
+    def unlink_refusing_read_only(path, *args, **kwargs):
+        # As Windows does: a read-only file cannot be deleted.
+        full = Path(path) if kwargs.get("dir_fd") is None else target / path
+        if full.exists() and not stat.S_IMODE(full.stat().st_mode) & stat.S_IWRITE:
+            refused.append(str(path))
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(cleanup_module.os, "unlink", unlink_refusing_read_only)
+    monkeypatch.setattr(
+        cleanup_module, "_RETRYABLE_REMOVALS", frozenset({unlink_refusing_read_only})
+    )
+    monkeypatch.setattr(cleanup_module.shutil.os, "unlink", unlink_refusing_read_only)
+
+    JobFileCleanup(
+        document_getter=lambda: None,
+        job_output_directory=lambda _job: None,
+        job_seed_name=lambda job: job.label,
+    ).delete_path(target)
+
+    assert refused
     assert not target.exists()
 
 
@@ -579,10 +657,11 @@ def test_a_defined_job_bound_to_a_definition_does_hold_its_folder(tmp_path: Path
     assert directory.is_dir()
 
 
-def test_a_cancel_between_two_items_cannot_part_a_shared_folder_from_its_jobs(
-    tmp_path: Path,
+@pytest.mark.parametrize("between_answer", ["archive", None])
+def test_items_sharing_a_folder_are_asked_once_and_go_together(
+    tmp_path: Path, between_answer: str | None
 ) -> None:
-    """Items sharing a folder run one after another, whatever the plan's order."""
+    """The second item in a shared folder takes the first one's answer; Cancel keeps all."""
 
     service, document = _project(tmp_path)
     first = _job(service, document, "relax_a")
@@ -591,20 +670,25 @@ def test_a_cancel_between_two_items_cannot_part_a_shared_folder_from_its_jobs(
     shared = _job_directory(document, first.label)
     own = _job_directory(document, between.label)
     cleanup = _cleanup(document, {first.label: shared, between.label: own, last.label: shared})
-    answers = {first.label: "delete", between.label: None}
+    answers = {first.label: "delete", between.label: between_answer}
+    asked: list[str] = []
 
     outcome = cleanup.execute(
         [cleanup.plan_item([first]), cleanup.plan_item([between]), cleanup.plan_item([last])],
-        choose_disposition=lambda item: answers[item.label],
+        choose_disposition=lambda item: asked.append(item.label) or answers[item.label],
         stop_on_error=True,
     )
 
-    assert outcome.cancelled
+    assert asked == [first.label, between.label]
+    if between_answer is None:
+        assert outcome.cancelled
+        assert shared.is_dir() and own.is_dir()
+        assert all(job.id in document.jobs for job in (first, between, last))
+        return
+    assert outcome.completed
     assert not shared.exists()
-    assert first.id not in document.jobs
-    assert last.id not in document.jobs
-    assert own.is_dir()
-    assert between.id in document.jobs
+    assert not own.exists()
+    assert not any(job.id in document.jobs for job in (first, between, last))
 
 
 def test_a_refused_item_keeps_a_folder_it_lives_inside(tmp_path: Path) -> None:
@@ -713,12 +797,13 @@ def test_a_prompt_cannot_come_between_folders_linked_through_a_third(tmp_path: P
         stop_on_error=True,
     )
 
+    # ``outer/b`` goes with ``outer``, so it is not asked about; Cancel at the unrelated
+    # folder, asked last, keeps every folder and job.
     assert outcome.cancelled
-    assert asked[-1] == unrelated_job.label
-    assert not outer.exists()
-    assert b_job.id not in document.jobs
+    assert asked == [a_job.label, outer_job.label, unrelated_job.label]
+    assert (outer / "a").is_dir() and (outer / "b").is_dir()
     assert unrelated.is_dir()
-    assert unrelated_job.id in document.jobs
+    assert all(job.id in document.jobs for job in (a_job, unrelated_job, outer_job, b_job))
 
 
 def test_a_folder_holding_one_refused_at_its_turn_is_kept(tmp_path: Path) -> None:
@@ -848,3 +933,96 @@ def test_a_planned_jobs_folder_counts_as_in_use_though_it_is_not_on_disk(
 
     assert cleanup.folder_used_by_another_job(folder)
     assert not cleanup.folder_used_by_another_job(folder, together={planned.id})
+
+
+@needs_permissions
+def test_a_failed_retry_puts_the_files_mode_back(tmp_path: Path) -> None:
+    folder = tmp_path / "read_only_dir"
+    folder.mkdir()
+    inner = folder / "inner.txt"
+    inner.write_text("x", encoding="utf-8")
+    inner.chmod(0o444)
+    folder.chmod(0o555)
+    try:
+        with pytest.raises(PermissionError):
+            cleanup_module._force_writable_and_retry(
+                os.unlink, str(inner), PermissionError(13, "denied", str(inner))
+            )
+        mode = stat.S_IMODE(inner.stat().st_mode)
+    finally:
+        folder.chmod(0o755)
+
+    assert mode == 0o444
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes and links")
+def test_a_link_that_cannot_be_deleted_leaves_its_target_alone(tmp_path: Path) -> None:
+    target = tmp_path / "shared.usp"
+    target.write_text("x", encoding="utf-8")
+    target.chmod(0o600)
+    link = tmp_path / "job" / "shared.usp"
+    link.parent.mkdir()
+    link.symlink_to(target)
+    error = PermissionError(13, "denied", str(link))
+
+    with pytest.raises(PermissionError) as raised:
+        cleanup_module._force_writable_and_retry(os.unlink, str(link), error)
+
+    assert raised.value is error
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert link.is_symlink()
+
+
+def test_files_that_appear_after_the_questions_keep_their_item(tmp_path: Path) -> None:
+    service, document = _project(tmp_path)
+    first, second = _job(service, document, "relax_a"), _job(service, document, "relax_b")
+    first_directory = _job_directory(document, first.label)
+    second_directory = document.project_root / "files" / "muon_relaxation" / second.label
+    cleanup = _cleanup(document, {first.label: first_directory, second.label: second_directory})
+    asked: list[str] = []
+
+    def before_going(item: JobCleanupItem) -> None:
+        if item.label == first.label:
+            # Files land in the second job's folder after every question was asked.
+            second_directory.mkdir(parents=True, exist_ok=True)
+            (second_directory / "late.castep").write_text("x", encoding="utf-8")
+
+    outcome = cleanup.execute(
+        # Planned with a folder that was gone by the time the questions were asked.
+        [
+            cleanup.plan_item([first]),
+            JobCleanupItem(label=second.label, jobs=(second,), directory=second_directory),
+        ],
+        choose_disposition=lambda item: asked.append(item.label) or "delete",
+        stop_on_error=False,
+        before_going=before_going,
+    )
+
+    assert asked == [first.label]
+    assert [item.label for item in outcome.cleaned] == [first.label]
+    assert [failure.item.label for failure in outcome.failures] == [second.label]
+    assert outcome.failures[0].reason == cleanup_module.FILES_APPEARED
+    assert (second_directory / "late.castep").exists()
+    assert second.id in document.jobs
+
+
+def test_with_stop_on_error_nothing_after_a_refused_item_is_asked_about(tmp_path: Path) -> None:
+    service, document = _project(tmp_path)
+    first, second = _job(service, document, "relax_a"), _job(service, document, "relax_b")
+    directories = {job.label: _job_directory(document, job.label) for job in (first, second)}
+    cleanup = _cleanup(document, directories)
+    refused = JobCleanupItem(
+        label=first.label, jobs=(first,), directory=directories[first.label], refusal="- no"
+    )
+    asked: list[str] = []
+
+    outcome = cleanup.execute(
+        [refused, cleanup.plan_item([second])],
+        choose_disposition=lambda item: asked.append(item.label) or "delete",
+        stop_on_error=True,
+    )
+
+    assert asked == []
+    assert [failure.item.label for failure in outcome.failures] == [first.label]
+    assert outcome.cleaned == ()
+    assert all(directory.exists() for directory in directories.values())

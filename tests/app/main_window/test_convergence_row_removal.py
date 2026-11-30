@@ -11,6 +11,8 @@ answered and the removal is going ahead.
 from __future__ import annotations
 
 import copy
+import os
+import stat
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -23,11 +25,14 @@ from PySide6.QtWidgets import QApplication
 import pytest
 
 from mufinder.app import selection_snapshot, workflow_table_utils
+import mufinder.app.main_window as main_window_module
+from mufinder.app.jobs_controller import MULTI_ROW_KEEP_TEXT
 from mufinder.app.main_window import MainWindow
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
+from mufinder.services.job_file_cleanup import JobFileCleanup
 
 from tests.support.convergence_sweeps import SweepPage, click_remove, finish_sweep, sweep_page
 from tests.support.jobs import set_job_state
@@ -779,3 +784,166 @@ def test_remove_sweep_with_a_job_mapping_removes_a_job_a_legacy_sweep_finds_by_n
     assert twin.id not in window._document.jobs
     assert all(job.id in window._document.jobs for job in jobs.values())
     assert page.controller.active_definition() is legacy
+
+
+# -- Several rows: every question first ---------------------------------------------
+
+
+def _three_running_rows(window: MainWindow, tmp_path: Path, kind: str, monkeypatch):
+    """Three running rows; the first has no job folder, the other two hold files."""
+
+    page, jobs = _finished_page(window, tmp_path, kind)
+    first, second, third = page.finished
+    folders = {key: _job_folder(window, page, jobs[key]) for key in (second, third)}
+    cancelled = _run(window, page, jobs, page.finished, monkeypatch)
+    return page, jobs, folders, cancelled
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_cancel_at_a_file_question_of_several_rows_changes_nothing(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs, folders, cancelled = _three_running_rows(window, tmp_path, kind, monkeypatch)
+    asked = _answer(monkeypatch, "cancel")
+
+    _press_delete_on(window, page, page.finished)
+
+    assert len(asked) == 1
+    assert str(asked[0]["detail"]).endswith(MULTI_ROW_KEEP_TEXT)
+    assert cancelled == []
+    assert all(jobs[key].status == JobStatus.ACTIVE for key in page.finished)
+    assert all(jobs[key].id in window._document.jobs for key in page.finished)
+    assert all(folder.exists() for folder in folders.values())
+    assert _listed(page) == list(page.finished)
+    assert all(page.controller.build_states()[key].status == "running" for key in page.finished)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+@pytest.mark.parametrize(("answer", "done"), [("archive_all", "archive"), ("delete_all", "delete")])
+def test_an_all_answer_cancels_and_removes_every_row(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str, done: str
+) -> None:
+    window = main_window
+    page, jobs, folders, cancelled = _three_running_rows(window, tmp_path, kind, monkeypatch)
+    asked = _answer(monkeypatch, answer)
+
+    _press_delete_on(window, page, page.finished)
+
+    assert len(asked) == 1
+    assert sorted(job_id for job_id, _in_project, _folder in cancelled) == sorted(
+        jobs[key].id for key in page.finished
+    )
+    _assert_done(window, {key: jobs[key] for key in folders}, folders, done)
+    assert all(jobs[key].id not in window._document.jobs for key in page.finished)
+    assert _listed(page) == []
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_per_row_answers_are_applied_only_after_the_last_question(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs, folders, cancelled = _three_running_rows(window, tmp_path, kind, monkeypatch)
+    _first, second, third = page.finished
+    answers = iter(["delete", "archive"])
+    # At each question: what had been cancelled, which jobs were gone, which folders.
+    seen: list[tuple[int, int, int]] = []
+
+    def _choose(_parent, title, text, choices, *, default, escape, **kwargs) -> str:
+        seen.append(
+            (
+                len(cancelled),
+                sum(jobs[key].id not in window._document.jobs for key in page.finished),
+                sum(not folder.exists() for folder in folders.values()),
+            )
+        )
+        return next(answers)
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _choose)
+
+    _press_delete_on(window, page, page.finished)
+
+    assert seen == [(0, 0, 0), (0, 0, 0)]
+    assert len(cancelled) == 3
+    assert not folders[second].exists()
+    assert not (folders[second].parent / "removed_from_workflow" / folders[second].name).exists()
+    assert (folders[third].parent / "removed_from_workflow" / folders[third].name).exists()
+    assert all(jobs[key].id not in window._document.jobs for key in page.finished)
+    assert _listed(page) == []
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="folder modes do not stop deletion here"
+)
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_folder_that_cannot_be_deleted_keeps_its_row_job_and_files(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    first, *rest = page.finished
+    folder = _job_folder(window, page, jobs[first])
+    definition = page.controller.active_definition()
+    _answer(monkeypatch, "delete")
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        main_window_module.QMessageBox,
+        "warning",
+        lambda _parent, title, text, *args, **kwargs: warnings.append((title, text)),
+    )
+    monkeypatch.setattr(JobFileCleanup, "FILESYSTEM_RETRY_DELAYS", (0.0,))
+    folder.chmod(0o555)
+    try:
+        click_remove(page, first)
+        mode = stat.S_IMODE(folder.stat().st_mode)
+    finally:
+        folder.chmod(0o755)
+
+    assert [title for title, _text in warnings] == ["File cleanup failed"]
+    assert mode == 0o555
+    assert (folder / f"{jobs[first].label}.castep").exists()
+    assert jobs[first].id in window._document.jobs
+    assert definition.parameters[page.controller.mapping_name][
+        page.controller.mapping_key(first)
+    ] == str(jobs[first].id)
+    assert _listed(page) == list(page.finished)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+@pytest.mark.parametrize("answer", ["cancel", "delete"])
+def test_a_repeated_row_in_the_batch_goes_only_when_the_removal_does(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    view = page.view
+    first, second, _third = page.finished
+    folder = _job_folder(window, page, jobs[second])
+    # A row typed to the first finished value: a repeat, with no job of its own.
+    monkeypatch.setattr(view, "prompt_new_key", lambda: page.extra)
+    view._add_button.click()
+    repeat_row = view._table.rowCount() - 1
+    view._table.item(repeat_row, view._KEY_COLUMN).setText(view._CODEC.format(first))
+    (second_row,) = view._rows_for_keys((second,))
+    rows_before = view._table.rowCount()
+    _answer(monkeypatch, answer)
+
+    table = view._table
+    assert window.show_page(f"convergence_{kind}")
+    try:
+        open_and_take_focus(window)
+        table.setFocus()
+        select_table_rows(table, (second_row, repeat_row))
+        QTest.keyClick(table, Qt.Key.Key_Delete)
+    finally:
+        window.hide()
+
+    if answer == "cancel":
+        assert table.rowCount() == rows_before
+        assert folder.exists()
+        assert jobs[second].id in window._document.jobs
+        return
+    assert table.rowCount() == rows_before - 2
+    assert _listed(page) == [first, page.finished[2]]
+    assert jobs[second].id not in window._document.jobs

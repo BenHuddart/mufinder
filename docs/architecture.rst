@@ -847,11 +847,14 @@ defined by two of these modules, and a pinned count may only fall.
        ``JobCleanupItem`` with its directory, archive root and any ownership
        refusal (``directory_ownership_refusals``: a directory outside the
        project's job folders, not named after the seed, or used by another
-       job); ``execute`` deletes or archives each item's files as a
-       ``choose_disposition`` callable answers, applies an *Apply to All*
-       answer to later items, calls an optional ``before_going`` hook for each
-       item going ahead (after its question, before its files or records
-       change), deletes the records (``delete_job_records``)
+       job); ``execute`` first asks a ``choose_disposition`` callable about
+       every item with files (``_ask_dispositions``: an *Apply to All* answer
+       covers later items, an item whose folder goes with an earlier one's
+       takes its answer, and Cancel at any question leaves the whole plan
+       untouched), then deletes or archives each item's files as answered,
+       calls an optional ``before_going`` hook for each item going ahead
+       (after every question, before its files or records change), deletes
+       the records (``delete_job_records``)
        and returns a ``JobCleanupOutcome`` naming each folder deleted, archived
        or kept. A link is refused and its item stays; any other folder that is not
        the item's alone or not its own is not offered, so its records go and the

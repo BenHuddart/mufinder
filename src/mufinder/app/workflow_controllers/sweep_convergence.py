@@ -51,8 +51,9 @@ the resolved cell to a widget that needs more of it than the selector does.
 It removes the rows the page's removal signal names
 (:meth:`~SweepConvergenceController.remove_keys`): each row's job leaves the
 project and, when its folder holds files, the user is asked what to do with
-them. A queued or running job is cancelled, through the ``cancel_jobs`` dep,
-only once its row's removal is going ahead. The ``remove_key_from_definition``
+them. Every question is asked before anything changes, and a queued or running
+job is cancelled, through the ``cancel_jobs`` dep, only once the removal is
+going ahead. The ``remove_key_from_definition``
 hook drops one sweep point from a definition.
 """
 
@@ -545,12 +546,13 @@ class SweepConvergenceController(WorkflowJobController):
         """Remove the rows of ``keys``, from the page's removal signal, with their jobs.
 
         Each row is a :meth:`removal_cleanup_item`. The page has already
-        confirmed the removal. A row whose job's folder holds files asks what
-        to do with them (with ``Delete all`` / ``Move all`` when several rows
-        go), and ``Cancel`` keeps that row and the rows after it, their jobs
-        still queued or running. A row's queued or running job is cancelled
-        only when that row is going ahead, before its files or job records
-        change. A row whose job and files are
+        confirmed the removal. Each row whose job's folder holds files asks
+        what to do with them (with ``Delete all`` / ``Move all`` when several
+        rows go), every question before anything changes, and ``Cancel`` at
+        any of them keeps every row, its job (still queued or running) and its
+        files. A row's queued or running job is cancelled once every question
+        is answered, before its files or job records change. A row whose job
+        and files are
         dealt with leaves the page and the sweep on show, which stays listed
         when its last row goes: an empty sweep is an empty tab. A row whose
         files cannot be updated stays, with a warning. Without a project the
@@ -608,11 +610,12 @@ class SweepConvergenceController(WorkflowJobController):
         ``states`` are the rows' states while every row still shows its job:
         the job a row shows (as its row menu's Cancel finds it) and the jobs
         whose records go with the row are cancelled, when queued or running,
-        once the row's removal is going ahead; a job a row found by name
-        (:meth:`finds_jobs_by_name`) is left as it is. A row whose folder holds
-        files asks what to do with them (with ``Delete all`` / ``Move all`` when
-        several rows go); ``Cancel`` keeps that row and the rows after it. A
-        failure is warned about and keeps its row.
+        once every question is answered and the row's removal is going ahead; a
+        job a row found by name (:meth:`finds_jobs_by_name`) is left as it is.
+        Each row whose folder holds files asks what to do with them (with
+        ``Delete all`` / ``Move all`` when several rows go), all before anything
+        changes; ``Cancel`` at any of them keeps every row. A failure is warned
+        about and keeps its row.
         """
 
         document = self._context.document()
@@ -1114,13 +1117,14 @@ class SweepConvergenceController(WorkflowJobController):
     def remove_sweep(self, sweep_id: object) -> None:
         """Remove the listed sweep ``sweep_id``, its jobs and, as the user chooses, their files.
 
-        The page has confirmed the removal. Each of its rows goes as a row
-        removal goes (:meth:`_clean_up_rows`): queued or running jobs are
-        cancelled once their row is going ahead, and a row whose folder holds
-        files asks what to do with them. When every row has gone the sweep is
-        deleted and the sweep listed before it (else after it) is shown; a row
-        kept at a file question keeps the sweep, with the rows that were kept.
-        The last sweep on the page is never removed.
+        The page has confirmed the removal. Its rows go as a row removal goes
+        (:meth:`_clean_up_rows`): each row whose folder holds files asks what to
+        do with them, all before anything changes, and queued or running jobs
+        are cancelled once every question is answered. ``Cancel`` at a file
+        question keeps the whole sweep as it was. When every row has gone the
+        sweep is deleted and the sweep listed before it (else after it) is
+        shown; a row whose files could not be updated keeps the sweep, with
+        that row. The last sweep on the page is never removed.
         """
 
         document = self._context.document()
@@ -1158,6 +1162,8 @@ class SweepConvergenceController(WorkflowJobController):
         shown = self.active_definition() is definition
         plan = [self.removal_cleanup_item(key, (definition, config)) for key in keys]
         outcome = self._clean_up_rows(plan, self.build_states() if shown else {})
+        if outcome.cancelled:
+            return
         removed: list[Any] = []
         for item in outcome.cleaned:
             key, _definition = item.key

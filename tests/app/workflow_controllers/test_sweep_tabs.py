@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
 from mufinder.app import workflow_table_utils
 from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
 from mufinder.app.convergence_types import sweep_point_params
+import mufinder.app.main_window as main_window_module
 from mufinder.app.main_window import MainWindow
 from mufinder.app.sweep_convergence_widget import SweepNameDialog
 from mufinder.domain.enums import JobStatus
@@ -421,7 +422,7 @@ def test_remove_sweep_removes_its_jobs_and_files_and_cancels_running_ones(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_cancel_at_the_file_question_keeps_the_sweep_with_its_kept_rows(
+def test_cancel_at_a_later_file_question_keeps_the_whole_sweep(
     main_window, tmp_path, monkeypatch, kind: str
 ) -> None:
     window = main_window
@@ -433,16 +434,18 @@ def test_cancel_at_the_file_question_keeps_the_sweep_with_its_kept_rows(
     answers = iter(["delete", None])
     monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **kwargs: next(answers))
     first = page.controller.listed_sweeps()[0]
+    status = window.statusBar().currentMessage()
 
     _menu_action(page, 0, "Remove Sweep").trigger()
 
+    # Every question is asked before anything changes: Cancel at the second keeps all.
     assert first.id in window._document.calculations
     assert _tab_names(page) == ["sweep", "Sweep 2"]
-    gone, *kept = page.finished
-    assert jobs[gone].id not in window._document.jobs
-    assert all(jobs[key].id in window._document.jobs for key in kept)
+    assert all(jobs[key].id in window._document.jobs for key in page.finished)
+    assert all((output / job.label / f"{job.label}.castep").exists() for job in jobs.values())
+    assert window.statusBar().currentMessage() == status
     _show_tab(page, 0)
-    assert _keys(page) == kept
+    assert _keys(page) == list(page.finished)
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -1135,15 +1138,30 @@ def test_a_partial_removal_of_a_hidden_sweep_keeps_its_rows_and_the_shown_ones_s
     for job in jobs.values():
         (output / job.label).mkdir(parents=True, exist_ok=True)
         (output / job.label / f"{job.label}.castep").write_text("x", encoding="utf-8")
-    answers = iter(["delete", None])
-    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **kw: next(answers))
+    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **kw: "delete_all")
+    # The first row's folder cannot be deleted, so that row stays and the sweep with it.
+    failing = output / jobs[page.finished[0]].label
+    real_delete = window._job_file_cleanup.delete_path
+
+    def _delete(path):
+        if path == failing:
+            raise OSError("busy")
+        real_delete(path)
+
+    monkeypatch.setattr(window._job_file_cleanup, "delete_path", _delete)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        main_window_module.QMessageBox,
+        "warning",
+        lambda _parent, title, *_args, **_kwargs: warnings.append(title),
+    )
     hidden = page.view._sweep_tabs.widget(0)
 
     _menu_action(page, 0, "Remove Sweep").trigger()
 
+    assert warnings == ["File cleanup failed"]
     status = page.view._STATUS_COLUMN
     assert [hidden.item(row, status).text() for row in range(hidden.rowCount())] == [
-        "completed",
         "completed",
     ]
     shown = page.view._table

@@ -284,10 +284,12 @@ confirmation says when a job is still queued or running and will be cancelled.
 When the job's directory contains files, removing the cutoff or grid also asks
 what to do with them: ``Delete files`` deletes them, ``Move files`` moves them
 into a ``removed_from_workflow`` folder, and ``Cancel`` (the default, which
-Enter and Escape choose) keeps the row and its job; for several rows it keeps
-that row and the ones after it. A row's questions are all answered before
-anything of it changes: a queued or running job is cancelled only when its
-row's removal goes ahead, and ``Cancel`` at either question leaves it running.
+Enter and Escape choose) keeps the row and its job. For several rows the
+question is asked for each row whose job has files, with ``Delete all`` and
+``Move all`` answering for every later row. Every question is answered before
+anything changes: only then are jobs cancelled, files deleted or moved and
+rows removed, and ``Cancel`` at any question leaves every row, job and file as
+it was, running jobs still running.
 If the files then cannot be deleted or moved, the row stays, with a warning,
 and its job stays cancelled.
 A row without a job, or whose job has no files, goes with no question. A folder another job also uses is not offered: the row
@@ -333,8 +335,8 @@ Right-click a tab
    named after it. ``Remove Sweep`` removes the sweep with its jobs: it asks
    first, with ``Cancel`` as the default, says how many jobs the sweep holds and
    how many are queued or running and will be cancelled, then asks what to do
-   with each job's files as a row removal does. ``Cancel`` at a file question
-   keeps the sweep with that row and the ones after it. A sweep that finds its
+   with each job's files as a row removal does, every question before anything
+   changes. ``Cancel`` at a file question keeps the whole sweep as it was. A sweep that finds its
    jobs by name, as above, is removed without its jobs, which stay in the
    project with their files. The last sweep on a page
    cannot be removed, only emptied by removing its rows. ``Delete`` and
