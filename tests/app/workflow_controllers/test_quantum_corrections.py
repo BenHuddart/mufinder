@@ -2586,4 +2586,6 @@ def test_quantum_configure_dialog_names_the_sources_it_opens_for(
     )
     opened = record_parameter_dialog_intros(monkeypatch)
     controller.run_configure_dialog(several)
-    assert opened[0].accessible_name.startswith(several.intro_text.split("\n")[0])
+    assert several.intro_full_text == several.intro_text
+    assert opened[0].accessible_name == several.intro_full_text
+    assert opened[0].tooltip == ""

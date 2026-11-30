@@ -499,7 +499,8 @@ which values that differ are marked ``mixed`` and kept unless edited. A
 Configure or Inspect dialog opened for a job table's rows starts by naming the
 rows it applies to, as the table
 names them (``Included rows: relax_1, relax_2``); for more than three rows it
-names the first three and counts the rest (``… relax_3 and 27 more``). The
+names the first three and counts the rest (``… relax_3 and 27 more``); the
+line's tooltip names them all. The
 shared parameters come first in every workflow. The keyword metadata comes
 from a CASTEP keyword catalog generated from a local or cluster CASTEP, or
 imported (see :doc:`/getting_started/castep_setup`). Workflows expand into

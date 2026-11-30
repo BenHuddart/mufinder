@@ -1320,13 +1320,13 @@ class RowTableWidget(QWidget):
                 common["kpoint_mp_grid"] = suggested_grid
         return common
 
-    def _dialog_intro_text(self, row_ids: tuple[int, ...]) -> str:
+    def _dialog_intro_text(self, row_ids: tuple[int, ...], *, every: bool = False) -> str:
         labels = [
             self._row_display_label(location[1], table=location[0])
             for row_id in row_ids
             if (location := self._row_location_for_id(row_id)) is not None
         ]
-        names = included_rows_text(self._DIALOG_ROW_NOUN, labels)
+        names = included_rows_text(self._DIALOG_ROW_NOUN, labels, every=every)
         return "\n".join(part for part in (names, self._DIALOG_INTRO) if part)
 
     def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
@@ -1344,6 +1344,7 @@ class RowTableWidget(QWidget):
                 locked_values=self._dialog_locked_values(row_ids),
                 read_only=self._row_parameters_locked(row_ids),
                 intro_text=self._dialog_intro_text(row_ids),
+                intro_full_text=self._dialog_intro_text(row_ids, every=True),
                 species_options=self._parameter_species_options,
             ),
             parent=self,

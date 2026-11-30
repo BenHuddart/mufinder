@@ -1425,7 +1425,8 @@ def test_neb_dialog_names_the_paths_it_opens_for(
     )
     opened = record_parameter_dialog_intros(monkeypatch)
     controller.configure_paths(["source-key", "source-key-2"])
-    assert several.intro_text in opened[0].accessible_name
+    assert several.intro_full_text == several.intro_text
+    assert opened[0].accessible_name == several.intro_full_text
 
 
 def test_neb_dialog_names_a_finished_path_without_its_sites_as_the_table_does(

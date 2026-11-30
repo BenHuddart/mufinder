@@ -2829,9 +2829,12 @@ uses for its rows (``rows``, ``cutoffs``, ``grids``, ``UEP source jobs``,
 muon relaxation, Hyperfine Coupling or Quantum Corrections row adds its charge
 state in brackets (``siteA (positive muon)``). Past the third name the rest are
 counted (``Included rows: a, b, c and 27 more``). A workflow's own note follows
-on the next line. The line is plain text, so a name shows as typed and its
-accessible name carries the same names; it wraps at the dialog's width and
-never widens the dialog. The row widgets, the sweep widgets and the source
+on the next line. When the line is cut short, its tooltip and accessible name
+name every row (``included_rows_text(..., every=True)``, passed as
+``intro_full_text``); otherwise the accessible name is the line itself. The
+line is plain text, so a name shows as typed. It wraps at the dialog's width
+and never widens the dialog: it wraps between words first, and breaks inside a
+name only when that name is wider than a whole line. The row widgets, the sweep widgets and the source
 tables' Configure requests all build it there. The Continue Relaxation dialog
 keeps its own note instead.
 

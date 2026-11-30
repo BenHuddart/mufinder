@@ -1931,6 +1931,7 @@ class SweepConvergenceWidget(QWidget):
             )
         )
         named = in_table + sorted(key for key in keys if key not in in_table)
+        names = [self._CODEC.describe(key) for key in named]
         result = run_row_parameter_dialog(
             RowParameterRequest(
                 specs=self._specs,
@@ -1942,9 +1943,8 @@ class SweepConvergenceWidget(QWidget):
                 sanitize=self._sanitize,
                 locked_values=self._shared_locked_values(),
                 read_only=self._parameters_locked(keys),
-                intro_text=included_rows_text(
-                    self._DIALOG_ROW_NOUN, [self._CODEC.describe(key) for key in named]
-                ),
+                intro_text=included_rows_text(self._DIALOG_ROW_NOUN, names),
+                intro_full_text=included_rows_text(self._DIALOG_ROW_NOUN, names, every=True),
                 species_options=self._parameter_species_options,
             ),
             parent=self,

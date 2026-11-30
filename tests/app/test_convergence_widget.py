@@ -31,7 +31,11 @@ from tests.support.qt import (
     select_table_rows,
 )
 from tests.support.job_tables import table_row_control
-from tests.support.parameter_dialogs import check_dialog_names_rows, record_parameter_dialog_intros
+from tests.support.parameter_dialogs import (
+    DialogIntro,
+    check_dialog_names_rows,
+    record_parameter_dialog_intros,
+)
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -2474,8 +2478,9 @@ def test_sweep_parameter_dialog_counts_rows_past_the_third(
     select_table_rows(widget._table, range(5))
     QTest.mouseClick(widget._batch_configure_button, Qt.MouseButton.LeftButton)
 
-    assert [intro.text for intro in opened] == [
-        "Included cutoffs: 300 eV, 360 eV, 420 eV and 2 more"
+    every = "Included cutoffs: 300 eV, 360 eV, 420 eV, 480 eV, 540 eV"
+    assert opened == [
+        DialogIntro("Included cutoffs: 300 eV, 360 eV, 420 eV and 2 more", every, every)
     ]
     widget.close()
 

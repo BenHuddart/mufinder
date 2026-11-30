@@ -266,18 +266,61 @@ class _WrappedRowDelegate(QStyledItemDelegate):
 _ROW_PADDING = 6
 
 
-#: A run of characters with no space in it this long may wrap between any two of them.
-_LONG_WORD_CHARACTERS = 24
+class _IntroLabel(QLabel):
+    """The dialog's opening lines: plain text that wraps between words first.
 
-
-def _breakable(text: str) -> str:
-    """Return ``text`` with a zero-width space between the characters of each long word.
-
-    A word-wrapped label breaks only at spaces, so a row name with none would run
-    past the dialog's edge; the zero-width spaces let it wrap without showing.
+    A word-wrapped label breaks only at spaces, so a word wider than the whole
+    line (a long row name with no space in it) would run past the dialog's edge.
+    Such a word alone gets zero-width spaces between its characters, so it wraps
+    inside itself; every word that fits on a line keeps whole and moves to the
+    next line instead. The line never sets the dialog's width.
     """
 
-    return re.sub(rf"\S{{{_LONG_WORD_CHARACTERS},}}", lambda word: "​".join(word.group(0)), text)
+    def __init__(self, text: str, parent: QWidget) -> None:
+        super().__init__(parent)
+        self._typed = text
+        # Row names are shown as typed: a name with markup in it stays text.
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        self.setText(text)
+        self.setAccessibleName(text)
+
+    def _text_width(self, width: int) -> int:
+        margins = self.contentsMargins()
+        return max(1, width - margins.left() - margins.right() - 2 * self.margin())
+
+    def _fitted(self, width: int) -> str:
+        """Return the text with break points inside each word wider than ``width``."""
+
+        metrics = self.fontMetrics()
+        room = self._text_width(width)
+        return re.sub(
+            r"\S+",
+            lambda word: (
+                "​".join(word.group(0))
+                if metrics.horizontalAdvance(word.group(0)) > room
+                else word.group(0)
+            ),
+            self._typed,
+        )
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt API naming.
+        margins = self.contentsMargins()
+        bounds = self.fontMetrics().boundingRect(
+            QRect(0, 0, self._text_width(width), 1_000_000),
+            int(Qt.TextFlag.TextWordWrap),
+            self._fitted(width),
+        )
+        return bounds.height() + margins.top() + margins.bottom() + 2 * self.margin()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        fitted = self._fitted(event.size().width())
+        if fitted != self.text():
+            self.setText(fitted)
+        super().resizeEvent(event)
 
 
 def _tab_stops_in(widget: QWidget) -> list[QWidget]:
@@ -313,6 +356,7 @@ class ParameterDialog(QDialog):
         workflow_stage: str,
         locked_values: dict[str, str] | None = None,
         intro_text: str | None = None,
+        intro_full_text: str | None = None,
         read_only: bool = False,
         editable_names: Iterable[str] | None = None,
         species_options: Sequence[str] = (),
@@ -327,7 +371,9 @@ class ParameterDialog(QDialog):
         ``values`` (with ``preferred_exclusive``), ``advanced_names`` and
         ``mixed_names`` are applied as :meth:`set_values`,
         :meth:`set_advanced_names` and :meth:`set_mixed_names` apply them, in
-        that order, and the rows are then built once. Each exclusive group's
+        that order, and the rows are then built once. ``intro_full_text`` is
+        ``intro_text`` with every row named (see :meth:`set_intro_full_text`).
+        Each exclusive group's
         choice therefore comes from the seed alone, never from the defaults of
         editors built along the way.
         """
@@ -396,19 +442,14 @@ class ParameterDialog(QDialog):
             self._catalog_notice.setObjectName("catalogFallbackNotice")
             root.addWidget(self._catalog_notice)
 
+        self._intro_text = intro_text or ""
+        self._intro_label: _IntroLabel | None = None
         if intro_text:
-            self._intro_label = QLabel(_breakable(intro_text), self)
-            # Row names are shown as typed: a name with markup in it stays text.
-            self._intro_label.setTextFormat(Qt.TextFormat.PlainText)
-            self._intro_label.setAccessibleName(intro_text)
-            self._intro_label.setWordWrap(True)
-            # The line wraps at the dialog's width and never sets it: a row name
-            # with no space in it would otherwise widen the dialog to fit.
-            intro_policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            intro_policy.setHeightForWidth(True)
-            self._intro_label.setSizePolicy(intro_policy)
+            self._intro_label = _IntroLabel(intro_text, self)
             self._intro_label.setObjectName("parameterDialogIntro")
             root.addWidget(self._intro_label)
+            if intro_full_text is not None:
+                self.set_intro_full_text(intro_full_text)
 
         self._mixed_notice = QLabel(
             "Parameters marked 'mixed' differ between the selected rows. Each row keeps its "
@@ -553,6 +594,19 @@ class ParameterDialog(QDialog):
         self._mixed_names = {str(name) for name in names if str(name) in self._specs_by_name}
         self._mixed_notice.setVisible(bool(self._mixed_names))
         self._rebuild_rows()
+
+    def set_intro_full_text(self, text: str) -> None:
+        """Give the opening lines, when cut short, ``text`` in full.
+
+        ``text`` is the intro with every row named. It becomes the line's
+        accessible name and, when it says more than the line shows, its tooltip.
+        """
+
+        label = self._intro_label
+        if label is None or not text:
+            return
+        label.setAccessibleName(text)
+        label.setToolTip(text if text != self._intro_text else "")
 
     def untouched_mixed_names(self) -> set[str]:
         """Return the mixed parameters the user left alone.

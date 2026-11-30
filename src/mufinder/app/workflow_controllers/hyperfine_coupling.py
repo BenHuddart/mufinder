@@ -339,6 +339,11 @@ class HyperfineCouplingController(CompletedRowEditsController):
             if read_only
             else ""
         )
+        names = self.site_names(candidates)
+        details = (
+            "\nEach runs as one spin-polarised TASK : MAGRES job with MAGRES_TASK : HYPERFINE."
+            + (f"\n\n{locked_reason}" if locked_reason else "")
+        )
         return SourceConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
@@ -348,11 +353,8 @@ class HyperfineCouplingController(CompletedRowEditsController):
                 if read_only
                 else "Configure Hyperfine Coupling Parameters"
             ),
-            intro_text=(
-                included_rows_text("sources", self.site_names(candidates)) + "\n"
-                "Each runs as one spin-polarised TASK : MAGRES job with MAGRES_TASK : HYPERFINE."
-                + (f"\n\n{locked_reason}" if locked_reason else "")
-            ),
+            intro_text=included_rows_text("sources", names) + details,
+            intro_full_text=included_rows_text("sources", names, every=True) + details,
             read_only=read_only,
             num_farms=1,
             species_options=merge_species_options(candidate.structure for candidate in candidates),

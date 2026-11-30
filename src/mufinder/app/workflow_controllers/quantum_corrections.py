@@ -631,6 +631,11 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             if read_only
             else ""
         )
+        names = self.site_names(candidates)
+        details = (
+            f"\nDisplacements required for the phonon run: {3 * len(candidates[0].structure.species)}"
+            + (f"\n\n{locked_reason}" if locked_reason else "")
+        )
         return QuantumConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
@@ -640,11 +645,8 @@ class QuantumCorrectionsController(CompletedRowEditsController):
                 if read_only
                 else "Configure Quantum Corrections Parameters"
             ),
-            intro_text=(
-                included_rows_text("sources", self.site_names(candidates)) + "\n"
-                f"Displacements required for the phonon run: {3 * len(candidates[0].structure.species)}"
-                + (f"\n\n{locked_reason}" if locked_reason else "")
-            ),
+            intro_text=included_rows_text("sources", names) + details,
+            intro_full_text=included_rows_text("sources", names, every=True) + details,
             read_only=read_only,
             num_farms=_agreed(num_farms_values, default=1),
             species_options=merge_species_options(candidate.structure for candidate in candidates),

@@ -24,10 +24,14 @@ from tests.support.qt import select_table_rows
 
 @dataclass(frozen=True)
 class DialogIntro:
-    """A parameter dialog's intro line: its text and its accessible name."""
+    """A parameter dialog's intro line: its text, accessible name and tooltip.
+
+    The tooltip is empty unless the line is cut short.
+    """
 
     text: str
     accessible_name: str
+    tooltip: str = ""
 
 
 def dialog_intro(dialog: ParameterDialog) -> DialogIntro:
@@ -40,7 +44,11 @@ def dialog_intro(dialog: ParameterDialog) -> DialogIntro:
     assert label is not None, "the parameter dialog has no intro line"
     interface = QAccessible.queryAccessibleInterface(label)
     assert interface is not None
-    return DialogIntro(label.text().replace("​", ""), interface.text(QAccessible.Text.Name))
+    return DialogIntro(
+        label.text().replace("​", ""),
+        interface.text(QAccessible.Text.Name),
+        label.toolTip(),
+    )
 
 
 def record_parameter_dialog_intros(monkeypatch: pytest.MonkeyPatch) -> list[DialogIntro]:

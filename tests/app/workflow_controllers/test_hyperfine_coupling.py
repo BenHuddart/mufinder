@@ -779,3 +779,26 @@ def test_configure_dialog_tells_a_site_s_two_charge_states_apart(tmp_path: Path)
     assert request.intro_text.startswith(
         "Included sources: siteA (positive muon), siteA (muonium)\n"
     )
+
+
+def test_configure_dialog_for_many_sources_lists_them_all_in_its_tooltip(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    others = [
+        add_relaxed_muon_site(document, label=label, species=("Fe", "Fe", "H:mu"))
+        for label in ("siteB", "siteC", "siteD")
+    ]
+
+    request = controller.configure_request([key, *(str(site.id) for site in others)])
+    opened = record_parameter_dialog_intros(monkeypatch)
+    controller.run_configure_dialog(request)
+
+    every = ", ".join(f"site{letter} (positive muon)" for letter in "ABCD")
+    assert request.intro_text.startswith(
+        "Included sources: siteA (positive muon), siteB (positive muon), "
+        "siteC (positive muon) and 1 more\n"
+    )
+    assert request.intro_full_text.startswith(f"Included sources: {every}\n")
+    assert opened[0].tooltip == request.intro_full_text
+    assert opened[0].accessible_name == request.intro_full_text

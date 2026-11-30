@@ -25,7 +25,7 @@ from mufinder.app.param_dialog import ParameterDialog
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from tests.support.keyword_catalogs import catalog_entry, refresh_from_catalog
-from tests.support.parameter_dialogs import dialog_intro
+from tests.support.parameter_dialogs import DialogIntro, dialog_intro
 from tests.support.qt import (
     buttons_left_to_right,
     open_and_take_focus,
@@ -2170,4 +2170,35 @@ def test_a_long_row_name_wraps_inside_the_dialog_rather_than_being_cut(qapp) -> 
 
     assert label.heightForWidth(300) > 4 * label.fontMetrics().height()
     assert dialog_intro(dialog).accessible_name == intro
+    dialog.close()
+
+
+def test_the_intro_line_wraps_between_names_before_inside_one(qapp) -> None:
+    name = "relax_{}_variable_cell_with_a_tight_force_tolerance"
+    intro = "Included rows: " + ", ".join(name.format(n) for n in ("02", "03", "04"))
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    dialog.resize(900, 700)
+    dialog.show()
+    QApplication.processEvents()
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+
+    assert label.fontMetrics().horizontalAdvance(intro) > label.width()
+    assert "​" not in label.text()
+    assert label.height() >= 2 * label.fontMetrics().height()
+    dialog.close()
+
+
+def test_a_cut_short_intro_line_gives_every_name_in_its_tooltip(qapp) -> None:
+    shown = "Included rows: a, b, c and 2 more\nA note."
+    every = "Included rows: a, b, c, d, e\nA note."
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text=shown,
+        intro_full_text=every,
+    )
+
+    assert dialog_intro(dialog) == DialogIntro(shown, every, every)
     dialog.close()

@@ -236,6 +236,15 @@ def test_included_rows_text_names_three_rows_and_counts_the_rest(names, expected
     assert included_rows_text("rows", names) == expected
 
 
+def test_included_rows_text_names_every_row_when_asked() -> None:
+    names = [f"row_{n}" for n in range(5)]
+
+    assert included_rows_text("rows", names, every=True) == (
+        "Included rows: row_0, row_1, row_2, row_3, row_4"
+    )
+    assert included_rows_text("rows", [], every=True) == ""
+
+
 def test_the_row_parameter_dialog_reads_out_the_rows_it_names(qapp, monkeypatch) -> None:
     opened = record_parameter_dialog_intros(monkeypatch)
 

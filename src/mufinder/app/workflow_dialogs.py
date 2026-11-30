@@ -33,21 +33,23 @@ RowKeyT = TypeVar("RowKeyT", bound=Hashable)
 INCLUDED_ROWS_NAMED = 3
 
 
-def included_rows_text(noun: str, names: Sequence[str]) -> str:
+def included_rows_text(noun: str, names: Sequence[str], *, every: bool = False) -> str:
     """Return the line a parameter dialog opens with, naming the rows it applies to.
 
     ``noun`` is what the page calls its rows, in the plural (``"rows"``,
     ``"cutoffs"``, ``"sources"``), and ``names`` names them as the table does:
     ``Included rows: relax_1, relax_2``. Past the third name the rest are
-    counted: ``Included rows: relax_1, relax_2, relax_3 and 27 more``. With no
-    names there is no line (``""``). Every Configure or Inspect dialog opened
+    counted: ``Included rows: relax_1, relax_2, relax_3 and 27 more``. With
+    ``every`` it names them all, for the line's tooltip and accessible name. With
+    no names there is no line (``""``). Every Configure or Inspect dialog opened
     from a job table's rows starts with this line.
     """
 
     if not names:
         return ""
-    shown = ", ".join(names[:INCLUDED_ROWS_NAMED])
-    hidden = len(names) - INCLUDED_ROWS_NAMED
+    named = len(names) if every else INCLUDED_ROWS_NAMED
+    shown = ", ".join(names[:named])
+    hidden = len(names) - named
     return f"Included {noun}: {shown}" + (f" and {hidden} more" if hidden > 0 else "")
 
 
@@ -80,7 +82,8 @@ class RowParameterRequest(Generic[RowKeyT]):
     effective parameters and its shown advanced names; ``values`` is the dialog
     seed (the parameters the rows share, plus any widget-specific pre-fill).
     ``subject`` names the dialog: the title reads ``Configure <subject>``, or
-    ``Inspect <subject>`` when ``read_only`` is set.
+    ``Inspect <subject>`` when ``read_only`` is set. ``intro_full_text`` is
+    ``intro_text`` with every row named, when that is cut short.
     """
 
     specs: Sequence[KeywordSpec]
@@ -93,6 +96,7 @@ class RowParameterRequest(Generic[RowKeyT]):
     locked_values: Mapping[str, str] = field(default_factory=dict)
     read_only: bool = False
     intro_text: str | None = None
+    intro_full_text: str | None = None
     species_options: Sequence[str] = ()
 
 
@@ -145,6 +149,8 @@ def run_row_parameter_dialog(
         dialog.setWindowTitle(
             f"{'Inspect' if request.read_only else 'Configure'} {request.subject}"
         )
+        if request.intro_full_text not in (None, request.intro_text):
+            dialog.set_intro_full_text(request.intro_full_text)
         if dialog.exec() != QDialog.DialogCode.Accepted or request.read_only:
             return None
         values = request.sanitize(dialog.collect_values())
@@ -176,7 +182,8 @@ class SourceConfigureRequest:
     parameters, in the same order; ``advanced_names`` is every advanced name
     any of them shows. The dialog opens on the values the rows share and marks
     the rest as mixed. ``num_farms`` is the farm count every row agrees on, else
-    1.
+    1. ``intro_full_text`` is ``intro_text`` with every row named, for the line's
+    tooltip and accessible name.
     """
 
     keys: tuple[str, ...]
@@ -187,6 +194,7 @@ class SourceConfigureRequest:
     read_only: bool
     num_farms: int
     species_options: tuple[str, ...]
+    intro_full_text: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -233,6 +241,8 @@ def run_source_configure_dialog(
     )
     try:
         dialog.setWindowTitle(request.title)
+        if request.intro_full_text not in (None, request.intro_text):
+            dialog.set_intro_full_text(request.intro_full_text)
         opening_values = dict(dialog.collect_values())
         if dialog.exec() != QDialog.DialogCode.Accepted or request.read_only:
             return None

@@ -1001,18 +1001,17 @@ class EnergyBarriersController(WorkflowJobController):
         sources = energy_barrier_neb_sources_by_job_id(document, self.definitions())
         for key, band in self._completed_bands().items():
             hop_names.setdefault(key, _band_hop_name(document, band, sources.get(band.job.id)))
+        paths = [
+            _hop_heading(document, candidate, hop_names.get(candidate.key))
+            for candidate in candidates
+        ]
         return SourceConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
             advanced_names=frozenset(advanced_names),
             title="Inspect NEB Parameters" if read_only else "Configure NEB Parameters",
-            intro_text=included_rows_text(
-                "paths",
-                [
-                    _hop_heading(document, candidate, hop_names.get(candidate.key))
-                    for candidate in candidates
-                ],
-            ),
+            intro_text=included_rows_text("paths", paths),
+            intro_full_text=included_rows_text("paths", paths, every=True),
             read_only=read_only,
             num_farms=(
                 num_farms_values[0]

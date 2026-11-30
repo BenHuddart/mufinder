@@ -50,7 +50,11 @@ from mufinder.services.structure_export import (
     RelaxedStructureExport,
 )
 from mufinder.persistence.codec import to_jsonable
-from tests.support.parameter_dialogs import check_dialog_names_rows, record_parameter_dialog_intros
+from tests.support.parameter_dialogs import (
+    DialogIntro,
+    check_dialog_names_rows,
+    record_parameter_dialog_intros,
+)
 from tests.support.qt import (
     answer_next_message_box,
     open_and_take_focus,
@@ -2368,7 +2372,8 @@ def test_relaxation_parameter_dialog_counts_rows_past_the_third(qapp, monkeypatc
     select_table_rows(widget._table, range(5))
     QTest.mouseClick(widget._batch_configure_button, Qt.MouseButton.LeftButton)
 
-    assert [intro.text for intro in opened] == [
-        "Included rows: relax_1, relax_2, relax_3 and 2 more"
+    every = "Included rows: relax_1, relax_2, relax_3, relax_4, relax_5"
+    assert opened == [
+        DialogIntro("Included rows: relax_1, relax_2, relax_3 and 2 more", every, every)
     ]
     widget.close()
