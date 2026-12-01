@@ -673,8 +673,10 @@ defined by two of these modules, and a pinned count may only fall.
        Jobs created on acceptance), the active-host guard on a submission's
        structures and sites (``confirm_active_host``), the one-line reason a
        source Configure dialog opens read-only
-       (``locked_configuration_reason``), derived-structure upsert and
-       row-parameter mirroring.
+       (``locked_configuration_reason``), derived-structure upsert,
+       row-parameter mirroring, and the one procedure for removing a page's
+       rows with their jobs and files (``remove_keys``; see Row removal): a
+       page supplies the facts through its hooks, never its own procedure.
    * - ``mufinder.app.workflow_controllers.completed_row_edits``
      - Running a completed source row again with other parameters
        (``CompletedRowEditsController``): Configure on a completed row whose
@@ -2132,18 +2134,18 @@ Controller summary
        definitions no list names (``row_definitions``): another listed sweep's
        job never lends its folder to a new job.
 
-       ``SweepConvergenceController.remove_keys`` removes the rows the page's
-       removal signal names, the same way on both pages: each row becomes a
-       clean-up item (``removal_cleanup_item``: the key's job, its folder
-       ``<definition output>/<job label>``), and
+       The page's removal signal calls the base's ``remove_keys`` (see Row
+       removal), the same way on both pages: each row becomes a clean-up item
+       (``removal_items``, through ``removal_cleanup_item``: the key's job,
+       its folder ``<definition output>/<job label>``), and
        ``job_file_cleanup`` deletes the job's records and asks, through the
        ``prompt_job_file_disposition`` dep, what to do with the folder's
        files. The page itself cancels nothing: a row's queued or running job
        is cancelled through the ``cancel_jobs`` dep only once that row's
        removal is going ahead (``JobFileCleanup.execute``'s ``before_going``
        hook), so Cancel at either question leaves it running. A row whose
-       clean-up went leaves the page and the sweep on show through the
-       ``remove_key_from_definition`` hook: the cutoff sweep drops the cutoff
+       clean-up went leaves the page and the sweep on show
+       (``drop_removed_rows``) through the ``remove_key_from_definition`` hook: the cutoff sweep drops the cutoff
        with ``remove_cutoff_from_definition`` and the k-point sweep drops the
        grid with ``remove_grid_keys_from_definition``; both keep the
        definition, so an emptied sweep stays as an empty tab. A sweep written
@@ -2164,7 +2166,9 @@ Controller summary
        never takes its folder. The
        ``row_noun`` and ``removed_entry_noun`` attributes word the file
        question, the failure warning and the status reported through the
-       ``report_cleanup_outcome`` dep. No ``build_result``: the convergence metrics come from the primary
+       ``report_cleanup_outcome`` dep, and ``removal_status`` adds the jobs a
+       removal left. ``remove_sweep`` cleans up a sweep's rows through the
+       same ``clean_up_removed_rows`` step. No ``build_result``: the convergence metrics come from the primary
        ``.castep`` parse.
 
        ``SweepConvergenceController`` also owns the Examine button and the
@@ -2474,6 +2478,43 @@ then failed, stopped or cancelled, then defined for the sweeps and UEP
 above a failed one (``relaxation_mapping_job_priority``). A target with no
 candidate is left untouched.
 
+Row removal
+~~~~~~~~~~~
+
+``WorkflowJobController.remove_keys(keys)`` is the one procedure for removing a
+page's rows with their jobs. The page has confirmed the removal. Its steps, in
+order:
+
+1. one clean-up item per row, in the order given (``removal_items``);
+2. every file question, before anything changes, through
+   ``clean_up_removed_rows``: each row whose folder holds files asks what to do
+   with them (``Delete all`` / ``Move all`` when several rows go), worded with
+   ``row_noun`` and ``removed_row_name``; ``Cancel`` at any of them keeps every
+   row, its jobs (still queued or running) and its files;
+3. row by row, through ``JobFileCleanup.execute`` (``stop_on_error=False``):
+   the row's queued or running jobs are cancelled (its ``before_going`` hook),
+   then its files are deleted or moved and its jobs' records deleted; a row
+   whose files cannot be updated is warned about and stays, and the others
+   still go;
+4. the status message (``removal_status``, read while the rows still show
+   their jobs), the rows leave the page and its definitions
+   (``drop_removed_rows``), the Job Dashboard and the page refresh, and the
+   status bar reports the outcome.
+
+Without a project the rows just leave the page. The window handles come from
+the controller's ``removal_deps`` (``RowRemovalDeps``:
+``prompt_job_file_disposition``, ``cancel_jobs``, ``show_warning``,
+``refresh_jobs_table``, ``report_cleanup_outcome``).
+
+A page supplies facts, never the procedure: ``removal_items(keys)`` returns a
+``JobCleanupItem`` per row, whose ``jobs`` are the jobs that go with it (an
+item with no jobs is a row whose job stays) and whose ``key`` is the page's
+handle on the row; ``removed_row_name``, ``removal_status`` and
+``drop_removed_rows`` name, count and drop the rows, the last by default
+through ``remove_rows`` with each item's key as the row's label;
+``row_noun`` and ``removed_entry_noun`` word the question, the warning and
+the status. The convergence sweeps remove their rows this way.
+
 Removing rows is ``remove_rows(labels)`` on the controller, after the window
 has confirmed the removal and cleaned up the rows' jobs: the controller lists
 them (``jobs_for_removed_rows``; ``jobs_for_removed_sources`` on energy
@@ -2484,9 +2525,8 @@ asks what to do with each job's files and reports a failure.
 the matching keys of the named mappings, then ``remove_definition_if_no_rows``
 deletes a definition whose ``rows`` list is empty and clears the workflow's
 ``active_key`` when it names it. ``remove_rows`` returns the deleted
-definitions' ids. The convergence sweeps remove rows through
-``SweepConvergenceController.remove_keys`` instead (see the controller
-summary); the energy-barrier definitions drop sources and their row settings through
+definitions' ids. The convergence sweeps remove rows through the base's
+``remove_keys`` instead (see Row removal and the controller summary); the energy-barrier definitions drop sources and their row settings through
 ``remove_source_keys_from_definition`` and are deleted with no source left,
 and the removed paths also leave the Energy Barriers form state
 (``remove_generated_sources``).
