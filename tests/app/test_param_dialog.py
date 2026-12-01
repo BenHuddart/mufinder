@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 import mufinder.app.param_dialog as param_dialog_module
 from mufinder.app.param_widgets import HubbardUParamEditor
+from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import BlockSection, ValueWithUnit
@@ -2185,7 +2186,7 @@ def test_the_intro_line_wraps_between_names_before_inside_one(qapp) -> None:
     label = dialog.findChild(QLabel, "parameterDialogIntro")
 
     assert label.fontMetrics().horizontalAdvance(intro) > label.width()
-    assert "​" not in label.text()
+    assert ZERO_WIDTH_SPACE not in label.text()
     assert label.height() >= 2 * label.fontMetrics().height()
     dialog.close()
 

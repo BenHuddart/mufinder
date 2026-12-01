@@ -295,9 +295,10 @@ defined by two of these modules, and a pinned count may only fall.
      - Owns
    * - ``mufinder.app.eliding_label``
      - The single-line label that elides instead of widening its parent
-       (``ElidingLabel``, at the end or, for a path, in the middle) and the
+       (``ElidingLabel``, at the end or, for a path, in the middle), the
        combo box whose current text elides instead
-       of clipping (``ElidingComboBox``)
+       of clipping (``ElidingComboBox``), and the break points that let a
+       word-wrapped label wrap a word too long for its line (``breakable``)
    * - ``mufinder.app.workflow_table_utils``
      - Workflow row tables (``create_workflow_table``,
        ``set_workflow_table_item``, ``fill_workflow_table`` for a table of

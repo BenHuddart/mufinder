@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from html import escape
-import re
 from typing import Any, Iterable
 
 from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, QTimer
@@ -35,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.eliding_label import breakable
 from mufinder.app.help_dialog import ParameterHelpDialog
 from mufinder.app.param_widgets import ParamEditorBase, create_param_editor
 from mufinder.castep_io.gui_metadata import (
@@ -298,15 +298,7 @@ class _IntroLabel(QLabel):
 
         metrics = self.fontMetrics()
         room = self._text_width(width)
-        return re.sub(
-            r"\S+",
-            lambda word: (
-                "​".join(word.group(0))
-                if metrics.horizontalAdvance(word.group(0)) > room
-                else word.group(0)
-            ),
-            self._typed,
-        )
+        return breakable(self._typed, lambda word: metrics.horizontalAdvance(word) <= room)
 
     def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt API naming.
         margins = self.contentsMargins()

@@ -18,6 +18,7 @@ from PySide6.QtGui import QAccessible, QTextDocumentFragment
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLabel, QTableWidget
 
+from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
 from tests.support.qt import select_table_rows
 
@@ -46,7 +47,7 @@ def dialog_intro(dialog: ParameterDialog) -> DialogIntro:
     assert interface is not None
     tooltip = QTextDocumentFragment.fromHtml(label.toolTip()).toPlainText()
     return DialogIntro(
-        label.text().replace("​", ""),
+        label.text().replace(ZERO_WIDTH_SPACE, ""),
         interface.text(QAccessible.Text.Name),
         tooltip.strip("\n"),
     )

@@ -1,6 +1,9 @@
-"""A single-line label and a combo box that elide instead of clipping or widening."""
+"""Labels and a combo box that elide or wrap instead of clipping or widening."""
 
 from __future__ import annotations
+
+from collections.abc import Callable
+import re
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QPainter
@@ -12,6 +15,26 @@ from PySide6.QtWidgets import (
     QStylePainter,
     QWidget,
 )
+
+#: A point where a line may break, drawn as nothing.
+ZERO_WIDTH_SPACE = "\u200b"
+
+
+def breakable(text: str, fits: Callable[[str], bool]) -> str:
+    """Return ``text`` with break points inside each word that ``fits`` rejects.
+
+    A word-wrapped label breaks a line only between words, so a word too long
+    for one line runs past the label's edge. Each word for which ``fits`` is
+    false gets a :data:`ZERO_WIDTH_SPACE` between its characters, so it wraps
+    inside itself; every other word stays whole and moves to the next line
+    instead. The spacing between words is kept as it is.
+    """
+
+    return re.sub(
+        r"\S+",
+        lambda word: word.group(0) if fits(word.group(0)) else ZERO_WIDTH_SPACE.join(word.group(0)),
+        text,
+    )
 
 
 class ElidingLabel(QLabel):
