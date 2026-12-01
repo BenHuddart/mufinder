@@ -52,8 +52,6 @@ class LabelledRowController(WorkflowJobController):
     removed_entry_noun = ("relaxation", "relaxations")
     #: The ``ui_state`` key the page's form is saved under.
     form_state_key: str = ""
-    #: The status shown when the save after a removal fails.
-    removal_autosave_failure: str = "Rows were removed, but autosave failed."
     _view: LabelledRowView
 
     def removed_row_label(self, key: str) -> str:
@@ -128,11 +126,6 @@ class LabelledRowController(WorkflowJobController):
         self.remove_labels_from_form_state(keys)
         self._view.remove_rows_for_keys(keys)
         return False
-
-    def autosave_after_removal(self) -> None:
-        """Save the project, saying so when the save fails."""
-
-        self._context.persist_ui_state(failure_message=self.removal_autosave_failure)
 
     def remove_labels_from_form_state(self, labels: Collection[str]) -> None:
         """Drop the rows ``labels`` name from the form saved in ``ui_state``.

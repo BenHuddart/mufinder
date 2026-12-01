@@ -6,6 +6,8 @@ materialization, ``NUM_FARMS`` rendering and ``validate_artifacts``.
 
 from __future__ import annotations
 
+import dataclasses
+
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -595,6 +597,13 @@ def test_energy_barriers_path_that_keeps_one_of_its_jobs_stays_and_the_project_i
         delete_path(path)
 
     monkeypatch.setattr(cleanup, "delete_path", fail_on_neb)
+    service.save_project(document)
+
+    def save(**_kwargs) -> None:
+        persisted.append("persist")
+        service.save_project(document)
+
+    controller._context = dataclasses.replace(controller._context, persist_ui_state=save)
 
     controller.remove_keys(["source-key"])
 
@@ -602,9 +611,15 @@ def test_energy_barriers_path_that_keeps_one_of_its_jobs_stays_and_the_project_i
     assert jobs["source-key"].id in document.jobs
     assert legacy_job.id not in document.jobs
     assert "source-key" in [candidate.key for candidate in controller.neb_candidates()]
-    # The job that went is gone from disk: the saved project must not bring it back.
-    assert persisted == ["persist"]
     assert window.cleanup_reports == ["Removed no energy-barrier paths"]
+    # The job that went is gone from disk: the saved project does not bring it back.
+    assert persisted == ["persist"]
+    reopened = service.load_project(document.project_root)
+    assert legacy_job.id not in reopened.jobs
+    assert jobs["source-key"].id in reopened.jobs
+    assert "source-key" in [
+        source["key"] for source in reopened.ui_state["energy_barriers_form"]["generated_sources"]
+    ]
 
 
 def test_energy_barriers_path_removal_without_a_job_just_drops_the_path(tmp_path: Path) -> None:

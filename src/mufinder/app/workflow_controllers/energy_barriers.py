@@ -253,6 +253,7 @@ class EnergyBarriersController(WorkflowJobController):
     )
     row_noun = "path"
     removed_entry_noun = ("energy-barrier path", "energy-barrier paths")
+    removal_autosave_failure = "Energy Barriers paths were removed, but autosave failed."
 
     def __init__(
         self,
@@ -820,18 +821,13 @@ class EnergyBarriersController(WorkflowJobController):
     def rows_kept_partly(self, cleaned: Sequence[JobCleanupItem]) -> None:
         """Save: a path that stays lost the jobs of ``cleaned``, which are gone from disk."""
 
-        self._save_after_removal()
+        self.autosave_after_removal()
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the paths ``removed`` from the form state and every definition, then save."""
 
         self.remove_rows(removed_row_keys(removed))
-        self._save_after_removal()
-
-    def _save_after_removal(self) -> None:
-        self._context.persist_ui_state(
-            failure_message="Energy Barriers paths were removed, but autosave failed."
-        )
+        self.autosave_after_removal()
 
     # --- configuration ---
 

@@ -574,7 +574,10 @@ defined by two of these modules, and a pinned count may only fall.
        table widgets), and the source-keyed table base that quantum
        corrections, hyperfine coupling and energy barriers subclass
        (``SourceTableWidget``, and ``RelaxedSiteSourceTableWidget`` for the two
-       whose sources are relaxed muon sites; see Source table widgets).
+       whose sources are relaxed muon sites; see Source table widgets). Also
+       the confirmation of a removal through a controller (``RowRemover``),
+       which counts the jobs it cancels (``confirm_removal_with_jobs``), for
+       the row table and the Energy Barriers path table.
    * - ``mufinder.app.sweep_convergence_widget``
      - The sweep-keyed widget base that the cutoff and k-point convergence
        widgets subclass (``SweepConvergenceWidget``; see Sweep convergence
@@ -2546,7 +2549,8 @@ item with no jobs is a row whose job stays) and whose ``key`` is the page's
 handle on the row; ``removed_row_name``, ``removal_status`` and
 ``drop_removed_rows`` name, count and drop the rows; ``rows_kept_partly``
 deals with a row that stays although some of its jobs went (one of its other
-items failed); ``row_noun`` and ``removed_entry_noun`` word the question, the
+items failed), and ``autosave_after_removal`` saves the project with
+``removal_autosave_failure`` as the status when the save fails; ``row_noun`` and ``removed_entry_noun`` word the question, the
 warning and the status. ``row_removal_items(keys, row_jobs, row_name=...)``
 builds the items of rows with string keys from each row's jobs and the folders
 their moved files go under: one item per job, a job two rows share with the

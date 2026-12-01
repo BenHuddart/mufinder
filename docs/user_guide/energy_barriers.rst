@@ -70,7 +70,8 @@ Running the workflow
    ``Cancel`` at any question leaves the table as it was, selection included,
    running jobs still running. A path whose files cannot be deleted or moved
    stays with a warning, and the other paths still go. After a removal the
-   table has the keyboard focus, on the path below the removed ones.
+   table has the keyboard focus, on the path that took the place of the first
+   path removed.
 6. **Configure the NEB jobs.** Select the paths and click ``Configure…`` (see
    `Configuration UI`_).
 7. **Run them.** Click ``Run All Locally`` or ``Run All on Cluster``; the

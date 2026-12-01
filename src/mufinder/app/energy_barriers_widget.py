@@ -1135,11 +1135,15 @@ class EnergyBarriersWidget(SourceTableWidget):
         """Remove the selected paths after confirming, then put the focus on the table."""
 
         remover = self._row_remover
-        keys = self.selected_source_keys()
+        table = self._sources_table
+        selected_rows = sorted(
+            row
+            for row in {index.row() for index in table.selectedIndexes()}
+            if 0 <= row < len(self._source_rows)
+        )
+        keys = [self._source_rows[row].key for row in selected_rows]
         if remover is None or not keys:
             return
-        table = self._sources_table
-        selected_rows = sorted({index.row() for index in table.selectedIndexes()})
         if not confirm_removal_with_jobs(
             self,
             len(keys),
@@ -1151,7 +1155,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         remover.remove_keys(keys)
         remaining = {row.key for row in self._source_rows}
         # The first path that went: a path whose files could not be updated stays.
-        gone = [row for row, key in zip(selected_rows, keys, strict=False) if key not in remaining]
+        gone = [row for row, key in zip(selected_rows, keys, strict=True) if key not in remaining]
         if gone:
             focus_table_after_removal(table, gone[0])
 

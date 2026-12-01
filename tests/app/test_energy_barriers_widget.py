@@ -33,6 +33,7 @@ from mufinder.castep_io.ts_parser import parse_transition_state_file
 from mufinder.science.energy_barriers import band_distances_ang
 from mufinder.services.tabular_export import ExportProvenance
 from tests.support.controllers import StubRowRemover
+from tests.support.qt import open_and_take_focus
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -177,7 +178,7 @@ def test_energy_barriers_widget_delete_keys_remove_the_selected_path_after_confi
     widget.set_sources([_path_row("path-a"), _path_row("path-b")])
     removed = _remove_through_controller(widget)
 
-    widget.show()
+    open_and_take_focus(widget)
     widget._sources_table.selectRow(0)
     widget._batch_configure_button.setFocus()
     qapp.processEvents()
@@ -226,7 +227,7 @@ def test_energy_barriers_widget_focuses_the_row_after_the_first_path_that_went(
         widget.set_sources([row for row in widget._source_rows if row.key != keys[1]])
 
     widget.set_row_remover(StubRowRemover(keep_the_first))
-    widget.show()
+    open_and_take_focus(widget)
     table = widget._sources_table
     selection = table.selectionModel()
     table.selectRow(0)
