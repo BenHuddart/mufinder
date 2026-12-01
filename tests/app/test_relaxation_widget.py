@@ -602,7 +602,8 @@ def test_a_row_remover_drops_only_the_rows_it_removes(qapp) -> None:
         asked.append(list(keys))
         widget.remove_rows_for_keys(keys[:1])
 
-    widget.set_row_remover(StubRowRemover(remove_first_only))
+    remover = StubRowRemover(remove_first_only)
+    widget.set_row_remover(remover)
     announced: list[object] = []
     widget.remove_requested.connect(announced.append)
     emitted: list[dict] = []
@@ -614,6 +615,8 @@ def test_a_row_remover_drops_only_the_rows_it_removes(qapp) -> None:
     QTest.keyClick(widget._table, Qt.Key.Key_Delete)
 
     assert asked == [labels]
+    # The unlabelled row is counted among the rows being removed.
+    assert remover.alongside == [1]
     assert announced == []
     # The unlabelled row, with no job behind it, went with the first.
     assert [widget._label_at_row(row) for row in range(widget._table.rowCount())] == labels[1:]

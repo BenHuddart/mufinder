@@ -308,7 +308,8 @@ def completed_castep_result() -> CastepResult:
 class StubRowRemover:
     """A row table's row remover (a controller's) for widget tests.
 
-    ``remove`` gets each removal's keys, as ``remove_keys`` would; the
+    ``remove`` gets each removal's keys, as ``remove_keys`` would, and
+    ``alongside`` records each removal's ``rows_alongside``; the
     confirmation's cancellation count is ``cancelling(keys)`` of the keys whose
     every row goes (none by default).
     """
@@ -316,8 +317,10 @@ class StubRowRemover:
     def __init__(self, remove=lambda _keys: None, cancelling=lambda _keys: 0) -> None:
         self.remove = remove
         self.cancelling = cancelling
+        self.alongside: list[int] = []
 
-    def remove_keys(self, keys) -> None:
+    def remove_keys(self, keys, rows_alongside: int = 0) -> None:
+        self.alongside.append(rows_alongside)
         self.remove(keys)
 
     def cancelled_job_count(self, keys) -> int:
