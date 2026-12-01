@@ -616,6 +616,11 @@ def test_dashboard_has_no_more_actions_button(main_window, tmp_path, monkeypatch
     window.close()
 
 
+def test_dashboard_jobs_table_is_named_after_the_tray(main_window):
+    # A screen reader announces it as "Job Dashboard", not as an unnamed table.
+    assert main_window._job_dashboard.table.accessibleName() == "Job Dashboard"
+
+
 def test_dashboard_dismiss_button_is_an_icon_with_a_name_and_a_tooltip(main_window, tmp_path):
     window = main_window
     service = ProjectService()

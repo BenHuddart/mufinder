@@ -1089,3 +1089,291 @@ def test_save_dialogs_come_from_the_shared_helpers() -> None:
         if path not in homes and pattern.search(path.read_text(encoding="utf-8"))
     ]
     assert not offenders, f"Ask through export_dialogs.ask_save_path: {offenders}"
+
+
+#: The one home of a job table's wiring: its row menu, the keyboard's menu keys
+#: and the run buttons' enabled state (``docs/architecture.rst``, Shared workflow
+#: infrastructure).
+JOB_TABLE_WIRING_HOME = "app/workflow_table_utils.py"
+
+#: The entry points through which a page wires a job table. A module that uses one
+#: builds its tables only through ``create_workflow_table``.
+JOB_TABLE_ENTRY_POINTS = frozenset(
+    {"wire_job_table", "bind_row_context_menu", "SelectionFeedback", "standard_row_actions"}
+)
+
+#: Table classes a module could build a table from instead of ``create_workflow_table``;
+#: their subclasses in ``mufinder.app`` count too.
+TABLE_CLASSES = frozenset({"QTableWidget", "QTableView", "TabStopTable"})
+
+#: Names whose use means a module opens a menu on a table, or reads the keyboard's
+#: menu keys, itself rather than through ``bind_row_context_menu`` / ``wire_job_table``.
+#: A call of ``QMenu`` or a ``QMenu`` subclass counts as ``QMenu(``.
+SELF_WIRING_NAMES = frozenset(
+    {
+        # Row menus.
+        "customContextMenuRequested",
+        "CustomContextMenu",
+        "ActionsContextMenu",
+        "contextMenuEvent",
+        "ContextMenu",
+        "QContextMenuEvent",
+        "open_row_context_menu",
+        # The Menu key and Shift+F10.
+        "Key_Menu",
+        "Key_F10",
+        "asks_for_context_menu",
+        "KEYBOARD_MENU_ECHO",
+        "KeyboardMenuEcho",
+        "KeyboardRowMenu",
+    }
+)
+
+#: Calls that set a run button's state, which ``SelectionFeedback`` owns. A run
+#: button is a name with a ``run`` or ``submit`` word that ends in ``button``.
+RUN_BUTTON_SETTERS = frozenset({"setEnabled", "setDisabled", "setToolTip"})
+
+#: Modules that may still use the names above, with the reason. Each entry must
+#: still be needed, so the list can only shrink.
+JOB_TABLE_WIRING_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
+    "app/job_dashboard.py": (
+        frozenset(
+            {
+                "QMenu(",
+                "customContextMenuRequested",
+                "CustomContextMenu",
+                "asks_for_context_menu",
+                "KEYBOARD_MENU_ECHO",
+                "RowControlsTable(",
+            }
+        ),
+        "The Job Dashboard keeps its own menu: it lists jobs, not workflow rows, and anchors "
+        "the menu below a focused row button. It shares asks_for_context_menu and "
+        "KEYBOARD_MENU_ECHO with the job tables. Its table is a RowControlsTable, which "
+        "create_workflow_table does not build, and moving it would change how it looks.",
+    ),
+    "app/project_navigator.py": (
+        frozenset({"QMenu(", "customContextMenuRequested", "CustomContextMenu"}),
+        "The project tree's menu; the navigator is a tree, not a job table.",
+    ),
+    "app/muon_generation_widget.py": (
+        frozenset({"QMenu(", "customContextMenuRequested", "CustomContextMenu"}),
+        "Candidate Sites lists sites before any job, so it is not a job table "
+        "(NOT_JOB_TABLES in tests/app/test_job_table_baseline.py).",
+    ),
+    "app/sweep_convergence_widget.py": (
+        frozenset({"QMenu(", "ContextMenu", "QContextMenuEvent"}),
+        "The sweep tab bar's menu (Rename…, Remove Sweep); the rows' menu is wired "
+        "through wire_job_table.",
+    ),
+    "app/fact_card.py": (
+        frozenset({"QMenu(", "contextMenuEvent"}),
+        "A fact card's Copy menu; not a table.",
+    ),
+    "app/relaxation_analysis_widget.py": (
+        frozenset({"QMenu("}),
+        "The Export Relaxed button's menu; not a row menu.",
+    ),
+    "app/magnetic_structure_builder.py": (
+        frozenset({"QMenu("}),
+        "The Add button's menu; not a row menu.",
+    ),
+    "app/recent_projects.py": (
+        frozenset({"QMenu("}),
+        "File > Open Recent; not a row menu.",
+    ),
+    "app/submission_dialog.py": (
+        frozenset({"run_button.setEnabled"}),
+        "The submission dialog's own Run button, held back by its farm-count check; "
+        "not a job table's.",
+    ),
+    "app/convergence_examiner.py": (
+        frozenset({"_run_button.setEnabled"}),
+        "The examiner's Run button fits the finished jobs; it runs no job.",
+    ),
+}
+
+
+def _simple_name(node: ast.AST) -> str | None:
+    """``x`` for ``x`` and ``a.b.x``, else ``None``."""
+
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _is_run_button(name: str) -> bool:
+    words = name.strip("_").split("_")
+    return words[-1] == "button" and bool({"run", "submit"} & set(words))
+
+
+def _app_table_classes(trees: dict[str, ast.AST]) -> frozenset[str]:
+    """``TABLE_CLASSES`` and every class in ``trees`` that derives from one of them."""
+
+    classes = set(TABLE_CLASSES)
+    definitions = [
+        (node.name, {_simple_name(base) for base in node.bases})
+        for tree in trees.values()
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef)
+    ]
+    grown = True
+    while grown:
+        found = {name for name, bases in definitions if bases & classes} - classes
+        classes |= found
+        grown = bool(found)
+    return frozenset(classes)
+
+
+def _job_table_wiring_uses(tree: ast.AST, table_classes: frozenset[str]) -> set[str]:
+    """What a module does to a table itself that the shared wiring home owns.
+
+    The names in ``SELF_WIRING_NAMES`` it uses; ``QMenu(`` when it builds a menu;
+    ``<button>.<setter>`` when it sets a run button's state; and, if it wires a job
+    table through one of ``JOB_TABLE_ENTRY_POINTS``, ``<Class>(`` for each table it
+    builds without ``create_workflow_table``.
+    """
+
+    uses: set[str] = set()
+    tables: set[str] = set()
+    wires_a_job_table = False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = node.name
+        else:
+            name = _simple_name(node)
+        if name in SELF_WIRING_NAMES:
+            uses.add(name)
+        if name in JOB_TABLE_ENTRY_POINTS:
+            wires_a_job_table = True
+        if isinstance(node, ast.ClassDef):
+            bases = {_simple_name(base) for base in node.bases}
+            if "QMenu" in bases:
+                uses.add("QMenu(")
+            tables.update(f"{base}(" for base in bases & table_classes)
+        if not isinstance(node, ast.Call):
+            continue
+        callee = _simple_name(node.func)
+        if callee == "QMenu" or (
+            isinstance(node.func, ast.Attribute) and _simple_name(node.func.value) == "QMenu"
+        ):
+            uses.add("QMenu(")
+        if callee in table_classes:
+            tables.add(f"{callee}(")
+        if isinstance(node.func, ast.Attribute) and node.func.attr in RUN_BUTTON_SETTERS:
+            receiver = _simple_name(node.func.value)
+            if receiver and _is_run_button(receiver):
+                uses.add(f"{receiver}.{node.func.attr}")
+    return uses | tables if wires_a_job_table else uses
+
+
+def _job_table_wiring_findings(
+    trees: dict[str, ast.AST],
+    exceptions: dict[str, tuple[frozenset[str], str]],
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """``(offenders, stale)``: uses outside the home not excused, and excuses not used."""
+
+    table_classes = _app_table_classes(trees)
+    offenders: dict[str, list[str]] = {}
+    seen: dict[str, set[str]] = {}
+    for module, tree in trees.items():
+        if module == JOB_TABLE_WIRING_HOME:
+            continue
+        uses = _job_table_wiring_uses(tree, table_classes)
+        seen[module] = uses
+        allowed = exceptions.get(module, (frozenset(), ""))[0]
+        if uses - allowed:
+            offenders[module] = sorted(uses - allowed)
+    stale = {
+        module: sorted(allowed - seen.get(module, set()))
+        for module, (allowed, _reason) in exceptions.items()
+        if allowed - seen.get(module, set())
+    }
+    return offenders, stale
+
+
+def _app_module_trees() -> dict[str, ast.AST]:
+    return {
+        path.relative_to(SOURCE_ROOT).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
+        for path in sorted((SOURCE_ROOT / "app").rglob("*.py"))
+    }
+
+
+def test_job_tables_are_wired_only_through_the_shared_helpers() -> None:
+    """A job table's row menu, menu keys and run buttons come from one home.
+
+    A page builds a job table with ``create_workflow_table`` and wires it with
+    ``wire_job_table``, or, for a source table, ``bind_row_context_menu`` and
+    ``SelectionFeedback``. It opens no menu on a table, reads no menu key and sets
+    no run button's state itself. The job-table baseline's
+    ``test_every_job_table_is_registered`` checks that every table is registered.
+    """
+
+    offenders, stale = _job_table_wiring_findings(_app_module_trees(), JOB_TABLE_WIRING_EXCEPTIONS)
+    assert not offenders, (
+        "Wire job tables through mufinder.app.workflow_table_utils (create_workflow_table, "
+        "wire_job_table, bind_row_context_menu, SelectionFeedback), or name a table that is "
+        f"not a job table in JOB_TABLE_WIRING_EXCEPTIONS with the reason: {offenders}"
+    )
+    assert not stale, f"Remove these from JOB_TABLE_WIRING_EXCEPTIONS: {stale}"
+
+
+_SELF_WIRED_PAGE = """
+class SelfWiredPage(QWidget):
+    def __init__(self):
+        self._table = TabStopTable(0, 3, self)
+        self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._table.customContextMenuRequested.connect(self._open_menu)
+        self._feedback = SelectionFeedback(self._table)
+
+    def _open_menu(self, position):
+        menu = QMenu(self)
+        menu.exec(position)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Menu:
+            self._open_menu(QPoint())
+
+    def _update(self, can_run):
+        self._run_local_button.setEnabled(can_run)
+        self._browse_mpirun_button.setEnabled(can_run)
+"""
+
+
+def test_job_table_wiring_rule_fails_on_a_page_that_wires_itself() -> None:
+    page = "app/self_wired_page.py"
+    trees = {
+        **_app_module_trees(),
+        page: ast.parse(_SELF_WIRED_PAGE),
+        # A subclass of a table class is a table class too.
+        "app/derived_table.py": ast.parse("class DerivedTable(TabStopTable): pass"),
+        "app/derived_page.py": ast.parse(
+            "def build():\n    wire_job_table(DerivedTable(0, 2))\n    QTableWidget(0, 2)"
+        ),
+        # A table in a module that wires no job table is not this rule's business.
+        "app/plain_dialog.py": ast.parse("TabStopTable(0, 2)"),
+    }
+
+    offenders, stale = _job_table_wiring_findings(trees, JOB_TABLE_WIRING_EXCEPTIONS)
+
+    assert offenders == {
+        page: [
+            "CustomContextMenu",
+            "Key_Menu",
+            "QMenu(",
+            "TabStopTable(",
+            "_run_local_button.setEnabled",
+            "customContextMenuRequested",
+        ],
+        "app/derived_page.py": ["DerivedTable(", "QTableWidget("],
+    }
+    assert stale == {}
+
+    # An exception that is no longer needed is reported, so the list only shrinks.
+    _offenders, stale = _job_table_wiring_findings(
+        trees,
+        {**JOB_TABLE_WIRING_EXCEPTIONS, "app/plain_dialog.py": (frozenset({"QMenu("}), "")},
+    )
+    assert stale == {"app/plain_dialog.py": ["QMenu("]}

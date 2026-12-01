@@ -229,7 +229,9 @@ a buddy). Line edits inside a combo or spin box, and table headers, are not
 counted. ``UNNAMED_CONTROL_BUDGET`` is a ratchet: a page may keep at most its
 budget of unnamed controls, a page it does not list has none (so a new page
 arrives with every control named), and a budget above a page's count fails
-until it is lowered. Every page is at zero, so the table is empty. A failure
+until it is lowered. The Job Dashboard is counted with the pages, with one
+job listed: its header strip and its jobs table. Every page is at zero, so the
+table is empty. A failure
 lists each unnamed control with its kind, text and tooltip; name it where it
 is built (see :doc:`/architecture`, Widget contract). The census holds no
 dialogs, but the same count runs on every parameter dialog a workflow opens,
@@ -939,6 +941,24 @@ The harness tests currently verify:
   ``background: transparent`` stylesheet, apart from the allow-lists
   ``PINNED_HEX_COLOUR_LITERALS`` and ``PINNED_TRANSPARENT_STYLESHEETS``, which
   give a reason for each module and may only shrink.
+- Job tables are built and wired only through
+  ``mufinder.app.workflow_table_utils`` (see :doc:`/architecture`, Shared
+  workflow infrastructure). Outside it, no module in ``mufinder.app`` opens a
+  menu itself (a ``QMenu`` call or subclass, ``customContextMenuRequested``,
+  the ``CustomContextMenu`` or ``ActionsContextMenu`` policy,
+  ``contextMenuEvent``, a ``ContextMenu`` event, ``open_row_context_menu``),
+  reads the menu keys (``Key_Menu``, ``Key_F10``, ``asks_for_context_menu``,
+  ``KEYBOARD_MENU_ECHO``, ``KeyboardRowMenu``) or sets a run button's state
+  (``setEnabled``, ``setDisabled`` or ``setToolTip`` on a name with a ``run``
+  or ``submit`` word ending in ``button``), and a module that uses
+  ``wire_job_table``, ``bind_row_context_menu``, ``SelectionFeedback`` or
+  ``standard_row_actions`` builds no table from ``QTableWidget``,
+  ``QTableView``, ``TabStopTable`` or a subclass of one: it uses
+  ``create_workflow_table``. ``JOB_TABLE_WIRING_EXCEPTIONS`` names each module
+  that still may, with what it uses and why (the Job Dashboard's own menu and
+  table, and menus that are not on a job table); it may only shrink. That every
+  job table is registered is the job-table baseline's check
+  (``test_every_job_table_is_registered``).
 - ``PINNED_LITERAL_STYLE_CALLS`` counts the ``setContentsMargins``,
   ``setSpacing`` and ``setPixelSize`` calls outside ``mufinder.app.theme`` that
   pass a non-zero literal; a count may only fall (see :doc:`/branding`, Scales).

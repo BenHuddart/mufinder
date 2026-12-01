@@ -14,6 +14,9 @@ headers, are not counted.
 of unnamed controls, a page that is not listed (every new page) has none, and
 a budget above a page's count fails until it is lowered.
 
+The Job Dashboard is counted like a page, with one job listed: the tray's
+header strip and its jobs table.
+
 The same count runs on every parameter dialog a workflow opens, and each must
 have no unnamed control.
 """
@@ -52,7 +55,9 @@ from mufinder.services.magnetic_field_results import (
     store_magnetic_field_results,
 )
 from tests.support.accessible_names import buddy_addresses, counted_controls, unnamed_controls
+from tests.support.dashboard import add_dashboard_job
 from tests.support.field_results import field_result
+from tests.support.main_window import flush_dashboard
 
 PAGE_ROUTES = (
     "host_structure",
@@ -73,13 +78,19 @@ PAGE_ROUTES = (
     "provenance_log",
 )
 
+#: The census's name for the Job Dashboard tray, counted after the pages.
+DASHBOARD = "job_dashboard"
+
 # Unnamed visible controls each page may still have. Lower an entry when a
 # page's count falls; never raise one, and never add a page.
 UNNAMED_CONTROL_BUDGET: dict[str, int] = {}
 
 
-def _stage_rows(window, document) -> None:
-    """Give every page that stages job rows one row, so its row controls are counted."""
+def _stage_rows(window, service, document) -> None:
+    """Give every page that stages job rows one row, and the dashboard one job.
+
+    So each page's row controls, and the dashboard row's buttons, are counted.
+    """
 
     window._convergence_view._add_row(300.0)
     window._kpoint_convergence_view._add_row((2, 2, 2))
@@ -100,6 +111,8 @@ def _stage_rows(window, document) -> None:
             }
         },
     )
+    add_dashboard_job(service, document, "Job 1", "failed")
+    flush_dashboard(window)
 
 
 def _show_hyperfine_rows(window) -> None:
@@ -133,7 +146,15 @@ _SHOW_ROWS = {
 }
 
 
-def _census(window, qapp, routes=PAGE_ROUTES, show_rows=None) -> dict[str, list[str]]:
+def _show_dashboard(window) -> None:
+    window._job_tray.dock.show()
+    if not window._job_dashboard.table.isVisible():
+        window._job_tray.toggle()
+
+
+def _census(
+    window, qapp, routes=PAGE_ROUTES, show_rows=None, *, dashboard: bool = False
+) -> dict[str, list[str]]:
     show_rows = show_rows or {}
     window.show()
     qapp.processEvents()
@@ -147,6 +168,10 @@ def _census(window, qapp, routes=PAGE_ROUTES, show_rows=None) -> dict[str, list[
             qapp.processEvents()
             page = window._main_stack.currentWidget()
             unnamed[route] = unnamed_controls(page, buddy_addresses(window))
+        if dashboard:
+            _show_dashboard(window)
+            qapp.processEvents()
+            unnamed[DASHBOARD] = unnamed_controls(window._job_tray.dock, buddy_addresses(window))
     finally:
         # A shown window with a project asks to save on close; the census
         # changes nothing worth saving.
@@ -156,9 +181,9 @@ def _census(window, qapp, routes=PAGE_ROUTES, show_rows=None) -> dict[str, list[
 
 @pytest.fixture
 def unnamed_controls_by_page(project_with_host, qapp) -> dict[str, list[str]]:
-    window, _service, document = project_with_host
-    _stage_rows(window, document)
-    return _census(window, qapp, show_rows=_SHOW_ROWS)
+    window, service, document = project_with_host
+    _stage_rows(window, service, document)
+    return _census(window, qapp, show_rows=_SHOW_ROWS, dashboard=True)
 
 
 def test_no_page_has_more_unnamed_controls_than_its_budget(unnamed_controls_by_page) -> None:
@@ -264,7 +289,9 @@ def test_census_counts_the_row_controls_of_every_page_that_lists_rows(
         "energy_barriers": window._energy_barriers_view._sources_table,
     }
 
-    assert set(unnamed_controls_by_page) == set(PAGE_ROUTES)
+    tables[DASHBOARD] = window._job_dashboard.table
+
+    assert set(unnamed_controls_by_page) == {*PAGE_ROUTES, DASHBOARD}
     assert [route for route, table in tables.items() if table.rowCount() == 0] == []
     view = window._muon_relaxation_view
     assert view._table.cellWidget(0, view._REMOVE_COLUMN).accessibleName() == (
