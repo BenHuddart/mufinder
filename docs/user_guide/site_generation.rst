@@ -380,7 +380,8 @@ muonium start per row. Rows are organized into ``Positive muon`` and
 ``Muonium`` tabs. The charge state is chosen when jobs are staged rather than
 edited in the table, leaving more table width for labels and supercell names.
 Rows can share a displayed site label when they live in different charge-state
-tabs; selecting a positive-muon row does not also submit the matching muonium
+tabs, but not within one tab: a label another row of the tab already has is
+refused when typed, as on Pristine Relaxation. Selecting a positive-muon row does not also submit the matching muonium
 row. The navigator's
 ``Host Structure`` row names the project's active host; rows configured on
 another host keep the cell they were configured with.

@@ -616,21 +616,95 @@ def test_a_row_remover_drops_only_the_rows_it_removes(qapp) -> None:
     assert widget._table.currentRow() == 0
 
 
-def test_removing_a_row_leaves_another_row_with_the_same_label(qapp) -> None:
+def _record_warnings(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, title, text, *_a, **_k: warnings.append((title, text)),
+    )
+    return warnings
+
+
+def test_a_label_another_row_has_is_refused_when_typed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
     widget = PristineRelaxationWidget()
     widget._add_row()
     widget._add_row()
-    widget._table.item(1, widget._LABEL_COLUMN).setText(widget._label_at_row(0))
-    label = widget._label_at_row(0)
-    widget.set_row_remover(StubRowRemover(widget.remove_rows_for_keys))
+    labels = [widget._label_at_row(row) for row in range(2)]
+    emitted: list[dict] = []
+    widget.form_state_changed.connect(emitted.append)
+    warnings = _record_warnings(monkeypatch)
+
+    widget._table.item(1, widget._LABEL_COLUMN).setText(f" {labels[0]} ")
+
+    assert warnings == [
+        (
+            "Duplicate label",
+            f"Another row already has the job label '{labels[0]}'. "
+            f"The row keeps its label '{labels[1]}'.",
+        )
+    ]
+    assert [widget._label_at_row(row) for row in range(2)] == labels
+    assert emitted == []
+    # A label no other row has is taken, and a later repeat is checked against it.
+    widget._table.item(1, widget._LABEL_COLUMN).setText("relax_b")
+    widget._table.item(0, widget._LABEL_COLUMN).setText("relax_b")
+    assert [widget._label_at_row(row) for row in range(2)] == [labels[0], "relax_b"]
+    assert len(warnings) == 2
+
+
+def test_add_job_never_repeats_a_label(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    # The second row now has the label the next Add Job would count to.
+    widget._table.item(1, widget._LABEL_COLUMN).setText("relax_3")
+    widget._add_row()
+    widget._add_row()
+
+    labels = [widget._label_at_row(row) for row in range(widget._table.rowCount())]
+    assert labels == ["relax_1", "relax_3", "relax_4", "relax_5"]
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["one", "both"])
+def test_a_saved_form_repeat_goes_only_with_the_row_it_repeats(
+    qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions, both: bool
+) -> None:
+    # A form saved before repeats were refused may hold one; its rows share a job.
+    widget = PristineRelaxationWidget()
+    widget.set_form_state({"rows": [{"label": "relax_1"}, {"label": "relax_1"}]})
+    widget.set_runtime_states({"relax_1": RelaxationRunState(status="running")})
+    asked: list[list[str]] = []
+    widget.set_row_remover(StubRowRemover(lambda keys: asked.append(list(keys)), cancelling=len))
+    warnings = _record_warnings(monkeypatch)
     open_and_take_focus(widget)
-    widget._table.selectRow(1)
+    if both:
+        widget._table.selectAll()
+    else:
+        widget._table.selectRow(1)
     widget._table.setFocus()
 
     QTest.keyClick(widget._table, Qt.Key.Key_Delete)
 
-    assert widget._table.rowCount() == 1
-    assert widget._label_at_row(0) == label
+    if both:
+        assert warnings == []
+        assert confirmed_destructive_actions[-1]["detail"] == (
+            "1 job is queued or running and will be cancelled."
+        )
+        assert asked == [["relax_1"]]
+        return
+    assert warnings == [
+        (
+            "Duplicate label",
+            "Another row also has the job label 'relax_1'. "
+            "Rename one of them, or remove them together.",
+        )
+    ]
+    assert confirmed_destructive_actions == []
+    assert asked == []
+    assert widget._table.rowCount() == 2
 
 
 @pytest.mark.parametrize("remover", [True, False], ids=["remover", "no-remover"])
@@ -651,36 +725,6 @@ def test_the_confirmation_says_a_running_job_is_cancelled_only_when_it_will_be(
 
     detail = confirmed_destructive_actions[-1]["detail"]
     assert ("1 job is queued or running and will be cancelled." in detail) is remover
-
-
-@pytest.mark.parametrize(
-    ("rows", "expected"),
-    [
-        pytest.param((1,), "", id="the-repeat-alone"),
-        pytest.param((0, 1), "1 job is queued or running and will be cancelled.", id="both"),
-    ],
-)
-def test_the_confirmation_counts_a_job_two_rows_show_only_when_both_go(
-    qapp, confirmed_destructive_actions, rows: tuple[int, ...], expected: str
-) -> None:
-    widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    label = widget._label_at_row(0)
-    widget._table.item(1, widget._LABEL_COLUMN).setText(label)
-    widget.set_runtime_states({label: RelaxationRunState(status="running")})
-    widget.set_row_remover(StubRowRemover(cancelling=len))
-    open_and_take_focus(widget)
-    for row in rows:
-        widget._table.selectionModel().select(
-            widget._table.model().index(row, 0),
-            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-        )
-    widget._table.setFocus()
-
-    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
-
-    assert confirmed_destructive_actions[-1]["detail"] == expected
 
 
 def test_the_confirmation_names_ended_work_beside_a_cancel_no_row_shows(

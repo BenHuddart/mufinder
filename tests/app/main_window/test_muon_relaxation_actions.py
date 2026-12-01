@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QMessageBox
 
 import mufinder.app.main_window as main_window_module
 from mufinder.app import workflow_table_utils
@@ -1562,9 +1563,10 @@ def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
 
 
 def _a_running_muon_row_and_its_repeat(project_with_host, monkeypatch):
-    """A positive-muon row with a running job and files, and a row repeating its label.
+    """A positive-muon row with a running job and files, and a saved row repeating its label.
 
-    The repeat lists a site of its own. Returns ``(window, doc, definition,
+    The repeat, from a form saved before repeats were refused, lists a site of
+    its own. Returns ``(window, doc, definition,
     job, job_dir, sites, asked, cancelled)``: the file questions asked and the
     jobs each cancel request named are recorded.
     """
@@ -1636,37 +1638,32 @@ def _a_running_muon_row_and_its_repeat(project_with_host, monkeypatch):
 
 
 @pytest.mark.parametrize("row", [1, 0], ids=["the-repeat", "the-first"])
-def test_removing_a_row_that_repeats_a_label_leaves_the_other_rows_job(
+def test_a_saved_repeat_is_not_removed_without_the_row_it_repeats(
     project_with_host, monkeypatch: pytest.MonkeyPatch, row: int
 ) -> None:
-    # Both rows show the label's job: whichever goes, the one left keeps it.
+    # A form saved before repeats were refused: its two rows share the job.
     window, doc, definition, job, job_dir, sites, asked, cancelled = (
         _a_running_muon_row_and_its_repeat(project_with_host, monkeypatch)
     )
     view = window._muon_relaxation_view
-    left = sites[1 - row]
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda _parent, title, *_a, **_k: warnings.append(title)
+    )
 
     view._table.cellWidget(row, view._REMOVE_COLUMN).click()
 
+    assert warnings == ["Duplicate label"]
     assert asked == []
     assert cancelled == []
     assert job.id in doc.jobs
-    assert job.status == JobStatus.ACTIVE
     assert (job_dir / "positivemuon_Site_1.cell").read_text(encoding="utf-8") == "cell"
-    assert definition.id in doc.calculations
     assert definition.parameters["job_ids_by_label"] == {"positivemuon:Site 1": str(job.id)}
-    assert [state["site_id"] for state in view.collect_state()["rows"]] == [str(left.id)]
-    assert [state["site_id"] for state in doc.ui_state["muon_relaxation_form"]["rows"]] == [
-        str(left.id)
-    ]
-    # The job's site stays staged with its job. The repeat's own site, when
-    # the repeat goes, is listed nowhere now and goes back to generated.
-    assert [site.status for site in sites] == ["staged", "generated" if row == 1 else "staged"]
-    states = window._muon_relaxation_controller.build_states()
-    assert states["positivemuon:Site 1"].job_id == job.id
+    assert len(view.collect_state()["rows"]) == 2
+    assert [site.status for site in sites] == ["staged", "staged"]
 
 
-def test_removing_both_rows_of_a_label_removes_its_job_once(
+def test_removing_both_rows_of_a_saved_repeat_removes_its_job_once(
     project_with_host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window, doc, definition, job, job_dir, sites, asked, cancelled = (

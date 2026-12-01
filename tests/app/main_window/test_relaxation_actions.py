@@ -1248,8 +1248,8 @@ def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
     assert window._pristine_relaxation_controller.build_states()["row_1"].job_id == job.id
 
 
-def _a_running_pristine_row_and_its_repeat(window, tmp_path: Path, monkeypatch):
-    """A row with a running job and files, and a row added after it with the same label.
+def _a_running_pristine_row(window, tmp_path: Path, monkeypatch, rows=None):
+    """A row with a running job and a folder holding files; ``rows`` is the form's rows.
 
     Returns ``(doc, definition, job, job_dir, asked, cancelled)``: the file
     questions asked and the jobs each cancel request named are recorded.
@@ -1271,9 +1271,7 @@ def _a_running_pristine_row_and_its_repeat(window, tmp_path: Path, monkeypatch):
     job_dir.mkdir(parents=True, exist_ok=True)
     (job_dir / f"{job.label}.cell").write_text("cell", encoding="utf-8")
     view = window._pristine_relaxation_view
-    view.set_form_state(
-        {"name_prefix": "pristine_relax", "rows": [{"label": "row_1"}, {"label": "row_1"}]}
-    )
+    view.set_form_state({"name_prefix": "pristine_relax", "rows": rows or [{"label": "row_1"}]})
     window._pristine_relaxation_controller.refresh_view()
     asked: list[str] = []
     cancelled: list[list[object]] = []
@@ -1288,92 +1286,78 @@ def _a_running_pristine_row_and_its_repeat(window, tmp_path: Path, monkeypatch):
     return doc, definition, job, job_dir, asked, cancelled
 
 
-@pytest.mark.parametrize("row", [1, 0], ids=["the-repeat", "the-first"])
-def test_removing_a_row_that_repeats_a_label_leaves_the_other_rows_job(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: int
+def _record_warnings(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        main_window_module.QMessageBox,
+        "warning",
+        lambda _parent, title, text, *_a, **_k: warnings.append((title, text)),
+    )
+    return warnings
+
+
+def test_a_new_row_cannot_take_the_label_of_a_row_with_a_job(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Both rows show the label's job: whichever goes, the one left keeps it.
+    # Issue 104's steps: a running row, Add Job, then its label typed into the new row.
     window = main_window
     view = window._pristine_relaxation_view
-    doc, definition, job, job_dir, asked, cancelled = _a_running_pristine_row_and_its_repeat(
+    doc, definition, job, job_dir, asked, cancelled = _a_running_pristine_row(
         window, tmp_path, monkeypatch
     )
+    warnings = _record_warnings(monkeypatch)
 
-    view._table.cellWidget(row, view._REMOVE_COLUMN).click()
+    view._add_row_button.click()
+    new_label = view._label_at_row(1)
+    view._table.item(1, view._LABEL_COLUMN).setText("row_1")
 
+    assert new_label != "row_1"
+    assert [title for title, _text in warnings] == ["Duplicate label"]
+    assert [state["label"] for state in view.collect_state()["rows"]] == ["row_1", new_label]
+    view._table.cellWidget(1, view._REMOVE_COLUMN).click()
     assert asked == []
     assert cancelled == []
     assert job.id in doc.jobs
-    assert job.status == JobStatus.ACTIVE
     assert (job_dir / f"{job.label}.cell").read_text(encoding="utf-8") == "cell"
-    assert definition.id in doc.calculations
     assert definition.parameters["job_ids_by_label"] == {"row_1": str(job.id)}
-    assert [state["label"] for state in view.collect_state()["rows"]] == ["row_1"]
-    assert [row["label"] for row in doc.ui_state["pristine_relaxation_form"]["rows"]] == ["row_1"]
     assert window._pristine_relaxation_controller.build_states()["row_1"].job_id == job.id
     window.close()
 
 
-def test_removing_a_repeat_alone_leaves_every_definition_as_it_was(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("row", [1, 0], ids=["the-repeat", "the-first"])
+def test_a_saved_repeat_is_not_removed_without_the_row_it_repeats(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: int
 ) -> None:
+    # A form saved before repeats were refused: its two rows share the job.
     window = main_window
     view = window._pristine_relaxation_view
-    doc, _definition, _job, _job_dir, _asked, _cancelled = _a_running_pristine_row_and_its_repeat(
-        window, tmp_path, monkeypatch
+    doc, definition, job, job_dir, asked, cancelled = _a_running_pristine_row(
+        window, tmp_path, monkeypatch, rows=[{"label": "row_1"}, {"label": "row_1"}]
     )
-    host = doc.structures[doc.project.host_structure_id]
-    empty = pristine_sync_definition(ProjectService(), doc, host, rows=())
-    calculations = dict(doc.calculations)
+    warnings = _record_warnings(monkeypatch)
 
-    view._table.cellWidget(1, view._REMOVE_COLUMN).click()
+    view._table.cellWidget(row, view._REMOVE_COLUMN).click()
 
-    assert empty.id in doc.calculations
-    assert doc.calculations == calculations
+    assert [title for title, _text in warnings] == ["Duplicate label"]
+    assert asked == []
+    assert cancelled == []
+    assert job.id in doc.jobs
+    assert job_dir.exists()
+    assert definition.parameters["job_ids_by_label"] == {"row_1": str(job.id)}
+    assert [state["label"] for state in view.collect_state()["rows"]] == ["row_1", "row_1"]
     window.close()
 
 
-def test_a_removed_repeat_stays_gone_after_reopening_without_saving(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    window = main_window
-    view = window._pristine_relaxation_view
-    doc, _definition, job, _job_dir, _asked, _cancelled = _a_running_pristine_row_and_its_repeat(
-        window, tmp_path, monkeypatch
-    )
-    doc.ui_state["pristine_relaxation_form"] = view.collect_state()
-    service = ProjectService()
-    service.save_project(doc)
-
-    view._table.cellWidget(1, view._REMOVE_COLUMN).click()
-
-    reopened = service.load_project(doc.project_root)
-    saved_rows = reopened.ui_state["pristine_relaxation_form"]["rows"]
-    assert [row["label"] for row in saved_rows] == ["row_1"]
-    assert job.id in reopened.jobs
-    window.close()
-
-
-def test_the_last_row_of_a_label_warns_of_the_cancel_when_it_shows_another_setting(
+def test_a_running_job_its_row_does_not_show_is_named_in_the_confirmation(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
 ) -> None:
-    # The repeat has settings of its own, so once the first row goes it need not
-    # show the running job; its removal still cancels that job and says so.
+    # The row's settings differ from those the job ran with, so it shows no job;
+    # its removal still cancels that job, and the confirmation says so.
     window = main_window
     view = window._pristine_relaxation_view
-    doc, _definition, job, _job_dir, _asked, cancelled = _a_running_pristine_row_and_its_repeat(
-        window, tmp_path, monkeypatch
+    doc, _definition, job, _job_dir, _asked, cancelled = _a_running_pristine_row(
+        window, tmp_path, monkeypatch, rows=[{"label": "row_1", "params": {"geom_max_iter": 120}}]
     )
-    view.set_form_state(
-        {
-            "name_prefix": "pristine_relax",
-            "rows": [{"label": "row_1"}, {"label": "row_1", "params": {"geom_max_iter": 120}}],
-        }
-    )
-    window._pristine_relaxation_controller.refresh_view()
-    view._table.cellWidget(0, view._REMOVE_COLUMN).click()
-    assert cancelled == []
-    assert "will be cancelled" not in confirmed_destructive_actions[-1]["detail"]
 
     view._table.cellWidget(0, view._REMOVE_COLUMN).click()
 
@@ -1386,13 +1370,13 @@ def test_the_last_row_of_a_label_warns_of_the_cancel_when_it_shows_another_setti
     window.close()
 
 
-def test_removing_both_rows_of_a_label_removes_its_job_once(
+def test_removing_both_rows_of_a_saved_repeat_removes_its_job_once(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = main_window
     view = window._pristine_relaxation_view
-    doc, definition, job, job_dir, asked, cancelled = _a_running_pristine_row_and_its_repeat(
-        window, tmp_path, monkeypatch
+    doc, definition, job, job_dir, asked, cancelled = _a_running_pristine_row(
+        window, tmp_path, monkeypatch, rows=[{"label": "row_1"}, {"label": "row_1"}]
     )
 
     view._table.selectAll()

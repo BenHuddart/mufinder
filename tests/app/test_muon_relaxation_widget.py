@@ -1310,3 +1310,45 @@ def test_the_page_does_not_name_the_active_host(qapp) -> None:
     widget = MuonRelaxationWidget()
 
     assert not [label for label in widget.findChildren(QLabel) if label.text().startswith("Using")]
+
+
+def test_a_label_another_row_of_the_tab_has_is_refused_when_typed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": label,
+                    "fractional_position": [0.1 * number, 0.2, 0.3],
+                    "charge_state": charge_state,
+                }
+                for number, (label, charge_state) in enumerate(
+                    [
+                        ("Site A", "positive_muon"),
+                        ("Site B", "positive_muon"),
+                        ("Site B", MUONIUM_CHARGE_STATE),
+                    ]
+                )
+            ]
+        }
+    )
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda _parent, title, *_a, **_k: warnings.append(title)
+    )
+    positive = widget._table_for_charge_state("positive_muon")
+    muonium = widget._table_for_charge_state(MUONIUM_CHARGE_STATE)
+
+    positive.item(1, widget._LABEL_COLUMN).setText("Site A")
+    # The other charge state's tab is a table of its own: the label is free there.
+    muonium.item(0, widget._LABEL_COLUMN).setText("Site A")
+
+    assert warnings == ["Duplicate label"]
+    assert [widget._label_at_row(row, table=positive) for row in range(2)] == [
+        "Site A",
+        "Site B",
+    ]
+    assert widget._label_at_row(0, table=muonium) == "Site A"

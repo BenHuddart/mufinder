@@ -1543,7 +1543,10 @@ label (muon relaxation qualifies it with the charge state, and keeps one table
 per charge state).
 
 The base owns the table and the shared cells (label, supercell, status,
-Configure, remove), row lookup, the selection and the row menu, the delete
+Configure, remove), unique labels (a label edit another row of the same table
+already has is refused and the old label put back, and ``Add Job`` counts on
+past any label in use; a form saved with a repeat still loads, and a removal of
+one of its rows without the other is refused), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
 confirmation (with a row remover, ``set_row_remover``, the page's controller, the
 confirmation's count of jobs to cancel is the remover's ``cancelled_job_count``, and the
@@ -2540,11 +2543,9 @@ supplies these hooks for a page whose rows are labels on a row table (Pristine
 Relaxation and Muon Relaxations). A row's items are one per job its key binds
 in any of the workflow's definitions (``jobs_for_removed_rows``), with moved
 files kept under the binding definition's output folder
-(``removal_archive_root``). A row whose key a row left on the page still shows
-(``keys_still_shown``, from the table's ``keys_left_listed``) has one item with no
-jobs and goes alone: the jobs, and the key's place in the definitions and the
-saved form, stay with the row left, and the table's confirmation counts a job
-(``cancelled_job_count``) only when its last row goes. Its rows leave through ``drop_labelled_rows``: the
+(``removal_archive_root``). The table's confirmation counts the queued or
+running jobs those items cancel (``cancelled_job_count``), whether or not a row
+shows them. Its rows leave through ``drop_labelled_rows``: the
 definitions (``remove_rows``), the form saved in ``ui_state`` under
 ``form_state_key`` (``remove_labels_from_form_state``) and the table
 (``RowTableWidget.remove_rows_for_keys``). The project is then saved when the

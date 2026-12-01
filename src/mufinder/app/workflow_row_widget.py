@@ -128,6 +128,10 @@ class _PaddedCellDelegate(QStyledItemDelegate):
         return super().sizeHint(option, index) + QSize(_CELL_PADDING, 0)
 
 
+#: The label a row's label cell last held, so a refused edit can put it back.
+_ACCEPTED_LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
 class RowRemover(Protocol):
     """Removes a row table's labelled rows with their jobs (a workflow controller)."""
 
@@ -699,9 +703,18 @@ class RowTableWidget(QWidget):
         return workflow_row_status_text(table or self._table, row, self._STATUS_COLUMN)
 
     def _new_row_label(self, number: int | None = None) -> str:
-        return self._ROW_LABEL_TEMPLATE.format(
-            number=self._table.rowCount() + 1 if number is None else int(number)
-        )
+        """Return the label ``number`` gives; without one, the first the table has no row with.
+
+        The count starts after the table's rows, so Add Job never repeats a label.
+        """
+
+        if number is not None:
+            return self._ROW_LABEL_TEMPLATE.format(number=int(number))
+        taken = {self._label_at_row(row) for row in range(self._table.rowCount())}
+        number = self._table.rowCount() + 1
+        while self._ROW_LABEL_TEMPLATE.format(number=number) in taken:
+            number += 1
+        return self._ROW_LABEL_TEMPLATE.format(number=number)
 
     # -- Runtime state and locking ---------------------------------------------
 
@@ -755,6 +768,7 @@ class RowTableWidget(QWidget):
             target.insertRow(row)
             label_item = QTableWidgetItem(label)
             label_item.setData(Qt.ItemDataRole.UserRole, row_id)
+            label_item.setData(_ACCEPTED_LABEL_ROLE, label.strip())
             target.setItem(row, self._LABEL_COLUMN, label_item)
             target.setCellWidget(
                 row, self._SUPERCELL_COLUMN, self._supercells.create_combo(target, row_id)
@@ -901,8 +915,48 @@ class RowTableWidget(QWidget):
     def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
         if item.column() != self._LABEL_COLUMN:
             return
+        if not self._accept_label_edit(item):
+            return
         self._refresh_all_rows()
         self._emit_state()
+
+    def _accept_label_edit(self, item: QTableWidgetItem) -> bool:
+        """Keep a label edit, or refuse one another row of the table already has.
+
+        Rows are told apart by label within a table (one table per charge state
+        on Muon Relaxations), so a repeat is refused when it is typed: the row
+        keeps its label and a box says why. Returns whether the edit stands.
+        """
+
+        table = item.tableWidget()
+        label = item.text().strip()
+        accepted = item.data(_ACCEPTED_LABEL_ROLE)
+        if table is None or label == accepted:
+            return True
+        row = item.row()
+        if label and any(
+            self._label_at_row(other, table=table) == label
+            for other in range(table.rowCount())
+            if other != row
+        ):
+            previous = table.blockSignals(True)
+            try:
+                item.setText(str(accepted or ""))
+            finally:
+                table.blockSignals(previous)
+            QMessageBox.warning(
+                self,
+                "Duplicate label",
+                f"Another row already has the job label '{label}'. "
+                f"The row keeps its label '{accepted or ''}'.",
+            )
+            return False
+        previous = table.blockSignals(True)
+        try:
+            item.setData(_ACCEPTED_LABEL_ROLE, label)
+        finally:
+            table.blockSignals(previous)
+        return True
 
     # -- Selection -------------------------------------------------------------
 
@@ -1007,17 +1061,18 @@ class RowTableWidget(QWidget):
             self._open_parameter_dialog(row_ids)
 
     def _confirm_removal(self, row_ids: tuple[int, ...]) -> bool:
+        if self._splits_a_repeated_label(row_ids):
+            return False
         if self._row_remover is None:
             statuses = [self._row_status_for_id(row_id) for row_id in row_ids]
             submitted = sum(workflow_row_has_submitted_job(status) for status in statuses)
             cancelling = 0
         else:
-            # The row remover takes a key's jobs only when no row left shows the
-            # key, once however many removed rows show it, and cancels those
-            # queued or running: it counts them, since a row need not show them.
-            taking = self._rows_taking_jobs(row_ids)
-            statuses = [self._row_status_for_id(row_id) for row_id in taking.values()]
-            cancelling = self._row_remover.cancelled_job_count(list(taking))
+            # The row remover cancels the rows' queued or running jobs, and
+            # counts them, since a row need not show its job.
+            rows_by_key = self._first_row_per_key(row_ids)
+            statuses = [self._row_status_for_id(row_id) for row_id in rows_by_key.values()]
+            cancelling = self._row_remover.cancelled_job_count(list(rows_by_key))
             # The rows whose job has ended, on top of the jobs being cancelled.
             submitted = cancelling + sum(
                 workflow_row_has_submitted_job(status)
@@ -1059,37 +1114,9 @@ class RowTableWidget(QWidget):
 
         self._row_remover = remover
 
-    def keys_left_listed(self, keys: Collection[str]) -> set[str]:
-        """Return those of ``keys`` a labelled row still shows once they are removed.
+    def _first_row_per_key(self, row_ids: Sequence[int]) -> dict[str, int]:
+        """Return each labelled key of ``row_ids``, with the first of them that has it."""
 
-        During the row remover's removal (:meth:`set_row_remover`), a key a
-        row it was not given shows: the removed row repeats a row that stays,
-        which keeps the key's jobs. Outside one, none, since
-        :meth:`remove_rows_for_keys` then drops every row with one of ``keys``.
-        """
-
-        if self._rows_going is None:
-            return set()
-        going = {row_id for row_ids in self._rows_going.values() for row_id in row_ids}
-        return {str(key) for key in keys} & self._keys_kept_without(going)
-
-    def _keys_kept_without(self, row_ids: Collection[int]) -> set[str]:
-        """Return the keys of the labelled rows that are not ``row_ids``."""
-
-        return {
-            key
-            for entry in self._row_entries()
-            if entry.row_id not in row_ids
-            and (key := self._labelled_key_at_row(entry.row, table=entry.table)) is not None
-        }
-
-    def _rows_taking_jobs(self, row_ids: Sequence[int]) -> dict[str, int]:
-        """Return each key whose jobs go with ``row_ids``, with the first of them showing it.
-
-        A key's jobs go when no row outside ``row_ids`` shows the key.
-        """
-
-        kept = self._keys_kept_without(set(row_ids))
         first_by_key: dict[str, int] = {}
         for row_id in row_ids:
             location = self._row_location_for_id(row_id)
@@ -1097,9 +1124,38 @@ class RowTableWidget(QWidget):
                 continue
             table, row = location
             key = self._labelled_key_at_row(row, table=table)
-            if key is not None and key not in kept:
+            if key is not None:
                 first_by_key.setdefault(key, row_id)
         return first_by_key
+
+    def _splits_a_repeated_label(self, row_ids: Sequence[int]) -> bool:
+        """Refuse a removal that takes some but not all rows of one label; say so.
+
+        A table refuses a repeated label when it is typed, but a form saved
+        before then may hold one. Its rows share one job, which a removal of
+        one of them would take from the other.
+        """
+
+        going = set(row_ids)
+        kept = {
+            key
+            for entry in self._row_entries()
+            if entry.row_id not in going
+            and (key := self._labelled_key_at_row(entry.row, table=entry.table)) is not None
+        }
+        split = [
+            self._row_display_label(location[1], table=location[0])
+            for key, row_id in self._first_row_per_key(row_ids).items()
+            if key in kept and (location := self._row_location_for_id(row_id)) is not None
+        ]
+        if split:
+            QMessageBox.warning(
+                self,
+                "Duplicate label",
+                f"Another row also has the job label '{split[0]}'. "
+                "Rename one of them, or remove them together.",
+            )
+        return bool(split)
 
     def _remove_rows_by_id(self, row_ids: tuple[int, ...]) -> None:
         """Remove the rows ``row_ids``, then put the focus on the table.
@@ -1110,6 +1166,8 @@ class RowTableWidget(QWidget):
         labelled rows and every row goes.
         """
 
+        if self._splits_a_repeated_label(row_ids):
+            return
         removable: list[int] = []
         going: dict[str | None, list[int]] = {}
         for row_id in self._removable_row_ids(tuple(row_ids)):
