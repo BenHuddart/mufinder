@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import UUID
 
 from mufinder.castep_io.cell_parser import ParsedCell
@@ -54,7 +54,11 @@ from mufinder.services.definition_mappings import (
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_execution_controller import JobExecutionController
-from mufinder.services.job_file_cleanup import JobFileCleanup
+from mufinder.services.job_file_cleanup import (
+    JobCleanupItem,
+    JobCleanupOutcome,
+    JobFileCleanup,
+)
 from mufinder.services.job_file_export import JobFilesExport, job_files_export
 from mufinder.services.job_paths import free_job_seed, job_output_directory
 from mufinder.services.job_results import find_job_derived_structure
@@ -150,6 +154,33 @@ class WorkflowControllerContext:
     # ``ConvergenceCutoffDeps`` in ``convergence_cutoff.py`` for the pattern.
 
 
+class RowRemovalDeps(Protocol):
+    """The window handles the row-removal procedure asks, cancels and reports through.
+
+    :meth:`WorkflowJobController.remove_keys` reaches the window only through
+    these: ``prompt_job_file_disposition`` asks what to do with a removed row's
+    files, ``cancel_jobs`` cancels a removed row's queued or running jobs once
+    its removal is going ahead, ``show_warning`` warns that a row's files could
+    not be updated, ``refresh_jobs_table`` refreshes the Job Dashboard and
+    ``report_cleanup_outcome`` reports the removal in the status bar.
+    """
+
+    @property
+    def prompt_job_file_disposition(self) -> Callable[..., str | None]: ...
+
+    @property
+    def cancel_jobs(self) -> Callable[[list[Job]], None]: ...
+
+    @property
+    def show_warning(self) -> Callable[[str, str], None]: ...
+
+    @property
+    def refresh_jobs_table(self) -> Callable[[], None]: ...
+
+    @property
+    def report_cleanup_outcome(self) -> Callable[[str, JobCleanupOutcome], None]: ...
+
+
 @dataclass(frozen=True)
 class PlannedJob:
     """A new row's job a submission has planned but not created yet.
@@ -234,6 +265,10 @@ class WorkflowJobController:
     planned_calc_type: str = ""
     #: The folder under the project's ``files`` its definitions write to.
     output_folder: str = ""
+    #: How a row removal's file question and failure warning name a row.
+    row_noun: str = "row"
+    #: The singular and plural a row removal's status message counts rows in.
+    removed_entry_noun: tuple[str, str] = ("row", "rows")
 
     def __init__(self, context: WorkflowControllerContext) -> None:
         self._context = context
@@ -1028,6 +1063,139 @@ class WorkflowJobController:
             definition.id
             for definition in self.definitions()
             if self.remove_labels_from_definition(definition, removed)
+        )
+
+    # --- row removal ---
+
+    @property
+    def removal_deps(self) -> RowRemovalDeps:
+        """Return the window handles :meth:`remove_keys` asks, cancels and reports through."""
+
+        raise NotImplementedError
+
+    def removal_items(self, keys: Sequence[object]) -> list[JobCleanupItem]:
+        """Return the clean-up item of each row of ``keys``, in the order given.
+
+        An item's ``jobs`` are the jobs that leave the project with the row (a
+        queued or running one is cancelled first); an item with no jobs is a
+        row whose job, if any, stays. Its ``key`` is the page's handle on the
+        row, for :meth:`removed_row_name`, :meth:`removal_status` and
+        :meth:`drop_removed_rows`. Called without a project too, when the rows
+        just leave the page.
+        """
+
+        raise NotImplementedError
+
+    def removed_row_name(self, item: JobCleanupItem) -> str:
+        """Return how the file question and the failure warning name ``item``'s row.
+
+        Default: the item's label.
+        """
+
+        return item.label
+
+    def removal_status(self, removed: Sequence[JobCleanupItem]) -> str:
+        """Return the status message of a removal whose rows ``removed`` went.
+
+        Called once the rows' job records are deleted and before the rows
+        leave the page and their definitions, so a job a row left stays
+        bound to it. Default: the rows counted in :attr:`removed_entry_noun`.
+        """
+
+        return f"Removed {plural(len(removed), *self.removed_entry_noun)}"
+
+    def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
+        """Drop the rows ``removed`` from the page and its definitions.
+
+        Without a project, from the page only. A page whose rows are labels may
+        drop them from its definitions through :meth:`remove_rows`.
+        """
+
+        raise NotImplementedError
+
+    def remove_keys(self, keys: Sequence[object]) -> None:
+        """Remove the rows of ``keys`` with their jobs: the one row-removal procedure.
+
+        The page has already confirmed the removal. Each row is one of
+        :meth:`removal_items`, in the order given, and its jobs and files are
+        dealt with through :meth:`clean_up_removed_rows`: every file question
+        is asked before anything changes, and ``Cancel`` at any of them keeps
+        every row, its jobs (still queued or running) and its files. Each row
+        whose clean-up went leaves the page (:meth:`drop_removed_rows`); a row
+        whose files could not be updated stays. Then the Job Dashboard and the
+        page refresh and the status bar reports the removal
+        (:meth:`removal_status`). Without a project the rows just leave the
+        page.
+        """
+
+        if not keys:
+            return
+        items = self.removal_items(keys)
+        if self._context.document() is None:
+            self.drop_removed_rows(items)
+            return
+        outcome = self.clean_up_removed_rows(items)
+        if not outcome.cleaned:
+            return
+        status = self.removal_status(outcome.cleaned)
+        self.drop_removed_rows(outcome.cleaned)
+        deps = self.removal_deps
+        deps.refresh_jobs_table()
+        self.refresh_view()
+        deps.report_cleanup_outcome(status, outcome)
+
+    def clean_up_removed_rows(self, items: Sequence[JobCleanupItem]) -> JobCleanupOutcome:
+        """Deal with the jobs and files of the rows ``items`` remove; return the outcome.
+
+        Each row whose folder holds files asks what to do with them (with
+        ``Delete all`` / ``Move all`` when several rows go), all before
+        anything changes; ``Cancel`` at any of them changes nothing. Then, row
+        by row, an item's queued or running jobs are cancelled, its files
+        deleted or moved and its jobs' records deleted. A row whose files
+        cannot be updated is warned about and keeps its jobs; the others still
+        go.
+        """
+
+        deps = self.removal_deps
+        multi = len(items) > 1
+        # Read before any question: what the rows showed when the user chose to remove them.
+        active = {
+            id(item): [job for job in item.jobs if job.status == JobStatus.ACTIVE] for item in items
+        }
+
+        def cancel_if_active(item: JobCleanupItem) -> None:
+            if jobs := active.get(id(item)):
+                deps.cancel_jobs(jobs)
+
+        outcome = self._context.job_file_cleanup.execute(
+            list(items),
+            choose_disposition=lambda item: self._ask_removal_file_disposition(
+                item, include_apply_all=multi
+            ),
+            stop_on_error=False,
+            before_going=cancel_if_active,
+        )
+        for failure in outcome.failures:
+            deps.show_warning(
+                "File cleanup failed",
+                f"Could not update files for {self.row_noun} "
+                f"{self.removed_row_name(failure.item)}:\n{failure.reason}",
+            )
+        return outcome
+
+    def _ask_removal_file_disposition(
+        self, item: JobCleanupItem, *, include_apply_all: bool
+    ) -> str | None:
+        # Asked only about an item whose files are on disk.
+        directory: Path = item.directory  # type: ignore[assignment]
+        return self.removal_deps.prompt_job_file_disposition(
+            title=f"Remove {self.row_noun} with files",
+            text=(
+                f"{self.row_noun.capitalize()} {self.removed_row_name(item)} "
+                f"has associated files in {directory.name}."
+            ),
+            keep_text=f"or Cancel to keep the {self.row_noun} entry.",
+            include_apply_all=include_apply_all,
         )
 
     # --- submission contract ---

@@ -50,13 +50,16 @@ the editor only manages saved supercells. While the project stores no sweep the
 selection is the page's own. The ``show_simulation_cell_structure`` hook passes
 the resolved cell to a widget that needs more of it than the selector does.
 
-It removes the rows the page's removal signal names
-(:meth:`~SweepConvergenceController.remove_keys`): each row's job leaves the
-project and, when its folder holds files, the user is asked what to do with
-them. Every question is asked before anything changes, and a queued or running
-job is cancelled, through the ``cancel_jobs`` dep, only once the removal is
-going ahead. The ``remove_key_from_definition``
-hook drops one sweep point from a definition.
+The page's removal signal calls the controller base's row-removal procedure
+(:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.remove_keys`):
+each row's job leaves the project and, when its folder holds files, the user
+is asked what to do with them. Every question is asked before anything
+changes, and a queued or running job is cancelled, through the ``cancel_jobs``
+dep, only once the removal is going ahead. This controller supplies the facts:
+each row's clean-up item (:meth:`~SweepConvergenceController.removal_items`,
+which leaves a job found by name or another listed sweep shows), the jobs a
+removal left for its status, and the ``remove_key_from_definition`` hook,
+which drops one sweep point from a definition.
 """
 
 from __future__ import annotations
@@ -73,7 +76,7 @@ from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationDefinition, Job, Structure
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import to_jsonable
-from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
+from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.supercell_assets import WorkflowStructureResolution
 from mufinder.services.convergence_sweeps import (
@@ -112,6 +115,7 @@ from mufinder.app.adapter_common import IDENTITY_SUPERCELL
 from mufinder.app.workflow_config_codecs import serialize_convergence_config
 from mufinder.app.workflow_parameters import structure_species_options
 from mufinder.app.workflow_controllers.base import (
+    RowRemovalDeps,
     RowWrites,
     WorkflowControllerContext,
     WorkflowJobController,
@@ -221,8 +225,11 @@ class SweepConvergenceView(Protocol):
     def shown_rows_state(self) -> dict[str, Any]: ...
 
 
-class SweepConvergenceDeps(Protocol):
-    """The deps fields the shared sweep cycle reads; each sweep's deps add their own."""
+class SweepConvergenceDeps(RowRemovalDeps, Protocol):
+    """The deps fields the shared sweep cycle reads; each sweep's deps add their own.
+
+    The row-removal handles come from :class:`RowRemovalDeps`.
+    """
 
     @property
     def deserialize_convergence_config(self) -> Callable[[object], ConvergenceConfig | None]: ...
@@ -234,9 +241,6 @@ class SweepConvergenceDeps(Protocol):
     def run_examiner(self) -> Callable[..., dict[str, object]]: ...
 
     @property
-    def show_warning(self) -> Callable[[str, str], None]: ...
-
-    @property
     def confirm_choice(self) -> Callable[..., str]: ...
 
     @property
@@ -246,26 +250,15 @@ class SweepConvergenceDeps(Protocol):
     def select_simulation_cell_in_editor(self) -> Callable[..., None]: ...
 
     @property
-    def refresh_jobs_table(self) -> Callable[[], None]: ...
-
-    @property
     def refresh_journal_view(self) -> Callable[[], None]: ...
-
-    @property
-    def prompt_job_file_disposition(self) -> Callable[..., str | None]: ...
-
-    @property
-    def cancel_jobs(self) -> Callable[[list[Job]], None]: ...
-
-    @property
-    def report_cleanup_outcome(self) -> Callable[[str, JobCleanupOutcome], None]: ...
 
 
 class SweepConvergenceController(WorkflowJobController):
     """Submit, materialize and refresh cycle for one convergence sweep.
 
     Class attributes a subclass sets, besides the base controller's
-    ``calc_types``, ``stage``, ``active_key`` and ``no_ready_message``:
+    ``calc_types``, ``stage``, ``active_key``, ``no_ready_message`` and, for
+    a row removal, ``row_noun`` and ``removed_entry_noun``:
 
     - ``key_codec``: the sweep's :class:`~mufinder.app.convergence_types.SweepKeyCodec`;
     - ``sweep_parameter``: ``"cut_off_energy"`` or ``"kpoint_mp_grid"``;
@@ -285,10 +278,7 @@ class SweepConvergenceController(WorkflowJobController):
       definitions write to;
     - ``job_noun`` / ``generated_jobs_name``: the sweep's name in the status
       shown when a configuration is stored, and in the warning shown when
-      there is no host structure to generate its jobs on;
-    - ``row_noun`` / ``removed_entry_noun``: how the file question and the
-      failure warning of a row removal name a row, and the singular and plural
-      the status bar counts removed rows in.
+      there is no host structure to generate its jobs on.
     """
 
     key_codec: SweepKeyCodec[Any]
@@ -306,8 +296,6 @@ class SweepConvergenceController(WorkflowJobController):
     output_folder = ""
     job_noun = ""
     generated_jobs_name = ""
-    row_noun = ""
-    removed_entry_noun: tuple[str, str] = ("", "")
 
     def __init__(
         self,
@@ -561,72 +549,67 @@ class SweepConvergenceController(WorkflowJobController):
 
         raise NotImplementedError
 
-    def remove_keys(self, keys: Sequence[Any]) -> None:
-        """Remove the rows of ``keys``, from the page's removal signal, with their jobs.
+    @property
+    def removal_deps(self) -> RowRemovalDeps:
+        return self._deps
 
-        Each row is a :meth:`removal_cleanup_item`; a row whose job was found by
+    def removal_items(self, keys: Sequence[Any]) -> list[JobCleanupItem]:
+        """Return the clean-up item of each row of ``keys`` (:meth:`removal_cleanup_item`).
+
+        For the base's row removal
+        (:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.remove_keys`),
+        which the page's removal signal calls. A row whose job was found by
         name, or another listed sweep also shows, goes without it
-        (:meth:`leaves_job`), and the status bar counts the jobs left. The page
-        has already confirmed the removal. Each row whose job's folder holds files asks
-        what to do with them (with ``Delete all`` / ``Move all`` when several
-        rows go), every question before anything changes, and ``Cancel`` at
-        any of them keeps every row, its job (still queued or running) and its
-        files. A row's queued or running job is cancelled once every question
-        is answered, before its files or job records change. A row whose job
-        and files are
-        dealt with leaves the page and the sweep on show, which stays listed
-        when its last row goes: an empty sweep is an empty tab. A row whose
-        files cannot be updated stays, with a warning. Without a project the
-        rows just leave the page.
+        (:meth:`leaves_job`).
         """
-
-        if not keys:
-            return
-        document = self._context.document()
-        if document is None:
-            self._view.remove_keys(keys)
-            return
 
         active = self.active_definition()
         # Once for the whole removal: which jobs another listed sweep holds.
         others = self.jobs_other_sweeps_show(active) if active is not None else set()
-        plan = [self.removal_cleanup_item(self.normalize(key), others=others) for key in keys]
-        # Found before anything goes, while every row still shows its job.
-        outcome = self._clean_up_rows(plan, self.build_states())
-        left, shared = self._jobs_left(outcome.cleaned, others)
+        return [self.removal_cleanup_item(self.normalize(key), others=others) for key in keys]
 
-        removed: list[Any] = []
-        for item in outcome.cleaned:
-            key, definition = item.key
-            if definition is not None and self.remove_key_from_definition(definition, key):
+    def removed_row_name(self, item: JobCleanupItem) -> str:
+        return self.key_codec.describe(item.key[0])  # type: ignore[index]
+
+    def removal_status(self, removed: Sequence[JobCleanupItem]) -> str:
+        """Return the removal's status, with the jobs it left (:func:`_with_jobs_left`)."""
+
+        return _with_jobs_left(super().removal_status(removed), *self._jobs_left(removed))
+
+    def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
+        """Drop the rows ``removed`` from the page and the sweep on show.
+
+        A sweep stays listed when its last row goes: an empty sweep is an
+        empty tab.
+        """
+
+        document = self._context.document()
+        keys: list[Any] = []
+        for item in removed:
+            key, definition = item.key  # type: ignore[misc]
+            if (
+                document is not None
+                and definition is not None
+                and self.remove_key_from_definition(definition, key)
+            ):
                 drop_convergence_sweep(document, self.stage, definition.id)
-            removed.append(key)
+            keys.append(key)
+        self._view.remove_keys(keys)
 
-        if removed:
-            self._view.remove_keys(removed)
-            self._deps.refresh_jobs_table()
-            self.refresh_view()
-            self._deps.report_cleanup_outcome(
-                _with_jobs_left(
-                    f"Removed {plural(len(removed), *self.removed_entry_noun)}", left, shared
-                ),
-                outcome,
-            )
-
-    def _jobs_left(
-        self, items: Sequence[JobCleanupItem], others: Collection[UUID]
-    ) -> tuple[list[Job], list[Job]]:
+    def _jobs_left(self, items: Sequence[JobCleanupItem]) -> tuple[list[Job], list[Job]]:
         """Return the jobs the removal of the rows of ``items`` leaves in the project.
 
         First the jobs found by name, then the jobs another listed sweep also
-        shows (``others``, from :meth:`jobs_other_sweeps_show`). Found before the
-        rows leave their sweep, which stops it finding them.
+        shows (:meth:`jobs_other_sweeps_show`). Found before the rows leave
+        their sweep, which stops it finding them.
         """
 
+        active = self.active_definition()
+        others = self.jobs_other_sweeps_show(active) if active is not None else set()
         by_name: list[Job] = []
         shared: list[Job] = []
         for item in items:
-            key, definition = item.key
+            key, definition = item.key  # type: ignore[misc]
             if definition is None or (job := self.job_for_sweep_key(definition, key)) is None:
                 continue
             if self.finds_jobs_by_name(definition):
@@ -682,62 +665,6 @@ class SweepConvergenceController(WorkflowJobController):
         others = self.jobs_other_sweeps_show(active)
         return [job for job in jobs if job.id not in others]
 
-    def _clean_up_rows(
-        self, plan: Sequence[JobCleanupItem], states: Mapping[Any, SweepPointRunState]
-    ) -> JobCleanupOutcome:
-        """Deal with the jobs and files of the rows ``plan`` removes; return the outcome.
-
-        ``states`` are the rows' states while every row still shows its job:
-        the job a row shows (as its row menu's Cancel finds it) and the jobs
-        whose records go with the row are cancelled, when queued or running,
-        once every question is answered and the row's removal is going ahead; a
-        job a row found by name (:meth:`finds_jobs_by_name`), or that another
-        listed sweep also shows, is left as it is.
-        Each row whose folder holds files asks what to do with them (with
-        ``Delete all`` / ``Move all`` when several rows go), all before anything
-        changes; ``Cancel`` at any of them keeps every row. A failure is warned
-        about and keeps its row.
-        """
-
-        document = self._context.document()
-        multi = len(plan) > 1
-
-        def active_jobs(item: JobCleanupItem) -> list[Job]:
-            if self.finds_jobs_by_name(item.key[1]):
-                return []
-            state = states.get(item.key[0])
-            if state is not None and state.shown_by_another_sweep:
-                return []
-            shown = (
-                document.jobs.get(state.job_id)
-                if document is not None and state and state.job_id
-                else None
-            )
-            jobs = dedupe_jobs([*([shown] if shown is not None else []), *item.jobs])
-            return [job for job in jobs if job.status == JobStatus.ACTIVE]
-
-        active = {id(item): active_jobs(item) for item in plan}
-
-        def cancel_if_active(item: JobCleanupItem) -> None:
-            if jobs := active.get(id(item)):
-                self._deps.cancel_jobs(jobs)
-
-        outcome = self._context.job_file_cleanup.execute(
-            list(plan),
-            choose_disposition=lambda item: self._prompt_removal_file_disposition(
-                item.key[0], item.directory, include_apply_all=multi
-            ),
-            stop_on_error=False,
-            before_going=cancel_if_active,
-        )
-        for failure in outcome.failures:
-            self._deps.show_warning(
-                "File cleanup failed",
-                f"Could not update files for {self.row_noun} "
-                f"{self.key_codec.describe(failure.item.key[0])}:\n{failure.reason}",
-            )
-        return outcome
-
     def removal_cleanup_item(
         self,
         key: Any,
@@ -789,19 +716,6 @@ class SweepConvergenceController(WorkflowJobController):
             directory=job_dir if cleanup.directory_on_disk(job_dir) else None,
             archive_root=output_root,
             key=(key, definition),
-        )
-
-    def _prompt_removal_file_disposition(
-        self, key: Any, directory: Path, *, include_apply_all: bool
-    ) -> str | None:
-        return self._deps.prompt_job_file_disposition(
-            title=f"Remove {self.row_noun} with files",
-            text=(
-                f"{self.row_noun.capitalize()} {self.key_codec.describe(key)} "
-                f"has associated files in {directory.name}."
-            ),
-            keep_text=f"or Cancel to keep the {self.row_noun} entry.",
-            include_apply_all=include_apply_all,
         )
 
     # --- view contract ---
@@ -1269,7 +1183,7 @@ class SweepConvergenceController(WorkflowJobController):
         """Remove the listed sweep ``sweep_id``, its jobs and, as the user chooses, their files.
 
         The page has confirmed the removal. Its rows go as a row removal goes
-        (:meth:`_clean_up_rows`): each row whose folder holds files asks what to
+        (:meth:`clean_up_removed_rows`): each row whose folder holds files asks what to
         do with them, all before anything changes, and queued or running jobs
         are cancelled once every question is answered. ``Cancel`` at a file
         question keeps the whole sweep as it was. When every row has gone the
@@ -1308,7 +1222,7 @@ class SweepConvergenceController(WorkflowJobController):
         ]
         shown = self.active_definition() is definition
         plan = [self.removal_cleanup_item(key, (definition, config), others=others) for key in keys]
-        outcome = self._clean_up_rows(plan, self.build_states() if shown else {})
+        outcome = self.clean_up_removed_rows(plan)
         if outcome.cancelled:
             return
         removed: list[Any] = []

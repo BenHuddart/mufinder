@@ -85,7 +85,7 @@ UEP_REMOVAL = "83: UEP removal asks nothing about the job: the row goes, its job
 # covers every variant.
 KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
     ("file_question_cancel_changes_nothing", "energy_barriers"): (
-        "56: Cancel at the file question clears the selection"
+        "100: Cancel at the file question clears the selection"
     ),
     ("file_question_cancel_changes_nothing", "uep"): UEP_REMOVAL,
     **{

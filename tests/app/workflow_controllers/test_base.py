@@ -38,7 +38,7 @@ from mufinder.app.workflow_controllers.base import (
     validate_controller_artifacts,
 )
 
-from tests.support.jobs import make_job
+from tests.support.jobs import make_job, set_job_state
 from mufinder.app.workflow_submission import RunAgainPlan
 from tests.support.controllers import (
     FakeRowState,
@@ -973,3 +973,173 @@ def test_submit_starts_only_the_jobs_free_to_start_and_resets_none_of_the_others
     assert prepared == []
     assert [jobs for jobs, _extras in local.calls] == [[defined]]
     assert job_status_word(refused) == "failed"
+
+
+# --------------------------------------------------------------------------- #
+# Row removal: remove_keys
+# --------------------------------------------------------------------------- #
+
+
+class _RemovalWindow:
+    """The window side of a row removal (``RowRemovalDeps``), recording every call.
+
+    ``prompt_job_file_disposition`` answers ``answer``; ``cancel_jobs`` records
+    each job it is asked to cancel with whether its record was still in the
+    project then.
+    """
+
+    def __init__(self, document, answer: str | None = "delete") -> None:
+        self._document = document
+        self.answer = answer
+        self.questions: list[dict[str, object]] = []
+        self.cancelled: list[tuple[str, bool]] = []
+        self.warnings: list[tuple[str, str]] = []
+        self.reports: list[str] = []
+        self.dashboard_refreshes = 0
+
+    def prompt_job_file_disposition(self, **question: object) -> str | None:
+        self.questions.append(question)
+        return self.answer
+
+    def cancel_jobs(self, jobs: list[Job]) -> None:
+        self.cancelled.extend((job.label, job.id in self._document.jobs) for job in jobs)
+
+    def show_warning(self, title: str, text: str) -> None:
+        self.warnings.append((title, text))
+
+    def refresh_jobs_table(self) -> None:
+        self.dashboard_refreshes += 1
+
+    def report_cleanup_outcome(self, status: str, _outcome) -> None:
+        self.reports.append(status)
+
+
+class _RemovalController(WorkflowJobController):
+    """A page whose rows are labelled by their job, one job and folder each."""
+
+    row_noun = "point"
+    removed_entry_noun = ("point", "points")
+
+    def __init__(self, context: WorkflowControllerContext, window, jobs: dict[str, Job]) -> None:
+        super().__init__(context)
+        self._window = window
+        self._jobs = jobs
+        self.rows = list(jobs)
+        self.refreshed = 0
+
+    @property
+    def removal_deps(self):
+        return self._window
+
+    def removal_items(self, keys):
+        return [
+            self._context.job_file_cleanup.plan_item([self._jobs[key]], key=key) for key in keys
+        ]
+
+    def drop_removed_rows(self, removed):
+        gone = {item.key for item in removed}
+        self.rows = [row for row in self.rows if row not in gone]
+
+    def refresh_view(self) -> None:
+        self.refreshed += 1
+
+
+def _removal_page(tmp_path: Path, *labels: str, answer: str | None = "delete"):
+    controller, document, root, jobs = _folder_controller(tmp_path, *labels)
+    for label in labels:
+        (root / label / f"{label}.castep").write_text("output")
+    window = _RemovalWindow(document, answer)
+    page = _RemovalController(controller._context, window, jobs)
+    return page, window, document, root, jobs
+
+
+def test_a_row_removal_cancelled_at_a_file_question_changes_nothing(tmp_path: Path) -> None:
+    page, window, document, root, jobs = _removal_page(tmp_path, "a", "b", answer=None)
+    set_job_state(jobs["a"], "running")
+
+    page.remove_keys(["a", "b"])
+
+    assert len(window.questions) == 1
+    assert window.questions[0]["include_apply_all"] is True
+    assert window.cancelled == []
+    assert all(job.id in document.jobs for job in jobs.values())
+    assert job_status_word(jobs["a"]) == "running"
+    assert (root / "a").is_dir() and (root / "b").is_dir()
+    assert page.rows == ["a", "b"]
+    assert (window.reports, window.dashboard_refreshes, page.refreshed) == ([], 0, 0)
+
+
+def test_a_row_removal_asks_every_question_before_anything_changes(tmp_path: Path) -> None:
+    page, window, document, root, jobs = _removal_page(tmp_path, "a", "b")
+    answers = iter(["delete", None])
+    window.prompt_job_file_disposition = lambda **question: (
+        window.questions.append(question) or next(answers)
+    )
+
+    page.remove_keys(["a", "b"])
+
+    assert [question["text"] for question in window.questions] == [
+        "Point a has associated files in a.",
+        "Point b has associated files in b.",
+    ]
+    assert window.questions[0]["title"] == "Remove point with files"
+    assert (root / "a").is_dir() and jobs["a"].id in document.jobs
+    assert page.rows == ["a", "b"]
+
+
+def test_a_row_removal_cancels_an_active_job_before_its_record_goes(tmp_path: Path) -> None:
+    page, window, document, root, jobs = _removal_page(tmp_path, "a", "b")
+    set_job_state(jobs["a"], "running")
+    set_job_state(jobs["b"], "completed")
+
+    page.remove_keys(["a", "b"])
+
+    assert window.cancelled == [("a", True)]
+    assert not any(job.id in document.jobs for job in jobs.values())
+    assert not (root / "a").exists() and not (root / "b").exists()
+    assert page.rows == []
+
+
+def test_a_row_whose_files_cannot_be_updated_stays_and_the_others_go(
+    tmp_path: Path, monkeypatch
+) -> None:
+    page, window, document, root, jobs = _removal_page(tmp_path, "a", "b", "c")
+    cleanup = page._context.job_file_cleanup
+    delete_path = cleanup.delete_path
+
+    def fail_on_b(path: Path) -> None:
+        if path.name == "b":
+            raise PermissionError("locked")
+        delete_path(path)
+
+    monkeypatch.setattr(cleanup, "delete_path", fail_on_b)
+
+    page.remove_keys(["a", "b", "c"])
+
+    assert page.rows == ["b"]
+    assert jobs["b"].id in document.jobs and (root / "b").is_dir()
+    assert jobs["a"].id not in document.jobs and jobs["c"].id not in document.jobs
+    assert [title for title, _text in window.warnings] == ["File cleanup failed"]
+    assert window.warnings[0][1].startswith("Could not update files for point b:")
+    assert window.reports == ["Removed 2 points"]
+    assert (window.dashboard_refreshes, page.refreshed) == (1, 1)
+
+
+def test_the_removal_status_counts_the_rows_that_went(tmp_path: Path) -> None:
+    page, window, _document, _root, _jobs = _removal_page(tmp_path, "a", "b")
+
+    page.remove_keys(["a"])
+
+    assert window.questions[0]["include_apply_all"] is False
+    assert window.reports == ["Removed 1 point"]
+    assert page.rows == ["b"]
+
+
+def test_without_a_project_the_rows_just_leave_the_page(tmp_path: Path) -> None:
+    page, window, _document, _root, _jobs = _removal_page(tmp_path, "a")
+    page._context = dataclasses.replace(page._context, document=lambda: None)
+
+    page.remove_keys(["a"])
+
+    assert page.rows == []
+    assert (window.questions, window.reports, page.refreshed) == ([], [], 0)
