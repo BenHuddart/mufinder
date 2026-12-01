@@ -240,7 +240,8 @@ Job tables and the dashboard
   hints and scope are shown outside the rows so tables stay usable on a small
   screen.
 - Every workflow job table offers the same right-click row menu, in the same
-  order, omitting only the actions that table does not have.
+  order, omitting only the actions that table does not have. The Menu key and
+  Shift+F10 open it from the keyboard for the current row.
 - Workflow row tables support removing the current row or the selected rows
   with Delete and Backspace, not only with pointer-driven controls.
 - Editing the parameters of several rows in one dialog never changes a

@@ -32,7 +32,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QBrush, QContextMenuEvent, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QBrush, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -67,7 +67,11 @@ from mufinder.app.theme import (
     use_square_top_table_corners,
 )
 from mufinder.app.workflow_submission import RESUBMITTABLE_JOB_STATES
-from mufinder.app.workflow_table_utils import SelectionFeedback, partial_count_suffix
+from mufinder.app.workflow_table_utils import (
+    SelectionFeedback,
+    asks_for_context_menu,
+    partial_count_suffix,
+)
 from mufinder.castep_io.geometry_progress import GeometryProgress
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from mufinder.domain.models import Job, as_aware_utc, utc_now
@@ -128,23 +132,6 @@ class JobDashboardDeps:
     can_resubmit: Callable[[Job], bool]
     #: The widget confirmations and prompts are parented to (the main window).
     dialog_parent: Callable[[], QWidget]
-
-
-def _asks_for_menu(event: QEvent) -> bool:
-    """Return whether ``event`` is the keyboard asking for a context menu.
-
-    That is the context-menu key or Shift+F10, or a context-menu event the
-    platform raised from the keyboard.
-    """
-
-    if event.type() == QEvent.Type.ContextMenu:
-        return event.reason() == QContextMenuEvent.Reason.Keyboard
-    if event.type() != QEvent.Type.KeyPress:
-        return False
-    modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
-    if event.key() == Qt.Key.Key_Menu:
-        return modifiers == Qt.KeyboardModifier.NoModifier
-    return event.key() == Qt.Key.Key_F10 and modifiers == Qt.KeyboardModifier.ShiftModifier
 
 
 def _as_uuid(value: object) -> UUID | None:
@@ -1248,7 +1235,8 @@ class JobDashboard(QWidget):
         ):
             self.rows_height_changed.emit()
             return False
-        if (watched is self.table or isinstance(watched, RowSlotButton)) and _asks_for_menu(event):
+        on_table = watched is self.table or isinstance(watched, RowSlotButton)
+        if on_table and asks_for_context_menu(event):
             self.open_context_menu_from_keyboard(None if watched is self.table else watched)
             return True
         return super().eventFilter(watched, event)

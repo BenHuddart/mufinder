@@ -105,10 +105,6 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
         "72: focus moves to a check box beside the path inspector"
     ),
     **{
-        ("menu_opens_from_keyboard", name): "65: the Menu key and Shift+F10 open no row menu"
-        for name in WORKFLOW_TABLES
-    },
-    **{
         ("run_buttons_disabled_with_reason", name): (
             "84: the run buttons stay enabled, with no reason, while no row can run: they follow "
             "only whether the table has rows"

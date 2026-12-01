@@ -18,6 +18,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QFrame,
     QHeaderView,
     QLabel,
@@ -43,12 +44,13 @@ from mufinder.app.workflow_table_utils import (
     format_three_figures,
     format_vector_components,
     name_row_control,
+    selected_table_rows,
     style_workflow_configure_button,
     workflow_row_status_text,
 )
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.science.kpoint_grids import spacing_from_grid
-from tests.support.qt import select_table_rows
+from tests.support.qt import open_and_take_focus, press_key, select_table_rows
 from tests.support.row_menu import install_fake_menu, open_row_menu
 
 
@@ -1091,6 +1093,147 @@ def test_wire_job_table_orders_the_selection_callback_and_the_feedback(
     select_table_rows(table, [0])
 
     assert seen and seen[0] == label_seen
+
+
+def _focus_table(page: _JobTablePage, table: QTableWidget, *, selected, current: int) -> None:
+    """Show the page with ``table`` focused, ``selected`` rows selected and ``current`` current."""
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    open_and_take_focus(page.widget)
+    select_table_rows(table, selected)
+    table.selectionModel().setCurrentIndex(
+        table.model().index(current, 0), QItemSelectionModel.SelectionFlag.NoUpdate
+    )
+    table.setFocus(Qt.FocusReason.OtherFocusReason)
+    QApplication.processEvents()
+    assert QApplication.focusWidget() is table
+
+
+_MENU_KEYS = {
+    "Menu": (Qt.Key.Key_Menu, Qt.KeyboardModifier.NoModifier),
+    "Shift+F10": (Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier),
+}
+
+
+@pytest.mark.parametrize("key", list(_MENU_KEYS))
+def test_the_menu_key_and_shift_f10_open_the_row_menu_for_the_current_row(
+    page, monkeypatch, key
+) -> None:
+    from PySide6.QtCore import QEvent, QObject
+
+    table = page.add_table("First")
+    page.wire(table)
+    fake_menu = install_fake_menu(monkeypatch)
+    _focus_table(page, table, selected=[0], current=2)
+
+    class _KeysPastTable(QObject):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen: list[int] = []
+
+        def eventFilter(self, _watched, event) -> bool:  # noqa: N802 - Qt API naming.
+            if event.type() == QEvent.Type.KeyPress and event.key() == _MENU_KEYS[key][0]:
+                self.seen.append(event.key())
+            return False
+
+    past_table = _KeysPastTable()
+    page.widget.installEventFilter(past_table)
+    press_key(*_MENU_KEYS[key])
+
+    assert [menu.shown for menu in fake_menu.instances] == [True]
+    # The menu is about the current row alone; Shift does not extend the selection.
+    assert selected_table_rows(table) == (2,)
+    fake_menu.instances[0].action("Run").triggered.emit()
+    assert page.menu_keys == [["row2"]]
+    # The key was the table's: nothing further up sees it and raises a second menu.
+    assert past_table.seen == []
+
+
+def test_a_keyboard_context_menu_event_opens_the_row_menu_once(page, monkeypatch) -> None:
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QContextMenuEvent
+
+    table = page.add_table("First")
+    page.wire(table)
+    fake_menu = install_fake_menu(monkeypatch)
+    _focus_table(page, table, selected=[1], current=1)
+
+    def keyboard_event() -> QContextMenuEvent:
+        # The platform's own position (the mouse cursor's) is not the row's.
+        return QContextMenuEvent(
+            QContextMenuEvent.Reason.Keyboard, QPoint(0, 0), table.mapToGlobal(QPoint(0, 0))
+        )
+
+    # A second request raised while the menu is open (the same key, delivered
+    # both as a key press and as a context-menu event) is ignored.
+    def exec_and_ask_again(menu, *_args) -> None:
+        menu.shown = True
+        QApplication.sendEvent(table, keyboard_event())
+
+    monkeypatch.setattr(fake_menu, "exec", exec_and_ask_again)
+    QApplication.sendEvent(table, keyboard_event())
+
+    assert [menu.shown for menu in fake_menu.instances] == [True]
+    fake_menu.instances[0].action("Run").triggered.emit()
+    assert page.menu_keys == [["row1"]]
+
+
+def test_a_keyboard_context_menu_on_a_row_button_opens_the_menu_for_its_row(
+    page, monkeypatch
+) -> None:
+    from PySide6.QtGui import QContextMenuEvent
+
+    table = page.add_table("First")
+    page.wire(table)
+    fake_menu = install_fake_menu(monkeypatch)
+    _focus_table(page, table, selected=[0], current=0)
+    button = table.cellWidget(2, 1)
+    button.setFocus(Qt.FocusReason.TabFocusReason)
+    QApplication.processEvents()
+
+    # The button has no menu of its own, so the event goes on to the table.
+    centre = button.rect().center()
+    QApplication.sendEvent(
+        button,
+        QContextMenuEvent(QContextMenuEvent.Reason.Keyboard, centre, button.mapToGlobal(centre)),
+    )
+
+    assert [menu.shown for menu in fake_menu.instances] == [True]
+    assert selected_table_rows(table) == (2,)
+
+
+def test_the_keyboard_opens_the_menu_for_a_current_row_scrolled_out_of_view(
+    page, monkeypatch
+) -> None:
+    table = page.add_table("First", rows=60)
+    page.wire(table)
+    fake_menu = install_fake_menu(monkeypatch)
+    page.widget.resize(400, 200)
+    _focus_table(page, table, selected=[0], current=50)
+    table.scrollToTop()
+
+    press_key(Qt.Key.Key_Menu)
+
+    assert [menu.shown for menu in fake_menu.instances] == [True]
+    fake_menu.instances[0].action("Run").triggered.emit()
+    assert page.menu_keys == [["row50"]]
+
+
+def test_an_unwired_table_leaves_the_menu_keys_alone(page, monkeypatch) -> None:
+    table = page.add_table("First")
+    page.wire(table).unwire()
+    page.wire(table).unwire()
+    fake_menu = install_fake_menu(monkeypatch)
+    _focus_table(page, table, selected=[0], current=0)
+
+    press_key(Qt.Key.Key_Menu)
+
+    assert fake_menu.instances == []
+    # Wired again, one press opens one menu: the keyboard binding is not doubled.
+    page.wire(table)
+    press_key(Qt.Key.Key_Menu)
+    assert [menu.shown for menu in fake_menu.instances] == [True]
 
 
 def test_multi_row_outcome_text_reports_skipped_rows() -> None:

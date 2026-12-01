@@ -1047,7 +1047,10 @@ menu comes from ``mufinder.app.workflow_table_utils``:
   tables, and the job-folder entries of ``JobFilesMenu``).
 - ``bind_row_context_menu`` / ``open_row_context_menu`` — install and open the
   menu; right-clicking outside the selection retargets it first. Each widget
-  supplies ``key_for_row``.
+  supplies ``key_for_row``. ``bind_row_context_menu`` also gives the table a
+  ``KeyboardRowMenu``: the Menu key and Shift+F10 on the focused table, or a
+  context-menu event the platform raises from the keyboard, open the same menu
+  for the current row (the row of a focused row button), once per key.
 
 The main window resolves a widget's ``cancel_requested`` and
 ``inspect_failed_requested`` keys through the workflow's
