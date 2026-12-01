@@ -2616,10 +2616,15 @@ def test_main_window_dashboard_menu_offers_resubmit_only_for_jobs_with_a_row(
 @pytest.mark.parametrize(
     ("statuses", "rows", "reason"),
     [
-        (["running", "failed"], [0], "The selected job is queued or running."),
+        (["running", "failed"], [0], "The selected job is running."),
         (["queued", "running"], [0, 1], "Every selected job is queued or running."),
         (["failed", "running"], [0], "The selected job has no workflow row to run again."),
         (["failed", "stopped"], [0, 1], "No selected job has a workflow row to run again."),
+        (
+            ["running", "failed"],
+            [0, 1],
+            "No selected job can run again: each is in progress or has no workflow row.",
+        ),
     ],
 )
 def test_main_window_dashboard_menu_says_why_resubmit_applies_to_no_selected_job(

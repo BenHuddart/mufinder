@@ -32,8 +32,9 @@ To submit jobs from a workflow page:
    to continue from the previous run or start again (see
    :ref:`resubmit-continue-or-start-again`); ``Cancel`` there submits nothing.
    The buttons are disabled when no row they would submit is ready, and their
-   tooltip says why (``Every selected row is queued, running or completed.``,
-   or a page's own reason, such as an invalid sweep value).
+   tooltip says why, naming the rows' statuses (``Every selected row is
+   running or completed.``) or a page's own reason, such as an invalid sweep
+   value.
 4. Fill in the submission dialog (see `Local submission`_ and
    `Cluster submission`_) and click ``OK``.
 

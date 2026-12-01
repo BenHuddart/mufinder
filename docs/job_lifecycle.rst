@@ -1045,11 +1045,13 @@ menu comes from ``mufinder.app.workflow_table_utils``:
 - ``run_blocked_reason_for_rows`` — the one run rule. A row can run when its
   status is blank or in ``READY_WORKFLOW_ROW_STATUSES``; the page's own
   ``run_blocked_reason`` (the sweep pages: blank, invalid or repeated values)
-  then judges those rows. It returns why none can run, or nothing. Both Run
-  entries and the run buttons (through ``SelectionFeedback``, for the selection
-  or else every row) are disabled while it returns a reason and show it as
-  their tooltip, and the Job Dashboard's ``Resubmit…`` applies it to the
-  selected jobs' status words.
+  then judges those rows. It returns why none can run, naming the statuses
+  that stop them as the rows show them, or nothing. Both Run entries and the
+  run buttons (through ``SelectionFeedback``, for the selection or else every
+  row) are disabled while it returns a reason and show it as their tooltip;
+  the buttons follow a selection change at once and a change to the rows once
+  the page has finished it. The Job Dashboard's ``Resubmit…`` applies the rule
+  to the selected jobs' status words.
 - ``RowMenuAction`` — one entry; a table appends its own after the core
   (``Continue relaxation…`` and ``Export Relaxed Structure`` on the relaxation
   tables, and the job-folder entries of ``JobFilesMenu``).

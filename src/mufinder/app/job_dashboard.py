@@ -1091,7 +1091,10 @@ class JobDashboard(QWidget):
                 return ""
             if len(jobs) == 1:
                 return "The selected job has no workflow row to run again."
-            return "No selected job has a workflow row to run again."
+            if len(indexes) == len(jobs):
+                return "No selected job has a workflow row to run again."
+            # The others are active: name both, so neither is blamed on the other.
+            return "No selected job can run again: each is in progress or has no workflow row."
 
         return run_blocked_reason_for_rows(
             range(len(jobs)),

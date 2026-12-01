@@ -63,7 +63,7 @@ def job_row(window, job_id) -> int:
 def open_context_menu(window, monkeypatch, row: int = 0) -> FakeMenu:
     """Right-click the row and return the menu it opened."""
 
-    FakeMenu.instances = []
+    monkeypatch.setattr(FakeMenu, "instances", [])
     monkeypatch.setattr(job_dashboard_module, "QMenu", FakeMenu)
     rect = window._job_dashboard.table.visualRect(window._job_dashboard.table.model().index(row, 0))
     window._job_dashboard.table.customContextMenuRequested.emit(rect.center())

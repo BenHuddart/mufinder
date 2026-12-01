@@ -46,7 +46,7 @@ from tests.support.convergence_sweeps import (
 )
 from tests.support.jobs import set_job_state
 from tests.support.main_window import open_project_with_host
-from tests.support.row_menu import install_fake_menu, open_row_menu
+from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
 
 _REAL_CONFIRM = workflow_table_utils.confirm_destructive
 
@@ -843,13 +843,15 @@ def test_an_old_form_sweep_whose_cell_is_gone_is_refused_like_any_sweep(
 
     backend, warnings = _refusals(window, monkeypatch)
     # Every listed value has completed, so a new one gives Run a row to refuse.
-    view._add_row()
+    monkeypatch.setattr(view, "prompt_new_key", lambda: page.extra)
+    view._add_button.click()
     view._table.selectAll()
+    assert view._run_local_button.isEnabled()
     view._run_local_button.click()
     install_fake_menu(monkeypatch)
     view._table.clearSelection()
     menu = open_row_menu(view._table, row=view._table.rowCount() - 1)
-    menu.action("Run Local").triggered.emit()
+    trigger(menu, "Run Local")
 
     assert backend.calls == []
     assert [title for title, _text in warnings] == [CELL_GONE_TITLE, CELL_GONE_TITLE]

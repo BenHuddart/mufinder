@@ -16,6 +16,7 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QSize,
+    QTimer,
     SIGNAL,
     Qt,
 )
@@ -607,8 +608,8 @@ _INSPECTABLE_ROW_STATUSES = frozenset({"failed", "stopped"})
 
 #: Why the run buttons are disabled on a table with no rows.
 NO_ROWS_TO_RUN_TOOLTIP = "There are no rows to run."
-#: The words a run reason uses for statuses that cannot run, in the order it gives them.
-_BLOCKED_STATUS_ORDER = ("queued", "running", "completed")
+#: The order a run reason names the statuses that cannot run in; others follow.
+_BLOCKED_STATUS_ORDER = ("submitting", "queued", "running", "retrieving", "active", "completed")
 
 
 def _status_can_run(status: str) -> bool:
@@ -631,8 +632,9 @@ def run_blocked_reason_for_rows(
     entries are disabled while this is not empty, with it as their tooltip. A
     row can run when its status is blank or one the submit filter accepts
     (:data:`~mufinder.app.workflow_submission.READY_WORKFLOW_ROW_STATUSES`).
-    When none can, the reason names the statuses that stop them ("Every
-    selected row is queued, running or completed."). Otherwise ``page_reason``, the
+    When none can, the reason names the statuses that stop them, as the rows
+    show them ("Every selected row is running or completed."). Otherwise
+    ``page_reason``, the
     page's own rule, is given the rows that can and returns why none of them
     can run after all, or an empty string; the sweep tables use it for blank,
     invalid and repeated values.
@@ -649,14 +651,8 @@ def run_blocked_reason_for_rows(
     ready = [row for row, status in zip(rows, statuses, strict=True) if _status_can_run(status)]
     if ready:
         return page_reason(ready) if page_reason is not None else ""
-    words: dict[str, None] = {}
-    for status in statuses:
-        if status in _ACTIVE_ROW_STATUSES:
-            words.update({"queued": None, "running": None})
-        else:
-            words[status] = None
     order = {word: index for index, word in enumerate(_BLOCKED_STATUS_ORDER)}
-    ordered = sorted(words, key=lambda word: order.get(word, len(order)))
+    ordered = sorted(dict.fromkeys(statuses), key=lambda word: order.get(word, len(order)))
     listed = ordered[0] if len(ordered) == 1 else f"{', '.join(ordered[:-1])} or {ordered[-1]}"
     if not selected:
         subject = f"Every {noun}"
@@ -1157,8 +1153,10 @@ class SelectionFeedback(QObject):
       Selected ..." otherwise, and follow :func:`run_blocked_reason_for_rows`
       for the rows they act on (the selection, else every row) with the
       table's ``status_for_row`` and its own ``run_blocked_reason``: disabled,
-      with the reason as tooltip, when none of those rows can run. They follow
-      the rows' text too, so a row whose status changes is judged again;
+      with the reason as tooltip, when none of those rows can run. A change
+      to the rows (added, removed or edited, a status included) is judged once
+      control returns to the event loop, after the page has finished
+      rebuilding the table; a selection change and :meth:`refresh` at once;
     - ``selection_buttons`` are enabled only while rows are selected;
     - row controls that will act on the whole selection carry
       :data:`MULTI_ROW_TARGET_PROPERTY` while two or more rows are selected.
@@ -1202,21 +1200,34 @@ class SelectionFeedback(QObject):
         self._run_blocked_reason = run_blocked_reason
 
         self._released = False
+        # A change to the rows is followed by many more while a page rebuilds
+        # its table, and the rows settle only once it is done, so the run
+        # buttons follow them once, when control returns to the event loop.
+        self._run_buttons_timer = QTimer(self)
+        self._run_buttons_timer.setSingleShot(True)
+        self._run_buttons_timer.setInterval(0)
+        self._run_buttons_timer.timeout.connect(self._on_rows_settled)
         self._connections: list[QMetaObject.Connection] = []
         selection_model = table.selectionModel()
         if selection_model is not None:
             self._connections.append(
-                selection_model.selectionChanged.connect(self._on_table_changed)
+                selection_model.selectionChanged.connect(self._on_selection_changed)
             )
         model = table.model()
-        self._connections.append(model.rowsInserted.connect(self._on_table_changed))
-        self._connections.append(model.rowsRemoved.connect(self._on_table_changed))
-        self._connections.append(model.modelReset.connect(self._on_table_changed))
+        self._connections.append(model.rowsInserted.connect(self._on_rows_changed))
+        self._connections.append(model.rowsRemoved.connect(self._on_rows_changed))
+        self._connections.append(model.modelReset.connect(self._on_rows_changed))
         self._connections.append(model.dataChanged.connect(self._on_data_changed))
         self.refresh()
 
-    def _on_table_changed(self, *_args: object) -> None:
+    def _on_selection_changed(self, *_args: object) -> None:
         self.refresh()
+
+    def _on_rows_changed(self, *_args: object) -> None:
+        self._refresh(run_buttons_now=False)
+
+    def _on_data_changed(self, *_args: object) -> None:
+        self._run_buttons_timer.start()
 
     def release(self) -> None:
         """Stop following the table and schedule this object for deletion.
@@ -1236,9 +1247,13 @@ class SelectionFeedback(QObject):
             QObject.disconnect(connection)
         self._connections.clear()
         if shiboken6.isValid(self):
+            self._run_buttons_timer.stop()
             self.deleteLater()
 
     def refresh(self) -> None:
+        self._refresh(run_buttons_now=True)
+
+    def _refresh(self, *, run_buttons_now: bool) -> None:
         # The table's model is an older child than this object, so while the
         # table is being destroyed its model is torn down (emitting
         # ``modelReset``) before this object is disconnected.
@@ -1263,11 +1278,15 @@ class SelectionFeedback(QObject):
             self._run_cluster_button.setText(
                 RUN_SELECTED_CLUSTER_TEXT if count else RUN_ALL_CLUSTER_TEXT
             )
-        self._refresh_run_buttons(sorted(rows))
+        if run_buttons_now:
+            self._run_buttons_timer.stop()
+            self._refresh_run_buttons(sorted(rows))
+        else:
+            self._run_buttons_timer.start()
         for button in self._selection_buttons:
             button.setEnabled(count > 0)
 
-    def _on_data_changed(self, *_args: object) -> None:
+    def _on_rows_settled(self) -> None:
         # A row's status or value changed: only whether it can run follows.
         if self._released or not shiboken6.isValid(self._table):
             return

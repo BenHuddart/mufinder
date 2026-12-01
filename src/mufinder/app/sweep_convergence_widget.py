@@ -1120,6 +1120,16 @@ class SweepConvergenceWidget(QWidget):
             confirm_parent=self,
             run_blocked_reason=self._run_blocked_reason,
         )
+
+        def on_this_tab(judge: Callable[[Any], Any]) -> Callable[[Any], Any]:
+            # The run buttons judge this table's rows even while row code is
+            # working on another tab.
+            def judged(arg: Any) -> Any:
+                with self._on_tab(tab):
+                    return judge(arg)
+
+            return judged
+
         tab.wiring = wire_job_table(
             table,
             key_for_row=lambda row: self._key_at_row(row, strict=False),
@@ -1131,8 +1141,8 @@ class SweepConvergenceWidget(QWidget):
             on_selection_changed=lambda bound=tab: (
                 self._refresh_batch_button_state() if bound is self._tab() else None
             ),
-            status_for_row=self._row_status,
-            run_blocked_reason=self._run_blocked_reason,
+            status_for_row=on_this_tab(self._row_status),
+            run_blocked_reason=on_this_tab(self._run_blocked_reason),
             is_active=lambda: self._sweep_tabs.on_show(table),
             selection_changed_first=True,
         )

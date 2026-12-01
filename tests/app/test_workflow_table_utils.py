@@ -712,9 +712,13 @@ def test_a_run_blocked_reason_disables_both_run_entries_for_the_rows_run_would_a
 @pytest.mark.parametrize(
     ("statuses", "reason"),
     [
-        (["running"], "The selected row is queued or running."),
+        (["running"], "The selected row is running."),
         (["completed"], "The selected row is completed."),
-        (["completed", "queued"], "Every selected row is queued, running or completed."),
+        (["completed", "retrieving"], "Every selected row is retrieving or completed."),
+        (
+            ["completed", "running", "submitting", "queued"],
+            "Every selected row is submitting, queued, running or completed.",
+        ),
     ],
 )
 def test_disabled_run_entries_say_why_no_selected_row_can_run(
@@ -869,6 +873,8 @@ def test_selection_feedback_tracks_count_hint_run_labels_and_buttons(qapp) -> No
     assert widgets["hint"].text() == "2 rows"
 
     table.setRowCount(0)
+    # The run buttons follow a change to the rows once the event loop runs.
+    QApplication.processEvents()
     assert widgets["count"].text() == ""
     assert not widgets["local"].isEnabled()
     assert not widgets["cluster"].isEnabled()
@@ -911,7 +917,7 @@ def test_run_buttons_are_disabled_with_the_reason_while_no_row_they_act_on_can_r
     ]
 
     select_table_rows(table, [0, 1])
-    reason = "Every selected row is queued, running or completed."
+    reason = "Every selected row is running or completed."
     assert _run_buttons(widgets) == [
         ("Run Selected Locally", False, reason),
         ("Run Selected on Cluster", False, reason),
@@ -920,8 +926,11 @@ def test_run_buttons_are_disabled_with_the_reason_while_no_row_they_act_on_can_r
     select_table_rows(table, [1, 2])
     assert [enabled for _text, enabled, _tip in _run_buttons(widgets)] == [True, True]
 
-    # A status change is judged again without a change of selection.
+    # A status change is judged again without a change of selection, once
+    # the page has finished changing the rows.
     table.item(2, 1).setText("queued")
+    assert _run_buttons(widgets)[0][1] is True
+    QApplication.processEvents()
     assert _run_buttons(widgets)[0] == (
         "Run Selected Locally",
         False,
