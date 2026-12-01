@@ -14,9 +14,9 @@ job records.
   ``*_all`` answer applies to every later item. A folder that is not the item's
   alone is not offered: its records go and the folder stays. The outcome lists the
   items cleaned, what happened to each folder and the failures as data.
-- :meth:`JobFileCleanup.file_update_error` is the permission check a folder passes
-  before ``execute`` deletes or moves it, so a folder that cannot go is found before
-  anything changes.
+- :meth:`JobFileCleanup.file_update_error` is the permission check ``execute`` makes
+  on a folder before a running job's removal stops that job, so a folder that cannot
+  go is found before anything changes.
 - :meth:`JobFileCleanup.directory_ownership_refusals` says why deleting a job's
   directories would be unsafe; starting a job again uses it with
   :meth:`JobFileCleanup.clear_directory_contents`.
@@ -387,6 +387,7 @@ class JobFileCleanup:
         choose_disposition: Callable[[JobCleanupItem], FileDisposition | None],
         stop_on_error: bool,
         before_going: Callable[[JobCleanupItem], None] | None = None,
+        check_first: Callable[[JobCleanupItem], bool] | None = None,
     ) -> JobCleanupOutcome:
         """Clean each item of ``plan`` and return what happened.
 
@@ -414,10 +415,13 @@ class JobFileCleanup:
         ``before_going`` is called once for each item that is going ahead, once
         every question is answered and before that item's files or job records
         change, so a caller can stop a still-running job only once its removal is
-        certain. An item whose folder fails :meth:`file_update_error` is reported
-        with that error before ``before_going`` is called for it, and keeps its
-        files and records. A file operation that fails anyway (a file another
-        program holds) leaves the item, and what ``before_going`` did, in place.
+        certain. Each item for which ``check_first`` is true (one whose
+        ``before_going`` stops a job) has its folder checked with
+        :meth:`file_update_error` first: one that fails is reported with that
+        error before ``before_going`` is called for it, and keeps its files and
+        records. A file operation that fails anyway (a file another program
+        holds, or an item not checked) leaves the item, and what
+        ``before_going`` did, in place.
         """
 
         ordered = _overlapping_folders_together(plan)
@@ -501,7 +505,12 @@ class JobFileCleanup:
                         continue
                     # Checked before ``before_going``: a job is not stopped, nor any
                     # file touched, for a folder that cannot be deleted or moved.
-                    refused = self.file_update_error(item, disposition)
+                    refused = None
+                    if check_first is not None and check_first(item):
+                        try:
+                            refused = self.file_update_error(item, disposition)
+                        except OSError as exc:
+                            refused = exc
                     if refused is not None:
                         failures.append(JobCleanupFailure(item, error=refused))
                         together -= {job.id for job in item.jobs} | item.releases
@@ -757,14 +766,15 @@ class JobFileCleanup:
 
     def file_update_error(
         self, item: JobCleanupItem, disposition: FileDisposition
-    ) -> PermissionError | None:
+    ) -> OSError | None:
         """Return the error deleting or moving ``item``'s folder would meet, or ``None``.
 
         A permission check, made before anything changes, through the file-op
         runner: deleting needs write access to the folder holding it and to
         it and every folder inside it; moving needs write access to the folder
         holding it and to the archive folder (or the nearest folder that exists
-        on its way), and, on Linux, to the folder itself. It changes nothing,
+        on its way), and, on Linux, to the folder itself. A folder that holds
+        nothing needs no write access of its own. It changes nothing,
         so it cannot foresee a file another program holds or a disk that fills
         up meanwhile; :meth:`delete_path` and :meth:`archive_directory` still
         raise those.
@@ -947,8 +957,9 @@ def _permission_error(path: Path) -> PermissionError:
 def _delete_permission_error(directory: Path) -> PermissionError | None:
     """Return the error deleting ``directory`` would meet for want of permission, or ``None``.
 
-    ``shutil.rmtree`` lists every folder of the tree and deletes its entries, then
-    the folder holding ``directory`` loses its entry. A link is deleted as a link and
+    ``shutil.rmtree`` lists every folder of the tree and deletes its entries (an
+    empty folder needs no write access of its own), then the folder holding
+    ``directory`` loses its entry. A link is deleted as a link and
     never followed. On Windows ``os.access`` counts every folder writable, as deleting
     there needs: a read-only file is made writable as it is deleted.
     """
@@ -958,8 +969,10 @@ def _delete_permission_error(directory: Path) -> PermissionError | None:
     if directory.is_symlink() or not directory.is_dir():
         return None
     unlisted: list[OSError] = []
-    for folder, _folders, _files in os.walk(directory, onerror=unlisted.append):
-        if not os.access(folder, os.R_OK | _WRITE_IN_FOLDER):
+    for folder, folders, files in os.walk(directory, onerror=unlisted.append):
+        # Listed and passed through; written to only when it has entries to delete.
+        needed = os.R_OK | (_WRITE_IN_FOLDER if folders or files else os.X_OK)
+        if not os.access(folder, needed):
             return _permission_error(Path(folder))
     for error in unlisted:
         if isinstance(error, PermissionError):

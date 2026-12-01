@@ -766,7 +766,8 @@ def test_a_saved_form_repeat_goes_only_with_the_row_it_repeats(
         assert confirmed_destructive_actions[-1]["detail"] == (
             "1 job is queued or running and will be cancelled."
         )
-        assert asked == [["relax_1"]]
+        # One key per row: the remover removes the job once and counts both rows.
+        assert asked == [["relax_1", "relax_1"]]
         return
     assert warnings == [
         (

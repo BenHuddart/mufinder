@@ -1259,6 +1259,8 @@ def _a_running_pristine_row(window, tmp_path: Path, monkeypatch, rows=None):
     """
 
     service, doc, host = open_project_with_host(window, tmp_path)
+    # No process owns the job, so the periodic check must not stop it meanwhile.
+    window._jobs.check_timer.stop()
     definition = pristine_sync_definition(service, doc, host, rows=("row_1",))
     doc.ui_state[window._ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY] = str(definition.id)
     job = service.add_job(
@@ -1483,7 +1485,7 @@ def test_a_pristine_removal_with_an_unlabelled_row_counts_every_row(
     assert [question["text"] for question in questions] == [
         "Relaxation row_1 (1 of 2 being removed) has associated files in pristine_relax_row_1."
     ]
-    assert questions[0]["include_apply_all"] is True
+    assert questions[0]["include_apply_all"] is False
     assert str(questions[0]["detail"]).endswith(
         "or 'Cancel' to keep every relaxation being removed, with its job and files."
     )

@@ -1146,11 +1146,45 @@ def test_rows_the_page_drops_alongside_count_in_the_question_and_the_status(
     assert [question["text"] for question in window.questions] == [
         "Point a (1 of 3 being removed) has associated files in a."
     ]
-    assert window.questions[0]["include_apply_all"] is True
+    # One folder to ask about.
+    assert window.questions[0]["include_apply_all"] is False
     assert str(window.questions[0]["detail"]).endswith(
         "or 'Cancel' to keep every point being removed, with its job and files."
     )
     assert window.reports == ["Removed 3 points"]
+
+
+def test_a_key_given_for_each_of_two_rows_goes_once_and_counts_both(
+    tmp_path: Path,
+) -> None:
+    page, window, document, _root, jobs = _removal_page(tmp_path, "a", "b")
+
+    page.remove_keys(["a", "a", "b"])
+
+    assert [question["text"] for question in window.questions] == [
+        "Point a (1 of 3 being removed) has associated files in a.",
+        "Point b (3 of 3 being removed) has associated files in b.",
+    ]
+    assert not any(job.id in document.jobs for job in jobs.values())
+    assert window.reports == ["Removed 3 points"]
+
+
+def test_a_repeated_key_whose_row_stays_is_not_counted(tmp_path: Path, monkeypatch) -> None:
+    page, window, _document, _root, _jobs = _removal_page(tmp_path, "a", "b")
+    cleanup = page._context.job_file_cleanup
+    delete_path = cleanup.delete_path
+
+    def fail_on_a(path: Path) -> None:
+        if path.name == "a":
+            raise OSError("busy")
+        delete_path(path)
+
+    monkeypatch.setattr(cleanup, "delete_path", fail_on_a)
+
+    page.remove_keys(["a", "a", "b"])
+
+    assert page.rows == ["a"]
+    assert window.reports == ["Removed 1 point"]
 
 
 def test_rows_alongside_are_not_counted_when_no_row_went(tmp_path: Path, monkeypatch) -> None:

@@ -1424,10 +1424,16 @@ def test_a_removed_row_asks_about_each_of_its_jobs_folders_and_takes_them(
         "Relaxation row_1 has associated files in pristine_row_1.",
         "Relaxation row_1 has associated files in pristine_row_1_old.",
     ]
-    # One row: no 'Delete all' or 'Move all', and Cancel keeps that row.
-    assert not any(question["include_apply_all"] for question in window.file_questions)
+    # Two folders, so 'Delete all' and 'Move all'; one row, so Cancel keeps that row.
+    assert all(question["include_apply_all"] for question in window.file_questions)
     assert all(
-        str(question["detail"]).endswith("or 'Cancel' to keep the relaxation entry.")
+        question["detail"]
+        == (
+            "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
+            "separate 'removed_from_workflow' subfolder, 'Delete all' or 'Move all' to do the "
+            "same with these files and with all the files still to be asked about, or "
+            "'Cancel' to keep the relaxation entry."
+        )
         for question in window.file_questions
     )
     assert window.file_questions[0]["title"] == "Remove relaxation with files"

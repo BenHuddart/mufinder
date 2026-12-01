@@ -1256,14 +1256,12 @@ def test_a_removal_with_a_repeated_and_an_unreadable_row_counts_every_row(
         f"{wording['noun'].capitalize()} {name} (1 of 3 being removed) "
         f"has associated files in {folder.name}."
     ]
-    assert [key for key, _label in asked[0]["choices"]] == [
-        "delete",
-        "archive",
-        "delete_all",
-        "archive_all",
-        "cancel",
-    ]
-    assert str(asked[0]["detail"]).endswith(_several_rows_keep(kind))
+    # One folder to ask about: no 'Delete all' or 'Move all'.
+    assert [key for key, _label in asked[0]["choices"]] == ["delete", "archive", "cancel"]
+    assert asked[0]["detail"] == (
+        "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
+        f"separate 'removed_from_workflow' subfolder, {_several_rows_keep(kind)}"
+    )
     assert page.view._table.rowCount() == rows_before - 3
     assert _listed(page) == [first, third]
     assert window.statusBar().currentMessage() == (
@@ -1298,7 +1296,7 @@ def test_the_file_questions_name_every_button_and_say_which_row_of_how_many(
         == (
             "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
             "separate 'removed_from_workflow' subfolder, 'Delete all' or 'Move all' to do the "
-            f"same for these files and those of every later {noun}, "
+            "same with these files and with all the files still to be asked about, "
             f"{_several_rows_keep(kind)}"
         )
         for prompt in asked

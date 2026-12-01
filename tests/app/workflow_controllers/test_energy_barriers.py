@@ -524,8 +524,8 @@ def test_energy_barriers_path_removal_asks_about_the_paths_in_the_order_given(
     assert window.file_questions[0]["detail"] == (
         "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
         "separate 'removed_from_workflow' subfolder, 'Delete all' or 'Move all' to do the "
-        "same for these files and those of every later path, or 'Cancel' to keep every "
-        "path being removed, with its job and files."
+        "same with these files and with all the files still to be asked about, or 'Cancel' "
+        "to keep every path being removed, with its job and files."
     )
     assert all(job.id not in document.jobs for job in jobs.values())
     assert not any(output_root.iterdir())

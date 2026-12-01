@@ -303,15 +303,17 @@ When the job's directory contains files, removing the cutoff or grid also asks
 what to do with them: ``Delete files`` deletes them, ``Move files`` moves them
 into a ``removed_from_workflow`` folder, and ``Cancel`` (the default, which
 Enter and Escape choose) keeps the row and its job. For several rows the
-question is asked for each row whose job has files, says which of the rows
-being removed it is about (``1 of 3 being removed``), and adds ``Delete all``
-and ``Move all``, which answer for that row and every later one. Every question
+question is asked for each row whose job has files and says which of the rows
+being removed it is about (``1 of 3 being removed``); when more than one
+folder may be asked about it adds ``Delete all`` and ``Move all``, which answer
+for that folder and every one still to be asked about. Every question
 is answered before anything changes: only then are jobs cancelled, files
 deleted or moved and rows removed, and ``Cancel`` at any question leaves every
 row, job and file as it was, running jobs still running.
-Each row's folder is checked before its job is cancelled: a folder MuFinder has
-no permission to delete or move (a read-only folder, for one) keeps its row,
-with a warning that says why, and its job keeps running. If the files still
+A row whose job is queued or running has its folder checked before the job is
+cancelled: a folder MuFinder has no permission to delete or move (a read-only
+folder, for one) keeps its row, with a warning that says why, and its job keeps
+running. If the files still
 cannot be deleted or moved once the job is cancelled (a file another program
 holds open), the row stays with a warning and shows its job cancelled.
 A row without a job, or whose job has no files, goes with no question. A folder another job also uses is not offered: the row

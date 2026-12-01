@@ -140,7 +140,8 @@ class RowRemover(Protocol):
     def remove_keys(self, keys: Sequence[object], rows_alongside: int = 0) -> None:
         """Remove the rows of ``keys``, taking each row that goes off the table.
 
-        ``rows_alongside`` counts the other rows that go once any of them does.
+        ``keys`` has one key per row (a key two rows share comes twice), and
+        ``rows_alongside`` counts the rows with no key, which go once any row does.
         """
 
     def cancelled_job_count(self, keys: Sequence[object]) -> int:
@@ -1219,7 +1220,8 @@ class RowTableWidget(QWidget):
             key = self._labelled_key_at_row(row, table=table)
             going.setdefault(key, []).append(row_id)
             removable.append(row_id)
-        removed_keys = [key for key in going if key is not None]
+        # One per labelled row: a saved repeat's rows share a key, which goes once.
+        removed_keys = [key for key, ids in going.items() if key is not None for _id in ids]
         if not removable:
             return
         table, first_row = min(
@@ -1229,15 +1231,14 @@ class RowTableWidget(QWidget):
         rows_before = table.rowCount()
         if removed_keys and self._row_remover is not None:
             self._rows_going = going
-            # The unlabelled rows, and a saved repeat's second row, have no job of their own.
-            alongside = len(removable) - len(removed_keys)
             try:
-                self._row_remover.remove_keys(removed_keys, rows_alongside=alongside)
+                # The unlabelled rows, with no job of their own, go with the first that does.
+                self._row_remover.remove_keys(removed_keys, rows_alongside=len(going.get(None, [])))
             finally:
                 self._rows_going = None
         else:
             if removed_keys:
-                self.remove_requested.emit(removed_keys)
+                self.remove_requested.emit(list(dict.fromkeys(removed_keys)))
             self._drop_rows(removable)
         if table.rowCount() < rows_before:
             focus_table_after_removal(table, first_row)

@@ -54,6 +54,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
@@ -610,11 +611,11 @@ class MuonRelaxationController(LabelledRowController):
         return super().removal_archive_root(job, job_dir)
 
     def clean_up_removed_rows(
-        self, items: Sequence[JobCleanupItem], *, rows_alongside: int = 0
+        self, items: Sequence[JobCleanupItem], **counts: Any
     ) -> JobCleanupOutcome:
         """Clean up as the base does, then refresh the Relaxation Analysis page if a job went."""
 
-        outcome = super().clean_up_removed_rows(items, rows_alongside=rows_alongside)
+        outcome = super().clean_up_removed_rows(items, **counts)
         if outcome.cleaned:
             self._deps.refresh_relaxation_analysis()
         return outcome
