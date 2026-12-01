@@ -16,7 +16,8 @@ through the base's one row-removal procedure
 
 A workflow adds what is its own by overriding a hook and calling it on
 ``super()``: Muon Relaxations returns the sites no row lists any more to
-``generated``.
+``generated`` (``drop_labelled_rows``) and refreshes the Relaxation Analysis
+page after any clean-up (``clean_up_removed_rows``).
 """
 
 from __future__ import annotations
@@ -115,18 +116,21 @@ class LabelledRowController(WorkflowJobController):
         Then saves the project when its saved copy held them.
         """
 
-        keys = removed_row_keys(removed)
         autosave = self.removal_touches_saved_project(removed)
-        self.drop_labelled_rows(keys)
-        if autosave:
+        if self.drop_labelled_rows(removed_row_keys(removed)) or autosave:
             self.autosave_after_removal()
 
-    def drop_labelled_rows(self, keys: Collection[str]) -> None:
-        """Drop the rows ``keys`` name from the definitions, the saved form and the table."""
+    def drop_labelled_rows(self, keys: Collection[str]) -> bool:
+        """Drop the rows ``keys`` name from the definitions, the saved form and the table.
+
+        Returns whether something else the saved project holds changed with
+        them (nothing here); a workflow that changes more extends this.
+        """
 
         self.remove_rows(keys)
         self.remove_labels_from_form_state(keys)
         self._view.remove_rows_for_keys(keys)
+        return False
 
     def autosave_after_removal(self) -> None:
         """Save the project, saying so when the save fails."""

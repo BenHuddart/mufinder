@@ -129,7 +129,8 @@ later one. Every question is answered before anything changes: only then are
 jobs cancelled, files deleted or moved and rows removed, and ``Cancel`` at any
 question leaves every row, job and file as it was, running jobs still running.
 If the files of one row then cannot be deleted or moved, that row stays with a
-warning and the other rows still go. A folder another job also uses is not
+warning, showing its job's state (cancelled, if it was running), and the other
+rows still go. A folder another job also uses is not
 offered: the row goes, the folder stays and a box says why.
 
 The status bar counts the rows removed and the folders deleted or moved, and

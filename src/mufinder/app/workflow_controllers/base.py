@@ -158,9 +158,11 @@ class WorkflowControllerContext:
     report_cleanup_outcome: Callable[[str, JobCleanupOutcome], None]
 
     # RULE: workflow-specific dependencies NEVER enter this shared context, but
-    # genuinely cross-workflow job/definition readers do. A handle belongs here
-    # only when it reads durable job/definition state uniformly and three or more
-    # workflow controllers need it (for example the readers above). Anything a
+    # genuinely cross-workflow job/definition readers do, and so do the window
+    # handles of a shared procedure (the row-removal handles above). A handle
+    # belongs here only when it reads durable job/definition state uniformly, or
+    # serves a procedure of the base class, and three or more workflow
+    # controllers need it (for example the readers above). Anything a
     # single workflow — or only one or two — needs (a workflow-family-specific
     # helper, or shared MainWindow helpers its moved logic still calls) belongs
     # in a per-controller deps dataclass of REQUIRED, precisely-typed fields,
@@ -1106,9 +1108,9 @@ class WorkflowJobController:
         every row, its jobs (still queued or running) and its files. Each row
         whose clean-up went leaves the page (:meth:`drop_removed_rows`); a row
         whose files could not be updated stays. Then the Job Dashboard and the
-        page refresh and the status bar reports the removal
-        (:meth:`removal_status`). Without a project the rows just leave the
-        page.
+        page refresh, whether or not a row went, and the status bar reports
+        the removal (:meth:`removal_status`). Without a project the rows just
+        leave the page.
         """
 
         if not keys:
@@ -1118,7 +1120,7 @@ class WorkflowJobController:
             self.drop_removed_rows(items)
             return
         outcome = self.clean_up_removed_rows(items)
-        if not outcome.cleaned:
+        if outcome.cancelled:
             return
         # A row with an item that failed stays, with what is left of its jobs.
         failed = [failure.item.key for failure in outcome.failures]
@@ -1129,9 +1131,11 @@ class WorkflowJobController:
         )
         if removed:
             self.drop_removed_rows(removed)
+        # Even when every row stayed: a job may have been cancelled.
         self._context.refresh_jobs_table()
         self.refresh_view()
-        self._context.report_cleanup_outcome(status, outcome)
+        if outcome.cleaned:
+            self._context.report_cleanup_outcome(status, outcome)
 
     def clean_up_removed_rows(self, items: Sequence[JobCleanupItem]) -> JobCleanupOutcome:
         """Deal with the jobs and files of the rows ``items`` remove; return the outcome.

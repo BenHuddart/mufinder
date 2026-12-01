@@ -1484,6 +1484,28 @@ def test_a_row_that_lost_only_some_of_its_jobs_says_so(
     assert window.window_refreshes == ["jobs_table"]
 
 
+def test_a_removal_where_every_row_stays_still_refreshes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, view, window, _document, _root, jobs, _persisted = _removal_page(tmp_path)
+    set_job_state(jobs["row_2"], "running")
+    cleanup = controller._context.job_file_cleanup
+
+    def fail(_path: Path) -> None:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(cleanup, "delete_path", fail)
+
+    controller.remove_keys(["row_2"])
+
+    # The job was cancelled before its folder failed: the page shows that.
+    assert window.cancelled == [[jobs["row_2"].id]]
+    assert view.dropped == []
+    assert window.window_refreshes == ["jobs_table"]
+    assert len(view.runtime_states) == 1
+    assert window.cleanup_reports == []
+
+
 def test_a_running_row_is_cancelled_and_an_ended_one_is_not(tmp_path: Path) -> None:
     controller, _view, window, _document, _root, jobs, _persisted = _removal_page(tmp_path)
     set_job_state(jobs["row_1"], "running")

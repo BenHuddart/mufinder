@@ -2510,7 +2510,8 @@ procedure's steps, in order:
 4. the status message (``removal_status``, the rows counted once each, read
    once the rows' job records are deleted and before the rows leave), the rows
    that went leave the page and their definitions (``drop_removed_rows``), the
-   Job Dashboard and the page refresh, and the status bar reports the outcome,
+   Job Dashboard and the page refresh (even when every row stayed, since a job
+   may have been cancelled), and the status bar reports the outcome,
    folders moved by ``Move files`` counted as ``moved`` (``Removed no …`` when
    only some of a row's jobs went).
 
@@ -2541,9 +2542,10 @@ definitions (``remove_rows``), the form saved in ``ui_state`` under
 saved copy held the rows (``removal_touches_saved_project``: a removed row had
 files on disk, the saved project holds one of its jobs, or a saved definition
 lists it), so reopening without saving does not bring a removed row back. The
-muon controller's ``drop_removed_rows`` also returns the sites no row lists any
+muon controller's ``drop_labelled_rows`` also returns the sites no row lists any
 more to ``generated`` (``unstage_unlisted_sites``), saving when one of them is
-saved, and refreshes the Relaxation Analysis page.
+saved, and its ``clean_up_removed_rows`` refreshes the Relaxation Analysis page
+once any job went.
 
 ``remove_rows(labels)`` drops label-keyed rows from every definition.
 ``remove_labels_from_definition`` drops the matching configuration rows

@@ -1551,7 +1551,7 @@ def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
     seen = answer_next_message_box(**answer)
     view._table.cellWidget(0, view._REMOVE_COLUMN).click()
 
-    assert seen["text"].startswith("Relaxation Site 1 has associated files in ")
+    assert seen["text"].startswith("Relaxation Site 1 (positive muon) has associated files in ")
     assert view.collect_state() == before
     assert doc.ui_state["muon_relaxation_form"] == before
     assert (configured.status, staged.status) == ("staged", "staged")

@@ -71,7 +71,7 @@ from mufinder.domain.models import (
 )
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import uuid_list, uuid_or_none
-from mufinder.services.job_file_cleanup import JobCleanupItem
+from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
 from mufinder.services.definition_mappings import (
     LABEL_MAPPING,
     ensure_job_mapping,
@@ -126,7 +126,6 @@ from mufinder.app.workflow_controllers.base import (
 )
 from mufinder.app.workflow_controllers.labelled_rows import (
     LabelledRowController,
-    removed_row_keys,
 )
 from mufinder.app.workflow_config_codecs import (
     deserialize_muon_relaxation_config,
@@ -593,9 +592,11 @@ class MuonRelaxationController(LabelledRowController):
     # --- row removal (the base's remove_keys; LabelledRowController's hooks) ---
 
     def removed_row_label(self, key: str) -> str:
-        """Name a row by its label: its tab says its charge state."""
+        """Name a row by its label and charge state, as its tab does."""
 
-        return key.partition(":")[2] or key
+        prefix, _, label = key.rpartition(":")
+        charge = {name: state for state, name in MUON_RELAXATION_JOB_PREFIXES.items()}.get(prefix)
+        return f"{label} ({muon_charge_state_label(charge)})" if charge else key
 
     def removal_archive_root(self, job: Job, job_dir: Path) -> Path:
         """Keep a job in a charge-state folder's moved files in that folder."""
@@ -604,30 +605,31 @@ class MuonRelaxationController(LabelledRowController):
             return job_dir.parent
         return super().removal_archive_root(job, job_dir)
 
-    def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
+    def clean_up_removed_rows(self, items: Sequence[JobCleanupItem]) -> JobCleanupOutcome:
+        """Clean up as the base does, then refresh the Relaxation Analysis page if a job went."""
+
+        outcome = super().clean_up_removed_rows(items)
+        if outcome.cleaned:
+            self._deps.refresh_relaxation_analysis()
+        return outcome
+
+    def drop_labelled_rows(self, keys: Collection[str]) -> bool:
         """Drop the rows, then return the sites no row lists any more to ``generated``.
 
-        The project is saved again when its saved copy held the rows or one
-        of the sites that changed.
+        Returns whether one of those sites is in the saved project.
         """
 
-        keys = removed_row_keys(removed)
-        document = self._context.document()
         site_ids = self.site_ids_for_removed_rows(self.definitions(), keys)
-        autosave = self.removal_touches_saved_project(removed)
-        self.drop_labelled_rows(keys)
-        if (
+        super().drop_labelled_rows(keys)
+        document = self._context.document()
+        return (
             self.unstage_unlisted_sites(site_ids)
             and document is not None
             and any(
                 self._context.project_service.is_saved(document, "sites", site_id)
                 for site_id in site_ids
             )
-        ):
-            autosave = True
-        self._deps.refresh_relaxation_analysis()
-        if autosave:
-            self.autosave_after_removal()
+        )
 
     def listed_site_ids(self) -> set[UUID]:
         """Return every site a row lists, in the saved form or any muon-relaxation definition."""
