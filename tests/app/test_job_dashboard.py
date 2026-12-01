@@ -59,8 +59,9 @@ from tests.support.dashboard import (
 )
 from tests.support.qt import (
     answer_next_message_box,
-    release_keyboard_modifiers,
+    press_key,
     select_table_rows,
+    send_keyboard_context_menu,
 )
 from tests.support.row_menu import FakeMenu
 from tests.support.dashboard import add_dashboard_job, orphaned_cluster_job
@@ -880,15 +881,10 @@ def test_dashboard_rows_show_stage_status_where_and_cores(main_window, tmp_path)
 def _press(key, *modifiers) -> None:
     """Send a real key press to whatever has keyboard focus now."""
 
-    target = QApplication.focusWidget()
-    assert target is not None
     combined = Qt.KeyboardModifier.NoModifier
     for modifier in modifiers:
         combined |= modifier
-    QTest.keyClick(target, key, combined)
-    # The modifier is let go, as a real key would be, before anything reads it.
-    release_keyboard_modifiers()
-    QApplication.processEvents()
+    press_key(key, combined)
 
 
 def _shown_dashboard(window, tmp_path, statuses):
@@ -1672,6 +1668,29 @@ def test_dashboard_menu_key_opens_the_context_menu_on_the_current_row(
         assert menu.action("Inspect…").enabled is True
         assert menu.action("Cancel").enabled is False
         assert _selected_rows(window) == [0]
+    finally:
+        window.hide()
+
+
+def test_dashboard_menu_key_press_after_its_menu_closed_opens_no_second_menu(
+    main_window, tmp_path, monkeypatch
+):
+    """X11 can deliver the Menu key's press after the menu its context-menu event opened."""
+
+    window = main_window
+    _shown_dashboard(window, tmp_path, ["failed", "running"])
+    FakeMenu.instances = []
+    monkeypatch.setattr(job_dashboard_module, "QMenu", FakeMenu)
+    try:
+        _focus_cell(window, 1, window._job_dashboard.LABEL_COLUMN)
+        send_keyboard_context_menu(QApplication.focusWidget())
+        assert len(FakeMenu.instances) == 1
+        QApplication.processEvents()
+
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Menu)
+        QApplication.processEvents()
+
+        assert len(FakeMenu.instances) == 1
     finally:
         window.hide()
 

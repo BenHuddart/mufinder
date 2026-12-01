@@ -22,24 +22,20 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QContextMenuEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QAbstractSpinBox,
     QApplication,
     QComboBox,
     QFrame,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QStatusBar,
     QTabBar,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
-    QTextEdit,
     QWidget,
 )
 
@@ -832,8 +828,10 @@ def select_only_row(table: QAbstractItemView, row: int, column: int = 0) -> None
 def asks_for_context_menu(event: QEvent) -> bool:
     """Return whether ``event`` is the keyboard asking for a context menu.
 
-    That is the Menu key or Shift+F10, or a context-menu event the platform
-    raised from the keyboard.
+    That is a context-menu event the platform raised from the keyboard, or
+    Shift+F10. The Menu key asks through its context-menu event, never its key
+    press: on X11, Qt raises that event before the press, and the press can
+    reach the window only after the menu it opened has closed.
     """
 
     if event.type() == QEvent.Type.ContextMenu:
@@ -841,27 +839,22 @@ def asks_for_context_menu(event: QEvent) -> bool:
     if event.type() != QEvent.Type.KeyPress:
         return False
     modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
-    if event.key() == Qt.Key.Key_Menu:
-        return modifiers == Qt.KeyboardModifier.NoModifier
     return event.key() == Qt.Key.Key_F10 and modifiers == Qt.KeyboardModifier.ShiftModifier
-
-
-#: Cell editors with a context menu of their own, which keep the menu keys.
-_TEXT_INPUTS = (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)
 
 
 class KeyboardRowMenu(QObject):
     """Opens a table's row menu from the keyboard, at the current row.
 
-    The Menu key and Shift+F10, pressed on the focused table or on a row
-    control in it, and a context-menu event raised from the keyboard that
-    reaches the table, ask for the table's custom context menu
+    A keyboard context-menu event that reaches the table (the Menu key's, see
+    :func:`asks_for_context_menu`), and Shift+F10 pressed on the focused table
+    or on a row control in it, ask for the table's custom context menu
     (``customContextMenuRequested``). The menu is about the row of the focused
     row control, else the current row, else the first selected row (hidden rows
-    skipped). A text field in a cell keeps the Menu key for its own menu.
+    skipped). A text field in a cell takes the Menu key's event for its own
+    menu.
 
     The request is consumed, so the platform raises no second menu from the
-    same key: a keyboard context-menu event that follows a handled key press
+    same key: a keyboard context-menu event that follows a handled Shift+F10
     before the event loop turns, or arrives while the menu is open, is
     ignored. Nothing happens while the table's context-menu policy is not
     ``CustomContextMenu``, as after :meth:`JobTableWiring.unwire`, when
@@ -886,7 +879,7 @@ class KeyboardRowMenu(QObject):
         super().__init__(table)
         self.setObjectName(self.OBJECT_NAME)
         self._table = table
-        # True while the menu is open, and from a handled key press until the
+        # True while the menu is open, and from a handled Shift+F10 until the
         # event loop turns: a keyboard context-menu event then is the same key.
         self._busy = False
         # Cell controls are the viewport's children: their unhandled
@@ -905,12 +898,6 @@ class KeyboardRowMenu(QObject):
         if table.contextMenuPolicy() != Qt.ContextMenuPolicy.CustomContextMenu:
             return False
         key_press = event.type() == QEvent.Type.KeyPress
-        if (
-            key_press
-            and event.key() == Qt.Key.Key_Menu
-            and isinstance(QApplication.focusWidget(), _TEXT_INPUTS)
-        ):
-            return False
         if self._busy:
             return True
         self._busy = True

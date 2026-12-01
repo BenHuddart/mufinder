@@ -8,6 +8,7 @@ import time
 from typing import TypeVar
 
 from PySide6.QtCore import QItemSelectionModel, QPoint, Qt
+from PySide6.QtGui import QContextMenuEvent, QCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -218,16 +219,35 @@ def stop_waiting_message_box_answers() -> None:
             timer.timeout.disconnect()
 
 
+def send_keyboard_context_menu(widget: QWidget) -> None:
+    """Send ``widget`` the context-menu event the platform raises for the Menu key.
+
+    Its position is the mouse cursor's, as on X11, not anything about the
+    focus; the event goes on to the parents while no widget takes it.
+    """
+
+    cursor = QCursor.pos()
+    QApplication.sendEvent(
+        widget,
+        QContextMenuEvent(QContextMenuEvent.Reason.Keyboard, widget.mapFromGlobal(cursor), cursor),
+    )
+
+
 def press_key(
     key: Qt.Key, modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier
 ) -> QWidget | None:
     """Press ``key`` on whatever has keyboard focus, as a user would; return the new focus.
 
     The modifier is let go before anything reads it, as a real key would be.
+    The Menu key comes as it does on X11: Qt raises a keyboard context-menu
+    event for the focused widget, at the mouse cursor, before the key press.
     """
 
     target = QApplication.focusWidget()
     assert target is not None, "nothing has keyboard focus"
+    if key == Qt.Key.Key_Menu:
+        send_keyboard_context_menu(target)
+        target = QApplication.focusWidget() or target
     QTest.keyClick(target, key, modifiers)
     release_keyboard_modifiers()
     QApplication.processEvents()

@@ -51,7 +51,13 @@ from mufinder.app.workflow_table_utils import (
 )
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.science.kpoint_grids import spacing_from_grid
-from tests.support.qt import focus_widget, open_and_take_focus, press_key, select_table_rows
+from tests.support.qt import (
+    focus_widget,
+    open_and_take_focus,
+    press_key,
+    release_keyboard_modifiers,
+    select_table_rows,
+)
 from tests.support.row_menu import install_fake_menu, open_row_menu
 
 
@@ -1134,7 +1140,7 @@ def test_the_menu_key_and_shift_f10_open_the_row_menu_for_the_current_row(
             self.seen: list[int] = []
 
         def eventFilter(self, _watched, event) -> bool:  # noqa: N802 - Qt API naming.
-            if event.type() == QEvent.Type.KeyPress and event.key() == _MENU_KEYS[key][0]:
+            if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_F10:
                 self.seen.append(event.key())
             return False
 
@@ -1147,7 +1153,8 @@ def test_the_menu_key_and_shift_f10_open_the_row_menu_for_the_current_row(
     assert selected_table_rows(table) == (2,)
     fake_menu.instances[0].action("Run").triggered.emit()
     assert page.menu_keys == [["row2"]]
-    # The key was the table's: nothing further up sees it and raises a second menu.
+    # Shift+F10 was the table's: nothing further up sees it and raises a second
+    # menu. (The Menu key's press is no request; its context-menu event is.)
     assert past_table.seen == []
 
 
@@ -1168,15 +1175,25 @@ def test_the_menu_keys_on_a_row_button_open_the_menu_for_its_row(page, monkeypat
 def test_a_text_field_in_a_cell_keeps_the_menu_key_but_not_shift_f10(page, monkeypatch) -> None:
     from PySide6.QtWidgets import QLineEdit
 
+    class _Field(QLineEdit):
+        """A text field whose own menu is recorded rather than shown."""
+
+        own_menus = 0
+
+        def contextMenuEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+            self.own_menus += 1
+            event.accept()
+
     table = page.add_table("First")
     page.wire(table)
     fake_menu = install_fake_menu(monkeypatch)
     _focus_table(page, table, selected=[0], current=0)
-    editor = QLineEdit()
+    editor = _Field()
     table.setCellWidget(1, 2, editor)
     assert focus_widget(editor)
 
     press_key(Qt.Key.Key_Menu)
+    assert editor.own_menus == 1
     assert fake_menu.instances == []
 
     # A text field has no Shift+F10 of its own: the row menu opens for its row.
@@ -1213,8 +1230,9 @@ def test_the_context_menu_event_of_a_handled_key_opens_no_second_menu(page, monk
     fake_menu = install_fake_menu(monkeypatch)
     _focus_table(page, table, selected=[1], current=1)
 
-    # The platform raises its context-menu event for the same key press.
-    QTest.keyClick(table, Qt.Key.Key_Menu)
+    # A platform that also raises a context-menu event for Shift+F10.
+    QTest.keyClick(table, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+    release_keyboard_modifiers()
     QApplication.sendEvent(table, _keyboard_menu_event(table))
     assert len(fake_menu.instances) == 1
 
@@ -1222,6 +1240,53 @@ def test_the_context_menu_event_of_a_handled_key_opens_no_second_menu(page, monk
     QApplication.processEvents()
     QApplication.sendEvent(table, _keyboard_menu_event(table))
     assert len(fake_menu.instances) == 2
+
+
+def test_a_menu_key_press_delivered_after_its_menu_closed_opens_no_second_menu(
+    page, monkeypatch
+) -> None:
+    """The order X11 delivered on Ben's desktop with three rows selected.
+
+    The Menu key's context-menu event opens the menu; the key's release reaches
+    the menu; Escape closes it; only then does the key's press reach the table.
+    """
+
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QKeyEvent
+
+    table = page.add_table("First")
+    page.wire(table)
+    fake_menu = install_fake_menu(monkeypatch)
+    _focus_table(page, table, selected=[0, 1, 2], current=1)
+
+    QApplication.sendEvent(table, _keyboard_menu_event(table))
+    assert [menu.shown for menu in fake_menu.instances] == [True]
+    # The release goes to the open menu, and Escape closes it.
+    QApplication.processEvents()
+    stale_press = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Menu, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(table, stale_press)
+    QApplication.processEvents()
+
+    assert len(fake_menu.instances) == 1
+    # A new press of the Menu key raises its own context-menu event.
+    press_key(Qt.Key.Key_Menu)
+    assert [menu.shown for menu in fake_menu.instances] == [True, True]
+    fake_menu.instances[1].action("Run").triggered.emit()
+    assert page.menu_keys == [["row0", "row1", "row2"]]
+
+
+def test_the_menu_key_press_alone_is_no_request() -> None:
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QKeyEvent
+
+    def key(key: Qt.Key, modifiers=Qt.KeyboardModifier.NoModifier) -> QKeyEvent:
+        return QKeyEvent(QEvent.Type.KeyPress, key, modifiers)
+
+    assert not workflow_table_utils.asks_for_context_menu(key(Qt.Key.Key_Menu))
+    assert workflow_table_utils.asks_for_context_menu(
+        key(Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+    )
+    assert not workflow_table_utils.asks_for_context_menu(key(Qt.Key.Key_F10))
 
 
 def test_a_keyboard_context_menu_on_a_row_button_opens_the_menu_for_its_row(

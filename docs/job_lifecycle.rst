@@ -1049,10 +1049,12 @@ menu comes from ``mufinder.app.workflow_table_utils``:
   menu; right-clicking outside the selection retargets it first. Each widget
   supplies ``key_for_row``. ``bind_row_context_menu`` also gives the table a
   ``KeyboardRowMenu``: the Menu key and Shift+F10 on the focused table or a
-  row button in it, or a context-menu event the platform raises from the
-  keyboard, open the same menu, once per key, for the row of the focused row
-  button, else the current row, else the first selected row. A text field in a
-  cell keeps the Menu key for its own menu.
+  row button in it open the same menu, once per key, for the row of the focused
+  row button, else the current row, else the first selected row. The Menu key
+  acts through the keyboard context-menu event the platform raises for it,
+  never through its key press, which on X11 can arrive after the menu it opened
+  has closed (``asks_for_context_menu``, shared with the Job Dashboard). A text
+  field in a cell keeps the Menu key for its own menu.
 
 The main window resolves a widget's ``cancel_requested`` and
 ``inspect_failed_requested`` keys through the workflow's
