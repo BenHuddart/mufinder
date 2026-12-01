@@ -1097,8 +1097,9 @@ class WorkflowJobController:
     def removal_status(self, removed: Sequence[JobCleanupItem]) -> str:
         """Return the status message of a removal whose rows ``removed`` went.
 
-        Called before the rows are dropped, while the page still finds what
-        they showed. Default: the rows counted in :attr:`removed_entry_noun`.
+        Called once the rows' job records are deleted and before the rows
+        leave the page and their definitions, so a job a row left stays
+        bound to it. Default: the rows counted in :attr:`removed_entry_noun`.
         """
 
         return f"Removed {plural(len(removed), *self.removed_entry_noun)}"
@@ -1106,10 +1107,11 @@ class WorkflowJobController:
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the rows ``removed`` from the page and its definitions.
 
-        Default: :meth:`remove_rows` with each item's key as the row's label.
+        Without a project, from the page only. A page whose rows are labels may
+        drop them from its definitions through :meth:`remove_rows`.
         """
 
-        self.remove_rows(str(item.key) for item in removed)
+        raise NotImplementedError
 
     def remove_keys(self, keys: Sequence[object]) -> None:
         """Remove the rows of ``keys`` with their jobs: the one row-removal procedure.

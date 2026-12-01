@@ -1036,10 +1036,9 @@ class _RemovalController(WorkflowJobController):
             self._context.job_file_cleanup.plan_item([self._jobs[key]], key=key) for key in keys
         ]
 
-    def remove_rows(self, labels):
-        gone = set(labels)
+    def drop_removed_rows(self, removed):
+        gone = {item.key for item in removed}
         self.rows = [row for row in self.rows if row not in gone]
-        return ()
 
     def refresh_view(self) -> None:
         self.refreshed += 1

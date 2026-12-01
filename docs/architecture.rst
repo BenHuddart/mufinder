@@ -674,9 +674,10 @@ defined by two of these modules, and a pinned count may only fall.
        structures and sites (``confirm_active_host``), the one-line reason a
        source Configure dialog opens read-only
        (``locked_configuration_reason``), derived-structure upsert,
-       row-parameter mirroring, and the one procedure for removing a page's
-       rows with their jobs and files (``remove_keys``; see Row removal): a
-       page supplies the facts through its hooks, never its own procedure.
+       row-parameter mirroring, and the procedure for removing a page's rows
+       with their jobs and files (``remove_keys``; see Row removal), which
+       the convergence sweeps use: a page supplies the facts through its
+       hooks, never its own procedure.
    * - ``mufinder.app.workflow_controllers.completed_row_edits``
      - Running a completed source row again with other parameters
        (``CompletedRowEditsController``): Configure on a completed row whose
@@ -2481,9 +2482,10 @@ candidate is left untouched.
 Row removal
 ~~~~~~~~~~~
 
-``WorkflowJobController.remove_keys(keys)`` is the one procedure for removing a
-page's rows with their jobs. The page has confirmed the removal. Its steps, in
-order:
+``WorkflowJobController.remove_keys(keys)`` is the controller procedure for
+removing a page's rows with their jobs; the convergence sweeps remove their rows
+through it, and the relaxation pages and Energy Barriers clean up through the
+window (below). The page has confirmed the removal. Its steps, in order:
 
 1. one clean-up item per row, in the order given (``removal_items``);
 2. every file question, before anything changes, through
@@ -2496,10 +2498,10 @@ order:
    then its files are deleted or moved and its jobs' records deleted; a row
    whose files cannot be updated is warned about and stays, and the others
    still go;
-4. the status message (``removal_status``, read while the rows still show
-   their jobs), the rows leave the page and its definitions
-   (``drop_removed_rows``), the Job Dashboard and the page refresh, and the
-   status bar reports the outcome.
+4. the status message (``removal_status``, read once the rows' job records
+   are deleted and before the rows leave), the rows leave the page and its
+   definitions (``drop_removed_rows``), the Job Dashboard and the page
+   refresh, and the status bar reports the outcome.
 
 Without a project the rows just leave the page. The window handles come from
 the controller's ``removal_deps`` (``RowRemovalDeps``:
@@ -2510,10 +2512,10 @@ A page supplies facts, never the procedure: ``removal_items(keys)`` returns a
 ``JobCleanupItem`` per row, whose ``jobs`` are the jobs that go with it (an
 item with no jobs is a row whose job stays) and whose ``key`` is the page's
 handle on the row; ``removed_row_name``, ``removal_status`` and
-``drop_removed_rows`` name, count and drop the rows, the last by default
-through ``remove_rows`` with each item's key as the row's label;
+``drop_removed_rows`` name, count and drop the rows (a page whose rows are
+labels may drop them from its definitions through ``remove_rows``);
 ``row_noun`` and ``removed_entry_noun`` word the question, the warning and
-the status. The convergence sweeps remove their rows this way.
+the status.
 
 Removing rows is ``remove_rows(labels)`` on the controller, after the window
 has confirmed the removal and cleaned up the rows' jobs: the controller lists

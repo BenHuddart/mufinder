@@ -600,23 +600,21 @@ class SweepConvergenceController(WorkflowJobController):
         """Return the jobs the removal of the rows of ``items`` leaves in the project.
 
         First the jobs found by name, then the jobs another listed sweep also
-        shows: a row's job its item does not hold (:meth:`removal_cleanup_item`).
-        Found before the rows leave their sweep, which stops it finding them.
+        shows (:meth:`jobs_other_sweeps_show`). Found before the rows leave
+        their sweep, which stops it finding them.
         """
 
+        active = self.active_definition()
+        others = self.jobs_other_sweeps_show(active) if active is not None else set()
         by_name: list[Job] = []
         shared: list[Job] = []
         for item in items:
             key, definition = item.key  # type: ignore[misc]
-            if (
-                item.jobs
-                or definition is None
-                or (job := self.job_for_sweep_key(definition, key)) is None
-            ):
+            if definition is None or (job := self.job_for_sweep_key(definition, key)) is None:
                 continue
             if self.finds_jobs_by_name(definition):
                 by_name.append(job)
-            else:
+            elif job.id in others:
                 shared.append(job)
         return dedupe_jobs(by_name), dedupe_jobs(shared)
 
