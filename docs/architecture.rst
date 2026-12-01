@@ -2490,7 +2490,7 @@ Row removal
 ``WorkflowJobController.remove_keys(keys)`` is the controller procedure for
 removing a page's rows with their jobs. The convergence sweeps, Pristine
 Relaxation and both Muon Relaxations tabs remove their rows through it; Energy
-Barriers still cleans up through the window and UEP drops its rows without
+Barriers cleans up through the window and UEP drops its rows without
 their jobs. The page has confirmed the removal, and the confirmation says how
 many of the rows' jobs are queued or running and will be cancelled. The
 procedure's steps, in order:
@@ -2511,7 +2511,8 @@ procedure's steps, in order:
    once the rows' job records are deleted and before the rows leave), the rows
    that went leave the page and their definitions (``drop_removed_rows``), the
    Job Dashboard and the page refresh, and the status bar reports the outcome,
-   folders moved by ``Move files`` counted as ``moved``.
+   folders moved by ``Move files`` counted as ``moved`` (``Removed no …`` when
+   only some of a row's jobs went).
 
 Without a project the rows just leave the page. The window handles are on the
 shared context: ``prompt_job_file_disposition``, ``cancel_jobs``,

@@ -1123,13 +1123,15 @@ class WorkflowJobController:
         # A row with an item that failed stays, with what is left of its jobs.
         failed = [failure.item.key for failure in outcome.failures]
         removed = [item for item in outcome.cleaned if item.key not in failed]
-        status = self.removal_status(removed) if removed else ""
+        # Some of a row's jobs may have gone though the row stays: still reported.
+        status = (
+            self.removal_status(removed) if removed else f"Removed no {self.removed_entry_noun[1]}"
+        )
         if removed:
             self.drop_removed_rows(removed)
         self._context.refresh_jobs_table()
         self.refresh_view()
-        if removed:
-            self._context.report_cleanup_outcome(status, outcome)
+        self._context.report_cleanup_outcome(status, outcome)
 
     def clean_up_removed_rows(self, items: Sequence[JobCleanupItem]) -> JobCleanupOutcome:
         """Deal with the jobs and files of the rows ``items`` remove; return the outcome.

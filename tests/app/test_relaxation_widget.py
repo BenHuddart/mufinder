@@ -615,6 +615,43 @@ def test_a_row_remover_drops_only_the_rows_it_removes(qapp) -> None:
     assert widget._table.currentRow() == 0
 
 
+def test_removing_a_row_leaves_another_row_with_the_same_label(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    widget._table.item(1, widget._LABEL_COLUMN).setText(widget._label_at_row(0))
+    label = widget._label_at_row(0)
+    widget.set_row_remover(widget.remove_rows_for_keys)
+    open_and_take_focus(widget)
+    widget._table.selectRow(1)
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    assert widget._table.rowCount() == 1
+    assert widget._label_at_row(0) == label
+
+
+@pytest.mark.parametrize("remover", [True, False], ids=["remover", "no-remover"])
+def test_the_confirmation_says_a_running_job_is_cancelled_only_when_it_will_be(
+    qapp, confirmed_destructive_actions, remover: bool
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    label = widget._label_at_row(0)
+    widget.set_runtime_states({label: RelaxationRunState(status="running")})
+    if remover:
+        widget.set_row_remover(lambda _keys: None)
+    open_and_take_focus(widget)
+    widget._table.selectRow(0)
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    detail = confirmed_destructive_actions[-1]["detail"]
+    assert ("1 job is queued or running and will be cancelled." in detail) is remover
+
+
 def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> None:
     widget = PristineRelaxationWidget()
     for _ in range(40):

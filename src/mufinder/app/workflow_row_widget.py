@@ -216,9 +216,10 @@ class RowTableWidget(QWidget):
         #: Removes labelled rows with their jobs (:meth:`set_row_remover`);
         #: ``None``: the table removes them itself after ``remove_requested``.
         self._row_remover: Callable[[list[str]], None] | None = None
-        #: The unlabelled rows of the removal the remover is running; they go
-        #: with the first rows it drops (:meth:`remove_rows_for_keys`).
-        self._unlabelled_going: list[int] = []
+        #: The rows of the removal the remover is running, by key (``None``
+        #: for the unlabelled ones, which go with the first rows it drops):
+        #: :meth:`remove_rows_for_keys` drops only these.
+        self._rows_going: dict[str | None, list[int]] | None = None
         self._next_row_id = 1
         self._row_parameter_values: dict[int, dict[str, object]] = {}
         self._row_added_advanced: dict[int, set[str]] = {}
@@ -997,11 +998,17 @@ class RowTableWidget(QWidget):
 
     def _confirm_removal(self, row_ids: tuple[int, ...]) -> bool:
         statuses = [self._row_status_for_id(row_id) for row_id in row_ids]
+        # Only the row remover cancels a removed row's queued or running job.
+        cancelling = (
+            sum(status in ACTIVE_WORKFLOW_ROW_STATUSES for status in statuses)
+            if self._row_remover is not None
+            else 0
+        )
         return confirm_row_removal(
             self,
             len(row_ids),
             submitted_count=sum(workflow_row_has_submitted_job(status) for status in statuses),
-            cancelling_count=sum(status in ACTIVE_WORKFLOW_ROW_STATUSES for status in statuses),
+            cancelling_count=cancelling,
         )
 
     def _delete_selected_rows(self, table: QTableWidget | None = None) -> None:
@@ -1040,18 +1047,16 @@ class RowTableWidget(QWidget):
         """
 
         removable: list[int] = []
-        unlabelled: list[int] = []
-        removed_keys: list[str] = []
+        going: dict[str | None, list[int]] = {}
         for row_id in self._removable_row_ids(tuple(row_ids)):
             location = self._row_location_for_id(row_id)
             if location is None:
                 continue
             table, row = location
-            if self._label_at_row(row, table=table):
-                removed_keys.append(self._submission_key_at_row(row, table=table))
-            else:
-                unlabelled.append(row_id)
+            key = self._labelled_key_at_row(row, table=table)
+            going.setdefault(key, []).append(row_id)
             removable.append(row_id)
+        removed_keys = [key for key in going if key is not None]
         if not removable:
             return
         table, first_row = min(
@@ -1060,11 +1065,11 @@ class RowTableWidget(QWidget):
         )
         rows_before = table.rowCount()
         if removed_keys and self._row_remover is not None:
-            self._unlabelled_going = unlabelled
+            self._rows_going = going
             try:
                 self._row_remover(removed_keys)
             finally:
-                self._unlabelled_going = []
+                self._rows_going = None
         else:
             if removed_keys:
                 self.remove_requested.emit(removed_keys)
@@ -1073,20 +1078,26 @@ class RowTableWidget(QWidget):
             focus_table_after_removal(table, first_row)
 
     def remove_rows_for_keys(self, keys: Collection[str]) -> None:
-        """Drop the labelled rows whose keys are ``keys``, in every table.
+        """Drop the labelled rows whose keys are ``keys``.
 
         For the row remover (:meth:`set_row_remover`), once their jobs and
-        files are dealt with; the unlabelled rows of its removal go with them.
+        files are dealt with: during its removal only the rows that removal
+        named go (a row repeating a key stays), with its unlabelled rows.
+        Otherwise every labelled row with one of ``keys``, in every table.
         """
 
         wanted = {str(key) for key in keys}
-        row_ids = [
-            entry.row_id
-            for entry in self._row_entries()
-            if entry.label and self._submission_key_at_row(entry.row, table=entry.table) in wanted
-        ]
-        row_ids.extend(self._unlabelled_going)
-        self._unlabelled_going = []
+        going = self._rows_going
+        if going is not None:
+            row_ids = [row_id for key in wanted for row_id in going.pop(key, [])]
+            row_ids.extend(going.pop(None, []))
+        else:
+            row_ids = [
+                entry.row_id
+                for entry in self._row_entries()
+                if entry.label
+                and self._submission_key_at_row(entry.row, table=entry.table) in wanted
+            ]
         self._drop_rows(row_ids)
 
     def _drop_rows(self, row_ids: Sequence[int]) -> None:

@@ -1462,6 +1462,28 @@ def test_a_row_whose_folder_cannot_be_updated_stays_and_the_other_row_goes(
     assert window.cleanup_reports == ["Removed 1 relaxation"]
 
 
+def test_a_row_that_lost_only_some_of_its_jobs_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, view, window, document, _root, jobs, _persisted = _removal_page(tmp_path)
+    cleanup = controller._context.job_file_cleanup
+    delete_path = cleanup.delete_path
+
+    def fail_on_row_1(path: Path) -> None:
+        if path.name == "pristine_row_1":
+            raise PermissionError("locked")
+        delete_path(path)
+
+    monkeypatch.setattr(cleanup, "delete_path", fail_on_row_1)
+
+    controller.remove_keys(["row_1"])
+
+    assert jobs["row_1_old"].id not in document.jobs and jobs["row_1"].id in document.jobs
+    assert view.dropped == []
+    assert window.cleanup_reports == ["Removed no relaxations"]
+    assert window.window_refreshes == ["jobs_table"]
+
+
 def test_a_running_row_is_cancelled_and_an_ended_one_is_not(tmp_path: Path) -> None:
     controller, _view, window, _document, _root, jobs, _persisted = _removal_page(tmp_path)
     set_job_state(jobs["row_1"], "running")
