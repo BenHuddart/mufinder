@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import stat
+import sys
 
 import pytest
 
@@ -82,7 +83,7 @@ def test_execute_deletes_files_and_records_through_the_file_op_runner(tmp_path: 
     assert asked[0].directory == directory
     assert not directory.exists()
     assert job.id not in document.jobs
-    assert file_ops == ["Deleting relax_a…"]
+    assert file_ops == ["Checking relax_a…", "Deleting relax_a…"]
 
 
 def test_execute_archives_into_the_item_archive_root_with_a_unique_name(tmp_path: Path) -> None:
@@ -422,6 +423,102 @@ def test_delete_path_on_a_read_only_folder_raises_its_permission_error_and_keeps
 
     assert mode == 0o555
     assert (target / "inner.txt").exists()
+
+
+#: Moving a folder to another folder needs write access to the folder itself on Linux.
+on_linux = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="a read-only folder may still be moved here"
+)
+
+
+@needs_permissions
+@pytest.mark.parametrize("answer", ["delete", pytest.param("archive", marks=on_linux)])
+def test_a_folder_that_cannot_be_updated_is_found_before_before_going(
+    tmp_path: Path, answer: str
+) -> None:
+    # Checked before the hook runs: a job is not cancelled for a clean-up that cannot finish.
+    service, document = _project(tmp_path)
+    job = _job(service, document, "relax_a")
+    directory = _job_directory(document, job.label)
+    file_ops: list[str] = []
+    cleanup = _cleanup(document, {job.label: directory}, file_ops=file_ops)
+    gone: list[str] = []
+    directory.chmod(0o555)
+    try:
+        outcome = cleanup.execute(
+            [cleanup.plan_item([job])],
+            choose_disposition=lambda _item: answer,
+            stop_on_error=False,
+            before_going=lambda item: gone.append(item.label),
+        )
+    finally:
+        directory.chmod(0o755)
+
+    assert gone == []
+    assert outcome.cleaned == ()
+    assert [failure.reason for failure in outcome.failures] == ["permission denied"]
+    assert (directory / "relax_a.castep").exists()
+    assert not (directory.parent / ARCHIVE_FOLDER_NAME).exists()
+    assert job.id in document.jobs
+    assert file_ops == ["Checking relax_a…"]
+
+
+@needs_permissions
+def test_a_read_only_folder_inside_a_job_folder_stops_its_delete_before_anything_goes(
+    tmp_path: Path,
+) -> None:
+    service, document = _project(tmp_path)
+    job = _job(service, document, "relax_a")
+    directory = _job_directory(document, job.label)
+    inner = directory / "phonons"
+    inner.mkdir()
+    (inner / "relax_a.phonon").write_text("x", encoding="utf-8")
+    cleanup = _cleanup(document, {job.label: directory})
+    gone: list[str] = []
+    inner.chmod(0o555)
+    try:
+        outcome = cleanup.execute(
+            [cleanup.plan_item([job])],
+            choose_disposition=lambda _item: "delete",
+            stop_on_error=False,
+            before_going=lambda item: gone.append(item.label),
+        )
+    finally:
+        inner.chmod(0o755)
+
+    assert gone == []
+    assert [failure.reason for failure in outcome.failures] == ["permission denied"]
+    # Nothing was deleted: not even the files the delete could have reached.
+    assert (directory / "relax_a.castep").exists()
+    assert (inner / "relax_a.phonon").exists()
+
+
+@needs_permissions
+def test_an_archive_folder_that_cannot_be_written_stops_the_move_before_anything_goes(
+    tmp_path: Path,
+) -> None:
+    service, document = _project(tmp_path)
+    job = _job(service, document, "relax_a")
+    directory = _job_directory(document, job.label)
+    archive_root = document.project_root / "files" / "archive"
+    archive_root.mkdir()
+    cleanup = _cleanup(document, {job.label: directory})
+    gone: list[str] = []
+    archive_root.chmod(0o555)
+    try:
+        outcome = cleanup.execute(
+            [cleanup.plan_item([job], archive_root=archive_root)],
+            choose_disposition=lambda _item: "archive",
+            stop_on_error=False,
+            before_going=lambda item: gone.append(item.label),
+        )
+    finally:
+        archive_root.chmod(0o755)
+
+    assert gone == []
+    assert [failure.reason for failure in outcome.failures] == ["permission denied"]
+    assert (directory / "relax_a.castep").exists()
+    assert job.id in document.jobs
 
 
 def test_delete_path_deletes_a_read_only_file_after_making_it_writable(

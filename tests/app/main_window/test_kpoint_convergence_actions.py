@@ -197,7 +197,7 @@ def test_kpoint_deleted_grid_does_not_reinherit_stale_status(main_window, tmp_pa
     )
     doc.ui_state[window._ACTIVE_KPOINT_DEFINITION_KEY] = str(active_definition.id)
 
-    window._kpoint_convergence_view.remove_grid_requested.emit([(2, 2, 2)])
+    window._kpoint_convergence_view.remove_grid_requested.emit([(2, 2, 2)], 0)
 
     new_definition = service.register_convergence_kpoint_definition(
         doc,
@@ -295,7 +295,7 @@ def test_main_window_remove_kpoint_grids_without_document_delegates_to_widget(
         window._kpoint_convergence_view, "remove_keys", lambda grids: removed.append(list(grids))
     )
 
-    window._kpoint_convergence_view.remove_grid_requested.emit([(2, 2, 2)])
+    window._kpoint_convergence_view.remove_grid_requested.emit([(2, 2, 2)], 0)
 
     assert removed == [[(2, 2, 2)]]
     window.close()
@@ -337,7 +337,7 @@ def test_main_window_remove_kpoint_grids_updates_definition_configuration(
     window._document = doc
     window._refresh_ui_after_project_change()
 
-    window._kpoint_convergence_view.remove_grid_requested.emit([(2, 2, 2)])
+    window._kpoint_convergence_view.remove_grid_requested.emit([(2, 2, 2)], 0)
 
     configuration = definition.parameters["configuration"]
     assert configuration["sweep_values"] == [[3, 3, 2]]

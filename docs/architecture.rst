@@ -2513,7 +2513,7 @@ candidate is left untouched.
 Row removal
 ~~~~~~~~~~~
 
-``WorkflowJobController.remove_keys(keys)`` is the controller procedure for
+``WorkflowJobController.remove_keys(keys, rows_alongside)`` is the controller procedure for
 removing a page's rows with their jobs. The convergence sweeps, Pristine
 Relaxation, both Muon Relaxations tabs and Energy Barriers remove their rows
 through it; UEP drops its rows without their jobs. The page has confirmed the
@@ -2526,15 +2526,24 @@ procedure's steps, in order:
    per row, or one per job folder of a row, all with the row's key;
 2. every file question, before anything changes, through
    ``clean_up_removed_rows``: each item whose folder holds files asks what to do
-   with them (``Delete all`` / ``Move all`` when several items go), worded with
-   ``row_noun`` and ``removed_row_name``; ``Cancel`` at any of them keeps every
-   row, its jobs (still queued or running) and its files;
+   with them, worded with ``row_noun`` and ``removed_row_name``; when several
+   rows go (the rows of ``keys`` and ``rows_alongside``, the rows with no job of
+   their own that the page drops once any row goes: a repeated or unreadable
+   sweep value, an unlabelled row) the question says which row of how many it is
+   about and offers ``Delete all`` / ``Move all``; its text names every button
+   it shows; ``Cancel`` at any of them keeps every row, its jobs (still queued
+   or running) and its files;
 3. item by item, through ``JobFileCleanup.execute`` (``stop_on_error=False``):
-   the item's queued or running jobs are cancelled (its ``before_going`` hook),
+   the item's folder is checked (``JobFileCleanup.file_update_error``, a
+   permission check on deleting or moving it that changes nothing), then the
+   item's queued or running jobs are cancelled (its ``before_going`` hook),
    then its files are deleted or moved and its jobs' records deleted; an item
    whose files cannot be updated is warned about and keeps its jobs, its row
-   stays, and the other rows still go;
-4. the status message (``removal_status``, the rows counted once each, read
+   stays, and the other rows still go. A folder the check refuses keeps its
+   jobs queued or running; one that fails after the cancel (a file another
+   program holds) keeps them cancelled, and the refreshed page shows that;
+4. the status message (``removal_status``, the rows counted once each, with
+   ``rows_alongside``, read
    once the rows' job records are deleted and before the rows leave), the rows
    that went leave the page and their definitions (``drop_removed_rows``), the
    Job Dashboard and the page refresh (even when every row stayed, since a job

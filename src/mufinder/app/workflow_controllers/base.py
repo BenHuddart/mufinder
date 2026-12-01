@@ -1124,16 +1124,17 @@ class WorkflowJobController:
 
         return item.label
 
-    def removal_status(self, removed: Sequence[JobCleanupItem]) -> str:
+    def removal_status(self, removed: Sequence[JobCleanupItem], count: int) -> str:
         """Return the status message of a removal whose rows ``removed`` went.
 
+        ``count`` is how many rows went: one per row of ``removed`` (distinct
+        keys), and the rows the page drops alongside them (:meth:`remove_keys`).
         Called once the rows' job records are deleted and before the rows
         leave the page and their definitions, so a job a row left stays
-        bound to it. Default: the rows (distinct keys) counted in
-        :attr:`removed_entry_noun`.
+        bound to it. Default: ``count`` in :attr:`removed_entry_noun`.
         """
 
-        return f"Removed {plural(len(_one_item_per_row(removed)), *self.removed_entry_noun)}"
+        return f"Removed {plural(count, *self.removed_entry_noun)}"
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the rows ``removed`` from the page and its definitions.
@@ -1144,7 +1145,7 @@ class WorkflowJobController:
 
         raise NotImplementedError
 
-    def remove_keys(self, keys: Sequence[object]) -> None:
+    def remove_keys(self, keys: Sequence[object], rows_alongside: int = 0) -> None:
         """Remove the rows of ``keys`` with their jobs: the one row-removal procedure.
 
         The page has already confirmed the removal. Each row is one of
@@ -1157,6 +1158,11 @@ class WorkflowJobController:
         page refresh, whether or not a row went, and the status bar reports
         the removal (:meth:`removal_status`). Without a project the rows just
         leave the page.
+
+        ``rows_alongside`` counts the rows with no job of their own that the
+        page drops itself once any row of ``keys`` goes (a repeated value, a
+        value that cannot be read, a row without a label): the questions and
+        the status count them among the rows being removed.
         """
 
         if not keys:
@@ -1165,7 +1171,7 @@ class WorkflowJobController:
         if self._context.document() is None:
             self.drop_removed_rows(items)
             return
-        outcome = self.clean_up_removed_rows(items)
+        outcome = self.clean_up_removed_rows(items, rows_alongside=rows_alongside)
         if outcome.cancelled:
             return
         # A row with an item that failed stays, with what is left of its jobs.
@@ -1173,7 +1179,9 @@ class WorkflowJobController:
         removed = [item for item in outcome.cleaned if item.key not in failed]
         # Some of a row's jobs may have gone though the row stays: still reported.
         status = (
-            self.removal_status(removed) if removed else f"Removed no {self.removed_entry_noun[1]}"
+            self.removal_status(removed, len(_one_item_per_row(removed)) + rows_alongside)
+            if removed
+            else f"Removed no {self.removed_entry_noun[1]}"
         )
         if removed:
             self.drop_removed_rows(removed)
@@ -1183,20 +1191,26 @@ class WorkflowJobController:
         if outcome.cleaned:
             self._context.report_cleanup_outcome(status, outcome)
 
-    def clean_up_removed_rows(self, items: Sequence[JobCleanupItem]) -> JobCleanupOutcome:
+    def clean_up_removed_rows(
+        self, items: Sequence[JobCleanupItem], *, rows_alongside: int = 0
+    ) -> JobCleanupOutcome:
         """Deal with the jobs and files of the rows ``items`` remove; return the outcome.
 
-        Each row whose folder holds files asks what to do with them (with
-        ``Delete all`` / ``Move all`` when several rows go), all before
-        anything changes; ``Cancel`` at any of them changes nothing. Then, row
-        by row, an item's queued or running jobs are cancelled, its files
-        deleted or moved and its jobs' records deleted. A row whose files
-        cannot be updated is warned about and keeps its jobs; the others still
-        go.
+        Each row whose folder holds files asks what to do with them, all
+        before anything changes; ``Cancel`` at any of them changes nothing.
+        When several rows go (the rows of ``items`` and ``rows_alongside``,
+        see :meth:`remove_keys`) each question says which of them it is about
+        and offers ``Delete all`` / ``Move all``. Then, row by row, an item's
+        folder is checked (``JobFileCleanup.file_update_error``), its queued
+        or running jobs are cancelled, its files deleted or moved and its
+        jobs' records deleted. A row whose files cannot be updated is warned
+        about and keeps its jobs, still running when the check found it out;
+        the others still go.
         """
 
         context = self._context
-        multi = len(items) > 1
+        rows = [item.key for item in _one_item_per_row(items)]
+        total = len(rows) + rows_alongside
         # Read before any question: what the rows showed when the user chose to remove them.
         active = {
             id(item): [job for job in item.jobs if job.status == JobStatus.ACTIVE] for item in items
@@ -1209,7 +1223,7 @@ class WorkflowJobController:
         outcome = self._context.job_file_cleanup.execute(
             list(items),
             choose_disposition=lambda item: self._ask_removal_file_disposition(
-                item, include_apply_all=multi
+                item, position=rows.index(item.key) + 1, total=total
             ),
             stop_on_error=False,
             before_going=cancel_if_active,
@@ -1240,18 +1254,35 @@ class WorkflowJobController:
         self._context.persist_ui_state(failure_message=self.removal_autosave_failure)
 
     def _ask_removal_file_disposition(
-        self, item: JobCleanupItem, *, include_apply_all: bool
+        self, item: JobCleanupItem, *, position: int, total: int
     ) -> str | None:
+        """Ask about the files of ``item``, the row ``position`` of the ``total`` being removed."""
+
         # Asked only about an item whose files are on disk.
         directory: Path = item.directory  # type: ignore[assignment]
+        noun = self.row_noun
+        several = total > 1
+        where = f" ({position} of {total} being removed)" if several else ""
+        choices = (
+            "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
+            "separate 'removed_from_workflow' subfolder, "
+        )
+        if several:
+            choices += (
+                "'Delete all' or 'Move all' to do the same for these files and those of every "
+                f"later {noun}, or 'Cancel' to keep every {noun} being removed, with its job "
+                "and files."
+            )
+        else:
+            choices += f"or 'Cancel' to keep the {noun} entry."
         return self._context.prompt_job_file_disposition(
-            title=f"Remove {self.row_noun} with files",
+            title=f"Remove {noun} with files",
             text=(
-                f"{self.row_noun.capitalize()} {self.removed_row_name(item)} "
+                f"{noun.capitalize()} {self.removed_row_name(item)}{where} "
                 f"has associated files in {directory.name}."
             ),
-            keep_text=f"or Cancel to keep the {self.row_noun} entry.",
-            include_apply_all=include_apply_all,
+            detail=choices,
+            include_apply_all=several,
         )
 
     # --- submission contract ---

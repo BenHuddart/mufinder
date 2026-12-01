@@ -1424,7 +1424,12 @@ def test_a_removed_row_asks_about_each_of_its_jobs_folders_and_takes_them(
         "Relaxation row_1 has associated files in pristine_row_1.",
         "Relaxation row_1 has associated files in pristine_row_1_old.",
     ]
-    assert all(question["include_apply_all"] for question in window.file_questions)
+    # One row: no 'Delete all' or 'Move all', and Cancel keeps that row.
+    assert not any(question["include_apply_all"] for question in window.file_questions)
+    assert all(
+        str(question["detail"]).endswith("or 'Cancel' to keep the relaxation entry.")
+        for question in window.file_questions
+    )
     assert window.file_questions[0]["title"] == "Remove relaxation with files"
     assert jobs["row_1_old"].id not in document.jobs and jobs["row_1"].id not in document.jobs
     assert not (root / "pristine_row_1_old").exists() and not (root / "pristine_row_1").exists()

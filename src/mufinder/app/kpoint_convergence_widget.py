@@ -198,7 +198,8 @@ class KPointGridDialog(QDialog):
 class KPointConvergenceWidget(SweepConvergenceWidget):
     """UI for configuring k-point convergence sweeps and per-grid parameters."""
 
-    remove_grid_requested = Signal(object)
+    #: The rows' keys and how many rows go with them (:meth:`_request_removals`).
+    remove_grid_requested = Signal(object, int)
 
     _CODEC = KPOINT_GRID_CODEC
     _WORKFLOW_STAGE = "convergence_kpoint"

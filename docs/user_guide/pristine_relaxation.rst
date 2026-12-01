@@ -126,14 +126,19 @@ them, ``Move files`` moves them into a ``removed_from_workflow`` folder, and
 ``Cancel`` (the default, which Enter and Escape choose) keeps the row and its
 job. A row that ran in more than one job, before and after a change to its
 settings, asks about each job's folder. For several rows the question is asked
-for each folder, with ``Delete all`` and ``Move all`` answering for every
-later one. Every question is answered before anything changes: only then are
-jobs cancelled, files deleted or moved and rows removed, and ``Cancel`` at any
-question leaves every row, job and file as it was, running jobs still running.
-If the files of one row then cannot be deleted or moved, that row stays with a
-warning, showing its job's state (cancelled, if it was running), and the other
-rows still go. A folder another job also uses is not
-offered: the row goes, the folder stays and a box says why.
+for each folder, says which of the rows being removed it is about (``1 of 3
+being removed``, rows without a label counted), and adds ``Delete all`` and
+``Move all``, which answer for that folder and every later one. Every question
+is answered before anything changes: only then are jobs cancelled, files
+deleted or moved and rows removed, and ``Cancel`` at any question leaves every
+row, job and file as it was, running jobs still running.
+Each folder is checked before its job is cancelled: a folder MuFinder has no
+permission to delete or move (a read-only folder, for one) keeps its row, with a
+warning that says why, and its job keeps running; the other rows still go. If
+the files still cannot be deleted or moved once the job is cancelled (a file
+another program holds open), the row stays with a warning and shows its job
+cancelled. The status bar counts every row removed. A folder another job also
+uses is not offered: the row goes, the folder stays and a box says why.
 Two rows with one label can come only from a saved form. They share one job,
 so one of them alone is not removed: a box asks to rename one of them, or to
 remove them together, which removes the job once.

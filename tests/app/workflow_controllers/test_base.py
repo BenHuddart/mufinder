@@ -12,7 +12,10 @@ from __future__ import annotations
 
 from mufinder.services.job_monitoring import job_status_word
 import dataclasses
+import os
 from pathlib import Path
+
+import pytest
 
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
@@ -1077,8 +1080,8 @@ def test_a_row_removal_asks_every_question_before_anything_changes(tmp_path: Pat
     page.remove_keys(["a", "b"])
 
     assert [question["text"] for question in window.questions] == [
-        "Point a has associated files in a.",
-        "Point b has associated files in b.",
+        "Point a (1 of 2 being removed) has associated files in a.",
+        "Point b (2 of 2 being removed) has associated files in b.",
     ]
     assert window.questions[0]["title"] == "Remove point with files"
     assert (root / "a").is_dir() and jobs["a"].id in document.jobs
@@ -1131,6 +1134,62 @@ def test_the_removal_status_counts_the_rows_that_went(tmp_path: Path) -> None:
     assert window.questions[0]["include_apply_all"] is False
     assert window.reports == ["Removed 1 point"]
     assert page.rows == ["b"]
+
+
+def test_rows_the_page_drops_alongside_count_in_the_question_and_the_status(
+    tmp_path: Path,
+) -> None:
+    page, window, _document, _root, _jobs = _removal_page(tmp_path, "a", "b")
+
+    page.remove_keys(["a"], rows_alongside=2)
+
+    assert [question["text"] for question in window.questions] == [
+        "Point a (1 of 3 being removed) has associated files in a."
+    ]
+    assert window.questions[0]["include_apply_all"] is True
+    assert str(window.questions[0]["detail"]).endswith(
+        "or 'Cancel' to keep every point being removed, with its job and files."
+    )
+    assert window.reports == ["Removed 3 points"]
+
+
+def test_rows_alongside_are_not_counted_when_no_row_went(tmp_path: Path, monkeypatch) -> None:
+    page, window, _document, _root, _jobs = _removal_page(tmp_path, "a", "b")
+    cleanup = page._context.job_file_cleanup
+
+    def _held(_path: Path) -> None:
+        raise OSError("busy")
+
+    monkeypatch.setattr(cleanup, "delete_path", _held)
+
+    page.remove_keys(["a"], rows_alongside=2)
+
+    assert page.rows == ["a", "b"]
+    assert window.reports == []
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="folder modes do not stop deletion here"
+)
+def test_a_row_whose_folder_cannot_be_updated_keeps_its_running_job(tmp_path: Path) -> None:
+    page, window, document, root, jobs = _removal_page(tmp_path, "a", "b")
+    set_job_state(jobs["a"], "running")
+    set_job_state(jobs["b"], "running")
+    (root / "a").chmod(0o555)
+    try:
+        page.remove_keys(["a", "b"])
+    finally:
+        (root / "a").chmod(0o755)
+
+    # Checked before its job was cancelled; the other row still goes.
+    assert window.cancelled == [("b", True)]
+    assert job_status_word(jobs["a"]) == "running"
+    assert jobs["a"].id in document.jobs and (root / "a" / "a.castep").exists()
+    assert window.warnings == [
+        ("File cleanup failed", "Could not update files for point a:\npermission denied")
+    ]
+    assert page.rows == ["a"]
+    assert window.reports == ["Removed 1 point"]
 
 
 def test_without_a_project_the_rows_just_leave_the_page(tmp_path: Path) -> None:

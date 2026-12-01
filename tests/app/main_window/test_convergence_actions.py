@@ -1315,7 +1315,7 @@ def test_main_window_remove_convergence_cutoff_deletes_files_and_entities(
     window._refresh_ui_after_project_change()
     monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **kwargs: "delete")
 
-    window._convergence_view.remove_cutoff_requested.emit([300.0])
+    window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
     assert not job_dir.exists()
     assert doc.jobs == {}
@@ -1369,7 +1369,7 @@ def test_main_window_remove_convergence_cutoff_archives_files_when_kept(
     window._refresh_ui_after_project_change()
     monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **kwargs: "archive")
 
-    window._convergence_view.remove_cutoff_requested.emit([300.0])
+    window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
     archived = output_root / "removed_from_workflow" / "conv_ecut_300"
     assert archived.exists()
@@ -1422,7 +1422,7 @@ def test_main_window_remove_convergence_cutoff_cancel_keeps_row_and_files(
     window._refresh_ui_after_project_change()
     monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **kwargs: None)
 
-    window._convergence_view.remove_cutoff_requested.emit([300.0])
+    window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
     assert ready_dir.exists()
     assert len(doc.calculations) == 1
@@ -1440,7 +1440,7 @@ def test_main_window_remove_cutoffs_without_document_delegates_to_widget(
         window._convergence_view, "remove_keys", lambda cutoffs: removed.append(list(cutoffs))
     )
 
-    window._convergence_view.remove_cutoff_requested.emit([300.0])
+    window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
     assert removed == [[300.0]]
     window.close()
@@ -1490,7 +1490,7 @@ def test_main_window_remove_convergence_cutoff_warns_on_file_cleanup_error(
     removed: list[list[float]] = []
     monkeypatch.setattr(window._convergence_view, "remove_keys", removed.append)
 
-    window._convergence_view.remove_cutoff_requested.emit([300.0])
+    window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
     assert warnings == ["File cleanup failed: Could not update files for cutoff 300 eV:\nbusy"]
     assert removed == []
@@ -1595,7 +1595,7 @@ def test_main_window_remove_convergence_cutoff_leaves_other_definitions_alone(
     )
     doc.ui_state[window._ACTIVE_CONVERGENCE_DEFINITION_KEY] = str(active_definition.id)
 
-    window._convergence_view.remove_cutoff_requested.emit([300.0])
+    window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
     new_definition = service.register_convergence_cutoff_definition(
         doc,
@@ -1659,7 +1659,7 @@ def test_main_window_remove_convergence_cutoff_preserves_other_contexts(
     )
     doc.ui_state[window._ACTIVE_CONVERGENCE_DEFINITION_KEY] = str(active_definition.id)
 
-    window._convergence_view.remove_cutoff_requested.emit([300.0])
+    window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
     assert active_definition.parameters["configuration"]["sweep_values"] == []
     assert window._convergence_view._sweep_tabs.count() == 1
@@ -2150,7 +2150,7 @@ def test_remove_cutoff_shows_why_its_folder_was_refused(
         lambda _parent, title, message: warnings.append(f"{title}: {message}"),
     )
 
-    window._convergence_view.remove_cutoff_requested.emit([300.0])
+    window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
     assert len(warnings) == 1
     assert "its folder is a link" in warnings[0]

@@ -879,7 +879,7 @@ def test_kpoint_widget_ended_row_menu_runs_configures_and_removes_without_reset(
     configured: list[object] = []
     removed: list[object] = []
     widget.submit_local_requested.connect(submitted.append)
-    getattr(widget, widget._REMOVE_SIGNAL).connect(removed.append)
+    getattr(widget, widget._REMOVE_SIGNAL).connect(lambda keys: removed.append(keys))
     monkeypatch.setattr(widget, "_open_parameter_dialog", configured.append)
     install_fake_menu(monkeypatch)
 
@@ -899,7 +899,7 @@ def test_kpoint_widget_delete_shortcut_declined_requests_nothing(qapp, monkeypat
     widget._add_row((2, 2, 2))
     widget._add_row((3, 3, 2))
     requested: list[object] = []
-    widget.remove_grid_requested.connect(requested.append)
+    widget.remove_grid_requested.connect(lambda grids: requested.append(grids))
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
 
     widget._table.selectRow(1)
@@ -960,7 +960,7 @@ def test_kpoint_widget_declined_removal_cancels_nothing(
     widget.set_runtime_states({(2, 2, 2): SweepPointRunState(status="running")})
     emitted: list[object] = []
     widget.cancel_requested.connect(emitted.append)
-    widget.remove_grid_requested.connect(emitted.append)
+    widget.remove_grid_requested.connect(lambda grids: emitted.append(grids))
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
 
     widget._request_removals((0,))

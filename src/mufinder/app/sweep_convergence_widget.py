@@ -2040,9 +2040,11 @@ class SweepConvergenceWidget(QWidget):
         removal is going ahead, and removes them by value through
         :meth:`remove_keys`. A row whose key does not parse, and a repeat of a
         value an earlier row holds (it has no job of its own), is dropped here
-        afterwards, unless the removal was cancelled at a file question, which
-        keeps every row. ``confirmed`` skips the prompt for a caller that has
-        already asked.
+        afterwards, unless no row went (the removal was cancelled at a file
+        question, or no row's files could be updated), which keeps every row.
+        The signal carries how many of these rows there are, so the file
+        questions and the status count them among the rows being removed.
+        ``confirmed`` skips the prompt for a caller that has already asked.
         """
 
         if not rows:
@@ -2061,7 +2063,7 @@ class SweepConvergenceWidget(QWidget):
         # Tracked by their key cells: the removal below moves rows.
         local_items = [table.item(row, self._KEY_COLUMN) for row in local_rows]
         if keys:
-            getattr(self, self._REMOVE_SIGNAL).emit(keys)
+            getattr(self, self._REMOVE_SIGNAL).emit(keys, len(local_rows))
             if table.rowCount() == count:
                 # Cancelled at a file question (or nothing could go): every row stays.
                 return

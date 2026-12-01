@@ -137,8 +137,11 @@ _ACCEPTED_LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
 class RowRemover(Protocol):
     """Removes a table's rows with their jobs (a workflow controller)."""
 
-    def remove_keys(self, keys: Sequence[object]) -> None:
-        """Remove the rows of ``keys``, taking each row that goes off the table."""
+    def remove_keys(self, keys: Sequence[object], rows_alongside: int = 0) -> None:
+        """Remove the rows of ``keys``, taking each row that goes off the table.
+
+        ``rows_alongside`` counts the other rows that go once any of them does.
+        """
 
     def cancelled_job_count(self, keys: Sequence[object]) -> int:
         """Return how many queued or running jobs removing the rows of ``keys`` cancels."""
@@ -1199,8 +1202,9 @@ class RowTableWidget(QWidget):
 
         With a row remover (:meth:`set_row_remover`) the labelled rows go
         through it, and the unlabelled ones (with no job behind them) go with
-        the first rows it drops. Otherwise ``remove_requested`` announces the
-        labelled rows and every row goes.
+        the first rows it drops; the remover counts them among the rows being
+        removed. Otherwise ``remove_requested`` announces the labelled rows and
+        every row goes.
         """
 
         if self._splits_a_repeated_label(row_ids):
@@ -1225,8 +1229,10 @@ class RowTableWidget(QWidget):
         rows_before = table.rowCount()
         if removed_keys and self._row_remover is not None:
             self._rows_going = going
+            # The unlabelled rows, and a saved repeat's second row, have no job of their own.
+            alongside = len(removable) - len(removed_keys)
             try:
-                self._row_remover.remove_keys(removed_keys)
+                self._row_remover.remove_keys(removed_keys, rows_alongside=alongside)
             finally:
                 self._rows_going = None
         else:

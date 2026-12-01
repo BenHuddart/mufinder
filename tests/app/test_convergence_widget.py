@@ -965,7 +965,7 @@ def test_convergence_widget_declined_removal_cancels_nothing(
     widget.set_runtime_states({300.0: SweepPointRunState(status="running")})
     emitted: list[object] = []
     widget.cancel_requested.connect(emitted.append)
-    widget.remove_cutoff_requested.connect(emitted.append)
+    widget.remove_cutoff_requested.connect(lambda keys: emitted.append(keys))
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
 
     widget._request_removals((0,))
@@ -1255,7 +1255,7 @@ def test_convergence_widget_ended_row_menu_runs_configures_and_removes_without_r
     configured: list[object] = []
     removed: list[object] = []
     widget.submit_cluster_requested.connect(submitted.append)
-    getattr(widget, widget._REMOVE_SIGNAL).connect(removed.append)
+    getattr(widget, widget._REMOVE_SIGNAL).connect(lambda keys: removed.append(keys))
     monkeypatch.setattr(widget, "_open_parameter_dialog", configured.append)
     install_fake_menu(monkeypatch)
 
@@ -1608,7 +1608,7 @@ def test_removing_a_repeat_of_a_running_value_cancels_nothing(
     cancelled: list[object] = []
     removed: list[object] = []
     widget.cancel_requested.connect(cancelled.append)
-    getattr(widget, widget._REMOVE_SIGNAL).connect(removed.append)
+    getattr(widget, widget._REMOVE_SIGNAL).connect(lambda keys: removed.append(keys))
 
     widget._table.clearSelection()
     widget._table.cellWidget(2, widget._REMOVE_COLUMN).click()
@@ -1742,7 +1742,7 @@ def test_the_delete_keys_remove_a_selected_repeat_only(
 ) -> None:
     widget = _sweep_with_repeat(widget_type)
     removed: list[object] = []
-    getattr(widget, widget._REMOVE_SIGNAL).connect(removed.append)
+    getattr(widget, widget._REMOVE_SIGNAL).connect(lambda keys: removed.append(keys))
     open_and_take_focus(widget)
     widget._table.setFocus()
     widget._table.selectRow(2)

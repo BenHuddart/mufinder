@@ -526,7 +526,7 @@ def test_main_window_file_helpers_cover_file_prompt_and_unique_archive(
         window._jobs.prompt_job_file_disposition,
         title="Remove cutoff with files",
         text="Cutoff 300 eV has associated files in job.",
-        keep_text="or Cancel to keep the cutoff entry.",
+        detail="Choose 'Delete files' or 'Cancel'.",
     )
 
     answers[:] = ["delete", "archive", "cancel"]

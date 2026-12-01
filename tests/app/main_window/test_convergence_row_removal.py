@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import os
 import stat
+import sys
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -26,7 +27,6 @@ import pytest
 
 from mufinder.app import selection_snapshot, workflow_table_utils
 import mufinder.app.main_window as main_window_module
-from mufinder.app.jobs_controller import MULTI_ROW_KEEP_TEXT
 from mufinder.app.main_window import MainWindow
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
@@ -39,7 +39,12 @@ from tests.support.controllers import accept_submission
 from tests.support.convergence_sweeps import SweepPage, click_remove, finish_sweep, sweep_page
 from tests.support.jobs import set_job_state
 from tests.support.main_window import open_project_with_host
-from tests.support.qt import answer_next_message_box, open_and_take_focus, select_table_rows
+from tests.support.qt import (
+    answer_next_message_box,
+    open_and_take_focus,
+    record_warnings,
+    select_table_rows,
+)
 
 SWEEPS = ("cutoff", "kpoint")
 
@@ -48,16 +53,27 @@ WORDING = {
     "cutoff": {
         "title": "Remove cutoff with files",
         "text": "Cutoff 300 eV has associated files in {folder}.",
-        "keep": "or Cancel to keep the cutoff entry.",
+        "keep": "or 'Cancel' to keep the cutoff entry.",
         "removed": "Removed 1 convergence cutoff entry",
+        "noun": "cutoff",
+        "entries": "convergence cutoff entries",
     },
     "kpoint": {
         "title": "Remove grid with files",
         "text": "Grid 2 x 2 x 2 has associated files in {folder}.",
-        "keep": "or Cancel to keep the grid entry.",
+        "keep": "or 'Cancel' to keep the grid entry.",
         "removed": "Removed 1 k-point grid entry",
+        "noun": "grid",
+        "entries": "k-point grid entries",
     },
 }
+
+
+def _several_rows_keep(kind: str) -> str:
+    """The end of the file question when several rows go: Cancel keeps all of them."""
+
+    noun = WORDING[kind]["noun"]
+    return f"or 'Cancel' to keep every {noun} being removed, with its job and files."
 
 
 def _finished_page(window: MainWindow, tmp_path: Path, kind: str) -> tuple[SweepPage, dict]:
@@ -1051,7 +1067,7 @@ def test_cancel_at_a_file_question_of_several_rows_changes_nothing(
     _press_delete_on(window, page, page.finished)
 
     assert len(asked) == 1
-    assert str(asked[0]["detail"]).endswith(MULTI_ROW_KEEP_TEXT)
+    assert str(asked[0]["detail"]).endswith(_several_rows_keep(kind))
     assert cancelled == []
     assert all(jobs[key].status == JobStatus.ACTIVE for key in page.finished)
     assert all(jobs[key].id in window._document.jobs for key in page.finished)
@@ -1188,3 +1204,206 @@ def test_a_repeated_row_in_the_batch_goes_only_when_the_removal_does(
     assert table.rowCount() == rows_before - 2
     assert _listed(page) == [first, page.finished[2]]
     assert jobs[second].id not in window._document.jobs
+
+
+def _press_delete_on_rows(window: MainWindow, page: SweepPage, rows) -> None:
+    """Select the table rows ``rows`` on the shown page and press Delete."""
+
+    table = page.view._table
+    assert window.show_page(f"convergence_{page.kind}")
+    try:
+        open_and_take_focus(window)
+        table.setFocus()
+        select_table_rows(table, tuple(rows))
+        QTest.keyClick(table, Qt.Key.Key_Delete)
+    finally:
+        window.hide()
+
+
+def _repeat_and_unreadable_rows(page: SweepPage, repeated: Any) -> tuple[int, int]:
+    """Add a row repeating ``repeated`` and a row whose value cannot be read; return both rows."""
+
+    view = page.view
+    for text in (view._CODEC.format(repeated), "abc"):
+        view._add_row()
+        view._table.item(view._table.rowCount() - 1, view._KEY_COLUMN).setText(text)
+    # Found once both are typed: a typed value moves its row into order.
+    rows = range(view._table.rowCount())
+    *_first, repeat_row = (row for row in rows if view._key_at_row(row, strict=False) == repeated)
+    (unreadable_row,) = (row for row in rows if view._stored_key_at_row(row) is None)
+    return repeat_row, unreadable_row
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_removal_with_a_repeated_and_an_unreadable_row_counts_every_row(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    first, second, third = page.finished
+    folder = _job_folder(window, page, jobs[second])
+    repeat_row, unreadable_row = _repeat_and_unreadable_rows(page, first)
+    (second_row,) = page.view._rows_for_keys((second,))
+    rows_before = page.view._table.rowCount()
+    asked = _answer(monkeypatch, "delete")
+
+    _press_delete_on_rows(window, page, (second_row, repeat_row, unreadable_row))
+
+    wording = WORDING[kind]
+    name = page.controller.key_codec.describe(second)
+    # One question, about the one row with files, worded for the three rows going.
+    assert [prompt["text"] for prompt in asked] == [
+        f"{wording['noun'].capitalize()} {name} (1 of 3 being removed) "
+        f"has associated files in {folder.name}."
+    ]
+    assert [key for key, _label in asked[0]["choices"]] == [
+        "delete",
+        "archive",
+        "delete_all",
+        "archive_all",
+        "cancel",
+    ]
+    assert str(asked[0]["detail"]).endswith(_several_rows_keep(kind))
+    assert page.view._table.rowCount() == rows_before - 3
+    assert _listed(page) == [first, third]
+    assert window.statusBar().currentMessage() == (
+        f"Removed 3 {wording['entries']}; deleted 1 folder"
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_file_questions_name_every_button_and_say_which_row_of_how_many(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    first, _second, third = page.finished
+    folders = {key: _job_folder(window, page, jobs[key]) for key in (first, third)}
+    asked = _answer(monkeypatch, "delete")
+
+    _press_delete_on(window, page, page.finished)
+
+    wording = WORDING[kind]
+    noun = wording["noun"]
+    describe = page.controller.key_codec.describe
+    # The second row has no files: no question, but it counts among the rows going.
+    assert [prompt["text"] for prompt in asked] == [
+        f"{noun.capitalize()} {describe(first)} (1 of 3 being removed) "
+        f"has associated files in {folders[first].name}.",
+        f"{noun.capitalize()} {describe(third)} (3 of 3 being removed) "
+        f"has associated files in {folders[third].name}.",
+    ]
+    assert all(
+        prompt["detail"]
+        == (
+            "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
+            "separate 'removed_from_workflow' subfolder, 'Delete all' or 'Move all' to do the "
+            f"same for these files and those of every later {noun}, "
+            f"{_several_rows_keep(kind)}"
+        )
+        for prompt in asked
+    )
+    assert _listed(page) == []
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_file_question_for_one_row_names_its_buttons_and_no_position(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    first = page.finished[0]
+    folder = _job_folder(main_window, page, jobs[first])
+    asked = _answer(monkeypatch, "cancel")
+
+    click_remove(page, first)
+
+    wording = WORDING[kind]
+    assert [prompt["text"] for prompt in asked] == [wording["text"].format(folder=folder.name)]
+    assert asked[0]["detail"] == (
+        "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
+        f"separate 'removed_from_workflow' subfolder, {wording['keep']}"
+    )
+
+
+# -- A row whose files cannot be updated ----------------------------------------------
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="folder modes do not stop deletion here"
+)
+@pytest.mark.parametrize("kind", SWEEPS)
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "delete",
+        pytest.param(
+            "archive",
+            marks=pytest.mark.skipif(
+                not sys.platform.startswith("linux"),
+                reason="a read-only folder may still be moved here",
+            ),
+        ),
+    ],
+)
+def test_a_running_row_whose_folder_cannot_be_updated_keeps_its_job_running(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    first = page.finished[0]
+    job = jobs[first]
+    folder = _job_folder(window, page, job)
+    cancelled = _run(window, page, jobs, [first], monkeypatch)
+    _answer(monkeypatch, answer)
+    warnings = record_warnings(monkeypatch)
+    monkeypatch.setattr(JobFileCleanup, "FILESYSTEM_RETRY_DELAYS", (0.0,))
+    folder.chmod(0o555)
+    try:
+        click_remove(page, first)
+    finally:
+        folder.chmod(0o755)
+
+    # The files were checked before the job was cancelled: it was not.
+    assert cancelled == []
+    assert warnings == [
+        (
+            "File cleanup failed",
+            f"Could not update files for {WORDING[kind]['noun']} "
+            f"{page.controller.key_codec.describe(first)}:\npermission denied",
+        )
+    ]
+    assert job.status == JobStatus.ACTIVE
+    assert job.id in window._document.jobs
+    assert (folder / f"{job.label}.castep").exists()
+    assert _listed(page) == list(page.finished)
+    assert page.controller.build_states()[first].status == "running"
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_row_whose_files_fail_after_its_job_was_cancelled_shows_the_job_cancelled(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    # A failure no check can foresee (a file another program holds): the job was
+    # cancelled first, and the row that stays says so.
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    first = page.finished[0]
+    job = jobs[first]
+    folder = _job_folder(window, page, job)
+    cancelled = _run(window, page, jobs, [first], monkeypatch)
+    _answer(monkeypatch, "delete")
+    warnings = record_warnings(monkeypatch)
+
+    def _held(_path: Path) -> None:
+        raise OSError("busy")
+
+    monkeypatch.setattr(window._job_file_cleanup, "delete_path", _held)
+
+    click_remove(page, first)
+
+    assert [job_id for job_id, _in_project, _folder in cancelled] == [job.id]
+    assert [title for title, _text in warnings] == ["File cleanup failed"]
+    assert job.id in window._document.jobs
+    assert folder.exists()
+    assert _listed(page) == list(page.finished)
+    assert page.controller.build_states()[first].status == "cancelled"

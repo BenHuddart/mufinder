@@ -84,7 +84,7 @@ class _Project:
         monkeypatch.setattr(window, "_persist_document_ui_state", lambda **kwargs: None)
         monkeypatch.setattr(window, "_refresh_muon_sites_summary", lambda **kwargs: None)
 
-        def _delete(*, title, text, keep_text, include_apply_all=False):
+        def _delete(*, title, text, detail, include_apply_all=False):
             self.asked.append(text)
             return "delete"
 
@@ -631,7 +631,7 @@ class TestCutoffRoute:
         (output_root / "neighbour").mkdir()
         before = _tree(project.files)
 
-        window._convergence_view.remove_cutoff_requested.emit([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
         assert _tree(project.files) == [path for path in before if job.label not in path]
         assert job.id not in project.document.jobs
@@ -655,7 +655,7 @@ class TestCutoffRoute:
         project.document.jobs[detached.id] = detached
         assert window._job_output_directory(detached) == output_root / job.label
 
-        window._convergence_view.remove_cutoff_requested.emit([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
         assert not (output_root / job.label).exists()
         assert job.id not in project.document.jobs
@@ -688,7 +688,7 @@ class TestCutoffRoute:
 
         before = _tree(project.files)
 
-        window._convergence_view.remove_cutoff_requested.emit([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
         # The newest definition is on show: its row and its job go, and the
         # earlier definition's job keeps the folder it still uses.
@@ -715,7 +715,7 @@ class TestCutoffRoute:
         project.document.jobs[other.id] = other
         before = _tree(project.files)
 
-        window._convergence_view.remove_cutoff_requested.emit([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
         assert _tree(project.files) == before
         assert job.id not in project.document.jobs
@@ -733,7 +733,7 @@ class TestCutoffRoute:
         output_root.symlink_to(elsewhere, target_is_directory=True)
         before = _tree(project.files)
 
-        window._convergence_view.remove_cutoff_requested.emit([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
         assert _tree(project.files) == before
         assert job.id in project.document.jobs
@@ -746,7 +746,7 @@ class TestCutoffRoute:
         (output_root / job.label).symlink_to(output_root / "gone", target_is_directory=True)
         before = _tree(project.files)
 
-        window._convergence_view.remove_cutoff_requested.emit([300.0])
+        window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
 
         assert _tree(project.files) == before
         assert (output_root / job.label).is_symlink()
