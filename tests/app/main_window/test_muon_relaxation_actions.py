@@ -1559,3 +1559,128 @@ def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
     assert job.id in doc.jobs
     assert definition.id in doc.calculations
     assert definition.parameters["job_ids_by_label"] == {"positivemuon:Site 1": str(job.id)}
+
+
+def _a_running_muon_row_and_its_repeat(project_with_host, monkeypatch):
+    """A positive-muon row with a running job and files, and a row repeating its label.
+
+    The repeat lists a site of its own. Returns ``(window, doc, definition,
+    job, job_dir, sites, asked, cancelled)``: the file questions asked and the
+    jobs each cancel request named are recorded.
+    """
+
+    window, service, doc = project_with_host
+    sites = []
+    for position in ([0.25, 0.25, 0.25], [0.5, 0.25, 0.25]):
+        site = MuonSite(label="Site 1", initial_fractional_position=position)
+        site.status = "staged"
+        doc.sites[site.id] = site
+        sites.append(site)
+    row = MuonRelaxationRow(
+        site_id=sites[0].id,
+        label="Site 1",
+        initial_fractional_position=(0.25, 0.25, 0.25),
+        charge_state="positive_muon",
+    )
+    definition = service.register_muon_relaxation_definition(
+        doc,
+        input_structure_id=doc.project.host_structure_id,
+        parameters=serialize_muon_relaxation_config(
+            main_window_module.MuonRelaxationConfig(rows=(row,))
+        ),
+        output_directory=doc.project_root / "files" / "muon_relaxation",
+    )
+    doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
+    job = service.add_job(
+        doc,
+        label="Site 1",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type("positive_muon"),
+    )
+    job.status = JobStatus.ACTIVE
+    job.activity = JobActivity.RUNNING
+    definition.parameters["job_ids_by_label"] = {"positivemuon:Site 1": str(job.id)}
+    definition.parameters["job_seed_names_by_label"] = {
+        "positivemuon:Site 1": "positivemuon_Site_1"
+    }
+    job_dir = (
+        doc.project_root / "files" / "muon_relaxation" / "positivemuon" / "positivemuon_Site_1"
+    )
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "positivemuon_Site_1.cell").write_text("cell", encoding="utf-8")
+    window._muon_relaxation_view.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(site.id),
+                    "label": "Site 1",
+                    "fractional_position": site.initial_fractional_position,
+                    "charge_state": "positive_muon",
+                }
+                for site in sites
+            ]
+        }
+    )
+    window._muon_relaxation_controller.refresh_view()
+    asked: list[str] = []
+    cancelled: list[list[object]] = []
+    monkeypatch.setattr(
+        window._jobs,
+        "prompt_job_file_disposition",
+        lambda **kwargs: asked.append(kwargs["text"]) or "delete",
+    )
+    monkeypatch.setattr(
+        window._jobs, "cancel_jobs", lambda jobs: cancelled.append([job.id for job in jobs])
+    )
+    return window, doc, definition, job, job_dir, sites, asked, cancelled
+
+
+@pytest.mark.parametrize("row", [1, 0], ids=["the-repeat", "the-first"])
+def test_removing_a_row_that_repeats_a_label_leaves_the_other_rows_job(
+    project_with_host, monkeypatch: pytest.MonkeyPatch, row: int
+) -> None:
+    # Both rows show the label's job: whichever goes, the one left keeps it.
+    window, doc, definition, job, job_dir, sites, asked, cancelled = (
+        _a_running_muon_row_and_its_repeat(project_with_host, monkeypatch)
+    )
+    view = window._muon_relaxation_view
+    left = sites[1 - row]
+
+    view._table.cellWidget(row, view._REMOVE_COLUMN).click()
+
+    assert asked == []
+    assert cancelled == []
+    assert job.id in doc.jobs
+    assert job.status == JobStatus.ACTIVE
+    assert (job_dir / "positivemuon_Site_1.cell").read_text(encoding="utf-8") == "cell"
+    assert definition.id in doc.calculations
+    assert definition.parameters["job_ids_by_label"] == {"positivemuon:Site 1": str(job.id)}
+    assert [state["site_id"] for state in view.collect_state()["rows"]] == [str(left.id)]
+    assert [state["site_id"] for state in doc.ui_state["muon_relaxation_form"]["rows"]] == [
+        str(left.id)
+    ]
+    # The job's site stays staged with its job. The repeat's own site, when
+    # the repeat goes, is listed nowhere now and goes back to generated.
+    assert [site.status for site in sites] == ["staged", "generated" if row == 1 else "staged"]
+    states = window._muon_relaxation_controller.build_states()
+    assert states["positivemuon:Site 1"].job_id == job.id
+
+
+def test_removing_both_rows_of_a_label_removes_its_job_once(
+    project_with_host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, doc, definition, job, job_dir, sites, asked, cancelled = (
+        _a_running_muon_row_and_its_repeat(project_with_host, monkeypatch)
+    )
+    view = window._muon_relaxation_view
+
+    view._table.selectAll()
+    view._remove_selected_button.click()
+
+    assert len(asked) == 1
+    assert cancelled == [[job.id]]
+    assert job.id not in doc.jobs
+    assert not job_dir.exists()
+    assert definition.id not in doc.calculations
+    assert view.collect_state()["rows"] == []
+    assert [site.status for site in sites] == ["generated", "generated"]

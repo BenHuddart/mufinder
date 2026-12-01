@@ -333,6 +333,11 @@ class FakeRelaxationView:
         del key
         return dict(values)
 
+    def keys_left_listed(self, keys) -> set[str]:
+        # No row here repeats another's label: every removed key leaves the page.
+        del keys
+        return set()
+
     def remove_rows_for_keys(self, keys) -> None:
         self.dropped.append(sorted(keys))
         rows = self.form_state.get("rows", [])

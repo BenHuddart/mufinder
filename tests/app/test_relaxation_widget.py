@@ -652,6 +652,36 @@ def test_the_confirmation_says_a_running_job_is_cancelled_only_when_it_will_be(
     assert ("1 job is queued or running and will be cancelled." in detail) is remover
 
 
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        pytest.param((1,), "", id="the-repeat-alone"),
+        pytest.param((0, 1), "1 job is queued or running and will be cancelled.", id="both"),
+    ],
+)
+def test_the_confirmation_counts_a_job_two_rows_show_only_when_both_go(
+    qapp, confirmed_destructive_actions, rows: tuple[int, ...], expected: str
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    label = widget._label_at_row(0)
+    widget._table.item(1, widget._LABEL_COLUMN).setText(label)
+    widget.set_runtime_states({label: RelaxationRunState(status="running")})
+    widget.set_row_remover(lambda _keys: None)
+    open_and_take_focus(widget)
+    for row in rows:
+        widget._table.selectionModel().select(
+            widget._table.model().index(row, 0),
+            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        )
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    assert confirmed_destructive_actions[-1]["detail"] == expected
+
+
 def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> None:
     widget = PristineRelaxationWidget()
     for _ in range(40):

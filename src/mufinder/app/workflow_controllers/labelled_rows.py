@@ -8,7 +8,9 @@ through the base's one row-removal procedure
 
 - ``removal_items``: one clean-up item per job folder of a row (a row bound to
   jobs in several definitions has one per job), all keyed by the row's key; a
-  row with no job has one item with no jobs;
+  row with no job has one item with no jobs, and so has a row repeating the
+  key of a row left on the page (:meth:`LabelledRowController.keys_still_shown`):
+  that row goes alone, and the jobs stay with the row left;
 - ``drop_removed_rows``: the rows leave their definitions, the form saved in
   ``ui_state`` and the table, and the project is saved again when the saved
   copy held them (:meth:`LabelledRowController.removal_touches_saved_project`),
@@ -22,7 +24,7 @@ page after any clean-up (``clean_up_removed_rows``).
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 from typing import Protocol
 from uuid import UUID
@@ -38,6 +40,8 @@ class LabelledRowView(Protocol):
     """What row removal needs from a row table."""
 
     def remove_rows_for_keys(self, keys: Collection[str]) -> None: ...
+
+    def keys_left_listed(self, keys: Collection[str]) -> Collection[str]: ...
 
 
 class LabelledRowController(WorkflowJobController):
@@ -83,15 +87,21 @@ class LabelledRowController(WorkflowJobController):
 
         A row's jobs are those its key binds in every row definition
         (:meth:`jobs_for_removed_rows`); a job two rows share goes with the
-        first. A row with no job has one item with no jobs.
+        first. A row with no job has one item with no jobs, and so has a row
+        whose key a row left on the page still shows (:meth:`keys_still_shown`):
+        that row keeps the jobs.
         """
 
         cleanup = self._context.job_file_cleanup
+        shown = self.keys_still_shown(keys)
         items: list[JobCleanupItem] = []
         seen: set[UUID] = set()
         for raw_key in keys:
             key = str(raw_key)
             label = self.removed_row_label(key)
+            if key in shown:
+                items.append(JobCleanupItem(label=label, key=key))
+                continue
             jobs = [job for job in self.jobs_for_removed_rows({key}) if job.id not in seen]
             seen.update(job.id for job in jobs)
             if not jobs:
@@ -124,25 +134,45 @@ class LabelledRowController(WorkflowJobController):
             self.autosave_after_removal()
         return outcome
 
+    def keys_still_shown(self, keys: Iterable[object]) -> set[str]:
+        """Return those of ``keys`` a row the removal leaves on the page still shows.
+
+        Such a key's jobs stay with that row, and so does its place in the
+        definitions: removing a row that repeats another row's key removes
+        that row alone.
+        """
+
+        return set(self._view.keys_left_listed({str(key) for key in keys}))
+
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the rows ``removed`` from their definitions, the saved form and the table.
 
-        Then saves the project when its saved copy held them.
+        Then saves the project when its saved copy held them. A row that
+        repeats the key of a row left on the page leaves the table and the
+        form only.
         """
 
-        autosave = self.removal_touches_saved_project(removed)
+        shown = self.keys_still_shown(removed_row_keys(removed))
+        autosave = self.removal_touches_saved_project(
+            [item for item in removed if str(item.key) not in shown]
+        )
         if self.drop_labelled_rows(removed_row_keys(removed)) or autosave:
             self.autosave_after_removal()
 
     def drop_labelled_rows(self, keys: Collection[str]) -> bool:
         """Drop the rows ``keys`` name from the definitions, the saved form and the table.
 
-        Returns whether something else the saved project holds changed with
-        them (nothing here); a workflow that changes more extends this.
+        A key a row left on the page still shows (:meth:`keys_still_shown`)
+        stays in the definitions and the saved form; the removed row leaves
+        the form when the table, saved as it changes, drops it. Returns whether
+        something else the saved project holds changed with them (nothing
+        here); a workflow that changes more extends this.
         """
 
-        self.remove_rows(keys)
-        self.remove_labels_from_form_state(keys)
+        shown = self.keys_still_shown(keys)
+        going = [key for key in keys if key not in shown]
+        self.remove_rows(going)
+        self.remove_labels_from_form_state(going)
         self._view.remove_rows_for_keys(keys)
         return False
 

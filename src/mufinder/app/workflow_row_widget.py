@@ -997,13 +997,17 @@ class RowTableWidget(QWidget):
             self._open_parameter_dialog(row_ids)
 
     def _confirm_removal(self, row_ids: tuple[int, ...]) -> bool:
-        statuses = [self._row_status_for_id(row_id) for row_id in row_ids]
-        # Only the row remover cancels a removed row's queued or running job.
-        cancelling = (
-            sum(status in ACTIVE_WORKFLOW_ROW_STATUSES for status in statuses)
-            if self._row_remover is not None
-            else 0
-        )
+        if self._row_remover is None:
+            statuses = [self._row_status_for_id(row_id) for row_id in row_ids]
+            cancelling = 0
+        else:
+            # The row remover takes a key's job only when no row left shows the
+            # key, and once however many removed rows show it; it cancels the
+            # job if it is queued or running.
+            statuses = [
+                self._row_status_for_id(row_id) for row_id in self._rows_taking_jobs(row_ids)
+            ]
+            cancelling = sum(status in ACTIVE_WORKFLOW_ROW_STATUSES for status in statuses)
         return confirm_row_removal(
             self,
             len(row_ids),
@@ -1036,6 +1040,48 @@ class RowTableWidget(QWidget):
         """
 
         self._row_remover = remove_keys
+
+    def keys_left_listed(self, keys: Collection[str]) -> set[str]:
+        """Return those of ``keys`` a labelled row still shows once they are removed.
+
+        During the row remover's removal (:meth:`set_row_remover`), a key a
+        row it was not given shows: the removed row repeats a row that stays,
+        which keeps the key's jobs. Outside one, none, since
+        :meth:`remove_rows_for_keys` then drops every row with one of ``keys``.
+        """
+
+        if self._rows_going is None:
+            return set()
+        going = {row_id for row_ids in self._rows_going.values() for row_id in row_ids}
+        return {str(key) for key in keys} & self._keys_kept_without(going)
+
+    def _keys_kept_without(self, row_ids: Collection[int]) -> set[str]:
+        """Return the keys of the labelled rows that are not ``row_ids``."""
+
+        return {
+            key
+            for entry in self._row_entries()
+            if entry.row_id not in row_ids
+            and (key := self._labelled_key_at_row(entry.row, table=entry.table)) is not None
+        }
+
+    def _rows_taking_jobs(self, row_ids: Sequence[int]) -> list[int]:
+        """Return the first of ``row_ids`` for each key whose jobs go with them.
+
+        A key's jobs go when no row outside ``row_ids`` shows the key.
+        """
+
+        kept = self._keys_kept_without(set(row_ids))
+        first_by_key: dict[str, int] = {}
+        for row_id in row_ids:
+            location = self._row_location_for_id(row_id)
+            if location is None:
+                continue
+            table, row = location
+            key = self._labelled_key_at_row(row, table=table)
+            if key is not None and key not in kept:
+                first_by_key.setdefault(key, row_id)
+        return list(first_by_key.values())
 
     def _remove_rows_by_id(self, row_ids: tuple[int, ...]) -> None:
         """Remove the rows ``row_ids``, then put the focus on the table.

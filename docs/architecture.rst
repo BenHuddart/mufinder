@@ -2539,7 +2539,11 @@ supplies these hooks for a page whose rows are labels on a row table (Pristine
 Relaxation and Muon Relaxations). A row's items are one per job its key binds
 in any of the workflow's definitions (``jobs_for_removed_rows``), with moved
 files kept under the binding definition's output folder
-(``removal_archive_root``). Its rows leave through ``drop_labelled_rows``: the
+(``removal_archive_root``). A row whose key a row left on the page still shows
+(``keys_still_shown``, from the table's ``keys_left_listed``) has one item with no
+jobs and goes alone: the jobs, and the key's place in the definitions and the
+saved form, stay with the row left, and the table's confirmation counts a job
+only when its last row goes. Its rows leave through ``drop_labelled_rows``: the
 definitions (``remove_rows``), the form saved in ``ui_state`` under
 ``form_state_key`` (``remove_labels_from_form_state``) and the table
 (``RowTableWidget.remove_rows_for_keys``). The project is then saved when the
