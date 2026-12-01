@@ -1544,7 +1544,8 @@ per charge state).
 
 The base owns the table and the shared cells (label, supercell, status,
 Configure, remove), unique labels (a label edit another row of the same table
-already has is refused and the old label put back, and ``Add Job`` counts on
+already has is refused and the old label put back, with the focus on that cell
+once the box closes (``selection_snapshot.focus_table_cell``), and ``Add Job`` counts on
 past any label in use; a loaded form may hold a repeat, and a removal of one of
 its rows without the other, a read-only row counting as left, is refused), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its

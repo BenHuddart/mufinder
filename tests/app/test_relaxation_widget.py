@@ -682,7 +682,7 @@ def test_the_table_has_the_focus_on_the_refused_label_after_the_box(
 ) -> None:
     widget = PristineRelaxationWidget()
     for _ in range(3):
-        widget._add_row()
+        widget._add_row_button.click()
     open_and_take_focus(widget)
     table = widget._table
     item = table.item(1, widget._LABEL_COLUMN)
@@ -727,12 +727,12 @@ def test_a_running_job_the_remover_does_not_count_is_still_named(
 
 def test_add_job_never_repeats_a_label(qapp) -> None:
     widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
+    widget._add_row_button.click()
+    widget._add_row_button.click()
     # The second row now has the label the next Add Job would count to.
     widget._table.item(1, widget._LABEL_COLUMN).setText("relax_3")
-    widget._add_row()
-    widget._add_row()
+    widget._add_row_button.click()
+    widget._add_row_button.click()
 
     labels = [widget._label_at_row(row) for row in range(widget._table.rowCount())]
     assert labels == ["relax_1", "relax_3", "relax_4", "relax_5"]

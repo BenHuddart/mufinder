@@ -42,7 +42,6 @@ import shiboken6
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QApplication,
     QComboBox,
     QGroupBox,
     QHBoxLayout,
@@ -67,6 +66,7 @@ from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
 from mufinder.app.relaxation_types import SupercellMatrix
 from mufinder.app.selection_snapshot import (
     focus_table_after_removal,
+    focus_table_cell,
     SelectionSnapshotPushButton,
     SelectionSnapshotToolButton,
     resolve_target_keys,
@@ -946,6 +946,9 @@ class RowTableWidget(QWidget):
                 item.setText(str(accepted or ""))
             finally:
                 table.blockSignals(previous)
+            # Read before the box takes the activation: a commit made by leaving
+            # MuFinder for another application does not bring it back.
+            was_active = self.window().isActiveWindow()
             QMessageBox.warning(
                 self,
                 "Duplicate label",
@@ -954,7 +957,7 @@ class RowTableWidget(QWidget):
             )
             # The box opened while the cell editor was committing; once the
             # editor has closed, the table takes the focus back on that cell.
-            QTimer.singleShot(0, lambda: self._focus_label_cell(item))
+            QTimer.singleShot(0, self, lambda: self._focus_label_cell(item, activate=was_active))
             return False
         previous = table.blockSignals(True)
         try:
@@ -963,17 +966,11 @@ class RowTableWidget(QWidget):
             table.blockSignals(previous)
         return True
 
-    def _focus_label_cell(self, item: QTableWidgetItem) -> None:
+    def _focus_label_cell(self, item: QTableWidgetItem, *, activate: bool) -> None:
         """Give ``item``'s table the focus with ``item``'s label cell current."""
 
-        if not shiboken6.isValid(item) or item.tableWidget() is None:
-            return
-        table = item.tableWidget()
-        table.setCurrentCell(table.row(item), self._LABEL_COLUMN)
-        if QApplication.activeWindow() is None:
-            # The closed box left no window active (it activated none on close).
-            table.activateWindow()
-        table.setFocus(Qt.FocusReason.OtherFocusReason)
+        if shiboken6.isValid(item) and (table := item.tableWidget()) is not None:
+            focus_table_cell(table, table.row(item), self._LABEL_COLUMN, activate=activate)
 
     # -- Selection -------------------------------------------------------------
 

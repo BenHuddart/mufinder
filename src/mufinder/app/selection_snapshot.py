@@ -41,6 +41,7 @@ import shiboken6
 from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QObject, Qt, QTimer
 from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QHBoxLayout,
     QMessageBox,
@@ -582,6 +583,23 @@ def focus_table_after_removal(table: QTableWidget, first_removed_row: int) -> No
     if table.rowCount() == 0 or not table.isVisible():
         return
     select_and_reveal_table_rows(table, [min(first_removed_row, table.rowCount() - 1)])
+    table.setFocus(Qt.FocusReason.OtherFocusReason)
+
+
+def focus_table_cell(table: QTableWidget, row: int, column: int, *, activate: bool = False) -> None:
+    """Put the keyboard focus on *table* with the cell at *row*, *column* current.
+
+    For a table whose cell edit was refused by a box: the box took the focus
+    while the cell editor closed. *activate* also activates the table's window
+    when no window is active once the box has gone. A table no longer on show,
+    or without that row, is left alone.
+    """
+
+    if not table.isVisible() or not 0 <= row < table.rowCount():
+        return
+    table.setCurrentCell(row, column)
+    if activate and QApplication.activeWindow() is None:
+        table.activateWindow()
     table.setFocus(Qt.FocusReason.OtherFocusReason)
 
 

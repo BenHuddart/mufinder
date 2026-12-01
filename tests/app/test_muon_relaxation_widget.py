@@ -33,7 +33,13 @@ from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
 from tests.support.controllers import StubRowRemover
-from tests.support.qt import record_warnings, select_table_rows
+from tests.support.qt import (
+    answer_next_message_box,
+    open_and_take_focus,
+    pump_until,
+    record_warnings,
+    select_table_rows,
+)
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -1373,10 +1379,9 @@ def test_a_saved_repeat_of_an_imported_row_is_not_removed_with_it(
     asked: list[list[str]] = []
     widget.set_row_remover(StubRowRemover(lambda keys: asked.append(list(keys))))
     warnings = record_warnings(monkeypatch)
-    widget.show()
+    open_and_take_focus(widget)
     widget._table.selectAll()
     widget._table.setFocus()
-    qapp.processEvents()
 
     QTest.keyClick(widget._table, Qt.Key.Key_Delete)
 
@@ -1387,3 +1392,45 @@ def test_a_saved_repeat_of_an_imported_row_is_not_removed_with_it(
     assert asked == []
     assert confirmed_destructive_actions == []
     assert widget._table.rowCount() == 2
+
+
+def test_a_refused_label_does_not_pull_the_focus_to_a_tab_left_behind(qapp) -> None:
+    # The edit is committed as the other charge state's tab comes on show.
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": label,
+                    "fractional_position": [0.1 * number, 0.2, 0.3],
+                    "charge_state": charge_state,
+                }
+                for number, (label, charge_state) in enumerate(
+                    [
+                        ("Site A", "positive_muon"),
+                        ("Site B", "positive_muon"),
+                        ("Site C", MUONIUM_CHARGE_STATE),
+                    ]
+                )
+            ]
+        }
+    )
+    open_and_take_focus(widget)
+    positive = widget._table_for_charge_state("positive_muon")
+    item = positive.item(1, widget._LABEL_COLUMN)
+    positive.setCurrentItem(item)
+    positive.editItem(item)
+    editor = QApplication.focusWidget()
+    assert editor is not None and editor is not positive
+    QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClicks(editor, "Site A")
+    seen = answer_next_message_box(key=Qt.Key.Key_Return)
+
+    widget._charge_tabs.setCurrentIndex(1)
+    assert pump_until(lambda: "text" in seen and QApplication.activeModalWidget() is None)
+    pump_until(lambda: False, timeout=0.2)
+
+    assert positive.item(1, widget._LABEL_COLUMN).text() == "Site B"
+    assert not positive.isVisible()
+    assert QApplication.focusWidget() is not positive
