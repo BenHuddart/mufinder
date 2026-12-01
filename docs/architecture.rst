@@ -1545,8 +1545,8 @@ per charge state).
 The base owns the table and the shared cells (label, supercell, status,
 Configure, remove), unique labels (a label edit another row of the same table
 already has is refused and the old label put back, and ``Add Job`` counts on
-past any label in use; a form saved with a repeat still loads, and a removal of
-one of its rows without the other is refused), row lookup, the selection and the row menu, the delete
+past any label in use; a loaded form may hold a repeat, and a removal of one of
+its rows without the other, a read-only row counting as left, is refused), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
 confirmation (with a row remover, ``set_row_remover``, the page's controller, the
 confirmation's count of jobs to cancel is the remover's ``cancelled_job_count``, and the

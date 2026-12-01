@@ -33,7 +33,7 @@ from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
 from tests.support.controllers import StubRowRemover
-from tests.support.qt import select_table_rows
+from tests.support.qt import record_warnings, select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -1335,10 +1335,7 @@ def test_a_label_another_row_of_the_tab_has_is_refused_when_typed(
             ]
         }
     )
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        QMessageBox, "warning", lambda _parent, title, *_a, **_k: warnings.append(title)
-    )
+    warnings = record_warnings(monkeypatch)
     positive = widget._table_for_charge_state("positive_muon")
     muonium = widget._table_for_charge_state(MUONIUM_CHARGE_STATE)
 
@@ -1346,9 +1343,47 @@ def test_a_label_another_row_of_the_tab_has_is_refused_when_typed(
     # The other charge state's tab is a table of its own: the label is free there.
     muonium.item(0, widget._LABEL_COLUMN).setText("Site A")
 
-    assert warnings == ["Duplicate label"]
+    assert [title for title, _text in warnings] == ["Duplicate label"]
     assert [widget._label_at_row(row, table=positive) for row in range(2)] == [
         "Site A",
         "Site B",
     ]
     assert widget._label_at_row(0, table=muonium) == "Site A"
+
+
+def test_a_saved_repeat_of_an_imported_row_is_not_removed_with_it(
+    qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    # The imported row never goes through Remove, so its repeat would go alone.
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Site 1",
+                    "fractional_position": [0.1 * number, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                    "imported": imported,
+                }
+                for number, imported in enumerate([True, False])
+            ]
+        }
+    )
+    asked: list[list[str]] = []
+    widget.set_row_remover(StubRowRemover(lambda keys: asked.append(list(keys))))
+    warnings = record_warnings(monkeypatch)
+    widget.show()
+    widget._table.selectAll()
+    widget._table.setFocus()
+    qapp.processEvents()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    assert [title for title, _text in warnings] == ["Duplicate label"]
+    assert warnings[0][1] == (
+        "Another row also has the job label 'Site 1'. Rename one of them, or remove them together."
+    )
+    assert asked == []
+    assert confirmed_destructive_actions == []
+    assert widget._table.rowCount() == 2

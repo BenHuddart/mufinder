@@ -33,7 +33,7 @@ from mufinder.services.project_summary import pristine_relaxation_complete
 
 from tests.support.controllers import pristine_sync_definition
 from tests.support.main_window import open_project_with_host
-from tests.support.qt import answer_next_message_box
+from tests.support.qt import answer_next_message_box, record_warnings
 
 
 def test_main_window_local_finish_pristine_relaxation_uses_first_three_lattice_parameters(
@@ -1286,16 +1286,6 @@ def _a_running_pristine_row(window, tmp_path: Path, monkeypatch, rows=None):
     return doc, definition, job, job_dir, asked, cancelled
 
 
-def _record_warnings(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    warnings: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        main_window_module.QMessageBox,
-        "warning",
-        lambda _parent, title, text, *_a, **_k: warnings.append((title, text)),
-    )
-    return warnings
-
-
 def test_a_new_row_cannot_take_the_label_of_a_row_with_a_job(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1305,7 +1295,7 @@ def test_a_new_row_cannot_take_the_label_of_a_row_with_a_job(
     doc, definition, job, job_dir, asked, cancelled = _a_running_pristine_row(
         window, tmp_path, monkeypatch
     )
-    warnings = _record_warnings(monkeypatch)
+    warnings = record_warnings(monkeypatch)
 
     view._add_row_button.click()
     new_label = view._label_at_row(1)
@@ -1334,7 +1324,10 @@ def test_a_saved_repeat_is_not_removed_without_the_row_it_repeats(
     doc, definition, job, job_dir, asked, cancelled = _a_running_pristine_row(
         window, tmp_path, monkeypatch, rows=[{"label": "row_1"}, {"label": "row_1"}]
     )
-    warnings = _record_warnings(monkeypatch)
+    doc.ui_state["pristine_relaxation_form"] = view.collect_state()
+    service = ProjectService()
+    service.save_project(doc)
+    warnings = record_warnings(monkeypatch)
 
     view._table.cellWidget(row, view._REMOVE_COLUMN).click()
 
@@ -1345,6 +1338,12 @@ def test_a_saved_repeat_is_not_removed_without_the_row_it_repeats(
     assert job_dir.exists()
     assert definition.parameters["job_ids_by_label"] == {"row_1": str(job.id)}
     assert [state["label"] for state in view.collect_state()["rows"]] == ["row_1", "row_1"]
+    reopened = service.load_project(doc.project_root)
+    assert [r["label"] for r in reopened.ui_state["pristine_relaxation_form"]["rows"]] == [
+        "row_1",
+        "row_1",
+    ]
+    assert job.id in reopened.jobs
     window.close()
 
 

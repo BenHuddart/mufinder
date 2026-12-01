@@ -50,7 +50,12 @@ from mufinder.services.structure_export import (
     RelaxedStructureExport,
 )
 from mufinder.persistence.codec import to_jsonable
-from tests.support.qt import answer_next_message_box, open_and_take_focus, select_table_rows
+from tests.support.qt import (
+    answer_next_message_box,
+    open_and_take_focus,
+    record_warnings,
+    select_table_rows,
+)
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -616,16 +621,6 @@ def test_a_row_remover_drops_only_the_rows_it_removes(qapp) -> None:
     assert widget._table.currentRow() == 0
 
 
-def _record_warnings(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    warnings: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        QMessageBox,
-        "warning",
-        lambda _parent, title, text, *_a, **_k: warnings.append((title, text)),
-    )
-    return warnings
-
-
 def test_a_label_another_row_has_is_refused_when_typed(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -635,7 +630,7 @@ def test_a_label_another_row_has_is_refused_when_typed(
     labels = [widget._label_at_row(row) for row in range(2)]
     emitted: list[dict] = []
     widget.form_state_changed.connect(emitted.append)
-    warnings = _record_warnings(monkeypatch)
+    warnings = record_warnings(monkeypatch)
 
     widget._table.item(1, widget._LABEL_COLUMN).setText(f" {labels[0]} ")
 
@@ -653,6 +648,46 @@ def test_a_label_another_row_has_is_refused_when_typed(
     widget._table.item(0, widget._LABEL_COLUMN).setText("relax_b")
     assert [widget._label_at_row(row) for row in range(2)] == [labels[0], "relax_b"]
     assert len(warnings) == 2
+
+
+def test_a_repeat_typed_in_the_cell_editor_is_refused(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    warnings = record_warnings(monkeypatch)
+    open_and_take_focus(widget)
+    item = widget._table.item(1, widget._LABEL_COLUMN)
+    widget._table.setCurrentItem(item)
+    widget._table.editItem(item)
+    editor = QApplication.focusWidget()
+    assert editor is not widget._table
+
+    QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClicks(editor, "relax_1")
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    QApplication.processEvents()
+
+    assert [title for title, _text in warnings] == ["Duplicate label"]
+    assert [row["label"] for row in widget.collect_state()["rows"]] == ["relax_1", "relax_2"]
+    assert widget._table.item(1, widget._LABEL_COLUMN).text() == "relax_2"
+
+
+def test_a_running_job_the_remover_does_not_count_is_still_named(
+    qapp, confirmed_destructive_actions
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget.set_runtime_states({widget._label_at_row(0): RelaxationRunState(status="running")})
+    widget.set_row_remover(StubRowRemover())
+    open_and_take_focus(widget)
+    widget._table.selectRow(0)
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    assert confirmed_destructive_actions[-1]["detail"] == "1 row already has a submitted job."
 
 
 def test_add_job_never_repeats_a_label(qapp) -> None:
@@ -678,7 +713,7 @@ def test_a_saved_form_repeat_goes_only_with_the_row_it_repeats(
     widget.set_runtime_states({"relax_1": RelaxationRunState(status="running")})
     asked: list[list[str]] = []
     widget.set_row_remover(StubRowRemover(lambda keys: asked.append(list(keys)), cancelling=len))
-    warnings = _record_warnings(monkeypatch)
+    warnings = record_warnings(monkeypatch)
     open_and_take_focus(widget)
     if both:
         widget._table.selectAll()

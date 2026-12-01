@@ -13,12 +13,11 @@ from uuid import UUID, uuid4
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMessageBox
 
 import mufinder.app.main_window as main_window_module
 from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
-from tests.support.qt import answer_next_message_box
+from tests.support.qt import answer_next_message_box, record_warnings
 import mufinder.services.job_artifacts as job_artifacts_module
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.charge_states import MUON_RELAXATION_CALC_TYPES
@@ -1646,14 +1645,11 @@ def test_a_saved_repeat_is_not_removed_without_the_row_it_repeats(
         _a_running_muon_row_and_its_repeat(project_with_host, monkeypatch)
     )
     view = window._muon_relaxation_view
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        QMessageBox, "warning", lambda _parent, title, *_a, **_k: warnings.append(title)
-    )
+    warnings = record_warnings(monkeypatch)
 
     view._table.cellWidget(row, view._REMOVE_COLUMN).click()
 
-    assert warnings == ["Duplicate label"]
+    assert [title for title, _text in warnings] == ["Duplicate label"]
     assert asked == []
     assert cancelled == []
     assert job.id in doc.jobs

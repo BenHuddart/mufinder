@@ -134,10 +134,9 @@ If the files of one row then cannot be deleted or moved, that row stays with a
 warning, showing its job's state (cancelled, if it was running), and the other
 rows still go. A folder another job also uses is not
 offered: the row goes, the folder stays and a box says why.
-A project saved before repeated labels were refused may still hold two rows
-with one label. They share one job, so one of them alone is not removed: a box
-asks to rename one of them, or to remove them together, which removes the job
-once.
+Two rows with one label can come only from a saved form. They share one job,
+so one of them alone is not removed: a box asks to rename one of them, or to
+remove them together, which removes the job once.
 
 The status bar counts the rows removed and the folders deleted or moved, and
 the table keeps the keyboard focus, on the row after the removed ones. When the

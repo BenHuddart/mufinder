@@ -1073,11 +1073,16 @@ class RowTableWidget(QWidget):
             rows_by_key = self._first_row_per_key(row_ids)
             statuses = [self._row_status_for_id(row_id) for row_id in rows_by_key.values()]
             cancelling = self._row_remover.cancelled_job_count(list(rows_by_key))
-            # The rows whose job has ended, on top of the jobs being cancelled.
-            submitted = cancelling + sum(
-                workflow_row_has_submitted_job(status)
-                and status not in ACTIVE_WORKFLOW_ROW_STATUSES
-                for status in statuses
+            # The rows whose job has ended, on top of the jobs being cancelled;
+            # never fewer than the rows showing a job.
+            submitted = max(
+                cancelling
+                + sum(
+                    workflow_row_has_submitted_job(status)
+                    and status not in ACTIVE_WORKFLOW_ROW_STATUSES
+                    for status in statuses
+                ),
+                sum(workflow_row_has_submitted_job(status) for status in statuses),
             )
         return confirm_row_removal(
             self,
@@ -1131,12 +1136,13 @@ class RowTableWidget(QWidget):
     def _splits_a_repeated_label(self, row_ids: Sequence[int]) -> bool:
         """Refuse a removal that takes some but not all rows of one label; say so.
 
-        A table refuses a repeated label when it is typed, but a form saved
-        before then may hold one. Its rows share one job, which a removal of
-        one of them would take from the other.
+        A table refuses a repeated label when it is typed, but a loaded form
+        may hold one. Its rows share one job, which a removal of one of them
+        would take from the other. A read-only row never goes this way, so it
+        counts as one left.
         """
 
-        going = set(row_ids)
+        going = {row_id for row_id in row_ids if not self._row_is_read_only(row_id)}
         kept = {
             key
             for entry in self._row_entries()
@@ -1144,8 +1150,8 @@ class RowTableWidget(QWidget):
             and (key := self._labelled_key_at_row(entry.row, table=entry.table)) is not None
         }
         split = [
-            self._row_display_label(location[1], table=location[0])
-            for key, row_id in self._first_row_per_key(row_ids).items()
+            self._label_at_row(location[1], table=location[0])
+            for key, row_id in self._first_row_per_key(sorted(going)).items()
             if key in kept and (location := self._row_location_for_id(row_id)) is not None
         ]
         if split:
