@@ -1108,7 +1108,7 @@ TABLE_CLASSES = frozenset({"QTableWidget", "QTableView", "TabStopTable"})
 
 #: Names whose use means a module opens a menu on a table, or reads the keyboard's
 #: menu keys, itself rather than through ``bind_row_context_menu`` / ``wire_job_table``.
-#: A call of ``QMenu`` or a ``QMenu`` subclass counts as ``QMenu(``.
+#: Building or subclassing ``QMenu`` or a subclass of it counts as ``<Menu>(``.
 SELF_WIRING_NAMES = frozenset(
     {
         # Row menus.
@@ -1131,11 +1131,12 @@ SELF_WIRING_NAMES = frozenset(
 
 #: Calls that set a run button's state, which ``SelectionFeedback`` owns (and
 #: ``standard_row_actions`` for the row menu's Run entries). A run button is a name
-#: with a ``run`` or ``submit`` word (``snake_case`` or ``camelCase``) whose last
+#: with a word in ``RUN_WORDS`` (``snake_case`` or ``camelCase``) whose last
 #: word is one of ``RUN_CONTROL_SUFFIXES``. A control reached any other way (a loop
 #: variable, a call's result) is not seen.
 RUN_BUTTON_SETTERS = frozenset({"setEnabled", "setDisabled", "setToolTip"})
 RUN_CONTROL_SUFFIXES = frozenset({"button", "btn", "action"})
+RUN_WORDS = frozenset({"run", "submit", "rerun", "resubmit"})
 
 #: What each module may still do, as ``<class.function>: <use>`` (the scope the use
 #: sits in, ``<module>`` at the top level), with the reason. A use elsewhere in the
@@ -1211,6 +1212,10 @@ JOB_TABLE_WIRING_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
         frozenset({"RecentProjectsMenu: QMenu("}),
         "File > Open Recent; not a row menu.",
     ),
+    "app/main_window.py": (
+        frozenset({"MainWindow._build_menu: RecentProjectsMenu("}),
+        "File > Open Recent; not a row menu.",
+    ),
     "app/submission_dialog.py": (
         frozenset({"LocalSubmissionDialog._refresh_checks: run_button.setEnabled"}),
         "The submission dialog's own Run button, held back by its farm-count check; "
@@ -1240,9 +1245,7 @@ def _is_run_button(name: str) -> bool:
     """Whether ``name`` names a run button or run action (``_run_local_button``, ``runBtn``)."""
 
     words = [word.lower() for part in name.split("_") for word in _CAMEL_WORD.findall(part)]
-    return (
-        bool(words) and words[-1] in RUN_CONTROL_SUFFIXES and bool({"run", "submit"} & set(words))
-    )
+    return bool(words) and words[-1] in RUN_CONTROL_SUFFIXES and bool(RUN_WORDS & set(words))
 
 
 def _subclasses(definitions: list[tuple[str, set[str | None]]], roots: set[str]) -> set[str]:
@@ -1268,13 +1271,15 @@ def _class_definitions(tree: ast.AST) -> list[tuple[str, set[str | None]]]:
 class _WiringUses(ast.NodeVisitor):
     """Each use in one module, as ``<scope>: <use>``, ``<scope>`` the enclosing class and function.
 
-    A use is a name in ``SELF_WIRING_NAMES``, ``QMenu(`` for a menu built or subclassed,
-    ``<control>.<setter>`` for a run button's state set, and ``<Class>(`` for a table
-    built or subclassed from one of ``table_classes`` (kept apart in ``tables``).
+    A use is a name in ``SELF_WIRING_NAMES``, ``<Menu>(`` for a menu built or subclassed
+    from one of ``menu_classes`` (``QMenu`` and its subclasses), ``<control>.<setter>`` for
+    a run button's state set, and ``<Class>(`` for a table built or subclassed from one of
+    ``table_classes`` (kept apart in ``tables``).
     """
 
-    def __init__(self, table_classes: frozenset[str]) -> None:
+    def __init__(self, table_classes: frozenset[str], menu_classes: frozenset[str]) -> None:
         self._table_classes = table_classes
+        self._menu_classes = menu_classes
         self._scope: list[str] = []
         self.uses: set[str] = set()
         self.tables: set[str] = set()
@@ -1293,8 +1298,8 @@ class _WiringUses(ast.NodeVisitor):
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._scope.append(node.name)
         bases = {_simple_name(base) for base in node.bases}
-        if "QMenu" in bases:
-            self._add(self.uses, "QMenu(")
+        for base in sorted(name for name in bases & self._menu_classes if name):
+            self._add(self.uses, f"{base}(")
         for base in sorted(name for name in bases & self._table_classes if name):
             self._add(self.tables, f"{base}(")
         self.generic_visit(node)
@@ -1317,9 +1322,9 @@ class _WiringUses(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         callee = _simple_name(node.func)
-        if callee == "QMenu" or (
-            isinstance(node.func, ast.Attribute) and _simple_name(node.func.value) == "QMenu"
-        ):
+        if callee in self._menu_classes:
+            self._add(self.uses, f"{callee}(")
+        elif isinstance(node.func, ast.Attribute) and _simple_name(node.func.value) == "QMenu":
             self._add(self.uses, "QMenu(")
         if callee in self._table_classes:
             self._add(self.tables, f"{callee}(")
@@ -1338,16 +1343,17 @@ def _job_table_wiring_findings(
 
     A table built from a table class counts only in a module that wires a job table:
     one that names a ``JOB_TABLE_ENTRY_POINTS`` helper, or defines a class derived from
-    a class defined in such a module (a page that inherits its wiring). Classes are
-    matched by their bare names across ``mufinder.app``.
+    such a helper or from a class defined in such a module (a page that inherits its
+    wiring). Classes are matched by their bare names across ``mufinder.app``.
     """
 
     definitions = {module: _class_definitions(tree) for module, tree in trees.items()}
     every_definition = [entry for entries in definitions.values() for entry in entries]
     table_classes = frozenset(_subclasses(every_definition, set(TABLE_CLASSES)))
+    menu_classes = frozenset(_subclasses(every_definition, {"QMenu"}))
     found: dict[str, _WiringUses] = {}
     for module, tree in trees.items():
-        found[module] = _WiringUses(table_classes)
+        found[module] = _WiringUses(table_classes, menu_classes)
         found[module].visit(tree)
     entry_modules = {
         module
@@ -1356,7 +1362,8 @@ def _job_table_wiring_findings(
     }
     wiring_classes = _subclasses(
         every_definition,
-        {name for module in entry_modules for name, _bases in definitions[module]},
+        {name for module in entry_modules for name, _bases in definitions[module]}
+        | JOB_TABLE_ENTRY_POINTS,
     )
     offenders: dict[str, list[str]] = {}
     seen: dict[str, set[str]] = {}
@@ -1415,6 +1422,7 @@ class SelfWiredPage(QWidget):
     def _open_menu(self, position):
         menu = QMenu(self)
         menu.exec(position)
+        RowMenu(self).exec(position)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Menu:
@@ -1424,48 +1432,63 @@ class SelfWiredPage(QWidget):
         self._run_local_button.setEnabled(can_run)
         self.runClusterBtn.setDisabled(not can_run)
         self._run_local_action.setToolTip("")
+        self._resubmit_button.setEnabled(can_run)
         self._browse_mpirun_button.setEnabled(can_run)
 """
 
+#: Synthetic modules for the rule's own test, so it does not follow the real pages.
+_WIRING_RULE_FIXTURES = {
+    "app/self_wired_page.py": _SELF_WIRED_PAGE,
+    # A subclass of a menu or table class is one too.
+    "app/row_menu.py": "class RowMenu(QMenu): pass",
+    "app/derived_table.py": "class DerivedTable(TabStopTable): pass",
+    "app/derived_page.py": (
+        "def build():\n    wire_job_table(DerivedTable(0, 2))\n    QTableWidget(0, 2)"
+    ),
+    # A page that inherits its wiring, from a page base or a shared helper, builds its
+    # tables through create_workflow_table too.
+    "app/row_base.py": (
+        "class RowBase(QWidget):\n    def _wire(self, table):\n        wire_job_table(table)"
+    ),
+    "app/inherited_page.py": (
+        "class InheritedPage(RowBase):\n"
+        "    def _create_tables(self):\n"
+        "        return [TabStopTable(0, 2)]"
+    ),
+    "app/own_feedback.py": (
+        "class OwnFeedback(SelectionFeedback): pass\n\ndef build():\n    return QTableWidget(0, 2)"
+    ),
+    # An exception covers its own scope, not a second menu elsewhere in the module.
+    "app/tab_menu_page.py": (
+        "class TabMenuPage(QWidget):\n"
+        "    def tab_menu(self):\n"
+        "        return QMenu(self)\n"
+        "\n"
+        "    def row_menu(self):\n"
+        "        return QMenu(self)"
+    ),
+    # A table in a module that wires no job table is not this rule's business.
+    "app/plain_dialog.py": "TabStopTable(0, 2)",
+}
+
 
 def test_job_table_wiring_rule_fails_on_a_page_that_wires_itself() -> None:
-    page = "app/self_wired_page.py"
-    real = _app_module_trees()
-    sweep = "app/sweep_convergence_widget.py"
-    trees = {
-        **real,
-        page: ast.parse(_SELF_WIRED_PAGE),
-        # A subclass of a table class is a table class too.
-        "app/derived_table.py": ast.parse("class DerivedTable(TabStopTable): pass"),
-        "app/derived_page.py": ast.parse(
-            "def build():\n    wire_job_table(DerivedTable(0, 2))\n    QTableWidget(0, 2)"
-        ),
-        # A page that inherits its wiring from a row-table base builds its tables there too.
-        "app/inherited_page.py": ast.parse(
-            "class InheritedPage(RowTableWidget):\n"
-            "    def _create_tables(self):\n"
-            "        return [TabStopTable(0, 2)]"
-        ),
-        # An exception covers its own scope, not a second menu elsewhere in the module.
-        sweep: ast.Module(
-            body=[
-                *real[sweep].body,
-                *ast.parse("def _row_menu(table):\n    return QMenu(table)").body,
-            ],
-            type_ignores=[],
-        ),
-        # A table in a module that wires no job table is not this rule's business.
-        "app/plain_dialog.py": ast.parse("TabStopTable(0, 2)"),
+    trees = {module: ast.parse(source) for module, source in _WIRING_RULE_FIXTURES.items()}
+    exceptions = {
+        "app/row_menu.py": (frozenset({"RowMenu: QMenu("}), "the fixture's own menu"),
+        "app/tab_menu_page.py": (frozenset({"TabMenuPage.tab_menu: QMenu("}), "a tab menu"),
     }
 
-    offenders, stale = _job_table_wiring_findings(trees, JOB_TABLE_WIRING_EXCEPTIONS)
+    offenders, stale = _job_table_wiring_findings(trees, exceptions)
 
     assert offenders == {
-        page: [
+        "app/self_wired_page.py": [
             "SelfWiredPage.__init__: CustomContextMenu",
             "SelfWiredPage.__init__: TabStopTable(",
             "SelfWiredPage.__init__: customContextMenuRequested",
             "SelfWiredPage._open_menu: QMenu(",
+            "SelfWiredPage._open_menu: RowMenu(",
+            "SelfWiredPage._update: _resubmit_button.setEnabled",
             "SelfWiredPage._update: _run_local_action.setToolTip",
             "SelfWiredPage._update: _run_local_button.setEnabled",
             "SelfWiredPage._update: runClusterBtn.setDisabled",
@@ -1473,16 +1496,13 @@ def test_job_table_wiring_rule_fails_on_a_page_that_wires_itself() -> None:
         ],
         "app/derived_page.py": ["build: DerivedTable(", "build: QTableWidget("],
         "app/inherited_page.py": ["InheritedPage._create_tables: TabStopTable("],
-        sweep: ["_row_menu: QMenu("],
+        "app/own_feedback.py": ["build: QTableWidget("],
+        "app/tab_menu_page.py": ["TabMenuPage.row_menu: QMenu("],
     }
     assert stale == {}
 
     # An exception that is no longer needed is reported, so the list only shrinks.
     _offenders, stale = _job_table_wiring_findings(
-        trees,
-        {
-            **JOB_TABLE_WIRING_EXCEPTIONS,
-            "app/plain_dialog.py": (frozenset({"<module>: QMenu("}), ""),
-        },
+        trees, {**exceptions, "app/plain_dialog.py": (frozenset({"<module>: QMenu("}), "")}
     )
     assert stale == {"app/plain_dialog.py": ["<module>: QMenu("]}

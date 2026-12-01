@@ -944,23 +944,27 @@ The harness tests currently verify:
 - Job tables are built and wired only through
   ``mufinder.app.workflow_table_utils`` (see :doc:`/architecture`, Shared
   workflow infrastructure). Outside it, no module in ``mufinder.app`` opens a
-  menu itself (a ``QMenu`` call or subclass, ``customContextMenuRequested``,
+  menu itself (building or subclassing ``QMenu`` or a subclass of it,
+  ``customContextMenuRequested``,
   the ``CustomContextMenu`` or ``ActionsContextMenu`` policy,
   ``contextMenuEvent``, a ``ContextMenu`` event, ``open_row_context_menu``),
   reads the menu keys (``Key_Menu``, ``Key_F10``, ``asks_for_context_menu``,
   ``KEYBOARD_MENU_ECHO``, ``KeyboardRowMenu``) or sets a run control's state
-  (``setEnabled``, ``setDisabled`` or ``setToolTip`` on a name with a ``run``
-  or ``submit`` word whose last word is ``button``, ``btn`` or ``action``). A
-  module that uses ``wire_job_table``, ``bind_row_context_menu``,
-  ``SelectionFeedback`` or ``standard_row_actions``, or defines a subclass of a
-  class from such a module, builds no table from ``QTableWidget``,
+  (``setEnabled``, ``setDisabled`` or ``setToolTip`` on a name with a ``run``,
+  ``submit``, ``rerun`` or ``resubmit`` word whose last word is ``button``,
+  ``btn`` or ``action``). A module that uses ``wire_job_table``,
+  ``bind_row_context_menu``, ``SelectionFeedback`` or ``standard_row_actions``,
+  or defines a subclass of one of them or of a class from such a module, builds
+  no table from ``QTableWidget``,
   ``QTableView``, ``TabStopTable`` or a subclass of one: it uses
   ``create_workflow_table``. ``JOB_TABLE_WIRING_EXCEPTIONS`` names each use
   that remains, by module and enclosing class and function, with the reason:
   the Job Dashboard's own menu and table, menus that are not on a job table,
-  and run buttons that run no job table's rows. A use elsewhere in the same
-  module is not excused, and the list may only shrink. The check reads names,
-  so a control reached through a loop variable or a call is not seen. That
+  and run buttons that run no job table's rows. A use in another class or
+  function of the same module is not excused, and the list may only shrink.
+  The check reads names, matching classes by their bare names, so a second use
+  of an excused kind in the same function, a control reached through a loop
+  variable or a call, and a key sequence written as a string are not seen. That
   every job table is registered is the job-table baseline's check
   (``test_every_job_table_is_registered``).
 - ``PINNED_LITERAL_STYLE_CALLS`` counts the ``setContentsMargins``,
