@@ -1484,6 +1484,29 @@ def test_a_row_that_lost_only_some_of_its_jobs_says_so(
     assert window.window_refreshes == ["jobs_table"]
 
 
+def test_a_row_that_lost_some_of_its_jobs_saves_the_project_without_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, _view, _window, document, _root, jobs, persisted = _removal_page(
+        tmp_path, save=True
+    )
+    cleanup = controller._context.job_file_cleanup
+    delete_path = cleanup.delete_path
+
+    def fail_on_row_1(path: Path) -> None:
+        if path.name == "pristine_row_1":
+            raise PermissionError("locked")
+        delete_path(path)
+
+    monkeypatch.setattr(cleanup, "delete_path", fail_on_row_1)
+
+    controller.remove_keys(["row_1"])
+
+    # The old job's folder is gone: reopening must not bring its record back.
+    assert jobs["row_1_old"].id not in document.jobs
+    assert persisted == ["Pristine relaxation rows were removed, but autosave failed."]
+
+
 def test_a_removal_where_every_row_stays_still_refreshes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

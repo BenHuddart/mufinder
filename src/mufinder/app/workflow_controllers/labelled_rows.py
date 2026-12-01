@@ -28,7 +28,7 @@ from typing import Protocol
 from uuid import UUID
 
 from mufinder.domain.models import Job
-from mufinder.services.job_file_cleanup import JobCleanupItem
+from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
 
 from mufinder.app.workflow_config_codecs import stored_row_keys
 from mufinder.app.workflow_controllers.base import WorkflowJobController
@@ -109,6 +109,20 @@ class LabelledRowController(WorkflowJobController):
                     )
                 )
         return items
+
+    def clean_up_removed_rows(self, items: Sequence[JobCleanupItem]) -> JobCleanupOutcome:
+        """Clean up as the base does; save when a row that stays lost some of its jobs.
+
+        A row whose other folder could not be updated stays, but the jobs that
+        went are gone from disk: the saved project must not bring them back.
+        """
+
+        outcome = super().clean_up_removed_rows(items)
+        failed = {str(failure.item.key) for failure in outcome.failures}
+        kept_partly = [item for item in outcome.cleaned if str(item.key) in failed]
+        if kept_partly and self.removal_touches_saved_project(kept_partly):
+            self.autosave_after_removal()
+        return outcome
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the rows ``removed`` from their definitions, the saved form and the table.

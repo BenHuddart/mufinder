@@ -2541,7 +2541,9 @@ definitions (``remove_rows``), the form saved in ``ui_state`` under
 (``RowTableWidget.remove_rows_for_keys``). The project is then saved when the
 saved copy held the rows (``removal_touches_saved_project``: a removed row had
 files on disk, the saved project holds one of its jobs, or a saved definition
-lists it), so reopening without saving does not bring a removed row back. The
+lists it), so reopening without saving does not bring a removed row back; a
+row that stays after losing some of its jobs saves the project the same way
+(its ``clean_up_removed_rows``). The
 muon controller's ``drop_labelled_rows`` also returns the sites no row lists any
 more to ``generated`` (``unstage_unlisted_sites``), saving when one of them is
 saved, and its ``clean_up_removed_rows`` refreshes the Relaxation Analysis page
