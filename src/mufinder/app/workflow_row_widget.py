@@ -36,7 +36,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, Signal
 from PySide6.QtWidgets import (
@@ -107,7 +107,6 @@ from mufinder.app.workflow_table_utils import (
     workflow_row_status_text,
     wire_job_table,
 )
-from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
 from mufinder.castep_io.gui_metadata import infer_task, validate_gui_values
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
@@ -126,6 +125,16 @@ class _PaddedCellDelegate(QStyledItemDelegate):
         self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
     ) -> QSize:
         return super().sizeHint(option, index) + QSize(_CELL_PADDING, 0)
+
+
+class RowRemover(Protocol):
+    """Removes a row table's labelled rows with their jobs (a workflow controller)."""
+
+    def remove_keys(self, keys: Sequence[object]) -> None:
+        """Remove the rows of ``keys``; drop each that goes with ``remove_rows_for_keys``."""
+
+    def cancelled_job_count(self, keys: Collection[str]) -> int:
+        """Return how many queued or running jobs removing the rows of ``keys`` cancels."""
 
 
 @dataclass(frozen=True)
@@ -215,7 +224,7 @@ class RowTableWidget(QWidget):
         self._suppress_state_emission = False
         #: Removes labelled rows with their jobs (:meth:`set_row_remover`);
         #: ``None``: the table removes them itself after ``remove_requested``.
-        self._row_remover: Callable[[list[str]], None] | None = None
+        self._row_remover: RowRemover | None = None
         #: The rows of the removal the remover is running, by key (``None``
         #: for the unlabelled ones, which go with the first rows it drops):
         #: :meth:`remove_rows_for_keys` drops only these.
@@ -1001,13 +1010,12 @@ class RowTableWidget(QWidget):
             statuses = [self._row_status_for_id(row_id) for row_id in row_ids]
             cancelling = 0
         else:
-            # The row remover takes a key's job only when no row left shows the
-            # key, and once however many removed rows show it; it cancels the
-            # job if it is queued or running.
-            statuses = [
-                self._row_status_for_id(row_id) for row_id in self._rows_taking_jobs(row_ids)
-            ]
-            cancelling = sum(status in ACTIVE_WORKFLOW_ROW_STATUSES for status in statuses)
+            # The row remover takes a key's jobs only when no row left shows the
+            # key, once however many removed rows show it, and cancels those
+            # queued or running: it counts them, since a row need not show them.
+            taking = self._rows_taking_jobs(row_ids)
+            statuses = [self._row_status_for_id(row_id) for row_id in taking.values()]
+            cancelling = self._row_remover.cancelled_job_count(list(taking))
         return confirm_row_removal(
             self,
             len(row_ids),
@@ -1029,17 +1037,19 @@ class RowTableWidget(QWidget):
             return
         self._remove_rows_by_id(row_ids)
 
-    def set_row_remover(self, remove_keys: Callable[[list[str]], None]) -> None:
-        """Remove labelled rows through ``remove_keys`` instead of on their own.
+    def set_row_remover(self, remover: RowRemover) -> None:
+        """Remove labelled rows through ``remover`` instead of on their own.
 
         A confirmed removal's labelled rows stay listed and their keys, in
-        table order, go to ``remove_keys`` (a controller's ``remove_keys``),
-        which drops each row that goes with :meth:`remove_rows_for_keys`. A row
-        it does not drop stays as it was, so a removal cancelled at a question
-        leaves the table untouched. ``remove_requested`` is then not emitted.
+        table order, go to ``remover.remove_keys`` (a controller's
+        ``remove_keys``), which drops each row that goes with
+        :meth:`remove_rows_for_keys`. A row it does not drop stays as it was,
+        so a removal cancelled at a question leaves the table untouched.
+        ``remove_requested`` is then not emitted. The confirmation says how
+        many jobs the removal cancels (``remover.cancelled_job_count``).
         """
 
-        self._row_remover = remove_keys
+        self._row_remover = remover
 
     def keys_left_listed(self, keys: Collection[str]) -> set[str]:
         """Return those of ``keys`` a labelled row still shows once they are removed.
@@ -1065,8 +1075,8 @@ class RowTableWidget(QWidget):
             and (key := self._labelled_key_at_row(entry.row, table=entry.table)) is not None
         }
 
-    def _rows_taking_jobs(self, row_ids: Sequence[int]) -> list[int]:
-        """Return the first of ``row_ids`` for each key whose jobs go with them.
+    def _rows_taking_jobs(self, row_ids: Sequence[int]) -> dict[str, int]:
+        """Return each key whose jobs go with ``row_ids``, with the first of them showing it.
 
         A key's jobs go when no row outside ``row_ids`` shows the key.
         """
@@ -1081,7 +1091,7 @@ class RowTableWidget(QWidget):
             key = self._labelled_key_at_row(row, table=table)
             if key is not None and key not in kept:
                 first_by_key.setdefault(key, row_id)
-        return list(first_by_key.values())
+        return first_by_key
 
     def _remove_rows_by_id(self, row_ids: tuple[int, ...]) -> None:
         """Remove the rows ``row_ids``, then put the focus on the table.
@@ -1113,7 +1123,7 @@ class RowTableWidget(QWidget):
         if removed_keys and self._row_remover is not None:
             self._rows_going = going
             try:
-                self._row_remover(removed_keys)
+                self._row_remover.remove_keys(removed_keys)
             finally:
                 self._rows_going = None
         else:

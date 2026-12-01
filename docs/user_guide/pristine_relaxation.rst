@@ -132,6 +132,9 @@ If the files of one row then cannot be deleted or moved, that row stays with a
 warning, showing its job's state (cancelled, if it was running), and the other
 rows still go. A folder another job also uses is not
 offered: the row goes, the folder stays and a box says why.
+When two rows share a label, a removal takes their job only with the last of
+them: removing one of the two removes that row alone, and the other keeps the
+job, its folder and its state.
 
 The status bar counts the rows removed and the folders deleted or moved, and
 the table keeps the keyboard focus, on the row after the removed ones. When the

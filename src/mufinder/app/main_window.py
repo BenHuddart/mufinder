@@ -588,9 +588,7 @@ class MainWindow(QMainWindow):
         self._pristine_relaxation_view.generate_comparison_requested.connect(
             self._comparison_tables_controller.generate_table
         )
-        self._pristine_relaxation_view.set_row_remover(
-            self._pristine_relaxation_controller.remove_keys
-        )
+        self._pristine_relaxation_view.set_row_remover(self._pristine_relaxation_controller)
         self._connect_workflow_row_actions(
             self._pristine_relaxation_view, self._pristine_relaxation_controller
         )
@@ -688,7 +686,7 @@ class MainWindow(QMainWindow):
         self._muon_relaxation_view.submit_cluster_requested.connect(
             lambda values: self._muon_relaxation_controller.submit(values, target="cluster")
         )
-        self._muon_relaxation_view.set_row_remover(self._muon_relaxation_controller.remove_keys)
+        self._muon_relaxation_view.set_row_remover(self._muon_relaxation_controller)
         self._connect_workflow_row_actions(
             self._muon_relaxation_view, self._muon_relaxation_controller
         )

@@ -1335,6 +1335,38 @@ def test_a_removed_repeat_stays_gone_after_reopening_without_saving(
     window.close()
 
 
+def test_the_last_row_of_a_label_warns_of_the_cancel_when_it_shows_another_setting(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    # The repeat has settings of its own, so once the first row goes it need not
+    # show the running job; its removal still cancels that job and says so.
+    window = main_window
+    view = window._pristine_relaxation_view
+    doc, _definition, job, _job_dir, _asked, cancelled = _a_running_pristine_row_and_its_repeat(
+        window, tmp_path, monkeypatch
+    )
+    view.set_form_state(
+        {
+            "name_prefix": "pristine_relax",
+            "rows": [{"label": "row_1"}, {"label": "row_1", "params": {"geom_max_iter": 120}}],
+        }
+    )
+    window._pristine_relaxation_controller.refresh_view()
+    view._table.cellWidget(0, view._REMOVE_COLUMN).click()
+    assert cancelled == []
+    assert "will be cancelled" not in confirmed_destructive_actions[-1]["detail"]
+
+    view._table.cellWidget(0, view._REMOVE_COLUMN).click()
+
+    assert (
+        "1 job is queued or running and will be cancelled."
+        in (confirmed_destructive_actions[-1]["detail"])
+    )
+    assert cancelled == [[job.id]]
+    assert job.id not in doc.jobs
+    window.close()
+
+
 def test_removing_both_rows_of_a_label_removes_its_job_once(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

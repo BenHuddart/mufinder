@@ -305,6 +305,25 @@ def completed_castep_result() -> CastepResult:
     return CastepResult(completed=True, total_energy=-1.0, warnings=("parse warning",))
 
 
+class StubRowRemover:
+    """A row table's row remover (a controller's) for widget tests.
+
+    ``remove`` gets each removal's keys, as ``remove_keys`` would; the
+    confirmation's cancellation count is ``cancelling(keys)`` of the keys whose
+    every row goes (none by default).
+    """
+
+    def __init__(self, remove=lambda _keys: None, cancelling=lambda _keys: 0) -> None:
+        self.remove = remove
+        self.cancelling = cancelling
+
+    def remove_keys(self, keys) -> None:
+        self.remove(keys)
+
+    def cancelled_job_count(self, keys) -> int:
+        return self.cancelling(keys)
+
+
 class FakeRelaxationView:
     """Minimal PristineRelaxationWidget stand-in for controller tests.
 

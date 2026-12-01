@@ -1545,8 +1545,9 @@ per charge state).
 The base owns the table and the shared cells (label, supercell, status,
 Configure, remove), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
-confirmation (with a row remover, ``set_row_remover``, the rows stay in the table while
-the remover runs and only those it drops through ``remove_rows_for_keys`` go, so Cancel
+confirmation (with a row remover, ``set_row_remover``, the page's controller, the
+confirmation's count of jobs to cancel is the remover's ``cancelled_job_count``, and the
+rows stay in the table while the remover runs and only those it drops through ``remove_rows_for_keys`` go, so Cancel
 at a file question leaves the table exactly as it was, rows never configured included;
 without one, ``remove_requested`` announces the rows and they go), the parameter dialog, runtime refresh and the locked-row rule,
 config validation (empty and duplicate labels, then each row's parameters)
@@ -2543,7 +2544,7 @@ files kept under the binding definition's output folder
 (``keys_still_shown``, from the table's ``keys_left_listed``) has one item with no
 jobs and goes alone: the jobs, and the key's place in the definitions and the
 saved form, stay with the row left, and the table's confirmation counts a job
-only when its last row goes. Its rows leave through ``drop_labelled_rows``: the
+(``cancelled_job_count``) only when its last row goes. Its rows leave through ``drop_labelled_rows``: the
 definitions (``remove_rows``), the form saved in ``ui_state`` under
 ``form_state_key`` (``remove_labels_from_form_state``) and the table
 (``RowTableWidget.remove_rows_for_keys``). The project is then saved when the

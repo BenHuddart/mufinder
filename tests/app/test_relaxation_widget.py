@@ -59,6 +59,7 @@ from tests.support.row_menu import (
     open_row_menu,
     trigger,
 )
+from tests.support.controllers import StubRowRemover
 from tests.support.structures import si_pair_host
 
 
@@ -564,7 +565,7 @@ def test_a_removal_that_does_not_go_ahead_leaves_the_table_as_it_was(qapp) -> No
         # Cancel at a question: the remover drops no row.
         shown_while_asked.append(widget._table.rowCount())
 
-    widget.set_row_remover(decline)
+    widget.set_row_remover(StubRowRemover(decline))
     emitted: list[dict] = []
     widget.form_state_changed.connect(emitted.append)
     open_and_take_focus(widget)
@@ -595,7 +596,7 @@ def test_a_row_remover_drops_only_the_rows_it_removes(qapp) -> None:
         asked.append(list(keys))
         widget.remove_rows_for_keys(keys[:1])
 
-    widget.set_row_remover(remove_first_only)
+    widget.set_row_remover(StubRowRemover(remove_first_only))
     announced: list[object] = []
     widget.remove_requested.connect(announced.append)
     emitted: list[dict] = []
@@ -621,7 +622,7 @@ def test_removing_a_row_leaves_another_row_with_the_same_label(qapp) -> None:
     widget._add_row()
     widget._table.item(1, widget._LABEL_COLUMN).setText(widget._label_at_row(0))
     label = widget._label_at_row(0)
-    widget.set_row_remover(widget.remove_rows_for_keys)
+    widget.set_row_remover(StubRowRemover(widget.remove_rows_for_keys))
     open_and_take_focus(widget)
     widget._table.selectRow(1)
     widget._table.setFocus()
@@ -641,7 +642,7 @@ def test_the_confirmation_says_a_running_job_is_cancelled_only_when_it_will_be(
     label = widget._label_at_row(0)
     widget.set_runtime_states({label: RelaxationRunState(status="running")})
     if remover:
-        widget.set_row_remover(lambda _keys: None)
+        widget.set_row_remover(StubRowRemover(cancelling=len))
     open_and_take_focus(widget)
     widget._table.selectRow(0)
     widget._table.setFocus()
@@ -668,7 +669,7 @@ def test_the_confirmation_counts_a_job_two_rows_show_only_when_both_go(
     label = widget._label_at_row(0)
     widget._table.item(1, widget._LABEL_COLUMN).setText(label)
     widget.set_runtime_states({label: RelaxationRunState(status="running")})
-    widget.set_row_remover(lambda _keys: None)
+    widget.set_row_remover(StubRowRemover(cancelling=len))
     open_and_take_focus(widget)
     for row in rows:
         widget._table.selectionModel().select(
@@ -694,7 +695,7 @@ def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> Non
     assert horizontal.maximum() > 0
     announced: list[list[str]] = []
     # Cancel at a question: the remover drops no row.
-    widget.set_row_remover(lambda labels: announced.append(list(labels)))
+    widget.set_row_remover(StubRowRemover(lambda labels: announced.append(list(labels))))
     widget._table.selectRow(12)
     widget._table.setFocus()
     qapp.processEvents()

@@ -32,6 +32,7 @@ from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
+from tests.support.controllers import StubRowRemover
 from tests.support.qt import select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
@@ -583,7 +584,7 @@ def test_a_removal_that_does_not_go_ahead_keeps_a_blank_label_blank(qapp) -> Non
     before = widget.collect_state()
     assert [row["label"] for row in before["rows"]] == ["site_2", "Site B", ""]
     # Cancel at a question: the remover drops no row.
-    widget.set_row_remover(lambda _labels: None)
+    widget.set_row_remover(StubRowRemover())
     widget.show()
     widget._table.selectRow(0)
     widget._table.setFocus()
