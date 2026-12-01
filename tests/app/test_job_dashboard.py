@@ -63,7 +63,7 @@ from tests.support.qt import (
     select_table_rows,
     send_keyboard_context_menu,
 )
-from tests.support.row_menu import FakeMenu
+from tests.support.row_menu import FakeMenu, install_fake_menu
 from tests.support.dashboard import add_dashboard_job, orphaned_cluster_job
 
 
@@ -1679,8 +1679,7 @@ def test_dashboard_menu_key_press_after_its_menu_closed_opens_no_second_menu(
 
     window = main_window
     _shown_dashboard(window, tmp_path, ["failed", "running"])
-    FakeMenu.instances = []
-    monkeypatch.setattr(job_dashboard_module, "QMenu", FakeMenu)
+    install_fake_menu(monkeypatch, also=(job_dashboard_module,))
     try:
         _focus_cell(window, 1, window._job_dashboard.LABEL_COLUMN)
         send_keyboard_context_menu(QApplication.focusWidget())

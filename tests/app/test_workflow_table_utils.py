@@ -15,8 +15,8 @@ from __future__ import annotations
 import sys
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QContextMenuEvent
+from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtGui import QContextMenuEvent, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -57,6 +57,7 @@ from tests.support.qt import (
     press_key,
     release_keyboard_modifiers,
     select_table_rows,
+    send_keyboard_context_menu,
 )
 from tests.support.row_menu import install_fake_menu, open_row_menu
 
@@ -1110,11 +1111,27 @@ def _focus_table(page: _JobTablePage, table: QTableWidget, *, selected, current:
     assert focus_widget(table)
 
 
-def _keyboard_menu_event(widget) -> QContextMenuEvent:
-    """A context-menu event the platform raised from the keyboard, at its own position."""
+class _PastTable(QObject):
+    """Records the menu requests that get past a page's table to the page."""
 
-    centre = widget.rect().center()
-    return QContextMenuEvent(QContextMenuEvent.Reason.Keyboard, centre, widget.mapToGlobal(centre))
+    def __init__(self, page_widget) -> None:
+        super().__init__()
+        self.seen: list[str] = []
+        page_widget.installEventFilter(self)
+
+    def eventFilter(self, _watched, event) -> bool:  # noqa: N802 - Qt API naming.
+        if event.type() == QEvent.Type.ContextMenu:
+            self.seen.append("context menu")
+        elif event.type() == QEvent.Type.KeyPress and event.key() in (
+            Qt.Key.Key_Menu,
+            Qt.Key.Key_F10,
+        ):
+            self.seen.append(QKeySequence(event.key()).toString())
+        return False
+
+
+def _menu_key_press() -> QKeyEvent:
+    return QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Menu, Qt.KeyboardModifier.NoModifier)
 
 
 _MENU_KEYS = {
@@ -1127,25 +1144,13 @@ _MENU_KEYS = {
 def test_the_menu_key_and_shift_f10_open_the_row_menu_for_the_current_row(
     page, monkeypatch, key
 ) -> None:
-    from PySide6.QtCore import QEvent, QObject
-
     table = page.add_table("First")
     page.wire(table)
     fake_menu = install_fake_menu(monkeypatch)
     _focus_table(page, table, selected=[0], current=2)
+    past_table = _PastTable(page.widget)
 
-    class _KeysPastTable(QObject):
-        def __init__(self) -> None:
-            super().__init__()
-            self.seen: list[int] = []
-
-        def eventFilter(self, _watched, event) -> bool:  # noqa: N802 - Qt API naming.
-            if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_F10:
-                self.seen.append(event.key())
-            return False
-
-    past_table = _KeysPastTable()
-    page.widget.installEventFilter(past_table)
+    # The Menu key comes as on X11: its context-menu event, then its press.
     press_key(*_MENU_KEYS[key])
 
     assert [menu.shown for menu in fake_menu.instances] == [True]
@@ -1153,9 +1158,22 @@ def test_the_menu_key_and_shift_f10_open_the_row_menu_for_the_current_row(
     assert selected_table_rows(table) == (2,)
     fake_menu.instances[0].action("Run").triggered.emit()
     assert page.menu_keys == [["row2"]]
-    # Shift+F10 was the table's: nothing further up sees it and raises a second
-    # menu. (The Menu key's press is no request; its context-menu event is.)
+    # The key was the table's, both halves: nothing further up raises a second menu.
     assert past_table.seen == []
+
+
+def test_the_menu_key_press_alone_opens_the_row_menu(page, monkeypatch) -> None:
+    """A platform that sends the Menu key as a key press only."""
+
+    table = page.add_table("First")
+    page.wire(table)
+    fake_menu = install_fake_menu(monkeypatch)
+    _focus_table(page, table, selected=[0], current=1)
+
+    QApplication.sendEvent(table, _menu_key_press())
+
+    assert [menu.shown for menu in fake_menu.instances] == [True]
+    assert selected_table_rows(table) == (1,)
 
 
 @pytest.mark.parametrize("key", list(_MENU_KEYS))
@@ -1176,7 +1194,7 @@ def test_a_text_field_in_a_cell_keeps_the_menu_key_but_not_shift_f10(page, monke
     from PySide6.QtWidgets import QLineEdit
 
     class _Field(QLineEdit):
-        """A text field whose own menu is recorded rather than shown."""
+        """A text field whose own menu is counted rather than shown."""
 
         own_menus = 0
 
@@ -1211,11 +1229,10 @@ def test_a_keyboard_context_menu_event_opens_the_row_menu_once(page, monkeypatch
     # A second request raised while the menu is open is ignored.
     def exec_and_ask_again(menu, *_args) -> None:
         menu.shown = True
-        QApplication.sendEvent(table, _keyboard_menu_event(table))
+        send_keyboard_context_menu(table)
 
     monkeypatch.setattr(fake_menu, "exec", exec_and_ask_again)
-    # The platform's position (the mouse cursor's) is not the row's.
-    QApplication.sendEvent(table, _keyboard_menu_event(table))
+    send_keyboard_context_menu(table)
 
     assert [menu.shown for menu in fake_menu.instances] == [True]
     fake_menu.instances[0].action("Run").triggered.emit()
@@ -1230,63 +1247,81 @@ def test_the_context_menu_event_of_a_handled_key_opens_no_second_menu(page, monk
     fake_menu = install_fake_menu(monkeypatch)
     _focus_table(page, table, selected=[1], current=1)
 
-    # A platform that also raises a context-menu event for Shift+F10.
+    # A platform that raises a context-menu event after the press it saw handled.
     QTest.keyClick(table, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
     release_keyboard_modifiers()
-    QApplication.sendEvent(table, _keyboard_menu_event(table))
+    send_keyboard_context_menu(table)
     assert len(fake_menu.instances) == 1
 
     # Once the event loop has turned, a keyboard request is a new one.
     QApplication.processEvents()
-    QApplication.sendEvent(table, _keyboard_menu_event(table))
+    send_keyboard_context_menu(table)
     assert len(fake_menu.instances) == 2
 
 
 def test_a_menu_key_press_delivered_after_its_menu_closed_opens_no_second_menu(
     page, monkeypatch
 ) -> None:
-    """The order X11 delivered on Ben's desktop with three rows selected.
+    """The order X11 delivers when the menu is slow to open.
 
     The Menu key's context-menu event opens the menu; the key's release reaches
     the menu; Escape closes it; only then does the key's press reach the table.
     """
 
-    from PySide6.QtCore import QEvent
-    from PySide6.QtGui import QKeyEvent
-
     table = page.add_table("First")
     page.wire(table)
     fake_menu = install_fake_menu(monkeypatch)
     _focus_table(page, table, selected=[0, 1, 2], current=1)
+    past_table = _PastTable(page.widget)
 
-    QApplication.sendEvent(table, _keyboard_menu_event(table))
+    send_keyboard_context_menu(table)
     assert [menu.shown for menu in fake_menu.instances] == [True]
     # The release goes to the open menu, and Escape closes it.
     QApplication.processEvents()
-    stale_press = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Menu, Qt.KeyboardModifier.NoModifier)
-    QApplication.sendEvent(table, stale_press)
+    QApplication.sendEvent(table, _menu_key_press())
     QApplication.processEvents()
 
     assert len(fake_menu.instances) == 1
-    # A new press of the Menu key raises its own context-menu event.
+    assert past_table.seen == []
+    # A new press of the Menu key opens a menu again.
     press_key(Qt.Key.Key_Menu)
     assert [menu.shown for menu in fake_menu.instances] == [True, True]
     fake_menu.instances[1].action("Run").triggered.emit()
     assert page.menu_keys == [["row0", "row1", "row2"]]
 
 
-def test_the_menu_key_press_alone_is_no_request() -> None:
-    from PySide6.QtCore import QEvent
-    from PySide6.QtGui import QKeyEvent
+def test_a_menu_key_press_taken_by_the_open_menu_leaves_the_next_press_working(
+    page, monkeypatch
+) -> None:
+    """The order X11 delivers when the menu opens at once: the press goes to the menu."""
 
+    from PySide6.QtTest import QTest
+
+    table = page.add_table("First")
+    page.wire(table)
+    fake_menu = install_fake_menu(monkeypatch)
+    _focus_table(page, table, selected=[0], current=0)
+
+    send_keyboard_context_menu(table)
+    assert len(fake_menu.instances) == 1
+    # The press never reaches the table. Another key does, then a press-only Menu key.
+    QTest.keyClick(table, Qt.Key.Key_Down)
+    QApplication.sendEvent(table, _menu_key_press())
+
+    assert [menu.shown for menu in fake_menu.instances] == [True, True]
+    fake_menu.instances[1].action("Run").triggered.emit()
+    assert page.menu_keys == [["row1"]]
+
+
+def test_the_menu_key_alone_and_shift_f10_are_requests() -> None:
     def key(key: Qt.Key, modifiers=Qt.KeyboardModifier.NoModifier) -> QKeyEvent:
         return QKeyEvent(QEvent.Type.KeyPress, key, modifiers)
 
-    assert not workflow_table_utils.asks_for_context_menu(key(Qt.Key.Key_Menu))
-    assert workflow_table_utils.asks_for_context_menu(
-        key(Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
-    )
-    assert not workflow_table_utils.asks_for_context_menu(key(Qt.Key.Key_F10))
+    asks = workflow_table_utils.asks_for_context_menu
+    assert asks(key(Qt.Key.Key_Menu))
+    assert asks(key(Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier))
+    assert not asks(key(Qt.Key.Key_F10))
+    assert not asks(key(Qt.Key.Key_Menu, Qt.KeyboardModifier.ControlModifier))
 
 
 def test_a_keyboard_context_menu_on_a_row_button_opens_the_menu_for_its_row(
@@ -1302,7 +1337,7 @@ def test_a_keyboard_context_menu_on_a_row_button_opens_the_menu_for_its_row(
     table.customContextMenuRequested.connect(requested.append)
 
     # The button has no menu of its own, so the event goes on to the table.
-    QApplication.sendEvent(button, _keyboard_menu_event(button))
+    send_keyboard_context_menu(button)
 
     assert [menu.shown for menu in fake_menu.instances] == [True]
     assert len(requested) == 1
@@ -1355,33 +1390,48 @@ def test_the_keyboard_menu_skips_a_hidden_current_row(page, monkeypatch) -> None
     assert page.menu_keys == [["row0", "row2"]]
 
 
-def test_a_keyboard_request_with_nothing_connected_is_left_alone(page) -> None:
-    from PySide6.QtCore import QObject
+def test_with_no_current_row_or_selection_the_keyboard_opens_nothing(page, monkeypatch) -> None:
+    table = page.add_table("First")
+    page.wire(table)
+    fake_menu = install_fake_menu(monkeypatch)
+    _focus_table(page, table, selected=[], current=0)
+    table.selectionModel().clearCurrentIndex()
+    # The event's own position is over a row; no menu may open there.
+    over_row = table.visualRect(table.model().index(1, 0)).center()
+    QApplication.sendEvent(
+        table,
+        QContextMenuEvent(QContextMenuEvent.Reason.Keyboard, over_row, table.mapToGlobal(over_row)),
+    )
 
+    assert fake_menu.instances == []
+    assert selected_table_rows(table) == ()
+
+
+def test_shift_f10_with_nothing_connected_goes_on_to_the_page(page) -> None:
     table = page.add_table("First")
     connection = bind_row_context_menu(table, key_for_row=lambda row: row, actions=())
     # The menu removed through its connection, as bind_row_context_menu says.
     QObject.disconnect(connection)
-    open_and_take_focus(page.widget)
-    select_table_rows(table, [0], current=0)
+    _focus_table(page, table, selected=[0], current=0)
+    past_table = _PastTable(page.widget)
 
-    keyboard_menu = table.findChild(workflow_table_utils.KeyboardRowMenu)
-    assert not keyboard_menu.eventFilter(table, _keyboard_menu_event(table))
+    press_key(Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+
+    assert past_table.seen == ["F10"]
 
 
-def test_a_keyboard_request_on_an_empty_table_is_left_alone(page, monkeypatch) -> None:
+def test_shift_f10_on_an_empty_table_goes_on_to_the_page(page, monkeypatch) -> None:
     table = page.add_table("First", rows=0)
     page.wire(table)
     fake_menu = install_fake_menu(monkeypatch)
     open_and_take_focus(page.widget)
     assert focus_widget(table)
-    event = _keyboard_menu_event(table)
+    past_table = _PastTable(page.widget)
 
-    QApplication.sendEvent(table, event)
+    press_key(Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
 
     assert fake_menu.instances == []
-    # Not consumed: the table's own handling runs.
-    assert not table.findChild(workflow_table_utils.KeyboardRowMenu).eventFilter(table, event)
+    assert past_table.seen == ["F10"]
 
 
 def test_an_unwired_table_leaves_the_menu_keys_alone(page, monkeypatch) -> None:
