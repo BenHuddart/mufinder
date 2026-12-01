@@ -582,7 +582,8 @@ def test_a_removal_that_does_not_go_ahead_keeps_a_blank_label_blank(qapp) -> Non
     widget._table.item(2, widget._LABEL_COLUMN).setText("")
     before = widget.collect_state()
     assert [row["label"] for row in before["rows"]] == ["site_2", "Site B", ""]
-    widget.remove_requested.connect(lambda _labels: widget.keep_removed_rows())
+    # Cancel at a question: the remover drops no row.
+    widget.set_row_remover(lambda _labels: None)
     widget.show()
     widget._table.selectRow(0)
     widget._table.setFocus()

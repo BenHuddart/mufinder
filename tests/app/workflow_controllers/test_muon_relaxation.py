@@ -100,6 +100,7 @@ def _stub_muon_deps(**overrides) -> MuonRelaxationDeps:
         handle_site_host_mismatch=lambda _mismatch: False,
         dialog_parent=lambda: None,
         show_staged_sites=lambda: None,
+        refresh_relaxation_analysis=lambda: None,
     )
     base.update(overrides)
     return MuonRelaxationDeps(**base)

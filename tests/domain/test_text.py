@@ -84,12 +84,14 @@ def test_folder_phrase_agrees_with_the_number_of_folders_and_sorts_them() -> Non
     [
         ({}, "Removed 1 job"),
         ({"deleted": 1}, "Removed 1 job; deleted 1 folder"),
+        # "Move files" and "Move all" moved the folders.
+        ({"archived": 2}, "Removed 1 job; moved 2 folders"),
         ({"kept": 1}, "Removed 1 job; kept 1 folder"),
         ({"deleted": 1, "kept": 1}, "Removed 1 job; deleted 1 folder; kept 1"),
         ({"deleted": 7, "kept": 3}, "Removed 1 job; deleted 7 folders; kept 3"),
         (
             {"deleted": 2, "archived": 1, "kept": 1},
-            "Removed 1 job; deleted 2 folders; archived 1; kept 1",
+            "Removed 1 job; deleted 2 folders; moved 1; kept 1",
         ),
         ({"kept": 1}, "Removed 1 job; kept 1 folder"),
     ],

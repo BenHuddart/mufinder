@@ -312,7 +312,9 @@ and its job stays cancelled.
 A row without a job, or whose job has no files, goes with no question. A folder another job also uses is not offered: the row
 goes, the folder stays and a box says why. A folder that is a link, or is
 reached through one, is refused and the row stays until the link is removed.
-Removing a sweep's last row leaves the sweep as an empty tab.
+Removing a sweep's last row leaves the sweep as an empty tab. The status bar
+counts the rows removed and the folders deleted or moved, and the table keeps
+the keyboard focus, on the row after the removed ones.
 
 A sweep saved by a build that predates job mappings finds each row's job by
 its name alone, and another sweep's job can have the same name. Removing a row

@@ -151,7 +151,6 @@ from mufinder.app.workflow_config_codecs import (
     muon_relaxation_row_key,
     serialize_muon_relaxation_config,
     serialize_pristine_relaxation_config,
-    stored_row_keys,
 )
 from mufinder.app.workflow_parameters import (
     structure_species_options,
@@ -589,8 +588,8 @@ class MainWindow(QMainWindow):
         self._pristine_relaxation_view.generate_comparison_requested.connect(
             self._comparison_tables_controller.generate_table
         )
-        self._pristine_relaxation_view.remove_requested.connect(
-            self._on_remove_pristine_relaxation_rows
+        self._pristine_relaxation_view.set_row_remover(
+            self._pristine_relaxation_controller.remove_keys
         )
         self._connect_workflow_row_actions(
             self._pristine_relaxation_view, self._pristine_relaxation_controller
@@ -689,7 +688,7 @@ class MainWindow(QMainWindow):
         self._muon_relaxation_view.submit_cluster_requested.connect(
             lambda values: self._muon_relaxation_controller.submit(values, target="cluster")
         )
-        self._muon_relaxation_view.remove_requested.connect(self._on_remove_muon_relaxation_rows)
+        self._muon_relaxation_view.set_row_remover(self._muon_relaxation_controller.remove_keys)
         self._connect_workflow_row_actions(
             self._muon_relaxation_view, self._muon_relaxation_controller
         )
@@ -2207,6 +2206,13 @@ class MainWindow(QMainWindow):
             run_for_job=lambda job_id: self._run_for_job(job_id),
             total_energy_for_job=lambda job_id: total_energy_for_job(self._document, job_id),
             max_force_for_job=lambda job_id: max_force_for_job(self._document, job_id),
+            show_warning=lambda title, text: QMessageBox.warning(self, title, text),
+            refresh_jobs_table=lambda: self._refresh_jobs_table(),
+            cancel_jobs=lambda jobs: self._jobs.cancel_jobs(jobs),
+            prompt_job_file_disposition=lambda **q: self._jobs.prompt_job_file_disposition(**q),
+            report_cleanup_outcome=lambda done, outcome: self._report_cleanup_outcome(
+                done, outcome
+            ),
         )
 
     def _build_convergence_cutoff_deps(self) -> ConvergenceCutoffDeps:
@@ -2229,7 +2235,6 @@ class MainWindow(QMainWindow):
 
         return {
             "run_examiner": lambda *args, **kwargs: self._run_convergence_examiner(*args, **kwargs),
-            "show_warning": lambda title, text: QMessageBox.warning(self, title, text),
             "confirm_choice": lambda *args, **kwargs: workflow_table_utils.confirm_choice(
                 self, *args, **kwargs
             ),
@@ -2237,13 +2242,7 @@ class MainWindow(QMainWindow):
             "select_simulation_cell_in_editor": lambda *args, **kwargs: (
                 self._select_simulation_cell_in_editor(*args, **kwargs)
             ),
-            "refresh_jobs_table": lambda: self._refresh_jobs_table(),
             "refresh_journal_view": lambda: self._refresh_journal_view(),
-            "prompt_job_file_disposition": lambda **q: self._jobs.prompt_job_file_disposition(**q),
-            "cancel_jobs": lambda jobs: self._jobs.cancel_jobs(jobs),
-            "report_cleanup_outcome": lambda done, outcome: self._report_cleanup_outcome(
-                done, outcome
-            ),
         }
 
     def _run_convergence_examiner(
@@ -2322,6 +2321,7 @@ class MainWindow(QMainWindow):
             handle_site_host_mismatch=(lambda mismatch: self._handle_site_host_mismatch(mismatch)),
             dialog_parent=lambda: self,
             show_staged_sites=_show_staged_sites,
+            refresh_relaxation_analysis=lambda: self._refresh_relaxation_analysis_context(),
         )
 
     def _build_site_generation_deps(self) -> SiteGenerationDeps:
@@ -2941,142 +2941,6 @@ class MainWindow(QMainWindow):
 
         self._jobs.inspect_failed_jobs(controller.jobs_for_keys(list(keys)))
 
-    def _on_remove_pristine_relaxation_rows(self, payload: object) -> None:
-        labels = self._removed_row_labels(payload)
-        if self._document is None or not labels:
-            return
-        controller = self._pristine_relaxation_controller
-        definitions = controller.definitions()
-        key_matches = controller.row_key_matcher(labels)
-        should_autosave = self._relaxation_removal_touches_project_files(definitions, key_matches)
-        if not self._cleanup_relaxation_rows(controller.jobs_for_removed_rows(labels)):
-            # Every row stays; the refresh shows a job an earlier answer took away.
-            self._pristine_relaxation_view.keep_removed_rows()
-            controller.refresh_view()
-            return
-        controller.remove_rows(labels)
-        controller.refresh_view()
-        if should_autosave:
-            self._persist_document_ui_state(
-                failure_message="Pristine relaxation rows were removed, but autosave failed."
-            )
-
-    def _on_remove_muon_relaxation_rows(self, payload: object) -> None:
-        labels = self._removed_row_labels(payload)
-        if self._document is None or not labels:
-            return
-        controller = self._muon_relaxation_controller
-        definitions = controller.definitions()
-        key_matches = controller.row_key_matcher(labels)
-        removed_site_ids = controller.site_ids_for_removed_rows(definitions, labels)
-        should_autosave = self._relaxation_removal_touches_project_files(definitions, key_matches)
-        if not self._cleanup_relaxation_rows(controller.jobs_for_removed_rows(labels)):
-            # Every row stays; the refresh shows a job an earlier answer took away.
-            self._muon_relaxation_view.keep_removed_rows()
-            self._refresh_muon_relaxation_rows()
-            return
-        controller.remove_rows(labels)
-        controller.remove_labels_from_form_state(labels)
-        site_status_changed = controller.unstage_unlisted_sites(removed_site_ids)
-        self._refresh_muon_relaxation_rows()
-        if should_autosave or self._site_status_revert_touches_project_files(
-            removed_site_ids, site_status_changed
-        ):
-            self._persist_document_ui_state(
-                failure_message="Muon relaxation rows were removed, but autosave failed."
-            )
-
-    def _site_status_revert_touches_project_files(self, site_ids: set[UUID], changed: bool) -> bool:
-        if not changed:
-            return False
-        return any(self._entity_file("sites", site_id).exists() for site_id in site_ids)
-
-    def _relaxation_removal_touches_project_files(
-        self,
-        definitions: list,
-        key_matches: Callable[[object], bool],
-    ) -> bool:
-        if self._document is None:
-            return False
-
-        for definition in definitions:
-            config_file = self._entity_file("calculations", definition.id)
-            config = definition.parameters.get("configuration", {})
-            rows = config.get("rows", []) if isinstance(config, dict) else []
-            if config_file.exists() and isinstance(rows, list):
-                for row in rows:
-                    if not isinstance(row, dict):
-                        continue
-                    if any(key_matches(key) for key in stored_row_keys(row)):
-                        return True
-
-            mapping = definition.parameters.get("job_ids_by_label", {})
-            if not isinstance(mapping, dict):
-                continue
-            for key, raw_job_id in mapping.items():
-                if not key_matches(key):
-                    continue
-                try:
-                    job_id = UUID(str(raw_job_id))
-                except (TypeError, ValueError):
-                    continue
-                job = self._document.jobs.get(job_id)
-                if self._job_touches_project_files(job_id, job):
-                    return True
-        return False
-
-    def _job_touches_project_files(self, job_id: UUID, job: Job | None = None) -> bool:
-        if self._document is None:
-            return False
-        if self._entity_file("jobs", job_id).exists():
-            return True
-        for run in self._document.runs.values():
-            if run.job_id != job_id:
-                continue
-            if self._entity_file("runs", run.id).exists():
-                return True
-            if run.result_id is not None and self._entity_file("results", run.result_id).exists():
-                return True
-        if job is not None:
-            job_dir = self._job_output_directory(job)
-            if job_dir is not None and job_dir.exists():
-                return True
-        return False
-
-    def _entity_file(self, entity_type: str, entity_id: UUID) -> Path:
-        if self._document is None:
-            return Path("")
-        return self._document.project_root / "entities" / entity_type / f"{entity_id}.json"
-
-    def _cleanup_relaxation_rows(self, jobs: Sequence[Job]) -> bool:
-        """Delete the jobs bound to removed relaxation rows, asking what to do with their files.
-
-        Returns ``False`` when the user cancels a file prompt or a file
-        operation fails, leaving the rows in place.
-        """
-
-        if self._document is None:
-            return True
-        plan = []
-        for job in jobs:
-            job_dir = self._job_output_directory(job)
-            archive_root = (
-                self._relaxation_archive_root_for_job(job, job_dir) if job_dir is not None else None
-            )
-            plan.append(self._job_file_cleanup.plan_item([job], archive_root=archive_root))
-        outcome = self._clean_up_removed_jobs(
-            plan,
-            title="Remove relaxation job with files",
-            describe=lambda item: (
-                f"Relaxation job '{item.label}' has associated files.\n\n{item.directory}"
-            ),
-            keep_text="or Cancel to keep the relaxation row.",
-        )
-        removed = sum(len(item.jobs) for item in outcome.cleaned)
-        if removed:
-            self._report_cleanup_outcome(f"Removed {plural(removed, 'job')}", outcome)
-        return outcome.completed
-
     def _clean_up_removed_jobs(
         self,
         plan: Sequence[JobCleanupItem],
@@ -3137,31 +3001,6 @@ class MainWindow(QMainWindow):
                 informative_text=message.instruction,
                 details=message.details,
             )
-
-    def _relaxation_archive_root_for_job(self, job: Job, job_dir: Path) -> Path | None:
-        if self._document is None:
-            return None
-
-        for definition in self._document.calculations.values():
-            mapping = definition.parameters.get("job_ids_by_label", {})
-            if not isinstance(mapping, dict) or str(job.id) not in {
-                str(value) for value in mapping.values()
-            }:
-                continue
-            base = definition_output_directory(self._document, definition)
-            if base is None:
-                continue
-            if (
-                definition.workflow_stage == WorkflowStage.MUON_RELAXATION
-                and job_dir.parent.name
-                in {
-                    "positivemuon",
-                    "muonium",
-                }
-            ):
-                return job_dir.parent
-            return base
-        return job_dir.parent
 
     def _definition_for_pristine_relaxation_label(self, label: str):
         definition = self._pristine_relaxation_controller.active_definition()

@@ -133,13 +133,15 @@ def folder_outcome_status(done: str, *, deleted: int = 0, archived: int = 0, kep
     """Return the status for a clean-up: ``Removed 10 jobs; deleted 7 folders; kept 3``.
 
     Counts only, so it fits the status bar whatever the folders are called; the first count
-    names the noun for the rest. The names of kept folders go in :func:`kept_folders_message`.
+    names the noun for the rest. ``archived`` folders are reported as ``moved``, the word of
+    the ``Move files`` button that sent them away. The names of kept folders go in
+    :func:`kept_folders_message`.
     """
 
     parts = [done]
     for verb, count in (
         ("deleted", deleted),
-        ("archived", archived),
+        ("moved", archived),
         ("kept", kept),
     ):
         if count:

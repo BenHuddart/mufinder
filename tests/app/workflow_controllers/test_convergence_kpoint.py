@@ -35,6 +35,7 @@ from tests.support.controllers import (
     RecordingSweepWindow,
     make_context,
     muon_host_document,
+    window_handles,
 )
 
 
@@ -148,6 +149,7 @@ def _kpoint_context_and_deps(
         run_for_job=lambda _job_id: None,
         total_energy_for_job=lambda _job_id: None,
         max_force_for_job=lambda _job_id: None,
+        **window_handles(None),
     )
     deps = ConvergenceKpointDeps(
         deserialize_convergence_config=deserialize,
@@ -462,7 +464,11 @@ def _examine_controller(
         **window.deps(),
     )
     context = make_context(
-        document=document, project_service=service, statuses=statuses, persisted=persisted
+        window=window,
+        document=document,
+        project_service=service,
+        statuses=statuses,
+        persisted=persisted,
     )
     return ConvergenceKpointController(context, deps, _FakeKpointView())
 
@@ -739,7 +745,9 @@ def _kpoint_cell_controller(
         max_stress_for_job=lambda _job_id: None,
         **window.deps(),
     )
-    context = make_context(document=document, project_service=service, statuses=statuses)
+    context = make_context(
+        window=window, document=document, project_service=service, statuses=statuses
+    )
     return ConvergenceKpointController(context, deps, view), view
 
 
@@ -850,7 +858,9 @@ def _kpoint_configure_controller(
         max_stress_for_job=lambda _job_id: None,
         **window.deps(),
     )
-    context = make_context(document=document, project_service=service, statuses=statuses)
+    context = make_context(
+        window=window, document=document, project_service=service, statuses=statuses
+    )
     return ConvergenceKpointController(context, deps, _FakeKpointView())
 
 

@@ -11,7 +11,9 @@ live here:
   a ``ProjectService`` and recording backends, with a real ``JobFileCleanup``
   over the given job readers; ``infos``, ``statuses`` and ``persisted`` record
   the information boxes, status messages and ``persist_ui_state`` failure
-  messages; every other callable is a no-op.
+  messages, and ``window`` takes the warnings, the Job Dashboard refresh and
+  the row-removal handles (``window_handles``); every other callable is a
+  no-op.
 - ``RecordingSweepWindow`` stands in for the window side of a convergence
   sweep's deps (the examiner dialog, warnings, confirmations, refreshes and
   the Supercell Editor).
@@ -106,8 +108,34 @@ def start_again_by_reset(service: ProjectService) -> Callable[[object], RunAgain
     return decide
 
 
+#: The context fields ``window_handles`` binds to a recording window.
+WINDOW_HANDLES = (
+    "show_warning",
+    "refresh_jobs_table",
+    "cancel_jobs",
+    "prompt_job_file_disposition",
+    "report_cleanup_outcome",
+)
+
+
+def window_handles(window: object | None) -> dict[str, Callable[..., object]]:
+    """Return the context's window handles, each calling ``window``'s method of that name.
+
+    Late-bound, so a test may replace a method on ``window`` afterwards. Without
+    a window every handle is a no-op.
+    """
+
+    def handle(name: str) -> Callable[..., object]:
+        if window is None:
+            return lambda *_args, **_kwargs: None
+        return lambda *args, **kwargs: getattr(window, name)(*args, **kwargs)
+
+    return {name: handle(name) for name in WINDOW_HANDLES}
+
+
 def make_context(
     *,
+    window: object | None = None,
     document: ProjectDocument | None = None,
     project_service: ProjectService | None = None,
     local_backend: RecordingBackend | None = None,
@@ -154,6 +182,7 @@ def make_context(
         run_for_job=run_for_job,
         total_energy_for_job=total_energy_for_job,
         max_force_for_job=max_force_for_job,
+        **window_handles(window),
     )
 
 
@@ -249,19 +278,18 @@ class RecordingSweepWindow:
         self.cleanup_reports.append(done)
 
     def deps(self) -> dict[str, Callable[..., object]]:
-        """Return the deps fields both sweeps' deps dataclasses take."""
+        """Return the deps fields both sweeps' deps dataclasses take.
+
+        The warnings, the Job Dashboard refresh and the row-removal handles are
+        the context's: pass this window to ``make_context``.
+        """
 
         return {
             "run_examiner": self.run_examiner,
-            "show_warning": self.show_warning,
             "confirm_choice": self.confirm_choice,
             "refresh_after_default_adopted": self.refresh_after_default_adopted,
             "select_simulation_cell_in_editor": self.select_simulation_cell_in_editor,
-            "refresh_jobs_table": self.refresh_jobs_table,
             "refresh_journal_view": self.refresh_journal_view,
-            "prompt_job_file_disposition": self.prompt_job_file_disposition,
-            "cancel_jobs": self.cancel_jobs,
-            "report_cleanup_outcome": self.report_cleanup_outcome,
         }
 
 
@@ -289,6 +317,8 @@ class FakeRelaxationView:
     def __init__(self, form_state: dict | None = None) -> None:
         self.runtime_states: list[dict] = []
         self.form_state: dict = form_state if form_state is not None else {"rows": []}
+        #: The keys of each ``remove_rows_for_keys`` call.
+        self.dropped: list[list[str]] = []
 
     def set_runtime_states(self, states) -> None:
         self.runtime_states.append(dict(states))
@@ -302,6 +332,11 @@ class FakeRelaxationView:
     def row_values_to_store(self, key: object, values) -> dict:
         del key
         return dict(values)
+
+    def remove_rows_for_keys(self, keys) -> None:
+        self.dropped.append(sorted(keys))
+        rows = self.form_state.get("rows", [])
+        self.form_state["rows"] = [row for row in rows if row.get("label") not in set(keys)]
 
 
 def muon_host_document(service: ProjectService, tmp_path: Path):

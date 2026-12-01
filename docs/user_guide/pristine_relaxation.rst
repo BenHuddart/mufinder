@@ -110,6 +110,34 @@ from its checkpoint instead of starting over (see :ref:`continue-relaxation`). A
 completed job's relaxed cell can be saved as a file with ``Export Relaxed Structure``
 in its row menu (see :ref:`export-relaxed-structures`).
 
+.. _relaxation-row-removal:
+
+Removing rows
+~~~~~~~~~~~~~
+
+Remove a row with its ``x`` button, the row menu's ``Remove``, ``Remove
+Selected`` or the ``Delete`` key (``Backspace`` on macOS). Removing a row
+removes its job from the project, and the confirmation says when a job is
+still queued or running and will be cancelled. When the job's folder holds
+files, the removal also asks what to do with them: ``Delete files`` deletes
+them, ``Move files`` moves them into a ``removed_from_workflow`` folder, and
+``Cancel`` (the default, which Enter and Escape choose) keeps the row and its
+job. A row that ran in more than one job, before and after a change to its
+settings, asks about each job's folder. For several rows the question is asked
+for each folder, with ``Delete all`` and ``Move all`` answering for every
+later one. Every question is answered before anything changes: only then are
+jobs cancelled, files deleted or moved and rows removed, and ``Cancel`` at any
+question leaves every row, job and file as it was, running jobs still running.
+If the files of one row then cannot be deleted or moved, that row stays with a
+warning, showing its job's state (cancelled, if it was running), and the other
+rows still go. A folder another job also uses is not
+offered: the row goes, the folder stays and a box says why.
+
+The status bar counts the rows removed and the folders deleted or moved, and
+the table keeps the keyboard focus, on the row after the removed ones. When the
+saved project held the rows, MuFinder saves it again straight away, so the rows
+stay removed when the project is reopened.
+
 What MuFinder writes
 --------------------
 

@@ -962,7 +962,7 @@ def test_pristine_relaxation_deleted_row_does_not_reinherit_stale_status(
     running_job.activity = JobActivity.RUNNING
     old_definition.parameters["job_ids_by_label"] = {"row_1": str(running_job.id)}
 
-    window._on_remove_pristine_relaxation_rows(["row_1"])
+    window._pristine_relaxation_controller.remove_keys(["row_1"])
 
     new_definition = service.register_pristine_relaxation_definition(
         doc,
@@ -1018,7 +1018,7 @@ def test_pristine_relaxation_remove_row_deletes_associated_files_and_job(
     (job_dir / f"{job.label}.cell").write_text("cell", encoding="utf-8")
     monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **_kwargs: "delete")
 
-    window._on_remove_pristine_relaxation_rows(["row_1"])
+    window._pristine_relaxation_controller.remove_keys(["row_1"])
 
     assert not job_dir.exists()
     assert job.id not in doc.jobs
@@ -1066,7 +1066,7 @@ def test_pristine_relaxation_file_question_defaults_to_cancel(
     seen = answer_next_message_box(**answer)
     view._table.cellWidget(0, view._REMOVE_COLUMN).click()
 
-    assert seen["text"].startswith("Relaxation job 'pristine_relax_row_1' has associated files.")
+    assert seen["text"].startswith("Relaxation row_1 has associated files in pristine_relax_row_1.")
     assert seen["default"] == "Cancel"
     assert seen["escape"] == "Cancel"
     assert job_dir.exists() is not removed
@@ -1074,6 +1074,49 @@ def test_pristine_relaxation_file_question_defaults_to_cancel(
     assert (definition.id in doc.calculations) is not removed
     shown = [state["label"] for state in view.collect_state()["rows"]]
     assert shown == ([] if removed else ["row_1"])
+
+
+def test_a_removed_pristine_row_stays_gone_after_reopening_without_saving(
+    project_with_host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The save after the removal writes the form without the removed row.
+    window, service, doc = project_with_host
+    view = window._pristine_relaxation_view
+    rows = tuple(
+        PristineRelaxationRow(label=label, parameter_values={}) for label in ("row_1", "row_2")
+    )
+    definition = service.register_pristine_relaxation_definition(
+        doc,
+        input_structure_id=doc.project.host_structure_id,
+        parameters=serialize_pristine_relaxation_config(
+            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=rows)
+        ),
+        output_directory=doc.project_root / "files" / "pristine_relaxation",
+    )
+    doc.ui_state[window._ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY] = str(definition.id)
+    job = service.add_job(
+        doc,
+        label="pristine_relax_row_1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    definition.parameters["job_ids_by_label"] = {"row_1": str(job.id)}
+    job_dir = doc.project_root / "files" / "pristine_relaxation" / job.label
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / f"{job.label}.cell").write_text("cell", encoding="utf-8")
+    form = {"name_prefix": "pristine_relax", "rows": [{"label": "row_1"}, {"label": "row_2"}]}
+    view.set_form_state(form)
+    doc.ui_state["pristine_relaxation_form"] = view.collect_state()
+    service.save_project(doc)
+    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **_kwargs: "delete")
+
+    view._table.cellWidget(0, view._REMOVE_COLUMN).click()
+
+    assert not job_dir.exists()
+    reopened = service.load_project(doc.project_root)
+    saved_rows = reopened.ui_state["pristine_relaxation_form"]["rows"]
+    assert [row["label"] for row in saved_rows] == ["row_2"]
+    assert job.id not in reopened.jobs
 
 
 def _two_pristine_rows_one_with_files(window, tmp_path: Path):
@@ -1110,7 +1153,7 @@ def test_pristine_relaxation_cancel_at_a_later_file_question_keeps_every_row(
         lambda **kwargs: asked.append(kwargs["text"]) or None,
     )
 
-    window._on_remove_pristine_relaxation_rows(["row_1", "row_2"])
+    window._pristine_relaxation_controller.remove_keys(["row_1", "row_2"])
 
     # The first row, with no files, is not removed before the second row's question.
     assert len(asked) == 1
@@ -1137,7 +1180,7 @@ def test_pristine_relaxation_rows_go_together_once_every_question_is_answered(
         ),
     )
 
-    window._on_remove_pristine_relaxation_rows(["row_1", "row_2"])
+    window._pristine_relaxation_controller.remove_keys(["row_1", "row_2"])
 
     assert gone_at_question == [0]
     assert not job_dir.exists()
@@ -1194,7 +1237,7 @@ def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
     seen = answer_next_message_box(**answer)
     view._table.cellWidget(0, view._REMOVE_COLUMN).click()
 
-    assert seen["text"].startswith("Relaxation job 'pristine_relax_row_1' has associated files.")
+    assert seen["text"].startswith("Relaxation row_1 has associated files in pristine_relax_row_1.")
     assert view.collect_state() == before
     assert doc.ui_state["pristine_relaxation_form"] == before
     assert job_dir.exists()

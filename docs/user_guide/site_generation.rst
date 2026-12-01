@@ -422,6 +422,15 @@ Running the relaxations
    Workspace from Selection`` to compare them (see
    :doc:`/user_guide/structural_relaxation_analysis`).
 
+Removing rows
+~~~~~~~~~~~~~
+
+Rows are removed as on the Pristine Relaxation page, with the same questions
+about each job's files (see :ref:`relaxation-row-removal`). A removed row's
+site goes back to ``generated`` on the ``Generation`` page once no row in
+either charge-state tab lists it. Imported rows are removed with ``File >
+Remove Imported Relaxations…`` instead (see :doc:`/user_guide/relaxation_import`).
+
 What MuFinder writes
 ~~~~~~~~~~~~~~~~~~~~
 

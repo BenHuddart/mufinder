@@ -367,7 +367,7 @@ def test_muon_relaxation_row_removal_returns_staged_site_to_generated_without_au
 
     window._project_service.save_project = _save_project
 
-    window._on_remove_muon_relaxation_rows(["positivemuon:Random Site 1"])
+    window._muon_relaxation_controller.remove_keys(["positivemuon:Random Site 1"])
 
     assert save_calls == []
     assert site.status == "generated"
@@ -411,7 +411,7 @@ def test_muon_relaxation_row_removal_autosaves_persisted_staged_site_revert(
 
     window._project_service.save_project = _save_project
 
-    window._on_remove_muon_relaxation_rows(["positivemuon:Random Site 1"])
+    window._muon_relaxation_controller.remove_keys(["positivemuon:Random Site 1"])
 
     assert save_calls == ["save"]
     assert site.status == "generated"
@@ -454,7 +454,7 @@ def test_muon_relaxation_row_removal_keeps_site_staged_when_other_jobs_share_sit
     }
     window._document = doc
 
-    window._on_remove_muon_relaxation_rows(["positivemuon:Random Site 1"])
+    window._muon_relaxation_controller.remove_keys(["positivemuon:Random Site 1"])
 
     assert site.status == "staged"
     rows = doc.ui_state["muon_relaxation_form"]["rows"]
@@ -1357,7 +1357,7 @@ def test_muon_relaxation_deleted_row_does_not_reinherit_stale_status(
     running_job.activity = JobActivity.RUNNING
     old_definition.parameters["job_ids_by_label"] = {"positivemuon:Site 1": str(running_job.id)}
 
-    window._on_remove_muon_relaxation_rows(["positivemuon:Site 1"])
+    window._muon_relaxation_controller.remove_keys(["positivemuon:Site 1"])
 
     new_definition = service.register_muon_relaxation_definition(
         doc,
@@ -1441,7 +1441,7 @@ def test_muon_relaxation_remove_row_archives_associated_files_and_job(
     window._project_service.save_project = _save_project
     monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **_kwargs: "archive")
 
-    window._on_remove_muon_relaxation_rows(["positivemuon:Site 1"])
+    window._muon_relaxation_controller.remove_keys(["positivemuon:Site 1"])
 
     assert save_calls == ["save"]
     archived = (
@@ -1551,7 +1551,7 @@ def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
     seen = answer_next_message_box(**answer)
     view._table.cellWidget(0, view._REMOVE_COLUMN).click()
 
-    assert seen["text"].startswith("Relaxation job 'Site 1' has associated files.")
+    assert seen["text"].startswith("Relaxation Site 1 (positive muon) has associated files in ")
     assert view.collect_state() == before
     assert doc.ui_state["muon_relaxation_form"] == before
     assert (configured.status, staged.status) == ("staged", "staged")

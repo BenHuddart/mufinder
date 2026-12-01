@@ -154,7 +154,8 @@ def test_a_finished_rows_files_are_asked_about_and_the_answer_is_done(
     assert archived.exists() is (answer == "archive")
     assert job.id not in document.jobs
     assert _listed(page) == rest
-    verb = "archived" if answer == "archive" else "deleted"
+    # "Move files" moved the folder.
+    verb = "moved" if answer == "archive" else "deleted"
     assert main_window.statusBar().currentMessage() == f"{wording['removed']}; {verb} 1 folder"
 
 

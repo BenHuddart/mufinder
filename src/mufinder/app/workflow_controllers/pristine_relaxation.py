@@ -60,11 +60,11 @@ from mufinder.app.relaxation_widget import PristineRelaxationWidget
 from mufinder.app.workflow_controllers.base import (
     ControllerResult,
     WorkflowControllerContext,
-    WorkflowJobController,
     apply_row_parameters_to_form_state,
     relaxation_artifact_failure,
     upsert_job_derived_structure,
 )
+from mufinder.app.workflow_controllers.labelled_rows import LabelledRowController
 from mufinder.app.workflow_config_codecs import (
     deserialize_pristine_relaxation_config,
     pristine_relaxation_row_signature,
@@ -98,12 +98,14 @@ def _source_lattice_lengths(
     return a, b, c
 
 
-class PristineRelaxationController(WorkflowJobController):
+class PristineRelaxationController(LabelledRowController):
     """Controller for the pristine structural-relaxation workflow."""
 
     calc_types = frozenset({"castep_pristine_relaxation"})
     stage = WorkflowStage.PRISTINE_RELAXATION
     active_key = "active_pristine_relaxation_definition_id"
+    form_state_key = "pristine_relaxation_form"
+    removal_autosave_failure = "Pristine relaxation rows were removed, but autosave failed."
     no_ready_message = "Only configured pristine-relaxation rows that are ready, failed, stopped or cancelled can be submitted."
     planned_calc_type = "castep_pristine_relaxation"
 
