@@ -464,6 +464,62 @@ def test_muon_relaxation_row_removal_keeps_site_staged_when_other_jobs_share_sit
     window.close()
 
 
+@pytest.mark.parametrize("charge_state", ["positive_muon", "muonium"])
+def test_generation_page_shows_a_site_generated_once_its_only_row_is_removed(
+    main_window, tmp_path: Path, monkeypatch, confirmed_destructive_actions, charge_state: str
+) -> None:
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "muon_remove_refresh.mufinder", "MuonRemoveRefresh")
+    site = MuonSite(
+        label="Random Site 1",
+        status="generated",
+        initial_fractional_position=[0.1, 0.2, 0.3],
+        generation_method="random",
+    )
+    doc.sites[site.id] = site
+    service.save_project(doc)
+    window._document = doc
+
+    class _OneChargeDialog:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def exec(self):
+            return main_window_module.QDialog.DialogCode.Accepted
+
+        def selected_charge_states(self):
+            return (charge_state,)
+
+    monkeypatch.setattr(
+        muon_relaxation_controller_module, "MuonChargeStateDialog", _OneChargeDialog
+    )
+    generation_table = window._muon_generation_view._site_table
+
+    def generation_status() -> str:
+        (row,) = [
+            row
+            for row in range(generation_table.rowCount())
+            if generation_table.item(row, 0).text() == "Random Site 1"
+        ]
+        return generation_table.item(row, 2).text()
+
+    window._muon_relaxation_controller.stage_sites(str(site.id))
+    assert generation_status() == "staged"
+
+    view = window._muon_relaxation_view
+    table = view._tables_by_charge_state[charge_state]
+    assert table.rowCount() == 1
+    remove_button = table.cellWidget(0, view._REMOVE_COLUMN)
+    remove_button.selection_snapshot_rows = (0,)
+    remove_button.clicked.emit()
+
+    assert table.rowCount() == 0
+    assert site.status == "generated"
+    assert generation_status() == "generated"
+    window.close()
+
+
 def test_muon_relaxation_staging_can_create_both_charge_state_tabs(
     main_window, tmp_path: Path
 ) -> None:

@@ -2308,7 +2308,6 @@ class MainWindow(QMainWindow):
         """Build the muon-relaxation controller's deps; see the dataclass."""
 
         def _show_staged_sites() -> None:
-            self._refresh_muon_generation_table()
             self._refresh_workflow_defaults(self._muon_relaxation_view)
             self._refresh_muon_relaxation_rows()
             self._refresh_journal_view()
@@ -2319,6 +2318,7 @@ class MainWindow(QMainWindow):
             dialog_parent=lambda: self,
             show_staged_sites=_show_staged_sites,
             refresh_relaxation_analysis=lambda: self._refresh_relaxation_analysis_context(),
+            refresh_generation_table=lambda: self._refresh_muon_generation_table(),
         )
 
     def _build_site_generation_deps(self) -> SiteGenerationDeps:

@@ -2334,8 +2334,8 @@ Controller summary
        coordinates) and rewrites the source site's status, run id and total
        energy. It also stages generated sites as rows and carries out the
        row-removal steps on its rows; the host-mismatch question, the dialog
-       parent and the page refreshes after staging arrive through
-       ``MuonRelaxationDeps``.
+       parent and the page refreshes after staging, or after a removal
+       returns a site to ``generated``, arrive through ``MuonRelaxationDeps``.
    * - ``UepController``
      - Keyed by row label; rows sync by row signature under the convergence
        priority order. ``build_result`` contributes the
