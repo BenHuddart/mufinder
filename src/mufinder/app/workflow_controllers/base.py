@@ -1082,6 +1082,38 @@ class WorkflowJobController:
             job.status == JobStatus.ACTIVE for item in self.removal_items(keys) for job in item.jobs
         )
 
+    def row_removal_items(
+        self,
+        keys: Sequence[object],
+        row_jobs: Callable[[str], Iterable[tuple[Job, Path | None]]],
+        *,
+        row_name: Callable[[str], str] = str,
+    ) -> list[JobCleanupItem]:
+        """Return one clean-up item per job of each row of ``keys``, in the order given.
+
+        For a :meth:`removal_items` whose rows are string keys: ``row_jobs(key)``
+        gives each job of the row with the folder its moved files go under, and
+        ``row_name(key)`` names the row. A job two rows share goes with the
+        first. A row with no job has one item with no jobs. Every item has the
+        row's key.
+        """
+
+        cleanup = self._context.job_file_cleanup
+        items: list[JobCleanupItem] = []
+        seen: set[UUID] = set()
+        for raw_key in keys:
+            key = str(raw_key)
+            label = row_name(key)
+            jobs = [(job, root) for job, root in row_jobs(key) if job.id not in seen]
+            seen.update(job.id for job, _root in jobs)
+            if not jobs:
+                items.append(JobCleanupItem(label=label, key=key))
+            items.extend(
+                cleanup.plan_item([job], label=label, key=key, archive_root=root)
+                for job, root in jobs
+            )
+        return items
+
     def removed_row_name(self, item: JobCleanupItem) -> str:
         """Return how the file question and the failure warning name ``item``'s row.
 
@@ -1186,7 +1218,19 @@ class WorkflowJobController:
                 f"Could not update files for {self.row_noun} "
                 f"{self.removed_row_name(failure.item)}:\n{failure.reason}",
             )
+        # A row with an item that failed stays: the jobs of its other items went.
+        failed = [failure.item.key for failure in outcome.failures]
+        if kept_partly := [item for item in outcome.cleaned if item.key in failed]:
+            self.rows_kept_partly(kept_partly)
         return outcome
+
+    def rows_kept_partly(self, cleaned: Sequence[JobCleanupItem]) -> None:
+        """Deal with rows that stay although the jobs of ``cleaned`` went.
+
+        Called by :meth:`clean_up_removed_rows` when a row's other item could
+        not be cleaned up: the jobs of ``cleaned`` are gone from the project
+        and from disk while the row stays. Default: nothing.
+        """
 
     def _ask_removal_file_disposition(
         self, item: JobCleanupItem, *, include_apply_all: bool

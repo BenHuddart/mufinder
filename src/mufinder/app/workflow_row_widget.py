@@ -135,12 +135,12 @@ _ACCEPTED_LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class RowRemover(Protocol):
-    """Removes a row table's labelled rows with their jobs (a workflow controller)."""
+    """Removes a table's rows with their jobs (a workflow controller)."""
 
     def remove_keys(self, keys: Sequence[object]) -> None:
-        """Remove the rows of ``keys``; drop each that goes with ``remove_rows_for_keys``."""
+        """Remove the rows of ``keys``, taking each row that goes off the table."""
 
-    def cancelled_job_count(self, keys: Collection[str]) -> int:
+    def cancelled_job_count(self, keys: Sequence[object]) -> int:
         """Return how many queued or running jobs removing the rows of ``keys`` cancels."""
 
 

@@ -799,47 +799,36 @@ class EnergyBarriersController(WorkflowJobController):
         key; a job two paths share goes with the first. A path with no job has
         one item with no jobs. Each item is named by the path's hop, as its row
         shows it, and its moved files go under the binding definition's output
-        folder.
+        folder. Blank keys name no path and are left out.
         """
 
-        cleanup = self._context.job_file_cleanup
-        names = (
-            {row.key: row.hop for row in self._path_rows()}
-            if self._context.document() is not None
-            else {}
+        path_keys = [key for key in (str(raw).strip() for raw in keys) if key]
+        if self._context.document() is None:
+            return self.row_removal_items(path_keys, lambda _key: ())
+        names = {row.key: row.hop for row in self._path_rows()}
+        bound = self.jobs_for_removed_sources(path_keys)
+        output_directory = self._context.definition_output_directory
+        return self.row_removal_items(
+            path_keys,
+            lambda key: [
+                (job, output_directory(definition) if definition is not None else None)
+                for definition, job in bound.get(key, [])
+            ],
+            row_name=lambda key: names.get(key, key),
         )
-        items: list[JobCleanupItem] = []
-        seen: set[UUID] = set()
-        for raw_key in keys:
-            key = str(raw_key)
-            label = names.get(key, key)
-            bound = [
-                (definition, job)
-                for definition, job in self.jobs_for_removed_sources([key])
-                if job.id not in seen
-            ]
-            seen.update(job.id for _definition, job in bound)
-            if not bound:
-                items.append(JobCleanupItem(label=label, key=key))
-            for definition, job in bound:
-                items.append(
-                    cleanup.plan_item(
-                        [job],
-                        label=label,
-                        key=key,
-                        archive_root=(
-                            self._context.definition_output_directory(definition)
-                            if definition is not None
-                            else None
-                        ),
-                    )
-                )
-        return items
+
+    def rows_kept_partly(self, cleaned: Sequence[JobCleanupItem]) -> None:
+        """Save: a path that stays lost the jobs of ``cleaned``, which are gone from disk."""
+
+        self._save_after_removal()
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the paths ``removed`` from the form state and every definition, then save."""
 
         self.remove_rows(removed_row_keys(removed))
+        self._save_after_removal()
+
+    def _save_after_removal(self) -> None:
         self._context.persist_ui_state(
             failure_message="Energy Barriers paths were removed, but autosave failed."
         )
@@ -1115,27 +1104,29 @@ class EnergyBarriersController(WorkflowJobController):
         return self.job_for_key(definition, key, calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE)
 
     def jobs_for_removed_sources(
-        self, keys: Collection[str]
-    ) -> list[tuple[CalculationDefinition | None, Job]]:
-        """Return ``(definition, job)`` for each job a removed source ``keys`` name is bound to.
+        self, keys: Sequence[str]
+    ) -> dict[str, list[tuple[CalculationDefinition | None, Job]]]:
+        """Return, for each removed source of ``keys``, ``(definition, job)`` per job it is bound to.
 
         Walks every one of :meth:`path_definitions`, so paths an older
-        configuration stored are cleaned up too; each job appears once, with
-        the first definition that binds it. A finished band that no definition
-        binds any more comes last, with no definition.
+        configuration stored are cleaned up too; a key's jobs come in
+        definition order, each with the first definition that binds it, then
+        a finished band that no definition binds any more, with no definition.
+        Each job appears once, with the first key in ``keys`` that has it.
         """
 
         document = self._context.document()
         if document is None:
-            return []
-        targets: list[tuple[CalculationDefinition | None, Job]] = []
+            return {}
+        bands = self._completed_bands()
+        definitions = self.path_definitions()
+        targets: dict[str, list[tuple[CalculationDefinition | None, Job]]] = {}
         seen: set[UUID] = set()
-        for definition in self.path_definitions():
-            mapping = definition.parameters.get("job_ids_by_label", {})
-            if not isinstance(mapping, dict):
-                continue
-            for key in keys:
-                raw_job_id = mapping.get(key)
+        for key in keys:
+            found = targets.setdefault(key, [])
+            for definition in definitions:
+                mapping = definition.parameters.get("job_ids_by_label", {})
+                raw_job_id = mapping.get(key) if isinstance(mapping, dict) else None
                 if not isinstance(raw_job_id, str):
                     continue
                 try:
@@ -1145,13 +1136,11 @@ class EnergyBarriersController(WorkflowJobController):
                 job = document.jobs.get(job_id)
                 if job is None or job.id in seen:
                     continue
-                targets.append((definition, job))
+                found.append((definition, job))
                 seen.add(job.id)
-        bands = self._completed_bands()
-        for key in keys:
             band = bands.get(key)
             if band is not None and band.job.id not in seen:
-                targets.append((None, band.job))
+                found.append((None, band.job))
                 seen.add(band.job.id)
         return targets
 

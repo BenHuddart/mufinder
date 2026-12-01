@@ -25,6 +25,7 @@ from mufinder.castep_io.types import ValueWithUnit
 from mufinder.services.muon_sites_summary import ENERGY_BARRIERS_SCOPE, set_show_every_relaxed_site
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
+from mufinder.domain.models import CalculationDefinition as _CalculationDefinition
 from mufinder.domain.models import CalculationRun
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.project_service import ProjectService
@@ -35,6 +36,7 @@ from mufinder.domain.models import Structure as _Structure
 from mufinder.workflow.energy_barriers import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
     TRANSITION_STATE_SEARCH_CALC_TYPE,
+    TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
 )
 
 from mufinder.app.workflow_controllers.energy_barriers import (
@@ -252,7 +254,7 @@ def test_energy_barriers_band_without_a_path_keeps_its_own_row(tmp_path: Path) -
     assert band_row.path_length == ""
     assert band_row.barrier_forward == "200 meV"
     assert controller.jobs_for_keys([str(result.id)]) == [job]
-    assert controller.jobs_for_removed_sources({str(result.id)}) == [(None, job)]
+    assert controller.jobs_for_removed_sources([str(result.id)]) == {str(result.id): [(None, job)]}
     assert controller.configure_request([str(result.id)]) is None
 
 
@@ -568,6 +570,41 @@ def test_energy_barriers_path_removal_cancelled_at_a_file_question_changes_nothi
     # The page is not redrawn, so its selection stays.
     assert view.sources == []
     assert window.cleanup_reports == [] and persisted == []
+
+
+def test_energy_barriers_path_that_keeps_one_of_its_jobs_stays_and_the_project_is_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, _view, window, document, jobs, output_root, persisted = _path_removal_page(tmp_path)
+    # A second job for the first path, in a set an older configuration stored paths in.
+    service = controller._context.project_service
+    legacy_job = _neb_job(service, document, "tss_source-key", TRANSITION_STATE_SEARCH_CALC_TYPE)
+    (output_root / legacy_job.label).mkdir()
+    legacy = _CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+        parameters={"job_ids_by_label": {"source-key": str(legacy_job.id)}},
+    )
+    document.calculations[legacy.id] = legacy
+    cleanup = controller._context.job_file_cleanup
+    delete_path = cleanup.delete_path
+
+    def fail_on_neb(path: Path) -> None:
+        if path.name == "neb_source-key":
+            raise PermissionError("locked")
+        delete_path(path)
+
+    monkeypatch.setattr(cleanup, "delete_path", fail_on_neb)
+
+    controller.remove_keys(["source-key"])
+
+    assert window.warnings[0][1].startswith("Could not update files for path siteA → siteB:")
+    assert jobs["source-key"].id in document.jobs
+    assert legacy_job.id not in document.jobs
+    assert "source-key" in [candidate.key for candidate in controller.neb_candidates()]
+    # The job that went is gone from disk: the saved project must not bring it back.
+    assert persisted == ["persist"]
+    assert window.cleanup_reports == ["Removed no energy-barrier paths"]
 
 
 def test_energy_barriers_path_removal_without_a_job_just_drops_the_path(tmp_path: Path) -> None:

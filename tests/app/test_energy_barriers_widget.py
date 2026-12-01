@@ -212,6 +212,37 @@ def test_energy_barriers_widget_keeps_the_table_as_it_was_when_no_path_goes(
     assert widget.selected_source_keys() == ["path-b"]
 
 
+def test_energy_barriers_widget_focuses_the_row_after_the_first_path_that_went(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
+    )
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row(key) for key in ("path-a", "path-b", "path-c", "path-d")])
+
+    def keep_the_first(keys) -> None:
+        # path-a's files could not be updated: it stays, path-c goes.
+        widget.set_sources([row for row in widget._source_rows if row.key != keys[1]])
+
+    widget.set_row_remover(StubRowRemover(keep_the_first))
+    widget.show()
+    table = widget._sources_table
+    selection = table.selectionModel()
+    table.selectRow(0)
+    selection.select(
+        table.model().index(2, 0), selection.SelectionFlag.Select | selection.SelectionFlag.Rows
+    )
+    qapp.processEvents()
+
+    widget._remove_sources_button.click()
+
+    assert [row.key for row in widget._source_rows] == ["path-a", "path-b", "path-d"]
+    assert table.hasFocus()
+    assert widget.selected_source_keys() == ["path-d"]
+    widget.close()
+
+
 def _remove_through_controller(widget: EnergyBarriersWidget) -> list[list[str]]:
     """Give ``widget`` a row remover that drops the paths it is given, as the controller does.
 

@@ -1148,10 +1148,12 @@ class EnergyBarriersWidget(SourceTableWidget):
             noun=("path", "paths"),
         ):
             return
-        rows_before = table.rowCount()
         remover.remove_keys(keys)
-        if table.rowCount() < rows_before:
-            focus_table_after_removal(table, selected_rows[0])
+        remaining = {row.key for row in self._source_rows}
+        # The first path that went: a path whose files could not be updated stays.
+        gone = [row for row, key in zip(selected_rows, keys, strict=False) if key not in remaining]
+        if gone:
+            focus_table_after_removal(table, gone[0])
 
     def _step_preview(self, delta: int) -> None:
         if self._preview_rows:
