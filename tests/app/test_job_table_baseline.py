@@ -75,20 +75,13 @@ RELAXATIONS = (
     "muon_relaxations:muonium",
 )
 WORKFLOW_TABLES = tuple(name for name in JOB_TABLES if not JOB_TABLES[name].is_dashboard)
-UEP_REMOVAL = "UEP removal asks nothing about the job: the row goes, its job and folder stay"
+UEP_REMOVAL = "83: UEP removal asks nothing about the job: the row goes, its job and folder stay"
 
 # (clause, table) -> "<issue>: <what the table does instead>", or the same line
 # without a number where no issue covers it yet. A clause with a variant (an
 # entry point, a key, an answer) may be named "clause:variant"; the bare clause
 # covers every variant.
 KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
-    **{
-        ("file_question_cancel_changes_nothing", name): (
-            "56: Cancel reloads the rows from the stored definition: a row added since goes, "
-            "the selection is cleared and the project is saved"
-        )
-        for name in RELAXATIONS
-    },
     ("file_question_cancel_changes_nothing", "energy_barriers"): (
         "56: Cancel at the file question clears the selection"
     ),
@@ -103,18 +96,6 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
     ("running_job_cancelled_before_record_goes", "uep"): (
         f"{UEP_REMOVAL}, a running job keeps running, and the confirmation does not say so"
     ),
-    **{
-        ("every_question_before_any_change", name): (
-            "58: the first row's job, files and definition entry go before the next row's question"
-        )
-        for name in SWEEPS
-    },
-    **{
-        ("every_question_before_any_change", name): (
-            "58: the rows leave the table before the first file question is asked"
-        )
-        for name in RELAXATIONS
-    },
     ("every_question_before_any_change", "energy_barriers"): (
         "67: the paths are asked about in no fixed order, not table order"
     ),
@@ -123,8 +104,8 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
         ("status_uses_word_of_button", name): "71: the status bar says 'archived' after Move files"
         for name in (*SWEEPS, *RELAXATIONS, "energy_barriers")
     },
-    ("status_uses_word_of_button", "uep"): "UEP removal shows no status message",
-    ("status_counts_rows_removed", "uep"): "UEP removal shows no status message",
+    ("status_uses_word_of_button", "uep"): "83: UEP removal shows no status message",
+    ("status_counts_rows_removed", "uep"): "83: UEP removal shows no status message",
     **{
         ("focus_on_table_after_removal", name): f"72: focus moves to {where}"
         for name, where in (
@@ -143,19 +124,19 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
     },
     **{
         ("run_buttons_disabled_with_reason", name): (
-            "the run buttons stay enabled, with no reason, while no row can run: they follow "
+            "84: the run buttons stay enabled, with no reason, while no row can run: they follow "
             "only whether the table has rows"
         )
         for name in WORKFLOW_TABLES
     },
     **{
         ("run_menu_disabled_with_reason", name): (
-            "Run Local and Run on Cluster are disabled with no tooltip saying why"
+            "85: Run Local and Run on Cluster are disabled with no tooltip saying why"
         )
         for name in WORKFLOW_TABLES
     },
     ("run_menu_disabled_with_reason", "job_dashboard"): (
-        "Resubmit… is disabled with no tooltip saying why"
+        "85: Resubmit… is disabled with no tooltip saying why"
     ),
     **{
         ("blank_rows_run_nothing:button", name): (
@@ -163,13 +144,7 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
         )
         for name in SWEEPS
     },
-    **{
-        ("blank_rows_run_nothing:menu", name): (
-            "57: the row menu offers Run Local on a blank row, and it runs the other rows"
-        )
-        for name in SWEEPS
-    },
-    ("accessible_names", "job_dashboard"): "the dashboard's jobs table has no accessible name",
+    ("accessible_names", "job_dashboard"): "86: the dashboard's jobs table has no accessible name",
 }
 
 # Tables with a row menu that are not job tables, with the reason.
