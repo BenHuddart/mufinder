@@ -683,6 +683,27 @@ def test_the_confirmation_counts_a_job_two_rows_show_only_when_both_go(
     assert confirmed_destructive_actions[-1]["detail"] == expected
 
 
+def test_the_confirmation_names_ended_work_beside_a_cancel_no_row_shows(
+    qapp, confirmed_destructive_actions
+) -> None:
+    # The second row shows no job, but the remover cancels one bound to it.
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    labels = [widget._label_at_row(row) for row in range(2)]
+    widget.set_runtime_states({labels[0]: RelaxationRunState(status="completed")})
+    widget.set_row_remover(StubRowRemover(cancelling=lambda keys: int(labels[1] in keys)))
+    open_and_take_focus(widget)
+    widget._table.selectAll()
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    assert confirmed_destructive_actions[-1]["detail"] == (
+        "1 job is queued or running and will be cancelled. 1 row already has a submitted job."
+    )
+
+
 def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> None:
     widget = PristineRelaxationWidget()
     for _ in range(40):

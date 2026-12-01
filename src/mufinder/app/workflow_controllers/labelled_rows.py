@@ -179,8 +179,10 @@ class LabelledRowController(WorkflowJobController):
 
         shown = self.keys_still_shown(keys)
         going = [key for key in keys if key not in shown]
-        self.remove_rows(going)
-        self.remove_labels_from_form_state(going)
+        if going:
+            # A removal of repeats alone leaves every definition as it was.
+            self.remove_rows(going)
+            self.remove_labels_from_form_state(going)
         self._view.remove_rows_for_keys(keys)
         return False
 

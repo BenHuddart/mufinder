@@ -107,6 +107,7 @@ from mufinder.app.workflow_table_utils import (
     workflow_row_status_text,
     wire_job_table,
 )
+from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
 from mufinder.castep_io.gui_metadata import infer_task, validate_gui_values
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
@@ -1008,6 +1009,7 @@ class RowTableWidget(QWidget):
     def _confirm_removal(self, row_ids: tuple[int, ...]) -> bool:
         if self._row_remover is None:
             statuses = [self._row_status_for_id(row_id) for row_id in row_ids]
+            submitted = sum(workflow_row_has_submitted_job(status) for status in statuses)
             cancelling = 0
         else:
             # The row remover takes a key's jobs only when no row left shows the
@@ -1016,10 +1018,16 @@ class RowTableWidget(QWidget):
             taking = self._rows_taking_jobs(row_ids)
             statuses = [self._row_status_for_id(row_id) for row_id in taking.values()]
             cancelling = self._row_remover.cancelled_job_count(list(taking))
+            # The rows whose job has ended, on top of the jobs being cancelled.
+            submitted = cancelling + sum(
+                workflow_row_has_submitted_job(status)
+                and status not in ACTIVE_WORKFLOW_ROW_STATUSES
+                for status in statuses
+            )
         return confirm_row_removal(
             self,
             len(row_ids),
-            submitted_count=sum(workflow_row_has_submitted_job(status) for status in statuses),
+            submitted_count=submitted,
             cancelling_count=cancelling,
         )
 
