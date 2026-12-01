@@ -33,8 +33,10 @@ from mufinder.app.workflow_config_codecs import (
 
 from tests.support.jobs import set_job_state
 from tests.support.controllers import (
+    FakeRelaxationView,
     FakeRowState,
     RecordingBackend,
+    RecordingSweepWindow,
     job_with_status,
     make_context,
     muon_host_document,
@@ -64,7 +66,6 @@ class _FakeMuonRelaxationView:
 
     def __init__(self, form_state: dict | None = None) -> None:
         self.runtime_states: list[dict] = []
-        self.removed_keys: list[list[str]] = []
         self.form_state: dict = form_state if form_state is not None else {"rows": []}
 
     def set_runtime_states(self, states) -> None:
@@ -79,9 +80,6 @@ class _FakeMuonRelaxationView:
     def row_values_to_store(self, key: object, values) -> dict:
         del key
         return dict(values)
-
-    def remove_rows_for_keys(self, keys) -> None:
-        self.removed_keys.append(sorted(keys))
 
 
 _MUON_OUT_CELL_TEXT = """
@@ -1866,19 +1864,19 @@ def test_removal_refreshes_the_generation_page_only_when_a_site_goes_back(
         ]
     }
     refreshes: list[str] = []
-    view = _FakeMuonRelaxationView()
+    view = FakeRelaxationView()
     controller = MuonRelaxationController(
-        make_context(document=document, project_service=service),
+        make_context(document=document, project_service=service, window=RecordingSweepWindow()),
         _stub_muon_deps(refresh_generation_table=lambda: refreshes.append(site.status)),
         view,
     )
 
-    controller.drop_labelled_rows({"positivemuon:Shared"})
+    controller.remove_keys(["positivemuon:Shared"])
     assert (site.status, refreshes) == ("staged", [])
 
-    controller.drop_labelled_rows({"muonium:Shared"})
+    controller.remove_keys(["muonium:Shared"])
     assert (site.status, refreshes) == ("generated", ["generated"])
-    assert view.removed_keys == [["positivemuon:Shared"], ["muonium:Shared"]]
+    assert view.dropped == [["positivemuon:Shared"], ["muonium:Shared"]]
 
 
 def test_form_config_reads_the_live_form_then_the_saved_one(tmp_path: Path) -> None:
