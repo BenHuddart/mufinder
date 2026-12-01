@@ -2618,12 +2618,20 @@ def test_main_window_dashboard_menu_offers_resubmit_only_for_jobs_with_a_row(
     [
         (["running", "failed"], [0], "The selected job is running."),
         (["queued", "running"], [0, 1], "Every selected job is queued or running."),
-        (["failed", "running"], [0], "The selected job has no workflow row to run again."),
-        (["failed", "stopped"], [0, 1], "No selected job has a workflow row to run again."),
+        (
+            ["failed", "running"],
+            [0],
+            "The selected job is imported or has no workflow row on show.",
+        ),
+        (
+            ["failed", "stopped"],
+            [0, 1],
+            "Every selected job is imported or has no workflow row on show.",
+        ),
         (
             ["running", "failed"],
             [0, 1],
-            "No selected job can run again: each is in progress or has no workflow row.",
+            "Every selected job is in progress, imported or has no workflow row on show.",
         ),
     ],
 )

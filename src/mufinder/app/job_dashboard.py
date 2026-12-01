@@ -1078,23 +1078,22 @@ class JobDashboard(QWidget):
         return job.status in eligible_statuses[kind]
 
     def resubmit_blocked_reason(self, jobs: Sequence[Job]) -> str:
-        """Return why ``Resubmit…`` applies to none of ``jobs``, or an empty string.
+        """Return why ``Resubmit…`` applies to none of ``jobs``, which it does not.
 
         The job tables' run rule (:func:`run_blocked_reason_for_rows`) on the
-        jobs' status words: an active or completed job does not run again. An
-        ended job whose row cannot run it (an imported job, or one whose row is
-        gone) is named after that.
+        jobs' status words: an active job does not run again. Resubmit runs a
+        job's workflow row, so an ended job it does not apply to was imported
+        or has no row on show (it was removed, or its sweep is not the one on
+        show); that is named after the statuses.
         """
 
         def no_row(indexes: Sequence[int]) -> str:
-            if any(self.action_applies("resubmit", jobs[index]) for index in indexes):
-                return ""
             if len(jobs) == 1:
-                return "The selected job has no workflow row to run again."
+                return "The selected job is imported or has no workflow row on show."
             if len(indexes) == len(jobs):
-                return "No selected job has a workflow row to run again."
+                return "Every selected job is imported or has no workflow row on show."
             # The others are active: name both, so neither is blamed on the other.
-            return "No selected job can run again: each is in progress or has no workflow row."
+            return "Every selected job is in progress, imported or has no workflow row on show."
 
         return run_blocked_reason_for_rows(
             range(len(jobs)),
@@ -1225,7 +1224,7 @@ class JobDashboard(QWidget):
             eligible_ids = [job.id for job in jobs if self.action_applies(kind, job)]
             action = menu.addAction(text + partial_count_suffix(len(eligible_ids), len(jobs)))
             action.setEnabled(bool(eligible_ids))
-            if kind == "resubmit":
+            if kind == "resubmit" and not eligible_ids:
                 action.setToolTip(self.resubmit_blocked_reason(jobs))
             action.triggered.connect(
                 lambda _checked=False, k=kind, ids=eligible_ids: self.run_menu_action(k, ids)

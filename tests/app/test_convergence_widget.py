@@ -2056,7 +2056,10 @@ def test_a_selection_of_blank_rows_runs_nothing_and_says_why(
     for button in (widget._run_local_button, widget._run_cluster_button):
         assert not button.isEnabled()
         assert button.toolTip() == widget._INVALID_KEYS_MESSAGE[1]
-        # Were it pressed, the selection runs nothing rather than every row.
+        button.click()
+    assert (emitted, warned) == ([], [])
+    # Behind the disabled button too, the selection runs nothing rather than every row.
+    for button in (widget._run_local_button, widget._run_cluster_button):
         button.clicked.emit()
     assert emitted == []
     assert warned == [widget._INVALID_KEYS_MESSAGE[0]] * 2
