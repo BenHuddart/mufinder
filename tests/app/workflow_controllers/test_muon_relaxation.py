@@ -64,6 +64,7 @@ class _FakeMuonRelaxationView:
 
     def __init__(self, form_state: dict | None = None) -> None:
         self.runtime_states: list[dict] = []
+        self.removed_keys: list[list[str]] = []
         self.form_state: dict = form_state if form_state is not None else {"rows": []}
 
     def set_runtime_states(self, states) -> None:
@@ -78,6 +79,9 @@ class _FakeMuonRelaxationView:
     def row_values_to_store(self, key: object, values) -> dict:
         del key
         return dict(values)
+
+    def remove_rows_for_keys(self, keys) -> None:
+        self.removed_keys.append(sorted(keys))
 
 
 _MUON_OUT_CELL_TEXT = """
@@ -1847,6 +1851,34 @@ def test_sites_no_row_lists_go_back_to_generated(tmp_path: Path) -> None:
     assert controller.unstage_unlisted_sites({kept.id, freed.id}) is True
     assert (kept.status, freed.status) == ("staged", "generated")
     assert controller.unstage_unlisted_sites({kept.id, freed.id}) is False
+
+
+def test_removal_refreshes_the_generation_page_only_when_a_site_goes_back(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    site = _generated_site(document, host, label="Shared", status="staged")
+    document.ui_state["muon_relaxation_form"] = {
+        "rows": [
+            {"site_id": str(site.id), "label": "Shared", "charge_state": charge_state}
+            for charge_state in ("positive_muon", "muonium")
+        ]
+    }
+    refreshes: list[str] = []
+    view = _FakeMuonRelaxationView()
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(refresh_generation_table=lambda: refreshes.append(site.status)),
+        view,
+    )
+
+    controller.drop_labelled_rows({"positivemuon:Shared"})
+    assert (site.status, refreshes) == ("staged", [])
+
+    controller.drop_labelled_rows({"muonium:Shared"})
+    assert (site.status, refreshes) == ("generated", ["generated"])
+    assert view.removed_keys == [["positivemuon:Shared"], ["muonium:Shared"]]
 
 
 def test_form_config_reads_the_live_form_then_the_saved_one(tmp_path: Path) -> None:
