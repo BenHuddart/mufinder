@@ -86,11 +86,8 @@ DASHBOARD = "job_dashboard"
 UNNAMED_CONTROL_BUDGET: dict[str, int] = {}
 
 
-def _stage_rows(window, service, document) -> None:
-    """Give every page that stages job rows one row, and the dashboard one job.
-
-    So each page's row controls, and the dashboard row's buttons, are counted.
-    """
+def _stage_rows(window, document) -> None:
+    """Give every page that stages job rows one row, so its row controls are counted."""
 
     window._convergence_view._add_row(300.0)
     window._kpoint_convergence_view._add_row((2, 2, 2))
@@ -111,8 +108,6 @@ def _stage_rows(window, service, document) -> None:
             }
         },
     )
-    add_dashboard_job(service, document, "Job 1", "failed")
-    flush_dashboard(window)
 
 
 def _show_hyperfine_rows(window) -> None:
@@ -146,12 +141,6 @@ _SHOW_ROWS = {
 }
 
 
-def _show_dashboard(window) -> None:
-    window._job_tray.dock.show()
-    if not window._job_dashboard.table.isVisible():
-        window._job_tray.toggle()
-
-
 def _census(
     window, qapp, routes=PAGE_ROUTES, show_rows=None, *, dashboard: bool = False
 ) -> dict[str, list[str]]:
@@ -169,8 +158,8 @@ def _census(
             page = window._main_stack.currentWidget()
             unnamed[route] = unnamed_controls(page, buddy_addresses(window))
         if dashboard:
-            _show_dashboard(window)
-            qapp.processEvents()
+            # The tray opens expanded with the window; nothing here changes its saved state.
+            assert window._job_dashboard.table.isVisible()
             unnamed[DASHBOARD] = unnamed_controls(window._job_tray.dock, buddy_addresses(window))
     finally:
         # A shown window with a project asks to save on close; the census
@@ -182,7 +171,10 @@ def _census(
 @pytest.fixture
 def unnamed_controls_by_page(project_with_host, qapp) -> dict[str, list[str]]:
     window, service, document = project_with_host
-    _stage_rows(window, service, document)
+    _stage_rows(window, document)
+    # One job, so the dashboard row's buttons are counted too.
+    add_dashboard_job(service, document, "Job 1", "failed")
+    flush_dashboard(window)
     return _census(window, qapp, show_rows=_SHOW_ROWS, dashboard=True)
 
 
