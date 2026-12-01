@@ -53,6 +53,7 @@ from mufinder.persistence.codec import to_jsonable
 from tests.support.qt import (
     answer_next_message_box,
     open_and_take_focus,
+    pump_until,
     record_warnings,
     select_table_rows,
 )
@@ -672,6 +673,40 @@ def test_a_repeat_typed_in_the_cell_editor_is_refused(
     assert [title for title, _text in warnings] == ["Duplicate label"]
     assert [row["label"] for row in widget.collect_state()["rows"]] == ["relax_1", "relax_2"]
     assert widget._table.item(1, widget._LABEL_COLUMN).text() == "relax_2"
+
+
+@pytest.mark.parametrize("commit", ["enter", "tab", "click-away"])
+@pytest.mark.parametrize("answer", [Qt.Key.Key_Escape, Qt.Key.Key_Return], ids=["escape", "ok"])
+def test_the_table_has_the_focus_on_the_refused_label_after_the_box(
+    qapp, commit: str, answer: Qt.Key
+) -> None:
+    widget = PristineRelaxationWidget()
+    for _ in range(3):
+        widget._add_row()
+    open_and_take_focus(widget)
+    table = widget._table
+    item = table.item(1, widget._LABEL_COLUMN)
+    table.setCurrentItem(item)
+    table.editItem(item)
+    editor = QApplication.focusWidget()
+    assert editor is not table
+    QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClicks(editor, "relax_1")
+    seen = answer_next_message_box(key=answer)
+
+    if commit == "enter":
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+    elif commit == "tab":
+        QTest.keyClick(editor, Qt.Key.Key_Tab)
+    else:
+        QTest.mouseClick(widget._name_prefix, Qt.MouseButton.LeftButton)
+    assert pump_until(lambda: "text" in seen and QApplication.activeModalWidget() is None)
+    pump_until(lambda: QApplication.focusWidget() is table, timeout=0.5)
+
+    assert seen["text"].startswith("Another row already has the job label 'relax_1'.")
+    assert table.item(1, widget._LABEL_COLUMN).text() == "relax_2"
+    assert QApplication.focusWidget() is table
+    assert (table.currentRow(), table.currentColumn()) == (1, widget._LABEL_COLUMN)
 
 
 def test_a_running_job_the_remover_does_not_count_is_still_named(

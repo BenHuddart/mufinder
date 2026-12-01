@@ -38,9 +38,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, Signal
+import shiboken6
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QGroupBox,
     QHBoxLayout,
@@ -950,6 +952,9 @@ class RowTableWidget(QWidget):
                 f"Another row already has the job label '{label}'. "
                 f"The row keeps its label '{accepted or ''}'.",
             )
+            # The box opened while the cell editor was committing; once the
+            # editor has closed, the table takes the focus back on that cell.
+            QTimer.singleShot(0, lambda: self._focus_label_cell(item))
             return False
         previous = table.blockSignals(True)
         try:
@@ -957,6 +962,18 @@ class RowTableWidget(QWidget):
         finally:
             table.blockSignals(previous)
         return True
+
+    def _focus_label_cell(self, item: QTableWidgetItem) -> None:
+        """Give ``item``'s table the focus with ``item``'s label cell current."""
+
+        if not shiboken6.isValid(item) or item.tableWidget() is None:
+            return
+        table = item.tableWidget()
+        table.setCurrentCell(table.row(item), self._LABEL_COLUMN)
+        if QApplication.activeWindow() is None:
+            # The closed box left no window active (it activated none on close).
+            table.activateWindow()
+        table.setFocus(Qt.FocusReason.OtherFocusReason)
 
     # -- Selection -------------------------------------------------------------
 
