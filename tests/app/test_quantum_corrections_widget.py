@@ -318,10 +318,12 @@ def test_a_result_with_no_site_never_reaches_a_job_action(qapp) -> None:
     widget._sources_table.selectRow(1)
     assert widget.selected_source_keys() == []
     assert widget._batch_configure_button.isEnabled() is False
+    assert widget._submit_local_button.isEnabled() is False
+    assert widget._submit_local_button.toolTip() == "The selected row is completed."
     widget._batch_configure_button.click()
     widget._submit_local_button.click()
     assert configured == [["site-0"]]
-    assert local[-1] == []
+    assert local == [["site-0"]]
 
 
 def test_a_result_with_no_site_does_not_count_as_a_site_but_hands_off(qapp) -> None:

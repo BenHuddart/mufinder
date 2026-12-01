@@ -842,10 +842,13 @@ def test_an_old_form_sweep_whose_cell_is_gone_is_refused_like_any_sweep(
     assert CELL_GONE in view._simulation_cell_combo.toolTip()
 
     backend, warnings = _refusals(window, monkeypatch)
+    # Every listed value has completed, so a new one gives Run a row to refuse.
+    view._add_row()
     view._table.selectAll()
     view._run_local_button.click()
     install_fake_menu(monkeypatch)
-    menu = open_row_menu(view._table, row=0)
+    view._table.clearSelection()
+    menu = open_row_menu(view._table, row=view._table.rowCount() - 1)
     menu.action("Run Local").triggered.emit()
 
     assert backend.calls == []

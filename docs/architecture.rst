@@ -314,8 +314,14 @@ defined by two of these modules, and a pinned count may only fall.
        keyboard menu request, ``KEYBOARD_MENU_ECHO`` the one rule for a key
        that arrives twice and ``select_only_row`` the one way a menu
        selects its row, all three shared with the Job Dashboard; a
-       ``RowMenuAction`` may carry a tooltip and a submenu; a table's
-       ``run_blocked_reason`` disables both Run entries and says why),
+       ``RowMenuAction`` may carry a tooltip and a submenu), the one run
+       rule (``run_blocked_reason_for_rows``: a row runs when its status is
+       ready, then the page's own ``run_blocked_reason`` judges it; while no
+       row can run, both Run entries and the run buttons are disabled with
+       the reason as tooltip, and the Job Dashboard's ``Resubmit…`` uses it
+       too; a page passes ``status_for_row`` and ``run_blocked_reason`` to
+       ``standard_row_actions`` and to ``wire_job_table`` or, for a source
+       table, ``SelectionFeedback``),
        the supercell column and its k-point suggestions (``SupercellColumn``),
        confirmations with action-named buttons (``confirm_destructive`` for a
        delete, remove, cancel or dismiss; ``confirm_choice`` for a

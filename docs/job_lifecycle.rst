@@ -1042,6 +1042,14 @@ menu comes from ``mufinder.app.workflow_table_utils``:
   relaxations, so they have no ``Remove``). Run, Cancel and Inspect act on the
   selected rows they apply to, and a mixed selection shows its count in the
   entry (``Cancel (2 of 5)``, from ``partial_count_suffix``).
+- ``run_blocked_reason_for_rows`` — the one run rule. A row can run when its
+  status is blank or in ``READY_WORKFLOW_ROW_STATUSES``; the page's own
+  ``run_blocked_reason`` (the sweep pages: blank, invalid or repeated values)
+  then judges those rows. It returns why none can run, or nothing. Both Run
+  entries and the run buttons (through ``SelectionFeedback``, for the selection
+  or else every row) are disabled while it returns a reason and show it as
+  their tooltip, and the Job Dashboard's ``Resubmit…`` applies it to the
+  selected jobs' status words.
 - ``RowMenuAction`` — one entry; a table appends its own after the core
   (``Continue relaxation…`` and ``Export Relaxed Structure`` on the relaxation
   tables, and the job-folder entries of ``JobFilesMenu``).

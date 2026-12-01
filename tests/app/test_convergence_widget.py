@@ -2037,6 +2037,40 @@ def test_the_row_menus_run_entries_on_a_mixed_selection_act_as_the_run_buttons(
 
 @pytest.mark.parametrize("tab", (0, 1))
 @pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_a_selection_of_blank_rows_runs_nothing_and_says_why(
+    qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = _sweep_on_tab(widget_type, tab)
+    widget._table.item(1, widget._KEY_COLUMN).setText("")
+    emitted: list[object] = []
+    warned: list[str] = []
+    widget.submit_local_requested.connect(emitted.append)
+    widget.submit_cluster_requested.connect(emitted.append)
+    monkeypatch.setattr(
+        sweep_widget_module.QMessageBox,
+        "warning",
+        lambda _parent, title, _text: warned.append(title),
+    )
+    select_table_rows(widget._table, (1,))
+
+    for button in (widget._run_local_button, widget._run_cluster_button):
+        assert not button.isEnabled()
+        assert button.toolTip() == widget._INVALID_KEYS_MESSAGE[1]
+        # Were it pressed, the selection runs nothing rather than every row.
+        button.clicked.emit()
+    assert emitted == []
+    assert warned == [widget._INVALID_KEYS_MESSAGE[0]] * 2
+
+    # With a valid row selected too, that row alone runs.
+    first, _second = _keys_for(widget_type)
+    select_table_rows(widget._table, (0, 1))
+    assert widget._run_local_button.isEnabled()
+    widget._run_local_button.click()
+    assert emitted == [[first]]
+
+
+@pytest.mark.parametrize("tab", (0, 1))
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
 def test_disabled_run_entries_carry_no_count_beside_a_running_row(
     qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
 ) -> None:

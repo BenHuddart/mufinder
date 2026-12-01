@@ -577,8 +577,10 @@ class RowMenuAction:
     #: row qualifies, receives only the qualifying rows, and shows how many
     #: ("Cancel (2 of 5)"). ``is_enabled`` is then asked about those rows.
     applies_to_row: Callable[[int], bool] | None = None
-    #: Tooltip for the action, from the same keys (or rows) ``is_enabled`` gets;
-    #: used to say why a disabled action does not apply. An empty string sets none.
+    #: Tooltip for the action, from the same keys ``is_enabled`` gets; used to
+    #: say why a disabled action does not apply. An ``on_rows`` action's gets
+    #: every selected row, ``applies_to_row`` or not, so it can say why none
+    #: applies. An empty string sets none.
     tooltip_for: Callable[[Sequence[object]], str] | None = None
     #: Show the action as a submenu of these actions instead of a single entry.
     #: ``is_enabled`` and ``tooltip_for`` then apply to the submenu entry, each
@@ -602,6 +604,67 @@ EXPORT_RELAXED_STRUCTURE_ACTION_TEXT = "Export Relaxed Structure"
 #: The status words of an active job; ``active`` is one whose activity is not known.
 _ACTIVE_ROW_STATUSES = frozenset({"active", "submitting", "queued", "running", "retrieving"})
 _INSPECTABLE_ROW_STATUSES = frozenset({"failed", "stopped"})
+
+#: Why the run buttons are disabled on a table with no rows.
+NO_ROWS_TO_RUN_TOOLTIP = "There are no rows to run."
+#: The words a run reason uses for statuses that cannot run, in the order it gives them.
+_BLOCKED_STATUS_ORDER = ("queued", "running", "completed")
+
+
+def _status_can_run(status: str) -> bool:
+    # Run follows the submit filter, which accepts rows whose job ended: the
+    # submit cycle runs the job again.
+    return not status or status in READY_WORKFLOW_ROW_STATUSES
+
+
+def run_blocked_reason_for_rows(
+    rows: Sequence[int],
+    *,
+    status_for_row: Callable[[int], str],
+    page_reason: Callable[[Sequence[int]], str] | None = None,
+    selected: bool = True,
+    noun: str = "row",
+) -> str:
+    """Return why none of ``rows`` can run, or an empty string when one can.
+
+    The one run rule of a job table: its run buttons and its row menu's Run
+    entries are disabled while this is not empty, with it as their tooltip. A
+    row can run when its status is blank or one the submit filter accepts
+    (:data:`~mufinder.app.workflow_submission.READY_WORKFLOW_ROW_STATUSES`).
+    When none can, the reason names the statuses that stop them ("Every
+    selected row is queued, running or completed."). Otherwise ``page_reason``, the
+    page's own rule, is given the rows that can and returns why none of them
+    can run after all, or an empty string; the sweep tables use it for blank,
+    invalid and repeated values.
+
+    ``selected`` says whether ``rows`` are the selection, which the reason
+    names, or every row of the table (the run buttons with nothing selected).
+    ``noun`` is what the reason calls a row (the Job Dashboard's are jobs).
+    No rows at all give :data:`NO_ROWS_TO_RUN_TOOLTIP`.
+    """
+
+    if not rows:
+        return NO_ROWS_TO_RUN_TOOLTIP
+    statuses = [status_for_row(row) for row in rows]
+    ready = [row for row, status in zip(rows, statuses, strict=True) if _status_can_run(status)]
+    if ready:
+        return page_reason(ready) if page_reason is not None else ""
+    words: dict[str, None] = {}
+    for status in statuses:
+        if status in _ACTIVE_ROW_STATUSES:
+            words.update({"queued": None, "running": None})
+        else:
+            words[status] = None
+    order = {word: index for index, word in enumerate(_BLOCKED_STATUS_ORDER)}
+    ordered = sorted(words, key=lambda word: order.get(word, len(order)))
+    listed = ordered[0] if len(ordered) == 1 else f"{', '.join(ordered[:-1])} or {ordered[-1]}"
+    if not selected:
+        subject = f"Every {noun}"
+    elif len(rows) == 1:
+        subject = f"The selected {noun}"
+    else:
+        subject = f"Every selected {noun}"
+    return f"{subject} is {listed}."
 
 
 def standard_row_actions(
@@ -634,11 +697,13 @@ def standard_row_actions(
     than on the rows they are handed; that is equivalent, because the
     submission step drops rows that are not ready and reports how many.
 
-    ``run_blocked_reason`` is given the rows Run would act on and returns why
-    none of them can run, or an empty string when one can. A non-empty reason
-    disables both Run entries and is their tooltip. It judges those rows only:
-    an enabled entry's callback can still refuse, as the sweep tables' run
-    buttons do when another row of the table is invalid or a repeat.
+    Both Run entries follow :func:`run_blocked_reason_for_rows`: disabled, with
+    the reason as tooltip, when no selected row can run. ``run_blocked_reason``
+    is the page's own rule, its ``page_reason``: given the rows Run would act
+    on, it returns why none of them can run, or an empty string when one can.
+    It judges those rows only: an enabled entry's callback can still refuse,
+    as the sweep tables' run buttons do when another row of the table is
+    invalid or a repeat.
     """
 
     def _status_is(predicate: Callable[[str], bool]) -> Callable[[int], bool]:
@@ -661,20 +726,20 @@ def standard_row_actions(
     def _rows(callback: Callable[[Sequence[int]], None]) -> Callable[[Sequence[object]], None]:
         return lambda rows: callback([int(row) for row in rows])
 
-    # Run follows the submit filter, which accepts rows whose job ended: the
-    # submit cycle runs the job again.
-    is_ready = _status_is(lambda status: not status or status in READY_WORKFLOW_ROW_STATUSES)
+    is_ready = _status_is(_status_can_run)
 
     def _can_run(rows: Sequence[object]) -> bool:
         if not rows:
             return False
         return run_blocked_reason is None or not run_blocked_reason([int(row) for row in rows])
 
-    run_tooltip = (
-        None
-        if run_blocked_reason is None
-        else lambda rows: run_blocked_reason([int(row) for row in rows]) if rows else ""
-    )
+    def run_tooltip(rows: Sequence[object]) -> str:
+        return run_blocked_reason_for_rows(
+            [int(row) for row in rows],
+            status_for_row=status_for_row,
+            page_reason=run_blocked_reason,
+        )
+
     actions: list[RowMenuAction] = []
     for text, callback in (
         (RUN_LOCAL_ACTION_TEXT, run_local),
@@ -731,8 +796,9 @@ def add_row_menu_action(
     text = action.text
     # Submenu entries resolve their own keys or rows from the originals.
     child_keys = keys
+    tooltip_keys = keys
     if action.on_rows:
-        keys = list(rows)
+        keys = tooltip_keys = list(rows)
         if action.applies_to_row is not None:
             keys = [row for row in rows if action.applies_to_row(row)]
     enabled = action.is_enabled(keys)
@@ -752,7 +818,7 @@ def add_row_menu_action(
             lambda _checked=False, selected=list(keys), trigger=action.trigger: trigger(selected)
         )
     qt_action.setEnabled(enabled)
-    if action.tooltip_for is not None and (tooltip := action.tooltip_for(keys)):
+    if action.tooltip_for is not None and (tooltip := action.tooltip_for(tooltip_keys)):
         qt_action.setToolTip(tooltip)
         menu.setToolTipsVisible(True)
     return qt_action
@@ -1088,7 +1154,11 @@ class SelectionFeedback(QObject):
     - ``multi_row_hint`` is shown, with its text from ``multi_row_hint_text``,
       only while two or more rows are selected;
     - the run buttons read "Run All ..." with nothing selected and "Run
-      Selected ..." otherwise, and are disabled only when the table is empty;
+      Selected ..." otherwise, and follow :func:`run_blocked_reason_for_rows`
+      for the rows they act on (the selection, else every row) with the
+      table's ``status_for_row`` and its own ``run_blocked_reason``: disabled,
+      with the reason as tooltip, when none of those rows can run. They follow
+      the rows' text too, so a row whose status changes is judged again;
     - ``selection_buttons`` are enabled only while rows are selected;
     - row controls that will act on the whole selection carry
       :data:`MULTI_ROW_TARGET_PROPERTY` while two or more rows are selected.
@@ -1114,8 +1184,12 @@ class SelectionFeedback(QObject):
         run_cluster_button: QPushButton | None = None,
         selection_buttons: Sequence[QPushButton] = (),
         is_active: Callable[[], bool] | None = None,
+        status_for_row: Callable[[int], str] | None = None,
+        run_blocked_reason: Callable[[Sequence[int]], str] | None = None,
     ) -> None:
         super().__init__(table)
+        if status_for_row is None and (run_local_button or run_cluster_button):
+            raise ValueError("Run buttons need status_for_row to know whether a row can run.")
         self._table = table
         self._is_active = is_active
         self._count_label = count_label
@@ -1124,6 +1198,8 @@ class SelectionFeedback(QObject):
         self._run_local_button = run_local_button
         self._run_cluster_button = run_cluster_button
         self._selection_buttons = tuple(selection_buttons)
+        self._status_for_row = status_for_row
+        self._run_blocked_reason = run_blocked_reason
 
         self._released = False
         self._connections: list[QMetaObject.Connection] = []
@@ -1136,6 +1212,7 @@ class SelectionFeedback(QObject):
         self._connections.append(model.rowsInserted.connect(self._on_table_changed))
         self._connections.append(model.rowsRemoved.connect(self._on_table_changed))
         self._connections.append(model.modelReset.connect(self._on_table_changed))
+        self._connections.append(model.dataChanged.connect(self._on_data_changed))
         self.refresh()
 
     def _on_table_changed(self, *_args: object) -> None:
@@ -1180,17 +1257,41 @@ class SelectionFeedback(QObject):
                 self._multi_row_hint.setText(self._multi_row_hint_text(count))
             self._multi_row_hint.setVisible(count >= 2)
 
-        has_rows = self._table.rowCount() > 0
         if self._run_local_button is not None:
             self._run_local_button.setText(RUN_SELECTED_LOCAL_TEXT if count else RUN_ALL_LOCAL_TEXT)
-            self._run_local_button.setEnabled(has_rows)
         if self._run_cluster_button is not None:
             self._run_cluster_button.setText(
                 RUN_SELECTED_CLUSTER_TEXT if count else RUN_ALL_CLUSTER_TEXT
             )
-            self._run_cluster_button.setEnabled(has_rows)
+        self._refresh_run_buttons(sorted(rows))
         for button in self._selection_buttons:
             button.setEnabled(count > 0)
+
+    def _on_data_changed(self, *_args: object) -> None:
+        # A row's status or value changed: only whether it can run follows.
+        if self._released or not shiboken6.isValid(self._table):
+            return
+        if self._is_active is None or self._is_active():
+            self._refresh_run_buttons(list(selected_table_rows(self._table)))
+
+    def _refresh_run_buttons(self, selected: Sequence[int]) -> None:
+        buttons = [
+            button
+            for button in (self._run_local_button, self._run_cluster_button)
+            if button is not None
+        ]
+        if not buttons:
+            return
+        assert self._status_for_row is not None
+        reason = run_blocked_reason_for_rows(
+            selected or range(self._table.rowCount()),
+            status_for_row=self._status_for_row,
+            page_reason=self._run_blocked_reason,
+            selected=bool(selected),
+        )
+        for button in buttons:
+            button.setEnabled(not reason)
+            button.setToolTip(reason)
 
     def _refresh_row_controls(self, rows: set[int]) -> None:
         multi = len(rows) >= 2
@@ -1257,6 +1358,8 @@ def wire_job_table(
     run_cluster_button: QPushButton,
     selection_buttons: Sequence[QPushButton],
     on_selection_changed: Callable[[], None],
+    status_for_row: Callable[[int], str],
+    run_blocked_reason: Callable[[Sequence[int]], str] | None = None,
     is_active: Callable[[], bool] | None = None,
     selection_changed_first: bool = False,
 ) -> JobTableWiring:
@@ -1265,7 +1368,10 @@ def wire_job_table(
     Binds ``actions`` as the table's row menu (:func:`bind_row_context_menu`),
     gives it a :class:`SelectionFeedback` driving the page's ``count_label``,
     run buttons and ``selection_buttons``, and calls ``on_selection_changed``
-    whenever its selection changes. Where several tables share one set of
+    whenever its selection changes. The run buttons follow the table's one run
+    rule, :func:`run_blocked_reason_for_rows`, from ``status_for_row`` and the
+    page's ``run_blocked_reason``: pass ``standard_row_actions`` the same two,
+    so the row menu's Run entries agree. Where several tables share one set of
     controls (one table per tab), ``is_active`` says whether this table is the
     one on show; only that one drives them. :meth:`JobTableWiring.unwire`
     removes all of it, so a table can join or leave a page while it is open.
@@ -1295,6 +1401,8 @@ def wire_job_table(
         run_cluster_button=run_cluster_button,
         selection_buttons=selection_buttons,
         is_active=is_active,
+        status_for_row=status_for_row,
+        run_blocked_reason=run_blocked_reason,
     )
     if not selection_changed_first:
         connect_selection_changed()

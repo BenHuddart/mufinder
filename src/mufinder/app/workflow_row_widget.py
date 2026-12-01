@@ -593,6 +593,7 @@ class RowTableWidget(QWidget):
                 run_cluster_button=self._run_cluster_button,
                 selection_buttons=(self._remove_selected_button,),
                 on_selection_changed=lambda: self._refresh_batch_button_state(),
+                status_for_row=lambda row, bound=table: self._row_status(row, table=bound),
                 is_active=lambda bound=table: self._active_table() is bound,
             )
             self._selection_feedbacks.append(wiring.feedback)

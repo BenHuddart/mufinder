@@ -71,6 +71,7 @@ from mufinder.app.workflow_table_utils import (
     SelectionFeedback,
     asks_for_context_menu,
     partial_count_suffix,
+    run_blocked_reason_for_rows,
     select_only_row,
 )
 from mufinder.castep_io.geometry_progress import GeometryProgress
@@ -1076,6 +1077,29 @@ class JobDashboard(QWidget):
             return False
         return job.status in eligible_statuses[kind]
 
+    def resubmit_blocked_reason(self, jobs: Sequence[Job]) -> str:
+        """Return why ``Resubmit…`` applies to none of ``jobs``, or an empty string.
+
+        The job tables' run rule (:func:`run_blocked_reason_for_rows`) on the
+        jobs' status words: an active or completed job does not run again. An
+        ended job whose row cannot run it (an imported job, or one whose row is
+        gone) is named after that.
+        """
+
+        def no_row(indexes: Sequence[int]) -> str:
+            if any(self.action_applies("resubmit", jobs[index]) for index in indexes):
+                return ""
+            if len(jobs) == 1:
+                return "The selected job has no workflow row to run again."
+            return "No selected job has a workflow row to run again."
+
+        return run_blocked_reason_for_rows(
+            range(len(jobs)),
+            status_for_row=lambda index: job_status_word(jobs[index]),
+            page_reason=no_row,
+            noun="job",
+        )
+
     def dispatch_action(self, button: SelectionSnapshotPushButton, job_id: UUID, kind: str) -> None:
         """Run a row button's action on the jobs it targets."""
 
@@ -1198,6 +1222,8 @@ class JobDashboard(QWidget):
             eligible_ids = [job.id for job in jobs if self.action_applies(kind, job)]
             action = menu.addAction(text + partial_count_suffix(len(eligible_ids), len(jobs)))
             action.setEnabled(bool(eligible_ids))
+            if kind == "resubmit":
+                action.setToolTip(self.resubmit_blocked_reason(jobs))
             action.triggered.connect(
                 lambda _checked=False, k=kind, ids=eligible_ids: self.run_menu_action(k, ids)
             )
