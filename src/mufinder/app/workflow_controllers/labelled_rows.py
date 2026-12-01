@@ -149,13 +149,10 @@ class LabelledRowController(WorkflowJobController):
 
         Then saves the project when its saved copy held them. A row that
         repeats the key of a row left on the page leaves the table and the
-        form only.
+        form only (:meth:`drop_labelled_rows`).
         """
 
-        shown = self.keys_still_shown(removed_row_keys(removed))
-        autosave = self.removal_touches_saved_project(
-            [item for item in removed if str(item.key) not in shown]
-        )
+        autosave = self.removal_touches_saved_project(removed)
         if self.drop_labelled_rows(removed_row_keys(removed)) or autosave:
             self.autosave_after_removal()
 

@@ -1314,6 +1314,27 @@ def test_removing_a_row_that_repeats_a_label_leaves_the_other_rows_job(
     window.close()
 
 
+def test_a_removed_repeat_stays_gone_after_reopening_without_saving(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    view = window._pristine_relaxation_view
+    doc, _definition, job, _job_dir, _asked, _cancelled = _a_running_pristine_row_and_its_repeat(
+        window, tmp_path, monkeypatch
+    )
+    doc.ui_state["pristine_relaxation_form"] = view.collect_state()
+    service = ProjectService()
+    service.save_project(doc)
+
+    view._table.cellWidget(1, view._REMOVE_COLUMN).click()
+
+    reopened = service.load_project(doc.project_root)
+    saved_rows = reopened.ui_state["pristine_relaxation_form"]["rows"]
+    assert [row["label"] for row in saved_rows] == ["row_1"]
+    assert job.id in reopened.jobs
+    window.close()
+
+
 def test_removing_both_rows_of_a_label_removes_its_job_once(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
