@@ -67,7 +67,7 @@ from mufinder.app.theme import (
 )
 from mufinder.app.workflow_submission import RESUBMITTABLE_JOB_STATES
 from mufinder.app.workflow_table_utils import (
-    KeyboardMenuEcho,
+    KEYBOARD_MENU_ECHO,
     SelectionFeedback,
     asks_for_context_menu,
     partial_count_suffix,
@@ -297,7 +297,6 @@ class JobDashboard(QWidget):
         self.table.customContextMenuRequested.connect(self.open_context_menu)
         # The context-menu key and Shift+F10 open the menu on the current row,
         # from the table or from a row's buttons (see eventFilter), once per key.
-        self._menu_echo = KeyboardMenuEcho(self)
         self.table.installEventFilter(self)
         self.table.verticalHeader().sectionResized.connect(
             lambda *_args: self.rows_height_changed.emit()
@@ -1232,12 +1231,13 @@ class JobDashboard(QWidget):
             self.rows_height_changed.emit()
             return False
         on_table = watched is self.table or isinstance(watched, RowSlotButton)
-        if on_table and self._menu_echo.is_echo(event):
+        if on_table and KEYBOARD_MENU_ECHO.is_echo(event):
             return True
         if on_table and asks_for_context_menu(event):
-            menu = self.open_context_menu_from_keyboard(None if watched is self.table else watched)
-            if menu is not None:
-                self._menu_echo.answered(event)
+            anchor = None if watched is self.table else watched
+            KEYBOARD_MENU_ECHO.open_menu(
+                event, lambda: self.open_context_menu_from_keyboard(anchor) is not None
+            )
             return True
         return super().eventFilter(watched, event)
 

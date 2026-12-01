@@ -311,7 +311,7 @@ defined by two of these modules, and a pinned count may only fall.
        row), the shared row menu on a right-click, the Menu key and
        Shift+F10 (``standard_row_actions``, ``bind_row_context_menu``,
        ``KeyboardRowMenu``; ``asks_for_context_menu`` is the one test of a
-       keyboard menu request, ``KeyboardMenuEcho`` the one rule for a key
+       keyboard menu request, ``KEYBOARD_MENU_ECHO`` the one rule for a key
        that arrives twice and ``select_only_row`` the one way a menu
        selects its row, all three shared with the Job Dashboard; a
        ``RowMenuAction`` may carry a tooltip and a submenu; a table's

@@ -1053,9 +1053,12 @@ menu comes from ``mufinder.app.workflow_table_utils``:
   row button, else the current row, else the first selected row. A key can
   arrive both as a key press and as a keyboard context-menu event: on X11 the
   Menu key's event comes first and its press can follow only after the menu
-  has closed. ``KeyboardMenuEcho``, shared with the Job Dashboard, drops the
-  second half, so each key opens one menu. A text field in a cell keeps the
-  Menu key for its own menu.
+  has closed, wherever focus has gone. ``KEYBOARD_MENU_ECHO``, one for the
+  whole application and shared with the Job Dashboard, ignores every request
+  while a keyboard-opened menu is open and drops the other half of its key if
+  it comes within a moment of the menu closing and before any other key, so
+  each key opens one menu. A text field in a cell keeps the Menu key for its
+  own menu.
 
 The main window resolves a widget's ``cancel_requested`` and
 ``inspect_failed_requested`` keys through the workflow's
