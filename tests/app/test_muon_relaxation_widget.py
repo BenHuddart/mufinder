@@ -1452,3 +1452,25 @@ def test_muon_relaxation_parameter_dialog_names_the_rows_it_opens_for(qapp, monk
         several=f"Included rows: {', '.join(names)}",
     )
     widget.close()
+
+
+def test_the_parameter_dialog_names_a_blank_muon_row_by_its_place_and_charge(
+    qapp, monkeypatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    _stage_muon_rows(widget, 3)
+    table = widget._active_table()
+    table.item(1, widget._LABEL_COLUMN).setText("")
+    widget.show()
+    names = [f"{table.item(row, 0).text()} (positive muon)" for row in (0, 2)]
+
+    check_dialog_names_rows(
+        monkeypatch,
+        table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        one="Included rows: row 2 (positive muon)",
+        several=f"Included rows: {names[0]}, row 2 (positive muon), {names[1]}",
+        rows=(1, 0, 2),
+    )
+    widget.close()

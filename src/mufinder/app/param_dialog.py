@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from html import escape
 from typing import Any, Iterable
 
-from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QModelIndex, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -275,8 +275,7 @@ class _IntroLabel(QLabel):
     Such a word alone gets break points between its characters (``breakable``),
     so it wraps inside itself; every word that fits on a line keeps whole and
     moves to the next line instead. The line never sets the dialog's width. The
-    break points are placed again on every resize, which a font change brings
-    too, as the label's height for its width changes.
+    break points, and the height the line keeps, follow the width and the font.
     """
 
     def __init__(self, text: str, parent: QWidget) -> None:
@@ -337,6 +336,11 @@ class _IntroLabel(QLabel):
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         self._refit(event.size().width())
         super().resizeEvent(event)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._refit(self.width())
 
 
 def _tab_stops_in(widget: QWidget) -> list[QWidget]:

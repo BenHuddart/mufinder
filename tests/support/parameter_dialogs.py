@@ -14,10 +14,11 @@ from dataclasses import dataclass
 
 import pytest
 from PySide6.QtGui import QAccessible, QTextDocumentFragment
-from PySide6.QtWidgets import QAbstractButton, QDialog, QLabel, QTableWidget
+from PySide6.QtWidgets import QAbstractButton, QLabel, QTableWidget
 
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
+from tests.support.job_tables import answer_parameter_dialogs
 from tests.support.qt import click_button, select_table_rows
 
 
@@ -55,12 +56,9 @@ def record_parameter_dialog_intros(monkeypatch: pytest.MonkeyPatch) -> list[Dial
     """Cancel every parameter dialog as it opens, recording its intro line."""
 
     opened: list[DialogIntro] = []
-
-    def _exec(dialog: ParameterDialog) -> QDialog.DialogCode:
-        opened.append(dialog_intro(dialog))
-        return QDialog.DialogCode.Rejected
-
-    monkeypatch.setattr(ParameterDialog, "exec", _exec)
+    answer_parameter_dialogs(
+        monkeypatch, on_open=lambda dialog: opened.append(dialog_intro(dialog)), accept=False
+    )
     return opened
 
 

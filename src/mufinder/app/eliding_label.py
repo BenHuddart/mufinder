@@ -28,12 +28,13 @@ def breakable(text: str, fits: Callable[[str], bool]) -> str:
     false gets a :data:`ZERO_WIDTH_SPACE` between its characters, so it wraps
     inside itself; every other word stays whole and moves to the next line
     instead. A character drawn from several code points (a letter and its
-    accent, an emoji sequence, a flag) is never split. The spacing between
-    words is kept as it is.
+    accent, an emoji sequence, a flag) is never split. Words are split at the
+    spaces a label breaks at, so a run joined by a no-break space is measured
+    whole. The spacing between words is kept as it is.
     """
 
     return re.sub(
-        r"\S+",
+        r"[^ \t\r\n]+",
         lambda word: (
             word.group(0)
             if fits(word.group(0))

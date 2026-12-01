@@ -2325,3 +2325,48 @@ def test_a_short_dialog_keeps_room_for_every_line_of_the_intro(qapp) -> None:
             > 3 * (label.fontMetrics().height())
         ), (width, label.size())
     dialog.close()
+
+
+def test_a_smaller_font_takes_the_break_points_out_of_a_name_that_now_fits(qapp) -> None:
+    name = "relaxation_of_the_muon_site_with_a_long_name"
+    intro = f"Included rows: {name}"
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+    font = label.font()
+    if font.pixelSize() > 0:
+        font.setPixelSize(font.pixelSize() * 3)
+    else:
+        font.setPointSizeF(font.pointSizeF() * 3)
+    label.setFont(font)
+    dialog.show()
+    QApplication.processEvents()
+    dialog.resize(
+        dialog.width() - label.width() + label.fontMetrics().horizontalAdvance(name) // 2, 700
+    )
+    QApplication.processEvents()
+    assert ZERO_WIDTH_SPACE in label.text()
+
+    label.setFont(QApplication.font())
+    QApplication.processEvents()
+
+    assert ZERO_WIDTH_SPACE not in label.text()
+    assert label.minimumHeight() == label.heightForWidth(label.width())
+    dialog.close()
+
+
+def test_a_name_joined_by_no_break_spaces_is_broken_as_one_word(qapp) -> None:
+    part = "relaxation_of_the_muon_site"
+    intro = "Included rows: " + " ".join([part] * 12)
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    dialog.resize(500, 700)
+    dialog.show()
+    QApplication.processEvents()
+    shown = dialog.findChild(QLabel, "parameterDialogIntro").text()
+
+    assert ZERO_WIDTH_SPACE.join("relax") in shown
+    assert shown.replace(ZERO_WIDTH_SPACE, "") == intro
+    dialog.close()

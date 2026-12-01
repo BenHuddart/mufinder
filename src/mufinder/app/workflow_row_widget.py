@@ -409,10 +409,13 @@ class RowTableWidget(QWidget):
         del row_ids
         return dict(self._LOCKED_DIALOG_VALUES)
 
-    def _row_display_label(self, row: int, *, table: QTableWidget) -> str:
-        """Return how the row is named in dialogs and warnings."""
+    def _row_display_label(self, row: int, *, table: QTableWidget, label: str | None = None) -> str:
+        """Return how the row is named in dialogs and warnings.
 
-        return self._label_at_row(row, table=table)
+        ``label`` stands in for the row's own label (a blank row's place).
+        """
+
+        return self._label_at_row(row, table=table) if label is None else label
 
     def _submission_key_at_row(self, row: int, *, table: QTableWidget | None = None) -> str:
         """Return the key the row's job is submitted and tracked under."""
@@ -1329,10 +1332,10 @@ class RowTableWidget(QWidget):
 
         wanted = {int(row_id) for row_id in row_ids}
         names = {
-            entry.row_id: (
-                self._row_display_label(entry.row, table=entry.table)
-                if entry.label.strip()
-                else f"row {entry.row + 1}"
+            entry.row_id: self._row_display_label(
+                entry.row,
+                table=entry.table,
+                label=None if entry.label.strip() else f"row {entry.row + 1}",
             )
             for entry in self._row_entries()
             if entry.row_id in wanted

@@ -318,9 +318,9 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             self._charge_state_at_row(row, table=table),
         )
 
-    def _row_display_label(self, row: int, *, table: QTableWidget) -> str:
+    def _row_display_label(self, row: int, *, table: QTableWidget, label: str | None = None) -> str:
         charge_label = muon_charge_state_label(self._charge_state_at_row(row, table=table))
-        return f"{self._label_at_row(row, table=table)} ({charge_label})"
+        return f"{super()._row_display_label(row, table=table, label=label)} ({charge_label})"
 
     def _row_is_read_only(self, row_id: int) -> bool:
         # An imported row's parameters describe a run that already happened;
