@@ -42,6 +42,7 @@ from tests.support.job_tables import (
     dialog_text,
     open_job_table,
     parameter_rows,
+    require,
     scene_states,
     select_rows,
     snapshot,
@@ -142,10 +143,11 @@ def _open_dialog(
 ) -> ParameterDialog:
     opened = answer_parameter_dialogs(monkeypatch, on_open=on_open, accept=accept)
     configure_rows(scene, list(rows))
-    assert len(opened) == 1, f"{len(opened)} dialogs opened"
+    require(len(opened) == 1, f"{len(opened)} dialogs opened")
     expected = {table: dialog for table, dialog in PARAMETER_DIALOGS.values()}
     shared = {table: PARAMETER_DIALOGS["muon_relaxations"][1] for table in SHARED_DIALOGS}
-    assert type(opened[0]).__name__ == {**expected, **shared}[scene.entry.name]
+    opened_class = type(opened[0]).__name__
+    require(opened_class == {**expected, **shared}[scene.entry.name], opened_class)
     return opened[0]
 
 

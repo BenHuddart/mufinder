@@ -59,7 +59,7 @@ from mufinder.services.project_service import ProjectDocument, ProjectService, U
 from tests.support.energy_barriers import seed_energy_barriers_document
 from tests.support.jobs import set_job_state
 from tests.support.main_window import fake_local_submission, flush_dashboard
-from tests.support.qt import open_and_take_focus, select_table_rows
+from tests.support.qt import click_button, open_and_take_focus, select_table_rows
 from tests.support.row_menu import FakeAction, FakeMenu, install_fake_menu
 
 if TYPE_CHECKING:
@@ -390,7 +390,7 @@ def scene_states(entry: JobTable, *states: str) -> tuple[str, ...]:
 
     if entry.fixed_rows is None:
         return tuple(states)
-    assert len(states) <= entry.fixed_rows, (entry.name, states)
+    require(len(states) <= entry.fixed_rows, (entry.name, states))
     return (*states, *([READY] * (entry.fixed_rows - len(states))))
 
 
@@ -398,13 +398,19 @@ class SceneError(Exception):
     """The scene could not be built: an error in the test, never a table's divergence."""
 
 
-def _require(condition: object, detail: object) -> None:
+def require(condition: object, detail: object) -> None:
+    """Raise :class:`SceneError` unless ``condition``: a step the clause needs, not the clause.
+
+    A strict expected failure accepts only an ``AssertionError``, so a step that
+    fails through here is never taken for the table's recorded divergence.
+    """
+
     if not condition:
         raise SceneError(detail)
 
 
 def _put_table_on_show(window: MainWindow, entry: JobTable) -> None:
-    _require(window.show_page(entry.route), entry.route)
+    require(window.show_page(entry.route), entry.route)
     QApplication.processEvents()
     page = window._main_stack.currentWidget()
     for box in page.findChildren(QCheckBox):
@@ -454,7 +460,7 @@ def open_job_table(
     page_table = window._convergence_view._table if entry.is_dashboard else entry.table(window)
     entry.add_rows(window, len(states))
     QApplication.processEvents()
-    _require(page_table.rowCount() == len(states), (entry.name, page_table.rowCount(), states))
+    require(page_table.rowCount() == len(states), (entry.name, page_table.rowCount(), states))
 
     to_run = [row for row, state in enumerate(states) if state != READY]
     jobs: list[Job | None] = [None] * len(states)
@@ -469,9 +475,9 @@ def open_job_table(
         before = len(submitted)
         run.click()
         QApplication.processEvents()
-        _require(len(submitted) == before + 1, f"{entry.name}: Run Selected Locally ran nothing")
+        require(len(submitted) == before + 1, f"{entry.name}: Run Selected Locally ran nothing")
         ran = submitted[-1]
-        _require(len(ran) == len(to_run), (entry.name, [job.label for job in ran]))
+        require(len(ran) == len(to_run), (entry.name, [job.label for job in ran]))
         for row, job in zip(to_run, ran, strict=True):
             jobs[row] = job
             set_job_state(job, states[row])
@@ -482,15 +488,20 @@ def open_job_table(
     QApplication.processEvents()
 
     if entry.is_dashboard:
-        _require(READY not in states, "the dashboard lists jobs only")
+        require(READY not in states, "the dashboard lists jobs only")
         dashboard = window._job_dashboard
         window._job_tray.dock.show()
         if not dashboard.table.isVisible():
             window._job_tray.toggle()
         QApplication.processEvents()
-        _require(dashboard.table.isVisible(), "scene")
+        require(dashboard.table.isVisible(), "scene")
         by_id = {job.id: job for job in jobs if job is not None}
-        jobs = [by_id[dashboard.job_id_at_row(row)] for row in range(dashboard.table.rowCount())]
+        listed = [dashboard.job_id_at_row(row) for row in range(dashboard.table.rowCount())]
+        require(
+            set(listed) <= set(by_id),
+            f"the dashboard lists jobs the scene did not make: {set(listed) - set(by_id)}",
+        )
+        jobs = [by_id[job_id] for job_id in listed]
         states = tuple(str(job_state_word(job)) for job in jobs if job is not None)
     scene = Scene(window, service, document, entry, states, jobs, cancelled, submitted)
     _assert_rows_show_their_states(scene)
@@ -507,14 +518,14 @@ def job_state_word(job: Job) -> str:
 
 def _assert_rows_show_their_states(scene: Scene) -> None:
     table = scene.table
-    _require(table.rowCount() == len(scene.states), (scene.entry.name, table.rowCount()))
+    require(table.rowCount() == len(scene.states), (scene.entry.name, table.rowCount()))
     for row, state in enumerate(scene.states):
         texts = [
             table.item(row, column).text()
             for column in range(table.columnCount())
             if table.item(row, column)
         ]
-        _require(state in texts, (scene.entry.name, row, state, texts))
+        require(state in texts, (scene.entry.name, row, state, texts))
 
 
 # ------------------------------------------------------------------- reading the page
@@ -627,12 +638,12 @@ def changes(before: Mapping[str, object], after: Mapping[str, object]) -> str:
 # ------------------------------------------------------------------- acting on the table
 
 
-def click(button: QAbstractButton) -> None:
-    """Click ``button`` as a user does."""
+def click(button: QAbstractButton | None) -> None:
+    """Click ``button`` as a user does; it must be shown and enabled."""
 
-    assert button.isVisible() and button.isEnabled(), button.text()
-    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
-    QApplication.processEvents()
+    require(button is not None, "no button to click")
+    require(button.isVisible() and button.isEnabled(), f"{button.text()!r} cannot be clicked")
+    click_button(button)
 
 
 def select_rows(scene: Scene, rows: Sequence[int], *, current: int | None = None) -> None:
@@ -749,13 +760,21 @@ def answer_questions(
     asked = Asked()
 
     def _confirm(
-        _parent, title, text, detail="", accept_label="Remove", reject_label="Cancel", **_kw
+        _parent,
+        title,
+        text,
+        detail="",
+        accept_label="Remove",
+        reject_label="Cancel",
+        *,
+        detailed_text="",
     ):
         asked.confirmations.append(
             {
                 "title": title,
                 "text": text,
                 "detail": detail,
+                "detailed_text": detailed_text,
                 "accept_label": accept_label,
                 "reject_label": reject_label,
                 "page": snapshot(scene),
@@ -800,18 +819,18 @@ def start_removal(
 
     entry = scene.entry
     if via == "row control":
-        assert len(rows) == 1, "a row's own control removes that row"
+        require(len(rows) == 1, "a row's own control removes that row")
         # Clicking into a row selects it, as in any table, so the row starts selected.
         select_rows(scene, rows)
         control = row_control(scene, rows[0], entry.remove_text)
-        assert control is not None, (
-            f"{entry.name}: row {rows[0]} has no {entry.remove_text} control"
+        require(
+            control is not None, f"{entry.name}: row {rows[0]} has no {entry.remove_text} control"
         )
         return lambda: click(control)
     select_rows(scene, rows)
     if via == "Remove Selected":
         button = page_button(scene, REMOVE_SELECTED_TEXT)
-        assert button is not None, f"{entry.name} has no {REMOVE_SELECTED_TEXT}"
+        require(button is not None, f"{entry.name} has no {REMOVE_SELECTED_TEXT}")
         return lambda: click(button)
     if via in ("Delete", "Backspace"):
         key = Qt.Key.Key_Delete if via == "Delete" else Qt.Key.Key_Backspace
@@ -821,10 +840,10 @@ def start_removal(
 
         def _pick() -> None:
             menu = right_click(scene, rows[0])
-            assert menu is not None, f"{entry.name}: no row menu"
+            require(menu is not None, f"{entry.name}: no row menu")
             action = menu_action(menu, entry.remove_text)
-            assert action is not None, f"{entry.name}: no {entry.remove_text} in {menu.texts()}"
-            assert action.enabled, f"{entry.name}: {entry.remove_text} is disabled"
+            require(action is not None, f"{entry.name}: no {entry.remove_text} in {menu.texts()}")
+            require(action.enabled, f"{entry.name}: {entry.remove_text} is disabled")
             action.triggered.emit()
             QApplication.processEvents()
 
@@ -901,7 +920,7 @@ def configure_rows(scene: Scene, rows: Sequence[int]) -> None:
         return
     select_rows(scene, rows)
     button = page_button(scene, *CONFIGURE_SELECTED_TEXTS)
-    assert button is not None, f"{scene.entry.name} has no {CONFIGURE_SELECTED_TEXTS[0]}"
+    require(button is not None, f"{scene.entry.name} has no {CONFIGURE_SELECTED_TEXTS[0]}")
     click(button)
 
 

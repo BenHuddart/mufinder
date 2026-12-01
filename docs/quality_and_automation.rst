@@ -256,8 +256,8 @@ state.
 registered table, one test per clause: every removal entry point (the row's
 control, Remove Selected, Delete, Backspace, the row menu) asks before anything
 changes and declining changes nothing; Cancel, Escape or Enter at the file
-question changes nothing; removing a queued or running job cancels it first and
-the confirmation says so; for several rows every question is asked, in table
+question changes nothing; removing a running job cancels it first and the
+confirmation says so; for several rows every question is asked, in table
 order, before anything changes; the status message counts the rows removed
 and uses the word of the button chosen; focus is on the table after a removal;
 the row menu opens on a right-click, the Menu key and Shift+F10, and on a row

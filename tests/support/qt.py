@@ -63,6 +63,13 @@ def pump_until(predicate: Callable[[], bool], *, timeout: float = 2.0) -> bool:
     return predicate()
 
 
+def click_button(button: QAbstractButton) -> None:
+    """Click ``button`` with the mouse, as a user does, and let the click take effect."""
+
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    QApplication.processEvents()
+
+
 def click_header_section(table: QTableView, column: int) -> None:
     """Click the middle of ``table``'s header over ``column``, as a user does."""
 

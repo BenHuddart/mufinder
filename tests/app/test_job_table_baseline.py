@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDialogButtonBox,
-    QLabel,
     QPushButton,
 )
 
@@ -58,6 +57,7 @@ from tests.support.job_tables import (
     page_button,
     press_on_table,
     remove,
+    require,
     right_click,
     row_control,
     scene_states,
@@ -66,6 +66,8 @@ from tests.support.job_tables import (
     start_removal,
     status_message,
 )
+from tests.support.accessible_names import buddy_addresses, unnamed_controls
+from tests.support.keyboard import address
 from tests.support.row_menu import FakeMenu, trigger
 
 SWEEPS = ("convergence_cutoff", "convergence_kpoint")
@@ -259,7 +261,9 @@ def test_removing_a_running_job_cancels_it_first_and_says_so(
     remove(scene, [0], "Delete", monkeypatch)
 
     assert asked.confirmations
-    said = " ".join(f"{c['text']} {c['detail']}" for c in asked.confirmations).casefold()
+    said = " ".join(
+        f"{c['text']} {c['detail']} {c['detailed_text']}" for c in asked.confirmations
+    ).casefold()
     assert "cancel" in said, f"the confirmation does not say the job will be cancelled: {said!r}"
     # Asked for while the job's record and its folder are both still there.
     assert scene.cancelled == [(job.id, True, True)]
@@ -298,7 +302,7 @@ def test_the_status_message_counts_the_rows_removed(window, tmp_path, monkeypatc
 
     remove(scene, [0, 1], "Delete", monkeypatch)
 
-    assert scene.table.rowCount() == rows - 2
+    require(scene.table.rowCount() == rows - 2, f"{name}: the rows were not removed")
     message = status_message(scene)
     assert re.search(r"remov|dismiss", message, re.IGNORECASE), f"no removal message: {message!r}"
     assert set(re.findall(r"\d+", message)) == {"2"}, message
@@ -332,7 +336,7 @@ def test_focus_is_on_the_table_after_a_removal(window, tmp_path, monkeypatch, na
 
     remove(scene, [0], via, monkeypatch)
 
-    assert scene.table.rowCount() == rows - 1
+    require(scene.table.rowCount() == rows - 1, f"{name}: the row was not removed")
     focus = QApplication.focusWidget()
     assert focus is scene.table or scene.table.isAncestorOf(focus), _describe_focus(focus)
 
@@ -371,7 +375,7 @@ def test_the_keyboard_opens_the_row_menu_for_the_current_row(
     else:
         press_on_table(scene, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
 
-    assert FakeMenu.instances, f"{key} opened no menu"
+    assert [menu for menu in FakeMenu.instances if menu.shown], f"{key} showed no menu"
     assert selected_table_rows(scene.table) == (1,)
 
 
@@ -407,10 +411,12 @@ def test_cancel_from_the_menu_asks_before_anything_changes(
     scene = _open(window, tmp_path, monkeypatch, name, "running", "failed")
     asked = answer_questions(scene, monkeypatch, confirm=False)
     install_fake_menus(monkeypatch)
-    select_rows(scene, [0])
+    (running,) = scene.rows_with("running")
+    select_rows(scene, [running])
     before = snapshot(scene)
 
-    menu = right_click(scene, 0)
+    menu = right_click(scene, running)
+    require(menu is not None, f"{name}: no row menu")
     action = menu_action(menu, CANCEL_ACTION_TEXT)
     assert action is not None and action.enabled, menu.texts()
     action.triggered.emit()
@@ -446,7 +452,7 @@ def test_run_buttons_are_disabled_with_a_reason_when_no_row_can_run(
             for button in scene.view.findChildren(QPushButton)
             if button.isVisible() and button.text().startswith("Run ")
         ]
-        assert buttons
+        require(buttons, f"{name} shows no run button")
         assert [(b.text(), b.isEnabled(), bool(b.toolTip())) for b in buttons] == [
             (b.text(), False, True) for b in buttons
         ]
@@ -463,12 +469,13 @@ def test_run_menu_entries_are_disabled_with_a_reason_when_no_row_can_run(
     select_rows(scene, [0])
 
     menu = right_click(scene, 0)
+    require(menu is not None, f"{name}: no row menu")
 
     texts = (
         ("Resubmit…",) if entry.is_dashboard else (RUN_LOCAL_ACTION_TEXT, RUN_CLUSTER_ACTION_TEXT)
     )
     entries = {text: menu_action(menu, text) for text in texts}
-    assert all(action is not None for action in entries.values()), menu.texts()
+    require(all(action is not None for action in entries.values()), menu.texts())
     assert {text: (a.enabled, bool(a.tooltip)) for text, a in entries.items()} == {
         text: (False, True) for text in texts
     }
@@ -487,13 +494,13 @@ def test_a_selection_of_only_blank_rows_runs_nothing_and_says_why(
 
     if via == "button":
         button = page_button(scene, RUN_SELECTED_LOCAL_TEXT)
-        assert button is not None, f"{name} has no {RUN_SELECTED_LOCAL_TEXT}"
         click(button)
     else:
         install_fake_menus(monkeypatch)
         menu = right_click(scene, 0)
+        require(menu is not None, f"{name}: no row menu")
         action = menu_action(menu, RUN_LOCAL_ACTION_TEXT)
-        assert action is not None, menu.texts()
+        require(action is not None, menu.texts())
         if not action.enabled:
             assert action.tooltip, "Run Local is disabled with no reason"
             return
@@ -527,7 +534,7 @@ def test_configure_selected_opens_the_selection(window, tmp_path, monkeypatch, n
     entry = JOB_TABLES[name]
     scene = _open(window, tmp_path, monkeypatch, name, *([READY] * (entry.fixed_rows or 3)))
     opened = answer_parameter_dialogs(monkeypatch)
-    chosen = [0, 1] if scene.table.rowCount() > 2 else [0]
+    chosen = [0, 1] if scene.table.rowCount() >= 2 else [0]
     select_rows(scene, chosen)
 
     click(page_button(scene, *CONFIGURE_SELECTED_TEXTS))
@@ -557,13 +564,10 @@ def test_a_completed_rows_dialog_is_read_only(window, tmp_path, monkeypatch, nam
 
 @pytest.mark.parametrize("name", cases("accessible_names"))
 def test_every_control_of_the_table_area_has_a_name(window, tmp_path, monkeypatch, name) -> None:
-    from tests.app.test_accessible_names import _address, _counted_controls, _describe, _is_unnamed
-
     scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
     area = window._job_tray.dock if scene.entry.is_dashboard else scene.view
-    buddies = {_address(label.buddy()) for label in window.findChildren(QLabel) if label.buddy()}
 
-    assert [_describe(w) for w in _counted_controls(area) if _is_unnamed(w, buddies)] == []
+    assert unnamed_controls(area, buddy_addresses(window)) == []
 
 
 # ------------------------------------------------------------------- the registry
@@ -576,8 +580,6 @@ def _tables_with_a_row_menu(window) -> list[tuple[str, int]]:
     name``; two views of one name are both listed.
     """
 
-    from tests.app.test_accessible_names import _address
-
     found: list[tuple[str, int]] = []
     routes = [row.route for row in window._project_navigator.rows() if row.route]
     assert len(routes) > 10, routes
@@ -587,17 +589,15 @@ def _tables_with_a_row_menu(window) -> list[tuple[str, int]]:
         page = window._main_stack.currentWidget()
         for view in page.findChildren(QAbstractItemView):
             if view.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu:
-                found.append((f"{route}:{view.accessibleName()}", _address(view)))
-    found.append(("job_dashboard", _address(window._job_dashboard.table)))
+                found.append((f"{route}:{view.accessibleName()}", address(view)))
+    found.append(("job_dashboard", address(window._job_dashboard.table)))
     return found
 
 
 def test_every_job_table_is_registered(window, tmp_path, monkeypatch) -> None:
-    from tests.app.test_accessible_names import _address
-
     scene = _open(window, tmp_path, monkeypatch, "pristine_relaxation", READY)
     found = _tables_with_a_row_menu(scene.window)
-    registered = {_address(entry.table(scene.window)): name for name, entry in JOB_TABLES.items()}
+    registered = {address(entry.table(scene.window)): name for name, entry in JOB_TABLES.items()}
     seen = {address for _name, address in found}
 
     unregistered = sorted(
