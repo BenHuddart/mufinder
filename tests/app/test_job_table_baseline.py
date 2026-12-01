@@ -91,7 +91,6 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
     ("every_question_before_any_change", "uep"): UEP_REMOVAL,
     ("status_uses_word_of_button", "uep"): "83: UEP removal shows no status message",
     ("status_counts_rows_removed", "uep"): "83: UEP removal shows no status message",
-    ("accessible_names", "job_dashboard"): "86: the dashboard's jobs table has no accessible name",
 }
 
 # Tables with a row menu that are not job tables, with the reason.

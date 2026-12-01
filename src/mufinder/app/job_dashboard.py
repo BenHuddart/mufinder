@@ -285,6 +285,8 @@ class JobDashboard(QWidget):
         self.runtime_timer.timeout.connect(self.refresh_runtime_cells)
 
         self.table = RowControlsTable(0, 7)
+        # Named, as every table is, after the title of what holds it: the tray.
+        self.table.setAccessibleName("Job Dashboard")
         self.table.setHorizontalHeaderLabels(
             ["Job", "Stage", "Status", "Where", "Runtime", "Cores", "Action"]
         )

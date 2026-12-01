@@ -343,7 +343,15 @@ defined by two of these modules, and a pinned count may only fall.
        rows are editable, every other status locks the row), and energies and
        numbers in a results table (``format_energy_mev``, ``NO_VALUE_TEXT``,
        ``format_table_number``, ``format_vector_components``: rounding noise
-       and ``-0`` show as ``0``).
+       and ``-0`` show as ``0``). It is the only home of a job table's
+       wiring: a page builds the table with ``create_workflow_table`` and
+       wires it through ``wire_job_table`` or, for a source table,
+       ``bind_row_context_menu`` and ``SelectionFeedback``, and opens no menu
+       on a table, reads no menu key and sets no run button's state itself. The
+       Job Dashboard keeps its own menu and table, sharing
+       ``asks_for_context_menu``, ``KEYBOARD_MENU_ECHO`` and the run rule; the
+       harness names it, each menu that is not on a job table and each run
+       button that runs no job table's rows in ``JOB_TABLE_WIRING_EXCEPTIONS``.
    * - ``mufinder.app.export_dialogs``
      - Exporting a file from a results view: the save dialog with a suggested
        name and per-format filters that guarantees an offered extension

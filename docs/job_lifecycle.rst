@@ -890,7 +890,7 @@ Dashboard
 ~~~~~~~~~
 
 The Job Dashboard (``mufinder.app.job_dashboard.JobDashboard``) lists ``active`` and ``ended`` jobs without a
-``dismissed_at`` stamp. With ``Show dismissed`` ticked (above the table, not
+``dismissed_at`` stamp, in a table whose accessible name is ``Job Dashboard``. With ``Show dismissed`` ticked (above the table, not
 saved, unticked whenever a project opens) it lists the dismissed ones too, with a greyed label whose tooltip says
 when the job was dismissed. The ``Status`` cell shows the status word, with the
 reason for a failed or stopped job (``failed · SCF did not converge``,
