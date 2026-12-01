@@ -1074,7 +1074,7 @@ The main window resolves a widget's ``cancel_requested`` and
 ``inspect_failed_requested`` keys through the workflow's
 ``WorkflowJobController.jobs_for_keys`` and hands the jobs to
 ``JobsController``. Removing a row emits no ``cancel_requested``: on the
-convergence and relaxation pages the row-removal procedure
+convergence, relaxation and Energy Barriers pages the row-removal procedure
 (``WorkflowJobController.remove_keys``) cancels the row's queued or running
 jobs only once every question about the removal is answered and it is going
 ahead, before the jobs' records and files go. Muon relaxation binds the menu once per charge-state table.

@@ -2888,7 +2888,7 @@ def test_main_window_removes_energy_barrier_generated_path(qapp, tmp_path: Path)
 
     assert definition is not None
 
-    window._energy_barriers_controller.remove_paths([candidate.key])
+    window._energy_barriers_controller.remove_keys([candidate.key])
 
     assert candidate.key not in {
         str(source.get("key", "")).strip()

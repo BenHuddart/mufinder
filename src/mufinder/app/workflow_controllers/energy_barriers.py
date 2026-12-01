@@ -6,8 +6,11 @@ whose endpoints are those sites.
 
 - **Paths.** :meth:`EnergyBarriersController.generate_paths` enumerates the
   distinct paths between the selected endpoints into the Energy Barriers form
-  state; :meth:`EnergyBarriersController.remove_rows` drops paths from the form
-  state and from every definition.
+  state. Paths are removed with their jobs through the base's row-removal
+  procedure (``remove_keys``), for which the controller supplies the hooks:
+  :meth:`EnergyBarriersController.removal_items` and
+  :meth:`EnergyBarriersController.drop_removed_rows`, which drops paths from the
+  form state and from every definition (:meth:`EnergyBarriersController.remove_rows`).
 - **Source-key provenance.** Jobs are keyed by their *path source key*.
   :meth:`EnergyBarriersController.materialize` writes ``job_ids_by_label`` keyed by
   source key and stamps each expanded spec with ``provenance={"source_key": key}``.
@@ -54,13 +57,12 @@ from mufinder.castep_io.ts_parser import (
 from mufinder.castep_io.types import AtomicPosition, PositionBlock, ValueWithUnit
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result, Structure
-from mufinder.domain.text import plural
 from mufinder.services.definition_mappings import (
     remove_generated_sources,
     remove_source_keys_from_definition,
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
-from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
+from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.muon_sites_summary import (
     ENERGY_BARRIERS_SCOPE,
@@ -153,6 +155,7 @@ from mufinder.app.workflow_controllers.base import (
     confirm_active_host,
     dedupe_jobs,
 )
+from mufinder.app.workflow_controllers.labelled_rows import removed_row_keys
 from mufinder.app.workflow_dialogs import (
     NudgedElasticBandConfigDialog,
     SourceConfigureRequest,
@@ -213,11 +216,9 @@ class EnergyBarriersDeps:
     """The window-side handles the energy-barriers controller needs.
 
     The host-mismatch handlers ask whether to switch the active host (shared with
-    every host-guarded workflow), ``show_warning`` reports a rejected input,
-    ``dialog_parent`` parents the NEB dialog, ``clean_up_removed_jobs`` asks what to
-    do with a removed job's files (shared with every workflow that removes rows) and
-    ``paths_removed`` refreshes the pages that list jobs. Everything else the
-    controller reads from the shared
+    every host-guarded workflow), ``show_warning`` reports a rejected input and
+    ``dialog_parent`` parents the NEB dialog. Everything else the controller
+    reads from the shared
     :class:`~mufinder.app.workflow_controllers.base.WorkflowControllerContext`
     or the service layer.
     """
@@ -226,9 +227,6 @@ class EnergyBarriersDeps:
     handle_site_host_mismatch: Callable[[object], bool]
     show_warning: Callable[[str, str], None]
     dialog_parent: Callable[[], QWidget | None]
-    clean_up_removed_jobs: Callable[..., JobCleanupOutcome]
-    report_cleanup_outcome: Callable[[str, JobCleanupOutcome], None]
-    paths_removed: Callable[[], None]
 
 
 @dataclass(frozen=True)
@@ -253,6 +251,8 @@ class EnergyBarriersController(WorkflowJobController):
     no_ready_message = (
         "Only NEB paths that are ready, failed, stopped or cancelled can be submitted."
     )
+    row_noun = "path"
+    removed_entry_noun = ("energy-barrier path", "energy-barrier paths")
 
     def __init__(
         self,
@@ -775,8 +775,8 @@ class EnergyBarriersController(WorkflowJobController):
 
         Unlike the row-table workflows, paths live in the form state and in the
         legacy transition-state-search definitions as well as the NEB ones (see
-        :meth:`path_definitions`). Job-file cleanup comes first, in
-        :meth:`remove_paths`.
+        :meth:`path_definitions`). Their jobs and files are dealt with first, by
+        :meth:`remove_keys`.
         """
 
         document = self._context.document()
@@ -790,46 +790,56 @@ class EnergyBarriersController(WorkflowJobController):
             if self.remove_labels_from_definition(definition, keys)
         )
 
-    def remove_paths(self, keys: Iterable[object]) -> None:
-        """Remove the paths ``keys`` name with their jobs, asking what to do with job files.
+    # --- path removal: the hooks of the base's ``remove_keys`` ---
 
-        Answering Cancel keeps the path.
+    def removal_items(self, keys: Sequence[object]) -> list[JobCleanupItem]:
+        """Return one item per job each path of ``keys`` is bound to, in the order given.
+
+        A path's jobs are those :meth:`jobs_for_removed_sources` finds for its
+        key; a job two paths share goes with the first. A path with no job has
+        one item with no jobs. Each item is named by the path's hop, as its row
+        shows it, and its moved files go under the binding definition's output
+        folder.
         """
 
-        document = self._context.document()
-        removed = {str(key).strip() for key in keys if str(key).strip()}
-        if document is None or not removed:
-            return
-        plan = [
-            self._context.job_file_cleanup.plan_item(
-                [job],
-                archive_root=(
-                    self._context.definition_output_directory(definition)
-                    if definition is not None
-                    else None
-                ),
-            )
-            for definition, job in self.jobs_for_removed_sources(removed)
-        ]
-
-        def describe(item: JobCleanupItem) -> str:
-            return f"Energy-barrier job '{item.label}' has associated files.\n\n{item.directory}"
-
-        outcome = self._deps.clean_up_removed_jobs(
-            plan,
-            title="Remove energy-barrier path with files",
-            describe=describe,
-            keep_text="or Cancel to keep the generated path.",
+        cleanup = self._context.job_file_cleanup
+        names = (
+            {row.key: row.hop for row in self._path_rows()}
+            if self._context.document() is not None
+            else {}
         )
-        if not outcome.completed:
-            self.refresh_view()
-            return
-        self.remove_rows(removed)
-        self.refresh_view()
-        self._deps.paths_removed()
-        self._deps.report_cleanup_outcome(
-            f"Removed {plural(len(removed), 'energy-barrier path')}", outcome
-        )
+        items: list[JobCleanupItem] = []
+        seen: set[UUID] = set()
+        for raw_key in keys:
+            key = str(raw_key)
+            label = names.get(key, key)
+            bound = [
+                (definition, job)
+                for definition, job in self.jobs_for_removed_sources([key])
+                if job.id not in seen
+            ]
+            seen.update(job.id for _definition, job in bound)
+            if not bound:
+                items.append(JobCleanupItem(label=label, key=key))
+            for definition, job in bound:
+                items.append(
+                    cleanup.plan_item(
+                        [job],
+                        label=label,
+                        key=key,
+                        archive_root=(
+                            self._context.definition_output_directory(definition)
+                            if definition is not None
+                            else None
+                        ),
+                    )
+                )
+        return items
+
+    def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
+        """Drop the paths ``removed`` from the form state and every definition, then save."""
+
+        self.remove_rows(removed_row_keys(removed))
         self._context.persist_ui_state(
             failure_message="Energy Barriers paths were removed, but autosave failed."
         )

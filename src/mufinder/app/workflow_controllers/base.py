@@ -1070,6 +1070,18 @@ class WorkflowJobController:
 
         raise NotImplementedError
 
+    def cancelled_job_count(self, keys: Sequence[object]) -> int:
+        """Return how many queued or running jobs removing the rows of ``keys`` cancels.
+
+        For the page's confirmation: the jobs of the rows' :meth:`removal_items`
+        that are queued or running, each once, whether or not a row shows it.
+        These are the jobs :meth:`remove_keys` cancels.
+        """
+
+        return sum(
+            job.status == JobStatus.ACTIVE for item in self.removal_items(keys) for job in item.jobs
+        )
+
     def removed_row_name(self, item: JobCleanupItem) -> str:
         """Return how the file question and the failure warning name ``item``'s row.
 

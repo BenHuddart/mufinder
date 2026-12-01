@@ -51,17 +51,20 @@ from mufinder.app.theme import (
     style_section_subtitle,
     style_section_title,
 )
-from mufinder.app.workflow_row_widget import SourceTableWidget
+from mufinder.app.selection_snapshot import focus_table_after_removal
+from mufinder.app.workflow_row_widget import (
+    RowRemover,
+    SourceTableWidget,
+    confirm_removal_with_jobs,
+)
 from mufinder.app.workflow_table_utils import (
     NO_VALUE_TEXT,
     REMOVE_SELECTED_TEXT,
     SelectionFeedback,
     bind_delete_shortcuts,
-    confirm_row_removal,
     create_workflow_table,
     fit_table_height_to_rows,
     format_energy_mev,
-    workflow_row_has_submitted_job,
 )
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import Structure
@@ -597,7 +600,6 @@ class EnergyBarriersWidget(SourceTableWidget):
     show_every_site_toggled = Signal(bool)
     open_muon_sites_requested = Signal()
     generate_paths_requested = Signal(str, str, str)
-    remove_sources_requested = Signal(list)
     cancel_requested = Signal(object)
     inspect_failed_requested = Signal(object)
     configure_result_requested = Signal(object)
@@ -630,6 +632,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_provenance: Callable[[], ExportProvenance] = ExportProvenance
         self._preview_index = 0
         self._preview_reset_pending = True
+        #: Removes paths with their jobs (:meth:`set_row_remover`).
+        self._row_remover: RowRemover | None = None
         self._preview_viewer: AtomicStructureViewer | None = None
         self._viewer_popout_window: _ViewerPopoutWindow | None = None
         self._viewer_popout_placeholder: QWidget | None = None
@@ -1115,23 +1119,39 @@ class EnergyBarriersWidget(SourceTableWidget):
             reactant_key, product_key, self._max_path_length_input.text().strip()
         )
 
+    def set_row_remover(self, remover: RowRemover) -> None:
+        """Remove paths through ``remover`` (the controller's ``remove_keys``).
+
+        A confirmed removal's paths stay listed and their keys, in table order,
+        go to ``remover.remove_keys``, which redraws the table once paths went;
+        a removal cancelled at a question leaves the table untouched. The
+        confirmation says how many jobs the removal cancels
+        (``remover.cancelled_job_count``).
+        """
+
+        self._row_remover = remover
+
     def _delete_selected_sources(self) -> None:
+        """Remove the selected paths after confirming, then put the focus on the table."""
+
+        remover = self._row_remover
         keys = self.selected_source_keys()
-        if not keys:
+        if remover is None or not keys:
             return
-        selected_rows = sorted({index.row() for index in self._sources_table.selectedIndexes()})
-        submitted = sum(
-            1
-            for row in selected_rows
-            if workflow_row_has_submitted_job(self._source_row_status(row))
-        )
-        if not confirm_row_removal(
-            self, len(keys), noun=("path", "paths"), submitted_count=submitted
+        table = self._sources_table
+        selected_rows = sorted({index.row() for index in table.selectedIndexes()})
+        if not confirm_removal_with_jobs(
+            self,
+            len(keys),
+            [self._source_row_status(row) for row in selected_rows],
+            remover.cancelled_job_count(keys),
+            noun=("path", "paths"),
         ):
             return
-        removed = set(keys)
-        self.set_sources([row for row in self._source_rows if row.key not in removed])
-        self.remove_sources_requested.emit(keys)
+        rows_before = table.rowCount()
+        remover.remove_keys(keys)
+        if table.rowCount() < rows_before:
+            focus_table_after_removal(table, selected_rows[0])
 
     def _step_preview(self, delta: int) -> None:
         if self._preview_rows:

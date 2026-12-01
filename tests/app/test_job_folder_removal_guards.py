@@ -884,7 +884,7 @@ class TestEnergyBarrierRoute:
         )
         before = _tree(project.files)
 
-        controller.remove_paths(["path"])
+        controller.remove_keys(["path"])
 
         assert _tree(project.files) == before
         assert job.id not in project.document.jobs
