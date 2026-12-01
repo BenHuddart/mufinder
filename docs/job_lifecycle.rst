@@ -1052,7 +1052,7 @@ menu comes from ``mufinder.app.workflow_table_utils``:
   row button in it, or a context-menu event the platform raises from the
   keyboard, open the same menu, once per key, for the row of the focused row
   button, else the current row, else the first selected row. A text field in a
-  cell keeps the keys for its own menu.
+  cell keeps the Menu key for its own menu.
 
 The main window resolves a widget's ``cancel_requested`` and
 ``inspect_failed_requested`` keys through the workflow's

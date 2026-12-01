@@ -1165,7 +1165,7 @@ def test_the_menu_keys_on_a_row_button_open_the_menu_for_its_row(page, monkeypat
     assert selected_table_rows(table) == (2,)
 
 
-def test_a_text_field_in_a_cell_keeps_the_menu_key(page, monkeypatch) -> None:
+def test_a_text_field_in_a_cell_keeps_the_menu_key_but_not_shift_f10(page, monkeypatch) -> None:
     from PySide6.QtWidgets import QLineEdit
 
     table = page.add_table("First")
@@ -1177,8 +1177,12 @@ def test_a_text_field_in_a_cell_keeps_the_menu_key(page, monkeypatch) -> None:
     assert focus_widget(editor)
 
     press_key(Qt.Key.Key_Menu)
-
     assert fake_menu.instances == []
+
+    # A text field has no Shift+F10 of its own: the row menu opens for its row.
+    press_key(Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+    assert [menu.shown for menu in fake_menu.instances] == [True]
+    assert selected_table_rows(table) == (1,)
 
 
 def test_a_keyboard_context_menu_event_opens_the_row_menu_once(page, monkeypatch) -> None:
@@ -1270,6 +1274,34 @@ def test_with_no_current_row_the_keyboard_menu_is_about_the_selection(page, monk
     assert [menu.shown for menu in fake_menu.instances] == [True]
     fake_menu.instances[0].action("Run").triggered.emit()
     assert page.menu_keys == [["row1", "row2"]]
+
+
+def test_the_keyboard_menu_skips_a_hidden_current_row(page, monkeypatch) -> None:
+    table = page.add_table("First")
+    page.wire(table)
+    fake_menu = install_fake_menu(monkeypatch)
+    _focus_table(page, table, selected=[0, 2], current=1)
+    table.setRowHidden(1, True)
+    table.setColumnHidden(0, True)
+
+    press_key(Qt.Key.Key_Menu)
+
+    fake_menu.instances[0].action("Run").triggered.emit()
+    assert page.menu_keys == [["row0", "row2"]]
+
+
+def test_a_keyboard_request_with_nothing_connected_is_left_alone(page) -> None:
+    from PySide6.QtCore import QObject
+
+    table = page.add_table("First")
+    connection = bind_row_context_menu(table, key_for_row=lambda row: row, actions=())
+    # The menu removed through its connection, as bind_row_context_menu says.
+    QObject.disconnect(connection)
+    open_and_take_focus(page.widget)
+    select_table_rows(table, [0], current=0)
+
+    keyboard_menu = table.findChild(workflow_table_utils.KeyboardRowMenu)
+    assert not keyboard_menu.eventFilter(table, _keyboard_menu_event(table))
 
 
 def test_a_keyboard_request_on_an_empty_table_is_left_alone(page, monkeypatch) -> None:

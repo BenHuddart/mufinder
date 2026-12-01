@@ -15,6 +15,7 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QSize,
+    SIGNAL,
     Qt,
     QTimer,
 )
@@ -789,6 +790,7 @@ def open_row_context_menu(
     for action in actions:
         add_row_menu_action(menu, keys=keys, action=action, rows=selected_rows)
     menu.exec(table.viewport().mapToGlobal(position))
+    menu.deleteLater()
     return menu
 
 
@@ -855,15 +857,16 @@ class KeyboardRowMenu(QObject):
     control in it, and a context-menu event raised from the keyboard that
     reaches the table, ask for the table's custom context menu
     (``customContextMenuRequested``). The menu is about the row of the focused
-    row control, else the current row, else the first selected row. A text
-    field in a cell keeps the keys for its own menu.
+    row control, else the current row, else the first selected row (hidden rows
+    skipped). A text field in a cell keeps the Menu key for its own menu.
 
     The request is consumed, so the platform raises no second menu from the
     same key: a keyboard context-menu event that follows a handled key press
     before the event loop turns, or arrives while the menu is open, is
     ignored. Nothing happens while the table's context-menu policy is not
-    ``CustomContextMenu``, as after :meth:`JobTableWiring.unwire`, or when
-    there is no row to open the menu on.
+    ``CustomContextMenu``, as after :meth:`JobTableWiring.unwire`, when
+    nothing is connected to the request, or when there is no row to open the
+    menu on.
     """
 
     OBJECT_NAME = "keyboardRowMenu"
@@ -902,7 +905,11 @@ class KeyboardRowMenu(QObject):
         if table.contextMenuPolicy() != Qt.ContextMenuPolicy.CustomContextMenu:
             return False
         key_press = event.type() == QEvent.Type.KeyPress
-        if key_press and isinstance(QApplication.focusWidget(), _TEXT_INPUTS):
+        if (
+            key_press
+            and event.key() == Qt.Key.Key_Menu
+            and isinstance(QApplication.focusWidget(), _TEXT_INPUTS)
+        ):
             return False
         if self._busy:
             return True
@@ -923,16 +930,23 @@ class KeyboardRowMenu(QObject):
         """Ask for the menu at the row it is about; False when there is none."""
 
         table = self._table
-        row = self._focused_cell_row()
-        if row < 0:
-            row = table.currentRow()
-        if row < 0:
-            row = next(iter(selected_table_rows(table)), -1)
-        if row < 0:
+        if table.receivers(SIGNAL("customContextMenuRequested(QPoint)")) == 0:
             return False
+        shown = [
+            row
+            for row in (
+                self._focused_cell_row(),
+                table.currentRow(),
+                *selected_table_rows(table),
+            )
+            if row >= 0 and not table.isRowHidden(row)
+        ]
+        if not shown:
+            return False
+        row = shown[0]
         column = table.currentColumn()
         if column < 0 or table.isColumnHidden(column):
-            column = 0
+            column = next((c for c in range(table.columnCount()) if not table.isColumnHidden(c)), 0)
         table.scrollTo(table.model().index(row, column))
         position = QPoint(
             max(table.columnViewportPosition(column), 0),
