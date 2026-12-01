@@ -31,6 +31,10 @@ To submit jobs from a workflow page:
    Running a row whose job ended may first ask, once for all of them, whether
    to continue from the previous run or start again (see
    :ref:`resubmit-continue-or-start-again`); ``Cancel`` there submits nothing.
+   The buttons are disabled when no row they would submit is ready, and their
+   tooltip says why, naming the rows' statuses (``Every selected row is
+   running or completed.``) or a page's own reason, such as an invalid sweep
+   value.
 4. Fill in the submission dialog (see `Local submission`_ and
    `Cluster submission`_) and click ``OK``.
 
@@ -47,6 +51,10 @@ current row (with focus on a row's button, for that row), selecting it first
 when it is outside the selection. A row
 whose job ended is run again with ``Run Local`` or ``Run on Cluster``, edited
 with ``Configure…`` and removed with ``Remove``, as any other row.
+``Run Local`` and ``Run on Cluster`` follow the run buttons' rule for the
+selected rows: disabled, with the same reason as their tooltip, when none of
+them can run. The Job Dashboard's ``Resubmit…`` says why in the same way when
+no selected job can run again.
 
 The last two entries reach a job's files on disk, whatever its status, and
 work for completed jobs, which the Job Dashboard does not list:

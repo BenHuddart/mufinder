@@ -47,6 +47,8 @@ class FakeMenu:
     """Records the actions added to it; ``exec`` does nothing."""
 
     instances: list["FakeMenu"] = []
+    #: Whether the menu shows its actions' tooltips (``setToolTipsVisible``).
+    tooltips_visible = False
 
     def __init__(self, *_args, **_kwargs) -> None:
         self.actions: list[FakeAction] = []
@@ -68,8 +70,8 @@ class FakeMenu:
         self.separators_before.append(len(self.actions))
         return None
 
-    def setToolTipsVisible(self, _visible: bool) -> None:
-        return None
+    def setToolTipsVisible(self, visible: bool) -> None:
+        self.tooltips_visible = visible
 
     def deleteLater(self) -> None:
         return None

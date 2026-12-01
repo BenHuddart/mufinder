@@ -200,6 +200,7 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
             self._sources_table,
             run_local_button=self._submit_local_button,
             run_cluster_button=self._submit_cluster_button,
+            status_for_row=self._source_row_status,
         )
         layout.addWidget(self._sources_table, 1)
 

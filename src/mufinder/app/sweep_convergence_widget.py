@@ -1120,6 +1120,16 @@ class SweepConvergenceWidget(QWidget):
             confirm_parent=self,
             run_blocked_reason=self._run_blocked_reason,
         )
+
+        def on_this_tab(judge: Callable[[Any], Any]) -> Callable[[Any], Any]:
+            # The run buttons judge this table's rows even while row code is
+            # working on another tab.
+            def judged(arg: Any) -> Any:
+                with self._on_tab(tab):
+                    return judge(arg)
+
+            return judged
+
         tab.wiring = wire_job_table(
             table,
             key_for_row=lambda row: self._key_at_row(row, strict=False),
@@ -1131,6 +1141,8 @@ class SweepConvergenceWidget(QWidget):
             on_selection_changed=lambda bound=tab: (
                 self._refresh_batch_button_state() if bound is self._tab() else None
             ),
+            status_for_row=on_this_tab(self._row_status),
+            run_blocked_reason=on_this_tab(self._run_blocked_reason),
             is_active=lambda: self._sweep_tabs.on_show(table),
             selection_changed_first=True,
         )
@@ -1346,10 +1358,13 @@ class SweepConvergenceWidget(QWidget):
         """Return the keys the run buttons act on: the selection, else every row.
 
         The buttons read "Run Selected ..." or "Run All ..." to match, so what
-        they run is always stated on the button.
+        they run is always stated on the button. A selection of rows with no
+        valid value gives no keys, never every row's.
         """
 
-        return self._selected_keys() or self._collect_keys(strict=False)
+        if self._selected_rows():
+            return self._selected_keys()
+        return self._collect_keys(strict=False)
 
     def _row_status(self, row: int) -> str:
         return workflow_row_status_text(self._table, row, self._STATUS_COLUMN)
@@ -2167,7 +2182,9 @@ class SweepConvergenceWidget(QWidget):
             return
         selected = tuple(dict.fromkeys(self._selected_or_all_keys()))
         if not selected:
-            QMessageBox.information(self, *self._NO_SELECTION_MESSAGE)
+            # build_config found a valid value, so the selection holds only
+            # rows whose value is blank or invalid.
+            QMessageBox.warning(self, *self._INVALID_KEYS_MESSAGE)
             return
         self.configure_requested.emit(config)
         signal.emit(list(selected))

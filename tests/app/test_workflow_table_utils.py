@@ -709,6 +709,35 @@ def test_a_run_blocked_reason_disables_both_run_entries_for_the_rows_run_would_a
     ]
 
 
+@pytest.mark.parametrize(
+    ("statuses", "reason"),
+    [
+        (["running"], "The selected row is running."),
+        (["completed"], "The selected row is completed."),
+        (["completed", "retrieving"], "Every selected row is retrieving or completed."),
+        (
+            ["completed", "running", "submitting", "queued"],
+            "Every selected row is submitting, queued, running or completed.",
+        ),
+    ],
+)
+def test_disabled_run_entries_say_why_no_selected_row_can_run(
+    qapp, monkeypatch, statuses, reason
+) -> None:
+    table = _status_table(qapp, statuses)
+    _bind_standard_menu(table, [])
+    install_fake_menu(monkeypatch)
+    table.selectAll()
+
+    menu = open_row_menu(table)
+
+    assert [(a.text, a.enabled, a.tooltip) for a in menu.actions[:2]] == [
+        ("Run Local", False, reason),
+        ("Run on Cluster", False, reason),
+    ]
+    assert menu.tooltips_visible
+
+
 def test_standard_row_menu_offers_actions_for_the_eligible_rows_of_a_mixed_selection(
     qapp, monkeypatch, confirmed_destructive_actions
 ) -> None:
@@ -821,6 +850,7 @@ def test_selection_feedback_tracks_count_hint_run_labels_and_buttons(qapp) -> No
         run_local_button=widgets["local"],
         run_cluster_button=widgets["cluster"],
         selection_buttons=(widgets["remove"],),
+        status_for_row=lambda _row: "",
     )
 
     assert widgets["count"].text() == ""
@@ -843,9 +873,100 @@ def test_selection_feedback_tracks_count_hint_run_labels_and_buttons(qapp) -> No
     assert widgets["hint"].text() == "2 rows"
 
     table.setRowCount(0)
+    # The run buttons follow a change to the rows once the event loop runs.
+    QApplication.processEvents()
     assert widgets["count"].text() == ""
     assert not widgets["local"].isEnabled()
     assert not widgets["cluster"].isEnabled()
+    assert widgets["local"].toolTip() == "There are no rows to run."
+
+
+def _run_buttons(widgets) -> list[tuple[str, bool, str]]:
+    return [
+        (button.text(), button.isEnabled(), button.toolTip())
+        for button in (widgets["local"], widgets["cluster"])
+    ]
+
+
+def _status_feedback(qapp, statuses: list[str], **options):
+    table = _status_table(qapp, statuses)
+    _unused, widgets = _feedback_table(qapp, 0)
+    workflow_table_utils.SelectionFeedback(
+        table,
+        run_local_button=widgets["local"],
+        run_cluster_button=widgets["cluster"],
+        status_for_row=lambda row: workflow_row_status_text(table, row, 1),
+        **options,
+    )
+    return table, widgets
+
+
+def test_run_buttons_are_disabled_with_the_reason_while_no_row_they_act_on_can_run(qapp) -> None:
+    table, widgets = _status_feedback(qapp, ["completed", "running", "failed"])
+
+    # Run All: the failed row runs again.
+    assert _run_buttons(widgets) == [
+        ("Run All Locally", True, ""),
+        ("Run All on Cluster", True, ""),
+    ]
+
+    select_table_rows(table, [0])
+    assert _run_buttons(widgets) == [
+        ("Run Selected Locally", False, "The selected row is completed."),
+        ("Run Selected on Cluster", False, "The selected row is completed."),
+    ]
+
+    select_table_rows(table, [0, 1])
+    reason = "Every selected row is running or completed."
+    assert _run_buttons(widgets) == [
+        ("Run Selected Locally", False, reason),
+        ("Run Selected on Cluster", False, reason),
+    ]
+
+    select_table_rows(table, [1, 2])
+    assert [enabled for _text, enabled, _tip in _run_buttons(widgets)] == [True, True]
+
+    # A status change is judged again without a change of selection, once
+    # the page has finished changing the rows.
+    table.item(2, 1).setText("queued")
+    assert _run_buttons(widgets)[0][1] is True
+    QApplication.processEvents()
+    assert _run_buttons(widgets)[0] == (
+        "Run Selected Locally",
+        False,
+        "Every selected row is queued or running.",
+    )
+    table.clearSelection()
+    assert _run_buttons(widgets)[0] == (
+        "Run All Locally",
+        False,
+        "Every row is queued, running or completed.",
+    )
+
+
+def test_run_buttons_ask_the_pages_own_rule_about_the_rows_that_can_run(qapp) -> None:
+    asked: list[list[int]] = []
+
+    def reason(rows):
+        asked.append(list(rows))
+        return "" if 2 in rows else "Not these."
+
+    table, widgets = _status_feedback(
+        qapp, ["ready", "running", "ready"], run_blocked_reason=reason
+    )
+    assert asked[-1] == [0, 2]
+    assert _run_buttons(widgets)[0] == ("Run All Locally", True, "")
+
+    select_table_rows(table, [0, 1])
+    assert asked[-1] == [0]
+    assert _run_buttons(widgets)[0] == ("Run Selected Locally", False, "Not these.")
+
+
+def test_run_buttons_need_a_status_for_each_row(qapp) -> None:
+    table, widgets = _feedback_table(qapp)
+
+    with pytest.raises(ValueError, match="status_for_row"):
+        workflow_table_utils.SelectionFeedback(table, run_local_button=widgets["local"])
 
 
 def test_selection_feedback_marks_only_propagating_controls_in_a_multi_row_selection(qapp) -> None:
@@ -971,6 +1092,7 @@ class _JobTablePage:
         return table
 
     def wire(self, table: QTableWidget, **options) -> workflow_table_utils.JobTableWiring:
+        options.setdefault("status_for_row", lambda _row: "")
         return workflow_table_utils.wire_job_table(
             table,
             key_for_row=lambda row: table.item(row, 0).text(),
@@ -1095,6 +1217,7 @@ def test_wire_job_table_orders_the_selection_callback_and_the_feedback(
         run_cluster_button=page.cluster,
         selection_buttons=(page.remove,),
         on_selection_changed=lambda: seen.append(page.count.text()),
+        status_for_row=lambda _row: "",
         selection_changed_first=selection_changed_first,
     )
 

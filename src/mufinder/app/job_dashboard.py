@@ -71,6 +71,7 @@ from mufinder.app.workflow_table_utils import (
     SelectionFeedback,
     asks_for_context_menu,
     partial_count_suffix,
+    run_blocked_reason_for_rows,
     select_only_row,
 )
 from mufinder.castep_io.geometry_progress import GeometryProgress
@@ -1076,6 +1077,31 @@ class JobDashboard(QWidget):
             return False
         return job.status in eligible_statuses[kind]
 
+    def resubmit_blocked_reason(self, jobs: Sequence[Job]) -> str:
+        """Return why ``Resubmit…`` applies to none of ``jobs``, which it does not.
+
+        The job tables' run rule (:func:`run_blocked_reason_for_rows`) on the
+        jobs' status words: an active job does not run again. Resubmit runs a
+        job's workflow row, so an ended job it does not apply to was imported
+        or has no row on show (it was removed, or its sweep is not the one on
+        show); that is named after the statuses.
+        """
+
+        def no_row(indexes: Sequence[int]) -> str:
+            if len(jobs) == 1:
+                return "The selected job is imported or has no workflow row on show."
+            if len(indexes) == len(jobs):
+                return "Every selected job is imported or has no workflow row on show."
+            # The others are active: name both, so neither is blamed on the other.
+            return "Every selected job is in progress, imported or has no workflow row on show."
+
+        return run_blocked_reason_for_rows(
+            range(len(jobs)),
+            status_for_row=lambda index: job_status_word(jobs[index]),
+            page_reason=no_row,
+            noun="job",
+        )
+
     def dispatch_action(self, button: SelectionSnapshotPushButton, job_id: UUID, kind: str) -> None:
         """Run a row button's action on the jobs it targets."""
 
@@ -1198,6 +1224,8 @@ class JobDashboard(QWidget):
             eligible_ids = [job.id for job in jobs if self.action_applies(kind, job)]
             action = menu.addAction(text + partial_count_suffix(len(eligible_ids), len(jobs)))
             action.setEnabled(bool(eligible_ids))
+            if kind == "resubmit" and not eligible_ids:
+                action.setToolTip(self.resubmit_blocked_reason(jobs))
             action.triggered.connect(
                 lambda _checked=False, k=kind, ids=eligible_ids: self.run_menu_action(k, ids)
             )

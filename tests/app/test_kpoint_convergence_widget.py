@@ -10,6 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtGui import QAccessible
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -797,6 +798,8 @@ def test_kpoint_widget_submit_actions_configure_then_submit(
     widget.submit_local_requested.connect(lambda payload: local_submits.append(list(payload)))
     widget.submit_cluster_requested.connect(lambda payload: cluster_submits.append(list(payload)))
 
+    # The run buttons follow the added row once the event loop runs.
+    QApplication.processEvents()
     widget._run_local_button.click()
     widget._run_cluster_button.click()
 

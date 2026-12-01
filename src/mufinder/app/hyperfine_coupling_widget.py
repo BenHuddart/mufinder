@@ -218,6 +218,7 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
             count_label=self._selection_count_label,
             run_local_button=self._submit_local_button,
             run_cluster_button=self._submit_cluster_button,
+            status_for_row=self._source_row_status,
         )
         layout.addWidget(sources_group)
 

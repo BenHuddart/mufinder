@@ -2613,6 +2613,58 @@ def test_main_window_dashboard_menu_offers_resubmit_only_for_jobs_with_a_row(
     window.close()
 
 
+@pytest.mark.parametrize(
+    ("statuses", "rows", "reason"),
+    [
+        (["running", "failed"], [0], "The selected job is running."),
+        (["queued", "running"], [0, 1], "Every selected job is queued or running."),
+        (
+            ["failed", "running"],
+            [0],
+            "The selected job is imported or has no workflow row on show.",
+        ),
+        (
+            ["failed", "stopped"],
+            [0, 1],
+            "Every selected job is imported or has no workflow row on show.",
+        ),
+        (
+            ["running", "failed"],
+            [0, 1],
+            "Every selected job is in progress, imported or has no workflow row on show.",
+        ),
+    ],
+)
+def test_main_window_dashboard_menu_says_why_resubmit_applies_to_no_selected_job(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, statuses, rows, reason
+) -> None:
+    window, _jobs = _dashboard_window_with_statuses(tmp_path, "menu_reasons", statuses)
+    monkeypatch.setattr(window._jobs, "can_resubmit", lambda _job: False)
+    _select_dashboard_rows(window, rows)
+
+    menu = open_context_menu(window, monkeypatch, rows[0])
+
+    action = menu.action("Resubmit…")
+    assert (action.enabled, action.tooltip) == (False, reason)
+    assert menu.tooltips_visible
+    window.close()
+
+
+def test_main_window_dashboard_menu_resubmit_has_no_reason_while_it_applies(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, (failed, _running) = _dashboard_window_with_statuses(
+        tmp_path, "menu_no_reason", ["failed", "running"]
+    )
+    monkeypatch.setattr(window._jobs, "can_resubmit", lambda job: job is failed)
+    _select_dashboard_rows(window, [0, 1])
+
+    action = open_context_menu(window, monkeypatch).action("Resubmit… (1 of 2)")
+
+    assert (action.enabled, action.tooltip) == (True, "")
+    window.close()
+
+
 _DASHBOARD_SCALE_ROWS = 300
 
 

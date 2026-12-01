@@ -263,9 +263,10 @@ an ordinary ``ready`` row.
 ``Configure Selected Parameters…`` and the right-click ``Configure…`` open the
 selected rows that hold a valid value of their own and leave out repeats and
 invalid values; when the selection holds nothing else, they say why instead.
-The right-click ``Run Local`` and ``Run on Cluster`` are unavailable when every
-row they would run is invalid or a repeat, and their tooltip says why. With a
-valid row among them they act as the run buttons do.
+The run buttons and the right-click ``Run Local`` and ``Run on Cluster`` are
+unavailable when every row they would run is blank, invalid or a repeat, and
+their tooltip says why. With a valid row among them they act as the run
+buttons do: a selection of a valid and a blank row runs the valid row.
 
 A project saved with a cutoff or grid outside its range reopens with that row
 as it was: still invalid, with its parameters kept. A row whose job is queued,

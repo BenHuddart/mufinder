@@ -104,28 +104,6 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
     ("focus_on_table_after_removal", "energy_barriers"): (
         "72: focus moves to a check box beside the path inspector"
     ),
-    **{
-        ("run_buttons_disabled_with_reason", name): (
-            "84: the run buttons stay enabled, with no reason, while no row can run: they follow "
-            "only whether the table has rows"
-        )
-        for name in WORKFLOW_TABLES
-    },
-    **{
-        ("run_menu_disabled_with_reason", name): (
-            "85: Run Local and Run on Cluster are disabled with no tooltip saying why"
-        )
-        for name in WORKFLOW_TABLES
-    },
-    ("run_menu_disabled_with_reason", "job_dashboard"): (
-        "85: Resubmit… is disabled with no tooltip saying why"
-    ),
-    **{
-        ("blank_rows_run_nothing:button", name): (
-            "64: Run Selected with only a blank row selected runs the other rows"
-        )
-        for name in SWEEPS
-    },
     ("accessible_names", "job_dashboard"): "86: the dashboard's jobs table has no accessible name",
 }
 

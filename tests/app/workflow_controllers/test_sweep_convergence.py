@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 import mufinder.app.main_window as main_window_module
 from mufinder.app.convergence_widget import CutoffRangeDialog
@@ -723,6 +723,8 @@ def _run_all(window: MainWindow, page: SweepPage, monkeypatch: pytest.MonkeyPatc
     )
     monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
     page.view._table.clearSelection()
+    # The run buttons follow a change to the rows once the event loop runs.
+    QApplication.processEvents()
     page.view._run_local_button.click()
     return given
 

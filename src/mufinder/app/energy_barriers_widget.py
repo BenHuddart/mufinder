@@ -750,6 +750,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             count_label=self._selection_count_label,
             run_local_button=self._submit_neb_local_button,
             run_cluster_button=self._submit_neb_cluster_button,
+            status_for_row=self._source_row_status,
             selection_buttons=(self._remove_sources_button,),
         )
         self._cap_path_table_height()
