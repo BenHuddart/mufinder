@@ -20,20 +20,15 @@ have no unnamed control.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from uuid import uuid4
 
 import pytest
-import shiboken6
 from PySide6.QtWidgets import (
     QAbstractButton,
-    QAbstractItemView,
-    QAbstractSpinBox,
     QComboBox,
     QLabel,
     QLineEdit,
     QPushButton,
-    QSlider,
     QWidget,
 )
 
@@ -56,6 +51,7 @@ from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_PAGE_OWNER,
     store_magnetic_field_results,
 )
+from tests.support.accessible_names import buddy_addresses, counted_controls, unnamed_controls
 from tests.support.field_results import field_result
 
 PAGE_ROUTES = (
@@ -80,48 +76,6 @@ PAGE_ROUTES = (
 # Unnamed visible controls each page may still have. Lower an entry when a
 # page's count falls; never raise one, and never add a page.
 UNNAMED_CONTROL_BUDGET: dict[str, int] = {}
-
-_COUNTED_KINDS = (
-    QAbstractButton,
-    QLineEdit,
-    QComboBox,
-    QAbstractSpinBox,
-    QAbstractItemView,
-    QSlider,
-)
-
-
-def _counted_controls(page: QWidget) -> Iterator[QWidget]:
-    for widget in page.findChildren(QWidget):
-        if not isinstance(widget, _COUNTED_KINDS) or not widget.isVisible():
-            continue
-        if isinstance(widget, QLineEdit) and isinstance(
-            widget.parent(), (QComboBox, QAbstractSpinBox)
-        ):
-            continue
-        if type(widget).__name__ == "QHeaderView":
-            continue
-        if type(widget).__name__ == "QAbstractButton" and isinstance(
-            widget.parent(), QAbstractItemView
-        ):
-            continue
-        yield widget
-
-
-def _address(widget: QWidget) -> int:
-    """The C++ object's address: wrapper ids can be reused once a wrapper is collected."""
-
-    return shiboken6.getCppPointer(widget)[0]
-
-
-def _is_unnamed(widget: QWidget, buddies: set[int]) -> bool:
-    text = widget.text().strip() if isinstance(widget, QAbstractButton) else ""
-    return len(text) <= 1 and not widget.accessibleName() and _address(widget) not in buddies
-
-
-def _describe(widget: QWidget) -> str:
-    text = widget.text() if isinstance(widget, QAbstractButton) else ""
-    return f"{type(widget).__name__}(text={text!r}, tooltip={widget.toolTip()[:60]!r})"
 
 
 def _stage_rows(window, document) -> None:
@@ -192,14 +146,7 @@ def _census(window, qapp, routes=PAGE_ROUTES, show_rows=None) -> dict[str, list[
                 show_rows[route](window)
             qapp.processEvents()
             page = window._main_stack.currentWidget()
-            buddies = {
-                _address(label.buddy()) for label in window.findChildren(QLabel) if label.buddy()
-            }
-            unnamed[route] = [
-                _describe(widget)
-                for widget in _counted_controls(page)
-                if _is_unnamed(widget, buddies)
-            ]
+            unnamed[route] = unnamed_controls(page, buddy_addresses(window))
     finally:
         # A shown window with a project asks to save on close; the census
         # changes nothing worth saving.
@@ -243,7 +190,7 @@ def test_nuclear_relaxation_dialog_names_its_fields_and_combos(qapp) -> None:
     dialog.show()
     qapp.processEvents()
     try:
-        assert [_describe(w) for w in _counted_controls(dialog) if _is_unnamed(w, set())] == []
+        assert unnamed_controls(dialog) == []
         names = {
             widget.accessibleName()
             for widget in dialog.findChildren(QWidget)
@@ -270,10 +217,10 @@ def test_the_relaxation_import_dialog_names_every_control(qapp, tmp_path) -> Non
     dialog.show()
     qapp.processEvents()
     try:
-        assert [_describe(w) for w in _counted_controls(dialog) if _is_unnamed(w, set())] == []
+        assert unnamed_controls(dialog) == []
         names = {
             widget.accessibleName()
-            for widget in _counted_controls(dialog)
+            for widget in counted_controls(dialog)
             if isinstance(widget, QAbstractButton)
         }
         assert names == {"Select converged", "Select none", "Cancel", "Import 2 relaxations"}
@@ -393,10 +340,7 @@ def test_every_parameter_dialog_names_every_control(main_window, qapp, name) -> 
     dialog.show()
     qapp.processEvents()
     try:
-        buddies = {
-            _address(label.buddy()) for label in dialog.findChildren(QLabel) if label.buddy()
-        }
-        assert [_describe(w) for w in _counted_controls(dialog) if _is_unnamed(w, buddies)] == []
+        assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
         assert dialog._task_display.accessibleName() == "Task"
         assert dialog._search_input.accessibleName() == "Search"
         if isinstance(dialog, QuantumCorrectionsConfigDialog):
@@ -416,10 +360,10 @@ def test_the_parameter_dialog_census_counts_an_added_parameter_and_the_changes_t
     try:
         assert [
             widget.accessibleName()
-            for widget in _counted_controls(added)
+            for widget in counted_controls(added)
             if widget.accessibleName().startswith("Remove ")
         ] != []
-        assert changed._diff_table in list(_counted_controls(changed))
+        assert changed._diff_table in list(counted_controls(changed))
     finally:
         added.close()
         changed.close()

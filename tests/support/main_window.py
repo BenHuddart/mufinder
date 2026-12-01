@@ -423,8 +423,9 @@ def fake_local_submission(
     from mufinder.castep_setup import CastepSetup
     from mufinder.services.job_execution_controller import SubmissionOutcome
 
-    _FakeLocalSubmissionDialog.accept = accept
-    _FakeLocalSubmissionDialog.opened = []
+    # Through monkeypatch, so the window each record holds does not outlive the test.
+    monkeypatch.setattr(_FakeLocalSubmissionDialog, "accept", accept)
+    monkeypatch.setattr(_FakeLocalSubmissionDialog, "opened", [])
     monkeypatch.setattr(jobs_controller_module, "LocalSubmissionDialog", _FakeLocalSubmissionDialog)
     monkeypatch.setattr(
         jobs_controller_module,

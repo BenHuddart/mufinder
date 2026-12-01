@@ -238,6 +238,53 @@ and each workflow's own subclass. Their read-only ``Task`` field, search box
 and the Quantum Corrections ``Farms`` spin box are named after their visible
 labels.
 
+Job-table and parameter-dialog baselines
+----------------------------------------
+
+``JOB_TABLES`` in ``tests/support/job_tables.py`` registers every job table:
+each Cutoff and K-Point Convergence sweep, Pristine Relaxation, UEP, each Muon
+Relaxations charge-state tab, Hyperfine Coupling, Quantum Corrections, Energy
+Barriers and the Job Dashboard. Each entry is a small adapter (where the table
+and its count label are, how rows are added, which tab shows it) and names the
+clauses that do not apply to it, with the reason. ``open_job_table`` opens one
+project for every table, puts rows on the chosen table, runs the rows that are
+to have a job through ``Run Selected Locally`` with a recording runner (so each
+job has its input folder on disk and nothing runs) and puts each job in its
+state.
+
+``tests/app/test_job_table_baseline.py`` runs one contract against every
+registered table, one test per clause: every removal entry point (the row's
+control, Remove Selected, Delete, Backspace, the row menu) asks before anything
+changes and declining changes nothing; Cancel, Escape or Enter at the file
+question changes nothing; removing a running job cancels it first and the
+confirmation says so; for several rows every question is asked, in table
+order, before anything changes; the status message counts the rows removed
+and uses the word of the button chosen; focus is on the table after a removal;
+the row menu opens on a right-click, the Menu key and Shift+F10, and on a row
+outside the selection acts on that row; Cancel from the menu asks first; run
+buttons and menu entries are disabled with a reason when no row can run, and a
+selection of only blank rows runs nothing; a row's Configure opens that row,
+Configure Selected the selection, and a completed row's dialog is read-only.
+The page is compared before and after: rows and their values, the selection,
+the count label, the jobs, cancellation requests, the files under ``files/``,
+the stored form and definitions, and whether the project has unsaved changes.
+
+``tests/app/test_parameter_dialog_baseline.py`` opens each workflow's
+parameter dialog (``PARAMETER_DIALOGS``) from its job table and checks that
+the shared rows come first in their order and are all shown, that Configure
+and Inspect titles follow one pattern, that the dialog names the rows it
+applies to, that OK is the default and Escape cancels, and that an accepted
+read-only dialog changes nothing.
+
+In both modules ``KNOWN_DIVERGENCES`` holds each clause a table or workflow
+does not meet yet, as a strict expected failure for that table alone, naming
+its issue where there is one; fixing the divergence makes the test pass and
+the mark fail until the entry is removed. A new job table, or a page that
+gains a table with a row menu, must be added to ``JOB_TABLES`` (or to
+``NOT_JOB_TABLES`` with a reason); a new parameter dialog class must be opened
+by a ``PARAMETER_DIALOGS`` workflow (or listed in ``NOT_FROM_A_TABLE``). The
+registry tests fail until it is.
+
 Documentation screenshots
 -------------------------
 

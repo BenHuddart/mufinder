@@ -13,20 +13,13 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable, Sequence
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QTableWidget
+from PySide6.QtWidgets import QAbstractButton, QTableWidget
 
 from mufinder.app import selection_snapshot
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.workflow_table_utils import CONFIGURE_ACTION_TEXT, selected_table_rows
-from tests.support.qt import select_table_rows
+from tests.support.qt import click_button, select_table_rows
 from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
-
-
-def _click(button: QAbstractButton) -> None:
-    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
-    QApplication.processEvents()
 
 
 def check_row_configure_targets(
@@ -59,14 +52,14 @@ def check_row_configure_targets(
 
     # A row's own Configure: that row alone, no question, selection kept.
     select_table_rows(table, rows)
-    _click(table.cellWidget(clicked_row, configure_column))
+    click_button(table.cellWidget(clicked_row, configure_column))
     assert asked == []
     assert opened == [{key_at_row(clicked_row)}]
     assert selected_table_rows(table) == tuple(sorted(rows))
 
     # Configure Selected Parameters…: the selection.
     opened.clear()
-    _click(batch_button)
+    click_button(batch_button)
     assert asked == []
     assert opened == [set(selection)]
 
@@ -84,7 +77,7 @@ def check_row_configure_targets(
     opened.clear()
     select_table_rows(table, rows)
     count = table.rowCount()
-    _click(table.cellWidget(clicked_row, remove_column))
+    click_button(table.cellWidget(clicked_row, remove_column))
     assert len(asked) == 1
     assert table.rowCount() == count
     assert opened == []
