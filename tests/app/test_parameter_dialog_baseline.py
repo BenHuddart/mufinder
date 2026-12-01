@@ -88,10 +88,6 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
     ("every_shared_row_shown", "uep"): (
         "66: shows neither Basis Precision, Cut-off Energy nor SCF Energy Tolerance"
     ),
-    ("names_its_rows", "uep"): "51: names no row",
-    ("names_its_rows", "hyperfine_coupling"): "51: says only 'Selected sources: 1'",
-    ("names_its_rows", "quantum_corrections"): "51: says only 'Selected sources: 1'",
-    ("names_its_rows", "energy_barriers"): "51: names one path, but not several",
 }
 
 CLAUSES = (
