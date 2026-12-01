@@ -870,7 +870,9 @@ class TestEnergyBarrierRoute:
         project.document.jobs[job.id] = job
         controller = project.window._energy_barriers_controller
         project.monkeypatch.setattr(
-            controller, "jobs_for_removed_sources", lambda _keys: [(None, job)]
+            controller,
+            "jobs_for_removed_sources",
+            lambda keys: {key: [(None, job)] for key in keys},
         )
         project.monkeypatch.setattr(controller, "remove_rows", lambda _keys: None)
         project.monkeypatch.setattr(
@@ -884,7 +886,7 @@ class TestEnergyBarrierRoute:
         )
         before = _tree(project.files)
 
-        controller.remove_paths(["path"])
+        controller.remove_keys(["path"])
 
         assert _tree(project.files) == before
         assert job.id not in project.document.jobs

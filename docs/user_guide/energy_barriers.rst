@@ -58,7 +58,20 @@ Running the workflow
 4. **Look at a hop (optional).** Select a row: ``Selected path`` below the table
    shows the hop.
 5. **Remove paths you do not need.** Use ``Remove Selected``, the row menu's
-   ``Remove`` entry, or the ``Delete`` / ``Backspace`` shortcuts.
+   ``Remove`` entry, or the ``Delete`` / ``Backspace`` shortcuts. Removing a
+   path removes its NEB job from the project, and the confirmation says when a
+   job is still queued or running and will be cancelled. When the job's folder
+   holds files, the removal also asks what to do with them, path by path in
+   table order: ``Delete files`` deletes them, ``Move files`` moves them into a
+   ``removed_from_workflow`` folder, ``Delete all`` and ``Move all`` answer for
+   every later path, and ``Cancel`` (the default, which Enter and Escape
+   choose) keeps the path. Every question is answered before anything changes:
+   only then are jobs cancelled, files deleted or moved and paths removed, and
+   ``Cancel`` at any question leaves the table as it was, selection included,
+   running jobs still running. A path whose files cannot be deleted or moved
+   stays with a warning, and the other paths still go. After a removal the
+   table has the keyboard focus, on the path that took the place of the first
+   path removed.
 6. **Configure the NEB jobs.** Select the paths and click ``Configure…`` (see
    `Configuration UI`_).
 7. **Run them.** Click ``Run All Locally`` or ``Run All on Cluster``; the

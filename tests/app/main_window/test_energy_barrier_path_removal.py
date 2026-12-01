@@ -56,9 +56,10 @@ def test_cancelling_the_file_question_keeps_a_path_not_yet_configured(
     seen = answer_next_message_box(**answer)
     view._remove_sources_button.click()
 
-    assert seen["text"].startswith("Energy-barrier job 'barrier_neb' has associated files.")
+    assert seen["text"].startswith(f"Path siteA → siteB has associated files in {job_dir.name}.")
     assert [row.key for row in view._source_rows] == ["source-key", "source-key-2"]
     assert view._source_rows == before
+    assert view.selected_source_keys() == ["source-key"]
     assert (job_dir / f"{job.label}.cell").read_text(encoding="utf-8") == "cell"
     assert job.id in doc.jobs
     assert definition.parameters["job_ids_by_label"] == {"source-key": str(job.id)}

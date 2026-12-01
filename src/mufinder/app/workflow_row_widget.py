@@ -135,13 +135,43 @@ _ACCEPTED_LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class RowRemover(Protocol):
-    """Removes a row table's labelled rows with their jobs (a workflow controller)."""
+    """Removes a table's rows with their jobs (a workflow controller)."""
 
     def remove_keys(self, keys: Sequence[object]) -> None:
-        """Remove the rows of ``keys``; drop each that goes with ``remove_rows_for_keys``."""
+        """Remove the rows of ``keys``, taking each row that goes off the table."""
 
-    def cancelled_job_count(self, keys: Collection[str]) -> int:
+    def cancelled_job_count(self, keys: Sequence[object]) -> int:
         """Return how many queued or running jobs removing the rows of ``keys`` cancels."""
+
+
+def confirm_removal_with_jobs(
+    parent: QWidget,
+    count: int,
+    statuses: Sequence[str],
+    cancelling: int,
+    *,
+    noun: tuple[str, str] = ("row", "rows"),
+) -> bool:
+    """Confirm removing ``count`` rows through a :class:`RowRemover`.
+
+    ``statuses`` are the statuses of the rows the removal names (one per
+    key), and ``cancelling`` how many queued or running jobs the remover
+    cancels (``RowRemover.cancelled_job_count``), which a row need not show.
+    The rows whose job has ended count as submitted on top of the jobs
+    being cancelled, and never fewer than the rows showing a job.
+    """
+
+    submitted = max(
+        cancelling
+        + sum(
+            workflow_row_has_submitted_job(status) and status not in ACTIVE_WORKFLOW_ROW_STATUSES
+            for status in statuses
+        ),
+        sum(workflow_row_has_submitted_job(status) for status in statuses),
+    )
+    return confirm_row_removal(
+        parent, count, noun=noun, submitted_count=submitted, cancelling_count=cancelling
+    )
 
 
 @dataclass(frozen=True)
@@ -1081,29 +1111,15 @@ class RowTableWidget(QWidget):
         if self._row_remover is None:
             statuses = [self._row_status_for_id(row_id) for row_id in row_ids]
             submitted = sum(workflow_row_has_submitted_job(status) for status in statuses)
-            cancelling = 0
-        else:
-            # The row remover cancels the rows' queued or running jobs, and
-            # counts them, since a row need not show its job.
-            rows_by_key = self._first_row_per_key(row_ids)
-            statuses = [self._row_status_for_id(row_id) for row_id in rows_by_key.values()]
-            cancelling = self._row_remover.cancelled_job_count(list(rows_by_key))
-            # The rows whose job has ended, on top of the jobs being cancelled;
-            # never fewer than the rows showing a job.
-            submitted = max(
-                cancelling
-                + sum(
-                    workflow_row_has_submitted_job(status)
-                    and status not in ACTIVE_WORKFLOW_ROW_STATUSES
-                    for status in statuses
-                ),
-                sum(workflow_row_has_submitted_job(status) for status in statuses),
-            )
-        return confirm_row_removal(
+            return confirm_row_removal(self, len(row_ids), submitted_count=submitted)
+        # The row remover cancels the rows' queued or running jobs, and
+        # counts them, since a row need not show its job.
+        rows_by_key = self._first_row_per_key(row_ids)
+        return confirm_removal_with_jobs(
             self,
             len(row_ids),
-            submitted_count=submitted,
-            cancelling_count=cancelling,
+            [self._row_status_for_id(row_id) for row_id in rows_by_key.values()],
+            self._row_remover.cancelled_job_count(list(rows_by_key)),
         )
 
     def _delete_selected_rows(self, table: QTableWidget | None = None) -> None:

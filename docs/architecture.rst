@@ -574,7 +574,10 @@ defined by two of these modules, and a pinned count may only fall.
        table widgets), and the source-keyed table base that quantum
        corrections, hyperfine coupling and energy barriers subclass
        (``SourceTableWidget``, and ``RelaxedSiteSourceTableWidget`` for the two
-       whose sources are relaxed muon sites; see Source table widgets).
+       whose sources are relaxed muon sites; see Source table widgets). Also
+       the confirmation of a removal through a controller (``RowRemover``),
+       which counts the jobs it cancels (``confirm_removal_with_jobs``), for
+       the row table and the Energy Barriers path table.
    * - ``mufinder.app.sweep_convergence_widget``
      - The sweep-keyed widget base that the cutoff and k-point convergence
        widgets subclass (``SweepConvergenceWidget``; see Sweep convergence
@@ -686,8 +689,8 @@ defined by two of these modules, and a pinned count may only fall.
        (``locked_configuration_reason``), derived-structure upsert,
        row-parameter mirroring, and the procedure for removing a page's rows
        with their jobs and files (``remove_keys``; see Row removal), which
-       the convergence sweeps and the relaxation pages use: a page supplies
-       the facts through its hooks, never its own procedure.
+       the convergence sweeps, the relaxation pages and Energy Barriers use:
+       a page supplies the facts through its hooks, never its own procedure.
    * - ``mufinder.app.workflow_controllers.labelled_rows``
      - The row-removal hooks of a page whose rows are labels on a row table
        (``LabelledRowController``): one clean-up item per job folder of a
@@ -2398,8 +2401,8 @@ Controller summary
        the selected endpoints into the form state (``generate_paths``), drops
        them from the form state and from both its NEB definitions and the
        transition-state-search sets older configurations stored them in
-       (``remove_rows``, behind ``remove_paths``, which first cleans up the
-       paths' job files), opens the NEB dialog (``configure_paths``) and fills
+       (``remove_rows``, called by its ``drop_removed_rows`` hook once
+       ``remove_keys`` has dealt with the paths' jobs and files), opens the NEB dialog (``configure_paths``) and fills
        the inspector for the selected path (``show_path``, ``path_preview``). A
        finished band without an eligible path keeps a row of its own.
 
@@ -2504,10 +2507,11 @@ Row removal
 
 ``WorkflowJobController.remove_keys(keys)`` is the controller procedure for
 removing a page's rows with their jobs. The convergence sweeps, Pristine
-Relaxation and both Muon Relaxations tabs remove their rows through it; Energy
-Barriers cleans up through the window and UEP drops its rows without
-their jobs. The page has confirmed the removal, and the confirmation says how
-many of the rows' jobs are queued or running and will be cancelled. The
+Relaxation, both Muon Relaxations tabs and Energy Barriers remove their rows
+through it; UEP drops its rows without their jobs. The page has confirmed the
+removal, and the confirmation says how many of the rows' jobs are queued or
+running and will be cancelled (``cancelled_job_count``: the queued or running
+jobs of the rows' ``removal_items``). The
 procedure's steps, in order:
 
 1. the clean-up items of the rows, in the order given (``removal_items``): one
@@ -2536,23 +2540,31 @@ shared context: ``prompt_job_file_disposition``, ``cancel_jobs``,
 After a removal the page's table has the keyboard focus, on the row that took
 the first removed row's place, or the last row
 (``mufinder.app.selection_snapshot.focus_table_after_removal``, called by the
-row table and the sweep table when their rows go).
+row table, the sweep table and the Energy Barriers path table when their rows
+go).
 
 A page supplies facts, never the procedure: ``removal_items(keys)`` returns
 ``JobCleanupItem`` objects whose ``jobs`` are the jobs that go with the row (an
 item with no jobs is a row whose job stays) and whose ``key`` is the page's
 handle on the row; ``removed_row_name``, ``removal_status`` and
-``drop_removed_rows`` name, count and drop the rows; ``row_noun`` and
-``removed_entry_noun`` word the question, the warning and the status.
+``drop_removed_rows`` name, count and drop the rows; ``rows_kept_partly``
+deals with a row that stays although some of its jobs went (one of its other
+items failed), and ``autosave_after_removal`` saves the project with
+``removal_autosave_failure`` as the status when the save fails; ``row_noun`` and ``removed_entry_noun`` word the question, the
+warning and the status. ``row_removal_items(keys, row_jobs, row_name=...)``
+builds the items of rows with string keys from each row's jobs and the folders
+their moved files go under: one item per job, a job two rows share with the
+first, and one item with no jobs for a row without a job.
 
 ``mufinder.app.workflow_controllers.labelled_rows.LabelledRowController``
 supplies these hooks for a page whose rows are labels on a row table (Pristine
-Relaxation and Muon Relaxations). A row's items are one per job its key binds
+Relaxation and Muon Relaxations). A row's items (``row_removal_items``) are one per job its key binds
 in any of the workflow's definitions (``jobs_for_removed_rows``), with moved
 files kept under the binding definition's output folder
 (``removal_archive_root``). The table's confirmation counts the queued or
 running jobs those items cancel (``cancelled_job_count``), whether or not a row
-shows them. Its rows leave through ``drop_labelled_rows``: the
+shows them, through ``confirm_removal_with_jobs``
+(``mufinder.app.workflow_row_widget``). Its rows leave through ``drop_labelled_rows``: the
 definitions (``remove_rows``), the form saved in ``ui_state`` under
 ``form_state_key`` (``remove_labels_from_form_state``) and the table
 (``RowTableWidget.remove_rows_for_keys``). The project is then saved when the
@@ -2560,7 +2572,7 @@ saved copy held the rows (``removal_touches_saved_project``: a removed row had
 files on disk, the saved project holds one of its jobs, or a saved definition
 lists it), so reopening without saving does not bring a removed row back; a
 row that stays after losing some of its jobs saves the project the same way
-(its ``clean_up_removed_rows``). The
+(its ``rows_kept_partly``). The
 muon controller's ``drop_labelled_rows`` also returns the sites no row lists any
 more to ``generated`` (``unstage_unlisted_sites``), saving when one of them is
 saved, and its ``clean_up_removed_rows`` refreshes the Relaxation Analysis page
@@ -2572,12 +2584,25 @@ once any job went.
 the matching keys of the named mappings, then ``remove_definition_if_no_rows``
 deletes a definition whose ``rows`` list is empty and clears the workflow's
 ``active_key`` when it names it. ``remove_rows`` returns the deleted
-definitions' ids. Energy Barriers lists its jobs through
-``jobs_for_removed_sources`` and the window runs the clean-up; the
-energy-barrier definitions drop sources and their row settings through
+definitions' ids.
+
+Energy Barriers supplies the hooks for its paths, which are rows of a source
+table with no remove control of their own: ``Remove Selected``, the row menu's
+``Remove`` and the ``Delete`` / ``Backspace`` shortcuts confirm through
+``confirm_removal_with_jobs`` and pass the selected keys, in table order, to
+the controller (``EnergyBarriersWidget.set_row_remover``). A path's items are
+one per job ``jobs_for_removed_sources`` finds for its key (in its NEB
+definitions, the transition-state-search sets older configurations stored
+paths in, and a finished band no definition binds), named by the path's hop as
+its row shows it, with moved files kept under the binding definition's output
+folder (``row_removal_items``). Its rows leave through ``drop_removed_rows``: the energy-barrier
+definitions drop sources and their row settings through
 ``remove_source_keys_from_definition`` and are deleted with no source left,
-and the removed paths also leave the Energy Barriers form state
-(``remove_generated_sources``).
+the removed paths leave the Energy Barriers form state
+(``remove_generated_sources``), and the project is saved, as it is when a path
+stays after losing some of its jobs (``rows_kept_partly``); the procedure's
+page refresh then redraws the table. After a removal the path table has the
+focus on the row that took the place of the first path that went.
 
 In-place row parameter edits
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

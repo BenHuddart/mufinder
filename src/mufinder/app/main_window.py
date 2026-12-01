@@ -207,7 +207,6 @@ from mufinder.services.convergence_defaults import (
     validated_kpoint_overview_snapshot,
 )
 from mufinder.services.job_file_cleanup import (
-    JobCleanupItem,
     JobCleanupOutcome,
     JobFileCleanup,
 )
@@ -2069,7 +2068,7 @@ class MainWindow(QMainWindow):
         energy_barriers_view.open_muon_sites_requested.connect(
             lambda: self._set_active_route("muon_sites")
         )
-        energy_barriers_view.remove_sources_requested.connect(controller.remove_paths)
+        energy_barriers_view.set_row_remover(controller)
         self._connect_workflow_row_actions(energy_barriers_view, controller)
         energy_barriers_view.configure_result_requested.connect(controller.configure_paths)
         # The controller was built and registered in ``__init__``; its view's
@@ -2417,16 +2416,7 @@ class MainWindow(QMainWindow):
             handle_site_host_mismatch=lambda mismatch: self._handle_site_host_mismatch(mismatch),
             show_warning=lambda title, text: QMessageBox.warning(self, title, text),
             dialog_parent=lambda: self,
-            clean_up_removed_jobs=lambda plan, **labels: self._clean_up_removed_jobs(
-                plan, **labels
-            ),
-            report_cleanup_outcome=self._report_cleanup_outcome,
-            paths_removed=self._on_energy_barrier_paths_removed,
         )
-
-    def _on_energy_barrier_paths_removed(self) -> None:
-        self._refresh_jobs_table()
-        self._refresh_journal_view()
 
     def _run_for_job(self, job_id: UUID) -> CalculationRun | None:
         return self._job_execution.run_for_job(job_id)
@@ -2938,39 +2928,6 @@ class MainWindow(QMainWindow):
         """Show failure diagnostics for a workflow table's rows (row menu "Inspect Failure")."""
 
         self._jobs.inspect_failed_jobs(controller.jobs_for_keys(list(keys)))
-
-    def _clean_up_removed_jobs(
-        self,
-        plan: Sequence[JobCleanupItem],
-        *,
-        title: str,
-        describe: Callable[[JobCleanupItem], str],
-        keep_text: str,
-    ) -> JobCleanupOutcome:
-        """Run a row-removal clean-up plan, asking per item what to do with its files.
-
-        Stops at the first file operation that fails and reports it. The caller says
-        what happened in the status bar, where its own message would replace this one.
-        """
-
-        multi = len(plan) > 1
-        outcome = self._job_file_cleanup.execute(
-            plan,
-            choose_disposition=lambda item: self._jobs.prompt_job_file_disposition(
-                title=title,
-                text=describe(item),
-                keep_text=keep_text,
-                include_apply_all=multi,
-            ),
-            stop_on_error=True,
-        )
-        for failure in outcome.failures:
-            QMessageBox.warning(
-                self,
-                "File cleanup failed",
-                f"Could not update files for job '{failure.item.label}':\n{failure.reason}",
-            )
-        return outcome
 
     def _report_cleanup_outcome(self, done: str, outcome: JobCleanupOutcome) -> None:
         """Put a clean-up's counts in the status bar and say why any folder stayed."""

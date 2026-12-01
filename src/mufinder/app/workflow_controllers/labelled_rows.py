@@ -12,7 +12,9 @@ through the base's one row-removal procedure
 - ``drop_removed_rows``: the rows leave their definitions, the form saved in
   ``ui_state`` and the table, and the project is saved again when the saved
   copy held them (:meth:`LabelledRowController.removal_touches_saved_project`),
-  so reopening without saving does not bring a removed row back.
+  so reopening without saving does not bring a removed row back;
+- ``rows_kept_partly``: a row that stays after losing some of its jobs saves
+  the project the same way.
 
 A workflow adds what is its own by overriding a hook and calling it on
 ``super()``: Muon Relaxations returns the sites no row lists any more to
@@ -25,11 +27,9 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Protocol
-from uuid import UUID
 
-from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
-from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
+from mufinder.services.job_file_cleanup import JobCleanupItem
 
 from mufinder.app.workflow_config_codecs import stored_row_keys
 from mufinder.app.workflow_controllers.base import WorkflowJobController
@@ -52,8 +52,6 @@ class LabelledRowController(WorkflowJobController):
     removed_entry_noun = ("relaxation", "relaxations")
     #: The ``ui_state`` key the page's form is saved under.
     form_state_key: str = ""
-    #: The status shown when the save after a removal fails.
-    removal_autosave_failure: str = "Rows were removed, but autosave failed."
     _view: LabelledRowView
 
     def removed_row_label(self, key: str) -> str:
@@ -87,53 +85,25 @@ class LabelledRowController(WorkflowJobController):
         first. A row with no job has one item with no jobs.
         """
 
-        cleanup = self._context.job_file_cleanup
-        items: list[JobCleanupItem] = []
-        seen: set[UUID] = set()
-        for raw_key in keys:
-            key = str(raw_key)
-            label = self.removed_row_label(key)
-            jobs = [job for job in self.jobs_for_removed_rows({key}) if job.id not in seen]
-            seen.update(job.id for job in jobs)
-            if not jobs:
-                items.append(JobCleanupItem(label=label, key=key))
-            for job in jobs:
+        def row_jobs(key: str) -> list[tuple[Job, Path | None]]:
+            jobs = []
+            for job in self.jobs_for_removed_rows({key}):
                 job_dir = self._context.job_output_directory(job)
-                items.append(
-                    cleanup.plan_item(
-                        [job],
-                        label=label,
-                        key=key,
-                        archive_root=(
-                            self.removal_archive_root(job, job_dir) if job_dir is not None else None
-                        ),
-                    )
-                )
-        return items
+                root = self.removal_archive_root(job, job_dir) if job_dir is not None else None
+                jobs.append((job, root))
+            return jobs
 
-    def clean_up_removed_rows(self, items: Sequence[JobCleanupItem]) -> JobCleanupOutcome:
-        """Clean up as the base does; save when a row that stays lost some of its jobs.
+        return self.row_removal_items(keys, row_jobs, row_name=self.removed_row_label)
 
-        A row whose other folder could not be updated stays, but the jobs that
-        went are gone from disk: the saved project must not bring them back.
+    def rows_kept_partly(self, cleaned: Sequence[JobCleanupItem]) -> None:
+        """Save when a row that stays lost some of its jobs and the saved project held them.
+
+        The jobs that went are gone from disk: the saved project must not bring
+        them back.
         """
 
-        outcome = super().clean_up_removed_rows(items)
-        failed = {str(failure.item.key) for failure in outcome.failures}
-        kept_partly = [item for item in outcome.cleaned if str(item.key) in failed]
-        if kept_partly and self.removal_touches_saved_project(kept_partly):
+        if self.removal_touches_saved_project(cleaned):
             self.autosave_after_removal()
-        return outcome
-
-    def cancelled_job_count(self, keys: Collection[str]) -> int:
-        """Return how many queued or running jobs removing the rows of ``keys`` cancels.
-
-        For the table's confirmation: their jobs in every row definition
-        (:meth:`jobs_for_removed_rows`), each once, whether or not a row
-        shows it.
-        """
-
-        return sum(job.status == JobStatus.ACTIVE for job in self.jobs_for_removed_rows(set(keys)))
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the rows ``removed`` from their definitions, the saved form and the table.
@@ -156,11 +126,6 @@ class LabelledRowController(WorkflowJobController):
         self.remove_labels_from_form_state(keys)
         self._view.remove_rows_for_keys(keys)
         return False
-
-    def autosave_after_removal(self) -> None:
-        """Save the project, saying so when the save fails."""
-
-        self._context.persist_ui_state(failure_message=self.removal_autosave_failure)
 
     def remove_labels_from_form_state(self, labels: Collection[str]) -> None:
         """Drop the rows ``labels`` name from the form saved in ``ui_state``.

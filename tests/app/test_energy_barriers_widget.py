@@ -32,6 +32,8 @@ from mufinder.app.energy_barriers_widget import (
 from mufinder.castep_io.ts_parser import parse_transition_state_file
 from mufinder.science.energy_barriers import band_distances_ang
 from mufinder.services.tabular_export import ExportProvenance
+from tests.support.controllers import StubRowRemover
+from tests.support.qt import open_and_take_focus
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -170,14 +172,13 @@ def test_energy_barriers_widget_delete_keys_remove_the_selected_path_after_confi
     qapp, monkeypatch: pytest.MonkeyPatch, key: Qt.Key
 ) -> None:
     monkeypatch.setattr(
-        energy_barriers_widget_module, "confirm_row_removal", lambda *_args, **_kwargs: True
+        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
     )
     widget = EnergyBarriersWidget()
     widget.set_sources([_path_row("path-a"), _path_row("path-b")])
-    removed: list[list[str]] = []
-    widget.remove_sources_requested.connect(lambda keys: removed.append(list(keys)))
+    removed = _remove_through_controller(widget)
 
-    widget.show()
+    open_and_take_focus(widget)
     widget._sources_table.selectRow(0)
     widget._batch_configure_button.setFocus()
     qapp.processEvents()
@@ -186,7 +187,77 @@ def test_energy_barriers_widget_delete_keys_remove_the_selected_path_after_confi
     assert removed == [["path-a"]]
     assert widget._sources_table.rowCount() == 1
     assert widget._source_rows[0].key == "path-b"
+    # The table has the focus, on the row that took the removed row's place.
+    assert widget._sources_table.hasFocus()
+    assert widget.selected_source_keys() == ["path-b"]
     widget.close()
+
+
+def test_energy_barriers_widget_keeps_the_table_as_it_was_when_no_path_goes(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
+    )
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
+    asked: list[list[str]] = []
+    # The controller keeps every path (Cancel at a file question): the rows stay.
+    widget.set_row_remover(StubRowRemover(lambda keys: asked.append(list(keys))))
+    widget._sources_table.selectRow(1)
+
+    widget._remove_sources_button.click()
+
+    assert asked == [["path-b"]]
+    assert [row.key for row in widget._source_rows] == ["path-a", "path-b"]
+    assert widget.selected_source_keys() == ["path-b"]
+
+
+def test_energy_barriers_widget_focuses_the_row_after_the_first_path_that_went(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
+    )
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row(key) for key in ("path-a", "path-b", "path-c", "path-d")])
+
+    def keep_the_first(keys) -> None:
+        # path-a's files could not be updated: it stays, path-c goes.
+        widget.set_sources([row for row in widget._source_rows if row.key != keys[1]])
+
+    widget.set_row_remover(StubRowRemover(keep_the_first))
+    open_and_take_focus(widget)
+    table = widget._sources_table
+    selection = table.selectionModel()
+    table.selectRow(0)
+    selection.select(
+        table.model().index(2, 0), selection.SelectionFlag.Select | selection.SelectionFlag.Rows
+    )
+    qapp.processEvents()
+
+    widget._remove_sources_button.click()
+
+    assert [row.key for row in widget._source_rows] == ["path-a", "path-b", "path-d"]
+    assert table.hasFocus()
+    assert widget.selected_source_keys() == ["path-d"]
+    widget.close()
+
+
+def _remove_through_controller(widget: EnergyBarriersWidget) -> list[list[str]]:
+    """Give ``widget`` a row remover that drops the paths it is given, as the controller does.
+
+    Returns the keys of each removal.
+    """
+
+    removed: list[list[str]] = []
+
+    def drop(keys) -> None:
+        removed.append(list(keys))
+        widget.set_sources([row for row in widget._source_rows if row.key not in keys])
+
+    widget.set_row_remover(StubRowRemover(drop))
+    return removed
 
 
 def test_energy_barriers_inspector_follows_the_table_selection(qapp) -> None:
@@ -1082,7 +1153,7 @@ def test_energy_barriers_widget_ended_row_menu_runs_configures_and_removes_witho
     removed: list[object] = []
     widget.submit_neb_local_requested.connect(submitted.append)
     widget.configure_result_requested.connect(configured.append)
-    widget.remove_sources_requested.connect(removed.append)
+    widget.set_row_remover(StubRowRemover(removed.append))
     install_fake_menu(monkeypatch)
 
     menu = open_row_menu(widget._sources_table, row=0)
@@ -1118,7 +1189,7 @@ def test_energy_barriers_remove_selected_confirms_with_path_wording(
         ]
     )
     removed: list[list[str]] = []
-    widget.remove_sources_requested.connect(lambda keys: removed.append(list(keys)))
+    widget.set_row_remover(StubRowRemover(lambda keys: removed.append(list(keys))))
     prompts: list[tuple[str, ...]] = []
     answers = [False, True]
     monkeypatch.setattr(
@@ -1140,6 +1211,33 @@ def test_energy_barriers_remove_selected_confirms_with_path_wording(
         "1 path already has a submitted job.",
         "Remove 2 paths",
     )
+
+
+def test_energy_barriers_remove_selected_says_how_many_jobs_it_cancels(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_neb_source("path-a", "running"), _neb_source("path-b", "completed")])
+    # The controller counts the paths' queued or running jobs.
+    widget.set_row_remover(StubRowRemover(cancelling=lambda keys: int("path-a" in keys)))
+    prompts: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, *prompt: prompts.append(prompt) or False,
+    )
+    widget._sources_table.selectAll()
+
+    widget._remove_sources_button.click()
+
+    assert prompts == [
+        (
+            "Remove paths",
+            "Remove 2 paths?",
+            "1 job is queued or running and will be cancelled. 1 path already has a submitted job.",
+            "Remove 2 paths",
+        )
+    ]
 
 
 def test_energy_barriers_run_all_when_nothing_selected_and_shared_menu(

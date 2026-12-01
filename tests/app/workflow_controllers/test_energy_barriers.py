@@ -6,6 +6,8 @@ materialization, ``NUM_FARMS`` rendering and ``validate_artifacts``.
 
 from __future__ import annotations
 
+import dataclasses
+
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -25,9 +27,9 @@ from mufinder.castep_io.types import ValueWithUnit
 from mufinder.services.muon_sites_summary import ENERGY_BARRIERS_SCOPE, set_show_every_relaxed_site
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
+from mufinder.domain.models import CalculationDefinition as _CalculationDefinition
 from mufinder.domain.models import CalculationRun
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
-from mufinder.services.job_file_cleanup import JobCleanupOutcome
 from mufinder.services.project_service import ProjectService
 from mufinder.domain.models import Result as _Result
 from mufinder.science.energy_barriers import hop_cartesian_vector
@@ -36,6 +38,7 @@ from mufinder.domain.models import Structure as _Structure
 from mufinder.workflow.energy_barriers import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
     TRANSITION_STATE_SEARCH_CALC_TYPE,
+    TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
 )
 
 from mufinder.app.workflow_controllers.energy_barriers import (
@@ -50,6 +53,7 @@ from tests.support.energy_barriers import (
     seed_energy_barriers_document as _seed_energy_barriers_document,
 )
 from tests.support.controllers import (
+    RecordingSweepWindow,
     start_again_by_reset,
     configure_result,
     RecordingBackend,
@@ -109,9 +113,6 @@ def _stub_energy_barriers_deps(**overrides) -> EnergyBarriersDeps:
         handle_site_host_mismatch=lambda _mismatch: True,
         show_warning=lambda _title, _text: None,
         dialog_parent=lambda: None,
-        clean_up_removed_jobs=lambda _plan, **_labels: JobCleanupOutcome(),
-        report_cleanup_outcome=lambda _done, _outcome: None,
-        paths_removed=lambda: None,
     )
     base.update(overrides)
     return EnergyBarriersDeps(**base)
@@ -255,7 +256,7 @@ def test_energy_barriers_band_without_a_path_keeps_its_own_row(tmp_path: Path) -
     assert band_row.path_length == ""
     assert band_row.barrier_forward == "200 meV"
     assert controller.jobs_for_keys([str(result.id)]) == [job]
-    assert controller.jobs_for_removed_sources({str(result.id)}) == [(None, job)]
+    assert controller.jobs_for_removed_sources([str(result.id)]) == {str(result.id): [(None, job)]}
     assert controller.configure_request([str(result.id)]) is None
 
 
@@ -472,43 +473,169 @@ def test_energy_barriers_dialog_heading_gives_the_direction_of_same_named_hops(
     assert request.intro_text == "siteA → siteB along c · 2.50 Å"
 
 
-def test_energy_barriers_remove_paths_stops_when_file_cleanup_is_cancelled(tmp_path: Path) -> None:
+def _path_removal_page(tmp_path: Path, *, file_answer: str | None = "delete"):
+    """Three paths, each with its band job and a folder of files, on a recording window.
+
+    Returns the controller, the view, the window, the document, the jobs by
+    path key, the output folder and the saves asked for.
+    """
+
     service = ProjectService()
-    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
-    job, _result = _add_band(service, document)
-    definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
-    plans: list[list] = []
-    removed: list[bool] = []
-
-    def cancel(plan, **_labels) -> JobCleanupOutcome:
-        plans.append(list(plan))
-        return JobCleanupOutcome(cancelled=True)
-
-    statuses: list[str] = []
-    controller = EnergyBarriersController(
-        make_context(document=document, project_service=service, statuses=statuses),
-        _stub_energy_barriers_deps(
-            clean_up_removed_jobs=cancel, paths_removed=lambda: removed.append(True)
-        ),
-        lambda: None,
+    document, definition, _source, output_root = _seed_energy_barriers_document(
+        service, tmp_path, paths=3
     )
-
-    controller.remove_paths(["source-key"])
-
-    assert [item.jobs for item in plans[0]] == [(job,)]
-    assert [candidate.key for candidate in controller.neb_candidates()] == ["source-key"]
-    assert removed == []
-
-    reported: list[str] = []
-    controller._deps = _stub_energy_barriers_deps(
-        paths_removed=lambda: removed.append(True),
-        report_cleanup_outcome=lambda done, _outcome: reported.append(done),
+    jobs = {}
+    for key in ("source-key", "source-key-2", "source-key-3"):
+        job = _neb_job(service, document, f"neb_{key}", NUDGED_ELASTIC_BAND_CALC_TYPE)
+        job.status = JobStatus.ENDED
+        definition.parameters["job_ids_by_label"][key] = str(job.id)
+        (output_root / job.label).mkdir(parents=True)
+        (output_root / job.label / f"{job.label}.cell").write_text("cell")
+        jobs[key] = job
+    window = RecordingSweepWindow(file_answer=file_answer)
+    persisted: list[str] = []
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        window=window,
+        persisted=persisted,
+        job_output_directory=lambda job: output_root / job.label,
     )
-    controller.remove_paths(["source-key"])
+    return controller, view, window, document, jobs, output_root, persisted
 
+
+def test_energy_barriers_path_removal_asks_about_the_paths_in_the_order_given(
+    tmp_path: Path,
+) -> None:
+    controller, view, window, document, jobs, output_root, persisted = _path_removal_page(tmp_path)
+
+    controller.remove_keys(["source-key-3", "source-key", "source-key-2"])
+
+    folders = [str(question["text"]).rsplit(" ", 1)[-1] for question in window.file_questions]
+    assert folders == ["neb_source-key-3.", "neb_source-key.", "neb_source-key-2."]
+    assert window.file_questions[0]["title"] == "Remove path with files"
+    assert window.file_questions[0]["text"] == (
+        "Path siteA → siteB has associated files in neb_source-key-3."
+    )
+    assert window.file_questions[0]["keep_text"] == "or Cancel to keep the path entry."
+    assert all(job.id not in document.jobs for job in jobs.values())
+    assert not any(output_root.iterdir())
     assert controller.neb_candidates() == []
-    assert removed == [True]
-    assert reported == ["Removed 1 energy-barrier path"]
+    assert window.cleanup_reports == ["Removed 3 energy-barrier paths"]
+    assert view.sources[-1] == []
+    assert persisted == ["persist"]
+
+
+def test_energy_barriers_path_removal_cancels_a_running_job_before_its_record_goes(
+    tmp_path: Path,
+) -> None:
+    controller, _view, window, document, jobs, output_root, _persisted = _path_removal_page(
+        tmp_path
+    )
+    running = jobs["source-key"]
+    running.status = JobStatus.ACTIVE
+    record_there: list[bool] = []
+    window.cancel_jobs = lambda cancelled: (
+        record_there.extend(
+            job.id in document.jobs and (output_root / job.label).is_dir() for job in cancelled
+        )
+        or window.cancelled.append([job.id for job in cancelled])
+    )
+
+    assert controller.cancelled_job_count(["source-key", "source-key-2"]) == 1
+    controller.remove_keys(["source-key", "source-key-2"])
+
+    assert window.cancelled == [[running.id]]
+    assert record_there == [True]
+    assert running.id not in document.jobs and jobs["source-key-2"].id not in document.jobs
+    assert jobs["source-key-3"].id in document.jobs
+
+
+def test_energy_barriers_path_removal_cancelled_at_a_file_question_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    controller, view, window, document, jobs, output_root, persisted = _path_removal_page(
+        tmp_path, file_answer=None
+    )
+    jobs["source-key"].status = JobStatus.ACTIVE
+
+    controller.remove_keys(["source-key", "source-key-2"])
+
+    assert len(window.file_questions) == 1
+    assert window.cancelled == []
+    assert all(job.id in document.jobs for job in jobs.values())
+    assert all((output_root / job.label).is_dir() for job in jobs.values())
+    assert len(controller.neb_candidates()) == 3
+    # The page is not redrawn, so its selection stays.
+    assert view.sources == []
+    assert window.cleanup_reports == [] and persisted == []
+
+
+def test_energy_barriers_path_that_keeps_one_of_its_jobs_stays_and_the_project_is_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, _view, window, document, jobs, output_root, persisted = _path_removal_page(tmp_path)
+    # A second job for the first path, in a set an older configuration stored paths in.
+    service = controller._context.project_service
+    legacy_job = _neb_job(service, document, "tss_source-key", TRANSITION_STATE_SEARCH_CALC_TYPE)
+    (output_root / legacy_job.label).mkdir()
+    legacy = _CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+        parameters={"job_ids_by_label": {"source-key": str(legacy_job.id)}},
+    )
+    document.calculations[legacy.id] = legacy
+    cleanup = controller._context.job_file_cleanup
+    delete_path = cleanup.delete_path
+
+    def fail_on_neb(path: Path) -> None:
+        if path.name == "neb_source-key":
+            raise PermissionError("locked")
+        delete_path(path)
+
+    monkeypatch.setattr(cleanup, "delete_path", fail_on_neb)
+    service.save_project(document)
+
+    def save(**_kwargs) -> None:
+        persisted.append("persist")
+        service.save_project(document)
+
+    controller._context = dataclasses.replace(controller._context, persist_ui_state=save)
+
+    controller.remove_keys(["source-key"])
+
+    assert window.warnings[0][1].startswith("Could not update files for path siteA → siteB:")
+    assert jobs["source-key"].id in document.jobs
+    assert legacy_job.id not in document.jobs
+    assert "source-key" in [candidate.key for candidate in controller.neb_candidates()]
+    assert window.cleanup_reports == ["Removed no energy-barrier paths"]
+    # The job that went is gone from disk: the saved project does not bring it back.
+    assert persisted == ["persist"]
+    reopened = service.load_project(document.project_root)
+    assert legacy_job.id not in reopened.jobs
+    assert jobs["source-key"].id in reopened.jobs
+    assert "source-key" in [
+        source["key"] for source in reopened.ui_state["energy_barriers_form"]["generated_sources"]
+    ]
+
+
+def test_energy_barriers_path_removal_without_a_job_just_drops_the_path(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(
+        service, tmp_path, paths=2
+    )
+    window = RecordingSweepWindow()
+    controller = _neb_controller(service, document, output_root, window=window)
+
+    assert controller.cancelled_job_count(["source-key"]) == 0
+    controller.remove_keys(["source-key"])
+
+    assert window.file_questions == []
+    assert [candidate.key for candidate in controller.neb_candidates()] == ["source-key-2"]
+    assert window.cleanup_reports == ["Removed 1 energy-barrier path"]
 
 
 @pytest.mark.parametrize(

@@ -84,26 +84,13 @@ UEP_REMOVAL = "83: UEP removal asks nothing about the job: the row goes, its job
 # entry point, a key, an answer) may be named "clause:variant"; the bare clause
 # covers every variant.
 KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
-    ("file_question_cancel_changes_nothing", "energy_barriers"): (
-        "100: Cancel at the file question clears the selection"
-    ),
     ("file_question_cancel_changes_nothing", "uep"): UEP_REMOVAL,
-    ("running_job_cancelled_before_record_goes", "energy_barriers"): (
-        "63: the job's record goes with no cancellation asked for, and the confirmation "
-        "says only that the row has a submitted job"
-    ),
     ("running_job_cancelled_before_record_goes", "uep"): (
         f"{UEP_REMOVAL}, a running job keeps running, and the confirmation does not say so"
-    ),
-    ("every_question_before_any_change", "energy_barriers"): (
-        "67: the paths are asked about in no fixed order, not table order"
     ),
     ("every_question_before_any_change", "uep"): UEP_REMOVAL,
     ("status_uses_word_of_button", "uep"): "83: UEP removal shows no status message",
     ("status_counts_rows_removed", "uep"): "83: UEP removal shows no status message",
-    ("focus_on_table_after_removal", "energy_barriers"): (
-        "72: focus moves to a check box beside the path inspector"
-    ),
     ("accessible_names", "job_dashboard"): "86: the dashboard's jobs table has no accessible name",
 }
 
