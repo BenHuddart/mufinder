@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from mufinder.services.job_monitoring import job_status_word
 import copy
+import os
 from pathlib import Path
 
 import pytest
@@ -1427,13 +1428,7 @@ def test_a_removed_row_asks_about_each_of_its_jobs_folders_and_takes_them(
     # Two folders, so 'Delete all' and 'Move all'; one row, so Cancel keeps that row.
     assert all(question["include_apply_all"] for question in window.file_questions)
     assert all(
-        question["detail"]
-        == (
-            "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
-            "separate 'removed_from_workflow' subfolder, 'Delete all' or 'Move all' to do the "
-            "same with these files and with all the files still to be asked about, or "
-            "'Cancel' to keep the relaxation entry."
-        )
+        question["keep_text"] == "or 'Cancel' to keep the relaxation entry."
         for question in window.file_questions
     )
     assert window.file_questions[0]["title"] == "Remove relaxation with files"
@@ -1471,6 +1466,29 @@ def test_a_row_whose_folder_cannot_be_updated_stays_and_the_other_row_goes(
     assert jobs["row_2"].id not in document.jobs
     assert view.dropped == [["row_2"]]
     assert window.cleanup_reports == ["Removed 1 relaxation"]
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="folder modes do not stop deletion here"
+)
+def test_every_folder_of_a_row_with_a_running_job_is_checked_before_anything_changes(
+    tmp_path: Path,
+) -> None:
+    # The row's ended job's folder cannot go: its running job is not cancelled, and
+    # nothing of the row changes.
+    controller, view, window, document, root, jobs, _persisted = _removal_page(tmp_path)
+    set_job_state(jobs["row_1"], "running")
+    (root / "pristine_row_1_old").chmod(0o555)
+    try:
+        controller.remove_keys(["row_1"])
+    finally:
+        (root / "pristine_row_1_old").chmod(0o755)
+
+    assert window.cancelled == []
+    assert [title for title, _text in window.warnings] == ["File cleanup failed"]
+    assert jobs["row_1"].id in document.jobs and jobs["row_1_old"].id in document.jobs
+    assert (root / "pristine_row_1").is_dir() and (root / "pristine_row_1_old").is_dir()
+    assert view.dropped == []
 
 
 def test_a_row_that_lost_only_some_of_its_jobs_says_so(

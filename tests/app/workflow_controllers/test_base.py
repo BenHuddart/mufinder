@@ -1148,7 +1148,7 @@ def test_rows_the_page_drops_alongside_count_in_the_question_and_the_status(
     ]
     # One folder to ask about.
     assert window.questions[0]["include_apply_all"] is False
-    assert str(window.questions[0]["detail"]).endswith(
+    assert window.questions[0]["keep_text"] == (
         "or 'Cancel' to keep every point being removed, with its job and files."
     )
     assert window.reports == ["Removed 3 points"]

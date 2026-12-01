@@ -415,13 +415,14 @@ class JobFileCleanup:
         ``before_going`` is called once for each item that is going ahead, once
         every question is answered and before that item's files or job records
         change, so a caller can stop a still-running job only once its removal is
-        certain. Each item for which ``check_first`` is true (one whose
-        ``before_going`` stops a job) has its folder checked with
-        :meth:`file_update_error` first: one that fails is reported with that
-        error before ``before_going`` is called for it, and keeps its files and
-        records. A file operation that fails anyway (a file another program
-        holds, or an item not checked) leaves the item, and what
-        ``before_going`` did, in place.
+        certain. Each item answered for which ``check_first`` is true (one
+        whose ``before_going`` stops a job) has its folder checked with
+        :meth:`file_update_error` once every question is answered and before
+        any item changes: one that fails is reported with that error and keeps
+        its files and records, and so does every other item with its ``key``
+        (another folder of its row), unreported. A file operation that fails
+        anyway (a file another program holds, or an item not checked) leaves
+        the item, and what ``before_going`` did, in place.
         """
 
         ordered = _overlapping_folders_together(plan)
@@ -460,11 +461,44 @@ class JobFileCleanup:
                 tuple(entry for entry in kept if entry.directory.exists()),
             )
 
+        # Every check before anything changes: an item that fails it is reported,
+        # and the other items with its key (its row's other folders) stay with it.
+        refused_by_check: dict[int, OSError] = {}
+        held_keys: list[object] = []
+        for item in ordered:
+            disposition = answers.get(id(item))
+            if (
+                check_first is None
+                or disposition is None
+                or item.refusal is not None
+                or item.directory is None
+                or not check_first(item)
+            ):
+                continue
+            try:
+                error = self.file_update_error(item, disposition)
+            except OSError as exc:
+                error = exc
+            if error is not None:
+                refused_by_check[id(item)] = error
+                if item.key is not None and item.key not in held_keys:
+                    held_keys.append(item.key)
+
         for item in ordered:
             if item.refusal is not None:
                 failures.append(JobCleanupFailure(item, refusal=item.refusal))
                 if stop_on_error:
                     break
+                continue
+            if (error := refused_by_check.get(id(item))) is not None:
+                failures.append(JobCleanupFailure(item, error=error))
+                together -= {job.id for job in item.jobs} | item.releases
+                if stop_on_error:
+                    break
+                continue
+            if item.key is not None and item.key in held_keys:
+                # Another folder of its row failed the check: it stays, untouched, unreported.
+                together -= {job.id for job in item.jobs} | item.releases
                 continue
             # Checked again here: an earlier item may already have deleted or
             # archived a directory this one shares (a reconfigured relaxation
@@ -499,20 +533,6 @@ class JobFileCleanup:
                         failures.append(
                             JobCleanupFailure(item, refusal=f"- {item.label}: {FILES_APPEARED}")
                         )
-                        together -= {job.id for job in item.jobs} | item.releases
-                        if stop_on_error:
-                            break
-                        continue
-                    # Checked before ``before_going``: a job is not stopped, nor any
-                    # file touched, for a folder that cannot be deleted or moved.
-                    refused = None
-                    if check_first is not None and check_first(item):
-                        try:
-                            refused = self.file_update_error(item, disposition)
-                        except OSError as exc:
-                            refused = exc
-                    if refused is not None:
-                        failures.append(JobCleanupFailure(item, error=refused))
                         together -= {job.id for job in item.jobs} | item.releases
                         if stop_on_error:
                             break
@@ -773,7 +793,7 @@ class JobFileCleanup:
         runner: deleting needs write access to the folder holding it and to
         it and every folder inside it; moving needs write access to the folder
         holding it and to the archive folder (or the nearest folder that exists
-        on its way), and, on Linux, to the folder itself. A folder that holds
+        on its way), on the same file system, and, on Linux, to the folder itself. A folder that holds
         nothing needs no write access of its own. It changes nothing,
         so it cannot foresee a file another program holds or a disk that fills
         up meanwhile; :meth:`delete_path` and :meth:`archive_directory` still
@@ -970,8 +990,8 @@ def _delete_permission_error(directory: Path) -> PermissionError | None:
         return None
     unlisted: list[OSError] = []
     for folder, folders, files in os.walk(directory, onerror=unlisted.append):
-        # Listed and passed through; written to only when it has entries to delete.
-        needed = os.R_OK | (_WRITE_IN_FOLDER if folders or files else os.X_OK)
+        # Listed; passed through and written to only when it has entries to delete.
+        needed = os.R_OK | (_WRITE_IN_FOLDER if folders or files else 0)
         if not os.access(folder, needed):
             return _permission_error(Path(folder))
     for error in unlisted:
@@ -980,10 +1000,11 @@ def _delete_permission_error(directory: Path) -> PermissionError | None:
     return None
 
 
-def _move_permission_error(directory: Path, archive_folder: Path) -> PermissionError | None:
+def _move_permission_error(directory: Path, archive_folder: Path) -> OSError | None:
     """Return the error moving ``directory`` into ``archive_folder`` would meet, or ``None``.
 
-    For want of permission: the move takes the entry out of the folder holding
+    For want of permission, because a file stands where the archive folder would
+    be made, or because the two are on different file systems: the move is a rename, which takes the entry out of the folder holding
     ``directory`` and adds one to ``archive_folder``, created first when it is
     missing. On Linux a folder moved to another folder has its ``..`` entry
     rewritten, which needs write access to the folder itself.
@@ -1001,8 +1022,14 @@ def _move_permission_error(directory: Path, archive_folder: Path) -> PermissionE
     existing = archive_folder
     while not existing.exists() and existing.parent != existing:
         existing = existing.parent
+    if not existing.is_dir():
+        # A file where the archive folder, or a folder on its way, would be made.
+        return OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(existing))
     if not os.access(existing, _WRITE_IN_FOLDER):
         return _permission_error(existing)
+    if os.stat(existing).st_dev != os.stat(directory).st_dev:
+        # A rename cannot cross to another file system.
+        return OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(existing))
     return None
 
 

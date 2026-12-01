@@ -526,8 +526,45 @@ def test_an_archive_folder_that_cannot_be_written_stops_the_move_before_anything
 
 
 @needs_permissions
-def test_an_empty_read_only_folder_inside_a_job_folder_does_not_stop_its_delete(
+def test_a_folder_that_fails_the_check_holds_its_rows_other_folders_untouched(
     tmp_path: Path,
+) -> None:
+    # One row, two job folders: every check comes before any change, so the row's
+    # first folder is not deleted, nor its job stopped, when the second cannot go.
+    service, document = _project(tmp_path)
+    jobs = [_job(service, document, label) for label in ("relax_a", "relax_b", "relax_c")]
+    directories = {job.label: _job_directory(document, job.label) for job in jobs}
+    cleanup = _cleanup(document, directories)
+    plan = [
+        cleanup.plan_item([jobs[0]], key="row_1"),
+        cleanup.plan_item([jobs[1]], key="row_1"),
+        cleanup.plan_item([jobs[2]], key="row_2"),
+    ]
+    gone: list[str] = []
+    directories["relax_b"].chmod(0o555)
+    try:
+        outcome = cleanup.execute(
+            plan,
+            choose_disposition=lambda _item: "delete",
+            stop_on_error=False,
+            before_going=lambda item: gone.append(item.label),
+            check_first=lambda _item: True,
+        )
+    finally:
+        directories["relax_b"].chmod(0o755)
+
+    assert gone == ["relax_c"]
+    assert [failure.item.label for failure in outcome.failures] == ["relax_b"]
+    assert [item.label for item in outcome.cleaned] == ["relax_c"]
+    assert directories["relax_a"].exists() and directories["relax_b"].exists()
+    assert not directories["relax_c"].exists()
+    assert jobs[0].id in document.jobs and jobs[1].id in document.jobs
+
+
+@needs_permissions
+@pytest.mark.parametrize("mode", [0o555, 0o444])
+def test_an_empty_read_only_folder_inside_a_job_folder_does_not_stop_its_delete(
+    tmp_path: Path, mode: int
 ) -> None:
     # Deleting an empty folder changes only the folder holding it.
     service, document = _project(tmp_path)
@@ -535,7 +572,7 @@ def test_an_empty_read_only_folder_inside_a_job_folder_does_not_stop_its_delete(
     directory = _job_directory(document, job.label)
     inner = directory / "empty"
     inner.mkdir()
-    inner.chmod(0o555)
+    inner.chmod(mode)
     cleanup = _cleanup(document, {job.label: directory})
     gone: list[str] = []
     try:
@@ -579,6 +616,30 @@ def test_an_item_not_checked_first_is_tried_and_reported_after_before_going(
 
     assert gone == ["relax_a"]
     assert [failure.reason for failure in outcome.failures] == ["permission denied"]
+    assert job.id in document.jobs
+
+
+def test_a_file_where_the_archive_folder_would_be_stops_the_move_before_anything_goes(
+    tmp_path: Path,
+) -> None:
+    service, document = _project(tmp_path)
+    job = _job(service, document, "relax_a")
+    directory = _job_directory(document, job.label)
+    (directory.parent / ARCHIVE_FOLDER_NAME).write_text("not a folder", encoding="utf-8")
+    cleanup = _cleanup(document, {job.label: directory})
+    gone: list[str] = []
+
+    outcome = cleanup.execute(
+        [cleanup.plan_item([job])],
+        choose_disposition=lambda _item: "archive",
+        stop_on_error=False,
+        before_going=lambda item: gone.append(item.label),
+        check_first=lambda _item: True,
+    )
+
+    assert gone == []
+    assert [failure.reason for failure in outcome.failures] == ["not a directory"]
+    assert (directory / "relax_a.castep").exists()
     assert job.id in document.jobs
 
 

@@ -515,8 +515,11 @@ def test_main_window_file_helpers_cover_file_prompt_and_unique_archive(
     answers: list[str] = []
     asked: list[list[str]] = []
 
-    def _choose(_parent, _title, _text, choices, *, default, escape, **_kwargs) -> str:
+    details: list[str] = []
+
+    def _choose(_parent, _title, _text, choices, *, default, escape, **kwargs) -> str:
         asked.append([key for key, _label in choices])
+        details.append(kwargs["detail"])
         assert (default, escape) == ("cancel", "cancel")
         return answers.pop(0)
 
@@ -526,7 +529,7 @@ def test_main_window_file_helpers_cover_file_prompt_and_unique_archive(
         window._jobs.prompt_job_file_disposition,
         title="Remove cutoff with files",
         text="Cutoff 300 eV has associated files in job.",
-        detail="Choose 'Delete files' or 'Cancel'.",
+        keep_text="or 'Cancel' to keep the cutoff entry.",
     )
 
     answers[:] = ["delete", "archive", "cancel"]
@@ -539,6 +542,17 @@ def test_main_window_file_helpers_cover_file_prompt_and_unique_archive(
     assert ask(include_apply_all=True) == "delete_all"
     assert ask(include_apply_all=True) == "archive_all"
     assert asked[-1] == ["delete", "archive", "delete_all", "archive_all", "cancel"]
+    # The detail names every button shown, then what Cancel keeps.
+    assert details[0] == (
+        "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
+        "separate 'removed_from_workflow' subfolder, or 'Cancel' to keep the cutoff entry."
+    )
+    assert details[-1] == (
+        "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
+        "separate 'removed_from_workflow' subfolder, 'Delete all' or 'Move all' to do the "
+        "same with these files and with all the files still to be asked about, or 'Cancel' "
+        "to keep the cutoff entry."
+    )
 
     file_path = tmp_path / "orphan.txt"
     file_path.write_text("x", encoding="utf-8")

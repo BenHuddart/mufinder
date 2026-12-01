@@ -2534,10 +2534,12 @@ procedure's steps, in order:
    about; when more than one folder may be asked about it offers ``Delete all``
    / ``Move all``; its text names every button it shows. ``Cancel`` at any of
    them keeps every row, its jobs (still queued or running) and its files;
-3. item by item, through ``JobFileCleanup.execute`` (``stop_on_error=False``):
-   the folder of an item with a queued or running job is checked
-   (``JobFileCleanup.file_update_error``, a permission check on deleting or
-   moving it that changes nothing, asked for through ``check_first``), then the
+3. through ``JobFileCleanup.execute`` (``stop_on_error=False``): first the
+   folder of every item with a queued or running job is checked
+   (``JobFileCleanup.file_update_error``, a check that changes nothing that
+   the folder can be deleted, or renamed into the archive folder on the same
+   file system; asked for through ``check_first``); a row with a folder that
+   fails it keeps all its folders, jobs and records. Then item by item, the
    item's queued or running jobs are cancelled (its ``before_going`` hook),
    then its files are deleted or moved and its jobs' records deleted; an item
    whose files cannot be updated is warned about and keeps its jobs, its row

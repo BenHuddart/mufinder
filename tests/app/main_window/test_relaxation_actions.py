@@ -1486,7 +1486,7 @@ def test_a_pristine_removal_with_an_unlabelled_row_counts_every_row(
         "Relaxation row_1 (1 of 2 being removed) has associated files in pristine_relax_row_1."
     ]
     assert questions[0]["include_apply_all"] is False
-    assert str(questions[0]["detail"]).endswith(
+    assert questions[0]["keep_text"] == (
         "or 'Cancel' to keep every relaxation being removed, with its job and files."
     )
     assert job.id not in doc.jobs

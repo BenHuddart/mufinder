@@ -84,7 +84,7 @@ class _Project:
         monkeypatch.setattr(window, "_persist_document_ui_state", lambda **kwargs: None)
         monkeypatch.setattr(window, "_refresh_muon_sites_summary", lambda **kwargs: None)
 
-        def _delete(*, title, text, detail, include_apply_all=False):
+        def _delete(*, title, text, keep_text, include_apply_all=False):
             self.asked.append(text)
             return "delete"
 

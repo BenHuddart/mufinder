@@ -1214,7 +1214,10 @@ class SweepConvergenceController(WorkflowJobController):
         ]
         shown = self.active_definition() is definition
         plan = [self.removal_cleanup_item(key, (definition, config), others=others) for key in keys]
-        outcome = self.clean_up_removed_rows(plan)
+        # The rows whose job stays with another sweep go too, with the sweep.
+        outcome = self.clean_up_removed_rows(
+            plan, rows_alongside=len(self.sweep_keys(definition)) - len(keys)
+        )
         if outcome.cancelled:
             return
         removed: list[Any] = []

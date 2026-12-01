@@ -521,11 +521,9 @@ def test_energy_barriers_path_removal_asks_about_the_paths_in_the_order_given(
         f"Path siteA → siteB ({position} of 3 being removed) has associated files in {folder}"
         for position, folder in enumerate(folders, start=1)
     ]
-    assert window.file_questions[0]["detail"] == (
-        "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
-        "separate 'removed_from_workflow' subfolder, 'Delete all' or 'Move all' to do the "
-        "same with these files and with all the files still to be asked about, or 'Cancel' "
-        "to keep every path being removed, with its job and files."
+    assert window.file_questions[0]["include_apply_all"] is True
+    assert window.file_questions[0]["keep_text"] == (
+        "or 'Cancel' to keep every path being removed, with its job and files."
     )
     assert all(job.id not in document.jobs for job in jobs.values())
     assert not any(output_root.iterdir())
