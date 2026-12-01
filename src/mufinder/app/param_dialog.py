@@ -272,14 +272,17 @@ class _IntroLabel(QLabel):
 
     A word-wrapped label breaks only at spaces, so a word wider than the whole
     line (a long row name with no space in it) would run past the dialog's edge.
-    Such a word alone gets zero-width spaces between its characters, so it wraps
-    inside itself; every word that fits on a line keeps whole and moves to the
-    next line instead. The line never sets the dialog's width.
+    Such a word alone gets break points between its characters (``breakable``),
+    so it wraps inside itself; every word that fits on a line keeps whole and
+    moves to the next line instead. The line never sets the dialog's width. The
+    break points are placed again on every resize, which a font change brings
+    too, as the label's height for its width changes.
     """
 
     def __init__(self, text: str, parent: QWidget) -> None:
         super().__init__(parent)
         self._typed = text
+        self._full = text
         # Row names are shown as typed: a name with markup in it stays text.
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True)
@@ -289,30 +292,50 @@ class _IntroLabel(QLabel):
         self.setText(text)
         self.setAccessibleName(text)
 
+    def set_full_text(self, text: str) -> None:
+        """Make ``text`` the accessible name and, when it says more, the tooltip."""
+
+        self._full = text
+        self.setAccessibleName(text)
+        self._refit(self.width())
+
     def _text_width(self, width: int) -> int:
         margins = self.contentsMargins()
         return max(1, width - margins.left() - margins.right() - 2 * self.margin())
 
-    def _fitted(self, width: int) -> str:
-        """Return the text with break points inside each word wider than ``width``."""
+    def _fitted(self, text: str, width: int) -> str:
+        """Return ``text`` with break points inside each word wider than ``width``."""
 
         metrics = self.fontMetrics()
         room = self._text_width(width)
-        return breakable(self._typed, lambda word: metrics.horizontalAdvance(word) <= room)
+        return breakable(text, lambda word: metrics.horizontalAdvance(word) <= room)
+
+    def _refit(self, width: int) -> None:
+        fitted = self._fitted(self._typed, width)
+        if fitted != self.text():
+            self.setText(fitted)
+        # A short dialog squeezes the rest, never these lines.
+        self.setMinimumHeight(self.heightForWidth(width))
+        # As rich text the tooltip word-wraps (plain text would run on as one
+        # line), keeping each name's spacing; a name too long for the line
+        # breaks there as it does here.
+        self.setToolTip(
+            f'<p style="white-space: pre-wrap">{escape(self._fitted(self._full, width))}</p>'
+            if self._full != self._typed
+            else ""
+        )
 
     def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt API naming.
         margins = self.contentsMargins()
         bounds = self.fontMetrics().boundingRect(
             QRect(0, 0, self._text_width(width), 1_000_000),
             int(Qt.TextFlag.TextWordWrap),
-            self._fitted(width),
+            self._fitted(self._typed, width),
         )
         return bounds.height() + margins.top() + margins.bottom() + 2 * self.margin()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
-        fitted = self._fitted(event.size().width())
-        if fitted != self.text():
-            self.setText(fitted)
+        self._refit(event.size().width())
         super().resizeEvent(event)
 
 
@@ -435,7 +458,6 @@ class ParameterDialog(QDialog):
             self._catalog_notice.setObjectName("catalogFallbackNotice")
             root.addWidget(self._catalog_notice)
 
-        self._intro_text = intro_text or ""
         self._intro_label: _IntroLabel | None = None
         if intro_text:
             self._intro_label = _IntroLabel(intro_text, self)
@@ -595,14 +617,8 @@ class ParameterDialog(QDialog):
         accessible name and, when it says more than the line shows, its tooltip.
         """
 
-        label = self._intro_label
-        if label is None or not text:
-            return
-        label.setAccessibleName(text)
-        # As rich text the tooltip word-wraps; plain text would run on as one line.
-        label.setToolTip(
-            f"<p>{escape(text).replace(chr(10), '<br>')}</p>" if text != self._intro_text else ""
-        )
+        if self._intro_label is not None and text:
+            self._intro_label.set_full_text(text)
 
     def untouched_mixed_names(self) -> set[str]:
         """Return the mixed parameters the user left alone.

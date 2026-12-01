@@ -1320,16 +1320,31 @@ class RowTableWidget(QWidget):
                 common["kpoint_mp_grid"] = suggested_grid
         return common
 
-    def _dialog_intro_text(self, row_ids: tuple[int, ...], *, every: bool = False) -> str:
-        labels = [
-            self._row_display_label(location[1], table=location[0])
-            for row_id in row_ids
-            if (location := self._row_location_for_id(row_id)) is not None
-        ]
-        names = included_rows_text(self._DIALOG_ROW_NOUN, labels, every=every)
-        return "\n".join(part for part in (names, self._DIALOG_INTRO) if part)
+    def _dialog_row_names(self, row_ids: tuple[int, ...]) -> list[str]:
+        """Name the rows with ``row_ids``, in that order, as the parameter dialog does.
+
+        A row is named as the table shows it; one whose label is blank by its
+        place in its table (``row 3``). The tables are read once.
+        """
+
+        wanted = {int(row_id) for row_id in row_ids}
+        names = {
+            entry.row_id: (
+                self._row_display_label(entry.row, table=entry.table)
+                if entry.label.strip()
+                else f"row {entry.row + 1}"
+            )
+            for entry in self._row_entries()
+            if entry.row_id in wanted
+        }
+        return [names[int(row_id)] for row_id in row_ids if int(row_id) in names]
+
+    def _dialog_intro_text(self, names: Sequence[str], *, every: bool = False) -> str:
+        line = included_rows_text(self._DIALOG_ROW_NOUN, names, every=every)
+        return "\n".join(part for part in (line, self._DIALOG_INTRO) if part)
 
     def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
+        names = self._dialog_row_names(row_ids)
         result = run_row_parameter_dialog(
             RowParameterRequest(
                 specs=self._specs,
@@ -1343,8 +1358,8 @@ class RowTableWidget(QWidget):
                 sanitize=lambda values: sanitize_parameter_mapping(values, self._specs_by_name),
                 locked_values=self._dialog_locked_values(row_ids),
                 read_only=self._row_parameters_locked(row_ids),
-                intro_text=self._dialog_intro_text(row_ids),
-                intro_full_text=self._dialog_intro_text(row_ids, every=True),
+                intro_text=self._dialog_intro_text(names),
+                intro_full_text=self._dialog_intro_text(names, every=True),
                 species_options=self._parameter_species_options,
             ),
             parent=self,

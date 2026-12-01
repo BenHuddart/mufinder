@@ -2185,8 +2185,13 @@ def test_the_intro_line_wraps_between_names_before_inside_one(qapp) -> None:
     dialog.show()
     QApplication.processEvents()
     label = dialog.findChild(QLabel, "parameterDialogIntro")
+    # A line about two thirds of the intro wide, whatever the font: too narrow
+    # for all three names, wide enough for any one of them.
+    advance = label.fontMetrics().horizontalAdvance
+    dialog.resize(dialog.width() - label.width() + advance(intro) * 2 // 3, 700)
+    QApplication.processEvents()
 
-    assert label.fontMetrics().horizontalAdvance(intro) > label.width()
+    assert advance(intro) > label.width() > advance(name.format("02") + ", ")
     assert ZERO_WIDTH_SPACE not in label.text()
     assert label.height() >= 2 * label.fontMetrics().height()
     dialog.close()
@@ -2217,8 +2222,68 @@ def test_the_intro_tooltip_wraps_and_shows_names_as_typed(qapp) -> None:
     label = dialog.findChild(QLabel, "parameterDialogIntro")
 
     # Rich text, which a tooltip word-wraps, with each name escaped.
-    assert label.toolTip().startswith("<p>")
+    assert label.toolTip().startswith("<p")
     assert dialog_intro(dialog).tooltip == every
+    dialog.close()
+
+
+def test_the_intro_tooltip_keeps_each_names_spacing(qapp) -> None:
+    every = "Included rows: site  A, site A, site   A, site B\nA note."
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text="Included rows: site  A, site A, site   A and 1 more\nA note.",
+        intro_full_text=every,
+    )
+
+    assert dialog_intro(dialog).tooltip == every
+    dialog.close()
+
+
+def test_a_name_too_long_for_the_line_wraps_in_the_intro_tooltip_too(qapp) -> None:
+    long_name = "relaxation_of_the_muon_site_" * 20
+    every = f"Included rows: a, b, c, {long_name}"
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text="Included rows: a, b, c and 1 more",
+        intro_full_text=every,
+    )
+    dialog.resize(500, 700)
+    dialog.show()
+    QApplication.processEvents()
+    tooltip = dialog.findChild(QLabel, "parameterDialogIntro").toolTip()
+
+    assert ZERO_WIDTH_SPACE.join("relax") in tooltip
+    assert f"a,{ZERO_WIDTH_SPACE}" not in tooltip
+    assert dialog_intro(dialog).tooltip == every
+    dialog.close()
+
+
+def test_a_bigger_font_rewraps_a_long_name_without_a_resize(qapp) -> None:
+    intro = "Included rows: relaxation_of_the_muon_site_with_a_long_name"
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+    name = intro.split(" ")[-1]
+    dialog.resize(label.fontMetrics().horizontalAdvance(name) + 200, 700)
+    dialog.show()
+    QApplication.processEvents()
+    assert ZERO_WIDTH_SPACE not in label.text()
+    size = dialog.size()
+
+    font = label.font()
+    if font.pixelSize() > 0:
+        font.setPixelSize(font.pixelSize() * 3)
+    else:
+        font.setPointSizeF(font.pointSizeF() * 3)
+    label.setFont(font)
+    QApplication.processEvents()
+
+    assert dialog.size() == size
+    assert ZERO_WIDTH_SPACE in label.text()
+    assert label.text().replace(ZERO_WIDTH_SPACE, "") == intro
     dialog.close()
 
 
@@ -2238,4 +2303,25 @@ def test_a_long_row_name_wraps_between_characters_never_inside_one(qapp) -> None
     for piece in shown.split(ZERO_WIDTH_SPACE)[1:]:
         assert not unicodedata.combining(piece[0]), piece
         assert piece[0] not in "‍\U0001f52c\U0001f1e7", piece
+    dialog.close()
+
+
+def test_a_short_dialog_keeps_room_for_every_line_of_the_intro(qapp) -> None:
+    names = ", ".join("relaxation_of_a_variable_cell_" * 3 + str(n) for n in range(3))
+    intro = f"Included rows: {names}\nA note on the next line."
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    dialog.show()
+    QApplication.processEvents()
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+
+    for width, height in ((420, 325), (dialog.minimumWidth(), 1)):
+        dialog.resize(width, height)
+        QApplication.processEvents()
+        assert (
+            label.height()
+            >= label.heightForWidth(label.width())
+            > 3 * (label.fontMetrics().height())
+        ), (width, label.size())
     dialog.close()

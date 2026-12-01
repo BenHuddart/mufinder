@@ -957,3 +957,24 @@ def test_uep_parameter_dialog_names_the_rows_it_opens_for(qapp, monkeypatch) -> 
         several="Included UEP source jobs: source_01, source_02, source_03",
     )
     widget.close()
+
+
+def test_the_parameter_dialog_names_a_row_with_a_blank_label_by_its_place(
+    qapp, monkeypatch
+) -> None:
+    widget = UEPWidget()
+    for _ in range(3):
+        widget._add_row()
+    widget._table.item(1, widget._LABEL_COLUMN).setText("")
+    widget.show()
+
+    check_dialog_names_rows(
+        monkeypatch,
+        widget._table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        one="Included UEP source jobs: row 2",
+        several="Included UEP source jobs: source_01, row 2, source_03",
+        rows=(1, 0, 2),
+    )
+    widget.close()

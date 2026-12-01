@@ -13,14 +13,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pytest
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QAccessible, QTextDocumentFragment
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLabel, QTableWidget
+from PySide6.QtWidgets import QAbstractButton, QDialog, QLabel, QTableWidget
 
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
-from tests.support.qt import select_table_rows
+from tests.support.qt import click_button, select_table_rows
 
 
 @dataclass(frozen=True)
@@ -38,7 +36,7 @@ class DialogIntro:
 def dialog_intro(dialog: ParameterDialog) -> DialogIntro:
     """Return ``dialog``'s intro line as it reads; it must have one.
 
-    The text drops the zero-width spaces that let a long name wrap.
+    The text and the tooltip drop the zero-width spaces that let a long name wrap.
     """
 
     label = dialog.findChild(QLabel, "parameterDialogIntro")
@@ -49,7 +47,7 @@ def dialog_intro(dialog: ParameterDialog) -> DialogIntro:
     return DialogIntro(
         label.text().replace(ZERO_WIDTH_SPACE, ""),
         interface.text(QAccessible.Text.Name),
-        tooltip.strip("\n"),
+        tooltip.strip("\n").replace(ZERO_WIDTH_SPACE, ""),
     )
 
 
@@ -86,11 +84,9 @@ def check_dialog_names_rows(
 
     opened = record_parameter_dialog_intros(monkeypatch)
 
-    QTest.mouseClick(table.cellWidget(rows[0], configure_column), Qt.MouseButton.LeftButton)
-    QApplication.processEvents()
+    click_button(table.cellWidget(rows[0], configure_column))
     select_table_rows(table, rows)
-    QTest.mouseClick(batch_button, Qt.MouseButton.LeftButton)
-    QApplication.processEvents()
+    click_button(batch_button)
 
     assert len(opened) == 2
     for intro, expected in zip(opened, (one, several), strict=True):

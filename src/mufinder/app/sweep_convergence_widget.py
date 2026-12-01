@@ -1924,11 +1924,7 @@ class SweepConvergenceWidget(QWidget):
             return
         # Named in the table's order, so the rows the line counts are its last.
         in_table = list(
-            dict.fromkeys(
-                key
-                for row in range(self._table.rowCount())
-                if (key := self._key_at_row(row, strict=False)) in keys
-            )
+            dict.fromkeys(self._key_at_row(row, strict=False) for row in self._rows_for_keys(keys))
         )
         named = in_table + sorted(key for key in keys if key not in in_table)
         names = [self._CODEC.describe(key) for key in named]
