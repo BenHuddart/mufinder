@@ -5,26 +5,41 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import math
+from time import monotonic
 from typing import Callable
 
 import shiboken6
-from PySide6.QtCore import QMetaObject, QObject, QSize, Qt
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtCore import (
+    QEvent,
+    QItemSelectionModel,
+    QMetaObject,
+    QObject,
+    QPoint,
+    QSize,
+    SIGNAL,
+    Qt,
+)
+from PySide6.QtGui import QAction, QContextMenuEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
+    QApplication,
     QComboBox,
     QFrame,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QStatusBar,
     QTabBar,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QWidget,
 )
 
@@ -752,8 +767,8 @@ def open_row_context_menu(
 ) -> QMenu | None:
     """Open a row menu of ``actions`` on the workflow row under ``position``.
 
-    Right-clicking a row outside the current selection selects that row first,
-    so the menu always describes what the user is pointing at. A row whose
+    Right-clicking a row outside the current selection selects that row alone
+    first, so the menu always describes what the user is pointing at. A row whose
     ``key_for_row`` returns ``None`` (a half-built or unlabeled row)
     contributes no key; actions that act on rows (``on_rows``) still see it.
 
@@ -766,7 +781,7 @@ def open_row_context_menu(
 
     selected_rows = selected_table_rows(table)
     if row not in selected_rows:
-        table.selectRow(row)
+        select_only_row(table, row, max(table.currentColumn(), 0))
         selected_rows = (row,)
 
     keys = [key for row_index in selected_rows if (key := key_for_row(row_index)) is not None]
@@ -775,6 +790,9 @@ def open_row_context_menu(
     for action in actions:
         add_row_menu_action(menu, keys=keys, action=action, rows=selected_rows)
     menu.exec(table.viewport().mapToGlobal(position))
+    # An action may have taken the table, and its menu, with it.
+    if shiboken6.isValid(menu):
+        menu.deleteLater()
     return menu
 
 
@@ -786,16 +804,251 @@ def bind_row_context_menu(
 ) -> QMetaObject.Connection:
     """Install :func:`open_row_context_menu` with ``actions`` as ``table``'s row menu.
 
-    Returns the menu's connection, which ``QObject.disconnect`` takes to remove
-    the menu again.
+    The menu opens on a right-click and, through :class:`KeyboardRowMenu`, on
+    the Menu key and Shift+F10 at the current row. Returns the menu's
+    connection, which ``QObject.disconnect`` takes to remove the menu again.
     """
 
     table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    KeyboardRowMenu.install(table)
     return table.customContextMenuRequested.connect(
         lambda position: open_row_context_menu(
             table, position, key_for_row=key_for_row, actions=actions
         )
     )
+
+
+def select_only_row(table: QAbstractItemView, row: int, column: int = 0) -> None:
+    """Make ``row`` the whole selection and the current row, at ``column``.
+
+    Not ``selectRow``: that extends the selection while Shift is held, as it is
+    for Shift+F10.
+    """
+
+    table.selectionModel().setCurrentIndex(
+        table.model().index(row, column),
+        QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows,
+    )
+
+
+def asks_for_context_menu(event: QEvent) -> bool:
+    """Return whether ``event`` is the keyboard asking for a context menu.
+
+    That is the Menu key or Shift+F10, or a context-menu event the platform
+    raised from the keyboard. One key can arrive both ways;
+    :data:`KEYBOARD_MENU_ECHO` tells the second from a new request.
+    """
+
+    if event.type() == QEvent.Type.ContextMenu:
+        return event.reason() == QContextMenuEvent.Reason.Keyboard
+    if event.type() != QEvent.Type.KeyPress:
+        return False
+    return _is_menu_key_press(event) or (
+        event.key() == Qt.Key.Key_F10
+        and _plain_modifiers(event) == Qt.KeyboardModifier.ShiftModifier
+    )
+
+
+def _plain_modifiers(event: QEvent) -> Qt.KeyboardModifier:
+    return event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+
+
+def _is_menu_key_press(event: QEvent) -> bool:
+    return (
+        event.type() == QEvent.Type.KeyPress
+        and event.key() == Qt.Key.Key_Menu
+        and _plain_modifiers(event) == Qt.KeyboardModifier.NoModifier
+    )
+
+
+#: How long after a keyboard-opened menu closes the other half of its key
+#: may still arrive and be taken for that key.
+KEYBOARD_MENU_ECHO_SECONDS = 0.3
+
+
+class KeyboardMenuEcho:
+    """One key opens one menu, on every job table and the Job Dashboard.
+
+    A key can ask for a context menu twice, as a key press and as a keyboard
+    context-menu event. On X11, Qt raises the Menu key's event before its
+    press, and the press can arrive only once the menu the event opened has
+    closed, wherever focus then is; a keypress-only platform sends the press
+    alone, and a platform may raise the event after a press it saw handled.
+
+    So, app-wide (:data:`KEYBOARD_MENU_ECHO`): while a keyboard-opened menu is
+    open, every further request is ignored. After it closes, the other half of
+    the key that opened it (a Menu key press after a context-menu event, a
+    keyboard context-menu event after a key press) is that key's echo, if it
+    comes within :data:`KEYBOARD_MENU_ECHO_SECONDS` and before any other key
+    press. Owners call :meth:`is_echo` before acting on an event, and open
+    their menu through :meth:`open_menu`.
+    """
+
+    def __init__(self) -> None:
+        self.forget()
+
+    def forget(self) -> None:
+        """Forget the last menu, as if none had been opened."""
+
+        self._open = False
+        self._answered: QEvent.Type | None = None
+        self._closed_at = 0.0
+
+    def is_echo(self, event: QEvent) -> bool:
+        """Return whether ``event`` is to be ignored as part of a key already answered."""
+
+        kind = event.type()
+        if kind == QEvent.Type.ContextMenu:
+            if event.reason() != QContextMenuEvent.Reason.Keyboard:
+                return False
+        elif kind != QEvent.Type.KeyPress:
+            return False
+        if self._open:
+            return asks_for_context_menu(event)
+        answered, self._answered = self._answered, None
+        if answered is None or monotonic() - self._closed_at > KEYBOARD_MENU_ECHO_SECONDS:
+            return False
+        if kind == QEvent.Type.KeyPress:
+            # Any modifier: a context-menu event does not say which were held.
+            return answered == QEvent.Type.ContextMenu and event.key() == Qt.Key.Key_Menu
+        return answered == QEvent.Type.KeyPress
+
+    def open_menu(self, event: QEvent, open_menu: Callable[[], bool]) -> bool:
+        """Run ``open_menu`` for ``event``, which says whether it opened a menu."""
+
+        kind = event.type()
+        self._open = True
+        try:
+            opened = open_menu()
+        finally:
+            self._open = False
+        if opened:
+            self._answered = kind
+            self._closed_at = monotonic()
+        return opened
+
+
+#: The one :class:`KeyboardMenuEcho` of the application.
+KEYBOARD_MENU_ECHO = KeyboardMenuEcho()
+
+
+#: Cell editors with a context menu of their own, which keep the Menu key.
+_TEXT_INPUTS = (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)
+
+
+class KeyboardRowMenu(QObject):
+    """Opens a table's row menu from the keyboard, at the current row.
+
+    The Menu key and Shift+F10, pressed on the focused table or on a row
+    control in it, and a keyboard context-menu event that reaches the table,
+    ask for the table's custom context menu (``customContextMenuRequested``).
+    The menu is about the row of the focused row control, else the current
+    row, else the first selected row (hidden rows skipped). A text field in a
+    cell keeps the Menu key for its own menu.
+
+    One key opens one menu: a request raised while a keyboard menu is open
+    and the second half of a key (see :class:`KeyboardMenuEcho`) are consumed
+    and ignored. A keyboard context-menu event is always consumed, so Qt never
+    opens a menu at the event's own position, even when no menu opens: when
+    nothing is connected to the request or there is no row to open the menu
+    on. A key press that opens nothing goes on. :meth:`remove` takes the
+    keyboard menu off the table again, as :meth:`JobTableWiring.unwire` does.
+    """
+
+    OBJECT_NAME = "keyboardRowMenu"
+
+    @classmethod
+    def install(cls, table: QTableWidget) -> KeyboardRowMenu:
+        """Give ``table`` its keyboard row menu, once however often it is asked."""
+
+        existing = table.findChild(
+            QObject, cls.OBJECT_NAME, Qt.FindChildOption.FindDirectChildrenOnly
+        )
+        if isinstance(existing, KeyboardRowMenu):
+            return existing
+        return cls(table)
+
+    @classmethod
+    def remove(cls, table: QTableWidget) -> None:
+        """Take ``table``'s keyboard row menu off it, if it has one."""
+
+        existing = table.findChild(
+            QObject, cls.OBJECT_NAME, Qt.FindChildOption.FindDirectChildrenOnly
+        )
+        if isinstance(existing, KeyboardRowMenu):
+            table.removeEventFilter(existing)
+            existing._viewport.removeEventFilter(existing)
+            existing.setParent(None)
+            existing.deleteLater()
+
+    def __init__(self, table: QTableWidget) -> None:
+        super().__init__(table)
+        self.setObjectName(self.OBJECT_NAME)
+        self._table = table
+        # Cell controls are the viewport's children: their unhandled
+        # context-menu events reach the viewport, not the table.
+        self._viewport = table.viewport()
+        table.installEventFilter(self)
+        self._viewport.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
+        # The event first: while the table is torn down, its parts are gone.
+        if event.type() not in (QEvent.Type.KeyPress, QEvent.Type.ContextMenu):
+            return False
+        table = self._table
+        if watched is not table and watched is not self._viewport:
+            return False
+        if table.contextMenuPolicy() != Qt.ContextMenuPolicy.CustomContextMenu:
+            return False
+        if KEYBOARD_MENU_ECHO.is_echo(event):
+            return True
+        if not asks_for_context_menu(event):
+            return False
+        key_press = event.type() == QEvent.Type.KeyPress
+        if _is_menu_key_press(event) and isinstance(QApplication.focusWidget(), _TEXT_INPUTS):
+            return False
+        # The menu may take the table, and this object, with it.
+        opened = KEYBOARD_MENU_ECHO.open_menu(event, self._request_menu)
+        return opened or not key_press
+
+    def _request_menu(self) -> bool:
+        """Ask for the menu at the row it is about; False when there is none."""
+
+        table = self._table
+        if table.receivers(SIGNAL("customContextMenuRequested(QPoint)")) == 0:
+            return False
+        shown = [
+            row
+            for row in (
+                self._focused_cell_row(),
+                table.currentRow(),
+                *selected_table_rows(table),
+            )
+            if row >= 0 and not table.isRowHidden(row)
+        ]
+        if not shown:
+            return False
+        row = shown[0]
+        column = table.currentColumn()
+        if column < 0 or table.isColumnHidden(column):
+            column = next((c for c in range(table.columnCount()) if not table.isColumnHidden(c)), 0)
+        table.scrollTo(table.model().index(row, column))
+        position = QPoint(
+            max(table.columnViewportPosition(column), 0),
+            table.rowViewportPosition(row) + table.rowHeight(row) // 2,
+        )
+        table.customContextMenuRequested.emit(position)
+        return True
+
+    def _focused_cell_row(self) -> int:
+        """The row of the cell control that has focus, or -1."""
+
+        table = self._table
+        focus = QApplication.focusWidget()
+        viewport = self._viewport
+        if focus is None or focus is table or not viewport.isAncestorOf(focus):
+            return -1
+        return table.rowAt(focus.mapTo(viewport, focus.rect().center()).y())
 
 
 def selected_table_rows(table: QTableWidget) -> tuple[int, ...]:
@@ -991,6 +1244,7 @@ class JobTableWiring:
         self.feedback.release()
         if shiboken6.isValid(self.table):
             self.table.setContextMenuPolicy(self._previous_menu_policy)
+            KeyboardRowMenu.remove(self.table)
 
 
 def wire_job_table(

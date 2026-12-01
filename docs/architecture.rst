@@ -308,8 +308,12 @@ defined by two of these modules, and a pinned count may only fall.
        made with ``prefer_maximum_height`` that is as tall as its rows;
        ``accessible_name`` names a
        table and ``name_row_control`` names a row's own controls after the
-       row), the shared right-click menu
-       (``standard_row_actions``, ``bind_row_context_menu``; a
+       row), the shared row menu on a right-click, the Menu key and
+       Shift+F10 (``standard_row_actions``, ``bind_row_context_menu``,
+       ``KeyboardRowMenu``; ``asks_for_context_menu`` is the one test of a
+       keyboard menu request, ``KEYBOARD_MENU_ECHO`` the one rule for a key
+       that arrives twice and ``select_only_row`` the one way a menu
+       selects its row, all three shared with the Job Dashboard; a
        ``RowMenuAction`` may carry a tooltip and a submenu; a table's
        ``run_blocked_reason`` disables both Run entries and says why),
        the supercell column and its k-point suggestions (``SupercellColumn``),

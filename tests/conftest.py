@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication
 import mufinder.castep_io.schema as _schema_module
 from mufinder.app.gui_garbage_collector import GuiGarbageCollector, install_gui_garbage_collector
 from mufinder.app.theme import THEME_LIGHT, apply_theme, cleanup_theme_runtime
+from mufinder.app.workflow_table_utils import KEYBOARD_MENU_ECHO
 from tests.support.qt import release_keyboard_modifiers, stop_waiting_message_box_answers
 
 
@@ -317,6 +318,8 @@ def _cleanup_qt_state_per_test(
 
     # A modifier a test's key click left recorded as held would act on the next test.
     release_keyboard_modifiers()
+    # Nor may a menu a test opened from the keyboard swallow the next test's key.
+    KEYBOARD_MENU_ECHO.forget()
     _cleanup_qt_application(app, gc_module=request.node.path)
     # A test that makes closing give up on the cluster worker must release it
     # and let its thread end: a QThread still running at exit aborts the run.

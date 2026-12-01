@@ -7,7 +7,8 @@ import re
 import time
 from typing import TypeVar
 
-from PySide6.QtCore import QItemSelectionModel, QPoint, Qt
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QRect, QRectF, Qt
+from PySide6.QtGui import QContextMenuEvent, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -83,8 +84,10 @@ def click_header_section(table: QTableView, column: int) -> None:
     )
 
 
-def select_table_rows(table: QTableView, rows: Sequence[int]) -> None:
-    """Make ``rows`` the whole selection of ``table``."""
+def select_table_rows(
+    table: QTableView, rows: Sequence[int], *, current: int | None = None
+) -> None:
+    """Make ``rows`` the whole selection of ``table``, and ``current`` its current row if given."""
 
     model = table.selectionModel()
     model.clearSelection()
@@ -93,6 +96,18 @@ def select_table_rows(table: QTableView, rows: Sequence[int]) -> None:
             table.model().index(row, 0),
             QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
         )
+    if current is not None:
+        model.setCurrentIndex(
+            table.model().index(current, 0), QItemSelectionModel.SelectionFlag.NoUpdate
+        )
+
+
+def focus_widget(widget: QWidget) -> bool:
+    """Give ``widget`` keyboard focus; return whether it took it."""
+
+    widget.setFocus(Qt.FocusReason.OtherFocusReason)
+    QApplication.processEvents()
+    return QApplication.focusWidget() is widget
 
 
 def click_table_row(table: QTableView, row: int) -> None:
@@ -204,12 +219,51 @@ def stop_waiting_message_box_answers() -> None:
             timer.timeout.disconnect()
 
 
+def send_keyboard_context_menu(widget: QWidget) -> None:
+    """Send ``widget`` the keyboard context-menu event Qt delivers for the Menu key.
+
+    Qt delivers it to the focus widget at the centre of its input cursor
+    rectangle, and not to a disabled widget; it goes on to the parents while
+    no widget takes it.
+    """
+
+    if not widget.isEnabled():
+        return
+    rect = widget.inputMethodQuery(Qt.InputMethodQuery.ImCursorRectangle)
+    pos = QRectF(rect if isinstance(rect, (QRect, QRectF)) else QRect()).center().toPoint()
+    QApplication.sendEvent(
+        widget,
+        QContextMenuEvent(QContextMenuEvent.Reason.Keyboard, pos, widget.mapToGlobal(pos)),
+    )
+
+
+def press_menu_key_as_on_x11() -> QWidget | None:
+    """Press the Menu key on the focused widget as Qt's X11 platform delivers it.
+
+    Its keyboard context-menu event first, then the key press and release, all
+    before Qt's event loop turns; return the new focus.
+    """
+
+    target = QApplication.focusWidget()
+    assert target is not None, "nothing has keyboard focus"
+    send_keyboard_context_menu(target)
+    target = QApplication.focusWidget() or target
+    for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+        QApplication.sendEvent(
+            target, QKeyEvent(kind, Qt.Key.Key_Menu, Qt.KeyboardModifier.NoModifier)
+        )
+    QApplication.processEvents()
+    return QApplication.focusWidget()
+
+
 def press_key(
     key: Qt.Key, modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier
 ) -> QWidget | None:
     """Press ``key`` on whatever has keyboard focus, as a user would; return the new focus.
 
     The modifier is let go before anything reads it, as a real key would be.
+    The key comes as a key press alone; :func:`press_menu_key_as_on_x11` sends
+    the Menu key the way Qt's X11 platform does.
     """
 
     target = QApplication.focusWidget()
