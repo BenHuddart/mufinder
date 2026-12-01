@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import re
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTextBoundaryFinder
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QComboBox,
@@ -27,14 +27,38 @@ def breakable(text: str, fits: Callable[[str], bool]) -> str:
     for one line runs past the label's edge. Each word for which ``fits`` is
     false gets a :data:`ZERO_WIDTH_SPACE` between its characters, so it wraps
     inside itself; every other word stays whole and moves to the next line
-    instead. The spacing between words is kept as it is.
+    instead. A character drawn from several code points (a letter and its
+    accent, an emoji sequence, a flag) is never split. The spacing between
+    words is kept as it is.
     """
 
     return re.sub(
         r"\S+",
-        lambda word: word.group(0) if fits(word.group(0)) else ZERO_WIDTH_SPACE.join(word.group(0)),
+        lambda word: (
+            word.group(0)
+            if fits(word.group(0))
+            else ZERO_WIDTH_SPACE.join(_characters(word.group(0)))
+        ),
         text,
     )
+
+
+def _characters(word: str) -> list[str]:
+    """Split ``word`` into the characters a reader sees (grapheme clusters)."""
+
+    # Qt counts UTF-16 code units; Python indexes code points.
+    units = [0]
+    for point in word:
+        units.append(units[-1] + (2 if ord(point) > 0xFFFF else 1))
+    point_at = {unit: index for index, unit in enumerate(units)}
+    finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Grapheme, word)
+    characters: list[str] = []
+    start = 0
+    while (boundary := finder.toNextBoundary()) != -1:
+        end = point_at[boundary]
+        characters.append(word[start:end])
+        start = end
+    return characters
 
 
 class ElidingLabel(QLabel):

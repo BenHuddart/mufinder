@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
+import unicodedata
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
@@ -2218,4 +2219,23 @@ def test_the_intro_tooltip_wraps_and_shows_names_as_typed(qapp) -> None:
     # Rich text, which a tooltip word-wraps, with each name escaped.
     assert label.toolTip().startswith("<p>")
     assert dialog_intro(dialog).tooltip == every
+    dialog.close()
+
+
+def test_a_long_row_name_wraps_between_characters_never_inside_one(qapp) -> None:
+    # A decomposed accent, an emoji sequence and a flag each draw as one character.
+    intro = "Included rows: " + "site_é_\U0001f469‍\U0001f52c_\U0001f1ec\U0001f1e7_" * 30
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    dialog.resize(400, 700)
+    dialog.show()
+    QApplication.processEvents()
+    shown = dialog.findChild(QLabel, "parameterDialogIntro").text()
+
+    assert ZERO_WIDTH_SPACE in shown
+    assert shown.replace(ZERO_WIDTH_SPACE, "") == intro
+    for piece in shown.split(ZERO_WIDTH_SPACE)[1:]:
+        assert not unicodedata.combining(piece[0]), piece
+        assert piece[0] not in "‍\U0001f52c\U0001f1e7", piece
     dialog.close()
