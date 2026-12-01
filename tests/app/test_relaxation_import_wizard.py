@@ -2236,14 +2236,14 @@ class TestNativeRemovalRefusals:
             lambda **_kwargs: pytest.fail("not offered"),
         )
 
-        assert window._cleanup_relaxation_rows([job]) is True
+        window._muon_relaxation_controller.remove_keys(["positivemuon:native"])
 
         assert (victim / "thesis.txt").is_file()
         assert job.id not in window._document.jobs
         assert len(boxes) == 1
         assert "elsewhere/positivemuon/native'" in boxes[0]
         assert "saved location" in boxes[0]
-        assert window.statusBar().currentMessage() == "Removed 1 job; kept 1 folder"
+        assert window.statusBar().currentMessage() == "Removed 1 relaxation; kept 1 folder"
 
     def test_a_native_job_folder_that_is_a_link_is_refused(
         self, window: MainWindow, tmp_path: Path, host_structure: Structure

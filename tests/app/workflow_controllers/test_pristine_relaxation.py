@@ -30,6 +30,7 @@ from tests.support.controllers import (
     FakeRelaxationView,
     FakeRowState,
     RecordingBackend,
+    RecordingSweepWindow,
     make_context,
     muon_host_document,
     pristine_sync_definition,
@@ -1358,3 +1359,165 @@ def test_pristine_controller_materialize_with_a_missing_host_creates_no_job(
 
     assert controller.materialize(["row_1"]) == []
     assert document.jobs == {}
+
+
+# --------------------------------------------------------------------------- #
+# Row removal (the base's remove_keys with LabelledRowController's hooks)
+# --------------------------------------------------------------------------- #
+
+
+def _removal_page(tmp_path: Path, *, file_answer: str | None = "delete", save: bool = False):
+    """Rows ``row_1`` (bound to a job in each of two definitions) and ``row_2``, each with files."""
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    root = document.project_root / "files" / "pristine_relaxation"
+    jobs = {
+        name: _pristine_job(service, document, f"pristine_{name}")
+        for name in ("row_1_old", "row_1", "row_2")
+    }
+    pristine_sync_definition(
+        service,
+        document,
+        host,
+        rows=("row_1",),
+        job_ids_by_label={"row_1": str(jobs["row_1_old"].id)},
+    )
+    pristine_sync_definition(
+        service,
+        document,
+        host,
+        rows=("row_1", "row_2"),
+        job_ids_by_label={"row_1": str(jobs["row_1"].id), "row_2": str(jobs["row_2"].id)},
+    )
+    for job in jobs.values():
+        (root / job.label).mkdir(parents=True)
+        (root / job.label / f"{job.label}.cell").write_text("cell")
+    form = {"rows": [{"label": "row_1"}, {"label": "row_2"}]}
+    document.ui_state["pristine_relaxation_form"] = copy.deepcopy(form)
+    if save:
+        service.save_project(document)
+    window = RecordingSweepWindow(file_answer=file_answer)
+    persisted: list[str] = []
+    context = make_context(
+        document=document,
+        project_service=service,
+        window=window,
+        persisted=persisted,
+        job_output_directory=lambda job: root / job.label,
+        definition_output_directory=lambda _definition: root,
+    )
+    view = FakeRelaxationView(form)
+    controller = PristineRelaxationController(context, view)
+    return controller, view, window, document, root, jobs, persisted
+
+
+def test_a_removed_row_asks_about_each_of_its_jobs_folders_and_takes_them(
+    tmp_path: Path,
+) -> None:
+    controller, view, window, document, root, jobs, _persisted = _removal_page(tmp_path)
+
+    controller.remove_keys(["row_1"])
+
+    # Newest definition first.
+    assert [question["text"] for question in window.file_questions] == [
+        "Relaxation row_1 has associated files in pristine_row_1.",
+        "Relaxation row_1 has associated files in pristine_row_1_old.",
+    ]
+    assert all(question["include_apply_all"] for question in window.file_questions)
+    assert window.file_questions[0]["title"] == "Remove relaxation with files"
+    assert jobs["row_1_old"].id not in document.jobs and jobs["row_1"].id not in document.jobs
+    assert not (root / "pristine_row_1_old").exists() and not (root / "pristine_row_1").exists()
+    assert view.dropped == [["row_1"]]
+    assert [row["label"] for row in document.ui_state["pristine_relaxation_form"]["rows"]] == [
+        "row_2"
+    ]
+    assert window.cleanup_reports == ["Removed 1 relaxation"]
+    assert window.window_refreshes == ["jobs_table"]
+
+
+def test_a_row_whose_folder_cannot_be_updated_stays_and_the_other_row_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, view, window, document, root, jobs, _persisted = _removal_page(tmp_path)
+    cleanup = controller._context.job_file_cleanup
+    delete_path = cleanup.delete_path
+
+    def fail_on_row_1(path: Path) -> None:
+        if path.name == "pristine_row_1":
+            raise PermissionError("locked")
+        delete_path(path)
+
+    monkeypatch.setattr(cleanup, "delete_path", fail_on_row_1)
+
+    controller.remove_keys(["row_1", "row_2"])
+
+    assert [title for title, _text in window.warnings] == ["File cleanup failed"]
+    assert window.warnings[0][1].startswith("Could not update files for relaxation row_1:")
+    # Row 1 keeps the job whose folder could not be deleted; its other job went.
+    assert jobs["row_1"].id in document.jobs and (root / "pristine_row_1").is_dir()
+    assert jobs["row_1_old"].id not in document.jobs
+    assert jobs["row_2"].id not in document.jobs
+    assert view.dropped == [["row_2"]]
+    assert window.cleanup_reports == ["Removed 1 relaxation"]
+
+
+def test_a_running_row_is_cancelled_and_an_ended_one_is_not(tmp_path: Path) -> None:
+    controller, _view, window, _document, _root, jobs, _persisted = _removal_page(tmp_path)
+    set_job_state(jobs["row_1"], "running")
+    set_job_state(jobs["row_2"], "failed")
+
+    controller.remove_keys(["row_1", "row_2"])
+
+    assert window.cancelled == [[jobs["row_1"].id]]
+
+
+def test_cancel_at_a_file_question_leaves_everything(tmp_path: Path) -> None:
+    controller, view, window, document, root, jobs, persisted = _removal_page(
+        tmp_path, file_answer=None, save=True
+    )
+    set_job_state(jobs["row_1"], "running")
+
+    controller.remove_keys(["row_1", "row_2"])
+
+    assert len(window.file_questions) == 1
+    assert window.cancelled == []
+    assert all(job.id in document.jobs for job in jobs.values())
+    assert all((root / job.label).is_dir() for job in jobs.values())
+    assert view.dropped == []
+    assert len(document.ui_state["pristine_relaxation_form"]["rows"]) == 2
+    assert (window.cleanup_reports, window.window_refreshes, persisted) == ([], [], [])
+
+
+@pytest.mark.parametrize("save", [True, False], ids=["saved", "never-saved"])
+def test_a_removal_with_files_saves_the_project(tmp_path: Path, save: bool) -> None:
+    controller, _view, _window, _document, _root, _jobs, persisted = _removal_page(
+        tmp_path, save=save
+    )
+
+    controller.remove_keys(["row_2"])
+
+    assert persisted == ["Pristine relaxation rows were removed, but autosave failed."]
+
+
+def test_a_removal_of_a_row_the_saved_project_never_held_does_not_save(tmp_path: Path) -> None:
+    controller, view, _window, document, _root, _jobs, persisted = _removal_page(tmp_path)
+    document.ui_state["pristine_relaxation_form"]["rows"].append({"label": "row_3"})
+
+    controller.remove_keys(["row_3"])
+
+    assert persisted == []
+    assert view.dropped == [["row_3"]]
+    assert [row["label"] for row in document.ui_state["pristine_relaxation_form"]["rows"]] == [
+        "row_1",
+        "row_2",
+    ]
+
+
+def test_without_a_project_the_rows_just_leave_the_page() -> None:
+    view = FakeRelaxationView({"rows": [{"label": "row_1"}]})
+    controller = PristineRelaxationController(make_context(document=None), view)
+
+    controller.remove_keys(["row_1"])
+
+    assert view.dropped == [["row_1"]]

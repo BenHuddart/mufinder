@@ -570,6 +570,21 @@ def select_and_reveal_table_rows(table: QTableWidget, rows: Sequence[int]) -> bo
     return True
 
 
+def focus_table_after_removal(table: QTableWidget, first_removed_row: int) -> None:
+    """Put the keyboard focus on *table* after rows were removed from it.
+
+    The row that took the place of the first removed row (*first_removed_row*
+    before the removal) becomes the current, selected row, or the last row
+    when the removed rows were at the end. A table left with no row, or no
+    longer on show, is left alone.
+    """
+
+    if table.rowCount() == 0 or not table.isVisible():
+        return
+    select_and_reveal_table_rows(table, [min(first_removed_row, table.rowCount() - 1)])
+    table.setFocus(Qt.FocusReason.OtherFocusReason)
+
+
 def resolve_target_keys(
     widget: _SnapshotMixin,
     *,

@@ -64,6 +64,7 @@ from mufinder.app.adapter_common import coerce_supercell_matrix
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
 from mufinder.app.relaxation_types import SupercellMatrix
 from mufinder.app.selection_snapshot import (
+    focus_table_after_removal,
     SelectionSnapshotPushButton,
     SelectionSnapshotToolButton,
     resolve_target_keys,
@@ -106,6 +107,7 @@ from mufinder.app.workflow_table_utils import (
     workflow_row_status_text,
     wire_job_table,
 )
+from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
 from mufinder.castep_io.gui_metadata import infer_task, validate_gui_values
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
@@ -134,13 +136,6 @@ class RowEntry:
     row: int
     row_id: int
     label: str
-
-
-@dataclass
-class _AnnouncedRemoval:
-    """A removal ``remove_requested`` is announcing; ``kept`` once a handler keeps its rows."""
-
-    kept: bool = False
 
 
 class RowTableWidget(QWidget):
@@ -218,9 +213,12 @@ class RowTableWidget(QWidget):
         self.job_files_menu = JobFilesMenu()
         self._restoring_form_state = False
         self._suppress_state_emission = False
-        #: The removal ``remove_requested`` is announcing; set only while that
-        #: signal's handlers run (see :meth:`keep_removed_rows`).
-        self._announced_removal: _AnnouncedRemoval | None = None
+        #: Removes labelled rows with their jobs (:meth:`set_row_remover`);
+        #: ``None``: the table removes them itself after ``remove_requested``.
+        self._row_remover: Callable[[list[str]], None] | None = None
+        #: The unlabelled rows of the removal the remover is running; they go
+        #: with the first rows it drops (:meth:`remove_rows_for_keys`).
+        self._unlabelled_going: list[int] = []
         self._next_row_id = 1
         self._row_parameter_values: dict[int, dict[str, object]] = {}
         self._row_added_advanced: dict[int, set[str]] = {}
@@ -998,12 +996,13 @@ class RowTableWidget(QWidget):
             self._open_parameter_dialog(row_ids)
 
     def _confirm_removal(self, row_ids: tuple[int, ...]) -> bool:
-        submitted = sum(
-            1
-            for row_id in row_ids
-            if workflow_row_has_submitted_job(self._row_status_for_id(row_id))
+        statuses = [self._row_status_for_id(row_id) for row_id in row_ids]
+        return confirm_row_removal(
+            self,
+            len(row_ids),
+            submitted_count=sum(workflow_row_has_submitted_job(status) for status in statuses),
+            cancelling_count=sum(status in ACTIVE_WORKFLOW_ROW_STATUSES for status in statuses),
         )
-        return confirm_row_removal(self, len(row_ids), submitted_count=submitted)
 
     def _delete_selected_rows(self, table: QTableWidget | None = None) -> None:
         target = table or self._active_table()
@@ -1019,15 +1018,29 @@ class RowTableWidget(QWidget):
             return
         self._remove_rows_by_id(row_ids)
 
-    def _remove_rows_by_id(self, row_ids: tuple[int, ...]) -> None:
-        """Remove the rows ``row_ids``, once every ``remove_requested`` handler has let it go ahead.
+    def set_row_remover(self, remove_keys: Callable[[list[str]], None]) -> None:
+        """Remove labelled rows through ``remove_keys`` instead of on their own.
 
-        The rows stay in the table while the handlers run (they may ask
-        questions); a handler that calls :meth:`keep_removed_rows` keeps every
-        one of them, and the table is left untouched.
+        A confirmed removal's labelled rows stay listed and their keys, in
+        table order, go to ``remove_keys`` (a controller's ``remove_keys``),
+        which drops each row that goes with :meth:`remove_rows_for_keys`. A row
+        it does not drop stays as it was, so a removal cancelled at a question
+        leaves the table untouched. ``remove_requested`` is then not emitted.
+        """
+
+        self._row_remover = remove_keys
+
+    def _remove_rows_by_id(self, row_ids: tuple[int, ...]) -> None:
+        """Remove the rows ``row_ids``, then put the focus on the table.
+
+        With a row remover (:meth:`set_row_remover`) the labelled rows go
+        through it, and the unlabelled ones (with no job behind them) go with
+        the first rows it drops. Otherwise ``remove_requested`` announces the
+        labelled rows and every row goes.
         """
 
         removable: list[int] = []
+        unlabelled: list[int] = []
         removed_keys: list[str] = []
         for row_id in self._removable_row_ids(tuple(row_ids)):
             location = self._row_location_for_id(row_id)
@@ -1036,44 +1049,59 @@ class RowTableWidget(QWidget):
             table, row = location
             if self._label_at_row(row, table=table):
                 removed_keys.append(self._submission_key_at_row(row, table=table))
+            else:
+                unlabelled.append(row_id)
             removable.append(row_id)
         if not removable:
             return
-        if removed_keys:
-            removal = _AnnouncedRemoval()
-            previous = self._announced_removal
-            self._announced_removal = removal
+        table, first_row = min(
+            (location for row_id in removable if (location := self._row_location_for_id(row_id))),
+            key=lambda location: location[1],
+        )
+        rows_before = table.rowCount()
+        if removed_keys and self._row_remover is not None:
+            self._unlabelled_going = unlabelled
             try:
-                self.remove_requested.emit(removed_keys)
+                self._row_remover(removed_keys)
             finally:
-                self._announced_removal = previous
-            if removal.kept:
-                return
-        for row_id in removable:
+                self._unlabelled_going = []
+        else:
+            if removed_keys:
+                self.remove_requested.emit(removed_keys)
+            self._drop_rows(removable)
+        if table.rowCount() < rows_before:
+            focus_table_after_removal(table, first_row)
+
+    def remove_rows_for_keys(self, keys: Collection[str]) -> None:
+        """Drop the labelled rows whose keys are ``keys``, in every table.
+
+        For the row remover (:meth:`set_row_remover`), once their jobs and
+        files are dealt with; the unlabelled rows of its removal go with them.
+        """
+
+        wanted = {str(key) for key in keys}
+        row_ids = [
+            entry.row_id
+            for entry in self._row_entries()
+            if entry.label and self._submission_key_at_row(entry.row, table=entry.table) in wanted
+        ]
+        row_ids.extend(self._unlabelled_going)
+        self._unlabelled_going = []
+        self._drop_rows(row_ids)
+
+    def _drop_rows(self, row_ids: Sequence[int]) -> None:
+        dropped = False
+        for row_id in row_ids:
             location = self._row_location_for_id(row_id)
             if location is None:
                 continue
             table, row = location
             table.removeRow(row)
             self._forget_row(row_id)
-        self._refresh_batch_button_state()
-        self._emit_state()
-
-    def keep_removed_rows(self) -> bool:
-        """Keep the rows of the removal being announced: the table stays as it is.
-
-        For a ``remove_requested`` handler whose removal does not go ahead (the
-        file question answered Cancel): no row is removed, rows never configured
-        included, and the selection, scroll position and every cell are left as
-        they were. Returns whether it did: ``False`` outside a
-        ``remove_requested`` handler.
-        """
-
-        removal = self._announced_removal
-        if removal is None:
-            return False
-        removal.kept = True
-        return True
+            dropped = True
+        if dropped:
+            self._refresh_batch_button_state()
+            self._emit_state()
 
     # -- Parameters ------------------------------------------------------------
 

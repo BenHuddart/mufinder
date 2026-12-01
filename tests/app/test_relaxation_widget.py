@@ -561,10 +561,10 @@ def test_a_removal_that_does_not_go_ahead_leaves_the_table_as_it_was(qapp) -> No
     shown_while_asked: list[int] = []
 
     def decline(_labels) -> None:
+        # Cancel at a question: the remover drops no row.
         shown_while_asked.append(widget._table.rowCount())
-        assert widget.keep_removed_rows() is True
 
-    widget.remove_requested.connect(decline)
+    widget.set_row_remover(decline)
     emitted: list[dict] = []
     widget.form_state_changed.connect(emitted.append)
     open_and_take_focus(widget)
@@ -580,8 +580,39 @@ def test_a_removal_that_does_not_go_ahead_leaves_the_table_as_it_was(qapp) -> No
     assert widget._table.item(1, widget._LABEL_COLUMN).text() == " relax_2 "
     assert emitted == []
     assert widget._selected_keys() == [before["rows"][0]["label"]]
-    # Outside a remove_requested handler there is no removal to keep.
-    assert widget.keep_removed_rows() is False
+
+
+def test_a_row_remover_drops_only_the_rows_it_removes(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    for _ in range(3):
+        widget._add_row()
+    widget._table.item(2, widget._LABEL_COLUMN).setText("")
+    labels = [widget._label_at_row(row) for row in range(2)]
+    asked: list[list[str]] = []
+
+    def remove_first_only(keys) -> None:
+        # The second row's files could not be updated: it stays.
+        asked.append(list(keys))
+        widget.remove_rows_for_keys(keys[:1])
+
+    widget.set_row_remover(remove_first_only)
+    announced: list[object] = []
+    widget.remove_requested.connect(announced.append)
+    emitted: list[dict] = []
+    widget.form_state_changed.connect(emitted.append)
+    open_and_take_focus(widget)
+    widget._table.selectAll()
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    assert asked == [labels]
+    assert announced == []
+    # The unlabelled row, with no job behind it, went with the first.
+    assert [widget._label_at_row(row) for row in range(widget._table.rowCount())] == labels[1:]
+    assert [row["label"] for row in emitted[-1]["rows"]] == labels[1:]
+    assert QApplication.focusWidget() is widget._table
+    assert widget._table.currentRow() == 0
 
 
 def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> None:
@@ -595,12 +626,8 @@ def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> Non
     assert vertical.maximum() > 10
     assert horizontal.maximum() > 0
     announced: list[list[str]] = []
-
-    def decline(labels) -> None:
-        announced.append(list(labels))
-        widget.keep_removed_rows()
-
-    widget.remove_requested.connect(decline)
+    # Cancel at a question: the remover drops no row.
+    widget.set_row_remover(lambda labels: announced.append(list(labels)))
     widget._table.selectRow(12)
     widget._table.setFocus()
     qapp.processEvents()

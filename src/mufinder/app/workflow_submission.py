@@ -23,6 +23,11 @@ _WorkflowKey = TypeVar("_WorkflowKey")
 #: (:data:`EDITED_ROW_STATUS`).
 UNSUBMITTED_WORKFLOW_ROW_STATUSES = frozenset({"ready", "defined", "not generated"})
 
+#: Statuses of a row whose job is queued or running: removing the row cancels it.
+ACTIVE_WORKFLOW_ROW_STATUSES = frozenset(
+    {"active", "submitting", "queued", "running", "retrieving"}
+)
+
 #: The status of a row whose job completed and whose parameters have changed
 #: since: it keeps showing its result until it runs again, and running it again
 #: replaces that result. Only Quantum Corrections and Hyperfine Coupling rows reach

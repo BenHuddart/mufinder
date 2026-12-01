@@ -40,7 +40,12 @@ from mufinder.app.workflow_controllers.convergence_cutoff import (
 from mufinder.app.workflow_submission import WorkflowSubmissionCoordinator
 
 from tests.support.jobs import make_job, set_job_state
-from tests.support.controllers import RecordingBackend, RecordingSweepWindow, make_context
+from tests.support.controllers import (
+    RecordingBackend,
+    RecordingSweepWindow,
+    make_context,
+    window_handles,
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -144,6 +149,7 @@ def _cutoff_context_and_deps(
         run_for_job=lambda _job_id: None,
         total_energy_for_job=lambda _job_id: None,
         max_force_for_job=lambda _job_id: None,
+        **window_handles(None),
     )
     deps = ConvergenceCutoffDeps(
         deserialize_convergence_config=deserialize,
@@ -439,6 +445,7 @@ def _examine_controller(
         **window.deps(),
     )
     context = make_context(
+        window=window,
         document=document,
         project_service=service,
         infos=infos,
@@ -666,7 +673,9 @@ def _cell_controller(
         max_stress_for_job=lambda _job_id: None,
         **window.deps(),
     )
-    context = make_context(document=document, project_service=service, statuses=statuses)
+    context = make_context(
+        window=window, document=document, project_service=service, statuses=statuses
+    )
     return ConvergenceCutoffController(context, deps, view), view
 
 

@@ -61,6 +61,7 @@ from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.services.job_artifacts import ParsedJobArtifacts
+from mufinder.domain.charge_states import MUON_RELAXATION_JOB_PREFIXES
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
@@ -70,6 +71,7 @@ from mufinder.domain.models import (
 )
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import uuid_list, uuid_or_none
+from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.definition_mappings import (
     LABEL_MAPPING,
     ensure_job_mapping,
@@ -117,11 +119,14 @@ from mufinder.app.workflow_controllers.base import (
     ControllerResult,
     PlannedJob,
     WorkflowControllerContext,
-    WorkflowJobController,
     dedupe_jobs,
     apply_row_parameters_to_form_state,
     relaxation_artifact_failure,
     upsert_job_derived_structure,
+)
+from mufinder.app.workflow_controllers.labelled_rows import (
+    LabelledRowController,
+    removed_row_keys,
 )
 from mufinder.app.workflow_config_codecs import (
     deserialize_muon_relaxation_config,
@@ -210,6 +215,8 @@ class MuonRelaxationDeps:
     it. ``dialog_parent`` parents the charge-state dialog and the staging
     messages. ``show_staged_sites`` refreshes the pages that list sites and
     rows after sites are staged, then shows the Relaxations page.
+    ``refresh_relaxation_analysis`` brings the Relaxation Analysis page up to
+    date after rows are removed.
     Workflow-specific dependencies like these never go in the shared
     :class:`~mufinder.app.workflow_controllers.base.WorkflowControllerContext`;
     cross-workflow job/definition readers (``job_output_directory``,
@@ -220,15 +227,18 @@ class MuonRelaxationDeps:
     handle_site_host_mismatch: Callable[[SiteHostMismatch], bool]
     dialog_parent: Callable[[], QWidget]
     show_staged_sites: Callable[[], None]
+    refresh_relaxation_analysis: Callable[[], None]
 
 
-class MuonRelaxationController(WorkflowJobController):
+class MuonRelaxationController(LabelledRowController):
     """Controller for the muon structural-relaxation workflow."""
 
     calc_types = frozenset(MUON_RELAXATION_CALC_TYPES.values())
     stage = WorkflowStage.MUON_RELAXATION
     definition_calc_type = MUON_RELAXATION_DEFINITION_CALC_TYPE
     active_key = ACTIVE_MUON_RELAXATION_DEFINITION_KEY
+    form_state_key = "muon_relaxation_form"
+    removal_autosave_failure = "Muon relaxation rows were removed, but autosave failed."
     no_ready_message = "Only configured muon-relaxation rows that are ready, failed, stopped or cancelled can be submitted."
 
     def __init__(
@@ -580,30 +590,44 @@ class MuonRelaxationController(WorkflowJobController):
 
         return site_ids
 
-    def remove_labels_from_form_state(self, labels: Collection[str]) -> None:
-        """Drop the rows ``labels`` name from the form saved in ``ui_state``."""
+    # --- row removal (the base's remove_keys; LabelledRowController's hooks) ---
 
+    def removed_row_label(self, key: str) -> str:
+        """Name a row by its label: its tab says its charge state."""
+
+        return key.partition(":")[2] or key
+
+    def removal_archive_root(self, job: Job, job_dir: Path) -> Path:
+        """Keep a job in a charge-state folder's moved files in that folder."""
+
+        if job_dir.parent.name in set(MUON_RELAXATION_JOB_PREFIXES.values()):
+            return job_dir.parent
+        return super().removal_archive_root(job, job_dir)
+
+    def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
+        """Drop the rows, then return the sites no row lists any more to ``generated``.
+
+        The project is saved again when its saved copy held the rows or one
+        of the sites that changed.
+        """
+
+        keys = removed_row_keys(removed)
         document = self._context.document()
-        if document is None:
-            return
-        state = document.ui_state.get("muon_relaxation_form", {})
-        if not isinstance(state, dict):
-            return
-        rows = state.get("rows", [])
-        if not isinstance(rows, list):
-            return
-        key_matches = self.row_key_matcher(labels)
-        kept: list[object] = []
-        for row in rows:
-            if not isinstance(row, dict):
-                kept.append(row)
-                continue
-            if any(key_matches(key) for key in stored_row_keys(row)):
-                continue
-            kept.append(row)
-        updated = dict(state)
-        updated["rows"] = kept
-        document.ui_state["muon_relaxation_form"] = updated
+        site_ids = self.site_ids_for_removed_rows(self.definitions(), keys)
+        autosave = self.removal_touches_saved_project(removed)
+        self.drop_labelled_rows(keys)
+        if (
+            self.unstage_unlisted_sites(site_ids)
+            and document is not None
+            and any(
+                self._context.project_service.is_saved(document, "sites", site_id)
+                for site_id in site_ids
+            )
+        ):
+            autosave = True
+        self._deps.refresh_relaxation_analysis()
+        if autosave:
+            self.autosave_after_removal()
 
     def listed_site_ids(self) -> set[UUID]:
         """Return every site a row lists, in the saved form or any muon-relaxation definition."""

@@ -115,7 +115,6 @@ from mufinder.app.adapter_common import IDENTITY_SUPERCELL
 from mufinder.app.workflow_config_codecs import serialize_convergence_config
 from mufinder.app.workflow_parameters import structure_species_options
 from mufinder.app.workflow_controllers.base import (
-    RowRemovalDeps,
     RowWrites,
     WorkflowControllerContext,
     WorkflowJobController,
@@ -225,11 +224,8 @@ class SweepConvergenceView(Protocol):
     def shown_rows_state(self) -> dict[str, Any]: ...
 
 
-class SweepConvergenceDeps(RowRemovalDeps, Protocol):
-    """The deps fields the shared sweep cycle reads; each sweep's deps add their own.
-
-    The row-removal handles come from :class:`RowRemovalDeps`.
-    """
+class SweepConvergenceDeps(Protocol):
+    """The deps fields the shared sweep cycle reads; each sweep's deps add their own."""
 
     @property
     def deserialize_convergence_config(self) -> Callable[[object], ConvergenceConfig | None]: ...
@@ -548,10 +544,6 @@ class SweepConvergenceController(WorkflowJobController):
         """Drop the sweep point ``key`` from ``definition``; return whether it was deleted."""
 
         raise NotImplementedError
-
-    @property
-    def removal_deps(self) -> RowRemovalDeps:
-        return self._deps
 
     def removal_items(self, keys: Sequence[Any]) -> list[JobCleanupItem]:
         """Return the clean-up item of each row of ``keys`` (:meth:`removal_cleanup_item`).
@@ -912,7 +904,7 @@ class SweepConvergenceController(WorkflowJobController):
             if document is not None and shown is not None
             else ""
         )
-        self._deps.show_warning(
+        self._context.show_warning(
             CELL_UNAVAILABLE_TITLE,
             f"Sweep '{name}' cannot run: its {CELL_UNAVAILABLE_TEXT}",
         )
@@ -1092,11 +1084,11 @@ class SweepConvergenceController(WorkflowJobController):
         tabs, _shown = self.sweep_tabs()
         problem = sweep_name_problem(name, [tab.name for tab in tabs])
         if problem is not None:
-            self._deps.show_warning("Sweep name refused", problem)
+            self._context.show_warning("Sweep name refused", problem)
             return
         resolution = self._resolve_simulation_cell(document)
         if resolution.structure is None:
-            self._deps.show_warning(
+            self._context.show_warning(
                 "No host structure", "Load a host structure before adding a sweep."
             )
             return
@@ -1128,7 +1120,7 @@ class SweepConvergenceController(WorkflowJobController):
                     document, workflow_stage=self.stage, asset_structure_id=structure_id
                 )
         except ValueError as exc:
-            self._deps.show_warning("Simulation cell unavailable", str(exc))
+            self._context.show_warning("Simulation cell unavailable", str(exc))
             return None
         return self._resolve_simulation_cell(document, follow_sweep=False)
 
@@ -1163,7 +1155,7 @@ class SweepConvergenceController(WorkflowJobController):
         name = name.strip()
         names = sweep_names(document, self.stage)
         if self.sweep_jobs(definition):
-            self._deps.show_warning(
+            self._context.show_warning(
                 "Sweep not renamed",
                 f"Sweep '{names.get(definition.id, '')}' has a job, and its jobs are named "
                 "after it, so it keeps its name.",
@@ -1173,7 +1165,7 @@ class SweepConvergenceController(WorkflowJobController):
             name, [other for other_id, other in names.items() if other_id != definition.id]
         )
         if problem is not None:
-            self._deps.show_warning("Sweep name refused", problem)
+            self._context.show_warning("Sweep name refused", problem)
             return
         rename_convergence_sweep(definition, name)
         self.refresh_view()
@@ -1199,7 +1191,7 @@ class SweepConvergenceController(WorkflowJobController):
             return
         name = sweep_names(document, self.stage).get(definition.id, "")
         if len(sweeps) <= 1:
-            self._deps.show_warning(
+            self._context.show_warning(
                 "Sweep not removed",
                 "The last sweep on a page cannot be removed. Remove its rows to empty it.",
             )
@@ -1241,9 +1233,9 @@ class SweepConvergenceController(WorkflowJobController):
         else:
             self._view.remove_keys(removed, sweep_id=definition.id)
             status = f"Removed {plural(len(removed), *self.removed_entry_noun)}"
-        self._deps.refresh_jobs_table()
+        self._context.refresh_jobs_table()
         self.refresh_view()
-        self._deps.report_cleanup_outcome(_with_jobs_left(status, left, shared), outcome)
+        self._context.report_cleanup_outcome(_with_jobs_left(status, left, shared), outcome)
 
     def form_snapshot(self) -> tuple[str, tuple[Any, ...]]:
         """Return the name of the sweep on show and its keys, as the form holds them.
@@ -1365,7 +1357,7 @@ class SweepConvergenceController(WorkflowJobController):
         host_id = document.project.host_structure_id
         host = document.structures.get(host_id) if host_id is not None else None
         if host is None:
-            self._deps.show_warning(
+            self._context.show_warning(
                 "No host structure",
                 "Load a host structure before examining convergence.",
             )
@@ -1587,7 +1579,7 @@ class SweepConvergenceController(WorkflowJobController):
         resolution = self._resolve_simulation_cell(document)
         structure = resolution.structure
         if structure is None:
-            self._deps.show_warning(
+            self._context.show_warning(
                 "No host structure",
                 f"Load a host structure before generating {self.generated_jobs_name} jobs.",
             )
@@ -1599,7 +1591,7 @@ class SweepConvergenceController(WorkflowJobController):
             structure_spec = structure_to_spec(structure)
             expand_convergence_jobs(structure=structure_spec, config=config)
         except (ValueError, StructureBridgeError) as exc:
-            self._deps.show_warning("Convergence setup invalid", str(exc))
+            self._context.show_warning("Convergence setup invalid", str(exc))
             return
 
         (
@@ -1676,7 +1668,7 @@ class SweepConvergenceController(WorkflowJobController):
 
         if new_tab_rows is not None:
             self.refresh_sweeps(states={definition.id: new_tab_rows})
-        self._deps.refresh_jobs_table()
+        self._context.refresh_jobs_table()
         self.refresh_view()
         self._deps.refresh_journal_view()
         self._context.status_message(status)
@@ -2050,7 +2042,7 @@ class SweepConvergenceController(WorkflowJobController):
                 asset_structure_id=structure_id,
             )
         except ValueError as exc:
-            self._deps.show_warning("Simulation cell unavailable", str(exc))
+            self._context.show_warning("Simulation cell unavailable", str(exc))
             self.refresh_simulation_cell()
             return
 

@@ -30,7 +30,6 @@ from mufinder.services.convergence_defaults import (
 )
 from mufinder.services.convergence_sweeps import kpoint_job_by_label
 from mufinder.services.definition_mappings import remove_grid_keys_from_definition
-from mufinder.services.job_file_cleanup import JobCleanupOutcome
 from mufinder.services.project_document import ProjectDocument
 
 from mufinder.app.convergence_types import (
@@ -58,31 +57,23 @@ class ConvergenceKpointDeps:
     two sweeps do not share a deps instance even where fields overlap.
 
     ``run_examiner`` opens the examiner dialog modally and returns its final
-    state; ``show_warning`` and ``confirm_choice`` show message boxes; and
-    ``refresh_after_default_adopted`` refreshes the window views an adopted
-    default changes; ``select_simulation_cell_in_editor`` opens the Supercell
-    Editor for the sweep's stage and calls back with the cell picked there;
-    ``refresh_jobs_table`` and ``refresh_journal_view`` refresh the job
-    dashboard and the journal after a configuration is stored;
-    ``prompt_job_file_disposition`` asks what to do with a removed row's files,
-    ``cancel_jobs`` cancels a removed row's queued or running job once its
-    removal is going ahead, and ``report_cleanup_outcome`` reports the removal
-    in the status bar.
+    state; ``confirm_choice`` asks a question; ``refresh_after_default_adopted``
+    refreshes the window views an adopted default changes;
+    ``select_simulation_cell_in_editor`` opens the Supercell Editor for the
+    sweep's stage and calls back with the cell picked there; and
+    ``refresh_journal_view`` refreshes the journal after a configuration is
+    stored. Warnings, the Job Dashboard refresh and the row-removal handles come
+    from the shared context.
     """
 
     deserialize_convergence_config: Callable[[object], ConvergenceConfig | None]
     grid_key: Callable[[KPointGrid], str]
     max_stress_for_job: Callable[[UUID], float | None]
     run_examiner: Callable[..., dict[str, object]]
-    show_warning: Callable[[str, str], None]
     confirm_choice: Callable[..., str]
     refresh_after_default_adopted: Callable[[], None]
     select_simulation_cell_in_editor: Callable[..., None]
-    refresh_jobs_table: Callable[[], None]
     refresh_journal_view: Callable[[], None]
-    prompt_job_file_disposition: Callable[..., str | None]
-    cancel_jobs: Callable[[list[Job]], None]
-    report_cleanup_outcome: Callable[[str, JobCleanupOutcome], None]
 
 
 class ConvergenceKpointController(SweepConvergenceController):

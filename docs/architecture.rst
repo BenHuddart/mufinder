@@ -676,8 +676,14 @@ defined by two of these modules, and a pinned count may only fall.
        (``locked_configuration_reason``), derived-structure upsert,
        row-parameter mirroring, and the procedure for removing a page's rows
        with their jobs and files (``remove_keys``; see Row removal), which
-       the convergence sweeps use: a page supplies the facts through its
-       hooks, never its own procedure.
+       the convergence sweeps and the relaxation pages use: a page supplies
+       the facts through its hooks, never its own procedure.
+   * - ``mufinder.app.workflow_controllers.labelled_rows``
+     - The row-removal hooks of a page whose rows are labels on a row table
+       (``LabelledRowController``): one clean-up item per job folder of a
+       row, dropping the rows from the definitions, the saved form and the
+       table, and the save afterwards. Pristine Relaxation and Muon
+       Relaxations use it.
    * - ``mufinder.app.workflow_controllers.completed_row_edits``
      - Running a completed source row again with other parameters
        (``CompletedRowEditsController``): Configure on a completed row whose
@@ -700,9 +706,8 @@ defined by two of these modules, and a pinned count may only fall.
        the chosen charge states (``stage_sites``), the configuration the form
        holds (``form_config``), binding active dashboard jobs to unmapped rows
        (``sync_active_dashboard_jobs``), the definition and row a job belongs
-       to (``definition_and_row_for_job``), and the row-removal steps that read
-       or change rows (``site_ids_for_removed_rows``,
-       ``remove_labels_from_form_state``, ``unstage_unlisted_sites``). Returning a site no row lists to
+       to (``definition_and_row_for_job``), and the row-removal steps of its
+       own (``site_ids_for_removed_rows``, ``unstage_unlisted_sites``). Returning a site no row lists to
        ``generated`` is ``unstage_sites`` in
        ``mufinder.services.site_generation_service``.
    * - ``mufinder.app.workflow_controllers.analysis_workspaces``
@@ -1536,10 +1541,10 @@ per charge state).
 The base owns the table and the shared cells (label, supercell, status,
 Configure, remove), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
-confirmation (the rows stay in the table while the ``remove_requested`` handlers run; one
-whose removal does not go ahead, such as Cancel at the file question, calls
-``keep_removed_rows`` and the table is left exactly as it was, rows never configured
-included), the parameter dialog, runtime refresh and the locked-row rule,
+confirmation (with a row remover, ``set_row_remover``, the rows stay in the table while
+the remover runs and only those it drops through ``remove_rows_for_keys`` go, so Cancel
+at a file question leaves the table exactly as it was, rows never configured included;
+without one, ``remove_requested`` announces the rows and they go), the parameter dialog, runtime refresh and the locked-row rule,
 config validation (empty and duplicate labels, then each row's parameters)
 and submission, the form-state plumbing (``_restoring_form`` clears the rows,
 re-normalises them afterwards and emits the restored state once) and the page
@@ -1712,9 +1717,9 @@ built from three inputs:
 1. the shared
    :class:`~mufinder.app.workflow_controllers.base.WorkflowControllerContext`:
    the narrow, late-bound callables every controller needs (document access,
-   persistence, job dispatch, status reporting,
-   ``prepare_jobs_for_resubmission``, the ``job_file_cleanup`` service).
-   Nothing workflow-specific goes in it;
+   persistence, job dispatch, status reporting, warnings,
+   ``prepare_jobs_for_resubmission``, the ``job_file_cleanup`` service and
+   the row-removal handles). Nothing workflow-specific goes in it;
 2. an optional per-controller deps dataclass of required, precisely typed
    callables, defined in the controller's own module (for example
    ``ConvergenceCutoffDeps``);
@@ -2140,9 +2145,9 @@ Controller summary
        (``removal_items``, through ``removal_cleanup_item``: the key's job,
        its folder ``<definition output>/<job label>``), and
        ``job_file_cleanup`` deletes the job's records and asks, through the
-       ``prompt_job_file_disposition`` dep, what to do with the folder's
+       context's ``prompt_job_file_disposition``, what to do with the folder's
        files. The page itself cancels nothing: a row's queued or running job
-       is cancelled through the ``cancel_jobs`` dep only once that row's
+       is cancelled through the context's ``cancel_jobs`` only once that row's
        removal is going ahead (``JobFileCleanup.execute``'s ``before_going``
        hook), so Cancel at either question leaves it running. A row whose
        clean-up went leaves the page and the sweep on show
@@ -2167,7 +2172,7 @@ Controller summary
        never takes its folder. The
        ``row_noun`` and ``removed_entry_noun`` attributes word the file
        question, the failure warning and the status reported through the
-       ``report_cleanup_outcome`` dep, and ``removal_status`` adds the jobs a
+       context's ``report_cleanup_outcome``, and ``removal_status`` adds the jobs a
        removal left. ``remove_sweep`` cleans up a sweep's rows through the
        same ``clean_up_removed_rows`` step. No ``build_result``: the convergence metrics come from the primary
        ``.castep`` parse.
@@ -2483,52 +2488,71 @@ Row removal
 ~~~~~~~~~~~
 
 ``WorkflowJobController.remove_keys(keys)`` is the controller procedure for
-removing a page's rows with their jobs; the convergence sweeps remove their rows
-through it, and the relaxation pages and Energy Barriers clean up through the
-window (below). The page has confirmed the removal. Its steps, in order:
+removing a page's rows with their jobs. The convergence sweeps, Pristine
+Relaxation and both Muon Relaxations tabs remove their rows through it; Energy
+Barriers still cleans up through the window and UEP drops its rows without
+their jobs. The page has confirmed the removal, and the confirmation says how
+many of the rows' jobs are queued or running and will be cancelled. The
+procedure's steps, in order:
 
-1. one clean-up item per row, in the order given (``removal_items``);
+1. the clean-up items of the rows, in the order given (``removal_items``): one
+   per row, or one per job folder of a row, all with the row's key;
 2. every file question, before anything changes, through
-   ``clean_up_removed_rows``: each row whose folder holds files asks what to do
-   with them (``Delete all`` / ``Move all`` when several rows go), worded with
+   ``clean_up_removed_rows``: each item whose folder holds files asks what to do
+   with them (``Delete all`` / ``Move all`` when several items go), worded with
    ``row_noun`` and ``removed_row_name``; ``Cancel`` at any of them keeps every
    row, its jobs (still queued or running) and its files;
-3. row by row, through ``JobFileCleanup.execute`` (``stop_on_error=False``):
-   the row's queued or running jobs are cancelled (its ``before_going`` hook),
-   then its files are deleted or moved and its jobs' records deleted; a row
-   whose files cannot be updated is warned about and stays, and the others
-   still go;
-4. the status message (``removal_status``, read once the rows' job records
-   are deleted and before the rows leave), the rows leave the page and its
-   definitions (``drop_removed_rows``), the Job Dashboard and the page
-   refresh, and the status bar reports the outcome.
+3. item by item, through ``JobFileCleanup.execute`` (``stop_on_error=False``):
+   the item's queued or running jobs are cancelled (its ``before_going`` hook),
+   then its files are deleted or moved and its jobs' records deleted; an item
+   whose files cannot be updated is warned about and keeps its jobs, its row
+   stays, and the other rows still go;
+4. the status message (``removal_status``, the rows counted once each, read
+   once the rows' job records are deleted and before the rows leave), the rows
+   that went leave the page and their definitions (``drop_removed_rows``), the
+   Job Dashboard and the page refresh, and the status bar reports the outcome,
+   folders moved by ``Move files`` counted as ``moved``.
 
-Without a project the rows just leave the page. The window handles come from
-the controller's ``removal_deps`` (``RowRemovalDeps``:
-``prompt_job_file_disposition``, ``cancel_jobs``, ``show_warning``,
-``refresh_jobs_table``, ``report_cleanup_outcome``).
+Without a project the rows just leave the page. The window handles are on the
+shared context: ``prompt_job_file_disposition``, ``cancel_jobs``,
+``show_warning``, ``refresh_jobs_table`` and ``report_cleanup_outcome``.
+After a removal the page's table has the keyboard focus, on the row that took
+the first removed row's place, or the last row
+(``mufinder.app.selection_snapshot.focus_table_after_removal``, called by the
+row table and the sweep table when their rows go).
 
-A page supplies facts, never the procedure: ``removal_items(keys)`` returns a
-``JobCleanupItem`` per row, whose ``jobs`` are the jobs that go with it (an
+A page supplies facts, never the procedure: ``removal_items(keys)`` returns
+``JobCleanupItem`` objects whose ``jobs`` are the jobs that go with the row (an
 item with no jobs is a row whose job stays) and whose ``key`` is the page's
 handle on the row; ``removed_row_name``, ``removal_status`` and
-``drop_removed_rows`` name, count and drop the rows (a page whose rows are
-labels may drop them from its definitions through ``remove_rows``);
-``row_noun`` and ``removed_entry_noun`` word the question, the warning and
-the status.
+``drop_removed_rows`` name, count and drop the rows; ``row_noun`` and
+``removed_entry_noun`` word the question, the warning and the status.
 
-Removing rows is ``remove_rows(labels)`` on the controller, after the window
-has confirmed the removal and cleaned up the rows' jobs: the controller lists
-them (``jobs_for_removed_rows``; ``jobs_for_removed_sources`` on energy
-barriers), ``job_file_cleanup`` plans and runs the clean-up, and the window
-asks what to do with each job's files and reports a failure.
+``mufinder.app.workflow_controllers.labelled_rows.LabelledRowController``
+supplies these hooks for a page whose rows are labels on a row table (Pristine
+Relaxation and Muon Relaxations). A row's items are one per job its key binds
+in any of the workflow's definitions (``jobs_for_removed_rows``), with moved
+files kept under the binding definition's output folder
+(``removal_archive_root``). Its rows leave through ``drop_labelled_rows``: the
+definitions (``remove_rows``), the form saved in ``ui_state`` under
+``form_state_key`` (``remove_labels_from_form_state``) and the table
+(``RowTableWidget.remove_rows_for_keys``). The project is then saved when the
+saved copy held the rows (``removal_touches_saved_project``: a removed row had
+files on disk, the saved project holds one of its jobs, or a saved definition
+lists it), so reopening without saving does not bring a removed row back. The
+muon controller's ``drop_removed_rows`` also returns the sites no row lists any
+more to ``generated`` (``unstage_unlisted_sites``), saving when one of them is
+saved, and refreshes the Relaxation Analysis page.
+
+``remove_rows(labels)`` drops label-keyed rows from every definition.
 ``remove_labels_from_definition`` drops the matching configuration rows
 (rewriting the configuration through the codec only when one is dropped) and
 the matching keys of the named mappings, then ``remove_definition_if_no_rows``
 deletes a definition whose ``rows`` list is empty and clears the workflow's
 ``active_key`` when it names it. ``remove_rows`` returns the deleted
-definitions' ids. The convergence sweeps remove rows through the base's
-``remove_keys`` instead (see Row removal and the controller summary); the energy-barrier definitions drop sources and their row settings through
+definitions' ids. Energy Barriers lists its jobs through
+``jobs_for_removed_sources`` and the window runs the clean-up; the
+energy-barrier definitions drop sources and their row settings through
 ``remove_source_keys_from_definition`` and are deleted with no source left,
 and the removed paths also leave the Energy Barriers form state
 (``remove_generated_sources``).

@@ -83,6 +83,7 @@ from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.export_dialogs import JobFilesMenu
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
 from mufinder.app.selection_snapshot import (
+    focus_table_after_removal,
     SelectionSnapshotPushButton,
     SelectionSnapshotToolButton,
     resolve_target_keys,
@@ -119,6 +120,7 @@ from mufinder.app.workflow_table_utils import (
     workflow_row_status_text,
     wire_job_table,
 )
+from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
 from mufinder.castep_io.gui_metadata import (
     get_gui_keyword_specs_for_files,
     infer_task,
@@ -132,8 +134,12 @@ from mufinder.services.convergence_sweeps import (
     sweep_name_problem,
 )
 
-_ACTIVE_JOB_STATUSES = {"active", "submitting", "queued", "running", "retrieving"}
-_PROGRESSED_JOB_STATUSES = _ACTIVE_JOB_STATUSES | {"stopped", "completed", "failed", "cancelled"}
+_PROGRESSED_JOB_STATUSES = ACTIVE_WORKFLOW_ROW_STATUSES | {
+    "stopped",
+    "completed",
+    "failed",
+    "cancelled",
+}
 _EMPTY_STATUS = "not generated"
 #: About how many characters of a sweep's name its tab shows before cutting it short.
 _TAB_LABEL_CHARS = 24
@@ -1935,7 +1941,7 @@ class SweepConvergenceWidget(QWidget):
             key
             for row in rows
             if (key := self._key_at_row(row, strict=False)) is not None
-            and self._runtime_status_at_row(row, repeats) in _ACTIVE_JOB_STATUSES
+            and self._runtime_status_at_row(row, repeats) in ACTIVE_WORKFLOW_ROW_STATUSES
             and self._kept_job_at_row(row, repeats) is None
         ]
 
@@ -1984,7 +1990,7 @@ class SweepConvergenceWidget(QWidget):
             len(rows),
             noun=self._REMOVAL_NOUN,
             submitted_count=sum(status in _PROGRESSED_JOB_STATUSES for status in statuses),
-            cancelling_count=sum(status in _ACTIVE_JOB_STATUSES for status in statuses),
+            cancelling_count=sum(status in ACTIVE_WORKFLOW_ROW_STATUSES for status in statuses),
             kept_by_name_count=len(by_name),
             kept_for_another_sweep_count=len(shared),
         )
@@ -2036,10 +2042,10 @@ class SweepConvergenceWidget(QWidget):
         local_rows = [row for row in rows if stored[row] is None or row in repeats]
         keys = list(dict.fromkeys(stored[row] for row in rows if row not in local_rows))
         table = self._table
+        count = table.rowCount()
         # Tracked by their key cells: the removal below moves rows.
         local_items = [table.item(row, self._KEY_COLUMN) for row in local_rows]
         if keys:
-            count = table.rowCount()
             getattr(self, self._REMOVE_SIGNAL).emit(keys)
             if table.rowCount() == count:
                 # Cancelled at a file question (or nothing could go): every row stays.
@@ -2058,6 +2064,8 @@ class SweepConvergenceWidget(QWidget):
         if local_rows:
             self._refresh_all_rows()
             self._after_rows_removed()
+        if table.rowCount() < count:
+            focus_table_after_removal(table, min(rows))
 
     def _remove_selected_or_current(self) -> None:
         if self._table.state() == QAbstractItemView.State.EditingState:

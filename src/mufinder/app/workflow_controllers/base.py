@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 from uuid import UUID
 
 from mufinder.castep_io.cell_parser import ParsedCell
@@ -143,6 +143,20 @@ class WorkflowControllerContext:
     total_energy_for_job: Callable[[UUID], float | None]
     max_force_for_job: Callable[[UUID], float | None]
 
+    # The window handles the row-removal procedure
+    # (:meth:`WorkflowJobController.remove_keys`) asks, cancels and reports
+    # through; every page that removes rows uses them. ``show_warning`` warns
+    # (a row whose files could not be updated, among others),
+    # ``refresh_jobs_table`` refreshes the Job Dashboard, ``cancel_jobs``
+    # cancels queued or running jobs, ``prompt_job_file_disposition`` asks
+    # what to do with a removed row's files and ``report_cleanup_outcome``
+    # reports a clean-up in the status bar.
+    show_warning: Callable[[str, str], None]
+    refresh_jobs_table: Callable[[], None]
+    cancel_jobs: Callable[[list[Job]], None]
+    prompt_job_file_disposition: Callable[..., str | None]
+    report_cleanup_outcome: Callable[[str, JobCleanupOutcome], None]
+
     # RULE: workflow-specific dependencies NEVER enter this shared context, but
     # genuinely cross-workflow job/definition readers do. A handle belongs here
     # only when it reads durable job/definition state uniformly and three or more
@@ -152,33 +166,6 @@ class WorkflowControllerContext:
     # in a per-controller deps dataclass of REQUIRED, precisely-typed fields,
     # defined in that controller's own module and passed to its constructor — see
     # ``ConvergenceCutoffDeps`` in ``convergence_cutoff.py`` for the pattern.
-
-
-class RowRemovalDeps(Protocol):
-    """The window handles the row-removal procedure asks, cancels and reports through.
-
-    :meth:`WorkflowJobController.remove_keys` reaches the window only through
-    these: ``prompt_job_file_disposition`` asks what to do with a removed row's
-    files, ``cancel_jobs`` cancels a removed row's queued or running jobs once
-    its removal is going ahead, ``show_warning`` warns that a row's files could
-    not be updated, ``refresh_jobs_table`` refreshes the Job Dashboard and
-    ``report_cleanup_outcome`` reports the removal in the status bar.
-    """
-
-    @property
-    def prompt_job_file_disposition(self) -> Callable[..., str | None]: ...
-
-    @property
-    def cancel_jobs(self) -> Callable[[list[Job]], None]: ...
-
-    @property
-    def show_warning(self) -> Callable[[str, str], None]: ...
-
-    @property
-    def refresh_jobs_table(self) -> Callable[[], None]: ...
-
-    @property
-    def report_cleanup_outcome(self) -> Callable[[str, JobCleanupOutcome], None]: ...
 
 
 @dataclass(frozen=True)
@@ -1067,12 +1054,6 @@ class WorkflowJobController:
 
     # --- row removal ---
 
-    @property
-    def removal_deps(self) -> RowRemovalDeps:
-        """Return the window handles :meth:`remove_keys` asks, cancels and reports through."""
-
-        raise NotImplementedError
-
     def removal_items(self, keys: Sequence[object]) -> list[JobCleanupItem]:
         """Return the clean-up item of each row of ``keys``, in the order given.
 
@@ -1080,8 +1061,9 @@ class WorkflowJobController:
         queued or running one is cancelled first); an item with no jobs is a
         row whose job, if any, stays. Its ``key`` is the page's handle on the
         row, for :meth:`removed_row_name`, :meth:`removal_status` and
-        :meth:`drop_removed_rows`. Called without a project too, when the rows
-        just leave the page.
+        :meth:`drop_removed_rows`. A row may have several items (one per job
+        folder), all with its key: it goes only when every one of them does.
+        Called without a project too, when the rows just leave the page.
         """
 
         raise NotImplementedError
@@ -1099,10 +1081,11 @@ class WorkflowJobController:
 
         Called once the rows' job records are deleted and before the rows
         leave the page and their definitions, so a job a row left stays
-        bound to it. Default: the rows counted in :attr:`removed_entry_noun`.
+        bound to it. Default: the rows (distinct keys) counted in
+        :attr:`removed_entry_noun`.
         """
 
-        return f"Removed {plural(len(removed), *self.removed_entry_noun)}"
+        return f"Removed {plural(len(_one_item_per_row(removed)), *self.removed_entry_noun)}"
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the rows ``removed`` from the page and its definitions.
@@ -1137,12 +1120,16 @@ class WorkflowJobController:
         outcome = self.clean_up_removed_rows(items)
         if not outcome.cleaned:
             return
-        status = self.removal_status(outcome.cleaned)
-        self.drop_removed_rows(outcome.cleaned)
-        deps = self.removal_deps
-        deps.refresh_jobs_table()
+        # A row with an item that failed stays, with what is left of its jobs.
+        failed = [failure.item.key for failure in outcome.failures]
+        removed = [item for item in outcome.cleaned if item.key not in failed]
+        status = self.removal_status(removed) if removed else ""
+        if removed:
+            self.drop_removed_rows(removed)
+        self._context.refresh_jobs_table()
         self.refresh_view()
-        deps.report_cleanup_outcome(status, outcome)
+        if removed:
+            self._context.report_cleanup_outcome(status, outcome)
 
     def clean_up_removed_rows(self, items: Sequence[JobCleanupItem]) -> JobCleanupOutcome:
         """Deal with the jobs and files of the rows ``items`` remove; return the outcome.
@@ -1156,7 +1143,7 @@ class WorkflowJobController:
         go.
         """
 
-        deps = self.removal_deps
+        context = self._context
         multi = len(items) > 1
         # Read before any question: what the rows showed when the user chose to remove them.
         active = {
@@ -1165,7 +1152,7 @@ class WorkflowJobController:
 
         def cancel_if_active(item: JobCleanupItem) -> None:
             if jobs := active.get(id(item)):
-                deps.cancel_jobs(jobs)
+                context.cancel_jobs(jobs)
 
         outcome = self._context.job_file_cleanup.execute(
             list(items),
@@ -1176,7 +1163,7 @@ class WorkflowJobController:
             before_going=cancel_if_active,
         )
         for failure in outcome.failures:
-            deps.show_warning(
+            context.show_warning(
                 "File cleanup failed",
                 f"Could not update files for {self.row_noun} "
                 f"{self.removed_row_name(failure.item)}:\n{failure.reason}",
@@ -1188,7 +1175,7 @@ class WorkflowJobController:
     ) -> str | None:
         # Asked only about an item whose files are on disk.
         directory: Path = item.directory  # type: ignore[assignment]
-        return self.removal_deps.prompt_job_file_disposition(
+        return self._context.prompt_job_file_disposition(
             title=f"Remove {self.row_noun} with files",
             text=(
                 f"{self.row_noun.capitalize()} {self.removed_row_name(item)} "
@@ -1514,6 +1501,18 @@ class WorkflowJobController:
         """Re-render this workflow's runtime view from current state."""
 
         raise NotImplementedError
+
+
+def _one_item_per_row(items: Sequence[JobCleanupItem]) -> list[JobCleanupItem]:
+    """Return the first of ``items`` for each row (each distinct ``key``), in order."""
+
+    rows: list[JobCleanupItem] = []
+    keys: list[object] = []
+    for item in items:
+        if item.key not in keys:
+            keys.append(item.key)
+            rows.append(item)
+    return rows
 
 
 def locked_configuration_reason(

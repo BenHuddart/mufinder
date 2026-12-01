@@ -88,13 +88,10 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
         "100: Cancel at the file question clears the selection"
     ),
     ("file_question_cancel_changes_nothing", "uep"): UEP_REMOVAL,
-    **{
-        ("running_job_cancelled_before_record_goes", name): (
-            "63: the job's record goes with no cancellation asked for, and the confirmation "
-            "says only that the row has a submitted job"
-        )
-        for name in (*RELAXATIONS, "energy_barriers")
-    },
+    ("running_job_cancelled_before_record_goes", "energy_barriers"): (
+        "63: the job's record goes with no cancellation asked for, and the confirmation "
+        "says only that the row has a submitted job"
+    ),
     ("running_job_cancelled_before_record_goes", "uep"): (
         f"{UEP_REMOVAL}, a running job keeps running, and the confirmation does not say so"
     ),
@@ -102,24 +99,11 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
         "67: the paths are asked about in no fixed order, not table order"
     ),
     ("every_question_before_any_change", "uep"): UEP_REMOVAL,
-    **{
-        ("status_uses_word_of_button", name): "71: the status bar says 'archived' after Move files"
-        for name in (*SWEEPS, *RELAXATIONS, "energy_barriers")
-    },
     ("status_uses_word_of_button", "uep"): "83: UEP removal shows no status message",
     ("status_counts_rows_removed", "uep"): "83: UEP removal shows no status message",
-    **{
-        ("focus_on_table_after_removal", name): f"72: focus moves to {where}"
-        for name, where in (
-            ("convergence_cutoff", "the job-name prefix field"),
-            ("convergence_kpoint", "the job-name prefix field"),
-            ("pristine_relaxation", "the Job name prefix field"),
-            ("uep", "the job-name prefix field"),
-            ("muon_relaxations:positive_muon", "Run All Locally"),
-            ("muon_relaxations:muonium", "Run All Locally"),
-            ("energy_barriers", "a check box beside the path inspector"),
-        )
-    },
+    ("focus_on_table_after_removal", "energy_barriers"): (
+        "72: focus moves to a check box beside the path inspector"
+    ),
     **{
         ("menu_opens_from_keyboard", name): "65: the Menu key and Shift+F10 open no row menu"
         for name in WORKFLOW_TABLES

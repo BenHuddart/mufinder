@@ -866,6 +866,13 @@ class ProjectService:
             payload
         )
 
+    @staticmethod
+    def is_saved(document: ProjectDocument, entity_type: str, entity_id: UUID) -> bool:
+        """Return whether the project on disk holds the ``entity_type`` entity ``entity_id``."""
+
+        entities = ProjectStore(document.project_root).entities_root
+        return (entities / entity_type / f"{entity_id}.json").exists()
+
     def unsaved_changes(self, document: ProjectDocument) -> UnsavedChanges:
         """Say what a save of ``document`` would keep that is not yet on disk."""
 

@@ -47,6 +47,7 @@ from tests.support.controllers import (
     make_context,
     no_artifacts,
     start_again_by_reset,
+    window_handles,
 )
 
 
@@ -981,7 +982,7 @@ def test_submit_starts_only_the_jobs_free_to_start_and_resets_none_of_the_others
 
 
 class _RemovalWindow:
-    """The window side of a row removal (``RowRemovalDeps``), recording every call.
+    """The window side of a row removal (the context's window handles), recording every call.
 
     ``prompt_job_file_disposition`` answers ``answer``; ``cancel_jobs`` records
     each job it is asked to cancel with whether its record was still in the
@@ -1020,16 +1021,11 @@ class _RemovalController(WorkflowJobController):
     row_noun = "point"
     removed_entry_noun = ("point", "points")
 
-    def __init__(self, context: WorkflowControllerContext, window, jobs: dict[str, Job]) -> None:
+    def __init__(self, context: WorkflowControllerContext, jobs: dict[str, Job]) -> None:
         super().__init__(context)
-        self._window = window
         self._jobs = jobs
         self.rows = list(jobs)
         self.refreshed = 0
-
-    @property
-    def removal_deps(self):
-        return self._window
 
     def removal_items(self, keys):
         return [
@@ -1049,7 +1045,9 @@ def _removal_page(tmp_path: Path, *labels: str, answer: str | None = "delete"):
     for label in labels:
         (root / label / f"{label}.castep").write_text("output")
     window = _RemovalWindow(document, answer)
-    page = _RemovalController(controller._context, window, jobs)
+    page = _RemovalController(
+        dataclasses.replace(controller._context, **window_handles(window)), jobs
+    )
     return page, window, document, root, jobs
 
 

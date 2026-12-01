@@ -128,7 +128,7 @@ class _Project:
         return job
 
     def remove_row(self, label: str = "native") -> None:
-        self.window._on_remove_muon_relaxation_rows([f"positivemuon:{label}"])
+        self.window._muon_relaxation_controller.remove_keys([f"positivemuon:{label}"])
 
     def remove_batch(self, outcome) -> None:
         index = [
@@ -183,7 +183,7 @@ class TestNativeRowInASharedFolder:
         assert project.asked == []
         assert project.warned == []
         assert item.job_id in project.document.jobs
-        assert project.status() == "Removed 1 job; kept 1 folder"
+        assert project.status() == "Removed 1 relaxation; kept 1 folder"
         assert len(project.boxes) == 1
         assert "because another job uses it." in project.boxes[0]
         assert f"positivemuon/{item.seed_name}'" in project.boxes[0]
@@ -203,7 +203,7 @@ class TestNativeRowInASharedFolder:
         assert _tree(project.files) == before
         assert job.id not in project.document.jobs
         assert item.job_id in project.document.jobs
-        assert project.status() == "Removed 1 job; kept 1 folder"
+        assert project.status() == "Removed 1 relaxation; kept 1 folder"
 
     def test_a_normal_submit_never_lands_in_an_imports_folder(self, project: _Project) -> None:
         """A native row whose default seed is an import's seed, through the real submit code."""
@@ -290,7 +290,7 @@ class TestNativeRowInASharedFolder:
 
         assert _tree(project.files) == before
         assert job.id not in project.document.jobs
-        assert project.status() == "Removed 1 job; kept 1 folder"
+        assert project.status() == "Removed 1 relaxation; kept 1 folder"
         assert "'files/uep/not_a_job'" in project.boxes[0]
         assert "another workflow" in project.boxes[0]
 
@@ -325,7 +325,7 @@ class TestNativeRowInItsOwnFolder:
         assert job.id not in project.document.jobs
         assert len(project.asked) == 1
         assert item.job_directory.is_dir()
-        assert project.status() == "Removed 1 job; deleted 1 folder"
+        assert project.status() == "Removed 1 relaxation; deleted 1 folder"
 
     def test_a_reconfigured_rows_two_jobs_delete_their_one_folder(self, project: _Project) -> None:
         project.import_batch("runs", (1,))
@@ -375,11 +375,13 @@ class TestNativeRowInItsOwnFolder:
         (project.charge / "own").mkdir()
         (project.charge / "own" / "own.castep").write_text("gone")
 
-        project.window._on_remove_muon_relaxation_rows(["positivemuon:shared", "positivemuon:mine"])
+        project.window._muon_relaxation_controller.remove_keys(
+            ["positivemuon:shared", "positivemuon:mine"]
+        )
 
         assert not (project.charge / "own").exists()
         assert item.job_directory.is_dir()
-        assert project.status() == "Removed 2 jobs; deleted 1 folder; kept 1"
+        assert project.status() == "Removed 2 relaxations; deleted 1 folder; kept 1"
         assert f"positivemuon/{item.seed_name}': another job uses it." in project.boxes[0]
 
 
@@ -528,7 +530,7 @@ class TestLinks:
         assert _tree(project.files) == before
         assert job.id not in project.document.jobs
         assert project.warned == []
-        assert project.status() == "Removed 1 job"
+        assert project.status() == "Removed 1 relaxation"
 
 
 class TestBatchStatusAndJournal:
@@ -905,7 +907,7 @@ class TestUnsafeSavedSeed:
         assert job.id not in project.document.jobs
         assert project.asked == []
         assert project.warned == []
-        assert project.status() == "Removed 1 job; kept 1 folder"
+        assert project.status() == "Removed 1 relaxation; kept 1 folder"
         assert "saved location" in project.boxes[0]
 
     def test_an_absolute_name_outside_the_project_lets_the_row_go(
@@ -971,7 +973,7 @@ class TestTheBoxAndTheBarFit:
         "text",
         [
             folder_outcome_status("Removed 999 imported relaxations", deleted=999, kept=999),
-            folder_outcome_status("Removed 999 jobs", deleted=999, archived=999, kept=999),
+            folder_outcome_status("Removed 999 relaxations", deleted=999, archived=999, kept=999),
             folder_outcome_status(
                 "Removed 999 convergence cutoff entries", deleted=999, archived=999, kept=999
             ),
@@ -1107,7 +1109,7 @@ class TestDetailsTellFoldersApart:
         first = project.native(label="a", seed="same")
         second = project.native(label="b", seed="same", charge="muonium")
 
-        project.window._on_remove_muon_relaxation_rows(["positivemuon:a", "muonium:b"])
+        project.window._muon_relaxation_controller.remove_keys(["positivemuon:a", "muonium:b"])
 
         assert "files/muon_relaxation/muonium/same" in project.boxes[0]
         assert "files/muon_relaxation/positivemuon/same" in project.boxes[0]
@@ -1121,7 +1123,7 @@ class TestDetailsTellFoldersApart:
         project.native(label="a", seed="..")
         project.native(label="b", seed="../../../..")
 
-        project.window._on_remove_muon_relaxation_rows(["positivemuon:a", "positivemuon:b"])
+        project.window._muon_relaxation_controller.remove_keys(["positivemuon:a", "positivemuon:b"])
 
         assert "- '..':" in project.boxes[0]
         assert "- 'files/muon_relaxation':" in project.boxes[0]

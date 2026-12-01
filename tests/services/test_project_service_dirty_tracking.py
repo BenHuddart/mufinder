@@ -602,3 +602,21 @@ def test_saving_tidying_reports_an_upgrade_left_half_written(tmp_path: Path, mon
 
     with pytest.raises(OSError):
         service.save_tidying(reopened)
+
+
+def test_is_saved_says_whether_the_project_on_disk_holds_an_entity(tmp_path: Path) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "p.mufinder", "P")
+    job = service.add_job(
+        document,
+        label="j",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+
+    assert not service.is_saved(document, "jobs", job.id)
+
+    service.save_project(document)
+
+    assert service.is_saved(document, "jobs", job.id)
+    assert not service.is_saved(document, "sites", job.id)
