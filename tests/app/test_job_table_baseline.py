@@ -157,9 +157,33 @@ NOT_JOB_TABLES: dict[str, str] = {
 }
 
 
-def cases(clause: str, variants: tuple[str, ...] = ()) -> list:
+#: Each clause, with the variants its test runs (none: one case per table).
+CLAUSES: dict[str, tuple[str, ...]] = {
+    "removal_asks_first": REMOVAL_ENTRY_POINTS,
+    "file_question_cancel_changes_nothing": ("cancel", "escape", "enter"),
+    "running_job_cancelled_before_record_goes": (),
+    "every_question_before_any_change": (),
+    "status_counts_rows_removed": (),
+    "status_uses_word_of_button": (),
+    "focus_on_table_after_removal": (),
+    "menu_opens_on_right_click": (),
+    "menu_opens_from_keyboard": ("Menu", "Shift+F10"),
+    "menu_on_row_outside_selection": (),
+    "cancel_asks_first": (),
+    "run_buttons_disabled_with_reason": (),
+    "run_menu_disabled_with_reason": (),
+    "blank_rows_run_nothing": ("button", "menu"),
+    "row_configure_opens_that_row": (),
+    "configure_selected_opens_selection": (),
+    "completed_row_dialog_read_only": (),
+    "accessible_names": (),
+}
+
+
+def cases(clause: str) -> list:
     """One case per registered table (and variant), marked as the registry says."""
 
+    variants = CLAUSES[clause]
     params = []
     for name, entry in JOB_TABLES.items():
         for variant in variants or (None,):
@@ -208,7 +232,7 @@ def _assert_unchanged(before, after, *, when: str = "") -> None:
 # ------------------------------------------------------------------- removal
 
 
-@pytest.mark.parametrize(("name", "via"), cases("removal_asks_first", REMOVAL_ENTRY_POINTS))
+@pytest.mark.parametrize(("name", "via"), cases("removal_asks_first"))
 def test_every_removal_entry_point_asks_first_and_declining_changes_nothing(
     window, tmp_path, monkeypatch, name, via
 ) -> None:
@@ -228,7 +252,7 @@ def test_every_removal_entry_point_asks_first_and_declining_changes_nothing(
 
 @pytest.mark.parametrize(
     ("name", "answer"),
-    cases("file_question_cancel_changes_nothing", ("cancel", "escape", "enter")),
+    cases("file_question_cancel_changes_nothing"),
 )
 def test_cancel_escape_or_enter_at_the_file_question_leaves_the_page_as_it_was(
     window, tmp_path, monkeypatch, name, answer
@@ -239,7 +263,7 @@ def test_cancel_escape_or_enter_at_the_file_question_leaves_the_page_as_it_was(
         rows = scene.table.rowCount()
         scene.entry.add_rows(window, 1)
         QApplication.processEvents()
-        assert scene.table.rowCount() == rows + 1
+        require(scene.table.rowCount() == rows + 1, f"{name}: no row was added")
     asked = answer_questions(scene, monkeypatch, files=(answer,))
     trigger = start_removal(scene, [0], "Delete", monkeypatch)
     before = snapshot(scene)
@@ -320,7 +344,7 @@ def test_the_status_message_uses_the_word_of_the_button_chosen(
     message = status_message(scene).casefold()
     if asked.questions:
         # "Move files" moved the folder.
-        assert "moved" in message and "archived" not in message, message
+        assert re.search(r"\bmoved\b", message) and "archived" not in message, message
     else:
         assert asked.confirmations, "removed without the shared confirmation"
         word = str(asked.confirmations[0]["accept_label"]).split()[0].casefold()
@@ -361,7 +385,7 @@ def test_a_right_click_opens_the_row_menu(window, tmp_path, monkeypatch, name) -
     assert menu is not None and menu.actions
 
 
-@pytest.mark.parametrize(("name", "key"), cases("menu_opens_from_keyboard", ("Menu", "Shift+F10")))
+@pytest.mark.parametrize(("name", "key"), cases("menu_opens_from_keyboard"))
 def test_the_keyboard_opens_the_row_menu_for_the_current_row(
     window, tmp_path, monkeypatch, name, key
 ) -> None:
@@ -481,7 +505,7 @@ def test_run_menu_entries_are_disabled_with_a_reason_when_no_row_can_run(
     }
 
 
-@pytest.mark.parametrize(("name", "via"), cases("blank_rows_run_nothing", ("button", "menu")))
+@pytest.mark.parametrize(("name", "via"), cases("blank_rows_run_nothing"))
 def test_a_selection_of_only_blank_rows_runs_nothing_and_says_why(
     window, tmp_path, monkeypatch, name, via, messages
 ) -> None:
@@ -494,6 +518,10 @@ def test_a_selection_of_only_blank_rows_runs_nothing_and_says_why(
 
     if via == "button":
         button = page_button(scene, RUN_SELECTED_LOCAL_TEXT)
+        require(button is not None, f"{name} has no {RUN_SELECTED_LOCAL_TEXT}")
+        if not button.isEnabled():
+            assert button.toolTip(), f"{RUN_SELECTED_LOCAL_TEXT} is disabled with no reason"
+            return
         click(button)
     else:
         install_fake_menus(monkeypatch)
@@ -551,12 +579,15 @@ def test_a_completed_rows_dialog_is_read_only(window, tmp_path, monkeypatch, nam
 
     assert len(opened) == 1
     dialog = opened[0]
-    ok = [
-        button
+    accept = [
+        button.text()
         for box in dialog.findChildren(QDialogButtonBox)
-        if (button := box.button(QDialogButtonBox.StandardButton.Ok)) is not None
+        for button in box.buttons()
+        if box.buttonRole(button) == QDialogButtonBox.ButtonRole.AcceptRole
+        and button.isVisibleTo(dialog)
+        and button.isEnabled()
     ]
-    assert not ok, f"{dialog.windowTitle()!r} opens editable"
+    assert not accept, f"{dialog.windowTitle()!r} opens editable: {accept}"
 
 
 # ------------------------------------------------------------------- names
@@ -612,36 +643,16 @@ def test_every_job_table_is_registered(window, tmp_path, monkeypatch) -> None:
     )
 
 
-CLAUSES = {
-    "removal_asks_first",
-    "file_question_cancel_changes_nothing",
-    "running_job_cancelled_before_record_goes",
-    "every_question_before_any_change",
-    "status_counts_rows_removed",
-    "status_uses_word_of_button",
-    "focus_on_table_after_removal",
-    "menu_opens_on_right_click",
-    "menu_opens_from_keyboard",
-    "menu_on_row_outside_selection",
-    "cancel_asks_first",
-    "run_buttons_disabled_with_reason",
-    "run_menu_disabled_with_reason",
-    "blank_rows_run_nothing",
-    "row_configure_opens_that_row",
-    "configure_selected_opens_selection",
-    "completed_row_dialog_read_only",
-    "accessible_names",
-}
-
-
 def test_every_exception_names_a_table_and_a_clause() -> None:
     named = [(clause, name) for clause, name in KNOWN_DIVERGENCES]
     named += [
         (clause, name) for name, entry in JOB_TABLES.items() for clause in entry.not_applicable
     ]
-    for clause, name in named:
+    for key, name in named:
         assert name in JOB_TABLES, name
-        assert clause.split(":")[0] in CLAUSES, clause
+        clause, _, variant = key.partition(":")
+        assert clause in CLAUSES, key
+        assert not variant or variant in CLAUSES[clause], key
     for (clause, name), reason in KNOWN_DIVERGENCES.items():
         not_applicable = JOB_TABLES[name].not_applicable
         assert reason.strip(), (clause, name)

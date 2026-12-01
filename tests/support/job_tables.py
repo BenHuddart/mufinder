@@ -31,7 +31,6 @@ import hashlib
 
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtGui import QContextMenuEvent
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -59,7 +58,7 @@ from mufinder.services.project_service import ProjectDocument, ProjectService, U
 from tests.support.energy_barriers import seed_energy_barriers_document
 from tests.support.jobs import set_job_state
 from tests.support.main_window import fake_local_submission, flush_dashboard
-from tests.support.qt import click_button, open_and_take_focus, select_table_rows
+from tests.support.qt import click_button, open_and_take_focus, press_key, select_table_rows
 from tests.support.row_menu import FakeAction, FakeMenu, install_fake_menu
 
 if TYPE_CHECKING:
@@ -417,10 +416,16 @@ def _put_table_on_show(window: MainWindow, entry: JobTable) -> None:
         if box.text() == "Show every relaxed site" and box.isVisible() and not box.isChecked():
             box.click()
     if entry.tab is not None:
-        for bar in page.findChildren(QTabBar):
-            for index in range(bar.count()):
-                if bar.tabText(index) == entry.tab:
-                    bar.setCurrentIndex(index)
+        found = [
+            (bar, index)
+            for bar in page.findChildren(QTabBar)
+            for index in range(bar.count())
+            if bar.tabText(index) == entry.tab
+        ]
+        require(found, f"{entry.name}: no tab reads {entry.tab!r}")
+        for bar, index in found:
+            bar.setCurrentIndex(index)
+            require(bar.currentIndex() == index, f"{entry.name}: tab {entry.tab!r} not shown")
     QApplication.processEvents()
 
 
@@ -455,7 +460,10 @@ def open_job_table(
 
     monkeypatch.setattr(window._jobs, "cancel_jobs", _cancel)
     window.resize(*WINDOW_SIZE)
-    open_and_take_focus(window)
+    try:
+        open_and_take_focus(window)
+    except AssertionError as error:
+        raise SceneError("the window did not become active") from error
     _put_table_on_show(window, entry)
     page_table = window._convergence_view._table if entry.is_dashboard else entry.table(window)
     entry.add_rows(window, len(states))
@@ -693,8 +701,8 @@ def press_on_table(scene: Scene, key: Qt.Key, modifiers=Qt.KeyboardModifier.NoMo
     table = scene.table
     table.setFocus(Qt.FocusReason.OtherFocusReason)
     QApplication.processEvents()
-    QTest.keyClick(table, key, modifiers)
-    QApplication.processEvents()
+    require(QApplication.focusWidget() is table, f"{scene.entry.name}: the table took no focus")
+    press_key(key, modifiers)
 
 
 def install_fake_menus(monkeypatch: pytest.MonkeyPatch) -> type[FakeMenu]:
@@ -927,7 +935,8 @@ def configure_rows(scene: Scene, rows: Sequence[int]) -> None:
 def configured_rows(scene: Scene) -> set[int]:
     """The rows a dialog from :func:`answer_parameter_dialogs` changed.
 
-    Their Configure button reads ``Configured…``, or their Farms cell reads 3.
+    Their Configure button reads ``Configured…`` (a locked row's reads so too,
+    with an ``Inspect`` tooltip, and is left out), or their Farms cell reads 3.
     """
 
     table = scene.table
@@ -939,9 +948,13 @@ def configured_rows(scene: Scene) -> set[int]:
     rows = set()
     for row in range(table.rowCount()):
         control = row_control(scene, row, "Configure")
-        if control is not None and control.text() == "Configured…":
+        if (
+            control is not None
+            and control.text() == "Configured…"
+            and not control.toolTip().startswith("Inspect ")
+        ):
             rows.add(row)
-        if any(table.item(row, column).text() == "3" for column in farms):
+        if any((item := table.item(row, column)) and item.text() == "3" for column in farms):
             rows.add(row)
     return rows
 

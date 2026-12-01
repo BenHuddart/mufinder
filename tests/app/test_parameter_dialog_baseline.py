@@ -177,7 +177,8 @@ def test_configure_and_inspect_titles_follow_one_pattern(
 ) -> None:
     # A running row is locked on every table, so its dialog is the Inspect one.
     scene = _scene(window, tmp_path, monkeypatch, workflow, READY, "running")
-    configure = _open_dialog(scene, monkeypatch, rows=(0,)).windowTitle()
+    # Cancelled, so the second dialog opens on rows as they were.
+    configure = _open_dialog(scene, monkeypatch, rows=(0,), accept=False).windowTitle()
     inspect = _open_dialog(scene, monkeypatch, rows=(1,)).windowTitle()
 
     assert configure.startswith("Configure ") and configure.endswith(" Parameters"), configure
@@ -189,7 +190,8 @@ def test_the_dialog_names_the_rows_it_applies_to(window, tmp_path, monkeypatch, 
     scene = _scene(window, tmp_path, monkeypatch, workflow, READY, READY)
     labels = [scene.table.item(row, 0).text() for row in (0, 1)]
 
-    one = dialog_text(_open_dialog(scene, monkeypatch, rows=(0,)))
+    # Cancelled, so the two rows still share their parameters for the second dialog.
+    one = dialog_text(_open_dialog(scene, monkeypatch, rows=(0,), accept=False))
     both = dialog_text(_open_dialog(scene, monkeypatch, rows=(0, 1)))
 
     assert labels[0] in one, (labels[0], one)
