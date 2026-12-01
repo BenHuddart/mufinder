@@ -83,8 +83,10 @@ def click_header_section(table: QTableView, column: int) -> None:
     )
 
 
-def select_table_rows(table: QTableView, rows: Sequence[int]) -> None:
-    """Make ``rows`` the whole selection of ``table``."""
+def select_table_rows(
+    table: QTableView, rows: Sequence[int], *, current: int | None = None
+) -> None:
+    """Make ``rows`` the whole selection of ``table``, and ``current`` its current row if given."""
 
     model = table.selectionModel()
     model.clearSelection()
@@ -93,6 +95,18 @@ def select_table_rows(table: QTableView, rows: Sequence[int]) -> None:
             table.model().index(row, 0),
             QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
         )
+    if current is not None:
+        model.setCurrentIndex(
+            table.model().index(current, 0), QItemSelectionModel.SelectionFlag.NoUpdate
+        )
+
+
+def focus_widget(widget: QWidget) -> bool:
+    """Give ``widget`` keyboard focus; return whether it took it."""
+
+    widget.setFocus(Qt.FocusReason.OtherFocusReason)
+    QApplication.processEvents()
+    return QApplication.focusWidget() is widget
 
 
 def click_table_row(table: QTableView, row: int) -> None:

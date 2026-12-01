@@ -29,7 +29,7 @@ from uuid import uuid4
 import pytest
 import hashlib
 
-from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -58,7 +58,13 @@ from mufinder.services.project_service import ProjectDocument, ProjectService, U
 from tests.support.energy_barriers import seed_energy_barriers_document
 from tests.support.jobs import set_job_state
 from tests.support.main_window import fake_local_submission, flush_dashboard
-from tests.support.qt import click_button, open_and_take_focus, press_key, select_table_rows
+from tests.support.qt import (
+    click_button,
+    focus_widget,
+    open_and_take_focus,
+    press_key,
+    select_table_rows,
+)
 from tests.support.row_menu import FakeAction, FakeMenu, install_fake_menu
 
 if TYPE_CHECKING:
@@ -657,13 +663,7 @@ def click(button: QAbstractButton | None) -> None:
 def select_rows(scene: Scene, rows: Sequence[int], *, current: int | None = None) -> None:
     """Make ``rows`` the selection, with ``current`` (default: the first) the current row."""
 
-    table = scene.table
-    select_table_rows(table, rows)
-    row = rows[0] if current is None and rows else current
-    if row is not None:
-        table.selectionModel().setCurrentIndex(
-            table.model().index(row, 0), QItemSelectionModel.SelectionFlag.NoUpdate
-        )
+    select_table_rows(scene.table, rows, current=rows[0] if current is None and rows else current)
     QApplication.processEvents()
 
 
@@ -698,10 +698,7 @@ def page_button(scene: Scene, *texts: str) -> QPushButton | None:
 def press_on_table(scene: Scene, key: Qt.Key, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
     """Press ``key`` with the table focused, as a user does."""
 
-    table = scene.table
-    table.setFocus(Qt.FocusReason.OtherFocusReason)
-    QApplication.processEvents()
-    require(QApplication.focusWidget() is table, f"{scene.entry.name}: the table took no focus")
+    require(focus_widget(scene.table), f"{scene.entry.name}: the table took no focus")
     press_key(key, modifiers)
 
 

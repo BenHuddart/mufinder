@@ -43,7 +43,8 @@ separator, ``Open Containing Folder`` and ``Export Inputs/Outputs…``. Quantum
 Corrections and Hyperfine Coupling have no ``Remove``. Right-clicking a row
 outside the selection selects it first (see :ref:`workflow-row-menu`). With
 focus on the table, the Menu key or Shift+F10 opens the same menu for the
-current row, selecting it first when it is outside the selection. A row
+current row (with focus on a row's button, for that row), selecting it first
+when it is outside the selection. A row
 whose job ended is run again with ``Run Local`` or ``Run on Cluster``, edited
 with ``Configure…`` and removed with ``Remove``, as any other row.
 

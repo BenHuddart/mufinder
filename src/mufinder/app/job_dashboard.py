@@ -23,7 +23,6 @@ from uuid import UUID
 
 from PySide6.QtCore import (
     QEvent,
-    QItemSelectionModel,
     QObject,
     QPoint,
     QSignalBlocker,
@@ -71,6 +70,7 @@ from mufinder.app.workflow_table_utils import (
     SelectionFeedback,
     asks_for_context_menu,
     partial_count_suffix,
+    select_only_row,
 )
 from mufinder.castep_io.geometry_progress import GeometryProgress
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
@@ -1186,13 +1186,7 @@ class JobDashboard(QWidget):
         selection_model = self.table.selectionModel()
         selected_rows = {index.row() for index in selection_model.selectedRows()}
         if row not in selected_rows:
-            # Not selectRow: that extends the selection while Shift is held, as
-            # it is for Shift+F10.
-            selection_model.setCurrentIndex(
-                self.table.model().index(row, self.LABEL_COLUMN),
-                QItemSelectionModel.SelectionFlag.ClearAndSelect
-                | QItemSelectionModel.SelectionFlag.Rows,
-            )
+            select_only_row(self.table, row, self.LABEL_COLUMN)
         jobs = self.selected_jobs()
         if not jobs:
             return None
