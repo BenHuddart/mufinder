@@ -220,8 +220,9 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
                     continue
                 row_id = self._allocate_row_id()
                 self._restore_row_fields(row_id, entry, params_key="params")
+                label = entry.get("label")
                 row = self._insert_row(
-                    row_id, str(entry.get("label", self._new_row_label())).strip()
+                    row_id, str(label).strip() if label is not None else self._new_row_label()
                 )
                 fix_check = self._table.cellWidget(row, self._FIX_CELL_COLUMN)
                 if isinstance(fix_check, QCheckBox):

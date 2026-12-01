@@ -15,11 +15,24 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialogButtonBox,
     QLabel,
+    QMessageBox,
     QTableView,
     QWidget,
 )
 
 W = TypeVar("W", bound=QWidget)
+
+
+def record_warnings(monkeypatch) -> list[tuple[str, str]]:
+    """Answer every ``QMessageBox.warning`` at once and record its ``(title, text)``."""
+
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, title, text, *_args, **_kwargs: warnings.append((title, text)),
+    )
+    return warnings
 
 
 def shown_text(text: str) -> str:

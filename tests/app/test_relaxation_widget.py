@@ -50,7 +50,13 @@ from mufinder.services.structure_export import (
     RelaxedStructureExport,
 )
 from mufinder.persistence.codec import to_jsonable
-from tests.support.qt import answer_next_message_box, open_and_take_focus, select_table_rows
+from tests.support.qt import (
+    answer_next_message_box,
+    open_and_take_focus,
+    pump_until,
+    record_warnings,
+    select_table_rows,
+)
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -59,6 +65,7 @@ from tests.support.row_menu import (
     open_row_menu,
     trigger,
 )
+from tests.support.controllers import StubRowRemover
 from tests.support.structures import si_pair_host
 
 
@@ -564,7 +571,7 @@ def test_a_removal_that_does_not_go_ahead_leaves_the_table_as_it_was(qapp) -> No
         # Cancel at a question: the remover drops no row.
         shown_while_asked.append(widget._table.rowCount())
 
-    widget.set_row_remover(decline)
+    widget.set_row_remover(StubRowRemover(decline))
     emitted: list[dict] = []
     widget.form_state_changed.connect(emitted.append)
     open_and_take_focus(widget)
@@ -595,7 +602,7 @@ def test_a_row_remover_drops_only_the_rows_it_removes(qapp) -> None:
         asked.append(list(keys))
         widget.remove_rows_for_keys(keys[:1])
 
-    widget.set_row_remover(remove_first_only)
+    widget.set_row_remover(StubRowRemover(remove_first_only))
     announced: list[object] = []
     widget.remove_requested.connect(announced.append)
     emitted: list[dict] = []
@@ -615,21 +622,159 @@ def test_a_row_remover_drops_only_the_rows_it_removes(qapp) -> None:
     assert widget._table.currentRow() == 0
 
 
-def test_removing_a_row_leaves_another_row_with_the_same_label(qapp) -> None:
+def test_a_label_another_row_has_is_refused_when_typed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
     widget = PristineRelaxationWidget()
     widget._add_row()
     widget._add_row()
-    widget._table.item(1, widget._LABEL_COLUMN).setText(widget._label_at_row(0))
-    label = widget._label_at_row(0)
-    widget.set_row_remover(widget.remove_rows_for_keys)
+    labels = [widget._label_at_row(row) for row in range(2)]
+    emitted: list[dict] = []
+    widget.form_state_changed.connect(emitted.append)
+    warnings = record_warnings(monkeypatch)
+
+    widget._table.item(1, widget._LABEL_COLUMN).setText(f" {labels[0]} ")
+
+    assert warnings == [
+        (
+            "Duplicate label",
+            f"Another row already has the job label '{labels[0]}'. "
+            f"The row keeps its label '{labels[1]}'.",
+        )
+    ]
+    assert [widget._label_at_row(row) for row in range(2)] == labels
+    assert emitted == []
+    # A label no other row has is taken, and a later repeat is checked against it.
+    widget._table.item(1, widget._LABEL_COLUMN).setText("relax_b")
+    widget._table.item(0, widget._LABEL_COLUMN).setText("relax_b")
+    assert [widget._label_at_row(row) for row in range(2)] == [labels[0], "relax_b"]
+    assert len(warnings) == 2
+
+
+def test_a_repeat_typed_in_the_cell_editor_is_refused(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    warnings = record_warnings(monkeypatch)
     open_and_take_focus(widget)
-    widget._table.selectRow(1)
+    item = widget._table.item(1, widget._LABEL_COLUMN)
+    widget._table.setCurrentItem(item)
+    widget._table.editItem(item)
+    editor = QApplication.focusWidget()
+    assert editor is not widget._table
+
+    QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClicks(editor, "relax_1")
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    QApplication.processEvents()
+
+    assert [title for title, _text in warnings] == ["Duplicate label"]
+    assert [row["label"] for row in widget.collect_state()["rows"]] == ["relax_1", "relax_2"]
+    assert widget._table.item(1, widget._LABEL_COLUMN).text() == "relax_2"
+
+
+@pytest.mark.parametrize("commit", ["enter", "tab", "click-away"])
+@pytest.mark.parametrize("answer", [Qt.Key.Key_Escape, Qt.Key.Key_Return], ids=["escape", "ok"])
+def test_the_table_has_the_focus_on_the_refused_label_after_the_box(
+    qapp, commit: str, answer: Qt.Key
+) -> None:
+    widget = PristineRelaxationWidget()
+    for _ in range(3):
+        widget._add_row_button.click()
+    open_and_take_focus(widget)
+    table = widget._table
+    item = table.item(1, widget._LABEL_COLUMN)
+    table.setCurrentItem(item)
+    table.editItem(item)
+    editor = QApplication.focusWidget()
+    assert editor is not table
+    QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClicks(editor, "relax_1")
+    seen = answer_next_message_box(key=answer)
+
+    if commit == "enter":
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+    elif commit == "tab":
+        QTest.keyClick(editor, Qt.Key.Key_Tab)
+    else:
+        QTest.mouseClick(widget._name_prefix, Qt.MouseButton.LeftButton)
+    assert pump_until(lambda: "text" in seen and QApplication.activeModalWidget() is None)
+    pump_until(lambda: QApplication.focusWidget() is table, timeout=0.5)
+
+    assert seen["text"].startswith("Another row already has the job label 'relax_1'.")
+    assert table.item(1, widget._LABEL_COLUMN).text() == "relax_2"
+    assert QApplication.focusWidget() is table
+    assert (table.currentRow(), table.currentColumn()) == (1, widget._LABEL_COLUMN)
+
+
+def test_a_running_job_the_remover_does_not_count_is_still_named(
+    qapp, confirmed_destructive_actions
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget.set_runtime_states({widget._label_at_row(0): RelaxationRunState(status="running")})
+    widget.set_row_remover(StubRowRemover())
+    open_and_take_focus(widget)
+    widget._table.selectRow(0)
     widget._table.setFocus()
 
     QTest.keyClick(widget._table, Qt.Key.Key_Delete)
 
-    assert widget._table.rowCount() == 1
-    assert widget._label_at_row(0) == label
+    assert confirmed_destructive_actions[-1]["detail"] == "1 row already has a submitted job."
+
+
+def test_add_job_never_repeats_a_label(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row_button.click()
+    widget._add_row_button.click()
+    # The second row now has the label the next Add Job would count to.
+    widget._table.item(1, widget._LABEL_COLUMN).setText("relax_3")
+    widget._add_row_button.click()
+    widget._add_row_button.click()
+
+    labels = [widget._label_at_row(row) for row in range(widget._table.rowCount())]
+    assert labels == ["relax_1", "relax_3", "relax_4", "relax_5"]
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["one", "both"])
+def test_a_saved_form_repeat_goes_only_with_the_row_it_repeats(
+    qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions, both: bool
+) -> None:
+    # A form saved before repeats were refused may hold one; its rows share a job.
+    widget = PristineRelaxationWidget()
+    widget.set_form_state({"rows": [{"label": "relax_1"}, {"label": "relax_1"}]})
+    widget.set_runtime_states({"relax_1": RelaxationRunState(status="running")})
+    asked: list[list[str]] = []
+    widget.set_row_remover(StubRowRemover(lambda keys: asked.append(list(keys)), cancelling=len))
+    warnings = record_warnings(monkeypatch)
+    open_and_take_focus(widget)
+    if both:
+        widget._table.selectAll()
+    else:
+        widget._table.selectRow(1)
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    if both:
+        assert warnings == []
+        assert confirmed_destructive_actions[-1]["detail"] == (
+            "1 job is queued or running and will be cancelled."
+        )
+        assert asked == [["relax_1"]]
+        return
+    assert warnings == [
+        (
+            "Duplicate label",
+            "Another row also has the job label 'relax_1'. "
+            "Rename one of them, or remove them together.",
+        )
+    ]
+    assert confirmed_destructive_actions == []
+    assert asked == []
+    assert widget._table.rowCount() == 2
 
 
 @pytest.mark.parametrize("remover", [True, False], ids=["remover", "no-remover"])
@@ -641,7 +786,7 @@ def test_the_confirmation_says_a_running_job_is_cancelled_only_when_it_will_be(
     label = widget._label_at_row(0)
     widget.set_runtime_states({label: RelaxationRunState(status="running")})
     if remover:
-        widget.set_row_remover(lambda _keys: None)
+        widget.set_row_remover(StubRowRemover(cancelling=len))
     open_and_take_focus(widget)
     widget._table.selectRow(0)
     widget._table.setFocus()
@@ -650,6 +795,27 @@ def test_the_confirmation_says_a_running_job_is_cancelled_only_when_it_will_be(
 
     detail = confirmed_destructive_actions[-1]["detail"]
     assert ("1 job is queued or running and will be cancelled." in detail) is remover
+
+
+def test_the_confirmation_names_ended_work_beside_a_cancel_no_row_shows(
+    qapp, confirmed_destructive_actions
+) -> None:
+    # The second row shows no job, but the remover cancels one bound to it.
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    labels = [widget._label_at_row(row) for row in range(2)]
+    widget.set_runtime_states({labels[0]: RelaxationRunState(status="completed")})
+    widget.set_row_remover(StubRowRemover(cancelling=lambda keys: int(labels[1] in keys)))
+    open_and_take_focus(widget)
+    widget._table.selectAll()
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    assert confirmed_destructive_actions[-1]["detail"] == (
+        "1 job is queued or running and will be cancelled. 1 row already has a submitted job."
+    )
 
 
 def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> None:
@@ -664,7 +830,7 @@ def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> Non
     assert horizontal.maximum() > 0
     announced: list[list[str]] = []
     # Cancel at a question: the remover drops no row.
-    widget.set_row_remover(lambda labels: announced.append(list(labels)))
+    widget.set_row_remover(StubRowRemover(lambda labels: announced.append(list(labels))))
     widget._table.selectRow(12)
     widget._table.setFocus()
     qapp.processEvents()

@@ -21,7 +21,7 @@ from mufinder.app.uep_widget import UEPWidget
 from mufinder.castep_io import write_cell
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
-from tests.support.qt import select_table_rows
+from tests.support.qt import record_warnings, select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -919,3 +919,23 @@ def test_uep_widget_disabled_symmetry_is_stored_and_omitted_from_the_cell(qapp) 
     )
 
     assert "SYMMETRY_GENERATE" not in write_cell(expansion.jobs[0].cell_file)
+
+
+def test_a_label_another_row_has_is_refused_and_add_job_never_repeats_one(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    widget._add_row()
+    labels = [widget._label_at_row(row) for row in range(2)]
+    warnings = record_warnings(monkeypatch)
+
+    widget._table.item(1, widget._LABEL_COLUMN).setText(labels[0])
+    assert [title for title, _text in warnings] == ["Duplicate label"]
+    assert [widget._label_at_row(row) for row in range(2)] == labels
+
+    # The label the next Add Job would count to is taken: it counts on.
+    widget._table.item(1, widget._LABEL_COLUMN).setText(widget._ROW_LABEL_TEMPLATE.format(number=3))
+    widget._add_row()
+    shown = [widget._label_at_row(row) for row in range(3)]
+    assert len(set(shown)) == 3

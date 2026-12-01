@@ -68,7 +68,9 @@ there is a job, its table has one row per job. Drag the edge of the ``Label`` or
 ``Supercell`` header to widen the column; the other columns fit their contents.
 
 ``Label``
-   The job's name.
+   The job's name. Each row's label is its own: a label another row already
+   has is refused when typed, with a box saying so, and the row keeps its
+   label, with the keyboard focus back on it. ``Add Job`` counts on past any label in use.
 ``Supercell``
    ``Unit cell`` or a saved supercell, plus ``Manage Supercells…``. A name too
    long for the column ends in ``…``. The drop-down's tooltip gives the full name
@@ -132,6 +134,9 @@ If the files of one row then cannot be deleted or moved, that row stays with a
 warning, showing its job's state (cancelled, if it was running), and the other
 rows still go. A folder another job also uses is not
 offered: the row goes, the folder stays and a box says why.
+Two rows with one label can come only from a saved form. They share one job,
+so one of them alone is not removed: a box asks to rename one of them, or to
+remove them together, which removes the job once.
 
 The status bar counts the rows removed and the folders deleted or moved, and
 the table keeps the keyboard focus, on the row after the removed ones. When the

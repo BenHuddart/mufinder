@@ -96,7 +96,8 @@ The UEP page
 The page has a ``Source Structure`` group and a ``UEP Source Jobs`` table with
 these columns: ``Label``, ``Supercell``, ``Status``, ``Total Energy (eV)``,
 ``Parameters``, ``Analysis`` and an unlabelled column with an ``x`` button that
-removes the row. The analysis window computes the potential grid when it needs
+removes the row. A label another row already has is refused when typed, as on
+Pristine Relaxation. The analysis window computes the potential grid when it needs
 it; the project does not store one.
 
 The analysis window

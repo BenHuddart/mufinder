@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
+from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
 
@@ -123,6 +124,16 @@ class LabelledRowController(WorkflowJobController):
         if kept_partly and self.removal_touches_saved_project(kept_partly):
             self.autosave_after_removal()
         return outcome
+
+    def cancelled_job_count(self, keys: Collection[str]) -> int:
+        """Return how many queued or running jobs removing the rows of ``keys`` cancels.
+
+        For the table's confirmation: their jobs in every row definition
+        (:meth:`jobs_for_removed_rows`), each once, whether or not a row
+        shows it.
+        """
+
+        return sum(job.status == JobStatus.ACTIVE for job in self.jobs_for_removed_rows(set(keys)))
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the rows ``removed`` from their definitions, the saved form and the table.

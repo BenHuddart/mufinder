@@ -1543,10 +1543,15 @@ label (muon relaxation qualifies it with the charge state, and keeps one table
 per charge state).
 
 The base owns the table and the shared cells (label, supercell, status,
-Configure, remove), row lookup, the selection and the row menu, the delete
+Configure, remove), unique labels (a label edit another row of the same table
+already has is refused and the old label put back, with the focus on that cell
+once the box closes (``selection_snapshot.focus_table_cell``), and ``Add Job`` counts on
+past any label in use; a loaded form may hold a repeat, and a removal of one of
+its rows without the other, a read-only row counting as left, is refused), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
-confirmation (with a row remover, ``set_row_remover``, the rows stay in the table while
-the remover runs and only those it drops through ``remove_rows_for_keys`` go, so Cancel
+confirmation (with a row remover, ``set_row_remover``, the page's controller, the
+confirmation's count of jobs to cancel is the remover's ``cancelled_job_count``, and the
+rows stay in the table while the remover runs and only those it drops through ``remove_rows_for_keys`` go, so Cancel
 at a file question leaves the table exactly as it was, rows never configured included;
 without one, ``remove_requested`` announces the rows and they go), the parameter dialog, runtime refresh and the locked-row rule,
 config validation (empty and duplicate labels, then each row's parameters)
@@ -2539,7 +2544,9 @@ supplies these hooks for a page whose rows are labels on a row table (Pristine
 Relaxation and Muon Relaxations). A row's items are one per job its key binds
 in any of the workflow's definitions (``jobs_for_removed_rows``), with moved
 files kept under the binding definition's output folder
-(``removal_archive_root``). Its rows leave through ``drop_labelled_rows``: the
+(``removal_archive_root``). The table's confirmation counts the queued or
+running jobs those items cancel (``cancelled_job_count``), whether or not a row
+shows them. Its rows leave through ``drop_labelled_rows``: the
 definitions (``remove_rows``), the form saved in ``ui_state`` under
 ``form_state_key`` (``remove_labels_from_form_state``) and the table
 (``RowTableWidget.remove_rows_for_keys``). The project is then saved when the

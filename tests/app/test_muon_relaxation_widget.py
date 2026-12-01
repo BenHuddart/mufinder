@@ -32,7 +32,14 @@ from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
-from tests.support.qt import select_table_rows
+from tests.support.controllers import StubRowRemover
+from tests.support.qt import (
+    answer_next_message_box,
+    open_and_take_focus,
+    pump_until,
+    record_warnings,
+    select_table_rows,
+)
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -583,7 +590,7 @@ def test_a_removal_that_does_not_go_ahead_keeps_a_blank_label_blank(qapp) -> Non
     before = widget.collect_state()
     assert [row["label"] for row in before["rows"]] == ["site_2", "Site B", ""]
     # Cancel at a question: the remover drops no row.
-    widget.set_row_remover(lambda _labels: None)
+    widget.set_row_remover(StubRowRemover())
     widget.show()
     widget._table.selectRow(0)
     widget._table.setFocus()
@@ -1309,3 +1316,121 @@ def test_the_page_does_not_name_the_active_host(qapp) -> None:
     widget = MuonRelaxationWidget()
 
     assert not [label for label in widget.findChildren(QLabel) if label.text().startswith("Using")]
+
+
+def test_a_label_another_row_of_the_tab_has_is_refused_when_typed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": label,
+                    "fractional_position": [0.1 * number, 0.2, 0.3],
+                    "charge_state": charge_state,
+                }
+                for number, (label, charge_state) in enumerate(
+                    [
+                        ("Site A", "positive_muon"),
+                        ("Site B", "positive_muon"),
+                        ("Site B", MUONIUM_CHARGE_STATE),
+                    ]
+                )
+            ]
+        }
+    )
+    warnings = record_warnings(monkeypatch)
+    positive = widget._table_for_charge_state("positive_muon")
+    muonium = widget._table_for_charge_state(MUONIUM_CHARGE_STATE)
+
+    positive.item(1, widget._LABEL_COLUMN).setText("Site A")
+    # The other charge state's tab is a table of its own: the label is free there.
+    muonium.item(0, widget._LABEL_COLUMN).setText("Site A")
+
+    assert [title for title, _text in warnings] == ["Duplicate label"]
+    assert [widget._label_at_row(row, table=positive) for row in range(2)] == [
+        "Site A",
+        "Site B",
+    ]
+    assert widget._label_at_row(0, table=muonium) == "Site A"
+
+
+def test_a_saved_repeat_of_an_imported_row_is_not_removed_with_it(
+    qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    # The imported row never goes through Remove, so its repeat would go alone.
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Site 1",
+                    "fractional_position": [0.1 * number, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                    "imported": imported,
+                }
+                for number, imported in enumerate([True, False])
+            ]
+        }
+    )
+    asked: list[list[str]] = []
+    widget.set_row_remover(StubRowRemover(lambda keys: asked.append(list(keys))))
+    warnings = record_warnings(monkeypatch)
+    open_and_take_focus(widget)
+    widget._table.selectAll()
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    assert [title for title, _text in warnings] == ["Duplicate label"]
+    assert warnings[0][1] == (
+        "Another row also has the job label 'Site 1'. Rename one of them, or remove them together."
+    )
+    assert asked == []
+    assert confirmed_destructive_actions == []
+    assert widget._table.rowCount() == 2
+
+
+def test_a_refused_label_does_not_pull_the_focus_to_a_tab_left_behind(qapp) -> None:
+    # The edit is committed as the other charge state's tab comes on show.
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": label,
+                    "fractional_position": [0.1 * number, 0.2, 0.3],
+                    "charge_state": charge_state,
+                }
+                for number, (label, charge_state) in enumerate(
+                    [
+                        ("Site A", "positive_muon"),
+                        ("Site B", "positive_muon"),
+                        ("Site C", MUONIUM_CHARGE_STATE),
+                    ]
+                )
+            ]
+        }
+    )
+    open_and_take_focus(widget)
+    positive = widget._table_for_charge_state("positive_muon")
+    item = positive.item(1, widget._LABEL_COLUMN)
+    positive.setCurrentItem(item)
+    positive.editItem(item)
+    editor = QApplication.focusWidget()
+    assert editor is not None and editor is not positive
+    QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClicks(editor, "Site A")
+    seen = answer_next_message_box(key=Qt.Key.Key_Return)
+
+    widget._charge_tabs.setCurrentIndex(1)
+    assert pump_until(lambda: "text" in seen and QApplication.activeModalWidget() is None)
+    pump_until(lambda: False, timeout=0.2)
+
+    assert positive.item(1, widget._LABEL_COLUMN).text() == "Site B"
+    assert not positive.isVisible()
+    assert QApplication.focusWidget() is not positive
