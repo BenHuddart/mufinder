@@ -212,8 +212,10 @@ class MuonRelaxationDeps:
     ``handle_site_host_mismatch`` asks whether to switch the active host when
     sites were generated for another one; the other site-based workflows share
     it. ``dialog_parent`` parents the charge-state dialog and the staging
-    messages. ``show_staged_sites`` refreshes the pages that list sites and
-    rows after sites are staged, then shows the Relaxations page.
+    messages. ``refresh_generation_table`` rebuilds the Generation page's
+    table after sites are staged, or returned to ``generated`` by a removal.
+    ``show_staged_sites`` refreshes the other pages that list sites and rows
+    after sites are staged, then shows the Relaxations page.
     ``refresh_relaxation_analysis`` brings the Relaxation Analysis page up to
     date after rows are removed.
     Workflow-specific dependencies like these never go in the shared
@@ -227,6 +229,7 @@ class MuonRelaxationDeps:
     dialog_parent: Callable[[], QWidget]
     show_staged_sites: Callable[[], None]
     refresh_relaxation_analysis: Callable[[], None]
+    refresh_generation_table: Callable[[], None]
 
 
 class MuonRelaxationController(LabelledRowController):
@@ -546,6 +549,7 @@ class MuonRelaxationController(LabelledRowController):
         self._context.persist_ui_state(
             failure_message="Muon sites were staged, but autosave failed."
         )
+        self._deps.refresh_generation_table()
         self._deps.show_staged_sites()
         charge_label = " and ".join(
             muon_charge_state_label(charge_state) for charge_state in charge_states
@@ -616,14 +620,18 @@ class MuonRelaxationController(LabelledRowController):
     def drop_labelled_rows(self, keys: Collection[str]) -> bool:
         """Drop the rows, then return the sites no row lists any more to ``generated``.
 
-        Returns whether one of those sites is in the saved project.
+        The Generation page is rebuilt when a site changed. Returns whether one
+        of those sites is in the saved project.
         """
 
         site_ids = self.site_ids_for_removed_rows(self.definitions(), keys)
         super().drop_labelled_rows(keys)
+        unstaged = self.unstage_unlisted_sites(site_ids)
+        if unstaged:
+            self._deps.refresh_generation_table()
         document = self._context.document()
         return (
-            self.unstage_unlisted_sites(site_ids)
+            unstaged
             and document is not None
             and any(
                 self._context.project_service.is_saved(document, "sites", site_id)

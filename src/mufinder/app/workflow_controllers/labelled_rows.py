@@ -18,8 +18,9 @@ through the base's one row-removal procedure
 
 A workflow adds what is its own by overriding a hook and calling it on
 ``super()``: Muon Relaxations returns the sites no row lists any more to
-``generated`` (``drop_labelled_rows``) and refreshes the Relaxation Analysis
-page after any clean-up (``clean_up_removed_rows``).
+``generated`` and refreshes the Generation page when one changed
+(``drop_labelled_rows``), and refreshes the Relaxation Analysis page after any
+clean-up (``clean_up_removed_rows``).
 """
 
 from __future__ import annotations
