@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unicodedata
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -2369,4 +2369,44 @@ def test_a_name_joined_by_no_break_spaces_is_broken_as_one_word(qapp) -> None:
 
     assert ZERO_WIDTH_SPACE.join("relax") in shown
     assert shown.replace(ZERO_WIDTH_SPACE, "") == intro
+    dialog.close()
+
+
+def test_a_dialog_with_no_wrapped_line_keeps_the_layouts_minimum_height(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        param_dialog_module, "keyword_catalog_status", lambda: SimpleNamespace(is_starter=False)
+    )
+    messages: list[str] = []
+    previous = qInstallMessageHandler(lambda _kind, _context, text: messages.append(text))
+    try:
+        dialog = ParameterDialog(specs=_dialog_specs(), workflow_stage="convergence_kpoint")
+        dialog.show()
+        dialog.resize(dialog.width(), 1)
+        QApplication.processEvents()
+    finally:
+        qInstallMessageHandler(previous)
+
+    # Qt refuses a negative minimum, with a warning, rather than set it.
+    assert not [text for text in messages if "Negative sizes" in text]
+    assert not dialog.layout().hasHeightForWidth()
+    assert dialog.minimumHeight() == dialog.layout().totalMinimumSize().height() > 0
+    assert dialog.height() == dialog.minimumHeight()
+    dialog.close()
+
+
+def test_the_intro_line_measures_a_pasted_tab_as_it_draws_it(qapp) -> None:
+    intro = "Included rows: " + ", ".join("'relax_A\tcell_fixed\tstage_3'" for _ in range(3))
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+    drawn = QLabel(intro)
+    drawn.setTextFormat(Qt.TextFormat.PlainText)
+    drawn.setWordWrap(True)
+    drawn.setFont(label.font())
+
+    for width in (300, 600, 900):
+        assert label.heightForWidth(width) == drawn.heightForWidth(width), width
     dialog.close()

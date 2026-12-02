@@ -326,7 +326,8 @@ class _IntroLabel(QLabel):
         margins = self.contentsMargins()
         bounds = self.fontMetrics().boundingRect(
             QRect(0, 0, self._text_width(width), 1_000_000),
-            int(Qt.TextFlag.TextWordWrap),
+            # As QLabel draws it: a tab pasted into a row label opens out.
+            int(Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextExpandTabs),
             self._fitted(self._typed, width),
         )
         return bounds.height() + margins.top() + margins.bottom() + 2 * self.margin()
@@ -646,9 +647,11 @@ class ParameterDialog(QDialog):
         if layout is None:
             return
         # The width as the layout would set it, which setting the height stops it doing.
-        minimum = QSize(
-            layout.totalMinimumSize().width(), layout.totalMinimumHeightForWidth(self.width())
-        )
+        least = layout.totalMinimumSize()
+        if layout.hasHeightForWidth():
+            # Without a wrapped line shown, Qt answers -1 here.
+            least.setHeight(max(least.height(), layout.totalMinimumHeightForWidth(self.width())))
+        minimum = least
         if minimum != self.minimumSize():
             self.setMinimumSize(minimum)
 
