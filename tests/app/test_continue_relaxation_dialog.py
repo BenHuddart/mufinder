@@ -4,17 +4,24 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from PySide6.QtCore import Qt
+from types import SimpleNamespace
+
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QWidget
 
 from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog, RenderJobInputs
+from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.workflow_parameters import kpoint_exclusive_hint, reorder_workflow_parameter_specs
 from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.services.cluster_runner import CheckpointProbeResult
-from tests.support.parameter_dialogs import cut_lines_at_the_shortest, wrapped_lines
+from tests.support.parameter_dialogs import (
+    cut_lines_at_the_shortest,
+    hidden_row_controls_at_least_width,
+    wrapped_lines,
+)
 from tests.support.qt import (
     assert_tab_leaves_table,
     buttons_left_to_right,
@@ -655,6 +662,56 @@ def test_every_wrapped_line_is_shown_in_full_at_the_least_size(qapp) -> None:
         assert "Checkpoint found — the relaxation will resume from it." in shown, shown
         assert any(text.startswith("Will resubmit to local") for text in shown), shown
 
+        assert cut_lines_at_the_shortest(dialog) == []
+    finally:
+        dialog.close()
+
+
+def test_reset_and_info_stay_on_show_at_the_least_width(qapp) -> None:
+    dialog = _make_dialog()
+    try:
+        assert hidden_row_controls_at_least_width(dialog) == []
+    finally:
+        dialog.close()
+
+
+def test_a_long_path_component_stays_within_an_800px_screen(qapp, monkeypatch) -> None:
+    screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 800, 600))
+    monkeypatch.setattr(QWidget, "screen", lambda self: screen)
+    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: screen))
+
+    long_dir = "/work/jobs/" + "a" * 200 + "/relax_unit"
+    dialog = _make_dialog(reused_directory=long_dir)
+    try:
+        dialog.show()
+        QApplication.processEvents()
+
+        assert dialog.minimumSizeHint().width() <= 800
+        assert dialog.minimumWidth() <= 800
+        assert dialog.width() <= 800
+        assert dialog._summary_label.text().replace(ZERO_WIDTH_SPACE, "").endswith(long_dir)
+        assert long_dir in dialog._summary_label.toolTip()
+        assert hidden_row_controls_at_least_width(dialog) == []
+        assert cut_lines_at_the_shortest(dialog) == []
+    finally:
+        dialog.close()
+
+
+def test_a_long_checkpoint_error_stays_within_an_800px_screen(qapp, monkeypatch) -> None:
+    screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 800, 600))
+    monkeypatch.setattr(QWidget, "screen", lambda self: screen)
+    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: screen))
+
+    reason = "cannot access /scratch/jobs/" + "b" * 200 + "/relax.check"
+    dialog = _make_dialog(checkpoint_probe=CheckpointProbeResult.unavailable(reason))
+    try:
+        dialog.show()
+        QApplication.processEvents()
+
+        assert dialog.minimumSizeHint().width() <= 800
+        assert dialog.minimumWidth() <= 800
+        assert dialog.width() <= 800
+        assert reason in dialog._checkpoint_label.text().replace(ZERO_WIDTH_SPACE, "")
         assert cut_lines_at_the_shortest(dialog) == []
     finally:
         dialog.close()

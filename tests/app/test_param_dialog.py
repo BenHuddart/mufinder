@@ -28,7 +28,11 @@ from mufinder.app.param_dialog import ParameterDialog
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from tests.support.keyword_catalogs import catalog_entry, refresh_from_catalog
-from tests.support.parameter_dialogs import DialogIntro, dialog_intro
+from tests.support.parameter_dialogs import (
+    DialogIntro,
+    dialog_intro,
+    hidden_row_controls_at_least_width,
+)
 from tests.support.qt import (
     buttons_left_to_right,
     open_and_take_focus,
@@ -2542,3 +2546,37 @@ def test_the_intro_line_measures_a_pasted_tab_as_it_draws_it(qapp) -> None:
     for width in (300, 600, 900):
         assert label.heightForWidth(width) == drawn.heightForWidth(width), width
     dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("read_only", "advanced"),
+    [(False, ()), (True, ()), (False, ("max_scf_cycles",))],
+    ids=["editable", "read-only", "with-added-parameter"],
+)
+def test_neb_dialog_keeps_row_controls_on_show_at_the_least_width(
+    qapp, read_only: bool, advanced: tuple[str, ...]
+) -> None:
+    dialog = _neb_dialog(read_only=read_only, advanced_names=advanced)
+    try:
+        assert hidden_row_controls_at_least_width(dialog) == []
+    finally:
+        dialog.close()
+
+
+def test_parameter_dialog_minimum_width_stays_within_a_narrow_screen(qapp, monkeypatch) -> None:
+    from PySide6.QtCore import QRect
+
+    screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 500, 600))
+    monkeypatch.setattr(QWidget, "screen", lambda self: screen)
+    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: screen))
+
+    dialog = _neb_dialog()
+    try:
+        dialog.show()
+        QApplication.processEvents()
+
+        assert dialog.minimumSizeHint().width() <= 500
+        assert dialog.minimumWidth() <= 500
+        assert dialog.width() <= 500
+    finally:
+        dialog.close()

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from html import escape
 from typing import Any, Iterable
 
-from PySide6.QtCore import QEvent, QModelIndex, QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QMargins, QModelIndex, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from mufinder.app.eliding_label import breakable
 from mufinder.app.help_dialog import ParameterHelpDialog
 from mufinder.app.param_widgets import ParamEditorBase, create_param_editor
+from mufinder.app.screen_utils import clamped_size
 from mufinder.castep_io.gui_metadata import (
     gui_flag_is_explicitly_off,
     gui_flag_is_unset,
@@ -281,7 +282,7 @@ class _IntroLabel(QLabel):
     def __init__(self, text: str, parent: QWidget) -> None:
         super().__init__(parent)
         self._typed = text
-        self._full = text
+        self._full: str | None = None
         # Row names are shown as typed: a name with markup in it stays text.
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True)
@@ -313,14 +314,15 @@ class _IntroLabel(QLabel):
         fitted = self._fitted(self._typed, width)
         if fitted != self.text():
             self.setText(fitted)
-        # As rich text the tooltip word-wraps (plain text would run on as one
-        # line), keeping each name's spacing; a name too long for the line
-        # breaks there as it does here.
-        self.setToolTip(
-            f'<p style="white-space: pre-wrap">{escape(self._fitted(self._full, width))}</p>'
-            if self._full != self._typed
-            else ""
-        )
+        if self._full is not None:
+            # As rich text the tooltip word-wraps (plain text would run on as one
+            # line), keeping each name's spacing; a name too long for the line
+            # breaks there as it does here.
+            self.setToolTip(
+                f'<p style="white-space: pre-wrap">{escape(self._fitted(self._full, width))}</p>'
+                if self._full != self._typed
+                else ""
+            )
 
     def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt API naming.
         margins = self.contentsMargins()
@@ -402,7 +404,7 @@ class ParameterDialog(QDialog):
         # Rows are built once, at the end of __init__, after every seed is applied.
         self._rows_deferred = True
         self.setWindowTitle("CASTEP parameters")
-        self.resize(900, 720)
+        self.resize(clamped_size(self, 900, 720))
 
         self._workflow_stage = workflow_stage
         self._locked_values = dict(locked_values or {})
@@ -467,7 +469,7 @@ class ParameterDialog(QDialog):
 
         self._intro_label: _IntroLabel | None = None
         if intro_text:
-            self._intro_label = _IntroLabel(intro_text, self)
+            self._intro_label = self._make_wrapped_label(intro_text)
             self._intro_label.setObjectName("parameterDialogIntro")
             root.addWidget(self._intro_label)
             if intro_full_text is not None:
@@ -641,24 +643,75 @@ class ParameterDialog(QDialog):
             self._fit_height()
         return handled
 
-    def _fit_height(self) -> None:
-        """Keep room for every wrapped line at the dialog's width.
+    def _make_wrapped_label(self, text: str) -> _IntroLabel:
+        """Build a plain-text wrapped label that breaks long words without widening the dialog."""
 
-        A window's minimum size leaves out how tall its wrapped labels grow as
-        it narrows, so made short enough the layout would squeeze them under
-        the widgets below. The minimum height is therefore the layout's least
-        height at the current width: a short dialog shrinks the parameter rows,
-        and nothing is drawn over anything else.
+        return _IntroLabel(text, self)
+
+    def _scroll_area_minimum_width(self) -> int:
+        """Width that keeps every visible parameter-row control inside the viewport.
+
+        Reserves the vertical scroll bar's width even while the bar is hidden,
+        so shrinking the dialog vertically never steals width from the table and
+        pushes ``Reset`` or ``Info`` behind a sideways scroll. Capped to the
+        available screen width so the dialog never grows past the screen.
+        """
+
+        table_width = max(
+            self._table_layout.totalMinimumSize().width(),
+            self._table_widget.minimumSizeHint().width(),
+        )
+        margins = self._scroll_area.contentsMargins()
+        frame_chrome = max(margins.left() + margins.right(), 2 * self._scroll_area.frameWidth())
+        viewport_margins = self._scroll_area.viewportMargins()
+        vbar = self._scroll_area.verticalScrollBar()
+        scrollbar_width = max(
+            vbar.sizeHint().width(),
+            self._scroll_area.style().pixelMetric(
+                QStyle.PixelMetric.PM_ScrollBarExtent, None, self._scroll_area
+            ),
+        )
+        needed = (
+            table_width
+            + frame_chrome
+            + viewport_margins.left()
+            + viewport_margins.right()
+            + scrollbar_width
+        )
+        root = self.layout()
+        root_margins = root.contentsMargins() if root is not None else QMargins()
+        dialog_chrome = root_margins.left() + root_margins.right()
+        capped_dialog = clamped_size(self, needed + dialog_chrome, 1, fraction=1.0).width()
+        return max(0, capped_dialog - dialog_chrome)
+
+    def _sync_scroll_area_minimum_width(self) -> None:
+        needed = self._scroll_area_minimum_width()
+        if needed != self._scroll_area.minimumWidth():
+            self._scroll_area.setMinimumWidth(needed)
+
+    def _fit_height(self) -> None:
+        """Keep room for every row control and every wrapped line at the dialog's width.
+
+        A window's minimum size leaves out both the parameter table inside its
+        scroll area and how tall its wrapped labels grow as it narrows, so made
+        narrow enough the table's ``Reset`` and ``Info`` buttons would scroll
+        out of sight and made short enough the layout would squeeze wrapped
+        labels under the widgets below. The minimum width therefore follows the
+        table (capped to the screen), and the minimum height is the layout's
+        least height at the current width: a short dialog shrinks the parameter
+        rows, and nothing is drawn over anything else.
         """
 
         layout = self.layout()
         if layout is None:
             return
+        self._sync_scroll_area_minimum_width()
         # The width as the layout would set it, which setting the height stops it doing.
         least = layout.totalMinimumSize()
         if layout.hasHeightForWidth():
             # Without a wrapped line shown, Qt answers -1 here.
-            least.setHeight(max(least.height(), layout.totalMinimumHeightForWidth(self.width())))
+            width = max(self.width(), least.width())
+            least.setHeight(max(least.height(), layout.totalMinimumHeightForWidth(width)))
         minimum = least
         if minimum != self.minimumSize():
             self.setMinimumSize(minimum)
@@ -1150,6 +1203,7 @@ class ParameterDialog(QDialog):
         set_screen_tab_order(self)
         self._table_layout.setRowStretch(row_count, 1)
         self._apply_search_filter()
+        self._sync_scroll_area_minimum_width()
         self._refresh_add_button_state()
         if focused_here and QApplication.focusWidget() is not focused:
             # The rebuild removed the focused control, and Qt passed focus on along

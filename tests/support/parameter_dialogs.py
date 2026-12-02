@@ -93,7 +93,7 @@ def check_dialog_names_rows(
 
 
 #: Dialog widths, from the narrowest a dialog allows, at which a test makes it as short as it can be.
-SHORTEST_WIDTHS = (141, 220, 300, 480, 600)
+SHORTEST_WIDTHS = (1, 480, 600, 720, 900)
 
 
 def overlaps_at_the_shortest(dialog: ParameterDialog) -> list[str]:
@@ -186,3 +186,48 @@ def _overlaps(dialog: ParameterDialog, label: QLabel) -> list[str]:
             name = widget.objectName() or type(widget).__name__ if widget is not None else "row"
             clashes.append(f"{name} {area.getRect()} under the line {label.geometry().getRect()}")
     return clashes
+
+
+def hidden_row_controls_at_least_width(dialog: ParameterDialog) -> list[str]:
+    """Return every row control hidden or scrolled off at ``dialog``'s least width.
+
+    Checks the dialog shrunk to its least width at its opening height and at its
+    least height (where the vertical scroll bar can appear): the parameter table
+    must need no sideways scroll, and every visible row's ``Reset``, ``Info``
+    and (when shown) remove buttons must lie inside the scroll-area viewport.
+    An empty list means every control stays on show.
+    """
+
+    dialog.show()
+    pump_until(lambda: False, timeout=0.05)
+    opening_height = dialog.height()
+    viewport = dialog._scroll_area.viewport()
+    problems: list[str] = []
+    for target_height in (opening_height, 1):
+        for _ in range(2):
+            dialog.resize(1, target_height)
+            pump_until(lambda: False, timeout=0.05)
+        size = f"{dialog.width()}x{dialog.height()}"
+        hbar_max = dialog._scroll_area.horizontalScrollBar().maximum()
+        if hbar_max > 0:
+            problems.append(
+                f"at {size}: horizontal scroll bar maximum is {hbar_max} "
+                f"(viewport {viewport.width()} px, table {dialog._table_widget.width()} px)"
+            )
+        checked = 0
+        for name, row in dialog._rows.items():
+            for button in row.cells[2:]:
+                if not button.isVisible():
+                    problems.append(f"at {size}: {name} {button.accessibleName()!r} is hidden")
+                    continue
+                checked += 1
+                left = button.mapTo(viewport, button.rect().topLeft()).x()
+                right = button.mapTo(viewport, button.rect().topRight()).x()
+                if left < 0 or right >= viewport.width():
+                    problems.append(
+                        f"at {size}: {name} {button.accessibleName()!r} spans "
+                        f"{left}..{right} outside viewport width {viewport.width()}"
+                    )
+        if checked == 0:
+            problems.append(f"at {size}: no row controls were checked")
+    return problems

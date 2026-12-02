@@ -2943,12 +2943,18 @@ line is plain text, so a name shows as typed, and the tooltip keeps each name's
 spacing. The line wraps at the dialog's width and never widens the dialog: it
 wraps between words first, and breaks inside a name (between the characters a
 reader sees, through ``breakable``) only when that name is wider than a whole
-line; the tooltip breaks such a name the same way. The dialog's minimum
+line; the tooltip breaks such a name the same way. The dialog's opening size is clamped to the screen (``clamped_size``), and its
+minimum width follows its parameter table (reserving room for the vertical
+scroll bar and frame/viewport margins, capped to the available screen width) so
+every visible row's ``Reset``, ``Info`` and remove controls stay on show without
+a sideways scroll. Its minimum
 height is its layout's least height at the dialog's width, so a narrower dialog
 grows taller rather than draw this line, or any other wrapped line, over the
 widgets below; a short dialog shrinks the parameter rows. The row widgets, the sweep widgets and the source
 tables' Configure requests all build it there. The ``Continue relaxation`` dialog
-keeps its own note instead.
+keeps its own note instead, and wraps its checkpoint status and reused-directory
+summary the same way so a long path component never widens the dialog past the
+screen, with the full directory path in the summary's tooltip.
 
 Configuring several rows at once (``Configure Selected Parameters…`` or
 ``Configure…`` in the row menu) opens one parameter dialog for all of them:

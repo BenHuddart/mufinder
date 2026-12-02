@@ -14,7 +14,8 @@ workflow stage with the reason, which it leaves out; Configure and Inspect
 titles follow one pattern, in sentence case (``docs/ui_text.rst``); the dialog
 names the rows it applies to; made as short as it goes at each of several
 widths from the narrowest, the dialog shows every wrapped line above and below
-its rows in full; OK is the default
+its rows in full; at its least width every row's ``Reset`` and ``Info`` controls
+stay on show without a sideways scroll; OK is the default
 button and Escape cancels; a read-only dialog changes nothing when it is
 accepted. ``tests/app/test_accessible_names.py`` and
 ``tests/app/test_keyboard_baseline.py`` check a parameter dialog's names and Tab
@@ -57,7 +58,11 @@ from tests.support.job_tables import (
     snapshot,
 )
 from tests.support.keyboard import DialogKeys
-from tests.support.parameter_dialogs import cut_lines_at_the_shortest, wrapped_lines
+from tests.support.parameter_dialogs import (
+    cut_lines_at_the_shortest,
+    hidden_row_controls_at_least_width,
+    wrapped_lines,
+)
 from tests.support.qt import open_and_take_focus
 from tests.support.ui_text import title_case_words
 
@@ -99,6 +104,7 @@ CLAUSES = (
     "title_pattern",
     "names_its_rows",
     "wrapped_lines_in_full",
+    "row_controls_at_least_width",
     "ok_default_escape_cancels",
     "read_only_changes_nothing",
 )
@@ -245,6 +251,26 @@ def test_every_wrapped_line_is_shown_in_full_at_the_least_size(
         found["lines"],
     )
     assert found["cut"] == []
+
+
+@pytest.mark.parametrize("workflow", cases("row_controls_at_least_width"))
+def test_every_row_control_stays_on_show_at_the_least_width(
+    window, tmp_path, monkeypatch, workflow
+) -> None:
+    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
+    found: dict[str, object] = {}
+
+    def _shrink(dialog: ParameterDialog) -> None:
+        try:
+            found["hidden"] = hidden_row_controls_at_least_width(dialog)
+        finally:
+            dialog.hide()
+            QApplication.processEvents()
+
+    _open_dialog(scene, monkeypatch, rows=(0,), on_open=_shrink, accept=False)
+
+    require("hidden" in found, "the dialog was not measured")
+    assert found["hidden"] == []
 
 
 @pytest.mark.parametrize("workflow", cases("ok_default_escape_cancels"))
