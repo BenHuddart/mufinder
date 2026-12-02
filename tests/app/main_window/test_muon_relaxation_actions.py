@@ -422,7 +422,7 @@ def test_muon_relaxation_row_removal_autosaves_persisted_staged_site_revert(
 
 
 def test_a_muon_removal_whose_save_fails_says_so_after_the_removal(
-    main_window, tmp_path: Path
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = main_window
     service = ProjectService()
@@ -450,15 +450,12 @@ def test_a_muon_removal_whose_save_fails_says_so_after_the_removal(
     def _save_project(_document) -> None:
         raise OSError("disk full")
 
-    window._project_service.save_project = _save_project
+    monkeypatch.setattr(window._project_service, "save_project", _save_project)
 
     window._muon_relaxation_controller.remove_keys(["positivemuon:Random Site 1"])
 
     assert doc.ui_state["muon_relaxation_form"]["rows"] == []
-    assert (
-        window.statusBar().currentMessage()
-        == "Muon relaxation rows were removed, but autosave failed."
-    )
+    assert window.statusBar().currentMessage() == "Removed 1 relaxation; autosave failed"
     window.close()
 
 

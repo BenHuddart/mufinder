@@ -1140,12 +1140,12 @@ def test_a_pristine_removal_whose_save_fails_says_so_after_the_removal(
 
     window._pristine_relaxation_controller.remove_keys(["row_2"])
 
-    # The row went, but the project on disk still holds it: the status bar says so last.
+    # The row went, but the project on disk still holds it: the status bar says so.
     assert not job_dir.exists()
     assert "row_2" not in definition.parameters["job_ids_by_label"]
     assert (
         window.statusBar().currentMessage()
-        == "Pristine relaxation rows were removed, but autosave failed."
+        == "Removed 1 relaxation; deleted 1 folder; autosave failed"
     )
 
 

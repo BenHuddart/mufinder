@@ -892,7 +892,8 @@ defined by two of these modules, and a pinned count may only fall.
        or kept. A link is refused and its item stays; any other folder that is not
        the item's alone or not its own is not offered, so its records go and the
        folder stays. ``mufinder.domain.text`` words the result for every route:
-       ``folder_outcome_status`` counts for the status bar, ``kept_folders_message``
+       ``folder_outcome_status`` counts for the status bar (an outcome's
+       ``JobCleanupOutcome.status(done)``), ``kept_folders_message``
        says why with names for Details. It never shows a dialog: the
        window asks and reports. ``clear_directory_contents`` empties a
        directory but keeps its inputs, for a job that starts again. ``folder_used_by_another_job`` is the one check that a job uses a folder,
@@ -2556,9 +2557,8 @@ procedure's steps, in order:
    Job Dashboard and the page refresh (even when every row stayed, since a job
    may have been cancelled), and the status bar reports the outcome,
    folders moved by ``Move files`` counted as ``moved`` (``Removed no …`` when
-   only some of a row's jobs went); when a save during the removal failed
-   (``autosave_after_removal``), the status bar then shows
-   ``removal_autosave_failure``, so the failed save is the message left on show.
+   only some of a row's jobs went), ending ``; autosave failed`` when the last
+   save during the removal (``autosave_after_removal``) failed.
 
 Without a project the rows just leave the page. The window handles are on the
 shared context: ``prompt_job_file_disposition``, ``cancel_jobs``,
@@ -2577,8 +2577,8 @@ handle on the row; ``removed_row_name``, ``removal_status`` and
 deals with a row that stays although some of its jobs went (one of its other
 items failed), and ``autosave_after_removal`` saves the project with
 ``removal_autosave_failure`` as the status when the save fails (the context's
-``persist_ui_state`` returns ``False`` then, and ``remove_keys`` shows that status
-again after its own); ``row_noun`` and ``removed_entry_noun`` word the question, the
+``persist_ui_state`` returns ``False`` then, and ``remove_keys`` adds
+``; autosave failed`` to its own status, which replaces it); ``row_noun`` and ``removed_entry_noun`` word the question, the
 warning and the status. ``row_removal_items(keys, row_jobs, row_name=...)``
 builds the items of rows with string keys from each row's jobs and the folders
 their moved files go under: one item per job, a job two rows share with the

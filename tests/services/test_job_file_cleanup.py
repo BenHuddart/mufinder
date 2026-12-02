@@ -17,6 +17,7 @@ from mufinder.services.job_file_cleanup import (
     ARCHIVE_FOLDER_NAME,
     KEPT_FOR_ANOTHER_JOB,
     JobCleanupItem,
+    JobCleanupOutcome,
     JobFileCleanup,
 )
 from mufinder.services.project_service import ProjectDocument, ProjectService
@@ -733,6 +734,16 @@ def test_a_folder_another_job_uses_is_not_offered_and_only_the_records_go(tmp_pa
     assert outcome.kept_folders == (
         KeptFolder("files/pristine_relaxation/relax_a", KEPT_FOR_ANOTHER_JOB),
     )
+    assert outcome.status("Removed 1 row") == "Removed 1 row; kept 1 folder"
+
+
+def test_an_outcome_status_counts_its_folders_after_what_was_done(tmp_path: Path) -> None:
+    outcome = JobCleanupOutcome(
+        deleted=(tmp_path / "a",), archived=(tmp_path / "b", tmp_path / "c")
+    )
+
+    assert outcome.status("Removed 3 rows") == "Removed 3 rows; deleted 1 folder; moved 2"
+    assert JobCleanupOutcome().status("Removed 1 row") == "Removed 1 row"
 
 
 def test_a_folder_holding_or_inside_another_jobs_folder_is_kept(tmp_path: Path) -> None:

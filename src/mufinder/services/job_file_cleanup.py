@@ -62,7 +62,7 @@ from uuid import UUID
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import Job
-from mufinder.domain.text import KeptFolder, plain_error
+from mufinder.domain.text import KeptFolder, folder_outcome_status, plain_error
 from mufinder.services.job_paths import (
     job_directory_foreign,
     job_directory_label,
@@ -211,6 +211,20 @@ class JobCleanupOutcome:
         """Whether every item of the plan was cleaned."""
 
         return not self.cancelled and not self.failures
+
+    def status(self, done: str) -> str:
+        """Return the status of a clean-up that ``done`` describes, with its folder counts.
+
+        ``Removed 2 rows; deleted 1 folder; moved 1``: see
+        :func:`~mufinder.domain.text.folder_outcome_status`.
+        """
+
+        return folder_outcome_status(
+            done,
+            deleted=len(self.deleted),
+            archived=len(self.archived),
+            kept=len(self.kept_folders),
+        )
 
 
 class JobFileCleanup:

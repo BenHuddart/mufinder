@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any, Literal, TypeVar
+from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
 from PySide6.QtCore import (
@@ -82,7 +82,6 @@ from mufinder.app.energy_barriers_widget import (
 from mufinder.app.kpoint_convergence_widget import KPointConvergenceWidget
 from mufinder.domain.text import (
     KeptFolder,
-    folder_outcome_status,
     kept_folders_message,
     plural,
 )
@@ -1700,9 +1699,11 @@ class MainWindow(QMainWindow):
         self._uep_controller.refresh_view()
         self._refresh_navigator()
 
-    def _persist_document_ui_state(self, *, failure_message: str) -> Literal[False] | None:
+    def _persist_document_ui_state(self, *, failure_message: str) -> bool:
+        """Save the project; on failure show ``failure_message`` and return ``False``."""
+
         if self._document is None:
-            return
+            return True
         self._uep_controller.flush_analysis_dialogs()
         try:
             self._project_service.save_project(self._document)
@@ -1711,6 +1712,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(failure_message)
             return False
         self._close_save_failed = False
+        return True
 
     def _request_dashboard_flush(self, *, failure_message: str) -> None:
         """Schedule a coalesced dashboard refresh + autosave for lifecycle handlers.
@@ -2932,14 +2934,7 @@ class MainWindow(QMainWindow):
     def _report_cleanup_outcome(self, done: str, outcome: JobCleanupOutcome) -> None:
         """Put a clean-up's counts in the status bar and say why any folder stayed."""
 
-        self.statusBar().showMessage(
-            folder_outcome_status(
-                done,
-                deleted=len(outcome.deleted),
-                archived=len(outcome.archived),
-                kept=len(outcome.kept_folders),
-            )
-        )
+        self.statusBar().showMessage(outcome.status(done))
         self._show_kept_folders(outcome.kept_folders)
 
     def _show_kept_folders(
