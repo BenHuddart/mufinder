@@ -197,7 +197,7 @@ def test_configure_and_inspect_titles_follow_one_pattern(
     inspect = _open_dialog(scene, monkeypatch, rows=(1,)).windowTitle()
 
     assert configure.startswith("Configure ") and configure.endswith(" parameters"), configure
-    assert not title_case_words(configure), configure
+    assert not title_case_words(configure, pages=False), configure
     assert inspect == "Inspect " + configure.removeprefix("Configure "), (configure, inspect)
 
 

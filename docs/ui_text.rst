@@ -118,8 +118,9 @@ literal dialog title under ``src/mufinder/app`` (window titles, message boxes,
 Qt's file, input and colour dialogs, and the app's helpers that pass a
 ``title`` on to them) and fails on a word after the first that starts with a
 capital and a small letter, apart from proper nouns and the three page names
-above; titles not yet in sentence case are pinned in
-``PINNED_TITLE_CASE_DIALOG_TITLES`` with the number of places each is set, and
-a count only falls. ``tests/app/test_parameter_dialog_baseline.py`` checks the
-parameter dialogs' titles, which are put together from parts. The other rules
-are kept in review; :doc:`/quality_and_automation` lists the harness checks.
+above; title-case titles are pinned in ``PINNED_TITLE_CASE_DIALOG_TITLES``
+with the number of places each is set, and a count only falls.
+``tests/app/test_parameter_dialog_baseline.py`` checks the parameter dialogs'
+titles, which are put together from parts, with no page-name exception. The
+other rules are kept in review; :doc:`/quality_and_automation` lists the
+harness checks.

@@ -1097,10 +1097,11 @@ TITLE_KEYWORDS = frozenset({"title", "caption"})
 TITLE_FIELD_CALLS = frozenset({"SourceConfigureRequest", "QuantumConfigureRequest", "PlotFrame"})
 
 #: A workflow controller's dependencies and context, which open a titled box
-#: with the parent already bound: receiver attribute -> name -> title index.
-BOUND_TITLE_CALLS: dict[str, dict[str, int]] = dict.fromkeys(
-    ("_deps", "_context"), {"show_warning": 0, "show_info": 0, "confirm_choice": 0}
-)
+#: with the parent already bound: name -> title index, for calls on a receiver
+#: named in ``BOUND_TITLE_RECEIVERS`` (``self._context.show_info(title, text)``
+#: or a local ``context``). Other calls on them are read as any other call.
+BOUND_TITLE_CALLS: dict[str, int] = {"show_warning": 0, "show_info": 0, "confirm_choice": 0}
+BOUND_TITLE_RECEIVERS = frozenset({"_deps", "_context", "deps", "context"})
 
 #: Dialog titles that still break sentence case (``docs/ui_text.rst``), with the
 #: number of places each is set, left for a change together with the menu
@@ -1214,9 +1215,15 @@ def _title_node(call: ast.Call, sinks: Mapping[str, int]) -> ast.AST | None:
     if isinstance(call.func, ast.Name) and name in QT_TITLE_CALLS:
         index = QT_TITLE_CALLS[name].get("__init__")
         return None if index is None else _title_argument(call, index)
-    if isinstance(receiver, ast.Attribute) and receiver.attr in BOUND_TITLE_CALLS:
-        bound = BOUND_TITLE_CALLS[receiver.attr]
-        return _title_argument(call, bound[name]) if name in bound else None
+    receiver_name = (
+        receiver.attr
+        if isinstance(receiver, ast.Attribute)
+        else receiver.id
+        if isinstance(receiver, ast.Name)
+        else None
+    )
+    if receiver_name in BOUND_TITLE_RECEIVERS and name in BOUND_TITLE_CALLS:
+        return _title_argument(call, BOUND_TITLE_CALLS[name])
     if name in sinks:
         return _title_argument(call, sinks[name])
     if name in TITLE_FIELD_CALLS:
@@ -1348,6 +1355,8 @@ def test_dialog_title_check_follows_titles_through_helpers() -> None:
         "    make_card(title='Recent Projects')\n"
         "    self._deps.confirm_choice('Change functional?', 'Use The Default?')\n"
         "    self._context.show_info('No Project', 'Open One First.')\n"
+        "    context.show_warning('Cleanup Failed', 'Could Not Delete.')\n"
+        "    self._context.confirm(None, 'Keep Files')\n"
     )
 
     titles = [title for _where, title in _dialog_titles([("m", source)])]
@@ -1357,8 +1366,10 @@ def test_dialog_title_check_follows_titles_through_helpers() -> None:
         "Change functional?",
         "Choose Colour",
         "Choose File",
+        "Cleanup Failed",
         "Edit Plane",
         "Export {} Failed",
+        "Keep Files",
         "Load Failed",
         "Moment Plot",
         "No Project",
@@ -1372,6 +1383,11 @@ def test_dialog_title_check_follows_titles_through_helpers() -> None:
     assert title_case_words("Export Muon Sites CIF") == ["Muon", "Sites"]
     assert title_case_words("Invalid Hubbard U table") == []
     assert title_case_words("About Qt") == []
+    assert title_case_words("Configure Quantum Corrections parameters") == []
+    assert title_case_words("Configure Quantum Corrections parameters", pages=False) == [
+        "Quantum",
+        "Corrections",
+    ]
 
 
 def test_dialog_titles_are_in_sentence_case() -> None:
