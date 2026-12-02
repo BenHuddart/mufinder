@@ -117,9 +117,62 @@ def overlaps_at_the_shortest(dialog: ParameterDialog) -> list[str]:
     return found
 
 
+def wrapped_lines(dialog: ParameterDialog) -> list[QLabel]:
+    """Return the visible word-wrapped labels of ``dialog``'s own layout, outside its rows.
+
+    These are the lines above and below the parameter rows: the catalog notice,
+    the intro line with a workflow's note, the mixed-values note and whatever a
+    workflow adds there. Lines inside the parameter rows scroll with them.
+    """
+
+    layout = dialog.layout()
+    labels = (layout.itemAt(index).widget() for index in range(layout.count()))
+    return [
+        label
+        for label in labels
+        if isinstance(label, QLabel) and label.wordWrap() and label.isVisible()
+    ]
+
+
+def cut_lines_at_the_shortest(dialog: ParameterDialog) -> list[str]:
+    """Return each wrapped line cut or overlapped at :data:`SHORTEST_WIDTHS`, made as short as it goes.
+
+    As :func:`overlaps_at_the_shortest`, for every line :func:`wrapped_lines`
+    finds when the dialog is shown: a line is cut when it is hidden or shorter
+    than its text needs at its width, and overlapped when another visible item
+    of the dialog's layout meets it.
+    An empty list means every line is shown in full at every width.
+    """
+
+    dialog.show()
+    pump_until(lambda: False, timeout=0.05)
+    # The lines shown on opening, so one that goes at a narrower width is caught too.
+    lines = wrapped_lines(dialog)
+    found: list[str] = []
+    for width in SHORTEST_WIDTHS:
+        for _ in range(2):
+            dialog.resize(width, 1)
+            pump_until(lambda: False, timeout=0.05)
+        size = f"{dialog.width()}x{dialog.height()}"
+        for label in lines:
+            name = label.objectName() or label.text()[:30]
+            if not label.isVisible():
+                found.append(f"at {size}: {name} is hidden")
+                continue
+            needed = label.heightForWidth(label.width())
+            if label.height() < needed:
+                found.append(f"at {size}: {name} is {label.height()} px of {needed}")
+            found.extend(f"at {size}: {clash}" for clash in _overlaps(dialog, label))
+    return found
+
+
 def _intro_overlaps(dialog: ParameterDialog) -> list[str]:
     label = dialog.findChild(QLabel, "parameterDialogIntro")
     assert label is not None, "the parameter dialog has no intro line"
+    return _overlaps(dialog, label)
+
+
+def _overlaps(dialog: ParameterDialog, label: QLabel) -> list[str]:
     layout = dialog.layout()
     clashes = []
     for index in range(layout.count()):

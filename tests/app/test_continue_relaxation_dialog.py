@@ -14,6 +14,7 @@ from mufinder.app.workflow_parameters import kpoint_exclusive_hint, reorder_work
 from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.services.cluster_runner import CheckpointProbeResult
+from tests.support.parameter_dialogs import cut_lines_at_the_shortest, wrapped_lines
 from tests.support.qt import (
     assert_tab_leaves_table,
     buttons_left_to_right,
@@ -643,3 +644,15 @@ def test_a_kept_name_the_run_left_to_castep_does_not_open_on_the_project_default
     assert dialog.continuation_inputs() == kept
     # The row keeps what it stored.
     assert dialog.edited_parameters()[0]["cut_off_energy"] == 900.0
+
+
+def test_every_wrapped_line_is_shown_in_full_at_the_least_size(qapp) -> None:
+    dialog = _make_dialog(reused_directory="/work/jobs/" + "relaxation_of_a_long_site/" * 4)
+    try:
+        dialog.show()
+        QApplication.processEvents()
+        assert {dialog._checkpoint_label, dialog._summary_label} <= set(wrapped_lines(dialog))
+
+        assert cut_lines_at_the_shortest(dialog) == []
+    finally:
+        dialog.close()
