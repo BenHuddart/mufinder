@@ -2214,8 +2214,13 @@ Controller summary
        ``row_noun`` and ``removed_entry_noun`` attributes word the file
        question, the failure warning and the status reported through the
        context's ``report_cleanup_outcome``, and ``removal_status`` adds the jobs a
-       removal left. ``remove_sweep`` cleans up a sweep's rows through the
-       same ``clean_up_removed_rows`` step. No ``build_result``: the convergence metrics come from the primary
+       removal left. ``drop_removed_rows`` saves the project through
+       ``autosave_after_removal`` once the rows have left the page, so
+       reopening without saving does not bring them back. ``remove_sweep``
+       cleans up a sweep's rows through the same ``clean_up_removed_rows``
+       step and, once the sweep or a row has gone and the page shows what is
+       left, saves the same way, its status followed by ``; autosave failed``
+       when that save failed (``with_removal_save_failure``). No ``build_result``: the convergence metrics come from the primary
        ``.castep`` parse.
 
        ``SweepConvergenceController`` also owns the Examine button and the
@@ -2599,8 +2604,8 @@ deals with a row that stays although some of its jobs went (one of its other
 items failed), and ``autosave_after_removal`` saves the project with
 ``removal_autosave_failure`` as the status when the save fails (the context's
 ``persist_ui_state`` returns ``False`` then, and ``remove_keys`` adds
-``; autosave failed`` to its own status, which replaces it); a page saves during
-a removal through it only; ``row_noun`` and ``removed_entry_noun`` word the question, the
+``; autosave failed`` to its own status, which replaces it, through
+``with_removal_save_failure``); a page saves during a removal through it only; ``row_noun`` and ``removed_entry_noun`` word the question, the
 warning and the status. ``row_removal_items(keys, row_jobs, row_name=...)``
 builds the items of rows with string keys from each row's jobs and the folders
 their moved files go under: one item per job, a job two rows share with the

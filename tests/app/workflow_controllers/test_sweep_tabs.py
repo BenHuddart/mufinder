@@ -465,6 +465,79 @@ def test_cancel_at_a_later_file_question_keeps_the_whole_sweep(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
+def test_remove_sweep_saves_the_project_so_reopening_shows_it_gone(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    document = window._document
+    service = window._project_service
+    first, second = page.controller.listed_sweeps()
+    service.save_project(document)
+
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    # Reopened from disk with no save of its own: the removal saved the project.
+    reopened = service.load_project(document.project_root)
+    assert first.id not in reopened.calculations
+    assert convergence_sweep_ids(reopened, page.controller.stage) == [second.id]
+    assert not any(job.id in reopened.jobs for job in jobs.values())
+    form = reopened.ui_state[page.controller.form_state_key]
+    assert list(form["sweep_forms"]) == [str(second.id)]
+    assert window.statusBar().currentMessage() == "Removed sweep 'sweep'"
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_removing_an_empty_sweep_saves_the_project(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, _jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    _new_sweep(page, monkeypatch, "Empty", copies=False)
+    document = window._document
+    service = window._project_service
+    empty = page.controller.listed_sweeps()[2]
+    service.save_project(document)
+    assert empty.id in service.load_project(document.project_root).calculations
+
+    _menu_action(page, 2, "Remove Sweep").trigger()
+
+    reopened = service.load_project(document.project_root)
+    assert empty.id not in reopened.calculations
+    assert window.statusBar().currentMessage() == "Removed sweep 'Empty'"
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_remove_sweep_whose_save_fails_says_so_in_its_status(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    window._project_service.save_project(window._document)
+    output = window._document.project_root / "files" / page.controller.output_folder
+    job = jobs[page.finished[0]]
+    (output / job.label).mkdir(parents=True, exist_ok=True)
+    (output / job.label / f"{job.label}.castep").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **_kwargs: "delete")
+    first = page.controller.listed_sweeps()[0]
+
+    def fail_to_save(_document) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(window._project_service, "save_project", fail_to_save)
+
+    _menu_action(page, 0, "Remove Sweep").trigger()
+
+    # The sweep went, but the project on disk still holds it: the status bar says so.
+    assert first.id not in window._document.calculations
+    assert not (output / job.label).exists()
+    assert _tab_names(page) == ["Sweep 2"]
+    assert window.statusBar().currentMessage() == (
+        "Removed sweep 'sweep'; autosave failed; deleted 1 folder"
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
 def test_delete_and_backspace_do_not_remove_a_sweep(
     main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
 ) -> None:

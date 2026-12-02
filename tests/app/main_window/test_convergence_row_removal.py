@@ -146,6 +146,62 @@ def test_removing_a_finished_row_removes_its_job_from_the_project(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
+def test_a_row_removal_saves_the_project_so_reopening_shows_it_gone(
+    main_window, tmp_path, kind: str, answered_choices
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    document = main_window._document
+    service = main_window._project_service
+    first, *rest = page.finished
+    definition = page.controller.active_definition()
+    service.save_project(document)
+
+    click_remove(page, first)
+
+    # Reopened from disk with no save of its own: the removal saved the project.
+    reopened = service.load_project(document.project_root)
+    assert jobs[first].id not in reopened.jobs
+    assert all(jobs[key].id in reopened.jobs for key in rest)
+    saved = reopened.calculations[definition.id]
+    assert page.controller.mapping_key(first) not in saved.parameters[page.controller.mapping_name]
+    assert [
+        page.controller.key_codec.coerce(raw)
+        for raw in saved.parameters["configuration"]["sweep_values"]
+    ] == rest
+    form = reopened.ui_state[page.controller.form_state_key]
+    codec = page.controller.key_codec
+    assert [codec.coerce(raw) for raw in form[page.controller.keys_state_field]] == rest
+    assert main_window.statusBar().currentMessage() == WORDING[kind]["removed"]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_row_removal_whose_save_fails_says_so_in_its_status(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, jobs = _finished_page(main_window, tmp_path, kind)
+    document = main_window._document
+    main_window._project_service.save_project(document)
+    first, *rest = page.finished
+    folder = _job_folder(main_window, page, jobs[first])
+    _answer(monkeypatch, "delete")
+
+    def fail_to_save(_document) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(main_window._project_service, "save_project", fail_to_save)
+
+    click_remove(page, first)
+
+    # The row went, but the project on disk still holds it: the status bar says so.
+    assert not folder.exists()
+    assert jobs[first].id not in document.jobs
+    assert _listed(page) == rest
+    assert main_window.statusBar().currentMessage() == (
+        f"{WORDING[kind]['removed']}; autosave failed; deleted 1 folder"
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
 @pytest.mark.parametrize("answer", ["archive", "delete"])
 def test_a_finished_rows_files_are_asked_about_and_the_answer_is_done(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
@@ -720,7 +776,8 @@ def test_a_row_known_by_name_with_no_job_leaves_a_folder_of_its_name(
     third = page.finished[2]
     # The row's name finds no job any more, but a folder of that name is on disk.
     folder = _job_folder(window, page, jobs[third])
-    del window._document.jobs[jobs[third].id]
+    # With its runs and results, so the project still saves.
+    window._job_file_cleanup.delete_job_records(jobs[third].id)
     page.controller.refresh_view()
     assert page.controller.build_states()[third].job_id is None
 
