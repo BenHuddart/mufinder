@@ -10,7 +10,8 @@ The contract: the shared rows ``basis_precision``, ``cut_off_energy``,
 ``elec_energy_tol`` and ``kpoint_mp_grid`` come first, in that order, among the
 rows a dialog shows, and every dialog shows all four, apart from the rows
 ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records for its
-workflow stage with the reason, which it leaves out; Configure and Inspect
+workflow stage with the reason, which it leaves out; ``+ Add Parameter`` offers
+no parameter that is already a row in the dialog; Configure and Inspect
 titles follow one pattern, in sentence case (``docs/ui_text.rst``); the dialog
 names the rows it applies to; made as short as it goes at each of several
 widths from the narrowest, the dialog shows every wrapped line above and below
@@ -59,6 +60,7 @@ from tests.support.job_tables import (
 )
 from tests.support.keyboard import DialogKeys
 from tests.support.parameter_dialogs import (
+    add_parameter_offers,
     cut_lines_at_the_shortest,
     hidden_row_controls_at_least_width,
     wrapped_lines,
@@ -101,6 +103,7 @@ KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {}
 CLAUSES = (
     "shared_rows_first",
     "every_shared_row_shown",
+    "add_parameter_offers_no_shown_row",
     "title_pattern",
     "names_its_rows",
     "wrapped_lines_in_full",
@@ -190,6 +193,22 @@ def test_the_kpoint_dialog_shows_every_shared_row_first_once_the_project_has_a_c
     shown = parameter_rows(_open_dialog(scene, monkeypatch))
 
     assert shown[: len(SHARED_ROWS)] == list(SHARED_ROWS), shown
+
+
+@pytest.mark.parametrize("workflow", cases("add_parameter_offers_no_shown_row"))
+def test_add_parameter_offers_no_row_already_shown(window, tmp_path, monkeypatch, workflow) -> None:
+    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
+    checked: dict[str, list[str]] = {}
+
+    def _inspect(dialog: ParameterDialog) -> None:
+        checked["shown"] = parameter_rows(dialog)
+        checked["offered"] = add_parameter_offers(dialog, monkeypatch)
+
+    _open_dialog(scene, monkeypatch, on_open=_inspect, accept=False)
+
+    require("offered" in checked and bool(checked["offered"]), checked)
+    duplicates = sorted(set(checked["offered"]) & set(checked["shown"]))
+    assert duplicates == [], duplicates
 
 
 @pytest.mark.parametrize("workflow", cases("title_pattern"))

@@ -2907,7 +2907,9 @@ opened through ``mufinder.app.workflow_dialogs``):
 - The parameters a dialog offers depend on the job type and are read from the
   CASTEP keyword metadata (:doc:`/castep_keyword_catalog`).
 - Parameters are split into basic and advanced ones, and advanced parameters
-  are disclosed on demand.
+  are disclosed on demand; ``+ Add Parameter`` offers only editable advanced
+  parameters that do not already have a row in the dialog (including
+  always-visible and locked rows).
 - Each parameter kind has its own typed widget: drop-downs, checkboxes,
   numeric controls, triplets and unit-aware float inputs.
 - Each parameter has a help dialog sourced from the keyword metadata.

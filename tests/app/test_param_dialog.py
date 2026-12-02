@@ -30,6 +30,7 @@ from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from tests.support.keyword_catalogs import catalog_entry, refresh_from_catalog
 from tests.support.parameter_dialogs import (
     DialogIntro,
+    add_parameter_offers,
     dialog_intro,
     hidden_row_controls_at_least_width,
 )
@@ -1140,6 +1141,102 @@ def test_add_parameter_never_offers_hidden_keywords(qapp) -> None:
 
     assert "farm_count" not in names
     assert {"zeta_count", "alpha_count", "output_level", "kpoint_extra"} <= names
+
+
+def _spin_polarized_spec(workflow: str = "convergence_kpoint") -> KeywordSpec:
+    return KeywordSpec(
+        name="spin_polarized",
+        file="param",
+        kind="scalar",
+        value_type="bool",
+        widget_hint="checkbox",
+        label="Spin Polarized",
+        category="electronic",
+        advanced_workflows=(workflow,),
+        default_value=False,
+    )
+
+
+def test_add_parameter_never_offers_always_visible_advanced_row(qapp, monkeypatch) -> None:
+    specs = [*_dialog_specs(), _spin_polarized_spec()]
+    dialog = ParameterDialog(specs=specs, workflow_stage="convergence_kpoint")
+
+    assert "spin_polarized" in dialog._rows
+    offered = add_parameter_offers(dialog, monkeypatch)
+
+    assert "spin_polarized" not in offered
+    assert "basis_precision" in offered
+
+
+def test_add_parameter_is_disabled_when_only_always_visible_advanced_rows_exist(
+    qapp, monkeypatch
+) -> None:
+    specs = [
+        spec for spec in _dialog_specs() if spec.name not in {"basis_precision", "cut_off_energy"}
+    ]
+    specs.append(_spin_polarized_spec())
+    dialog = ParameterDialog(specs=specs, workflow_stage="convergence_kpoint")
+
+    assert "spin_polarized" in dialog._rows
+    assert not dialog._add_advanced_button.isEnabled()
+    assert add_parameter_offers(dialog, monkeypatch) == []
+
+
+def test_add_parameter_never_offers_locked_advanced_row(qapp, monkeypatch) -> None:
+    specs = [
+        *_dialog_specs(),
+        _picker_spec("locked_opt", "Locked Option", "electronic"),
+    ]
+    dialog = ParameterDialog(
+        specs=specs,
+        workflow_stage="convergence_kpoint",
+        locked_values={"locked_opt": "FIXED"},
+    )
+
+    assert "locked_opt" in dialog._rows
+    offered = add_parameter_offers(dialog, monkeypatch)
+
+    assert "locked_opt" not in offered
+    assert "basis_precision" in offered
+
+
+def test_removing_added_parameter_returns_it_to_add_parameter_only(qapp, monkeypatch) -> None:
+    specs = [
+        spec for spec in _dialog_specs() if spec.name not in {"basis_precision", "cut_off_energy"}
+    ]
+    specs.extend([_spin_polarized_spec(), _picker_spec("alpha_count", "Alpha Count", "electronic")])
+    dialog = ParameterDialog(specs=specs, workflow_stage="convergence_kpoint")
+
+    assert add_parameter_offers(dialog, monkeypatch) == ["alpha_count"]
+    _add_through_add_parameter(dialog, monkeypatch, ["alpha_count"])
+    assert "alpha_count" in dialog._rows
+    assert not dialog._add_advanced_button.isEnabled()
+    assert add_parameter_offers(dialog, monkeypatch) == []
+
+    remove_button = dialog._rows["alpha_count"].cells[4]
+    remove_button.click()
+
+    assert "alpha_count" not in dialog._rows
+    assert "spin_polarized" in dialog._rows
+    assert dialog._add_advanced_button.isEnabled()
+    assert add_parameter_offers(dialog, monkeypatch) == ["alpha_count"]
+
+
+def test_search_filter_hiding_rows_does_not_reoffer_them_in_add_parameter(
+    qapp, monkeypatch
+) -> None:
+    specs = [*_dialog_specs(), _spin_polarized_spec()]
+    dialog = ParameterDialog(specs=specs, workflow_stage="convergence_kpoint")
+    _add_through_add_parameter(dialog, monkeypatch, ["basis_precision"])
+
+    dialog._search_input.setText("xc_functional")
+    assert dialog._displayed_names() == ["xc_functional"]
+
+    offered = add_parameter_offers(dialog, monkeypatch)
+
+    assert "spin_polarized" not in offered
+    assert "basis_precision" not in offered
+    assert "cut_off_energy" in offered
 
 
 def test_hidden_keyword_with_a_stored_value_still_shows_as_a_row(qapp) -> None:

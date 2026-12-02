@@ -18,6 +18,7 @@ from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.services.cluster_runner import CheckpointProbeResult
 from tests.support.parameter_dialogs import (
+    add_parameter_offers,
     cut_lines_at_the_shortest,
     hidden_row_controls_at_least_width,
     wrapped_lines,
@@ -724,5 +725,32 @@ def test_a_long_checkpoint_error_stays_within_an_800px_screen(qapp, monkeypatch)
         assert dialog.width() <= 800
         assert reason in dialog._checkpoint_label.text().replace(ZERO_WIDTH_SPACE, "")
         assert cut_lines_at_the_shortest(dialog) == []
+    finally:
+        dialog.close()
+
+
+def test_add_parameter_offers_no_row_already_shown(qapp, monkeypatch) -> None:
+    specs = [
+        *_continue_specs(),
+        KeywordSpec(
+            name="spin_polarized",
+            file="param",
+            kind="scalar",
+            value_type="bool",
+            widget_hint="checkbox",
+            label="Spin Polarized",
+            category="electronic",
+            advanced_workflows=("pristine_relaxation",),
+            default_value=False,
+        ),
+    ]
+    dialog = _make_dialog(specs=specs)
+    try:
+        shown = list(dialog._displayed_names())
+        assert "spin_polarized" in shown
+        offered = add_parameter_offers(dialog, monkeypatch)
+
+        assert offered == ["num_dump_cycles"]
+        assert set(offered).isdisjoint(shown)
     finally:
         dialog.close()

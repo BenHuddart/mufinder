@@ -13,9 +13,19 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAccessible, QTextDocumentFragment
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QScrollArea, QTableWidget
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QApplication,
+    QDialog,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QTableWidget,
+)
 
+from mufinder.app import param_dialog as param_dialog_module
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
 from tests.support.job_tables import answer_parameter_dialogs
@@ -252,3 +262,34 @@ def hidden_row_controls_at_least_width(dialog: ParameterDialog) -> list[str]:
         ):
             problems.append(f"at {size}: Reset/Info controls were not found ({checked_names!r})")
     return problems
+
+
+def add_parameter_offers(dialog: ParameterDialog, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Click ``+ Add Parameter`` on ``dialog``, cancel the picker, and return offered keywords.
+
+    Returns an empty list when ``+ Add Parameter`` is disabled.
+    """
+
+    buttons = [b for b in dialog.findChildren(QPushButton) if b.text() == "+ Add Parameter"]
+    assert len(buttons) == 1, f"expected one + Add Parameter button, found {len(buttons)}"
+    button = buttons[0]
+
+    offered: list[str] = []
+    opened = {"count": 0}
+
+    def _exec(picker: param_dialog_module._AdvancedSelectionDialog) -> int:
+        opened["count"] += 1
+        for item in picker._parameter_items():
+            name = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(name, str):
+                offered.append(name)
+        return QDialog.DialogCode.Rejected
+
+    with monkeypatch.context() as patched:
+        patched.setattr(param_dialog_module._AdvancedSelectionDialog, "exec", _exec)
+        button.click()
+    if button.isEnabled():
+        assert opened["count"] == 1, "clicking + Add Parameter did not open the picker"
+    else:
+        assert opened["count"] == 0, "disabled + Add Parameter should not open the picker"
+    return offered

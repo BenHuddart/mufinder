@@ -281,7 +281,8 @@ the stored form and definitions, and whether the project has unsaved changes.
 parameter dialog (``PARAMETER_DIALOGS``) from its job table and checks that
 the shared rows come first in their order and are all shown, apart from the
 rows ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records
-for that workflow stage with the reason, that Configure and Inspect titles
+for that workflow stage with the reason, that ``+ Add Parameter`` offers no
+parameter already shown as a row, that Configure and Inspect titles
 follow one pattern, that the dialog names the rows it applies to, that the
 dialog, made as short as it goes at each of several widths from the
 narrowest, shows every wrapped line above and below its rows in full (the
