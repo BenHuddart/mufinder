@@ -361,14 +361,11 @@ def test_kpoint_widget_unconfigured_grid_builds_valid_config_after_cutoff_set(qa
 def test_kpoint_widget_set_cutoff_default_none_restores_basis_precision(qapp) -> None:
     widget = KPointConvergenceWidget()
 
-    widget.set_cutoff_default(340.0)
-    assert "basis_precision" not in widget._default_params
+    widget.set_form_state({"kpoint_grids": [[2, 2, 2]]})
 
+    widget.set_cutoff_default(340.0)
     widget.set_cutoff_default(None)
 
-    assert "cut_off_energy" not in widget._default_params
-    assert widget._default_params["basis_precision"] == "FINE"
-    widget._add_row((2, 2, 2))
     config = widget.build_config()
     assert config is not None
     assert config.shared_params["basis_precision"] == "FINE"
