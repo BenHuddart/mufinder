@@ -745,11 +745,12 @@ def test_remove_grid_keys_keeps_the_definition_and_unreadable_values(
     assert definition.id in document.calculations
 
 
-def test_remove_grid_keys_records_removed_keys_sorted_and_deduplicated(
+def test_remove_grid_keys_records_removed_keys_in_order_without_repeats(
     document: ProjectDocument,
 ) -> None:
     definition = _definition(document, job_ids_by_grid={"2x2x2": "1", "3x3x3": "2", "4x4x4": "3"})
     definition.parameters["configuration"] = {"sweep_values": [[2, 2, 2], [3, 3, 3], [4, 4, 4]]}
+    definition.parameters[REMOVED_SWEEP_KEYS] = ["1x1x1", "1x1x1"]
 
     remove_grid_keys_from_definition(
         definition,
@@ -764,7 +765,7 @@ def test_remove_grid_keys_records_removed_keys_sorted_and_deduplicated(
         mapping_key=lambda grid: "x".join(str(value) for value in grid),
     )
 
-    assert definition.parameters[REMOVED_SWEEP_KEYS] == ["2x2x2", "4x4x4", "3x3x3"]
+    assert definition.parameters[REMOVED_SWEEP_KEYS] == ["1x1x1", "2x2x2", "4x4x4", "3x3x3"]
 
 
 def test_remove_sweep_keys_does_not_add_removed_list_to_legacy_definitions(

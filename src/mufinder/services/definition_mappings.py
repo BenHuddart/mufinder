@@ -514,7 +514,7 @@ def _record_removed_sweep_keys(definition: CalculationDefinition, keys: Iterable
 
     existing = definition.parameters.get(REMOVED_SWEEP_KEYS)
     recorded = (
-        [item for item in existing if isinstance(item, str) and item]
+        list(dict.fromkeys(item for item in existing if isinstance(item, str) and item))
         if isinstance(existing, list)
         else []
     )

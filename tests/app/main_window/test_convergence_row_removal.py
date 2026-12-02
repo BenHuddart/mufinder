@@ -10,6 +10,8 @@ answered and the removal is going ahead.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import copy
 import os
 import stat
@@ -20,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 import pytest
@@ -1131,6 +1133,26 @@ def test_a_value_added_again_never_writes_into_the_folder_of_the_job_it_left(
     assert (folder / f"{jobs[first].label}.castep").read_text(encoding="utf-8") == "done"
 
 
+@contextmanager
+def _reopened_window(
+    project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[MainWindow]:
+    """Open ``project_root`` in a fresh ``MainWindow`` backed by an isolated INI store."""
+
+    settings_file = str(tmp_path / "reopened-settings.ini")
+    monkeypatch.setattr(
+        main_window_module,
+        "QSettings",
+        lambda *_args, **_kwargs: QSettings(settings_file, QSettings.Format.IniFormat),
+    )
+    reopened = MainWindow()
+    try:
+        assert reopened.open_project(project_root)
+        yield reopened
+    finally:
+        reopened.close()
+
+
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_removed_value_added_back_stays_ready_after_cancelled_run_and_reopen(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
@@ -1164,9 +1186,7 @@ def test_a_removed_value_added_back_stays_ready_after_cancelled_run_and_reopen(
 
     # 3. Press Run and cancel the submission dialog (stores the sweep config with the re-added row).
     submitted = fake_local_submission(window, monkeypatch, accept=False)
-    (row,) = page.view._rows_for_keys((first,))
-    page.view._table.clearSelection()
-    page.view._table.selectRow(row)
+    assert page.view.select_rows_for_keys((first,))
     page.view._run_local_button.click()
     assert submitted == []
     assert first in [
@@ -1177,9 +1197,7 @@ def test_a_removed_value_added_back_stays_ready_after_cancelled_run_and_reopen(
 
     # 4. Save, close and reopen the project: the re-added row stays ready, with no old job.
     window._save_project()
-    reopened = MainWindow()
-    try:
-        assert reopened.open_project(document.project_root)
+    with _reopened_window(document.project_root, tmp_path, monkeypatch) as reopened:
         reopened_page = sweep_page(reopened, kind)
         reopened_states = reopened_page.controller.build_states()
         assert reopened_states[first].status == "ready"
@@ -1194,8 +1212,6 @@ def test_a_removed_value_added_back_stays_ready_after_cancelled_run_and_reopen(
         # The other listed sweep still shows the shared job.
         reopened_page.controller.show_sweep(other.id)
         assert reopened_page.controller.build_states()[first].job_id == jobs[first].id
-    finally:
-        reopened.close()
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -1233,24 +1249,18 @@ def test_a_removed_value_added_back_never_picks_up_an_earlier_unlisted_job_on_re
     monkeypatch.setattr(page.view, "prompt_new_key", lambda: first)
     page.view._add_button.click()
     submitted = fake_local_submission(window, monkeypatch, accept=False)
-    (row,) = page.view._rows_for_keys((first,))
-    page.view._table.clearSelection()
-    page.view._table.selectRow(row)
+    assert page.view.select_rows_for_keys((first,))
     page.view._run_local_button.click()
     assert submitted == []
 
     window._save_project()
-    reopened = MainWindow()
-    try:
-        assert reopened.open_project(document.project_root)
+    with _reopened_window(document.project_root, tmp_path, monkeypatch) as reopened:
         reopened_page = sweep_page(reopened, kind)
         reopened_states = reopened_page.controller.build_states()
         assert reopened_states[first].status == "ready"
         assert reopened_states[first].job_id is None
         assert reopened_states[second].job_id == jobs[second].id
         assert reopened_states[third].job_id == jobs[third].id
-    finally:
-        reopened.close()
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -1275,9 +1285,7 @@ def test_a_removed_value_submitted_again_reopens_with_its_new_job(
     click_remove(page, first)
     monkeypatch.setattr(page.view, "prompt_new_key", lambda: first)
     page.view._add_button.click()
-    (row,) = page.view._rows_for_keys((first,))
-    page.view._table.clearSelection()
-    page.view._table.selectRow(row)
+    assert page.view.select_rows_for_keys((first,))
     given: list[Job] = []
     monkeypatch.setattr(
         window._jobs,
@@ -1289,15 +1297,11 @@ def test_a_removed_value_submitted_again_reopens_with_its_new_job(
     assert new_job.id != jobs[first].id
 
     window._save_project()
-    reopened = MainWindow()
-    try:
-        assert reopened.open_project(document.project_root)
+    with _reopened_window(document.project_root, tmp_path, monkeypatch) as reopened:
         reopened_page = sweep_page(reopened, kind)
         assert reopened_page.controller.build_states()[first].job_id == new_job.id
         reopened_page.controller.show_sweep(other.id)
         assert reopened_page.controller.build_states()[first].job_id == jobs[first].id
-    finally:
-        reopened.close()
 
 
 # -- Several rows: every question first ---------------------------------------------
