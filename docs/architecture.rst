@@ -706,14 +706,14 @@ defined by two of these modules, and a pinned count may only fall.
        (``locked_configuration_reason``), derived-structure upsert,
        row-parameter mirroring, and the procedure for removing a page's rows
        with their jobs and files (``remove_keys``; see Row removal), which
-       the convergence sweeps, the relaxation pages and Energy Barriers use:
+       the convergence sweeps, the relaxation pages, UEP and Energy Barriers use:
        a page supplies the facts through its hooks, never its own procedure.
    * - ``mufinder.app.workflow_controllers.labelled_rows``
      - The row-removal hooks of a page whose rows are labels on a row table
        (``LabelledRowController``): one clean-up item per job folder of a
        row, dropping the rows from the definitions, the saved form and the
-       table, and the save afterwards. Pristine Relaxation and Muon
-       Relaxations use it.
+       table, and the save afterwards. Pristine Relaxation, Muon
+       Relaxations and UEP use it.
    * - ``mufinder.app.workflow_controllers.completed_row_edits``
      - Running a completed source row again with other parameters
        (``CompletedRowEditsController``): Configure on a completed row whose
@@ -770,14 +770,15 @@ defined by two of these modules, and a pinned count may only fall.
        and the analysis windows: the source-structure choice
        (``refresh_source_structures``, ``select_source_structure``,
        ``selected_source_structure``), keeping the page's form in
-       ``ui_state`` (``store_form_state``), Configure (``configure``), row
-       removal (``remove_labelled_rows``) and the jobs the active rows are
-       bound to (``active_job_ids``); opening the analysis window of a
-       completed source job or raising the one already open
-       (``open_analysis``), keeping its layout and view and its search
-       (``analysis_state_changed``, ``search_changed``), and flushing and
+       ``ui_state`` (``store_form_state``), Configure (``configure``), the
+       row-removal hooks (``LabelledRowController``'s; see Row removal) and
+       the jobs the active rows are bound to (``active_job_ids``); opening the
+       analysis window of a completed source job or raising the one already
+       open (``open_analysis``), keeping its layout and view and its search
+       (``analysis_state_changed``, ``search_changed``), flushing and
        closing the open windows (``flush_analysis_dialogs``,
-       ``close_analysis_dialogs``). The project state changes are in
+       ``close_analysis_dialogs``) and closing those of jobs a row removal
+       took (``close_analysis_dialogs_for``). The project state changes are in
        ``mufinder.services.uep_sources`` and ``mufinder.services.uep_results``.
    * - ``mufinder.app.workflow_controllers.imported_relaxations``
      - ``File > Import CASTEP Relaxations…`` and ``File > Remove Imported
@@ -2526,8 +2527,8 @@ Row removal
 
 ``WorkflowJobController.remove_keys(keys, rows_alongside)`` is the controller procedure for
 removing a page's rows with their jobs. The convergence sweeps, Pristine
-Relaxation, both Muon Relaxations tabs and Energy Barriers remove their rows
-through it; UEP drops its rows without their jobs. The page has confirmed the
+Relaxation, both Muon Relaxations tabs, UEP and Energy Barriers remove their
+rows through it. The page has confirmed the
 removal, and the confirmation says how many of the rows' jobs are queued or
 running and will be cancelled (``cancelled_job_count``: the queued or running
 jobs of the rows' ``removal_items``). The
@@ -2602,7 +2603,7 @@ first, and one item with no jobs for a row without a job.
 
 ``mufinder.app.workflow_controllers.labelled_rows.LabelledRowController``
 supplies these hooks for a page whose rows are labels on a row table (Pristine
-Relaxation and Muon Relaxations). A row's items (``row_removal_items``) are one per job its key binds
+Relaxation, Muon Relaxations and UEP). A row's items (``row_removal_items``) are one per job its key binds
 in any of the workflow's definitions (``jobs_for_removed_rows``), with moved
 files kept under the binding definition's output folder
 (``removal_archive_root``). The table's confirmation counts the queued or
@@ -2620,7 +2621,12 @@ row that stays after losing some of its jobs saves the project the same way
 muon controller's ``drop_labelled_rows`` also returns the sites no row lists any
 more to ``generated`` (``unstage_unlisted_sites``), saving when one of them is
 saved, and its ``clean_up_removed_rows`` refreshes the Relaxation Analysis page
-once any job went.
+once any job went. The UEP controller's ``clean_up_removed_rows`` closes the
+analysis window of each source job that went (``close_analysis_dialogs_for``),
+then drops the job's stored search and the window's kept layout and view
+(``mufinder.services.uep_results.forget_uep_source_jobs``; after the window
+has closed, since a closing window hands on its layout), and rebuilds the
+Generation page, whose UEP rows list the stored searches.
 
 ``remove_rows(labels)`` drops label-keyed rows from every definition.
 ``remove_labels_from_definition`` drops the matching configuration rows
@@ -2656,7 +2662,7 @@ file question (``prompt_job_file_disposition``), the clean-up
 (``clean_up_removed_rows``, ``JobFileCleanup.execute``) and deleting a job's
 records (``delete_job_records``, or the project's ``jobs`` directly) are
 reached only from the procedure (with ``JobFileCleanup.execute``, which
-deletes the records, and the Muon Relaxations override of
+deletes the records, and the Muon Relaxations and UEP overrides of
 ``clean_up_removed_rows``), the convergence sweeps' Remove Sweep (which takes
 a whole sweep's rows through ``clean_up_removed_rows``), the window handle the
 procedure is given and the confirmations of the row table, the sweep table
@@ -2665,8 +2671,7 @@ other callers that stay are named with their reasons in
 ``ROW_REMOVAL_EXCEPTIONS``: ``File > Remove Imported Relaxations``, which
 removes a whole import batch after one confirmation of its own, and the
 magnetic structure builder, whose components have no jobs. The Job
-Dashboard's ``Dismiss`` keeps a job's records, and UEP drops its rows without
-their jobs after the row table's confirmation, so neither needs an entry.
+Dashboard's ``Dismiss`` keeps a job's records, so it needs no entry.
 
 In-place row parameter edits
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

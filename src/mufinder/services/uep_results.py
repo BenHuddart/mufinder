@@ -15,7 +15,9 @@ holds:
 The record's ``calculation_run_id`` is the source job's run when the search was
 stored, so removing the job removes its search. Readers find a search by
 ``source_job_id``. The analysis window's layout and view stay in ``ui_state`` under
-:data:`UEP_ANALYSIS_STATES_KEY`, keyed by job id; they hold no results.
+:data:`UEP_ANALYSIS_STATES_KEY`, keyed by job id; they hold no results. When a UEP
+row's removal takes its job, :func:`forget_uep_source_jobs` drops both, including a
+search stored while the job had no run.
 """
 
 from __future__ import annotations
@@ -224,6 +226,24 @@ def store_uep_analysis_state(
         states = {}
     document.ui_state[UEP_ANALYSIS_STATES_KEY] = {**states, str(job_id): serialized_state}
     return True
+
+
+def forget_uep_source_jobs(document: ProjectDocument, job_ids: Collection[UUID]) -> None:
+    """Drop what the project still keeps for ``job_ids``, UEP source jobs that went.
+
+    Each job's stored search goes (one stored when the job had no run is not
+    among the job's results) and so does its analysis window's layout and view.
+    """
+
+    gone = {str(job_id) for job_id in job_ids}
+    for record in _search_records(document):
+        if isinstance(record.data, Mapping) and record.data.get("source_job_id") in gone:
+            del document.results[record.id]
+    states = document.ui_state.get(UEP_ANALYSIS_STATES_KEY)
+    if isinstance(states, dict) and not gone.isdisjoint(states):
+        document.ui_state[UEP_ANALYSIS_STATES_KEY] = {
+            key: state for key, state in states.items() if key not in gone
+        }
 
 
 # --- Generation rows ----------------------------------------------------------
@@ -452,6 +472,7 @@ __all__ = [
     "UEP_BATCH_SEARCH_RESULT_TYPE",
     "UEP_SEARCH_SETTING_KEYS",
     "UepBatchSearch",
+    "forget_uep_source_jobs",
     "regroup_saved_uep_searches",
     "store_uep_analysis_state",
     "store_uep_batch_search",

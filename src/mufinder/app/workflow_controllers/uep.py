@@ -18,19 +18,22 @@ itself is **not** added to ``output_files`` here — the call site already passe
 ``_output_files_for_job(job)``, which includes it.
 
 The controller also owns the UEP page's configuration: the source-structure
-choice (:mod:`mufinder.services.uep_sources`), the page's form state, Configure
-and row removal. And it owns the analysis window of each completed source job:
+choice (:mod:`mufinder.services.uep_sources`), the page's form state and
+Configure. Its rows leave with their jobs through the base's row-removal
+procedure (:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.remove_keys`)
+with :class:`~mufinder.app.workflow_controllers.labelled_rows.LabelledRowController`'s
+hooks. And it owns the analysis window of each completed source job:
 opening one or raising the one already open, keeping its layout and view
 (:func:`~mufinder.services.uep_results.store_uep_analysis_state`) and its
-search (:func:`~mufinder.services.uep_results.store_uep_batch_search`), and
+search (:func:`~mufinder.services.uep_results.store_uep_batch_search`),
 flushing and closing the open windows when the project is saved or swapped or
-the window closes. What it needs from the window arrives through
-:class:`UepDeps`.
+the window closes, and closing the window of a job that a row removal took. What
+it needs from the window arrives through :class:`UepDeps`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -49,7 +52,9 @@ from mufinder.services.definition_mappings import (
     sync_equivalent_mappings,
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
+from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
 from mufinder.services.uep_results import (
+    forget_uep_source_jobs,
     store_uep_analysis_state,
     store_uep_batch_search,
     uep_analysis_state,
@@ -77,8 +82,8 @@ from mufinder.app.workflow_config_codecs import (
 from mufinder.app.workflow_controllers.base import (
     ControllerResult,
     WorkflowControllerContext,
-    WorkflowJobController,
 )
+from mufinder.app.workflow_controllers.labelled_rows import LabelledRowController
 from mufinder.app.workflow_parameters import structure_species_options
 from mufinder.app.workflow_submission import effective_row_status
 
@@ -106,13 +111,17 @@ class UepDeps:
     shutting_down: Callable[[], bool]
 
 
-class UepController(WorkflowJobController):
+class UepController(LabelledRowController):
     """Controller for the UEP source-job workflow."""
 
     calc_types = frozenset({"castep_uep_source"})
     stage = WorkflowStage.UEP
     active_key = "active_uep_definition_id"
     planned_calc_type = "castep_uep_source"
+    form_state_key = "uep_form"
+    row_noun = "source job"
+    removed_entry_noun = ("UEP source job", "UEP source jobs")
+    removal_autosave_failure = "UEP rows were removed, but autosave failed."
     no_ready_message = "Only configured UEP source rows that are ready, failed, stopped or cancelled can be submitted."
 
     def __init__(
@@ -460,13 +469,35 @@ class UepController(WorkflowJobController):
             f"Configured {plural(len(config.rows), 'UEP source job')}; input files will be generated on submission"
         )
 
-    def remove_labelled_rows(self, labels: Collection[str]) -> None:
-        """Drop the rows ``labels`` name and refresh the page."""
+    # --- row removal (the base's remove_keys; LabelledRowController's hooks) ---
 
-        if self._context.document() is None or not labels:
-            return
-        self.remove_rows(labels)
-        self.refresh_view()
+    def clean_up_removed_rows(
+        self,
+        items: Sequence[JobCleanupItem],
+        *,
+        rows_alongside: int = 0,
+        table_rows: Callable[[JobCleanupItem], int] | None = None,
+    ) -> JobCleanupOutcome:
+        """Clean up as the base does, then let go of what the jobs that went leave behind.
+
+        The analysis window of each job that went closes, then the job's stored
+        search and kept layout go
+        (:func:`~mufinder.services.uep_results.forget_uep_source_jobs`), and the
+        Generation page, which lists the stored searches, is rebuilt.
+        """
+
+        outcome = super().clean_up_removed_rows(
+            items, rows_alongside=rows_alongside, table_rows=table_rows
+        )
+        gone = {job.id for item in outcome.cleaned for job in item.jobs}
+        if gone:
+            # A window hands on its layout (and a search not yet stored) as it closes.
+            self.close_analysis_dialogs_for(gone)
+            document = self._context.document()
+            if document is not None:
+                forget_uep_source_jobs(document, gone)
+            self._deps.refresh_generation_table()
+        return outcome
 
     # --- the analysis windows ---
 
@@ -641,6 +672,18 @@ class UepController(WorkflowJobController):
             except RuntimeError:
                 continue
         self._analysis_dialogs.clear()
+
+    def close_analysis_dialogs_for(self, job_ids: Collection[UUID]) -> None:
+        """Close the analysis windows of ``job_ids``, those this controller opened."""
+
+        for job_id in job_ids:
+            dialog = self._analysis_dialogs.pop(job_id, None)
+            if dialog is None:
+                continue
+            try:
+                dialog.close()
+            except RuntimeError:
+                continue
 
     def _drop_analysis_dialog(self, job_id: UUID) -> None:
         self._analysis_dialogs.pop(job_id, None)

@@ -16,6 +16,7 @@ from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.uep_results import (
     UEP_ANALYSIS_STATES_KEY,
     UEP_BATCH_SEARCH_RESULT_TYPE,
+    forget_uep_source_jobs,
     regroup_saved_uep_searches,
     store_uep_analysis_state,
     store_uep_batch_search,
@@ -508,6 +509,30 @@ def test_an_analysis_state_is_kept_in_json_form_beside_the_others(tmp_path: Path
         str(job_id): {"current_tab": 2, "anchor": [0.5, 0.5]},
     }
     assert uep_analysis_state(document, job_id) == {"current_tab": 2, "anchor": [0.5, 0.5]}
+
+
+def test_the_searches_and_analysis_states_of_jobs_that_went_are_dropped(tmp_path: Path) -> None:
+    document = ProjectService().create_project(tmp_path / "forget.mufinder", "Forget")
+    gone, kept = uuid4(), uuid4()
+    states = {str(gone): {"current_tab": 1}, str(kept): {"current_tab": 0}}
+    document.ui_state[UEP_ANALYSIS_STATES_KEY] = states
+    # Stored while the job had no run: not among the job's results.
+    store_search(document, gone, results=[fake_optimization((0.1, 0.2, 0.3), total=-1.0)])
+    kept_search = store_search(
+        document, kept, results=[fake_optimization((0.1, 0.2, 0.3), total=-1.0)]
+    )
+
+    forget_uep_source_jobs(document, [uuid4()])
+    assert document.ui_state[UEP_ANALYSIS_STATES_KEY] is states
+    assert len(uep_batch_searches(document)) == 2
+
+    forget_uep_source_jobs(document, [gone])
+    assert document.ui_state[UEP_ANALYSIS_STATES_KEY] == {str(kept): {"current_tab": 0}}
+    assert [search.result_id for search in uep_batch_searches(document)] == [kept_search.id]
+
+    document.ui_state[UEP_ANALYSIS_STATES_KEY] = ["not", "a", "mapping"]
+    forget_uep_source_jobs(document, [kept])
+    assert document.ui_state[UEP_ANALYSIS_STATES_KEY] == ["not", "a", "mapping"]
 
 
 def test_a_malformed_analysis_state_store_reads_as_empty_and_is_replaced(tmp_path: Path) -> None:

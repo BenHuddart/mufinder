@@ -77,21 +77,12 @@ RELAXATIONS = (
     "muon_relaxations:muonium",
 )
 WORKFLOW_TABLES = tuple(name for name in JOB_TABLES if not JOB_TABLES[name].is_dashboard)
-UEP_REMOVAL = "83: UEP removal asks nothing about the job: the row goes, its job and folder stay"
 
 # (clause, table) -> "<issue>: <what the table does instead>", or the same line
 # without a number where no issue covers it yet. A clause with a variant (an
 # entry point, a key, an answer) may be named "clause:variant"; the bare clause
 # covers every variant.
-KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
-    ("file_question_cancel_changes_nothing", "uep"): UEP_REMOVAL,
-    ("running_job_cancelled_before_record_goes", "uep"): (
-        f"{UEP_REMOVAL}, a running job keeps running, and the confirmation does not say so"
-    ),
-    ("every_question_before_any_change", "uep"): UEP_REMOVAL,
-    ("status_uses_word_of_button", "uep"): "83: UEP removal shows no status message",
-    ("status_counts_rows_removed", "uep"): "83: UEP removal shows no status message",
-}
+KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {}
 
 # Tables with a row menu that are not job tables, with the reason.
 NOT_JOB_TABLES: dict[str, str] = {

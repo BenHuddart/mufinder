@@ -71,8 +71,8 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 3777
-PINNED_MAIN_WINDOW_METHODS = 155
+PINNED_MAIN_WINDOW_LINES = 3761
+PINNED_MAIN_WINDOW_METHODS = 154
 
 
 # App modules that still build their matplotlib canvas directly instead of
@@ -1564,6 +1564,11 @@ ROW_REMOVAL_HOMES: dict[str, tuple[frozenset[str], str]] = {
         frozenset({"MuonRelaxationController.clean_up_removed_rows: clean_up_removed_rows"}),
         "The Muon Relaxations override calls the procedure's clean-up, then refreshes the "
         "Relaxation Analysis page.",
+    ),
+    "app/workflow_controllers/uep.py": (
+        frozenset({"UepController.clean_up_removed_rows: clean_up_removed_rows"}),
+        "The UEP override calls the procedure's clean-up, then closes the analysis windows of "
+        "the jobs that went, drops their searches and rebuilds the Generation page.",
     ),
     "services/job_file_cleanup.py": (
         frozenset(
