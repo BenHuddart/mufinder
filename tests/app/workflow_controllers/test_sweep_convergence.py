@@ -21,6 +21,7 @@ import mufinder.app.main_window as main_window_module
 from mufinder.app.convergence_widget import CutoffRangeDialog
 from mufinder.app.kpoint_convergence_widget import KPointSpacingDialog
 from mufinder.app.main_window import MainWindow
+from mufinder.app.param_dialog import ParameterDialog
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from mufinder.persistence.codec import to_jsonable
@@ -39,6 +40,7 @@ from tests.support.convergence_sweeps import (
     sweep_page,
 )
 from tests.support.main_window import open_project_with_host
+from tests.support.submission_snapshot import reopen_saved
 
 SWEEPS = ("cutoff", "kpoint")
 
@@ -1019,3 +1021,46 @@ def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(
     assert given
     assert not {job.label for job in jobs.values()} & {job.label for job in given}
     assert (folder / f"{jobs[first].label}.castep").read_text(encoding="utf-8") == "first sweep"
+
+
+# -- A cutoff with more figures than eight reopens as it was saved ----------------
+
+
+def test_a_cutoff_typed_with_many_figures_keeps_its_job_and_parameters_through_a_reopen(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    page = sweep_page(window, "cutoff")
+    run = 500.123456789
+    jobs = finish_sweep(
+        window, page, keys=(300.0, run), row_parameters={run: {"max_scf_cycles": 77}}
+    )
+    # An unrun row edited in place to a cutoff with many figures, then configured.
+    view = page.view
+    other_xc = "PBE" if view._default_params["xc_functional"] != "PBE" else "LDA"
+    _add(page, monkeypatch, 600.0)
+    (row,) = view._rows_for_keys((600.0,))
+    view._table.item(row, view._KEY_COLUMN).setText("600.123456789")
+
+    def _accept(dialog) -> int:
+        dialog._rows["xc_functional"].editor.set_value(other_xc)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _accept)
+    _button(page, row, view._CONFIGURE_COLUMN).click()
+
+    reopen_saved(window, window._document)
+
+    page = sweep_page(window, "cutoff")
+    view = page.view
+    keys = [view._table.item(row, view._KEY_COLUMN).text() for row in range(view._table.rowCount())]
+    assert keys == ["300", "500.123456789", "600.123456789"]
+    _assert_finished_rows_kept(page, jobs, keys=(300.0, run))
+    assert _ran_with(page, run)["max_scf_cycles"] == 77
+    assert _button(page, 2, view._CONFIGURE_COLUMN).text() == "Configured…"
+    assert _row_texts(page)[600.123456789] == ("ready", "", "")
+    config = view.build_config()
+    assert config is not None
+    assert sweep_point_params(config, 600.123456789)["xc_functional"] == other_xc
+    assert sweep_point_params(config, run)["max_scf_cycles"] == 77

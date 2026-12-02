@@ -2257,10 +2257,15 @@ class SweepConvergenceWidget(QWidget):
                 continue
 
     def _restore_rows(self, state: Mapping[str, Any]) -> None:
-        """Fill the tab the row code works on with the rows ``state`` lists."""
+        """Fill the tab the row code works on with the rows ``state`` lists.
+
+        Each value is read as the key column shows it, the form a row is saved
+        under, so a value saved in a longer form keeps its row's parameters.
+        """
 
         self._parameter_values = {}
         self._added_advanced = {}
+        coerce = self._CODEC.coerce_shown
         raw_keys = state.get(self._KEYS_STATE_FIELD, [])
         raw_rows = state.get(self._ROWS_STATE_FIELD, [])
         rows = (
@@ -2268,8 +2273,8 @@ class SweepConvergenceWidget(QWidget):
             if isinstance(raw_rows, list)
             else []
         )
-        listed = [self._CODEC.coerce(raw) for raw in raw_keys] if isinstance(raw_keys, list) else []
-        configured = [self._CODEC.coerce(entry.get(self._ROW_KEY_FIELD)) for entry in rows]
+        listed = [coerce(raw) for raw in raw_keys] if isinstance(raw_keys, list) else []
+        configured = [coerce(entry.get(self._ROW_KEY_FIELD)) for entry in rows]
         keys = tuple(dict.fromkeys(key for key in (*listed, *configured) if key is not None))
         self._set_keys(keys)
 
