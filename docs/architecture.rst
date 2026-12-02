@@ -2678,6 +2678,17 @@ orders the common rows as:
 - ``elec_energy_tol``
 - ``kpoint_mp_grid``
 
+Every workflow dialog should show all four. Where a workflow settles one of
+them itself, ``SHARED_ROW_EXCEPTIONS`` in the same module records the row it
+leaves out with the reason, and ``tests/app/test_parameter_dialog_baseline.py``
+checks that each dialog leaves out exactly the rows recorded for it:
+
+- the cutoff sweep leaves out ``basis_precision``, the other half of the
+  ``cut_off_energy`` choice it sweeps, and ``kpoint_mp_grid``, which a cutoff
+  job does not write unless one is added;
+- the k-point sweep leaves out ``cut_off_energy`` until the project has a
+  default cutoff; until then its rows use ``basis_precision``.
+
 Workflow-specific rows should follow after that common prefix. Advanced or
 rarely adjusted controls such as ``fine_cut_off_energy`` should remain advanced
 unless a workflow has a strong reason to expose them by default.

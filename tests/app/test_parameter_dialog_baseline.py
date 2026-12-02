@@ -8,7 +8,9 @@ place of the user (:func:`~tests.support.job_tables.answer_parameter_dialogs`).
 
 The contract: the shared rows ``basis_precision``, ``cut_off_energy``,
 ``elec_energy_tol`` and ``kpoint_mp_grid`` come first, in that order, among the
-rows a dialog shows, and every dialog shows all four; Configure and Inspect
+rows a dialog shows, and every dialog shows all four, apart from the rows
+``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records for its
+workflow with the reason, which it leaves out; Configure and Inspect
 titles follow one pattern; the dialog names the rows it applies to; OK is the
 default button and Escape cancels; a read-only dialog changes nothing when it
 is accepted. ``tests/app/test_accessible_names.py`` and
@@ -31,6 +33,7 @@ from PySide6.QtWidgets import QApplication
 
 import mufinder.app
 from mufinder.app.param_dialog import ParameterDialog
+from mufinder.app.workflow_parameters import SHARED_ROW_EXCEPTIONS
 from tests.support.job_tables import (
     JOB_TABLES,
     READY,
@@ -83,12 +86,6 @@ NOT_FROM_A_TABLE: dict[str, str] = {
 KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
     ("every_shared_row_shown", "uep"): (
         "66: shows neither Basis Precision, Cut-off Energy nor SCF Energy Tolerance"
-    ),
-    ("every_shared_row_shown", "convergence_cutoff"): (
-        "shows neither Basis Precision nor the K-point MP grid, with no recorded exception"
-    ),
-    ("every_shared_row_shown", "convergence_kpoint"): (
-        "shows no Cut-off Energy, with no recorded exception"
     ),
     ("title_pattern", "convergence_cutoff"): (
         "74: titled 'Configure Parameters: 300 eV', not 'Configure (workflow) Parameters'"
@@ -167,8 +164,12 @@ def test_the_shared_rows_come_first_in_the_shared_order(
 def test_every_shared_row_is_shown(window, tmp_path, monkeypatch, workflow) -> None:
     scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
     shown = parameter_rows(_open_dialog(scene, monkeypatch))
+    excepted = SHARED_ROW_EXCEPTIONS.get(workflow, {})
 
-    assert [name for name in SHARED_ROWS if name not in shown] == []
+    # A recorded exception is left out, so a record that no longer holds fails too.
+    assert [name for name in SHARED_ROWS if name not in shown] == [
+        name for name in SHARED_ROWS if name in excepted
+    ]
 
 
 @pytest.mark.parametrize("workflow", cases("title_pattern"))
@@ -284,6 +285,14 @@ def test_every_job_table_with_configure_opens_a_registered_dialog() -> None:
     }
 
     assert configurable == tables
+
+
+def test_every_shared_row_exception_names_a_workflow_a_shared_row_and_a_reason() -> None:
+    for workflow, rows in SHARED_ROW_EXCEPTIONS.items():
+        assert workflow in PARAMETER_DIALOGS, workflow
+        assert ("every_shared_row_shown", workflow) not in KNOWN_DIVERGENCES, workflow
+        for name, reason in rows.items():
+            assert name in SHARED_ROWS and reason.strip(), (workflow, name)
 
 
 def test_every_divergence_names_a_workflow_and_a_clause() -> None:
