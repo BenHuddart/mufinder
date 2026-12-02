@@ -11,6 +11,7 @@ import pytest
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Project
 from mufinder.services.definition_mappings import (
+    REMOVED_SWEEP_KEYS,
     rename_row_in_definition,
     convergence_mapping_job_priority,
     definition_stores_configuration,
@@ -740,7 +741,59 @@ def test_remove_grid_keys_keeps_the_definition_and_unreadable_values(
 
     assert definition.parameters["configuration"]["sweep_values"] == [[3, 3, 3], "bad", [1, "x", 1]]
     assert definition.parameters["job_ids_by_grid"] == {"3x3x3": "2"}
+    assert definition.parameters[REMOVED_SWEEP_KEYS] == ["2x2x2"]
     assert definition.id in document.calculations
+
+
+def test_remove_grid_keys_records_removed_keys_in_order_without_repeats(
+    document: ProjectDocument,
+) -> None:
+    definition = _definition(document, job_ids_by_grid={"2x2x2": "1", "3x3x3": "2", "4x4x4": "3"})
+    definition.parameters["configuration"] = {"sweep_values": [[2, 2, 2], [3, 3, 3], [4, 4, 4]]}
+    definition.parameters[REMOVED_SWEEP_KEYS] = ["1x1x1", "1x1x1"]
+
+    remove_grid_keys_from_definition(
+        definition,
+        {"4x4x4", "2x2x2"},
+        mapping_name="job_ids_by_grid",
+        mapping_key=lambda grid: "x".join(str(value) for value in grid),
+    )
+    remove_grid_keys_from_definition(
+        definition,
+        {"2x2x2", "3x3x3"},
+        mapping_name="job_ids_by_grid",
+        mapping_key=lambda grid: "x".join(str(value) for value in grid),
+    )
+
+    assert definition.parameters[REMOVED_SWEEP_KEYS] == ["1x1x1", "2x2x2", "4x4x4", "3x3x3"]
+
+
+def test_remove_sweep_keys_does_not_add_removed_list_to_legacy_definitions(
+    document: ProjectDocument,
+) -> None:
+    cutoff_legacy = _definition(document)
+    cutoff_legacy.parameters["configuration"] = {"sweep_values": [300.0, 400.0]}
+    grid_legacy = _definition(document)
+    grid_legacy.parameters["configuration"] = {"sweep_values": [[2, 2, 2], [3, 3, 3]]}
+
+    remove_cutoff_from_definition(
+        document,
+        cutoff_legacy,
+        300.0,
+        mapping_name="job_ids_by_cutoff",
+        mapping_key=lambda value: f"{float(value):.12g}",
+        active_key=None,
+        delete_when_empty=False,
+    )
+    remove_grid_keys_from_definition(
+        grid_legacy,
+        {"2x2x2"},
+        mapping_name="job_ids_by_grid",
+        mapping_key=lambda grid: "x".join(str(value) for value in grid),
+    )
+
+    assert REMOVED_SWEEP_KEYS not in cutoff_legacy.parameters
+    assert REMOVED_SWEEP_KEYS not in grid_legacy.parameters
 
 
 def test_remove_last_cutoff_deletes_the_definition(document: ProjectDocument) -> None:
@@ -759,8 +812,35 @@ def test_remove_last_cutoff_deletes_the_definition(document: ProjectDocument) ->
 
     assert deleted is True
     assert definition.parameters["job_ids_by_cutoff"] == {}
+    assert definition.parameters[REMOVED_SWEEP_KEYS] == ["300"]
     assert definition.id not in document.calculations
     assert "active_cutoff" not in document.ui_state
+
+
+def test_remove_cutoff_records_removed_keys_without_repeats(document: ProjectDocument) -> None:
+    definition = _definition(document, job_ids_by_cutoff={"300": "1", "400": "2"})
+    definition.parameters["configuration"] = {"sweep_values": [300.0, 400.0]}
+
+    remove_cutoff_from_definition(
+        document,
+        definition,
+        300.0,
+        mapping_name="job_ids_by_cutoff",
+        mapping_key=lambda value: f"{float(value):.12g}",
+        active_key=None,
+        delete_when_empty=False,
+    )
+    remove_cutoff_from_definition(
+        document,
+        definition,
+        300.0,
+        mapping_name="job_ids_by_cutoff",
+        mapping_key=lambda value: f"{float(value):.12g}",
+        active_key=None,
+        delete_when_empty=False,
+    )
+
+    assert definition.parameters[REMOVED_SWEEP_KEYS] == ["300"]
 
 
 def test_remove_source_keys_drops_sources_settings_and_bindings(document: ProjectDocument) -> None:

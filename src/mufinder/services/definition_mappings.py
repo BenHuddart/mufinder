@@ -58,6 +58,11 @@ KeyT = TypeVar("KeyT", bound=Hashable)
 #: The mapping that binds a row-keyed workflow's rows to their jobs.
 LABEL_MAPPING = "job_ids_by_label"
 
+#: The parameter key on a convergence sweep definition holding canonical mapping keys
+#: of values removed from that sweep, so loading never carries an older definition's
+#: job binding onto a value that was removed and added back.
+REMOVED_SWEEP_KEYS = "removed_sweep_keys"
+
 
 class _RowConfig(Protocol):
     rows: tuple[Any, ...]
@@ -504,6 +509,24 @@ def rename_row_in_definition(
     return dropped
 
 
+def _record_removed_sweep_keys(definition: CalculationDefinition, keys: Iterable[str]) -> None:
+    """Record ``keys`` under :data:`REMOVED_SWEEP_KEYS` on ``definition``, without repeats."""
+
+    existing = definition.parameters.get(REMOVED_SWEEP_KEYS)
+    recorded = (
+        list(dict.fromkeys(item for item in existing if isinstance(item, str) and item))
+        if isinstance(existing, list)
+        else []
+    )
+    seen = set(recorded)
+    for key in sorted(keys):
+        if key and key not in seen:
+            recorded.append(key)
+            seen.add(key)
+    if recorded:
+        definition.parameters[REMOVED_SWEEP_KEYS] = recorded
+
+
 def remove_grid_keys_from_definition(
     definition: CalculationDefinition,
     keys: Collection[str],
@@ -515,8 +538,10 @@ def remove_grid_keys_from_definition(
 
     A ``sweep_values`` entry is dropped when it is a three-item list of
     integers whose ``mapping_key`` is in ``keys``; any other entry is kept.
-    The grids' entries in ``mapping_name`` are dropped too. The definition is
-    kept even when no grid remains.
+    When the definition has a ``mapping_name`` mapping, the grids' entries are
+    dropped from it and ``keys`` are recorded under :data:`REMOVED_SWEEP_KEYS`
+    so loading never carries an older definition's binding onto them if they are
+    added back. The definition is kept even when no grid remains.
     """
 
     if not keys:
@@ -540,10 +565,11 @@ def remove_grid_keys_from_definition(
                 updated_values.append(raw_value)
             configuration["sweep_values"] = updated_values
 
-    mapping = definition.parameters.get(mapping_name, {})
+    mapping = definition.parameters.get(mapping_name)
     if isinstance(mapping, dict):
         for key in keys:
             mapping.pop(key, None)
+        _record_removed_sweep_keys(definition, keys)
 
 
 def remove_cutoff_from_definition(
@@ -561,10 +587,13 @@ def remove_cutoff_from_definition(
     Every ``sweep_values`` entry equal to ``cutoff`` is dropped; the position
     of the first dropped entry also drops the matching ``job_labels`` entry.
     Override groups lose the cutoff and an emptied group is dropped; a
-    malformed group or value in one is dropped as well. The cutoff's ``mapping_name`` entry is removed.
-    A definition left with no cutoff is deleted, clearing
-    ``ui_state[active_key]`` when it names the definition, unless
-    ``delete_when_empty`` is false. Returns whether the definition was deleted.
+    malformed group or value in one is dropped as well. When the definition has
+    a ``mapping_name`` mapping, the cutoff's entry is removed and its key is
+    recorded under :data:`REMOVED_SWEEP_KEYS` so loading never carries an older
+    definition's binding onto it if it is added back. A definition left with no
+    cutoff is deleted, clearing ``ui_state[active_key]`` when it names the
+    definition, unless ``delete_when_empty`` is false. Returns whether the
+    definition was deleted.
     """
 
     configuration = definition.parameters.get("configuration")
@@ -615,9 +644,11 @@ def remove_cutoff_from_definition(
             updated_overrides.append(updated_entry)
         configuration["overrides"] = updated_overrides
 
-    mapping = definition.parameters.get(mapping_name, {})
+    mapping = definition.parameters.get(mapping_name)
     if isinstance(mapping, dict):
-        mapping.pop(mapping_key(cutoff), None)
+        key = mapping_key(cutoff)
+        mapping.pop(key, None)
+        _record_removed_sweep_keys(definition, (key,))
 
     labels = definition.parameters.get("job_labels", [])
     if isinstance(labels, list) and remove_index is not None and remove_index < len(labels):
@@ -693,6 +724,7 @@ def remove_generated_sources(document: ProjectDocument, keys: Collection[str]) -
 
 __all__ = [
     "LABEL_MAPPING",
+    "REMOVED_SWEEP_KEYS",
     "convergence_mapping_job_priority",
     "definition_workflow_context_matches",
     "ensure_job_mapping",

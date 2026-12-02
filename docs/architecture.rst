@@ -999,7 +999,9 @@ defined by two of these modules, and a pinned count may only fall.
        (``definition_stores_configuration``), dropping rows and their bindings
        (``remove_labels_from_definition``, ``remove_definition_if_no_rows``),
        moving a renamed row and its bindings to its new key
-       (``rename_row_in_definition``), the sweep and source-row equivalents, the convergence sweep context
+       (``rename_row_in_definition``), the sweep and source-row equivalents
+       (recording removed sweep keys under ``REMOVED_SWEEP_KEYS``), the
+       convergence sweep context
        checks (``sweep_definition_has_context``, which tells a sweep's Run
        whether its cell changed, and ``sweep_definition_context_matches``,
        which the load step uses to carry over older builds' bindings),
@@ -1174,7 +1176,8 @@ defined by two of these modules, and a pinned count may only fall.
        definition binds (the same cell, folder and row parameters; the same
        prefix first, then any prefix), worked out on a copy of the definition
        with ``sync_equivalent_mappings`` and kept only when the project holds
-       the job; a binding the sweep has is never removed or replaced, and the
+       the job; a binding the sweep has is never removed or replaced, a value
+       recorded in ``removed_sweep_keys`` never gains a carried binding, and the
        other sweeps of a kept list are not copied from. It then keeps a stored
        list that still names the sweep on show, and otherwise derives one (the
        sweep on show, then each older definition that shows a completed or
