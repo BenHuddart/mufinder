@@ -25,7 +25,6 @@ from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationRun, Job, Result, Structure
 
 from tests.support.main_window import fake_local_submission
-from tests.support.qt import select_table_rows
 from tests.support.structures import host_structure
 
 
@@ -171,8 +170,7 @@ def run_row(
     submitted = fake_local_submission(window, monkeypatch)
     assert window.show_page(f"convergence_{page.kind}")
     view = page.view
-    (row,) = view._rows_for_keys((key,))
-    select_table_rows(view._table, [row])
+    assert view.select_rows_for_keys((key,))
     (run,) = [
         button
         for button in view.findChildren(QPushButton)

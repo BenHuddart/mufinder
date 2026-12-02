@@ -645,25 +645,40 @@ def test_a_kpoint_row_saved_unconfigured_follows_the_opened_projects_defaults(
     assert "CUT_OFF_ENERGY" not in configured
 
 
+@pytest.mark.parametrize("previous", _PREVIOUS)
+@pytest.mark.parametrize(
+    ("cutoff", "shared", "new_cutoff"),
+    [(None, _ROW_AT_FINE, 500.0), (500.0, _ROW_AT_500_EV, 600.0)],
+    ids=["no cutoff", "500 eV"],
+)
 def test_kpoint_rows_a_sweep_saved_without_rows_recovers_follow_the_defaults(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    main_window,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    previous: str,
+    cutoff: float | None,
+    shared: Mapping[str, object],
+    new_cutoff: float,
 ) -> None:
     """With no saved rows, the sweep's definition lists every grid with parameters;
-    a grid whose parameters equal the page's defaults uses the defaults."""
+    a grid whose parameters equal the opened project's defaults uses the defaults,
+    after a save and a reopen too."""
 
     service = ProjectService()
     doc = service.create_project(tmp_path / "FromDefinition.mufinder", "FromDefinition")
     host = host_structure(species=("Si",), positions=((0.0, 0.0, 0.0),))
     service.add_structure(doc, host)
     doc.project.host_structure_id = host.id
+    if cutoff is not None:
+        service.set_recommended_cutoff(doc, cutoff, method="manual", cell_id=str(host.id))
     definition = service.register_convergence_kpoint_definition(
         doc,
         input_structure_id=host.id,
         parameters={
             "name_prefix": "Sweep 1",
             "sweep_parameter": "kpoint_mp_grid",
-            "sweep_values": [[2, 2, 2]],
-            "shared_params": _ROW_AT_FINE,
+            "sweep_values": [[2, 2, 2], [3, 3, 3]],
+            "shared_params": dict(shared),
             "overrides": [],
         },
         output_directory=doc.project_root / "files" / "convergence_kpoint",
@@ -672,12 +687,20 @@ def test_kpoint_rows_a_sweep_saved_without_rows_recovers_follow_the_defaults(
     service.save_project(doc)
 
     window = main_window
+    _open_after(window, tmp_path, previous)
     assert window.open_project(doc.project_root)
+    strip = window._kpoint_convergence_view.project_defaults_strip
     # As when a cutoff is typed into the page's Project Defaults.
-    window._kpoint_convergence_view.project_defaults_strip.cutoff_energy_change_requested.emit(
-        500.0
-    )
-    param = _run_grid(window, (2, 2, 2), monkeypatch)
+    strip.cutoff_energy_change_requested.emit(new_cutoff)
+    first = _run_grid(window, (2, 2, 2), monkeypatch)
+    # The rows as the page saved them, reopened.
+    strip.cutoff_energy_change_requested.emit(cutoff)
+    window._project_service.save_project(window._document)
+    _open_after(window, tmp_path, previous)
+    assert window.open_project(doc.project_root)
+    strip.cutoff_energy_change_requested.emit(new_cutoff)
+    reopened = _run_grid(window, (3, 3, 3), monkeypatch)
 
-    assert "CUT_OFF_ENERGY : 500 eV" in param
-    assert "BASIS_PRECISION" not in param
+    for param in (first, reopened):
+        assert f"CUT_OFF_ENERGY : {new_cutoff:g} eV" in param
+        assert "BASIS_PRECISION" not in param

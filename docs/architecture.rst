@@ -1703,7 +1703,9 @@ it stays configured whichever project the page showed before. Only a sweep
 with no saved rows takes them from its definition, which lists every value
 with parameters; the controller marks those rows
 (``ROWS_FROM_DEFINITION_FIELD``), and there a row equal to the page's defaults
-reads as using them.
+reads as using them, as it does in the cutoff sweep's legacy ``shared_params``
+form. Opening a project gives the sweep pages its defaults before their rows
+are restored, so those rows are compared with the opened project's defaults.
 
 Each sweep is a tab in a ``JobTableTabs`` (``mufinder.app.workflow_table_utils``),
 one table per tab, each wired with ``wire_job_table`` and an ``on_show`` test,
