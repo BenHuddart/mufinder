@@ -19,7 +19,9 @@ header strip and its jobs table.
 
 The same count runs on every parameter dialog a workflow opens, and each must
 have no unnamed control; each parameter row's Reset and Info buttons have
-names of their own, which say the row's keyword.
+names of their own, which say the row's keyword. It also runs on the quantum
+analysis dialog across its tabs, whose help buttons follow the same
+``Info on <thing>`` naming pattern.
 """
 
 from __future__ import annotations
@@ -33,6 +35,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QTabWidget,
+    QToolButton,
     QWidget,
 )
 
@@ -242,6 +246,56 @@ def test_the_relaxation_import_dialog_names_every_control(qapp, tmp_path) -> Non
             if isinstance(widget, QAbstractButton)
         }
         assert names == {"Select converged", "Select none", "Cancel", "Import 2 relaxations"}
+    finally:
+        dialog.close()
+
+
+def test_the_quantum_analysis_dialog_names_every_control(qapp, tmp_path) -> None:
+    from mufinder.app.quantum_analysis_dialog import (
+        MuonCouplingPairDialog,
+        QuantumAnalysisHelpDialog,
+        _correlation_help_definition,
+    )
+    from tests.app.test_quantum_analysis_dialog import _open_dialog
+
+    dialog = _open_dialog(tmp_path)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        tabs = dialog.findChild(QTabWidget, "quantumAnalysisTabs")
+        assert tabs is not None
+        assert tabs.count() == 2
+        help_buttons: list[tuple[str, str]] = []
+        for index in range(tabs.count()):
+            tabs.setCurrentIndex(index)
+            qapp.processEvents()
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == [], tabs.tabText(index)
+            for widget in counted_controls(dialog):
+                if (
+                    isinstance(widget, QToolButton)
+                    and widget.objectName() == "quantumAnalysisHelpButton"
+                ):
+                    help_buttons.append((widget.text(), widget.accessibleName()))
+        assert help_buttons == [("?", "Info on Muon's nearest atoms")]
+        assert dialog._phonon_amplitude_spin.accessibleName() == "Amplitude (Å)"
+        assert dialog._phonon_cycle_spin.accessibleName() == "Cycle time (s)"
+        assert dialog._phonon_mode_table.accessibleName() == "Phonon modes"
+
+        pair_dialog = MuonCouplingPairDialog(dialog.calculation)
+        pair_dialog.show()
+        qapp.processEvents()
+        try:
+            assert unnamed_controls(pair_dialog, buddy_addresses(pair_dialog)) == []
+        finally:
+            pair_dialog.close()
+
+        help_dialog = QuantumAnalysisHelpDialog(_correlation_help_definition())
+        help_dialog.show()
+        qapp.processEvents()
+        try:
+            assert unnamed_controls(help_dialog, buddy_addresses(help_dialog)) == []
+        finally:
+            help_dialog.close()
     finally:
         dialog.close()
 

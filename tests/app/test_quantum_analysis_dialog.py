@@ -623,18 +623,17 @@ def test_other_pair_shows_any_two_atoms(qapp, monkeypatch) -> None:
 
 def test_the_muon_coupling_controls_are_named(qapp) -> None:
     dialog = _open_alpha_n2_coupling()
-
-    assert dialog._neighbour_table.accessibleName() == "Muon's nearest atoms"
-    assert dialog._nearest_count_spin.accessibleName() == "Atoms shown"
-    tensors = dialog._neighbour_tensors
-    assert tensors.covariance_table.accessibleName() == "Covariance tensor"
-    assert tensors.correlation_table.accessibleName() == "Correlation tensor"
-    assert (
-        dialog.findChildren(QToolButton, "quantumAnalysisHelpButton")[0].accessibleName()
-        == "Muon's nearest atoms help"
-    )
-
-    dialog.close()
+    try:
+        assert dialog._neighbour_table.accessibleName() == "Muon's nearest atoms"
+        assert dialog._nearest_count_spin.accessibleName() == "Atoms shown"
+        tensors = dialog._neighbour_tensors
+        assert tensors.covariance_table.accessibleName() == "Covariance tensor"
+        assert tensors.correlation_table.accessibleName() == "Correlation tensor"
+        help_button = dialog.findChildren(QToolButton, "quantumAnalysisHelpButton")[0]
+        assert help_button.text() == "?"
+        assert help_button.accessibleName() == "Info on Muon's nearest atoms"
+    finally:
+        dialog.close()
 
 
 def test_quantum_phonon_analysis_dialog_lists_modes_and_calculates_pair_matrices(
@@ -919,7 +918,7 @@ def test_tab_leaves_every_table_in_the_analysis_window(qapp, tmp_path: Path) -> 
         _show_every_tab(dialog)
         tables = dialog.findChildren(QTableWidget)
         assert sorted(table.accessibleName() for table in tables) == sorted(
-            ("", "Muon's nearest atoms", "Covariance tensor", "Correlation tensor")
+            ("Phonon modes", "Muon's nearest atoms", "Covariance tensor", "Correlation tensor")
         )
         for table in tables:
             assert_tab_leaves_table(table)

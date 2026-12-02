@@ -239,7 +239,10 @@ which must have no unnamed control: the shared dialog of the row workflows
 and each workflow's own subclass. Their read-only ``Task`` field, search box
 and the ``Farms`` spin box of Quantum Corrections and Energy Barriers are
 named after their visible labels, and each parameter row's ``Reset`` and
-``Info`` buttons have names of their own, which say the row's keyword.
+``Info`` buttons have names of their own, which say the row's keyword. The
+same count also runs on the quantum analysis dialog across its tabs (and its
+pair and help dialogs), checking that its help buttons keep their ``?`` text
+and carry ``Info on <thing>`` accessible names.
 
 Job-table and parameter-dialog baselines
 ----------------------------------------
