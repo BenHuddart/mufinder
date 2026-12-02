@@ -213,14 +213,21 @@ class CompletedRowEditsController(WorkflowJobController):
         """Return how the row ``key`` names its site and charge state, ``""`` for no such row.
 
         The site's :meth:`~mufinder.services.muon_sites_summary.DownstreamSiteScope.site_name`
-        in :attr:`site_scope`, or its 1-based table place (``row N``) when blank.
+        in :attr:`site_scope`, or its 1-based table place (``row N``) when blank
+        and listed in the visible table. An unlisted blank source returns ``""``
+        so callers fall back to its job label rather than inventing a row number.
         """
 
         candidate = self.candidate_by_key(key)
         if candidate is None:
             return ""
         ((row_index, label, charge),) = self._sites_and_charges([candidate])
-        name = workflow_table_utils.row_display_name(label, row_index)
+        if label.strip():
+            name = label.strip()
+        elif row_index is not None:
+            name = workflow_table_utils.blank_row_name(row_index)
+        else:
+            return ""
         return f"{name}, {charge}" if charge else name
 
     def _single_site_phrase(self, key: str, *, capitalize: bool = False) -> str:
@@ -233,6 +240,8 @@ class CompletedRowEditsController(WorkflowJobController):
         if label.strip():
             titled = f"{label}, {charge}" if charge else label
             return f"'{titled}'"
+        if row_index is None:
+            return "This site" if capitalize else "this site"
         placeholder = workflow_table_utils.blank_row_name(row_index)
         if capitalize:
             placeholder = placeholder.capitalize()
@@ -248,25 +257,26 @@ class CompletedRowEditsController(WorkflowJobController):
         """
 
         names: list[str] = []
-        for row_index, label, charge in self._sites_and_charges(candidates):
-            name = workflow_table_utils.row_display_name(label, row_index, quoted=True)
+        for index, (row_index, label, charge) in enumerate(self._sites_and_charges(candidates)):
+            place = index if row_index is None else row_index
+            name = workflow_table_utils.row_display_name(label, place, quoted=True)
             names.append(f"{name} ({charge})" if charge else name)
         return names
 
     def _sites_and_charges(
         self, candidates: Sequence[QuantumSourceCandidate]
-    ) -> list[tuple[int, str, str]]:
-        """Return each candidate's visible table index, site name and charge-state label."""
+    ) -> list[tuple[int | None, str, str]]:
+        """Return each candidate's visible table index (or ``None``), site name and charge label."""
 
         scope, listed = self.listed_candidates_and_scope()
         row_by_key = {candidate.key: index for index, candidate in enumerate(listed)}
         return [
             (
-                row_by_key.get(candidate.key, index),
+                row_by_key.get(candidate.key),
                 scope.site_name(candidate),
                 charge_state_label_for_job(candidate.job),
             )
-            for index, candidate in enumerate(candidates)
+            for candidate in candidates
         ]
 
     def dialog_parent(self) -> object:

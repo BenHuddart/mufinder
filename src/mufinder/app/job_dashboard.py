@@ -1311,7 +1311,11 @@ class JobDashboard(QWidget):
         if kind in {"cancel", "dismiss"} and document is not None:
             jobs = [job for job_id in job_ids if (job := document.jobs.get(job_id)) is not None]
             labels = [job.label for job in jobs]
-            rows = [self._row_for_job_id(job.id) for job in jobs]
+            rows = (
+                [self._row_for_job_id(jobs[0].id)]
+                if len(jobs) == 1 and not jobs[0].label.strip()
+                else ()
+            )
             confirmed = (
                 self.confirm_cancel_and_dismiss(labels, [], cancel_rows=rows)
                 if kind == "cancel"
@@ -1350,11 +1354,23 @@ class JobDashboard(QWidget):
         dismissable_jobs = [job for job in jobs if self.action_applies("dismiss", job)]
         if not active_jobs and not dismissable_jobs:
             return
+        cancel_rows = (
+            [self._row_for_job_id(active_jobs[0].id)]
+            if len(active_jobs) == 1 and not dismissable_jobs and not active_jobs[0].label.strip()
+            else ()
+        )
+        dismiss_rows = (
+            [self._row_for_job_id(dismissable_jobs[0].id)]
+            if len(dismissable_jobs) == 1
+            and not active_jobs
+            and not dismissable_jobs[0].label.strip()
+            else ()
+        )
         if not self.confirm_cancel_and_dismiss(
             [job.label for job in active_jobs],
             [job.label for job in dismissable_jobs],
-            cancel_rows=[self._row_for_job_id(job.id) for job in active_jobs],
-            dismiss_rows=[self._row_for_job_id(job.id) for job in dismissable_jobs],
+            cancel_rows=cancel_rows,
+            dismiss_rows=dismiss_rows,
             unretrieved_note=unretrieved_output_note(
                 dismissable_jobs, prompt_job_count=len(active_jobs) + len(dismissable_jobs)
             ),
