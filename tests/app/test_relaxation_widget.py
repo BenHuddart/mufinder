@@ -749,6 +749,26 @@ def test_add_job_never_repeats_a_label(qapp) -> None:
     assert labels == ["relax_1", "relax_3", "relax_4", "relax_5"]
 
 
+def test_add_job_skips_every_label_an_existing_job_holds(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_row_remover(StubRowRemover(bound={"relax_1", "relax_2", "relax_4"}))
+
+    for _ in range(3):
+        widget._add_row_button.click()
+
+    labels = [widget._label_at_row(row) for row in range(widget._table.rowCount())]
+    assert labels == ["relax_3", "relax_5", "relax_6"]
+
+
+def test_a_restored_row_without_a_label_gets_back_the_label_its_job_holds(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_row_remover(StubRowRemover(bound={"relax_1"}))
+
+    widget.set_form_state({"rows": [{"label": None}]})
+
+    assert [row["label"] for row in widget.collect_state()["rows"]] == ["relax_1"]
+
+
 @pytest.mark.parametrize("both", [False, True], ids=["one", "both"])
 def test_a_saved_form_repeat_goes_only_with_the_row_it_repeats(
     qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions, both: bool

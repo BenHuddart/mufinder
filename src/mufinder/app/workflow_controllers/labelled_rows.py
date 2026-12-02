@@ -63,6 +63,17 @@ class LabelledRowController(WorkflowJobController):
 
         return key
 
+    def binds_job(self, key: str) -> bool:
+        """Return whether a row definition still binds the row key ``key`` to a job.
+
+        The same lookup a removal makes (:meth:`jobs_for_removed_rows`), so a
+        row given that key would take the job's state and its removal the job;
+        the row table gives no new or renamed row such a key. A job's binding
+        outlives a row renamed after its job ended, so no row need show it.
+        """
+
+        return bool(self.jobs_for_removed_rows({key}))
+
     def removal_archive_root(self, job: Job, job_dir: Path) -> Path:
         """Return where a removed row's moved files go: ``<root>/removed_from_workflow``.
 

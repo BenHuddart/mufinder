@@ -153,6 +153,13 @@ class RowRemover(Protocol):
         """Return how many queued or running jobs removing the rows of ``keys`` cancels."""
 
 
+class LabelledRowRemover(RowRemover, Protocol):
+    """A row table's remover, which also knows the row keys its jobs are bound to."""
+
+    def binds_job(self, key: str) -> bool:
+        """Return whether a definition of the page still binds the row key ``key`` to a job."""
+
+
 def confirm_removal_with_jobs(
     parent: QWidget,
     count: int,
@@ -272,7 +279,7 @@ class RowTableWidget(QWidget):
         self._suppress_state_emission = False
         #: Removes labelled rows with their jobs (:meth:`set_row_remover`);
         #: ``None``: the table removes them itself after ``remove_requested``.
-        self._row_remover: RowRemover | None = None
+        self._row_remover: LabelledRowRemover | None = None
         #: The rows of the removal the remover is running, by key (``None``
         #: for the unlabelled ones, which go with the first rows it drops):
         #: :meth:`remove_rows_for_keys` drops only these.
@@ -421,7 +428,14 @@ class RowTableWidget(QWidget):
     def _submission_key_at_row(self, row: int, *, table: QTableWidget | None = None) -> str:
         """Return the key the row's job is submitted and tracked under."""
 
-        return self._label_at_row(row, table=table)
+        target = table or self._table
+        return self._key_for_label(self._label_at_row(row, table=target), table=target)
+
+    def _key_for_label(self, label: str, *, table: QTableWidget) -> str:
+        """Return the key a row of ``table`` labelled ``label`` is tracked under: the label."""
+
+        del table
+        return label
 
     # -- Tables ----------------------------------------------------------------
 
@@ -749,19 +763,40 @@ class RowTableWidget(QWidget):
     def _row_status(self, row: int, *, table: QTableWidget | None = None) -> str:
         return workflow_row_status_text(table or self._table, row, self._STATUS_COLUMN)
 
-    def _new_row_label(self, number: int | None = None) -> str:
+    def _new_row_label(self, number: int | None = None, *, skip_held: bool = False) -> str:
         """Return the label ``number`` gives; without one, the first the table has no row with.
 
-        The count starts after the table's rows, so Add Job never repeats a label.
+        The count starts after the table's rows, so Add Job never repeats a
+        label. ``skip_held`` (Add Job) also passes over a label an existing job
+        holds (:meth:`_label_held_by_a_job`); a restored row without a label
+        does not, so it gets back the label its job is bound under.
         """
 
         if number is not None:
             return self._ROW_LABEL_TEMPLATE.format(number=int(number))
         taken = {self._label_at_row(row) for row in range(self._table.rowCount())}
         number = self._table.rowCount() + 1
-        while self._ROW_LABEL_TEMPLATE.format(number=number) in taken:
+        while (label := self._ROW_LABEL_TEMPLATE.format(number=number)) in taken or (
+            skip_held and self._label_held_by_a_job(label, table=self._table)
+        ):
             number += 1
-        return self._ROW_LABEL_TEMPLATE.format(number=number)
+        return label
+
+    def _label_held_by_a_job(self, label: str, *, table: QTableWidget) -> bool:
+        """Return whether a definition of the page still binds ``label`` in ``table`` to a job.
+
+        No row need show that job: a renamed row whose job ended leaves its old
+        label bound. A row given the label would take the job's state, and its
+        removal the job, so a new or renamed row never takes it. The row
+        remover (:meth:`set_row_remover`) knows the bindings; without one,
+        no label is held.
+        """
+
+        return (
+            bool(label)
+            and self._row_remover is not None
+            and self._row_remover.binds_job(self._key_for_label(label, table=table))
+        )
 
     # -- Runtime state and locking ---------------------------------------------
 
@@ -856,7 +891,7 @@ class RowTableWidget(QWidget):
         """Add a row with the next default label (the Add button)."""
 
         row_id = self._allocate_row_id()
-        self._insert_row(row_id, self._new_row_label())
+        self._insert_row(row_id, self._new_row_label(skip_held=True))
         self._emit_state()
 
     def _set_float_item(
@@ -968,11 +1003,12 @@ class RowTableWidget(QWidget):
         self._emit_state()
 
     def _accept_label_edit(self, item: QTableWidgetItem) -> bool:
-        """Keep a label edit, or refuse one another row of the table already has.
+        """Keep a label edit, or refuse a label another row or an existing job has.
 
         Rows are told apart by label within a table (one table per charge state
-        on Muon Relaxations), so a repeat is refused when it is typed: the row
-        keeps its label and a box says why. Returns whether the edit stands.
+        on Muon Relaxations), so a repeat is refused when it is typed, and so is
+        a label an existing job still holds (:meth:`_label_held_by_a_job`): the
+        row keeps its label and a box says why. Returns whether the edit stands.
         """
 
         table = item.tableWidget()
@@ -981,11 +1017,16 @@ class RowTableWidget(QWidget):
         if table is None or label == accepted:
             return True
         row = item.row()
+        reason = None
         if label and any(
             self._label_at_row(other, table=table) == label
             for other in range(table.rowCount())
             if other != row
         ):
+            reason = f"Another row already has the job label '{label}'."
+        elif self._label_held_by_a_job(label, table=table):
+            reason = f"An existing job already has the job label '{label}'."
+        if reason is not None:
             previous = table.blockSignals(True)
             try:
                 item.setText(str(accepted or ""))
@@ -997,8 +1038,7 @@ class RowTableWidget(QWidget):
             QMessageBox.warning(
                 self,
                 "Duplicate label",
-                f"Another row already has the job label '{label}'. "
-                f"The row keeps its label '{accepted or ''}'.",
+                f"{reason} The row keeps its label '{accepted or ''}'.",
             )
             # The box opened while the cell editor was committing; once the
             # editor has closed, the table takes the focus back on that cell.
@@ -1173,7 +1213,7 @@ class RowTableWidget(QWidget):
             return
         self._remove_rows_by_id(row_ids)
 
-    def set_row_remover(self, remover: RowRemover) -> None:
+    def set_row_remover(self, remover: LabelledRowRemover) -> None:
         """Remove labelled rows through ``remover`` instead of on their own.
 
         A confirmed removal's labelled rows stay listed and their keys, in
@@ -1182,7 +1222,9 @@ class RowTableWidget(QWidget):
         :meth:`remove_rows_for_keys`. A row it does not drop stays as it was,
         so a removal cancelled at a question leaves the table untouched.
         ``remove_requested`` is then not emitted. The confirmation says how
-        many jobs the removal cancels (``remover.cancelled_job_count``).
+        many jobs the removal cancels (``remover.cancelled_job_count``), and
+        a new or renamed row never takes a label whose key ``remover.binds_job``
+        (:meth:`_label_held_by_a_job`).
         """
 
         self._row_remover = remover
