@@ -19,7 +19,9 @@ header strip and its jobs table.
 
 The same count runs on every parameter dialog a workflow opens, and each must
 have no unnamed control; each parameter row's Reset and Info buttons have
-names of their own, which say the row's keyword.
+names of their own, which say the row's keyword. It also runs on the quantum
+analysis dialog across its tabs, whose help buttons follow the same
+``Info on <thing>`` naming pattern.
 """
 
 from __future__ import annotations
@@ -30,9 +32,12 @@ import pytest
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
+    QDialog,
     QLabel,
     QLineEdit,
     QPushButton,
+    QTabWidget,
+    QToolButton,
     QWidget,
 )
 
@@ -242,6 +247,70 @@ def test_the_relaxation_import_dialog_names_every_control(qapp, tmp_path) -> Non
             if isinstance(widget, QAbstractButton)
         }
         assert names == {"Select converged", "Select none", "Cancel", "Import 2 relaxations"}
+    finally:
+        dialog.close()
+
+
+def test_the_quantum_analysis_dialog_names_every_control(qapp, tmp_path, monkeypatch) -> None:
+    from mufinder.app.quantum_analysis_dialog import (
+        MuonCouplingPairDialog,
+        QuantumAnalysisHelpDialog,
+    )
+    from tests.support.quantum_corrections import open_quantum_analysis_dialog
+
+    dialog = open_quantum_analysis_dialog(tmp_path)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        tabs = dialog.findChild(QTabWidget, "quantumAnalysisTabs")
+        assert tabs is not None
+        assert tabs.count() == 2
+        help_buttons: list[QToolButton] = []
+        other_pair_buttons: list[QPushButton] = []
+        for index in range(tabs.count()):
+            tabs.setCurrentIndex(index)
+            qapp.processEvents()
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == [], tabs.tabText(index)
+            for widget in counted_controls(dialog):
+                if (
+                    isinstance(widget, QToolButton)
+                    and widget.objectName() == "quantumAnalysisHelpButton"
+                ):
+                    help_buttons.append(widget)
+                elif isinstance(widget, QPushButton) and widget.text() == "Other pair…":
+                    other_pair_buttons.append(widget)
+        assert [(b.text(), b.accessibleName()) for b in help_buttons] == [
+            ("?", "Info on Muon's nearest atoms")
+        ]
+        assert len(other_pair_buttons) == 1
+        assert dialog._phonon_amplitude_spin.accessibleName() == "Amplitude (Å)"
+        assert dialog._phonon_cycle_spin.accessibleName() == "Cycle time (s)"
+        assert dialog._phonon_mode_table.accessibleName() == "Phonon modes"
+
+        # Open the help and other-pair dialogs through their visible buttons.
+        opened: list[tuple[type[QDialog], list[str]]] = []
+
+        def inspect_modal(child_dialog: QDialog) -> int:
+            child_dialog.show()
+            qapp.processEvents()
+            try:
+                opened.append(
+                    (
+                        type(child_dialog),
+                        unnamed_controls(child_dialog, buddy_addresses(child_dialog)),
+                    )
+                )
+            finally:
+                child_dialog.close()
+            return 0
+
+        monkeypatch.setattr(QDialog, "exec", inspect_modal)
+        help_buttons[0].click()
+        other_pair_buttons[0].click()
+        assert opened == [
+            (QuantumAnalysisHelpDialog, []),
+            (MuonCouplingPairDialog, []),
+        ]
     finally:
         dialog.close()
 

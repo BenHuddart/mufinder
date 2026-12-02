@@ -317,22 +317,28 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         controls = QHBoxLayout()
         controls.setContentsMargins(0, 0, 0, 0)
         controls.setSpacing(8)
-        controls.addWidget(QLabel("Amplitude (Å)"))
+        amplitude_label = QLabel("Amplitude (Å)")
+        controls.addWidget(amplitude_label)
         self._phonon_amplitude_spin = QDoubleSpinBox(tab)
         self._phonon_amplitude_spin.setRange(0.01, 2.0)
         self._phonon_amplitude_spin.setDecimals(2)
         self._phonon_amplitude_spin.setSingleStep(0.05)
         self._phonon_amplitude_spin.setValue(1.00)
+        self._phonon_amplitude_spin.setAccessibleName("Amplitude (Å)")
+        amplitude_label.setBuddy(self._phonon_amplitude_spin)
         self._phonon_amplitude_spin.valueChanged.connect(
             lambda _value: self._refresh_phonon_mode_view()
         )
         controls.addWidget(self._phonon_amplitude_spin)
-        controls.addWidget(QLabel("Cycle time (s)"))
+        cycle_label = QLabel("Cycle time (s)")
+        controls.addWidget(cycle_label)
         self._phonon_cycle_spin = QDoubleSpinBox(tab)
         self._phonon_cycle_spin.setRange(0.25, 10.0)
         self._phonon_cycle_spin.setDecimals(2)
         self._phonon_cycle_spin.setSingleStep(0.25)
         self._phonon_cycle_spin.setValue(2.0)
+        self._phonon_cycle_spin.setAccessibleName("Cycle time (s)")
+        cycle_label.setBuddy(self._phonon_cycle_spin)
         self._phonon_cycle_spin.valueChanged.connect(
             lambda _value: self._refresh_phonon_mode_view()
         )
@@ -372,7 +378,8 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
 
         splitter = QSplitter(Qt.Orientation.Horizontal, tab)
         self._phonon_mode_table = _quantum_analysis_table(
-            ("Mode", "Frequency (cm⁻¹)", "Muon participation", "Muon direction")
+            ("Mode", "Frequency (cm⁻¹)", "Muon participation", "Muon direction"),
+            accessible_name="Phonon modes",
         )
         self._phonon_mode_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._phonon_mode_table.setMinimumWidth(320)
@@ -959,7 +966,7 @@ def _section_header(title: str, guidance: str, callback) -> QHBoxLayout:
     help_button.setObjectName("quantumAnalysisHelpButton")
     help_button.setText("?")
     help_button.setToolTip("Show calculation notes and equations.")
-    help_button.setAccessibleName(f"{title} help")
+    help_button.setAccessibleName(f"Info on {title}")
     help_button.clicked.connect(callback)
     row.addWidget(help_button, 0, Qt.AlignmentFlag.AlignTop)
     return row

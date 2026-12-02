@@ -44,6 +44,10 @@ from tests.support.qt import (
     click_header_section,
     click_table_row,
 )
+from tests.support.quantum_corrections import (
+    QUANTUM_ANALYSIS_PHONON_TEXT as PHONON_TEXT,
+    open_quantum_analysis_dialog as _open_dialog,
+)
 
 
 ALPHA_N2_PHONON = Path(__file__).parents[1] / "fixtures" / "alpha_n2" / "aN2_mu_phonon.phonon"
@@ -52,49 +56,6 @@ GDRU2SI2_SITE2_PHONON = (
 )
 GDRU2SI2_SITE1_PHONON = GDRU2SI2_SITE2_PHONON.with_name("GdRu2Si2_site1.phonon")
 ALPHA_N2_MUON = 65
-
-
-PHONON_TEXT = """ BEGIN header
- Number of ions         2
- Number of branches     6
- Number of wavevectors  1
- Frequencies in         cm-1
- Unit cell vectors (A)
-    1.000000    0.000000    0.000000
-    0.000000    1.000000    0.000000
-    0.000000    0.000000    1.000000
- Fractional Co-ordinates
-     1     0.000000    0.000000    0.000000   N        14.006740
-     2     0.500000    0.500000    0.500000   H:mu      0.113429
- END header
-     q-pt=    1    0.000000  0.000000  0.000000      1.0000000000
-       1     100.000000
-       2     400.000000
-       3     900.000000
-       4    1600.000000
-       5    2500.000000
-       6    3600.000000
-                        Phonon Eigenvectors
-Mode Ion                X                                   Y                                   Z
-   1   1  0.408248000000  0.000000000000      0.408248000000  0.000000000000      0.408248000000  0.000000000000
-   1   2  0.408248000000  0.000000000000      0.408248000000  0.000000000000      0.408248000000  0.000000000000
-   2   1 -0.336650000000  0.000000000000      0.019803000000  0.000000000000      0.138621000000  0.000000000000
-   2   2 -0.693103000000  0.000000000000      0.376256000000  0.000000000000      0.495074000000  0.000000000000
-   3   1 -0.080432200000  0.000000000000     -0.350117000000  0.000000000000      0.230257000000  0.000000000000
-   3   2  0.189252000000  0.000000000000     -0.619801000000  0.000000000000      0.630841000000  0.000000000000
-   4   1 -0.501570000000  0.000000000000     -0.324961000000  0.000000000000     -0.339089000000  0.000000000000
-   4   2  0.536891000000  0.000000000000      0.459183000000  0.000000000000      0.169545000000  0.000000000000
-   5   1  0.583042000000  0.000000000000     -0.144467000000  0.000000000000     -0.701203000000  0.000000000000
-   5   2 -0.145760000000  0.000000000000      0.057786700000  0.000000000000      0.350601000000  0.000000000000
-   6   1 -0.349315000000  0.000000000000      0.764127000000  0.000000000000     -0.392979000000  0.000000000000
-   6   2  0.087328800000  0.000000000000     -0.305651000000  0.000000000000      0.196490000000  0.000000000000
-"""
-
-
-def _open_dialog(tmp_path: Path, job_label: str = "quantum_phonon_site"):
-    phonon_path = tmp_path / "site.phonon"
-    phonon_path.write_text(PHONON_TEXT, encoding="utf-8")
-    return QuantumPhononAnalysisDialog(phonon_path=str(phonon_path), site_label=job_label)
 
 
 def _show_tab(dialog: QuantumPhononAnalysisDialog, title: str) -> QTabWidget:
@@ -623,18 +584,17 @@ def test_other_pair_shows_any_two_atoms(qapp, monkeypatch) -> None:
 
 def test_the_muon_coupling_controls_are_named(qapp) -> None:
     dialog = _open_alpha_n2_coupling()
-
-    assert dialog._neighbour_table.accessibleName() == "Muon's nearest atoms"
-    assert dialog._nearest_count_spin.accessibleName() == "Atoms shown"
-    tensors = dialog._neighbour_tensors
-    assert tensors.covariance_table.accessibleName() == "Covariance tensor"
-    assert tensors.correlation_table.accessibleName() == "Correlation tensor"
-    assert (
-        dialog.findChildren(QToolButton, "quantumAnalysisHelpButton")[0].accessibleName()
-        == "Muon's nearest atoms help"
-    )
-
-    dialog.close()
+    try:
+        assert dialog._neighbour_table.accessibleName() == "Muon's nearest atoms"
+        assert dialog._nearest_count_spin.accessibleName() == "Atoms shown"
+        tensors = dialog._neighbour_tensors
+        assert tensors.covariance_table.accessibleName() == "Covariance tensor"
+        assert tensors.correlation_table.accessibleName() == "Correlation tensor"
+        help_button = dialog.findChildren(QToolButton, "quantumAnalysisHelpButton")[0]
+        assert help_button.text() == "?"
+        assert help_button.accessibleName() == "Info on Muon's nearest atoms"
+    finally:
+        dialog.close()
 
 
 def test_quantum_phonon_analysis_dialog_lists_modes_and_calculates_pair_matrices(
@@ -919,7 +879,7 @@ def test_tab_leaves_every_table_in_the_analysis_window(qapp, tmp_path: Path) -> 
         _show_every_tab(dialog)
         tables = dialog.findChildren(QTableWidget)
         assert sorted(table.accessibleName() for table in tables) == sorted(
-            ("", "Muon's nearest atoms", "Covariance tensor", "Correlation tensor")
+            ("Phonon modes", "Muon's nearest atoms", "Covariance tensor", "Correlation tensor")
         )
         for table in tables:
             assert_tab_leaves_table(table)

@@ -3,7 +3,9 @@
 ``seed_quantum_document`` builds a host with two relaxed muon sites sharing one
 phonon definition; ``bind_phonon`` and ``store_phonon_result`` give a row a
 phonon job and its result. ``QUANTUM_PHONON_TEXT`` is a minimal ``.phonon`` file
-with an ``H:mu`` muon.
+with an ``H:mu`` muon; ``QUANTUM_ANALYSIS_PHONON_TEXT`` and
+``open_quantum_analysis_dialog`` build a ``QuantumPhononAnalysisDialog`` with
+six distinct Gamma-point modes for dialog tests.
 """
 
 from __future__ import annotations
@@ -179,3 +181,52 @@ def bind_phonon(
             source_run
         )
     return phonon
+
+
+# A minimal ``.phonon`` fixture with six distinct Gamma-point eigenvectors for
+# ``QuantumPhononAnalysisDialog`` tests.
+QUANTUM_ANALYSIS_PHONON_TEXT = """ BEGIN header
+ Number of ions         2
+ Number of branches     6
+ Number of wavevectors  1
+ Frequencies in         cm-1
+ Unit cell vectors (A)
+    1.000000    0.000000    0.000000
+    0.000000    1.000000    0.000000
+    0.000000    0.000000    1.000000
+ Fractional Co-ordinates
+     1     0.000000    0.000000    0.000000   N        14.006740
+     2     0.500000    0.500000    0.500000   H:mu      0.113429
+ END header
+     q-pt=    1    0.000000  0.000000  0.000000      1.0000000000
+       1     100.000000
+       2     400.000000
+       3     900.000000
+       4    1600.000000
+       5    2500.000000
+       6    3600.000000
+                        Phonon Eigenvectors
+Mode Ion                X                                   Y                                   Z
+   1   1  0.408248000000  0.000000000000      0.408248000000  0.000000000000      0.408248000000  0.000000000000
+   1   2  0.408248000000  0.000000000000      0.408248000000  0.000000000000      0.408248000000  0.000000000000
+   2   1 -0.336650000000  0.000000000000      0.019803000000  0.000000000000      0.138621000000  0.000000000000
+   2   2 -0.693103000000  0.000000000000      0.376256000000  0.000000000000      0.495074000000  0.000000000000
+   3   1 -0.080432200000  0.000000000000     -0.350117000000  0.000000000000      0.230257000000  0.000000000000
+   3   2  0.189252000000  0.000000000000     -0.619801000000  0.000000000000      0.630841000000  0.000000000000
+   4   1 -0.501570000000  0.000000000000     -0.324961000000  0.000000000000     -0.339089000000  0.000000000000
+   4   2  0.536891000000  0.000000000000      0.459183000000  0.000000000000      0.169545000000  0.000000000000
+   5   1  0.583042000000  0.000000000000     -0.144467000000  0.000000000000     -0.701203000000  0.000000000000
+   5   2 -0.145760000000  0.000000000000      0.057786700000  0.000000000000      0.350601000000  0.000000000000
+   6   1 -0.349315000000  0.000000000000      0.764127000000  0.000000000000     -0.392979000000  0.000000000000
+   6   2  0.087328800000  0.000000000000     -0.305651000000  0.000000000000      0.196490000000  0.000000000000
+"""
+
+
+def open_quantum_analysis_dialog(tmp_path: Path, job_label: str = "quantum_phonon_site"):
+    """Write ``QUANTUM_ANALYSIS_PHONON_TEXT`` under ``tmp_path`` and open the analysis dialog."""
+
+    from mufinder.app.quantum_analysis_dialog import QuantumPhononAnalysisDialog
+
+    phonon_path = tmp_path / "site.phonon"
+    phonon_path.write_text(QUANTUM_ANALYSIS_PHONON_TEXT, encoding="utf-8")
+    return QuantumPhononAnalysisDialog(phonon_path=str(phonon_path), site_label=job_label)

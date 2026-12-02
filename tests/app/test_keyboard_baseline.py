@@ -273,16 +273,16 @@ def _neb_config(ctx):
 
 
 def _quantum_analysis(ctx):
-    from tests.app.test_quantum_analysis_dialog import _open_dialog
+    from tests.support.quantum_corrections import open_quantum_analysis_dialog
 
-    return _open_dialog(ctx.tmp)
+    return open_quantum_analysis_dialog(ctx.tmp)
 
 
 def _coupling_pair(ctx):
     from mufinder.app.quantum_analysis_dialog import MuonCouplingPairDialog
-    from tests.app.test_quantum_analysis_dialog import _open_dialog
+    from tests.support.quantum_corrections import open_quantum_analysis_dialog
 
-    parent = _open_dialog(ctx.tmp)
+    parent = open_quantum_analysis_dialog(ctx.tmp)
     ctx.keep.append(parent)
     return MuonCouplingPairDialog(parent._calculation)
 
