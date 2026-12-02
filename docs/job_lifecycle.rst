@@ -1233,7 +1233,7 @@ continued relaxation keeps the project defaults its run used
 Coupling, Quantum Corrections and Energy Barriers) both follow it; active rows
 stay locked, and in Hyperfine Coupling and Quantum Corrections
 ``locked_configuration_reason`` says why. Energy Barriers also locks completed
-rows, whose dialog opens as ``Inspect NEB Parameters``; its rows have
+rows, whose dialog opens as ``Inspect NEB parameters``; its rows have
 ``Remove``.
 
 .. _edited-completed-rows:

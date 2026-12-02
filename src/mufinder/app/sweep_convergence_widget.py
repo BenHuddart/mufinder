@@ -508,7 +508,7 @@ class SweepConvergenceWidget(QWidget):
     _ROW_NOUN = ""
     _CONFIGURE_NOUN = "row"
     _REMOVAL_NOUN: tuple[str, str] = ("row", "rows")
-    _DIALOG_SUBJECT = "Parameters"
+    _DIALOG_SUBJECT = "parameters"
     _DIALOG_ROW_NOUN = "rows"
     _INVALID_PARAMETERS_PREFIX = "Row"
     _NO_SELECTION_MESSAGE = ("No rows selected", "Select one or more rows first.")

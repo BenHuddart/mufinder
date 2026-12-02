@@ -2900,7 +2900,7 @@ line; the tooltip breaks such a name the same way. The dialog's minimum
 height is its layout's least height at the dialog's width, so a narrower dialog
 grows taller rather than draw this line, or any other wrapped line, over the
 widgets below; a short dialog shrinks the parameter rows. The row widgets, the sweep widgets and the source
-tables' Configure requests all build it there. The Continue Relaxation dialog
+tables' Configure requests all build it there. The ``Continue relaxation`` dialog
 keeps its own note instead.
 
 Configuring several rows at once (``Configure Selected Parameters…`` or

@@ -667,7 +667,7 @@ def test_convergence_widget_queued_cutoff_parameter_dialog_is_read_only(
 
     widget._open_parameter_dialog((300.0,))
 
-    assert observed == {"read_only": True, "title": "Inspect Cutoff Parameters"}
+    assert observed == {"read_only": True, "title": "Inspect cutoff parameters"}
     assert widget._parameter_values[300.0]["max_scf_cycles"] == 50
     configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
     assert isinstance(configure_button, QPushButton)
@@ -698,7 +698,7 @@ def test_convergence_widget_cancelled_cutoff_parameters_are_editable(
 
     widget._open_parameter_dialog((300.0,))
 
-    assert observed == {"read_only": False, "title": "Configure Cutoff Parameters"}
+    assert observed == {"read_only": False, "title": "Configure cutoff parameters"}
     assert widget._parameter_values[300.0]["max_scf_cycles"] == 99
 
 
@@ -1755,14 +1755,14 @@ def test_sweep_row_configure_opens_its_row_only(
             {"cutoff_energies": [300.0, 360.0, 420.0]},
             420.0,
             "Sweep 1 Cutoffs",
-            "Cutoff Parameters",
+            "cutoff parameters",
         ),
         (
             KPointConvergenceWidget,
             {"kpoint_grids": [[2, 2, 2], [3, 3, 3], [4, 4, 4]]},
             (4, 4, 4),
             "Sweep 1 K-Point Grids",
-            "K-Point Parameters",
+            "K-point parameters",
         ),
     ],
 )

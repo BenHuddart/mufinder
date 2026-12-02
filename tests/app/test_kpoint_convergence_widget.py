@@ -580,7 +580,7 @@ def test_kpoint_widget_queued_grid_parameter_dialog_is_read_only(
 
     widget._open_parameter_dialog(((2, 2, 2),))
 
-    assert observed == {"read_only": True, "title": "Inspect K-Point Parameters"}
+    assert observed == {"read_only": True, "title": "Inspect K-point parameters"}
     assert widget._parameter_values[(2, 2, 2)]["max_scf_cycles"] == 50
     configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
     assert isinstance(configure_button, QPushButton)
@@ -611,7 +611,7 @@ def test_kpoint_widget_cancelled_grid_parameters_are_editable(
 
     widget._open_parameter_dialog(((2, 2, 2),))
 
-    assert observed == {"read_only": False, "title": "Configure K-Point Parameters"}
+    assert observed == {"read_only": False, "title": "Configure K-point parameters"}
     assert widget._parameter_values[(2, 2, 2)]["max_scf_cycles"] == 99
 
 

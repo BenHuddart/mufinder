@@ -1012,7 +1012,7 @@ class EnergyBarriersController(WorkflowJobController):
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
             advanced_names=frozenset(advanced_names),
-            title="Inspect NEB Parameters" if read_only else "Configure NEB Parameters",
+            title="Inspect NEB parameters" if read_only else "Configure NEB parameters",
             intro_text=included_rows_text("paths", paths),
             intro_full_text=included_rows_text("paths", paths, every=True),
             read_only=read_only,

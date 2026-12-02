@@ -641,9 +641,9 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             row_values=tuple(values_by_key),
             advanced_names=frozenset(advanced_names),
             title=(
-                "Inspect Quantum Corrections Parameters"
+                "Inspect quantum corrections parameters"
                 if read_only
-                else "Configure Quantum Corrections Parameters"
+                else "Configure quantum corrections parameters"
             ),
             intro_text=included_rows_text("sources", names) + details,
             intro_full_text=included_rows_text("sources", names, every=True) + details,

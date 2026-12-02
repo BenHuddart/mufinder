@@ -109,7 +109,7 @@ class _AdvancedSelectionDialog(QDialog):
 
     def __init__(self, specs: list[KeywordSpec], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Add Advanced Parameters")
+        self.setWindowTitle("Add advanced parameters")
         self.resize(640, 560)
 
         layout = QVBoxLayout(self)
@@ -400,7 +400,7 @@ class ParameterDialog(QDialog):
         super().__init__(parent)
         # Rows are built once, at the end of __init__, after every seed is applied.
         self._rows_deferred = True
-        self.setWindowTitle("CASTEP Parameters")
+        self.setWindowTitle("CASTEP parameters")
         self.resize(900, 720)
 
         self._workflow_stage = workflow_stage

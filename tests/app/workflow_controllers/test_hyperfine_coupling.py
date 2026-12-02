@@ -490,7 +490,7 @@ def test_configure_opens_editable_on_a_completed_row(tmp_path: Path) -> None:
 
     assert request is not None
     assert request.read_only is False
-    assert request.title == "Configure Hyperfine Coupling Parameters"
+    assert request.title == "Configure hyperfine coupling parameters"
     assert controller.build_states()[key].status == "completed"
 
 
@@ -501,7 +501,7 @@ def test_a_completed_row_whose_inputs_are_missing_opens_read_only(tmp_path: Path
     request = controller.configure_request([key])
 
     assert request.read_only is True
-    assert request.title == "Inspect Hyperfine Coupling Parameters"
+    assert request.title == "Inspect hyperfine coupling parameters"
     assert request.intro_text.endswith(
         "The input files of a selected row's completed magres job are missing, so its "
         "parameters cannot be compared with its result and stay as they are."

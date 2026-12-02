@@ -349,9 +349,9 @@ class HyperfineCouplingController(CompletedRowEditsController):
             row_values=tuple(values_by_key),
             advanced_names=frozenset(advanced_names),
             title=(
-                "Inspect Hyperfine Coupling Parameters"
+                "Inspect hyperfine coupling parameters"
                 if read_only
-                else "Configure Hyperfine Coupling Parameters"
+                else "Configure hyperfine coupling parameters"
             ),
             intro_text=included_rows_text("sources", names) + details,
             intro_full_text=included_rows_text("sources", names, every=True) + details,

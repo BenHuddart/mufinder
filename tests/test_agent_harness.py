@@ -6,7 +6,10 @@ import ast
 import math
 import re
 import subprocess
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+
+from tests.support.ui_text import title_case_words
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -1054,6 +1057,265 @@ def test_ui_text_follows_the_style_page() -> None:
         for line, problem in _ui_text_violations(path.read_text(encoding="utf-8"))
     ]
     assert not violations, "UI text breaks docs/ui_text.rst:\n" + "\n".join(violations)
+
+
+#: Qt calls that set a window's title from a literal: method -> the title's
+#: argument index, for calls on the class named.
+QT_TITLE_CALLS: dict[str, dict[str, int]] = {
+    "QMessageBox": dict.fromkeys(("warning", "information", "question", "critical", "about"), 1),
+    "QFileDialog": dict.fromkeys(
+        ("getOpenFileName", "getOpenFileNames", "getSaveFileName", "getExistingDirectory"), 1
+    ),
+    "QInputDialog": dict.fromkeys(
+        ("getText", "getInt", "getDouble", "getItem", "getMultiLineText"), 1
+    ),
+}
+
+#: Calls whose ``title`` keyword becomes a window title later, out of sight of
+#: the call graph the check follows (the request is read by the dialog runner).
+TITLE_FIELD_CALLS = frozenset({"SourceConfigureRequest", "QuantumConfigureRequest"})
+
+#: A workflow controller's dependencies that open a titled box with the parent
+#: already bound: name -> the title's argument index.
+DEPS_TITLE_CALLS: dict[str, int] = {"show_warning": 0, "confirm_choice": 0}
+
+#: Dialog titles that still break sentence case (``docs/ui_text.rst``), left for
+#: a change together with the menu entries and buttons that share their words.
+#: An entry fixed must leave the list, so it only shrinks.
+PINNED_TITLE_CASE_DIALOG_TITLES: frozenset[str] = frozenset(
+    {
+        "Add / Remove Muons",
+        "Add K-Point Grid",
+        "Add Magnetic Component",
+        "Add Magnetic Preset",
+        "Add Magnetic Texture",
+        "Add Slice Plane",
+        "Add Structure to Analysis",
+        "Advanced Demagnetizing Field",
+        "Analyse Displacements - {}",
+        "CASTEP Setup",
+        "Calculation Settings",
+        "Choose Sample Photo",
+        "Clear Per-Atom Phases",
+        "Cluster Positions",
+        "Component Representation",
+        "Create Analysis Workspace",
+        "Create Muon Relaxation Jobs",
+        "Dipolar Tensor",
+        "Edit Magnetic Component",
+        "Edit Magnetic Texture",
+        "Edit Slice Plane {}",
+        "Energy Barriers Structure Viewer",
+        "Examine Cutoff Convergence",
+        "Examine K-Point Convergence",
+        "Export Comparison CSV",
+        "Export Field Distribution",
+        "Export Journal",
+        "Export Muon Sites CIF",
+        "Export Polarisation",
+        "Export Relaxed Structure as {}",
+        "Export UEP Potential Grid",
+        "Field Distribution",
+        "Field Distribution - {}",
+        "Generate Comparison Table",
+        "Generate Cutoffs From Range",
+        "Generate K-Point Grids",
+        "Geometry Progress - {}",
+        "Import CASTEP Relaxations",
+        "Invalid Muon Site",
+        "Magnetic Structure Builder",
+        "Magnitude Normalization and Pruning",
+        "New Project",
+        "New Sweep",
+        "Nuclear Relaxation",
+        "Per-Atom Phases",
+        "Plate from Photo",
+        "Project Defaults",
+        "Remote Cluster Connections",
+        "Remove Imported Relaxations",
+        "Rename Sweep",
+        "Run Calculations Locally",
+        "Run Calculations on a Remote Cluster",
+        "Save Magnetic Field Workspace",
+        "Select CASTEP Executable",
+        "Select Muon Site",
+        "Select Structure File",
+        "Slice Plane",
+        "Suggest Supercell",
+        "Supercell Editor",
+        "UEP Analysis - {}",
+    }
+)
+
+
+def _literal_title(node: ast.AST) -> list[str]:
+    """The literal titles ``node`` can give: both arms of a conditional, ``{}`` per field."""
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.JoinedStr):
+        return [
+            "".join(
+                value.value if isinstance(value, ast.Constant) else "{}" for value in node.values
+            )
+        ]
+    if isinstance(node, ast.IfExp):
+        return _literal_title(node.body) + _literal_title(node.orelse)
+    return []
+
+
+def _title_argument(call: ast.Call, index: int) -> ast.AST | None:
+    if len(call.args) > index and not any(
+        isinstance(arg, ast.Starred) for arg in call.args[: index + 1]
+    ):
+        return call.args[index]
+    return next((kw.value for kw in call.keywords if kw.arg == "title"), None)
+
+
+def _called_name(call: ast.Call) -> str | None:
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    return None
+
+
+def _dialog_title_sinks(trees: Sequence[ast.Module]) -> dict[str, int]:
+    """Name -> title argument index of every app function that shows its ``title``.
+
+    Starts from ``setWindowTitle`` and the Qt dialogs' static calls, and adds each function (a class, for its
+    ``__init__``) that passes its own ``title`` parameter on to a known sink,
+    until no more are found. Methods are counted without ``self``.
+    """
+
+    sinks: dict[str, int] = {"setWindowTitle": 0}
+    functions: list[tuple[str, int, ast.AST]] = []
+    for tree in trees:
+        for owner in ast.walk(tree):
+            if not isinstance(owner, ast.ClassDef | ast.Module):
+                continue
+            for node in owner.body:
+                if not isinstance(node, ast.FunctionDef):
+                    continue
+                params = [arg.arg for arg in (*node.args.posonlyargs, *node.args.args)]
+                if params[:1] in (["self"], ["cls"]):
+                    params = params[1:]
+                params += [arg.arg for arg in node.args.kwonlyargs]
+                if "title" not in params:
+                    continue
+                name = owner.name if node.name == "__init__" else node.name
+                if isinstance(owner, ast.ClassDef) or node.name != "__init__":
+                    functions.append((name, params.index("title"), node))
+    found = True
+    while found:
+        found = False
+        for name, index, node in functions:
+            if name in sinks:
+                continue
+            for call in ast.walk(node):
+                argument = _title_node(call, sinks) if isinstance(call, ast.Call) else None
+                if isinstance(argument, ast.Name) and argument.id == "title":
+                    sinks[name] = index
+                    found = True
+                    break
+    return sinks
+
+
+def _title_node(call: ast.Call, sinks: Mapping[str, int]) -> ast.AST | None:
+    """The argument ``call`` passes as a window title, if it opens or titles one."""
+
+    name = _called_name(call)
+    receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+    if isinstance(receiver, ast.Name) and name in QT_TITLE_CALLS.get(receiver.id, {}):
+        return _title_argument(call, QT_TITLE_CALLS[receiver.id][name])
+    if isinstance(receiver, ast.Attribute) and receiver.attr == "_deps":
+        return _title_argument(call, DEPS_TITLE_CALLS[name]) if name in DEPS_TITLE_CALLS else None
+    if name in sinks:
+        return _title_argument(call, sinks[name])
+    if name in TITLE_FIELD_CALLS:
+        return next((kw.value for kw in call.keywords if kw.arg == "title"), None)
+    return None
+
+
+def _dialog_titles(sources: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """``(where, title)`` for every literal dialog title in ``(name, source)`` modules."""
+
+    trees = [(where, ast.parse(source)) for where, source in sources]
+    sinks = _dialog_title_sinks([tree for _where, tree in trees])
+    titles: list[tuple[str, str]] = []
+    for where, tree in trees:
+        for call in ast.walk(tree):
+            argument = _title_node(call, sinks) if isinstance(call, ast.Call) else None
+            for title in _literal_title(argument) if argument is not None else ():
+                titles.append((f"{where}:{call.lineno}", title))
+    return titles
+
+
+def test_dialog_title_check_follows_titles_through_helpers() -> None:
+    source = (
+        "def ask(parent, title, text):\n"
+        "    box = QMessageBox(parent)\n"
+        "    box.setWindowTitle(title)\n"
+        "def confirm(parent, title):\n"
+        "    return ask(parent, title, 'Sure?')\n"
+        "class Editor(QDialog):\n"
+        "    def __init__(self, *, title):\n"
+        "        self.setWindowTitle(title)\n"
+        "def page():\n"
+        "    confirm(None, 'Remove Rows')\n"
+        "    Editor(title='Edit Plane' if edit else 'Add plane')\n"
+        "    QMessageBox.warning(None, f'Export {name} Failed', 'text')\n"
+        "    logger.warning('%s', 'Not A Title')\n"
+        "    make_card(title='Recent Projects')\n"
+        "    self._deps.confirm_choice('Change functional?', 'Use The Default?')\n"
+    )
+
+    titles = [title for _where, title in _dialog_titles([("m", source)])]
+
+    assert sorted(titles) == [
+        "Add plane",
+        "Change functional?",
+        "Edit Plane",
+        "Export {} Failed",
+        "Remove Rows",
+    ]
+    assert title_case_words("Add plane") == []
+    assert title_case_words("Configure K-Point Parameters") == ["Point", "Parameters"]
+    assert title_case_words("Inspect NEB parameters") == []
+    assert title_case_words("Configure K-point parameters") == []
+    assert title_case_words("Run Magnetic Fields") == []
+    assert title_case_words("Export Muon Sites CIF") == ["Muon", "Sites"]
+    assert title_case_words("Invalid Hubbard U table") == []
+
+
+def test_dialog_titles_are_in_sentence_case() -> None:
+    """Window, message-box, file-dialog and input-dialog titles follow ``docs/ui_text.rst``.
+
+    Only literal titles are read; a title held in a variable or a class constant
+    (the parameter dialogs' subjects) is checked where it is shown, in
+    ``tests/app/test_parameter_dialog_baseline.py``.
+    """
+
+    paths = sorted((SOURCE_ROOT / "app").rglob("*.py"))
+    titles = _dialog_titles(
+        [(path.relative_to(SOURCE_ROOT).as_posix(), path.read_text("utf-8")) for path in paths]
+    )
+    breaking: dict[str, list[str]] = {}
+    for where, title in titles:
+        if title_case_words(title):
+            breaking.setdefault(title, []).append(where)
+    new = {
+        title: places
+        for title, places in breaking.items()
+        if title not in PINNED_TITLE_CASE_DIALOG_TITLES
+    }
+    fixed = sorted(PINNED_TITLE_CASE_DIALOG_TITLES - breaking.keys())
+
+    assert not new, (
+        "Dialog titles in title case; write them in sentence case (docs/ui_text.rst): "
+        + "; ".join(f"{title!r} at {', '.join(places)}" for title, places in sorted(new.items()))
+    )
+    assert not fixed, f"Titles now in sentence case; remove them from the pin: {fixed}"
 
 
 def test_scroll_areas_come_from_the_shared_helpers() -> None:

@@ -80,7 +80,7 @@ class UEPWidget(RowTableWidget):
 
     _WORKFLOW_STAGE = "uep"
     _PINNED_PARAMS = {"write_formatted_density": True}
-    _DIALOG_SUBJECT = "UEP Parameters"
+    _DIALOG_SUBJECT = "UEP parameters"
     _DIALOG_ROW_NOUN = "UEP source jobs"
     _DIALOG_INTRO = (
         "UEP source jobs are CASTEP single-point calculations. "

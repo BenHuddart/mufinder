@@ -255,7 +255,7 @@ class RowTableWidget(QWidget):
 
     _WORKFLOW_STAGE = ""
     _PINNED_PARAMS: Mapping[str, object] = {}
-    _DIALOG_SUBJECT = "Parameters"
+    _DIALOG_SUBJECT = "parameters"
     _DIALOG_ROW_NOUN = "rows"
     _DIALOG_INTRO: str | None = None
     _LOCKED_DIALOG_VALUES: Mapping[str, str] = {}

@@ -11,9 +11,10 @@ The contract: the shared rows ``basis_precision``, ``cut_off_energy``,
 rows a dialog shows, and every dialog shows all four, apart from the rows
 ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records for its
 workflow stage with the reason, which it leaves out; Configure and Inspect
-titles follow one pattern; the dialog names the rows it applies to; made as
-short as it goes at each of several widths from the narrowest, the dialog
-shows every wrapped line above and below its rows in full; OK is the default
+titles follow one pattern, in sentence case (``docs/ui_text.rst``); the dialog
+names the rows it applies to; made as short as it goes at each of several
+widths from the narrowest, the dialog shows every wrapped line above and below
+its rows in full; OK is the default
 button and Escape cancels; a read-only dialog changes nothing when it is
 accepted. ``tests/app/test_accessible_names.py`` and
 ``tests/app/test_keyboard_baseline.py`` check a parameter dialog's names and Tab
@@ -58,6 +59,7 @@ from tests.support.job_tables import (
 from tests.support.keyboard import DialogKeys
 from tests.support.parameter_dialogs import cut_lines_at_the_shortest, wrapped_lines
 from tests.support.qt import open_and_take_focus
+from tests.support.ui_text import title_case_words
 
 #: The rows every workflow dialog shows first, in this order.
 SHARED_ROWS = ("basis_precision", "cut_off_energy", "elec_energy_tol", "kpoint_mp_grid")
@@ -194,7 +196,8 @@ def test_configure_and_inspect_titles_follow_one_pattern(
     configure = _open_dialog(scene, monkeypatch, rows=(0,), accept=False).windowTitle()
     inspect = _open_dialog(scene, monkeypatch, rows=(1,)).windowTitle()
 
-    assert configure.startswith("Configure ") and configure.endswith(" Parameters"), configure
+    assert configure.startswith("Configure ") and configure.endswith(" parameters"), configure
+    assert not title_case_words(configure), configure
     assert inspect == "Inspect " + configure.removeprefix("Configure "), (configure, inspect)
 
 

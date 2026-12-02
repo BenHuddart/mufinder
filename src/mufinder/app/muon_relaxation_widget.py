@@ -169,7 +169,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         "continuation": "DEFAULT",
         "symmetry_generate": None,
     }
-    _DIALOG_SUBJECT = "Muon Relaxation Parameters"
+    _DIALOG_SUBJECT = "muon relaxation parameters"
     _LOCKED_DIALOG_VALUES = {
         "task": "GEOMETRYOPTIMIZATION",
         "fix_all_cell": "TRUE (required for muon relaxation)",

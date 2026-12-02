@@ -428,7 +428,7 @@ or to change its parameters and carry on.
    Sites -> Relaxations`` table, right-click a row whose job is ``completed``, ``failed``, ``stopped``
    or ``cancelled``, and choose ``Continue relaxation…``. The action is offered
    for one row at a time.
-2. **Review the dialog.** ``Continue Relaxation`` opens with the row's
+2. **Review the dialog.** ``Continue relaxation`` opens with the row's
    parameters in the shared CASTEP parameter editor, a checkpoint status line
    (checkpoint found, not found, or could not be verified), a note that the
    ``.cell`` is regenerated from the row's structure (this dialog does not edit

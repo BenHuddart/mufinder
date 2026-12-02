@@ -169,7 +169,7 @@ def test_configuring_a_ready_row_edits_every_parameter(
     window._quantum_corrections_view.configure_requested.emit([candidate.key])
 
     assert len(opened) == 1
-    assert opened[0]["title"] == "Configure Quantum Corrections Parameters"
+    assert opened[0]["title"] == "Configure quantum corrections parameters"
     assert opened[0]["read_only"] is False
     assert not {"editable_param_names", "num_farms_editable", "pseudopotential_editable"} & set(
         opened[0]

@@ -16,6 +16,11 @@ Capitalisation
   CASTEP, SLURM), abbreviations (UEP, NEB, DFT, MPI, SSH) and the names of
   workflow pages when the text refers to the page (Magnetic Fields, Quantum
   Corrections, Energy Barriers).
+- A dialog title names what the dialog works on, not the page, so its words
+  are lower case after the first: ``Configure relaxation parameters``,
+  ``Inspect NEB parameters``, ``Configure quantum corrections parameters``.
+  ``K-point`` keeps its capital K in a title (``Configure K-point
+  parameters``); in running text it is ``k-point``.
 
 Punctuation
 -----------
@@ -108,5 +113,12 @@ How it is checked
 
 ``tests/test_agent_harness.py`` reads every string literal under
 ``src/mufinder`` (docstrings and ``numpy.einsum`` subscripts excepted) and fails
-on ``(s)`` after a word, on three dots and on ``->``. The other rules are kept
-in review; :doc:`/quality_and_automation` lists the harness checks.
+on ``(s)`` after a word, on three dots and on ``->``. It also reads every
+literal dialog title under ``src/mufinder/app`` (window titles, message boxes,
+file and input dialogs, and the app's helpers that pass a ``title`` on to them)
+and fails on a word after the first that starts with a capital and a small
+letter, apart from proper nouns and the page names above; titles not yet in
+sentence case are pinned in ``PINNED_TITLE_CASE_DIALOG_TITLES``, a list that
+only shrinks. ``tests/app/test_parameter_dialog_baseline.py`` checks the
+parameter dialogs' titles, which are put together from parts. The other rules
+are kept in review; :doc:`/quality_and_automation` lists the harness checks.
