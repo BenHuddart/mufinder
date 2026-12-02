@@ -24,7 +24,7 @@ from mufinder.app.workflow_parameters import (
 )
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.domain.text import plural
-from mufinder.science.energy_barriers import neb_farm_distribution
+from mufinder.science.energy_barriers import NebFarmDistribution, neb_farm_distribution
 
 #: Row key of a workflow table: a row id, a cutoff energy or a k-point grid.
 RowKeyT = TypeVar("RowKeyT", bound=Hashable)
@@ -61,6 +61,35 @@ DialogT = TypeVar("DialogT", bound=ParameterDialog)
 
 #: The label of the farm-count control (``NUM_FARMS``) on every dialog that sets it.
 FARM_COUNT_LABEL = "Farms"
+
+
+#: The most farms the NEB farm hint lists one by one; past it the hint counts them.
+_FARM_SPLIT_LISTED = 8
+#: The most images a farm may take for the hint to list the farms one by one.
+_FARM_LOAD_LISTED = 999
+
+
+def _farm_split_text(distribution: NebFarmDistribution) -> str:
+    """Return how a NEB band's images split over its farms, for the farm hint.
+
+    Up to :data:`_FARM_SPLIT_LISTED` farms, each with at most
+    :data:`_FARM_LOAD_LISTED` images, it lists each farm's images,
+    ``3/3/3/2 per farm``. Otherwise it counts the farms by load, which keeps
+    every word of the hint short enough to wrap at any farm or image count:
+    ``1 farm with 2 images, 9 with 1 image``, ``11 farms with 1 image, 988 with
+    none``, or ``1 image per farm`` when every farm takes the same.
+    """
+
+    counts = distribution.steady_counts
+    if len(counts) <= _FARM_SPLIT_LISTED and max(counts) <= _FARM_LOAD_LISTED:
+        return "/".join(str(count) for count in counts) + " per farm"
+    most, fewest = max(counts), min(counts)
+    if most == fewest:
+        return f"{plural(most, 'image')} per farm"
+    busier = sum(1 for count in counts if count == most)
+    lighter = len(counts) - busier
+    lighter_load = plural(fewest, "image") if fewest else "none"
+    return f"{plural(busier, 'farm')} with {plural(most, 'image')}, {lighter} with {lighter_load}"
 
 
 def label_farm_count(spin: QSpinBox, parent: QWidget) -> QLabel:
@@ -486,9 +515,8 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
             hint.setText(f"Needs at least {farms} MPI ranks, ideally a multiple of {farms}.")
             return
         distribution = neb_farm_distribution(images=images, farms=farms)
-        split = "/".join(str(count) for count in distribution.steady_counts)
         text = (
-            f"{images} images over {farms} farms → {split} per farm "
+            f"{plural(images, 'image')} over {farms} farms → {_farm_split_text(distribution)} "
             f"({distribution.efficiency:.0%} balance). "
             f"Needs at least {farms} MPI ranks, ideally a multiple of {farms}."
         )
