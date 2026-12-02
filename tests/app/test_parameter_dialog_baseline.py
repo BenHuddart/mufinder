@@ -12,9 +12,10 @@ rows a dialog shows, and every dialog shows all four, apart from the rows
 ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records for its
 workflow stage with the reason, which it leaves out; Configure and Inspect
 titles follow one pattern; the dialog names the rows it applies to; made as
-short as it goes at any width, it shows every wrapped line above and below its
-rows in full; OK is the default button and Escape cancels; a read-only dialog
-changes nothing when it is accepted. ``tests/app/test_accessible_names.py`` and
+short as it goes at each of several widths from the narrowest, the dialog
+shows every wrapped line above and below its rows in full; OK is the default
+button and Escape cancels; a read-only dialog changes nothing when it is
+accepted. ``tests/app/test_accessible_names.py`` and
 ``tests/app/test_keyboard_baseline.py`` check a parameter dialog's names and Tab
 order on dialogs they build directly; this module opens each workflow's own.
 
@@ -239,6 +240,7 @@ def test_every_wrapped_line_is_shown_in_full_at_the_least_size(
 
     _open_dialog(scene, monkeypatch, rows=(0, 1), on_open=_shrink, accept=False)
 
+    require("cut" in found, "the dialog was not measured")
     require(
         {"catalogFallbackNotice", "parameterDialogIntro", "hintText"} <= set(found["lines"]),
         found["lines"],

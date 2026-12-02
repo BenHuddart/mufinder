@@ -389,26 +389,45 @@ def test_each_rows_reset_and_info_buttons_are_named_after_its_keyword(qapp) -> N
 
     dialog.show()
     QApplication.processEvents()
+    try:
+        labels = [label for label in dialog.findChildren(QLabel) if label.isVisible()]
 
-    shown = [
-        button.accessibleName()
-        for button in dialog.findChildren(QAbstractButton)
-        if button.isVisible() and button.text() in {"Reset", "Info", "x"}
-    ]
-    resets = sorted(name.removeprefix("Reset ") for name in shown if name.startswith("Reset "))
-    infos = sorted(name.removeprefix("Info on ") for name in shown if name.startswith("Info on "))
+        def row_label(button: QAbstractButton) -> str:
+            """The text leftmost in the button's row: the parameter name the row shows."""
 
-    # One Reset and one Info for every row, each named after the keyword its row shows.
-    assert resets == infos
-    assert "Exchange-Correlation Functional" in resets
-    shown_labels = {label.text() for label in dialog.findChildren(QLabel) if label.isVisible()}
-    assert set(resets) <= shown_labels
-    # A keyword with no label of its own is named as its row shows it; an added one can go.
-    assert {"Reset BASIS_PRECISION", "Info on BASIS_PRECISION", "Remove BASIS_PRECISION"} <= set(
-        shown
-    )
-    assert len(set(shown)) == len(shown), shown
-    dialog.close()
+            middle = button.mapTo(dialog, button.rect().center()).y()
+            in_row = [
+                label
+                for label in labels
+                if abs(label.mapTo(dialog, label.rect().center()).y() - middle)
+                < button.height() / 2
+            ]
+            return min(
+                in_row, key=lambda label: label.mapTo(dialog, label.rect().topLeft()).x()
+            ).text()
+
+        named = [
+            (button.accessibleName(), button.text(), row_label(button))
+            for button in dialog.findChildren(QAbstractButton)
+            if button.isVisible() and button.text() in {"Reset", "Info", "x"}
+        ]
+        verb = {"Reset": "Reset", "Info": "Info on", "x": "Remove"}
+        # Each button is named after the keyword its own row shows.
+        assert [name for name, text, label in named if name != f"{verb[text]} {label}"] == []
+        names = [name for name, _text, _label in named]
+        assert {
+            "Reset Exchange-Correlation Functional",
+            "Info on Exchange-Correlation Functional",
+        } <= set(names)
+        # A keyword with no label of its own is named as its row shows it; an added one can go.
+        assert {
+            "Reset BASIS_PRECISION",
+            "Info on BASIS_PRECISION",
+            "Remove BASIS_PRECISION",
+        } <= set(names)
+        assert len(set(names)) == len(names), names
+    finally:
+        dialog.close()
 
 
 def test_parameter_dialog_reset_restores_parameter_default(qapp) -> None:

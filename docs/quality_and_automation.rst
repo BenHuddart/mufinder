@@ -277,11 +277,12 @@ parameter dialog (``PARAMETER_DIALOGS``) from its job table and checks that
 the shared rows come first in their order and are all shown, apart from the
 rows ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records
 for that workflow stage with the reason, that Configure and Inspect titles
-follow one pattern, that the dialog names the rows it applies to, that made
-as short as it goes at any width it shows every wrapped line above and below
-its rows in full (the catalog notice, that line with the workflow's note, the
-``mixed`` note), that OK is the default and Escape cancels, and that an
-accepted read-only dialog changes nothing.
+follow one pattern, that the dialog names the rows it applies to, that the
+dialog, made as short as it goes at each of several widths from the
+narrowest, shows every wrapped line above and below its rows in full (the
+catalog notice, that line with the workflow's note, the ``mixed`` note), that
+OK is the default and Escape cancels, and that an accepted read-only dialog
+changes nothing.
 
 In both modules ``KNOWN_DIVERGENCES`` holds each clause a table or workflow
 does not meet yet, as a strict expected failure for that table alone, naming

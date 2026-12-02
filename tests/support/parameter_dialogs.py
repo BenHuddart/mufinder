@@ -118,11 +118,12 @@ def overlaps_at_the_shortest(dialog: ParameterDialog) -> list[str]:
 
 
 def wrapped_lines(dialog: ParameterDialog) -> list[QLabel]:
-    """Return the visible word-wrapped labels of ``dialog``'s own layout, outside its rows.
+    """Return the visible word-wrapped labels placed directly in ``dialog``'s own layout.
 
     These are the lines above and below the parameter rows: the catalog notice,
-    the intro line with a workflow's note, the mixed-values note and whatever a
-    workflow adds there. Lines inside the parameter rows scroll with them.
+    the intro line with a workflow's note, the mixed-values note and the lines
+    a workflow inserts there. Lines inside the parameter rows scroll with them,
+    and a label inside a nested layout is not found.
     """
 
     layout = dialog.layout()

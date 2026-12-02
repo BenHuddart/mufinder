@@ -651,7 +651,9 @@ def test_every_wrapped_line_is_shown_in_full_at_the_least_size(qapp) -> None:
     try:
         dialog.show()
         QApplication.processEvents()
-        assert {dialog._checkpoint_label, dialog._summary_label} <= set(wrapped_lines(dialog))
+        shown = [label.text() for label in wrapped_lines(dialog)]
+        assert "Checkpoint found — the relaxation will resume from it." in shown, shown
+        assert any(text.startswith("Will resubmit to local") for text in shown), shown
 
         assert cut_lines_at_the_shortest(dialog) == []
     finally:
