@@ -10,6 +10,7 @@ and put the pointer back where it was when the session began.
 
 from __future__ import annotations
 
+import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtTest import QTest
@@ -39,30 +40,18 @@ def _desktop_widgets() -> list[QWidget]:
     ]
 
 
-def _leave_a_child_with_a_cursor(qapp: QApplication) -> None:
-    """Show a window, move the pointer onto a child with a cursor of its own, then hide the child."""
-
-    window = QWidget()
-    window.resize(200, 200)
-    child = QWidget(window)
-    child.setGeometry(0, 0, 200, 200)
-    child.setCursor(Qt.CursorShape.CrossCursor)
-    window.show()
-    QTest.mouseMove(child, QPoint(100, 100))
-    qapp.processEvents()
-    assert child.underMouse()
-    child.hide()
-
-
 def test_the_per_test_clean_up_puts_the_pointer_back(qapp) -> None:
     """A test that moves the mouse moves the pointer itself, and it stays where it stopped.
 
     ``QTest.mouseMove`` moves the platform's pointer. A window a test shows and
-    at once moves the mouse onto is not yet exposed, so the platform tells it the
-    pointer has entered only when the pointer is over it already; left elsewhere
-    by an earlier test, the widget never learns it is under the mouse.
+    at once moves the mouse onto is not yet exposed, so the offscreen platform
+    tells it the pointer has entered only when the pointer is over it already;
+    left elsewhere by an earlier test, the widget never learns it is under the
+    mouse.
     """
 
+    if qapp.platformName() != "offscreen":
+        pytest.skip("the clean-up moves only the offscreen platform's pointer")
     start = qapp.property(_POINTER_START_PROPERTY)
     assert isinstance(start, QPoint)
     QCursor.setPos(start + QPoint(500, 500))
@@ -72,7 +61,6 @@ def test_the_per_test_clean_up_puts_the_pointer_back(qapp) -> None:
     _cleanup_qt_application(qapp)
 
     assert QCursor.pos() == start
-    _leave_a_child_with_a_cursor(qapp)
 
 
 def test_the_per_test_clean_up_keeps_the_desktop_widget_qt_made(qapp) -> None:
@@ -86,7 +74,19 @@ def test_the_per_test_clean_up_keeps_the_desktop_widget_qt_made(qapp) -> None:
     test it happens.
     """
 
-    _leave_a_child_with_a_cursor(qapp)
+    def leave_a_child_with_a_cursor() -> None:
+        window = QWidget()
+        window.resize(200, 200)
+        child = QWidget(window)
+        child.setGeometry(0, 0, 200, 200)
+        child.setCursor(Qt.CursorShape.CrossCursor)
+        window.show()
+        QTest.mouseMove(child, QPoint(100, 100))
+        qapp.processEvents()
+        assert child.underMouse()
+        child.hide()
+
+    leave_a_child_with_a_cursor()
     # An earlier test in the same process may have made it already; either way
     # there is exactly one, and it is Qt's.
     desktop = _desktop_widgets()
@@ -96,5 +96,5 @@ def test_the_per_test_clean_up_keeps_the_desktop_widget_qt_made(qapp) -> None:
 
     assert shiboken6.isValid(desktop[0])
     # Qt goes on using the same widget, rather than reading a deleted one.
-    _leave_a_child_with_a_cursor(qapp)
+    leave_a_child_with_a_cursor()
     assert _desktop_widgets() == desktop

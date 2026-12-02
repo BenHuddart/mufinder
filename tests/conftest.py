@@ -147,21 +147,23 @@ _POINTER_START_PROPERTY = "mufinderTestPointerStart"
 
 
 def _return_the_pointer(app: QApplication) -> None:
-    """Put the pointer back where it was when the session began.
+    """Put the offscreen pointer back where it was when the session began.
 
     ``QTest.mouseMove`` moves the platform's pointer, and it stays where a test
     left it. A window the next test shows and at once moves the mouse onto is
-    not yet exposed, so the platform tells it the pointer has entered only when
-    the pointer is over it already: whether its widget is under the mouse would
-    depend on which test ran before. It runs once the test's windows are gone,
-    so the move reaches none of them.
+    not yet exposed, so the offscreen platform tells it the pointer has entered
+    only when the pointer is over it already: whether its widget is under the
+    mouse would depend on which test ran before. Called once the test's windows
+    are closed and before they are deleted, so the enter and leave events the
+    move raises are handled after the deletion and reach none of them. On a real
+    display it does nothing rather than move the developer's pointer.
     """
 
-    start = app.property(_POINTER_START_PROPERTY)
-    if not isinstance(start, QPoint) or QCursor.pos() == start:
+    if QGuiApplication.platformName() != "offscreen":
         return
-    QCursor.setPos(start)
-    app.processEvents()
+    start = app.property(_POINTER_START_PROPERTY)
+    if isinstance(start, QPoint) and QCursor.pos() != start:
+        QCursor.setPos(start)
 
 
 def _stop_qt_threads(app: QApplication) -> None:
@@ -247,8 +249,8 @@ def _cleanup_qt_application(
             widget.deleteLater()
         except (RuntimeError, SystemError):
             continue
-    _drain_qt_deferred_deletes(app)
     _return_the_pointer(app)
+    _drain_qt_deferred_deletes(app)
     _collect_garbage(gc_module)
     if quit_app:
         app.quit()

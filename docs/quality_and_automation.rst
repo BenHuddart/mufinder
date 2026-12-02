@@ -780,11 +780,11 @@ Every Qt test also starts from the same application state, whichever tests ran
 before it in the worker. After each test the autouse per-test Qt cleanup in
 ``tests/conftest.py`` closes and deletes the test's windows (but not the
 desktop widget Qt keeps for the application's lifetime), releases any mouse
-button or keyboard modifier left held, and puts the pointer back where it was
-when the session's application started: ``QTest.mouseMove`` moves the
-platform's pointer, and a window shown under a pointer left elsewhere is not
-told the pointer has entered it. ``tests/test_qt_isolation.py`` checks the
-cleanup.
+button or keyboard modifier left held, and on the offscreen platform puts the
+pointer back where it was when the session's application started:
+``QTest.mouseMove`` moves the platform's pointer, and a window shown and at once
+moved onto is not told the pointer has entered it unless the pointer is over it
+already. ``tests/test_qt_isolation.py`` checks the cleanup.
 
 GUI-responsiveness trace logging
 ---------------------------------
