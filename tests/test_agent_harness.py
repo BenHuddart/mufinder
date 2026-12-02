@@ -1511,7 +1511,7 @@ def test_job_table_wiring_rule_fails_on_a_page_that_wires_itself() -> None:
 #: The steps of a row removal that only the shared procedure takes
 #: (``docs/architecture.rst``, Row removal): the confirmation (``confirm_row_removal``
 #: and its wrapper ``confirm_removal_with_jobs``), the file question
-#: (``prompt_job_file_disposition`` and the procedure's ``_ask_removal_file_disposition``)
+#: (``prompt_job_file_disposition`` and the procedure's ``_ask_removal_file_disposition``),
 #: the procedure's clean-up (``clean_up_removed_rows``) and deleting a job's records
 #: (``delete_job_records``). A use is any read of one of these names, a call, a
 #: callable handed on or a keyword argument, also under an ``import … as`` alias;
@@ -1528,11 +1528,14 @@ ROW_REMOVAL_NAMES = frozenset(
 )
 
 #: Also uses: ``<cleanup>.execute`` (``JobFileCleanup.execute``), on a receiver whose
-#: name holds this word, and a project's job records deleted directly
-#: (``<object>.jobs`` popped, cleared, deleted from or replaced: ``jobs.pop``,
-#: ``jobs.popitem``, ``jobs.clear``, ``del jobs[``, ``jobs =``). A clean-up or a job
-#: mapping reached any other way (a call's result, a local name) is not seen.
+#: name holds ``ROW_REMOVAL_CLEANUP_WORD`` (underscores ignored), and a project's job
+#: records deleted directly: ``jobs`` on a receiver whose name holds one of
+#: ``ROW_REMOVAL_PROJECT_WORDS``, popped, cleared, deleted from, deleted or replaced
+#: (``jobs.pop``, ``jobs.popitem``, ``jobs.clear``, ``del jobs[``, ``del jobs``,
+#: ``jobs =``). A clean-up or a job mapping reached any other way (a call's result, a
+#: receiver named otherwise) is not seen.
 ROW_REMOVAL_CLEANUP_WORD = "cleanup"
+ROW_REMOVAL_PROJECT_WORDS = ("document", "project")
 ROW_REMOVAL_JOB_DELETIONS = frozenset({"pop", "popitem", "clear"})
 
 #: The procedure itself and the pages' confirmations before they hand their rows to
@@ -1613,36 +1616,64 @@ ROW_REMOVAL_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
 }
 
 
+def _is_project_jobs(node: ast.AST) -> bool:
+    """Whether ``node`` is ``<project>.jobs``, a project's job records."""
+
+    if not (isinstance(node, ast.Attribute) and node.attr == "jobs"):
+        return False
+    receiver = (_simple_name(node.value) or "").lower()
+    return any(word in receiver for word in ROW_REMOVAL_PROJECT_WORDS)
+
+
 class _RowRemovalUses(ast.NodeVisitor):
     """Each use in one module, as ``<scope>: <use>``, ``<scope>`` the enclosing class and function.
 
-    ``aliases`` maps each local name a module imports one of ``ROW_REMOVAL_NAMES``
-    under to that name, so a use is reported by its real name.
+    A name imported as another (``import … as``) is followed in the scope that imports it
+    and the scopes inside it, and reported by its real name. A function's decorators,
+    defaults and annotations belong to the scope it is defined in.
     """
 
-    def __init__(self, aliases: dict[str, str]) -> None:
-        self._aliases = {name: name for name in ROW_REMOVAL_NAMES} | aliases
+    def __init__(self) -> None:
         self._scope: list[str] = []
+        self._aliases: list[dict[str, str]] = [{name: name for name in ROW_REMOVAL_NAMES}]
         self.uses: set[str] = set()
 
     def _add(self, use: str) -> None:
         self.uses.add(f"{'.'.join(self._scope) or '<module>'}: {use}")
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._scope.append(node.name)
-        self.generic_visit(node)
+    def _visit_body(self, name: str, body: list[ast.stmt]) -> None:
+        self._scope.append(name)
+        self._aliases.append({})
+        for statement in body:
+            self.visit(statement)
+        self._aliases.pop()
         self._scope.pop()
 
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for outer in (*node.decorator_list, *node.bases, *node.keywords):
+            self.visit(outer)
+        self._visit_body(node.name, node.body)
+
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._scope.append(node.name)
-        self.generic_visit(node)
-        self._scope.pop()
+        for outer in (*node.decorator_list, node.args, node.returns):
+            if outer is not None:
+                self.visit(outer)
+        self._visit_body(node.name, node.body)
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        for alias in node.names:
+            if alias.asname and alias.name in ROW_REMOVAL_NAMES:
+                self._aliases[-1][alias.asname] = alias.name
+
     def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, ast.Load) and node.id in self._aliases:
-            self._add(self._aliases[node.id])
+        if not isinstance(node.ctx, ast.Load):
+            return
+        for frame in reversed(self._aliases):
+            if node.id in frame:
+                self._add(frame[node.id])
+                return
 
     def visit_keyword(self, node: ast.keyword) -> None:
         if node.arg in ROW_REMOVAL_NAMES:
@@ -1651,15 +1682,21 @@ class _RowRemovalUses(ast.NodeVisitor):
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         receiver = _simple_name(node.value)
-        project_jobs = isinstance(node.value, ast.Attribute) and node.value.attr == "jobs"
-        if not isinstance(node.ctx, ast.Load):
-            if node.attr == "jobs" and isinstance(node.ctx, ast.Store):
+        if isinstance(node.ctx, ast.Store):
+            if _is_project_jobs(node):
                 self._add("jobs =")
+        elif isinstance(node.ctx, ast.Del):
+            if _is_project_jobs(node):
+                self._add("del jobs")
         elif node.attr in ROW_REMOVAL_NAMES:
             self._add(node.attr)
-        elif node.attr == "execute" and receiver and ROW_REMOVAL_CLEANUP_WORD in receiver.lower():
+        elif (
+            node.attr == "execute"
+            and receiver
+            and ROW_REMOVAL_CLEANUP_WORD in receiver.lower().replace("_", "")
+        ):
             self._add(f"{receiver}.execute")
-        elif node.attr in ROW_REMOVAL_JOB_DELETIONS and project_jobs:
+        elif node.attr in ROW_REMOVAL_JOB_DELETIONS and _is_project_jobs(node.value):
             self._add(f"jobs.{node.attr}")
         self.generic_visit(node)
 
@@ -1669,25 +1706,9 @@ class _RowRemovalUses(ast.NodeVisitor):
             target = targets.pop()
             if isinstance(target, (ast.Tuple, ast.List)):
                 targets.extend(target.elts)
-            elif (
-                isinstance(target, ast.Subscript)
-                and isinstance(target.value, ast.Attribute)
-                and target.value.attr == "jobs"
-            ):
+            elif isinstance(target, ast.Subscript) and _is_project_jobs(target.value):
                 self._add("del jobs[")
         self.generic_visit(node)
-
-
-def _imported_aliases(tree: ast.AST) -> dict[str, str]:
-    """The local names a module imports one of ``ROW_REMOVAL_NAMES`` under, to that name."""
-
-    return {
-        alias.asname: alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
-        for alias in node.names
-        if alias.asname and alias.name in ROW_REMOVAL_NAMES
-    }
 
 
 def _row_removal_findings(
@@ -1698,7 +1719,7 @@ def _row_removal_findings(
 
     seen: dict[str, set[str]] = {}
     for module, tree in trees.items():
-        visitor = _RowRemovalUses(_imported_aliases(tree))
+        visitor = _RowRemovalUses()
         visitor.visit(tree)
         seen[module] = visitor.uses
     offenders = {
@@ -1760,11 +1781,14 @@ class SelfRemovingPage(QWidget):
         del (document.jobs[job.id], document.runs[job.run_id])
         document.jobs.clear()
         document.jobs = {}
+        del self._document.jobs
+        writes.jobs.clear()
 
     def _wire(self, controller):
         controller.ask = self._jobs.prompt_job_file_disposition
         confirm_removal_with_jobs(self, 1, [], 0)
         self._runner.execute()
+        self._clean_up.execute()
         self._slice_planes.pop(0)
         jobs = list(self._pending)
         jobs.pop()
@@ -1772,6 +1796,14 @@ class SelfRemovingPage(QWidget):
 
     def _context(self):
         return Context(prompt_job_file_disposition=self._ask)
+
+    def _ask_locally(self):
+        from mufinder.app.workflow_table_utils import confirm_row_removal as confirm
+
+        return confirm(self, 1)
+
+    def _confirm_twice(self, confirm):
+        return confirm(self, 2)
 """
 
 #: Synthetic modules for the rule's own test, so it does not follow the real pages.
@@ -1789,7 +1821,10 @@ _ROW_REMOVAL_RULE_FIXTURES = {
     "app/allowed_page.py": (
         "class AllowedPage(QWidget):\n"
         "    def _confirm_removal(self, rows):\n"
-        "        return confirm_row_removal(self, len(rows))\n"
+        "        def ask(count, confirm=confirm_row_removal):\n"
+        "            return confirm(self, count)\n"
+        "\n"
+        "        return ask(len(rows))\n"
         "\n"
         "    def _remove_components(self, rows):\n"
         "        return confirm_row_removal(self, len(rows))"
@@ -1810,7 +1845,9 @@ def test_row_removal_rule_fails_on_a_page_that_removes_rows_itself() -> None:
 
     assert offenders == {
         "app/self_removing_page.py": [
+            "SelfRemovingPage._ask_locally: confirm_row_removal",
             "SelfRemovingPage._context: prompt_job_file_disposition",
+            "SelfRemovingPage._forget: del jobs",
             "SelfRemovingPage._forget: del jobs[",
             "SelfRemovingPage._forget: delete_job_records",
             "SelfRemovingPage._forget: jobs =",
@@ -1821,6 +1858,7 @@ def test_row_removal_rule_fails_on_a_page_that_removes_rows_itself() -> None:
             "SelfRemovingPage._remove_selected: confirm_row_removal",
             "SelfRemovingPage._remove_selected: job_file_cleanup.execute",
             "SelfRemovingPage._remove_selected: prompt_job_file_disposition",
+            "SelfRemovingPage._wire: _clean_up.execute",
             "SelfRemovingPage._wire: confirm_removal_with_jobs",
             "SelfRemovingPage._wire: prompt_job_file_disposition",
         ],

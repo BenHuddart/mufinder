@@ -2632,10 +2632,12 @@ confirmation (``confirm_row_removal``, ``confirm_removal_with_jobs``), the
 file question (``prompt_job_file_disposition``), the clean-up
 (``clean_up_removed_rows``, ``JobFileCleanup.execute``) and deleting a job's
 records (``delete_job_records``, or the project's ``jobs`` directly) are
-reached only from the procedure, the convergence sweeps' Remove Sweep (which
-takes a whole sweep's rows through ``clean_up_removed_rows``), the window
-handle the procedure is given and the confirmations of the row table, the
-sweep table and the Energy Barriers path table (``ROW_REMOVAL_HOMES``). The
+reached only from the procedure (with ``JobFileCleanup.execute``, which
+deletes the records, and the Muon Relaxations override of
+``clean_up_removed_rows``), the convergence sweeps' Remove Sweep (which takes
+a whole sweep's rows through ``clean_up_removed_rows``), the window handle the
+procedure is given and the confirmations of the row table, the sweep table
+and the Energy Barriers path table (``ROW_REMOVAL_HOMES``). The
 other callers that stay are named with their reasons in
 ``ROW_REMOVAL_EXCEPTIONS``: ``File > Remove Imported Relaxations``, which
 removes a whole import batch after one confirmation of its own, and the
