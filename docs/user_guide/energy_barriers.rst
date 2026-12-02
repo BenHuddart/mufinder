@@ -328,7 +328,10 @@ balanced split needs an odd farm count that divides it. At MuFinder's default of
 slots per sweep are busy), while 5 farms wastes over a quarter of the
 allocation. The
 configuration dialog shows the resulting split and balance live, so a poor
-pairing is visible before submission. The image count itself is left entirely to
+pairing is visible before submission. Up to eight farms it lists each farm's
+images (``3/3/3/2 per farm``); with more it counts the farms by load
+(``11 farms with 1 image, 988 with none``), so the hint fits the dialog at any
+farm count. The image count itself is left entirely to
 the user — it is a physical resolution choice, not a scheduling one.
 
 .. figure:: ../_generated/screenshots/gdru2si2_neb_task_farms.webp

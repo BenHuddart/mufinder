@@ -1625,6 +1625,57 @@ def test_neb_dialog_task_farm_row_survives_a_row_rebuild(qapp) -> None:
     dialog.close()
 
 
+def test_neb_dialog_farm_hint_lists_each_farm_at_a_small_count(qapp) -> None:
+    dialog = _neb_dialog(num_farms=4, values={"tssearch_max_path_points": 11})
+
+    assert dialog._farm_hint.text() == (
+        "11 images over 4 farms → 3/3/3/2 per farm (92% balance). "
+        "Needs at least 4 MPI ranks, ideally a multiple of 4."
+    )
+    dialog.close()
+
+
+def test_neb_dialog_farm_hint_counts_the_farms_at_a_large_count(qapp) -> None:
+    dialog = _neb_dialog(num_farms=999, values={"tssearch_max_path_points": 11})
+
+    assert dialog._farm_hint.text() == (
+        "11 images over 999 farms → 11 farms with 1 image, 988 with none (1% balance). "
+        "Needs at least 999 MPI ranks, ideally a multiple of 999. "
+        "988 farms would sit idle."
+    )
+    dialog._num_farms_spin.setValue(10)
+    assert dialog._farm_hint.text().startswith(
+        "11 images over 10 farms → 1 farm with 2 images, 9 with 1 image (55% balance)."
+    )
+    dialog.set_values({"tssearch_max_path_points": 41})
+    dialog._num_farms_spin.setValue(20)
+    assert dialog._farm_hint.text().startswith(
+        "41 images over 20 farms → 1 farm with 3 images, 19 with 2 images (68% balance)."
+    )
+    dialog._num_farms_spin.setValue(41)
+    assert dialog._farm_hint.text().startswith("41 images over 41 farms → 1 image per farm")
+    dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("farms", "images"),
+    [(4, 11), (8, 9999), (12, 11), (999, 11), (999, 9999)],
+)
+def test_neb_dialog_farm_hint_stays_within_the_table(qapp, farms, images) -> None:
+    dialog = _neb_dialog(num_farms=farms, values={"tssearch_max_path_points": images})
+    dialog.show()
+    qapp.processEvents()
+
+    viewport = dialog._scroll_area.viewport()
+    hint = dialog._farm_hint
+    hint_right = hint.mapTo(viewport, hint.rect().topRight()).x()
+    assert hint_right < viewport.width()
+    assert dialog._scroll_area.horizontalScrollBar().maximum() == 0
+    for button in dialog._rows["tssearch_force_tol"].cells[2:4]:
+        assert button.mapTo(viewport, button.rect().topRight()).x() < viewport.width()
+    dialog.close()
+
+
 def test_neb_dialog_tab_order_reaches_task_farms_after_the_force_tolerance(qapp) -> None:
     dialog = _neb_dialog()
 
