@@ -165,13 +165,14 @@ class NudgedElasticBandSource:
 
     label: str
     reactant_structure: StructureSpec
-    # Fractional positions: CASTEP accepts tagged species (e.g. the muon "H:mu") in
-    # POSITIONS_FRAC_PRODUCT and POSITIONS_FRAC_INTERMEDIATE but rejects them in the Cartesian
-    # POSITIONS_ABS_* blocks (see docs/castep/keyword_catalog.yaml).
+    # Fractional positions: CASTEP rejects tagged species (e.g. the muon "H:mu") in the
+    # Cartesian POSITIONS_ABS_* blocks, so NEB jobs use the fractional ones (see the
+    # POSITIONS_ABS_PRODUCT notes in docs/castep/keyword_catalog.yaml).
     product_positions_frac: PositionBlock
     # A CASTEP NEB job needs an INTERMEDIATE structure as well as the two endpoints. The
-    # Energy Barriers controller supplies an IDPP-seeded central image. None is only for
-    # renderer tests; a real NEB job without it aborts.
+    # Energy Barriers controller supplies an IDPP-seeded central image, falling back to the
+    # linear minimum-image midpoint. None is only for renderer tests; a real NEB job without it
+    # aborts.
     intermediate_positions_frac: PositionBlock | None = None
     product_atomic_spins: tuple[float, ...] | None = None
     intermediate_atomic_spins: tuple[float, ...] | None = None

@@ -733,8 +733,8 @@ def _atoms_to_structure(atoms: Atoms, template: Structure, *, origin: str) -> St
 def idpp_intermediate_structure(reactant: Structure, product: Structure) -> Structure:
     """Return the central NEB image for a reactant->product muon hop, seeded by IDPP.
 
-    CASTEP's NEB reads a single INTERMEDIATE structure, places it at the climbing image and
-    linearly interpolates each half-band. A plain linear midpoint can drop the muon onto a host
+    A CASTEP NEB job takes a single INTERMEDIATE structure besides the two endpoints, and this
+    image becomes it. A plain linear midpoint can drop the muon onto a host
     atom (huge initial forces / non-convergence). IDPP (Smidstrup et al., J. Chem. Phys. 140,
     214106 (2014)) interpolates the pairwise distance matrix instead, bowing the muon around
     obstacles; we optimise a small band and return its central image. On any failure -- or if the

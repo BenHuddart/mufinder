@@ -2988,7 +2988,8 @@ def test_main_window_records_energy_barrier_result_from_ts_file(
 def test_main_window_materializes_neb_jobs_directly_from_endpoints(qapp, tmp_path: Path) -> None:
     # The simplified workflow: NEB is seeded straight from the two relaxed endpoints with no
     # transition-state search. A CASTEP NEB job still needs an INTERMEDIATE structure, so the
-    # app seeds an IDPP central image and writes both a product and an intermediate block.
+    # app seeds an IDPP central image (or the linear midpoint, its fallback) and writes both a
+    # product and an intermediate block.
     window = MainWindow()
     service = ProjectService()
     doc = service.create_project(tmp_path / "barrier_neb_endpoints.mufinder", "BarrierNebEndpoints")
