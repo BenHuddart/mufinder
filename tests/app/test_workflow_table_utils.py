@@ -40,11 +40,13 @@ from mufinder.app.workflow_table_utils import (
     SupercellColumn,
     table_natural_width,
     bind_row_context_menu,
+    blank_row_name,
     create_workflow_table,
     format_table_number,
     format_three_figures,
     format_vector_components,
     name_row_control,
+    row_display_name,
     selected_table_rows,
     style_workflow_configure_button,
     workflow_row_status_text,
@@ -81,7 +83,23 @@ def test_name_row_control_names_the_row_and_skips_missing_parts(button) -> None:
     name_row_control(button, "Remove", "")
     assert button.accessibleName() == "Remove"
 
-    name_row_control(None, "Remove", "mu1")
+    name_row_control(button, "Remove", "", row=1)
+    assert button.accessibleName() == "Remove row 2"
+
+    name_row_control(button, "Open Wizard for", "   ", row=0)
+    assert button.accessibleName() == "Open Wizard for row 1"
+
+    name_row_control(None, "Remove", "mu1", row=0)
+
+
+def test_blank_row_name_and_row_display_name_format_labels_and_blank_rows() -> None:
+    assert blank_row_name(0) == "row 1"
+    assert blank_row_name(2) == "row 3"
+
+    assert row_display_name(" mu1 ", 1) == "mu1"
+    assert row_display_name(" mu1 ", 1, quoted=True) == "'mu1'"
+    assert row_display_name("", 1) == "row 2"
+    assert row_display_name("   ", 1, quoted=True) == "row 2"
 
 
 def test_create_workflow_table_default_chrome(qapp) -> None:

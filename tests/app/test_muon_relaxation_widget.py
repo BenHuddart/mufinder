@@ -29,7 +29,7 @@ from mufinder.app.theme import THEME_LIGHT, apply_theme
 from mufinder.castep_io.gui_metadata import keyword_visible_in_workflow
 from mufinder.app.workflow_table_utils import EXPORT_RELAXED_STRUCTURE_ACTION_TEXT
 from mufinder.castep_io.types import ValueWithUnit
-from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
+from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
 from tests.support.controllers import StubRowRemover
@@ -1512,6 +1512,51 @@ def test_the_parameter_dialog_names_a_blank_muon_row_by_its_place_and_charge(
         rows=(1, 0, 2),
     )
     widget.close()
+
+
+@pytest.mark.parametrize(
+    ("charge_state", "charge_label"),
+    [
+        (POSITIVE_MUON_CHARGE_STATE, "positive muon"),
+        (MUONIUM_CHARGE_STATE, "muonium"),
+    ],
+)
+def test_muon_blank_row_controls_name_place_and_charge_and_refresh_on_removal(
+    qapp, charge_state: str, charge_label: str
+) -> None:
+    widget = MuonRelaxationWidget()
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": f"Site {n}", "fractional_position": [0.1 * n, 0.2, 0.3]}
+            for n in (1, 2, 3)
+        ],
+        charge_states=(POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE),
+    )
+    table = widget._tables_by_charge_state[charge_state]
+    table.item(1, widget._LABEL_COLUMN).setText("")
+
+    assert table.cellWidget(1, widget._SUPERCELL_COLUMN).accessibleName() == (
+        f"Supercell for row 2 ({charge_label})"
+    )
+    assert table.cellWidget(1, widget._CONFIGURE_COLUMN).accessibleName() == (
+        f"Configure row 2 ({charge_label})"
+    )
+    assert table.cellWidget(1, widget._REMOVE_COLUMN).accessibleName() == (
+        f"Remove row 2 ({charge_label})"
+    )
+
+    first_key = widget._submission_key_at_row(0, table=table)
+    widget.remove_rows_for_keys([first_key])
+
+    assert table.cellWidget(0, widget._SUPERCELL_COLUMN).accessibleName() == (
+        f"Supercell for row 1 ({charge_label})"
+    )
+    assert table.cellWidget(0, widget._CONFIGURE_COLUMN).accessibleName() == (
+        f"Configure row 1 ({charge_label})"
+    )
+    assert table.cellWidget(0, widget._REMOVE_COLUMN).accessibleName() == (
+        f"Remove row 1 ({charge_label})"
+    )
 
 
 def test_the_scope_question_names_the_cancel_only_for_the_choice_that_makes_it(

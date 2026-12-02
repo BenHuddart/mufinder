@@ -1679,6 +1679,45 @@ def test_convergence_widget_remove_button_is_named_after_its_cutoff(qapp) -> Non
     )
 
 
+@pytest.mark.parametrize(
+    ("widget_type", "initial", "extra"),
+    [
+        (CutoffConvergenceWidget, (300.0, 350.0, 400.0), 450.0),
+        (KPointConvergenceWidget, ((2, 2, 2), (3, 3, 3), (4, 4, 4)), (5, 5, 5)),
+    ],
+)
+def test_sweep_blank_row_controls_are_named_row_n_and_refresh_on_add_and_remove(
+    qapp, widget_type, initial, extra
+) -> None:
+    widget = widget_type()
+    for value in initial:
+        widget._add_row(value)
+    widget._table.item(1, widget._KEY_COLUMN).setText("")
+
+    assert widget._table.cellWidget(1, widget._REMOVE_COLUMN).accessibleName() == "Remove row 2"
+    assert (
+        widget._table.cellWidget(1, widget._CONFIGURE_COLUMN).accessibleName() == "Configure row 2"
+    )
+
+    # Adding a new valid value re-sorts the blank row to the end (row 4).
+    widget._add_row(extra)
+
+    assert widget._table.item(3, widget._KEY_COLUMN).text() == ""
+    assert widget._table.cellWidget(3, widget._REMOVE_COLUMN).accessibleName() == "Remove row 4"
+    assert (
+        widget._table.cellWidget(3, widget._CONFIGURE_COLUMN).accessibleName() == "Configure row 4"
+    )
+
+    # Removing the first row shifts the blank row up to row 3.
+    widget.remove_keys([initial[0]])
+
+    assert widget._table.item(2, widget._KEY_COLUMN).text() == ""
+    assert widget._table.cellWidget(2, widget._REMOVE_COLUMN).accessibleName() == "Remove row 3"
+    assert (
+        widget._table.cellWidget(2, widget._CONFIGURE_COLUMN).accessibleName() == "Configure row 3"
+    )
+
+
 def test_convergence_widget_disabled_symmetry_reopens_unchecked(qapp) -> None:
     widget = CutoffConvergenceWidget()
     dialog = ParameterDialog(

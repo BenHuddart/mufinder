@@ -191,31 +191,42 @@ class CompletedRowEditsController(WorkflowJobController):
         candidate = self.candidate_by_key(key)
         if candidate is None:
             return ""
-        ((label, charge),) = self._sites_and_charges([candidate])
-        return f"{label}, {charge}" if charge else label
+        ((_row_index, label, charge),) = self._sites_and_charges([candidate])
+        cleaned = label.strip()
+        if not cleaned:
+            return ""
+        return f"{cleaned}, {charge}" if charge else cleaned
 
     def site_names(self, candidates: Sequence[QuantumSourceCandidate]) -> list[str]:
         """Return how a list names each of ``candidates``' rows: its site, then its charge state.
 
         ``'siteA' (positive muon)``, as the Site and Charge columns give it, so one
         site's two charge states read apart; the site, a name the user can
-        choose, is in single quotes.
+        choose, is in single quotes, and a blank site name falls back to its
+        1-based place in the table (``row 2 (positive muon)``).
         """
 
-        return [
-            f"'{label}' ({charge})" if charge else f"'{label}'"
-            for label, charge in self._sites_and_charges(candidates)
-        ]
+        names: list[str] = []
+        for row_index, label, charge in self._sites_and_charges(candidates):
+            name = workflow_table_utils.row_display_name(label, row_index, quoted=True)
+            names.append(f"{name} ({charge})" if charge else name)
+        return names
 
     def _sites_and_charges(
         self, candidates: Sequence[QuantumSourceCandidate]
-    ) -> list[tuple[str, str]]:
-        """Return each candidate's site name in :attr:`site_scope` and its charge-state label."""
+    ) -> list[tuple[int, str, str]]:
+        """Return each candidate's table index, site name in :attr:`site_scope` and charge-state label."""
 
-        scope = downstream_site_scope(self._context.document(), self.site_scope, self.candidates())
+        all_candidates = self.candidates()
+        row_by_key = {candidate.key: index for index, candidate in enumerate(all_candidates)}
+        scope = downstream_site_scope(self._context.document(), self.site_scope, all_candidates)
         return [
-            (scope.site_name(candidate), charge_state_label_for_job(candidate.job))
-            for candidate in candidates
+            (
+                row_by_key.get(candidate.key, index),
+                scope.site_name(candidate),
+                charge_state_label_for_job(candidate.job),
+            )
+            for index, candidate in enumerate(candidates)
         ]
 
     def dialog_parent(self) -> object:

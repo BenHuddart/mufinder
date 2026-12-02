@@ -23,6 +23,7 @@ from mufinder.app.workflow_parameters import (
     mixed_parameter_names,
     shared_parameter_values,
 )
+from mufinder.app.workflow_table_utils import row_display_name
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.domain.text import plural
 from mufinder.science.energy_barriers import NebFarmDistribution, neb_farm_distribution
@@ -51,9 +52,10 @@ def included_rows_text(noun: str, names: Sequence[str], *, every: bool = False) 
 
     if not names:
         return ""
-    named = len(names) if every else INCLUDED_ROWS_NAMED
-    shown = ", ".join(names[:named])
-    hidden = len(names) - named
+    resolved = [row_display_name(name, index) for index, name in enumerate(names)]
+    named = len(resolved) if every else INCLUDED_ROWS_NAMED
+    shown = ", ".join(resolved[:named])
+    hidden = len(resolved) - named
     return f"Included {noun}: {shown}" + (f" and\u00a0{hidden}\u00a0more" if hidden > 0 else "")
 
 

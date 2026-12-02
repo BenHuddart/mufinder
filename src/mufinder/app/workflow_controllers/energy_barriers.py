@@ -1576,11 +1576,12 @@ def _hop_heading(
     and one with neither ``Unnamed path``, without quotes.
     """
 
-    if hop_name is None:
+    cleaned = "" if hop_name is None else hop_name.strip()
+    if not cleaned:
         names = energy_barrier_source_site_labels(document, candidate.source)
         hop_name = f"'{names[0]} → {names[1]}'" if names is not None else "Unnamed path"
     else:
-        hop_name = f"'{hop_name}'"
+        hop_name = f"'{cleaned}'"
     length_ang = float_from_source(candidate.source, "path_length_ang")
     # The length as the table's Length column gives it.
     return hop_name if length_ang is None else f"{hop_name} · {length_ang:.4g} Å"

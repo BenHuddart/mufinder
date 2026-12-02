@@ -310,8 +310,9 @@ defined by two of these modules, and a pinned count may only fall.
        contents (``table_natural_width`` still counts it at its contents), ``fit_table_height_to_rows`` for a table
        made with ``prefer_maximum_height`` that is as tall as its rows;
        ``accessible_name`` names a
-       table and ``name_row_control`` names a row's own controls after the
-       row), the shared row menu on a right-click, the Menu key and
+       table, ``blank_row_name`` and ``row_display_name`` name a row with no
+       label ``row N`` (1-based), and ``name_row_control`` names a row's own
+       controls after the row), the shared row menu on a right-click, the Menu key and
        Shift+F10 (``standard_row_actions``, ``bind_row_context_menu``,
        ``KeyboardRowMenu``; ``asks_for_context_menu`` is the one test of a
        keyboard menu request, ``KEYBOARD_MENU_ECHO`` the one rule for a key
@@ -1559,7 +1560,10 @@ controllers treat every workflow alike:
   ``RowTableWidget`` names its tables after the table group). Every control in
   a table row says which row it acts on through ``name_row_control``
   (``Remove <label>``, ``Configure <label>``, ``Supercell for <label>``) and is
-  renamed with its row; a source row is named by its first cell
+  renamed when rows are added, removed, reordered or edited; a row whose label
+  is blank is named ``row N`` (1-based, through ``blank_row_name`` /
+  ``row_display_name``, with its charge state on Muon Relaxations, matching the
+  parameter dialog's row line); a source row is named by its first cell
   (``source_row_label``). A parameter editor is named after its keyword. The
   accessible-name census in :doc:`/quality_and_automation` enforces it.
 

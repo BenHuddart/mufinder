@@ -508,16 +508,46 @@ def fill_with_last_column(table: QTableWidget, content_width: int) -> None:
     table.setColumnWidth(last, max(int(content_width), spare))
 
 
-def name_row_control(control: QWidget | None, action: str, row_label: str) -> None:
+def blank_row_name(row: int) -> str:
+    """Return the 1-based placeholder name for a row with no label (``row N``)."""
+
+    return f"row {int(row) + 1}"
+
+
+def row_display_name(label: str, row: int, *, quoted: bool = False) -> str:
+    """Return ``label`` (in single quotes when ``quoted``), or ``row N`` when blank.
+
+    A user-chosen label goes in single quotes in dialogs and messages; the
+    ``row N`` placeholder is never quoted.
+    """
+
+    cleaned = label.strip()
+    if not cleaned:
+        return blank_row_name(row)
+    return f"'{cleaned}'" if quoted else cleaned
+
+
+def name_row_control(
+    control: QWidget | None,
+    action: str,
+    row_label: str,
+    *,
+    row: int | None = None,
+) -> None:
     """Name a control in a table row ``"<action> <row label>"`` for screen readers.
 
     Every row has its own Remove, Configure and similar controls, so the name
     says which row each one acts on (``Remove mu1``, ``Supercell for mu1``).
-    Call it again when the row's label changes.
+    When ``row_label`` is blank and ``row`` (0-based) is given, the row is
+    named ``row N`` (1-based: ``Remove row 2``). Call it again when the row's
+    label or position changes.
     """
 
     if control is not None:
-        control.setAccessibleName(" ".join(part for part in (action, row_label.strip()) if part))
+        target = row_display_name(row_label, row) if row is not None else row_label.strip()
+        name = " ".join(part for part in (action, target) if part)
+        if control.accessibleName() != name:
+            control.setAccessibleName(name)
 
 
 def set_workflow_table_item(table: QTableWidget, row: int, column: int, text: str) -> None:

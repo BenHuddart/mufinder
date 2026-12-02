@@ -70,6 +70,7 @@ from mufinder.app.workflow_table_utils import (
     KEYBOARD_MENU_ECHO,
     SelectionFeedback,
     asks_for_context_menu,
+    name_row_control,
     partial_count_suffix,
     run_blocked_reason_for_rows,
     select_only_row,
@@ -584,9 +585,9 @@ class JobDashboard(QWidget):
             self.CORES_COLUMN,
             QTableWidgetItem("" if job.num_processes is None else str(job.num_processes)),
         )
-        self.table.setCellWidget(row, self.ACTION_COLUMN, self._make_action_cell(job))
+        self.table.setCellWidget(row, self.ACTION_COLUMN, self._make_action_cell(job, row=row))
 
-    def _make_action_cell(self, job: Job) -> RowControlsCell:
+    def _make_action_cell(self, job: Job, *, row: int) -> RowControlsCell:
         """Build a row's three action slots (see :meth:`slot_actions`)."""
 
         buttons: list[RowSlotButton] = []
@@ -609,10 +610,10 @@ class JobDashboard(QWidget):
             )
             buttons.append(button)
         cell = RowControlsCell(*buttons)
-        self._apply_slot_actions(cell, job)
+        self._apply_slot_actions(cell, job, row=row)
         return cell
 
-    def _apply_slot_actions(self, cell: RowControlsCell, job: Job) -> None:
+    def _apply_slot_actions(self, cell: RowControlsCell, job: Job, *, row: int) -> None:
         """Show in each of a row's slots the action ``job``'s state calls for, or nothing.
 
         ``Resubmit…`` follows the context menu's rule for ``job`` alone
@@ -627,9 +628,7 @@ class JobDashboard(QWidget):
                 text = "" if kind == "dismiss" else ACTION_TEXTS[kind]
                 if button.text() != text:
                     button.setText(text)
-                name = f"{ACTION_TEXTS[kind].rstrip('…')} {job.label}"
-                if button.accessibleName() != name:
-                    button.setAccessibleName(name)
+                name_row_control(button, ACTION_TEXTS[kind].rstrip("…"), job.label, row=row)
             if kind in {"cancel", "resubmit"}:
                 applies = kind == "cancel" or self.action_applies(kind, job)
                 reason = "" if applies else self.resubmit_blocked_reason([job])
@@ -682,7 +681,7 @@ class JobDashboard(QWidget):
         }
         action_cell = table.cellWidget(row, self.ACTION_COLUMN)
         if action_cell is not None:
-            self._apply_slot_actions(action_cell, job)
+            self._apply_slot_actions(action_cell, job, row=row)
         return changed
 
     def _apply_label_cell(self, item: QTableWidgetItem, job: Job, *, now) -> None:

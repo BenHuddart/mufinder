@@ -782,6 +782,27 @@ def test_configure_dialog_tells_a_site_s_two_charge_states_apart(tmp_path: Path)
     )
 
 
+def test_configure_dialog_names_a_blank_source_by_its_table_place(tmp_path: Path) -> None:
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    blank = add_relaxed_muon_site(document, label="", species=("Fe", "Fe", "H:mu"))
+    candidate = controller.candidate_by_key(str(blank.id))
+    assert candidate is not None
+    candidate.site.label = ""
+    candidate.job.label = ""
+    candidate.structure.label = ""
+
+    ordered = controller.candidates()
+    blank_place = next(index for index, item in enumerate(ordered) if item.key == str(blank.id)) + 1
+
+    request = controller.configure_request([key, str(blank.id)])
+
+    assert request is not None
+    assert request.intro_text.startswith(
+        f"Included sources: 'siteA' (positive muon), row {blank_place} (positive muon)\n"
+    )
+    assert controller.site_title(str(blank.id)) == ""
+
+
 def test_configure_dialog_for_many_sources_lists_them_all_in_its_tooltip(
     tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
