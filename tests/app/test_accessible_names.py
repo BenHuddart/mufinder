@@ -18,7 +18,8 @@ The Job Dashboard is counted like a page, with one job listed: the tray's
 header strip and its jobs table.
 
 The same count runs on every parameter dialog a workflow opens, and each must
-have no unnamed control.
+have no unnamed control; each parameter row's Reset and Info buttons have
+names of their own, which say the row's keyword.
 """
 
 from __future__ import annotations
@@ -360,6 +361,20 @@ def test_every_parameter_dialog_names_every_control(main_window, qapp, name) -> 
     qapp.processEvents()
     try:
         assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+        # Every row has a Reset and an Info button; each name says which keyword it acts on.
+        row_buttons = [
+            widget.accessibleName()
+            for widget in counted_controls(dialog)
+            if isinstance(widget, QPushButton) and widget.text() in {"Reset", "Info"}
+        ]
+        resets = sorted(
+            name.removeprefix("Reset ") for name in row_buttons if name.startswith("Reset ")
+        )
+        infos = sorted(
+            name.removeprefix("Info on ") for name in row_buttons if name.startswith("Info on ")
+        )
+        assert resets and resets == infos and len(row_buttons) == 2 * len(resets), row_buttons
+        assert len(set(row_buttons)) == len(row_buttons), row_buttons
         assert dialog._task_display.accessibleName() == "Task"
         assert dialog._search_input.accessibleName() == "Search"
         if isinstance(dialog, (QuantumCorrectionsConfigDialog, NudgedElasticBandConfigDialog)):

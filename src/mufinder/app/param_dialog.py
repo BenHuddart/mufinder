@@ -1077,7 +1077,9 @@ class ParameterDialog(QDialog):
 
             self._table_layout.addWidget(value_widget, row_index, 1)
 
+            # Every row has its own Reset, Info and Remove, so each name says which row.
             reset_button = QPushButton("Reset", self._table_widget)
+            reset_button.setAccessibleName(f"Reset {label_text}")
             reset_button.setMaximumWidth(scaled_to_text(58))
             reset_button.setEnabled(
                 self._is_name_editable(name) and not locked and editor is not None
@@ -1089,6 +1091,7 @@ class ParameterDialog(QDialog):
             self._table_layout.addWidget(reset_button, row_index, 2)
 
             info_button = QPushButton("Info", self._table_widget)
+            info_button.setAccessibleName(f"Info on {label_text}")
             info_button.setMaximumWidth(scaled_to_text(52))
             info_button.clicked.connect(
                 lambda _checked=False, row_spec=spec: self._show_help(row_spec)

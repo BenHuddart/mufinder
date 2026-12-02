@@ -10,6 +10,7 @@ import pytest
 from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QComboBox,
     QDialog,
@@ -373,6 +374,41 @@ def test_parameter_dialog_includes_reset_button_per_visible_parameter(qapp) -> N
     ]
 
     assert len(reset_buttons) == len(dialog._rows)
+
+
+def test_each_rows_reset_and_info_buttons_are_named_after_its_keyword(qapp) -> None:
+    specs = [
+        replace(spec, label="Exchange-Correlation Functional")
+        if spec.name == "xc_functional"
+        else spec
+        for spec in _dialog_specs()
+    ]
+    dialog = ParameterDialog(specs=specs, workflow_stage="convergence_kpoint")
+    # Adding a parameter rebuilds every row; the names are given again.
+    dialog.set_advanced_names({"basis_precision", "cut_off_energy"})
+
+    dialog.show()
+    QApplication.processEvents()
+
+    shown = [
+        button.accessibleName()
+        for button in dialog.findChildren(QAbstractButton)
+        if button.isVisible() and button.text() in {"Reset", "Info", "x"}
+    ]
+    resets = sorted(name.removeprefix("Reset ") for name in shown if name.startswith("Reset "))
+    infos = sorted(name.removeprefix("Info on ") for name in shown if name.startswith("Info on "))
+
+    # One Reset and one Info for every row, each named after the keyword its row shows.
+    assert resets == infos
+    assert "Exchange-Correlation Functional" in resets
+    shown_labels = {label.text() for label in dialog.findChildren(QLabel) if label.isVisible()}
+    assert set(resets) <= shown_labels
+    # A keyword with no label of its own is named as its row shows it; an added one can go.
+    assert {"Reset BASIS_PRECISION", "Info on BASIS_PRECISION", "Remove BASIS_PRECISION"} <= set(
+        shown
+    )
+    assert len(set(shown)) == len(shown), shown
+    dialog.close()
 
 
 def test_parameter_dialog_reset_restores_parameter_default(qapp) -> None:

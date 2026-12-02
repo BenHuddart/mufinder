@@ -238,7 +238,8 @@ dialogs, but the same count runs on every parameter dialog a workflow opens,
 which must have no unnamed control: the shared dialog of the row workflows
 and each workflow's own subclass. Their read-only ``Task`` field, search box
 and the ``Farms`` spin box of Quantum Corrections and Energy Barriers are
-named after their visible labels.
+named after their visible labels, and each parameter row's ``Reset`` and
+``Info`` buttons have names of their own, which say the row's keyword.
 
 Job-table and parameter-dialog baselines
 ----------------------------------------
