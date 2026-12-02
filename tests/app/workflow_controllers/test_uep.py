@@ -750,7 +750,7 @@ def test_a_removed_uep_row_asks_about_its_files_and_takes_its_job(tmp_path: Path
     assert not (root / "uep_row_1").exists()
     assert view.dropped == [["row_1"]]
     assert [row["label"] for row in document.ui_state["uep_form"]["rows"]] == ["row_2"]
-    assert window.cleanup_reports == ["Removed 1 UEP source job"]
+    assert window.cleanup_reports == ["Removed 1 UEP row"]
     assert window.window_refreshes == ["jobs_table"]
     assert persisted == ["UEP rows were removed, but autosave failed."]
     # The Generation page lists the searches of the jobs that are left.
@@ -771,7 +771,7 @@ def test_a_removed_running_uep_row_cancels_its_job_first(tmp_path: Path) -> None
     assert all(job.id not in document.jobs for job in jobs.values())
     assert not (root / "uep_row_1").exists() and not (root / "uep_row_2").exists()
     assert view.dropped == [["row_1", "row_2"]]
-    assert window.cleanup_reports == ["Removed 2 UEP source jobs"]
+    assert window.cleanup_reports == ["Removed 2 UEP rows"]
 
 
 def test_cancel_at_a_uep_file_question_leaves_everything(tmp_path: Path) -> None:

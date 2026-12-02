@@ -120,7 +120,7 @@ class UepController(LabelledRowController):
     planned_calc_type = "castep_uep_source"
     form_state_key = "uep_form"
     row_noun = "row"
-    removed_entry_noun = ("UEP source job", "UEP source jobs")
+    removed_entry_noun = ("UEP row", "UEP rows")
     removal_autosave_failure = "UEP rows were removed, but autosave failed."
     no_ready_message = "Only configured UEP source rows that are ready, failed, stopped or cancelled can be submitted."
 

@@ -70,7 +70,7 @@ class LabelledRowController(WorkflowJobController):
         folder ``job_dir`` is in.
         """
 
-        for definition in self.definitions():
+        for definition in self.row_definitions():
             mapping = definition.parameters.get(self.mapping_name, {})
             if not isinstance(mapping, dict) or str(job.id) not in {
                 str(value) for value in mapping.values()

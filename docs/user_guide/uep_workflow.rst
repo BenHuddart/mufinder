@@ -122,7 +122,7 @@ The job's batch search goes with it: ``Muon Sites -> Generation`` and
 closes if it is open. Sites already generated from the search stay, and so does
 the search's ``UEP minima found`` entry in the :doc:`/user_guide/journal`, which
 records what was found. The status
-bar counts the source jobs removed and the folders deleted or moved, and when
+bar counts the rows removed and the folders deleted or moved, and when
 the saved project held the rows MuFinder saves it again straight away.
 
 The analysis window

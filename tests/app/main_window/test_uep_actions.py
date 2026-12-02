@@ -78,7 +78,7 @@ def test_removing_uep_rows_cancels_the_running_job_and_removes_both_jobs(
     assert all(folder.is_dir() for folder in archived)
     assert scene.view.collect_state()["rows"] == []
     assert scene.document.ui_state["uep_form"]["rows"] == []
-    assert status_message(scene) == "Removed 2 UEP source jobs; moved 2 folders"
+    assert status_message(scene) == "Removed 2 UEP rows; moved 2 folders"
 
 
 def test_materialize_uep_rewrites_defined_job_inputs_when_project_defaults_change(
