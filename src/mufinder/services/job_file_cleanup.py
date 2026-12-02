@@ -386,7 +386,7 @@ class JobFileCleanup:
         *,
         choose_disposition: Callable[[JobCleanupItem], FileDisposition | None],
         stop_on_error: bool,
-        before_going: Callable[[JobCleanupItem], None] | None = None,
+        before_going: Callable[[list[JobCleanupItem]], None] | None = None,
         check_first: Callable[[JobCleanupItem], bool] | None = None,
     ) -> JobCleanupOutcome:
         """Clean each item of ``plan`` and return what happened.
@@ -412,17 +412,23 @@ class JobFileCleanup:
         jobs of other items in ``plan`` do not count unless they are refused,
         since the rest go together. Every other item's job records are deleted.
 
-        ``before_going`` is called once for each item that is going ahead, once
-        every question is answered and before that item's files or job records
-        change, so a caller can stop a still-running job only once its removal is
-        certain. Each item answered for which ``check_first`` is true (one
-        whose ``before_going`` stops a job) has its folder checked with
-        :meth:`file_update_error` once every question is answered and before
-        any item changes: one that fails is reported with that error and keeps
-        its files and records, and so does every other item with its ``key``
-        (another folder of its row), unreported. A file operation that fails
-        anyway (a file another program holds, or an item not checked) leaves
-        the item, and what ``before_going`` did, in place.
+        ``before_going`` is given each item going ahead once, before that
+        item's files or job records change, so a caller can stop a
+        still-running job only once its removal is certain. Each item answered
+        for which ``check_first`` is true (one whose ``before_going`` stops a
+        job) has its folder checked with :meth:`file_update_error` once every
+        question is answered and before any item changes: one that fails is
+        reported with that error and keeps its files and records, and so does
+        every other item with its ``key`` (another folder of its row),
+        unreported. Then ``before_going`` is given every item that goes ahead
+        as things stand, in one call, before any item changes: with nothing
+        between their calls, a job it stops cannot free a place for another
+        job it is about to stop. An item whose folder stays where it is
+        (another job uses it, or it is not the item's own) goes ahead only as
+        the plan runs, and is given to it alone, just before its records go.
+        An item that stays for a reason found only then (a file operation that
+        fails anyway, such as a file another program holds, or files that
+        appeared) keeps what ``before_going`` did.
         """
 
         ordered = _overlapping_folders_together(plan)
@@ -443,12 +449,13 @@ class JobFileCleanup:
             for job_id in ({job.id for job in item.jobs} | item.releases)
         }
         bound = self._bound_job_ids()
-        gone_ahead: list[JobCleanupItem] = []
+        gone_ahead: set[int] = set()
 
-        def go_ahead(item: JobCleanupItem) -> None:
-            if before_going is not None and not any(item is done for done in gone_ahead):
-                gone_ahead.append(item)
-                before_going(item)
+        def go_ahead(*items: JobCleanupItem) -> None:
+            fresh = [item for item in items if id(item) not in gone_ahead]
+            gone_ahead.update(id(item) for item in fresh)
+            if before_going is not None and fresh:
+                before_going(fresh)
 
         def outcome(*, cancelled: bool = False) -> JobCleanupOutcome:
             return JobCleanupOutcome(
@@ -483,6 +490,25 @@ class JobFileCleanup:
                 refused_by_check[id(item)] = error
                 if item.key is not None and item.key not in held_keys:
                     held_keys.append(item.key)
+
+        # Every item that goes ahead as things stand, together, before anything changes.
+        going: list[JobCleanupItem] = []
+        for item in ordered:
+            if item.refusal is not None or id(item) in refused_by_check:
+                if stop_on_error:
+                    break
+            elif item.key is not None and item.key in held_keys:
+                continue
+            elif (
+                item.directory is None
+                or id(item) in answers
+                or not self.directory_on_disk(item.directory)
+            ):
+                going.append(item)
+            elif stop_on_error:
+                # Kept or refused only once the plan runs: the plan may stop there.
+                break
+        go_ahead(*going)
 
         for item in ordered:
             if item.refusal is not None:

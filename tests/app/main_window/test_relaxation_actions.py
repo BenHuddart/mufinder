@@ -8,15 +8,17 @@ from datetime import UTC, datetime, timedelta
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, Qt, QTimer
 import pytest
 
 import mufinder.app.main_window as main_window_module
 from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 import mufinder.services.job_artifacts as job_artifacts_module
+import mufinder.services.local_runner as local_runner_module
 from mufinder.app.workflow_controllers.base import output_predates_run
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.app.main_window import MainWindow
@@ -30,6 +32,7 @@ from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, ComparisonTable, Job, Result, Structure
 from mufinder.science.supercell_matching import normalize_for_comparison
 from mufinder.services.job_file_cleanup import JobFileCleanup
+from mufinder.services.local_runner import LocalJobRunner
 from mufinder.services.project_service import ProjectService
 from mufinder.services.project_summary import pristine_relaxation_complete
 
@@ -1488,6 +1491,103 @@ def test_a_pristine_row_whose_files_fail_after_its_job_was_cancelled_shows_the_j
     assert job_dir.exists()
     assert [state["label"] for state in view.collect_state()["rows"]] == ["row_1"]
     assert window._pristine_relaxation_controller.build_states()["row_1"].status == "cancelled"
+    window.close()
+
+
+class _ExitsWhenKilled:
+    """A local CASTEP process: ``kill`` ends it at the event loop's next turn, as a real one."""
+
+    def __init__(self, runner: LocalJobRunner, job_id: UUID, kills: list[UUID]) -> None:
+        self._runner = runner
+        self._job_id = job_id
+        self._kills = kills
+
+    def kill(self) -> None:
+        self._kills.append(self._job_id)
+        # QProcess reports the exit through its finished signal, from the event loop.
+        QTimer.singleShot(0, lambda: self._runner._on_process_finished(self._job_id, 9))
+
+    def deleteLater(self) -> None:
+        return
+
+
+def test_removing_running_and_queued_rows_together_starts_none_of_their_jobs(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Issue 111: one local slot, row_1's job running, row_2's and row_3's queued.
+    # Removing row_1 and row_2 frees the slot while their folders are deleted.
+    window = main_window
+    service, doc, host = open_project_with_host(window, tmp_path)
+    window._jobs.check_timer.stop()
+    labels = ("row_1", "row_2", "row_3")
+    definition = pristine_sync_definition(service, doc, host, rows=labels)
+    doc.ui_state[window._ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY] = str(definition.id)
+    runner = window._local_runner
+    runner.max_concurrent = 1
+    launched: list[UUID] = []
+    kills: list[UUID] = []
+
+    def _launch(request) -> None:
+        launched.append(request.job_id)
+        runner._active[request.job_id] = local_runner_module._ActiveJob(
+            request=request, process=_ExitsWhenKilled(runner, request.job_id, kills)
+        )
+
+    monkeypatch.setattr(runner, "_launch_process", _launch)
+    jobs: dict[str, Job] = {}
+    for label in labels:
+        job = service.add_job(
+            doc,
+            label=f"pristine_relax_{label}",
+            workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+            calc_type="castep_pristine_relaxation",
+        )
+        job.status = JobStatus.ACTIVE
+        job.activity = JobActivity.RUNNING if label == "row_1" else JobActivity.QUEUED
+        job_dir = doc.project_root / "files" / "pristine_relaxation" / job.label
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / f"{job.label}.cell").write_text("cell", encoding="utf-8")
+        runner.submit(
+            job_id=job.id,
+            job_dir=job_dir,
+            seed_name=job.label,
+            castep_executable="castep",
+            mpirun_path="",
+            num_cores=1,
+        )
+        jobs[label] = job
+    definition.parameters["job_ids_by_label"] = {label: str(jobs[label].id) for label in labels}
+    window._pristine_relaxation_view.set_form_state(
+        {"name_prefix": "pristine_relax", "rows": [{"label": label} for label in labels]}
+    )
+    window._pristine_relaxation_controller.refresh_view()
+    assert launched == [jobs["row_1"].id]
+    assert runner.pending_job_ids() == {jobs["row_2"].id, jobs["row_3"].id}
+    monkeypatch.setattr(
+        window._jobs, "prompt_job_file_disposition", lambda **_question: "delete_all"
+    )
+    cancelled: list[UUID] = []
+    runner.job_cancelled.connect(cancelled.append)
+
+    def _slow_file_op(_parent, op, **_kwargs):
+        # A file operation slow enough to keep the event loop turning while it works.
+        QCoreApplication.processEvents()
+        return op()
+
+    monkeypatch.setattr(main_window_module, "run_blocking_call", _slow_file_op)
+
+    window._pristine_relaxation_controller.remove_keys(["row_1", "row_2"])
+    QCoreApplication.processEvents()
+
+    row_of = {job.id: label for label, job in jobs.items()}
+    # Neither removed job started; the unrelated row_3 took the freed slot.
+    assert [row_of[job_id] for job_id in launched] == ["row_1", "row_3"]
+    assert sorted(row_of[job_id] for job_id in cancelled) == ["row_1", "row_2"]
+    assert [row_of[job_id] for job_id in kills] == ["row_1"]
+    assert jobs["row_1"].id not in doc.jobs
+    assert jobs["row_2"].id not in doc.jobs
+    assert jobs["row_3"].id in doc.jobs
+    assert runner.pending_job_ids() == frozenset()
     window.close()
 
 
