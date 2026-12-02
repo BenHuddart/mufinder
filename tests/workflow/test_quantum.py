@@ -197,6 +197,98 @@ def test_expand_quantum_phonon_jobs_writes_gamma_phonon_inputs() -> None:
     assert "CHARGE : 1" in param_text
 
 
+@pytest.mark.parametrize(
+    ("num_farms", "override_name", "expected_line"),
+    [
+        (4, "num_farms", "NUM_FARMS : 4"),
+        (1, "num_farms", None),
+        (4, "NUM_FARMS", "NUM_FARMS : 4"),
+        (1, "NUM_FARMS", None),
+    ],
+    ids=["farmed-lower", "single-lower", "farmed-upper", "single-upper"],
+)
+def test_expand_quantum_phonon_jobs_ignores_num_farms_in_param_overrides(
+    num_farms: int, override_name: str, expected_line: str | None
+) -> None:
+    overrides = ParamTemplate(
+        keywords=(
+            KeywordAssignment(override_name, 7),
+            KeywordAssignment("max_scf_cycles", 120),
+        )
+    )
+    jobs = expand_quantum_phonon_jobs(
+        jobs=(
+            QuantumPhononJobConfig(
+                source=_source(), num_farms=num_farms, param_overrides=overrides
+            ),
+        ),
+        name_prefix="quantum_phonon",
+    )
+
+    param_text = write_param(jobs[0].param_file)
+    assert "MAX_SCF_CYCLES : 120" in param_text
+    assert "NUM_FARMS : 7" not in param_text
+    if expected_line is None:
+        assert "NUM_FARMS" not in param_text
+    else:
+        assert param_text.count("NUM_FARMS") == 1
+        assert expected_line in param_text
+    assert jobs[0].provenance["num_farms"] == num_farms
+
+
+@pytest.mark.parametrize(
+    "layer_name",
+    ["global_defaults", "workflow_defaults", "structure_defaults", "user_overrides"],
+)
+@pytest.mark.parametrize(
+    ("num_farms", "expected_line"),
+    [(1, None), (4, "NUM_FARMS : 4")],
+    ids=["single-farm", "farmed"],
+)
+def test_expand_quantum_phonon_jobs_ignores_num_farms_in_template_layers(
+    layer_name: str, num_farms: int, expected_line: str | None
+) -> None:
+    from mufinder.workflow.types import InputTemplate
+
+    layer = InputTemplate(
+        param=ParamTemplate(
+            keywords=(
+                KeywordAssignment("NUM_FARMS", 7),
+                KeywordAssignment("max_scf_cycles", 120),
+            )
+        )
+    )
+    jobs = expand_quantum_phonon_jobs(
+        jobs=(
+            QuantumPhononJobConfig(
+                source=QuantumPhononSource(
+                    label="site1",
+                    structure=structure_to_spec(_relaxed_muon_structure()),
+                    source_site_id=_SITE_ID,
+                    source_relaxation_run_id=_RUN_ID,
+                    source_relaxation_job_id=_JOB_ID,
+                    charge_state="positive_muon",
+                    total_energy_eV=-10.0,
+                    provenance={"num_farms": 7},
+                ),
+                num_farms=num_farms,
+            ),
+        ),
+        name_prefix="quantum_phonon",
+        **{layer_name: layer},
+    )
+
+    param_text = write_param(jobs[0].param_file)
+    assert "MAX_SCF_CYCLES : 120" in param_text
+    assert "NUM_FARMS : 7" not in param_text
+    if expected_line is None:
+        assert "NUM_FARMS" not in param_text
+    else:
+        assert param_text.count("NUM_FARMS") == 1
+        assert expected_line in param_text
+    assert jobs[0].provenance["num_farms"] == num_farms
+
+
 def test_expand_quantum_phonon_jobs_merges_cell_and_param_overrides() -> None:
     jobs = expand_quantum_phonon_jobs(
         jobs=(

@@ -297,7 +297,7 @@ choice: every row runs finite displacement (see `CASTEP phonon methods`_).
 Further CASTEP parameters supported for this workflow (for example
 ``NONSCF_EIGENVALUE_TOL``) can be added with ``Add Parameter``, which lists
 them by group and searches their names, CASTEP keywords, descriptions and
-groups; ``PHONON_METHOD`` is not among them.
+groups; ``PHONON_METHOD`` and ``NUM_FARMS`` are not among them.
 
 **Rows configured by an older version.** A row an older version configured
 for ``DFPT`` or ``LINEARRESPONSE`` still loads. Submitting it writes

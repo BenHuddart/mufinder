@@ -534,6 +534,7 @@ def test_source_row_parameter_values_layers_the_row_over_its_source() -> None:
                 "max_scf_cycles": 80,
                 "xc_functional": "PBE0",
                 "phonon_method": "DFPT",
+                "NUM_FARMS": 7,
             }
         },
     )
@@ -543,7 +544,7 @@ def test_source_row_parameter_values_layers_the_row_over_its_source() -> None:
         definition,
         "site",
         inherited,
-        dropped=("task", "phonon_method"),
+        dropped=("task", "phonon_method", "num_farms"),
         defaults={"elec_energy_tol": 1e-9, "spin_polarized": False},
     )
 

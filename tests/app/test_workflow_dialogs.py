@@ -690,3 +690,48 @@ def test_quantum_dialog_reports_an_edited_farm_count_even_back_at_its_first_valu
     assert dialog.num_farms_edited() is True
     assert dialog.num_farms() == 1
     dialog.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("dialog_cls", "workflow_stage"),
+    [
+        pytest.param(QuantumCorrectionsConfigDialog, "quantum_corrections", id="quantum"),
+        pytest.param(NudgedElasticBandConfigDialog, "energy_barriers", id="neb"),
+    ],
+)
+@pytest.mark.parametrize("advanced_names", [None, ("num_farms",)], ids=["values-only", "advanced"])
+def test_farm_dialogs_block_stray_num_farms_keyword_row(
+    qapp, dialog_cls, workflow_stage: str, advanced_names: tuple[str, ...] | None
+) -> None:
+    specs = [
+        *_quantum_specs(),
+        KeywordSpec(
+            name="num_farms",
+            file="param",
+            kind="scalar",
+            value_type="int",
+            widget_hint="spinbox",
+            category="parallel",
+            label="Num Farms",
+            advanced_workflows=(workflow_stage,),
+            user_visible=True,
+        ),
+    ]
+    dialog = dialog_cls(
+        specs=specs,
+        num_farms=3,
+        values={"num_farms": 7},
+        advanced_names=advanced_names,
+        mixed_names=("num_farms",),
+    )
+    try:
+        assert "num_farms" not in dialog.collect_values()
+        assert "num_farms" not in dialog.advanced_names()
+        assert "num_farms" not in dialog.untouched_mixed_names()
+        assert dialog.num_farms() == 3
+        labels = [label.text() for label in dialog.findChildren(QLabel)]
+        assert "Farms" in labels
+        assert "Num Farms" not in labels
+    finally:
+        dialog.close()
+        dialog.deleteLater()

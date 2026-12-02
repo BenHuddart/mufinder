@@ -378,6 +378,7 @@ class ParameterDialog(QDialog):
         intro_full_text: str | None = None,
         read_only: bool = False,
         editable_names: Iterable[str] | None = None,
+        blocked_names: Iterable[str] = (),
         species_options: Sequence[str] = (),
         values: dict[str, Any] | None = None,
         preferred_exclusive: str | None = None,
@@ -412,6 +413,9 @@ class ParameterDialog(QDialog):
             None
             if editable_names is None
             else {str(name).strip() for name in editable_names if str(name).strip()}
+        )
+        self._extra_blocked_names = frozenset(
+            str(name).strip().lower() for name in blocked_names if str(name).strip()
         )
         self._species_options = tuple(species_options)
         self._task_spec: KeywordSpec | None = None
@@ -587,7 +591,7 @@ class ParameterDialog(QDialog):
                     self._task_editor.set_value(value)
                     self._task = str(self._task_editor.value()).strip().upper()
                 continue
-            if name not in self._specs_by_name:
+            if name not in self._specs_by_name or name in self._extra_blocked_names:
                 continue
             self._values[name] = value
             if self._is_advanced_name(name):
@@ -609,7 +613,11 @@ class ParameterDialog(QDialog):
         marker, and its value is then collected and applies to every row.
         """
 
-        self._mixed_names = {str(name) for name in names if str(name) in self._specs_by_name}
+        self._mixed_names = {
+            str(name)
+            for name in names
+            if str(name) in self._specs_by_name and str(name) not in self._extra_blocked_names
+        }
         self._mixed_notice.setVisible(bool(self._mixed_names))
         self._rebuild_rows()
 
@@ -664,7 +672,11 @@ class ParameterDialog(QDialog):
         as a whole is left as it is on each row.
         """
 
-        return {name for name in self._specs_by_name if self._is_untouched_mixed(name)}
+        return {
+            name
+            for name in self._specs_by_name
+            if name not in self._extra_blocked_names and self._is_untouched_mixed(name)
+        }
 
     def _exclusive_partners(self, name: str) -> set[str]:
         """Return the parameters that cannot be set together with ``name``."""
@@ -825,7 +837,7 @@ class ParameterDialog(QDialog):
             )
         }
 
-        blocked = set()
+        blocked = set(self._extra_blocked_names)
         for name, spec in self._specs_by_name.items():
             if name in locked_names:
                 continue

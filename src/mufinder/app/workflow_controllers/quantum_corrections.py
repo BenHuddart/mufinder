@@ -170,9 +170,11 @@ from mufinder.app.workflow_submission import (
 )
 
 _CONFIG_KEYWORD_NAMES = workflow_basic_parameter_names()
-#: ``PHONON_METHOD`` is fixed at finite displacement, so the Configure dialog
-#: neither shows it nor offers it under ``Add Parameter``.
-_EXCLUDED_KEYWORD_NAMES = ("task", "phonon_method")
+#: ``PHONON_METHOD`` is fixed at finite displacement and ``NUM_FARMS`` comes
+#: from the row's extras (the Configure dialog's Farms control), so the dialog
+#: neither shows them nor offers them under ``Add Parameter``, and rendering
+#: drops any stray saved keyword copy.
+_EXCLUDED_KEYWORD_NAMES = ("task", "phonon_method", "num_farms")
 #: Stored phonon-method spellings an older configuration wrote, mapped to the
 #: CASTEP value: the dialog's ``phonon_method`` row stored the CASTEP value and
 #: older row extras and definitions stored the lower-case internal name.
@@ -608,7 +610,9 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             )
             values_by_key.append(self.runtime_configuration(definition, candidate.key))
             advanced_names.update(
-                name for name in row_advanced_names if name not in _EXCLUDED_KEYWORD_NAMES
+                name
+                for name in row_advanced_names
+                if name.strip().lower() not in _EXCLUDED_KEYWORD_NAMES
             )
             num_farms_values.append(num_farms_from_extras(extras))
         configurable = {
@@ -1256,11 +1260,7 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         except StructureBridgeError:
             return None
         _params, _advanced, extras = workflow_row_configuration(definition, key)
-        values = {
-            name: value
-            for name, value in self.runtime_configuration(definition, key).items()
-            if name != "task"
-        }
+        values = self.runtime_configuration(definition, key)
         try:
             overrides = build_workflow_settings_template(values)
         except ValueError:

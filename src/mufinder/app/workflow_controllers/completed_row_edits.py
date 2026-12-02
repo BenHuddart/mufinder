@@ -456,6 +456,9 @@ class CompletedRowEditsController(WorkflowJobController):
         )
         return batch_row_payload(definition, key, payload, result.untouched_mixed)
 
+    def _fixed_keyword_names(self) -> set[str]:
+        return {name.strip().lower() for name in self.fixed_keyword_names}
+
     def _configuration_changes_row(
         self, key: str, result: SourceConfigureResult, extras: Mapping[str, object]
     ) -> bool:
@@ -469,9 +472,12 @@ class CompletedRowEditsController(WorkflowJobController):
         )
         before = workflow_row_configuration(definition, key)
         after = workflow_row_configuration(preview, key)
+        fixed = self._fixed_keyword_names()
+        before_advanced = {name for name in before[1] if name.strip().lower() not in fixed}
+        after_advanced = {name for name in after[1] if name.strip().lower() not in fixed}
         return (
             self.runtime_configuration(definition, key) != self.runtime_configuration(preview, key)
-            or set(before[1]) != set(after[1])
+            or before_advanced != after_advanced
             or num_farms_from_extras(before[2]) != num_farms_from_extras(after[2])
         )
 
@@ -578,10 +584,11 @@ class CompletedRowEditsController(WorkflowJobController):
             for name in (*params, *advanced)
             for file in ("cell", "param")
         }
+        fixed = self._fixed_keyword_names()
         removable: set[str] | None = None
         for change in diff_job_inputs(old, new):
             name = change.keyword.lower()
-            if name in self.fixed_keyword_names:
+            if name in fixed:
                 continue
             if name in stored:
                 return True

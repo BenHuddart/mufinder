@@ -321,6 +321,7 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
             specs=specs,
             workflow_stage="quantum_corrections",
             locked_values={"task": "PHONON"},
+            blocked_names=("num_farms",),
             intro_text=intro_text,
             read_only=read_only,
             species_options=species_options,
@@ -428,6 +429,10 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
                 "tssearch_method": "NEB",
                 "tssearch_neb_climbing": "TRUE",
             },
+            # NUM_FARMS is owned by the dedicated Farms control and stored in
+            # the row's extras, which also drives output filenames and MPI rank
+            # checks; block any keyword-row copy so the control is the only source.
+            blocked_names=("num_farms",),
             intro_text=intro_text,
             read_only=read_only,
             species_options=species_options,
@@ -480,18 +485,6 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
         """Return the selected farm count (1 when farming is disabled)."""
 
         return max(1, int(self._num_farms_spin.value()))
-
-    def _compute_blocked_names(self) -> set[str]:
-        # NUM_FARMS has a dedicated control, and its value is *also* read back
-        # from the row's extras to decide which output filenames a finished job
-        # wrote and whether the requested MPI ranks can serve it. A second,
-        # keyword-row copy reachable through "Add Parameter" would win in the
-        # rendered .param while those checks kept using the spin box value --
-        # CASTEP running one farm count while MuFinder assumed another. Block it
-        # so the control is the only source.
-        blocked = super()._compute_blocked_names()
-        blocked.add("num_farms")
-        return blocked
 
     def _on_editor_changed(self) -> None:
         super()._on_editor_changed()
