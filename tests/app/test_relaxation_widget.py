@@ -1287,7 +1287,7 @@ def test_relaxation_widget_set_project_defaults_keeps_cutoff_over_basis_precisio
     # Setting a project cutoff replaces it with cut_off_energy, and clearing the
     # cutoff brings BASIS_PRECISION FINE back for unconfigured rows.
     widget = PristineRelaxationWidget()
-    widget._add_row()
+    click_button(widget._add_row_button)
 
     def _dialog_values() -> dict[str, object]:
         seen: list[dict[str, object]] = []
