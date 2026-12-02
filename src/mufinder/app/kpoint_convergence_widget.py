@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from mufinder.app.convergence_types import KPOINT_GRID_AXIS_RANGE, KPOINT_GRID_CODEC, KPointGrid
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.sweep_convergence_widget import GeneratorCountLabel, SweepConvergenceWidget
-from mufinder.castep_io.types import ValueWithUnit
+from mufinder.app.workflow_parameters import seed_cutoff_energy_default
 from mufinder.science.kpoint_grids import (
     format_kpoint_grid,
     generate_kpoint_grids,
@@ -320,45 +320,12 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
         default again, which the cutoff had displaced.
         """
 
-        if cutoff_energy is None:
-            self._default_params.pop("cut_off_energy", None)
-            self._restore_shared_default_conflicts("cut_off_energy")
-        else:
-            self._default_params["cut_off_energy"] = ValueWithUnit(float(cutoff_energy), "eV")
-            self._drop_shared_default_conflicts("cut_off_energy")
-
-    def _drop_shared_default_conflicts(self, explicit_name: str) -> None:
-        """Drop shared defaults that are mutually exclusive with ``explicit_name``.
-
-        Once a value is explicitly determined for a keyword (e.g. the
-        project's cutoff energy convergence result), any other shared
-        default that CASTEP treats as mutually exclusive with it (e.g. the
-        ``basis_precision`` schema default) must be removed. Otherwise every
-        unconfigured grid row inherits both values and fails validation with
-        a "conflicts with" error until the user manually opens and confirms
-        the row's Configure dialog.
-        """
-        spec = self._specs_by_name.get(explicit_name)
-        if spec is None:
-            return
-        for conflict in spec.mutually_exclusive_with:
-            self._default_params.pop(conflict, None)
-
-    def _restore_shared_default_conflicts(self, cleared_name: str) -> None:
-        """Give back the page defaults :meth:`_drop_shared_default_conflicts` dropped.
-
-        Once ``cleared_name`` no longer has a shared default, each default that
-        is mutually exclusive with it returns to the page's own value (e.g. the
-        ``basis_precision`` schema default once the project cutoff is cleared),
-        so unconfigured rows still write a basis.
-        """
-
-        spec = self._specs_by_name.get(cleared_name)
-        if spec is None:
-            return
-        for conflict in spec.mutually_exclusive_with:
-            if conflict in self._page_default_params:
-                self._default_params[conflict] = self._page_default_params[conflict]
+        seed_cutoff_energy_default(
+            self._default_params,
+            cutoff_energy,
+            page_defaults=self._page_default_params,
+            specs_by_name=self._specs_by_name,
+        )
 
     def set_generation_context(self, *, lattice_vectors: list[list[float]] | None) -> None:
         """Generate grids for the lattice of the sweep on show's cell; ``None`` when there is none."""

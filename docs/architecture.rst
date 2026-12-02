@@ -2831,9 +2831,9 @@ method. Seeding a workflow widget's row defaults
 is a separate step: the widgets' ``set_project_defaults`` /
 ``set_xc_functional_default`` methods update the shared row defaults, using
 ``seed_xc_functional_default`` from ``mufinder.app.workflow_parameters`` for
-the functional and, on the UEP page, ``seed_cutoff_energy_default`` for the
-cutoff, which also gives rows their ``basis_precision`` default back when the
-cutoff is cleared. When adding a workflow that consumes project defaults, give
+the functional and, on the UEP and K-Point pages,
+``seed_cutoff_energy_default`` for the cutoff, which also gives rows their
+``basis_precision`` default back when the cutoff is cleared. When adding a workflow that consumes project defaults, give
 its widget a strip, add it to ``MainWindow._project_defaults_strips``, and pass
 ``project_xc_functional`` to its adapter alongside the cutoff and k-point
 defaults.
