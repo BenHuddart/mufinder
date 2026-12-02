@@ -238,8 +238,8 @@ Row controls
 
 Once a row has been submitted, its value and its parameters are locked while
 the job runs and after it completes: the value cell can no longer be edited
-and its dialog opens read-only as ``Inspect Cutoff Parameters`` / ``Inspect
-K-Point Parameters``, which shows the parameters its job ran with. A row whose
+and its dialog opens read-only (see `Parameter dialogs`_), which shows the
+parameters its job ran with. A row whose
 job failed, stopped or was cancelled keeps its parameters editable, since
 running it again rebuilds its inputs from the row: it runs again in its own job
 and folder, under the same job name. Its value is locked, as is the value of a
@@ -464,10 +464,9 @@ Parameter dialogs
 
    The ``Configure…`` dialog of the 500 eV row.
 
-A row's ``Configure…``, ``Configure Selected Parameters…`` and the right-click
-``Configure…`` open the same dialog, titled ``Configure Cutoff Parameters`` on
-the cutoff page and ``Configure K-Point Parameters`` on the k-point page, for
-one row or several. When any row it opens is locked, the dialog is read-only and
+The dialog is titled ``Configure Cutoff Parameters`` on the cutoff page and
+``Configure K-Point Parameters`` on the k-point page, whether it opens for one
+row or for a selection. When any row it opens is locked, it is read-only and
 titled ``Inspect Cutoff Parameters`` / ``Inspect K-Point Parameters``.
 
 The row dialog follows the shared workflow layout, with the swept keyword

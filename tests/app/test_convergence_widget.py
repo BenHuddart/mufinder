@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QPushButton,
+    QTableWidget,
     QToolButton,
     QWidget,
 )
@@ -1741,20 +1742,34 @@ def test_sweep_row_configure_opens_its_row_only(
 
 
 @pytest.mark.parametrize(
-    ("widget_type", "keys", "subject"),
+    ("widget_type", "state", "running", "table_name", "subject"),
     [
-        (CutoffConvergenceWidget, (300.0, 360.0, 420.0), "Cutoff Parameters"),
-        (KPointConvergenceWidget, ((2, 2, 2), (3, 3, 3), (4, 4, 4)), "K-Point Parameters"),
+        (
+            CutoffConvergenceWidget,
+            {"cutoff_energies": [300.0, 360.0, 420.0]},
+            420.0,
+            "Sweep 1 Cutoffs",
+            "Cutoff Parameters",
+        ),
+        (
+            KPointConvergenceWidget,
+            {"kpoint_grids": [[2, 2, 2], [3, 3, 3], [4, 4, 4]]},
+            (4, 4, 4),
+            "Sweep 1 K-Point Grids",
+            "K-Point Parameters",
+        ),
     ],
 )
 def test_row_and_selection_dialogs_share_the_page_title(
-    qapp, widget_type, keys, subject, monkeypatch: pytest.MonkeyPatch
+    qapp, widget_type, state, running, table_name, subject, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # One row or several, Configure or Inspect: the title names the page, never a row.
+    # One row or several, from its button, Configure Selected or the row menu,
+    # Configure or Inspect: the title names the page, never a row.
     widget = widget_type()
-    for key in keys:
-        widget._add_row(key)
-    widget.set_runtime_states({keys[2]: SweepPointRunState(status="running")})
+    widget.set_form_state(state)
+    table = next(t for t in widget.findChildren(QTableWidget) if t.accessibleName() == table_name)
+    # The last row's job is running, so its parameters are locked.
+    widget.set_runtime_states({running: SweepPointRunState(status="running")})
     titles: list[str] = []
 
     def _record_title(dialog: ParameterDialog) -> int:
@@ -1762,17 +1777,33 @@ def test_row_and_selection_dialogs_share_the_page_title(
         return QDialog.DialogCode.Rejected
 
     monkeypatch.setattr(ParameterDialog, "exec", _record_title)
+    install_fake_menu(monkeypatch)
     widget.show()
 
-    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
-    click_button(widget._table.cellWidget(2, widget._CONFIGURE_COLUMN))
-    select_table_rows(widget._table, [0, 1])
-    click_button(widget._batch_configure_button)
-    select_table_rows(widget._table, [1, 2])
-    click_button(widget._batch_configure_button)
+    def _row_configure(row: int) -> QPushButton:
+        return next(
+            button
+            for column in range(table.columnCount())
+            if isinstance(button := table.cellWidget(row, column), QPushButton)
+            and button.accessibleName().startswith("Configure ")
+        )
+
+    configure_selected = next(
+        button
+        for button in widget.findChildren(QPushButton)
+        if button.text() == "Configure Selected Parameters…"
+    )
+    click_button(_row_configure(0))
+    click_button(_row_configure(2))
+    for rows in ([0, 1], [1, 2]):
+        select_table_rows(table, rows)
+        click_button(configure_selected)
+    for rows in ([0, 1], [1, 2]):
+        select_table_rows(table, rows)
+        trigger(open_row_menu(table, row=rows[0]), "Configure…")
     widget.close()
 
-    assert titles == [f"{verb} {subject}" for verb in ("Configure", "Inspect") * 2]
+    assert titles == [f"{verb} {subject}" for verb in ("Configure", "Inspect") * 3]
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
