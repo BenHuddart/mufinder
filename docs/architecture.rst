@@ -2215,12 +2215,18 @@ Controller summary
        question, the failure warning and the status reported through the
        context's ``report_cleanup_outcome``, and ``removal_status`` adds the jobs a
        removal left. ``drop_removed_rows`` saves the project through
-       ``autosave_after_removal`` once the rows have left the page, so
-       reopening without saving does not bring them back. ``remove_sweep``
-       cleans up a sweep's rows through the same ``clean_up_removed_rows``
-       step and, once the sweep or a row has gone and the page shows what is
-       left, saves the same way, its status followed by ``; autosave failed``
-       when that save failed (``with_removal_save_failure``). No ``build_result``: the convergence metrics come from the primary
+       ``autosave_after_removal`` once the rows have left the page (the
+       widget's ``remove_keys`` also drops the repeated and unreadable rows its
+       removal request takes alongside), when the saved copy held them
+       (``removal_touches_saved_project``: a removed row had files on disk, the
+       saved project holds one of its jobs, or a saved sweep lists its value,
+       ``saved_definitions_list_rows``), so reopening without saving brings
+       none of them back. ``remove_sweep`` cleans up a sweep's rows through the
+       same ``clean_up_removed_rows`` step and, once the sweep or a row has
+       gone and the page shows what is left, saves the same way when the saved
+       copy held the sweep or its rows, its status followed by
+       ``; autosave failed`` when that save failed
+       (``with_removal_save_failure``). No ``build_result``: the convergence metrics come from the primary
        ``.castep`` parse.
 
        ``SweepConvergenceController`` also owns the Examine button and the
@@ -2623,9 +2629,9 @@ shows them, through ``confirm_removal_with_jobs``
 definitions (``remove_rows``), the form saved in ``ui_state`` under
 ``form_state_key`` (``remove_labels_from_form_state``) and the table
 (``RowTableWidget.remove_rows_for_keys``). The project is then saved when the
-saved copy held the rows (``removal_touches_saved_project``: a removed row had
-files on disk, the saved project holds one of its jobs, or a saved definition
-lists it), so reopening without saving does not bring a removed row back; a
+saved copy held the rows (the base's ``removal_touches_saved_project``: a removed
+row had files on disk, the saved project holds one of its jobs, or a saved
+definition lists it, ``saved_definitions_list_rows``), so reopening without saving does not bring a removed row back; a
 row that stays after losing some of its jobs saves the project the same way
 (its ``rows_kept_partly``). The
 muon controller's ``drop_labelled_rows`` also returns the sites no row lists any

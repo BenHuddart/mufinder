@@ -32,6 +32,7 @@ from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
+from mufinder.persistence.codec import to_jsonable
 from mufinder.services.convergence_sweeps import drop_convergence_sweep
 from mufinder.services.job_file_cleanup import JobFileCleanup
 
@@ -199,6 +200,26 @@ def test_a_row_removal_whose_save_fails_says_so_in_its_status(
     assert main_window.statusBar().currentMessage() == (
         f"{WORDING[kind]['removed']}; autosave failed; deleted 1 folder"
     )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_removing_a_row_the_saved_project_never_held_does_not_save(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    page, _jobs = _finished_page(main_window, tmp_path, kind)
+    service = main_window._project_service
+    service.save_project(main_window._document)
+    monkeypatch.setattr(page.view, "prompt_new_key", lambda: page.extra)
+    page.view._add_button.click()
+    saves: list[object] = []
+    monkeypatch.setattr(service, "save_project", saves.append)
+
+    click_remove(page, page.extra)
+
+    # A row added since the last save, with no job: the saved copy never held it.
+    assert saves == []
+    assert _listed(page) == list(page.finished)
+    assert main_window.statusBar().currentMessage() == WORDING[kind]["removed"]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -1324,6 +1345,29 @@ def test_a_removal_with_a_repeated_and_an_unreadable_row_counts_every_row(
     assert window.statusBar().currentMessage() == (
         f"Removed 3 {wording['entries']}; deleted 1 folder"
     )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_repeated_and_an_unreadable_row_stay_removed_when_the_project_is_reopened(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    first, second, third = page.finished
+    _job_folder(window, page, jobs[second])
+    repeat_row, unreadable_row = _repeat_and_unreadable_rows(page, first)
+    (second_row,) = page.view._rows_for_keys((second,))
+    window._project_service.save_project(window._document)
+    _answer(monkeypatch, "delete")
+
+    _press_delete_on_rows(window, page, (second_row, repeat_row, unreadable_row))
+
+    # Saved once all three rows had left the page: none comes back on reopening.
+    reopened = window._project_service.load_project(window._document.project_root)
+    form = reopened.ui_state[page.controller.form_state_key]
+    codec = page.controller.key_codec
+    assert [codec.coerce(raw) for raw in form[page.controller.keys_state_field]] == [first, third]
+    assert form == to_jsonable(page.view.collect_state())
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
