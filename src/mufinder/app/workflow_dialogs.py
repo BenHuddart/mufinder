@@ -381,7 +381,8 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
 
         farms_value = QWidget(self._table_widget)
         self._num_farms_spin = QSpinBox(farms_value)
-        # CASTEP rejects NUM_FARMS outside 1..999 (parameters_validate).
+        # 1 turns farming off; CASTEP 26.11 rejects NUM_FARMS above 999 (observed in dry runs;
+        # see the keyword catalog).
         self._num_farms_spin.setRange(1, 999)
         farms_label = label_farm_count(self._num_farms_spin, self._table_widget)
         self._farm_hint = QLabel("", farms_value)

@@ -41,7 +41,7 @@ Which catalog is used
 2. The catalog installed through ``Setup > CASTEP`` (see below).
 3. The bundled starter catalog.
 
-MuFinder does not search CASTEP source trees or any other location for a
+MuFinder does not search any other location for a
 catalog: only these three sources are used. A candidate that is missing,
 unreadable, not JSON, or not a keyword catalog is skipped rather than fatal, so
 a deleted or corrupted file can never stop the application starting. When the

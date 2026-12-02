@@ -1,14 +1,13 @@
 """Submission-time validation of CASTEP task-farm counts against MPI ranks.
 
-Task farming splits a calculation across independent CASTEP farms, each of which
-gets ``floor(ranks / farms)`` MPI ranks. Two rules follow, and they differ in
-severity:
+Task farming splits a calculation across independent CASTEP farms that share
+the job's MPI ranks. Two rules follow (see ``NUM_FARMS`` in
+``docs/castep/keyword_catalog.yaml``), and they differ in severity:
 
-* ``farms > ranks`` is fatal. CASTEP's ``comms_parallel_strategy`` calls
-  ``comms_abort()`` outright ("Not enough nodes ... for requested number of
-  farms"), so the job dies immediately rather than running slowly.
-* ``ranks % farms != 0`` merely wastes the remainder: those ranks are assigned
-  to no farm and sit idle for the whole run.
+* ``farms > ranks`` is fatal. CASTEP aborts the run, so the job dies
+  immediately rather than running slowly.
+* ``ranks % farms != 0`` merely wastes the remainder: those ranks sit idle for
+  the whole run.
 
 The farm count is chosen per row when a workflow is configured, while the rank
 count is chosen at submission, so this is the first point at which the two are

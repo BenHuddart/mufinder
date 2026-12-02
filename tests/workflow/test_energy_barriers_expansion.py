@@ -112,8 +112,8 @@ def test_expand_nudged_elastic_band_jobs_sets_task_and_spin_polarisation_from_re
 
 def test_expand_nudged_elastic_band_jobs_without_intermediate_omits_block() -> None:
     # The renderer faithfully omits the intermediate block when none is supplied. (A real CASTEP
-    # NEB run requires the intermediate; the app always supplies the minimum-image midpoint, but
-    # the lower-level expander must not invent one.)
+    # NEB run requires the intermediate; the app seeds an IDPP central image, falling back to the
+    # minimum-image midpoint, but the lower-level expander must not invent one.)
     source = NudgedElasticBandSource(
         label="siteA_to_siteB_path1_neb",
         reactant_structure=_structure_spec(),

@@ -1591,8 +1591,8 @@ def _fractional_position_block(structure: Structure) -> PositionBlock:
     """Return a structure's positions as a fractional block.
 
     Fractional coordinates make the NEB product and intermediate blocks
-    ``POSITIONS_FRAC_PRODUCT``, whose CASTEP reader accepts tagged species such
-    as the muon's ``H:mu``.
+    ``POSITIONS_FRAC_PRODUCT`` and ``POSITIONS_FRAC_INTERMEDIATE``: CASTEP rejects
+    tagged species such as the muon's ``H:mu`` only in the Cartesian blocks.
     """
 
     rows = [
