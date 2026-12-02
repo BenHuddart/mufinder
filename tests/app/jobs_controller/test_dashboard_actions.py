@@ -1779,6 +1779,45 @@ def test_cancel_reports_jobs_the_cluster_was_and_was_not_asked_about_separately(
     window.close()
 
 
+def test_cancel_cancels_local_jobs_before_a_failed_cluster_cancel_warns(
+    main_window, tmp_path, monkeypatch
+):
+    # Issue 111: the warning runs the event loop, where a killed local job's freed
+    # slot would start a queued local job still to be cancelled.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "cancel_order.mufinder", "CancelOrder")
+    cluster_job = add_dashboard_job(service, doc, "c0", JobStatus.DEFINED)
+    cluster_job.execution_target = "SCARF"
+    service.submit_job(cluster_job)
+    cluster_job.remote_job_id = "412770"
+    local_jobs = [add_dashboard_job(service, doc, label, "running") for label in "ab"]
+    window._cluster_runner._connected = True
+    window._cluster_runner._connected_cluster_name = "SCARF"
+    window._document = doc
+    events: list[str] = []
+
+    def _refuse(*_args) -> None:
+        events.append("cluster c0")
+        raise RuntimeError("connection lost")
+
+    monkeypatch.setattr(window._cluster_runner, "cancel", _refuse)
+    labels = {job.id: job.label for job in local_jobs}
+    monkeypatch.setattr(
+        window._local_runner, "cancel", lambda job_id: events.append(f"local {labels[job_id]}")
+    )
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, title, _message, **_kwargs: events.append(title),
+    )
+
+    window._jobs.cancel_jobs([local_jobs[0], cluster_job, local_jobs[1]])
+
+    assert events == ["local a", "local b", "cluster c0", "Cluster cancellation failed"]
+    window.close()
+
+
 def test_a_finished_cluster_job_whose_result_cannot_be_recorded_fails_with_the_reason(
     main_window, tmp_path, monkeypatch
 ):

@@ -886,9 +886,10 @@ defined by two of these modules, and a pinned count may only fall.
        takes its answer, and Cancel at any question leaves the whole plan
        untouched), then deletes or archives each item's files as answered,
        calls an optional ``before_going`` hook with the items going ahead
-       (once with every item going ahead as things stand, after every
-       question and check and before any item changes; an item whose folder
-       stays for another job alone, at its turn), deletes
+       (without ``stop_on_error``, once with every item going ahead whose
+       folder was answered for or kept, after every question and check and
+       before any item changes; any other item, and every item with
+       ``stop_on_error``, alone at its turn), deletes
        the records (``delete_job_records``)
        and returns a ``JobCleanupOutcome`` naming each folder deleted, archived
        or kept. A link is refused and its item stays; any other folder that is not
@@ -2546,11 +2547,12 @@ procedure's steps, in order:
    file system; asked for through ``check_first``); a row with a folder that
    fails it keeps all its folders, jobs and records. Then the queued or
    running jobs of every other row are cancelled together, in one
-   ``cancel_jobs`` request (the ``before_going`` hook, given every item going
-   ahead before any changes), so a local run slot that a cancelled running job
-   frees cannot start a queued job of the same removal; an item whose folder
-   stays for another job has its jobs cancelled at its turn. Then item by
-   item, its files are deleted or moved and its jobs' records deleted; an item
+   ``cancel_jobs`` request (the ``before_going`` hook, given those rows' items
+   before any change), so a local run slot that a cancelled running job frees
+   cannot start a queued job of the same removal; an item with no folder on
+   disk when the questions were asked has its jobs cancelled at its turn.
+   Then item by item, its files are deleted or moved and its jobs' records
+   deleted; an item
    whose files cannot be updated is warned about and keeps its jobs, its row
    stays, and the other rows still go. A folder the check refuses keeps its
    jobs queued or running; one that fails after the cancel (a file another

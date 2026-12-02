@@ -1698,7 +1698,9 @@ class JobsController(QObject):
         cancelled = 0
         uncontacted: dict[str, str] = {}
         project_only = 0
-        for job in jobs:
+        # Local jobs first: a failed cluster cancel's warning runs the event loop, where a
+        # killed local job's freed slot would start a queued job still to be cancelled.
+        for job in sorted(jobs, key=lambda job: job.execution_target != "local"):
             if job.status != JobStatus.ACTIVE:
                 continue
             if job.execution_target == "local":

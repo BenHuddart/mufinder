@@ -514,9 +514,11 @@ Local runner behavior
 - Cancelling a pending job emits ``job_cancelled`` without starting it;
   cancelling a running one kills the process and the finish handler, run from
   the event loop once the process ends, emits ``job_cancelled`` and starts the
-  next pending job in the freed slot. A row removal therefore cancels all of
-  its jobs in one request before any of its file work lets the event loop run
-  (see :doc:`/architecture`, Row removal).
+  next pending job in the freed slot. A row removal therefore cancels the jobs
+  of its rows with folders in one request before any of its file work lets the
+  event loop run, and ``cancel_jobs`` cancels local jobs before it asks a
+  cluster, whose failure warning also runs it (see :doc:`/architecture`, Row
+  removal).
 - A non-zero exit, missing ``.castep`` output, a parser failure or an
   unsuccessful CASTEP result emits ``job_failed``. A ``QProcess``
   ``FailedToStart`` error is reported at once as ``job_failed`` with *"The

@@ -214,8 +214,9 @@ def test_before_going_is_given_every_item_going_ahead_in_one_call_before_anythin
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Issue 111: a caller stopping jobs stops them all before any slot one frees is used.
-    # relax_b fails its check and stays; relax_d's folder stays for another job, so it
-    # goes ahead only at its turn, alone.
+    # relax_b fails its check and stays; relax_d's folder stays for another job but its
+    # records go, so it is in the call; relax_c had no folder when asked, so it is given
+    # alone at its turn (files that appear by then would keep it).
     service, document = _project(tmp_path)
     jobs = {
         label: _job(service, document, label)
@@ -250,10 +251,40 @@ def test_before_going_is_given_every_item_going_ahead_in_one_call_before_anythin
         check_first=lambda _item: True,
     )
 
-    assert calls == [[("relax_a", True), ("relax_c", True)], [("relax_d", True)]]
+    assert calls == [[("relax_a", True), ("relax_d", True)], [("relax_c", True)]]
     assert [item.label for item in outcome.cleaned] == ["relax_a", "relax_c", "relax_d"]
     assert [failure.item.label for failure in outcome.failures] == ["relax_b"]
     assert directories["relax_b"].exists() and directories["relax_d"].exists()
+
+
+def test_with_stop_on_error_before_going_is_given_each_item_at_its_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The plan stops at a failure, so an item after it must not have gone ahead.
+    service, document = _project(tmp_path)
+    jobs = [_job(service, document, label) for label in ("relax_a", "relax_b")]
+    directories = {job.label: _job_directory(document, job.label) for job in jobs}
+    cleanup = _cleanup(document, directories)
+    monkeypatch.setattr(JobFileCleanup, "FILESYSTEM_RETRY_DELAYS", (0.0,))
+
+    def _held(_path: Path) -> None:
+        raise OSError("busy")
+
+    monkeypatch.setattr(cleanup, "delete_path", _held)
+    calls: list[list[str]] = []
+
+    outcome = cleanup.execute(
+        [cleanup.plan_item([job]) for job in jobs],
+        choose_disposition=lambda _item: "delete",
+        stop_on_error=True,
+        before_going=lambda going: calls.append([item.label for item in going]),
+        check_first=lambda _item: True,
+    )
+
+    assert calls == [["relax_a"]]
+    assert [failure.item.label for failure in outcome.failures] == ["relax_a"]
+    assert outcome.cleaned == ()
+    assert all(job.id in document.jobs for job in jobs)
 
 
 def test_execute_skips_the_prompt_for_an_item_without_files(tmp_path: Path) -> None:
