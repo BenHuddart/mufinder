@@ -2563,13 +2563,49 @@ def test_neb_dialog_keeps_row_controls_on_show_at_the_least_width(
         dialog.close()
 
 
+def test_neb_dialog_restores_minimum_width_after_clearing_search(qapp) -> None:
+    dialog = _neb_dialog()
+    try:
+        dialog.show()
+        QApplication.processEvents()
+        unfiltered_minimum = dialog.minimumWidth()
+
+        dialog._search_input.setText("basis precision")
+        QApplication.processEvents()
+        dialog.resize(1, dialog.height())
+        QApplication.processEvents()
+        assert dialog.width() < unfiltered_minimum
+
+        dialog._search_input.clear()
+        QApplication.processEvents()
+
+        assert dialog.minimumWidth() == unfiltered_minimum
+        assert dialog.width() >= unfiltered_minimum
+        assert dialog._scroll_area.horizontalScrollBar().maximum() == 0
+        assert hidden_row_controls_at_least_width(dialog) == []
+    finally:
+        dialog.close()
+
+
 def test_parameter_dialog_minimum_width_stays_within_a_narrow_screen(qapp, monkeypatch) -> None:
     from PySide6.QtCore import QRect
+    from mufinder.app import screen_utils as screen_utils_module
 
-    screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 500, 600))
-    monkeypatch.setattr(QWidget, "screen", lambda self: screen)
-    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: screen))
+    monkeypatch.setattr(
+        screen_utils_module, "_available_geometry", lambda _w: QRect(0, 0, 1440, 900)
+    )
+    unclamped = _neb_dialog()
+    try:
+        unclamped.show()
+        QApplication.processEvents()
+        unclamped_width = unclamped.minimumWidth()
+    finally:
+        unclamped.close()
+    assert unclamped_width > 500
 
+    monkeypatch.setattr(
+        screen_utils_module, "_available_geometry", lambda _w: QRect(0, 0, 500, 600)
+    )
     dialog = _neb_dialog()
     try:
         dialog.show()
@@ -2577,6 +2613,7 @@ def test_parameter_dialog_minimum_width_stays_within_a_narrow_screen(qapp, monke
 
         assert dialog.minimumSizeHint().width() <= 500
         assert dialog.minimumWidth() <= 500
+        assert dialog.minimumWidth() < unclamped_width
         assert dialog.width() <= 500
     finally:
         dialog.close()

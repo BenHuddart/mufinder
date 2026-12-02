@@ -2947,14 +2947,14 @@ line; the tooltip breaks such a name the same way. The dialog's opening size is 
 minimum width follows its parameter table (reserving room for the vertical
 scroll bar and frame/viewport margins, capped to the available screen width) so
 every visible row's ``Reset``, ``Info`` and remove controls stay on show without
-a sideways scroll. Its minimum
+a sideways scroll whenever the table fits the screen. Its minimum
 height is its layout's least height at the dialog's width, so a narrower dialog
 grows taller rather than draw this line, or any other wrapped line, over the
 widgets below; a short dialog shrinks the parameter rows. The row widgets, the sweep widgets and the source
-tables' Configure requests all build it there. The ``Continue relaxation`` dialog
+tables' Configure requests all build that intro line through ``included_rows_text``. The ``Continue relaxation`` dialog
 keeps its own note instead, and wraps its checkpoint status and reused-directory
 summary the same way so a long path component never widens the dialog past the
-screen, with the full directory path in the summary's tooltip.
+screen, with the full escaped directory path wrapped in the summary's tooltip.
 
 Configuring several rows at once (``Configure Selected Parameters…`` or
 ``Configure…`` in the row menu) opens one parameter dialog for all of them:

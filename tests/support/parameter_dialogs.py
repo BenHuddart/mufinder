@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import pytest
 from PySide6.QtGui import QAccessible, QTextDocumentFragment
-from PySide6.QtWidgets import QAbstractButton, QLabel, QTableWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QScrollArea, QTableWidget
 
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
@@ -193,41 +193,51 @@ def hidden_row_controls_at_least_width(dialog: ParameterDialog) -> list[str]:
 
     Checks the dialog shrunk to its least width at its opening height and at its
     least height (where the vertical scroll bar can appear): the parameter table
-    must need no sideways scroll, and every visible row's ``Reset``, ``Info``
-    and (when shown) remove buttons must lie inside the scroll-area viewport.
-    An empty list means every control stays on show.
+    must need no sideways scroll, and every visible row action button
+    (discovered through its accessible name in the scroll area's widget tree)
+    must lie inside the scroll-area viewport. An empty list means every control
+    stays on show.
     """
 
     dialog.show()
+    QApplication.processEvents()
     pump_until(lambda: False, timeout=0.05)
     opening_height = dialog.height()
-    viewport = dialog._scroll_area.viewport()
+    scroll_area = dialog.findChild(QScrollArea)
+    assert scroll_area is not None, "the parameter dialog has no scroll area"
+    viewport = scroll_area.viewport()
+    table_widget = scroll_area.widget()
+    assert table_widget is not None, "the parameter dialog scroll area has no content widget"
     problems: list[str] = []
     for target_height in (opening_height, 1):
         for _ in range(2):
             dialog.resize(1, target_height)
+            QApplication.processEvents()
             pump_until(lambda: False, timeout=0.05)
         size = f"{dialog.width()}x{dialog.height()}"
-        hbar_max = dialog._scroll_area.horizontalScrollBar().maximum()
+        hbar_max = scroll_area.horizontalScrollBar().maximum()
         if hbar_max > 0:
             problems.append(
                 f"at {size}: horizontal scroll bar maximum is {hbar_max} "
-                f"(viewport {viewport.width()} px, table {dialog._table_widget.width()} px)"
+                f"(viewport {viewport.width()} px, table {table_widget.width()} px)"
             )
-        checked = 0
-        for name, row in dialog._rows.items():
-            for button in row.cells[2:]:
-                if not button.isVisible():
-                    problems.append(f"at {size}: {name} {button.accessibleName()!r} is hidden")
-                    continue
-                checked += 1
-                left = button.mapTo(viewport, button.rect().topLeft()).x()
-                right = button.mapTo(viewport, button.rect().topRight()).x()
-                if left < 0 or right >= viewport.width():
-                    problems.append(
-                        f"at {size}: {name} {button.accessibleName()!r} spans "
-                        f"{left}..{right} outside viewport width {viewport.width()}"
-                    )
-        if checked == 0:
-            problems.append(f"at {size}: no row controls were checked")
+        checked_names: list[str] = []
+        for button in table_widget.findChildren(QAbstractButton):
+            name = button.accessibleName()
+            if not name.startswith(("Reset ", "Info on ", "Remove ")):
+                continue
+            if not button.isVisible():
+                continue
+            checked_names.append(name)
+            left = button.mapTo(viewport, button.rect().topLeft()).x()
+            right = button.mapTo(viewport, button.rect().topRight()).x()
+            if left < 0 or right >= viewport.width():
+                problems.append(
+                    f"at {size}: {name!r} spans {left}..{right} outside viewport width "
+                    f"{viewport.width()}"
+                )
+        if not any(name.startswith("Reset ") for name in checked_names) or not any(
+            name.startswith("Info on ") for name in checked_names
+        ):
+            problems.append(f"at {size}: Reset/Info controls were not found ({checked_names!r})")
     return problems

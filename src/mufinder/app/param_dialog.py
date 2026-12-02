@@ -283,21 +283,44 @@ class _IntroLabel(QLabel):
         super().__init__(parent)
         self._typed = text
         self._full: str | None = None
+        self._tooltip_text: str | None = None
         # Row names are shown as typed: a name with markup in it stays text.
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True)
         policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
-        self.setText(text)
+        super().setText(text)
         self.setAccessibleName(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API naming.
+        self._typed = text
+        if self._full is None:
+            self.setAccessibleName(text)
+        if self.isVisible():
+            self._refit(self.width())
+        else:
+            super().setText(text)
+            self._refit_tooltip(self._layout_width())
 
     def set_full_text(self, text: str) -> None:
         """Make ``text`` the accessible name and, when it says more, the tooltip."""
 
         self._full = text
         self.setAccessibleName(text)
-        self._refit(self.width())
+        self._refit_tooltip(self._layout_width())
+
+    def set_tooltip_text(self, text: str) -> None:
+        """Show ``text`` as an escaped, word-wrapped tooltip without changing accessible name."""
+
+        self._tooltip_text = text
+        self._refit_tooltip(self._layout_width())
+
+    def _layout_width(self) -> int:
+        if self.isVisible():
+            return self.width()
+        parent = self.parentWidget()
+        return max(self.width(), parent.width()) if parent is not None else self.width()
 
     def _text_width(self, width: int) -> int:
         margins = self.contentsMargins()
@@ -310,19 +333,25 @@ class _IntroLabel(QLabel):
         room = self._text_width(width)
         return breakable(text, lambda word: metrics.horizontalAdvance(word) <= room)
 
-    def _refit(self, width: int) -> None:
-        fitted = self._fitted(self._typed, width)
-        if fitted != self.text():
-            self.setText(fitted)
-        if self._full is not None:
+    def _refit_tooltip(self, width: int) -> None:
+        tooltip_source = self._tooltip_text
+        if tooltip_source is None and self._full is not None:
+            tooltip_source = self._full if self._full != self._typed else ""
+        if tooltip_source is not None:
             # As rich text the tooltip word-wraps (plain text would run on as one
             # line), keeping each name's spacing; a name too long for the line
             # breaks there as it does here.
             self.setToolTip(
-                f'<p style="white-space: pre-wrap">{escape(self._fitted(self._full, width))}</p>'
-                if self._full != self._typed
+                f'<p style="white-space: pre-wrap">{escape(self._fitted(tooltip_source, width))}</p>'
+                if tooltip_source
                 else ""
             )
+
+    def _refit(self, width: int) -> None:
+        fitted = self._fitted(self._typed, width)
+        if fitted != self.text():
+            super().setText(fitted)
+        self._refit_tooltip(width)
 
     def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt API naming.
         margins = self.contentsMargins()
@@ -531,6 +560,10 @@ class ParameterDialog(QDialog):
         self._table_layout.setColumnStretch(3, 0)
         self._table_layout.setColumnStretch(4, 0)
         self._scroll_area.setWidget(self._table_widget)
+        # QScrollArea handles its content widget's LayoutRequest internally without
+        # propagating it to the dialog; observe it so in-table width changes keep
+        # the dialog's minimum width in sync.
+        self._table_widget.installEventFilter(self)
         root.addWidget(self._scroll_area, 1)
         self._workflow_rows = self._build_workflow_rows()
 
@@ -643,6 +676,15 @@ class ParameterDialog(QDialog):
             self._fit_height()
         return handled
 
+    def eventFilter(self, watched, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
+        if (
+            not self._rows_deferred
+            and watched is self._table_widget
+            and event.type() == QEvent.Type.LayoutRequest
+        ):
+            self._fit_height()
+        return super().eventFilter(watched, event)
+
     def _make_wrapped_label(self, text: str) -> _IntroLabel:
         """Build a plain-text wrapped label that breaks long words without widening the dialog."""
 
@@ -661,22 +703,29 @@ class ParameterDialog(QDialog):
             self._table_layout.totalMinimumSize().width(),
             self._table_widget.minimumSizeHint().width(),
         )
+        style = self._scroll_area.style()
         margins = self._scroll_area.contentsMargins()
-        frame_chrome = max(margins.left() + margins.right(), 2 * self._scroll_area.frameWidth())
         viewport_margins = self._scroll_area.viewportMargins()
         vbar = self._scroll_area.verticalScrollBar()
         scrollbar_width = max(
             vbar.sizeHint().width(),
-            self._scroll_area.style().pixelMetric(
-                QStyle.PixelMetric.PM_ScrollBarExtent, None, self._scroll_area
+            style.pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, self._scroll_area),
+        )
+        scrollbar_spacing = max(
+            0,
+            style.pixelMetric(
+                QStyle.PixelMetric.PM_ScrollView_ScrollBarSpacing, None, self._scroll_area
             ),
         )
         needed = (
             table_width
-            + frame_chrome
+            + 2 * self._scroll_area.frameWidth()
+            + margins.left()
+            + margins.right()
             + viewport_margins.left()
             + viewport_margins.right()
             + scrollbar_width
+            + scrollbar_spacing
         )
         root = self.layout()
         root_margins = root.contentsMargins() if root is not None else QMargins()
@@ -971,6 +1020,9 @@ class ParameterDialog(QDialog):
                 )
             workflow_row.label.setVisible(shown)
             workflow_row.value.setVisible(shown)
+        if not self._rows_deferred:
+            self._table_layout.invalidate()
+            self._fit_height()
 
     def _group_key_for_name(self, name: str) -> tuple[str, ...] | None:
         for group_key, names in self._exclusive_groups.items():

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from types import SimpleNamespace
-
 from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox
 
+from mufinder.app import screen_utils as screen_utils_module
 from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog, RenderJobInputs
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
@@ -676,11 +676,11 @@ def test_reset_and_info_stay_on_show_at_the_least_width(qapp) -> None:
 
 
 def test_a_long_path_component_stays_within_an_800px_screen(qapp, monkeypatch) -> None:
-    screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 800, 600))
-    monkeypatch.setattr(QWidget, "screen", lambda self: screen)
-    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: screen))
+    monkeypatch.setattr(
+        screen_utils_module, "_available_geometry", lambda _w: QRect(0, 0, 800, 600)
+    )
 
-    long_dir = "/work/jobs/" + "a" * 200 + "/relax_unit"
+    long_dir = "/work/jobs/<em>&" + "a" * 200 + "/relax_unit"
     dialog = _make_dialog(reused_directory=long_dir)
     try:
         dialog.show()
@@ -690,7 +690,18 @@ def test_a_long_path_component_stays_within_an_800px_screen(qapp, monkeypatch) -
         assert dialog.minimumWidth() <= 800
         assert dialog.width() <= 800
         assert dialog._summary_label.text().replace(ZERO_WIDTH_SPACE, "").endswith(long_dir)
-        assert long_dir in dialog._summary_label.toolTip()
+        assert dialog._summary_label.accessibleName().endswith(long_dir)
+        assert dialog._summary_label.accessibleName().startswith("Will resubmit to local")
+        raw_tooltip = dialog._summary_label.toolTip()
+        assert raw_tooltip.startswith("<p")
+        assert ZERO_WIDTH_SPACE in raw_tooltip
+        decoded_tooltip = (
+            QTextDocumentFragment.fromHtml(raw_tooltip)
+            .toPlainText()
+            .strip("\n")
+            .replace(ZERO_WIDTH_SPACE, "")
+        )
+        assert decoded_tooltip == long_dir
         assert hidden_row_controls_at_least_width(dialog) == []
         assert cut_lines_at_the_shortest(dialog) == []
     finally:
@@ -698,9 +709,9 @@ def test_a_long_path_component_stays_within_an_800px_screen(qapp, monkeypatch) -
 
 
 def test_a_long_checkpoint_error_stays_within_an_800px_screen(qapp, monkeypatch) -> None:
-    screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 800, 600))
-    monkeypatch.setattr(QWidget, "screen", lambda self: screen)
-    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: screen))
+    monkeypatch.setattr(
+        screen_utils_module, "_available_geometry", lambda _w: QRect(0, 0, 800, 600)
+    )
 
     reason = "cannot access /scratch/jobs/" + "b" * 200 + "/relax.check"
     dialog = _make_dialog(checkpoint_probe=CheckpointProbeResult.unavailable(reason))

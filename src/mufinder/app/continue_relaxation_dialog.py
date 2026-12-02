@@ -255,7 +255,7 @@ class ContinueRelaxationDialog(ParameterDialog):
         self._summary_label = self._make_wrapped_label(
             f"Will resubmit to {execution_target}, reusing the existing job directory: {reused_directory}"
         )
-        self._summary_label.setToolTip(reused_directory)
+        self._summary_label.set_tooltip_text(reused_directory)
         style_hint_text(self._summary_label)
 
         self._diff_group = QGroupBox("Parameter changes", self)
