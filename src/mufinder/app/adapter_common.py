@@ -489,6 +489,24 @@ def seed_workflow_defaults(
     return seeded
 
 
+def inherited_project_cutoff(
+    project_cutoff_energy: float | None, row_values: Mapping[str, object]
+) -> float | None:
+    """Return the project cutoff a row inherits.
+
+    None when the project has no cutoff, or when the row sets an either-or
+    partner of the cutoff (``basis_precision``) itself: the row's own basis
+    wins, and the job never carries both.
+    """
+
+    if project_cutoff_energy is None:
+        return None
+    partners = with_exclusive_partners({"cut_off_energy"}) - {"cut_off_energy"}
+    if any(row_values_has_keyword(row_values, name) for name in partners):
+        return None
+    return project_cutoff_energy
+
+
 #: The parameters a project's adopted defaults supply to a row that does not set
 #: them: the functional, the cut-off energy and the k-point grid.
 PROJECT_DEFAULT_PARAMETER_NAMES = frozenset({"xc_functional", "cut_off_energy", "kpoint_mp_grid"})

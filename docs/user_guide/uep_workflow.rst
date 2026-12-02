@@ -68,9 +68,12 @@ Open ``UEP`` in the project navigator, then:
    column to adjust the CASTEP settings, or select several rows and click
    ``Configure Selected Parameters…``. The shared parameter dialog lists
    ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy Tolerance`` and
-   ``K-Point MP Grid`` first. A row you have not configured writes the project
-   default cutoff, or ``BASIS_PRECISION : FINE`` while the project has none,
-   and ``ELEC_ENERGY_TOL : 1e-06 eV``. ``Generate Symmetry`` is on by default;
+   ``K-Point MP Grid`` first. A row writes the project default cutoff, or
+   ``BASIS_PRECISION : FINE`` while the project has none, and
+   ``ELEC_ENERGY_TOL : 1e-06 eV``, unless you choose otherwise in its dialog.
+   A cutoff or Basis Precision chosen there stays with the row when the
+   project default cutoff changes; a row left at ``FINE`` takes a project
+   cutoff adopted later. ``Generate Symmetry`` is on by default;
    unchecking it leaves ``SYMMETRY_GENERATE`` out of that row's ``.cell`` file.
 4. **Run the job.** Click ``Run All Locally`` or ``Run All on Cluster`` (the
    ``Run Selected ...`` variants appear when rows are selected) and track the

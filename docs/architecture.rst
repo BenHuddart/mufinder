@@ -214,7 +214,9 @@ into workflow-layer ``expand_*`` calls. Their shared machinery lives in
 - The supercell adapters (pristine relaxation, muon relaxation, UEP) share one
   expansion prologue. :func:`~mufinder.app.adapter_common.seed_workflow_defaults`
   layers the project exchange-correlation functional and cut-off energy over
-  the workflow defaults, and
+  the workflow defaults (UEP seeds the cutoff per row through
+  :func:`~mufinder.app.adapter_common.inherited_project_cutoff`, so a row that
+  sets ``basis_precision`` does not also inherit the cutoff), and
   :func:`~mufinder.app.adapter_common.kpoint_reference_lattice` picks the
   lattice the project grid was converged on (the recorded reference, else the
   host cell). Per row, :func:`~mufinder.app.adapter_common.require_row_label`

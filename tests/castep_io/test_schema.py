@@ -405,21 +405,22 @@ def test_the_uep_page_shows_the_basis_pair_and_scf_tolerance_in_its_basic_view(
 ) -> None:
     from mufinder.castep_io.gui_metadata import keyword_visible_in_workflow
 
-    if catalog == "starter":
-        _cell, param_specs, _source_names = schema_module._build_starter_schema()
-    else:
-        names = ("basis_precision", "cut_off_energy", "elec_energy_tol")
+    names = ("basis_precision", "cut_off_energy", "elec_energy_tol")
+    isolate_catalog_sources(monkeypatch)
+    if catalog == "loaded":
         refresh_from_catalog(
             tmp_path,
             monkeypatch,
             cell={},
             param={name: catalog_entry("String") for name in names},
         )
-        param_specs = {name: schema_module.get_keyword_spec("param", name) for name in names}
+    assert schema_module.keyword_catalog_status().is_starter == (catalog == "starter")
 
-    for name in ("basis_precision", "cut_off_energy", "elec_energy_tol"):
+    for name in names:
         assert keyword_visible_in_workflow(
-            param_specs[name], workflow_stage="uep", include_advanced=False
+            get_keyword_spec("param", name),
+            workflow_stage="uep",
+            include_advanced=False,
         ), name
 
 

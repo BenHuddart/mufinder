@@ -7,7 +7,7 @@ result columns and the per-row analysis wizard button.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from PySide6.QtCore import Signal
@@ -55,7 +55,10 @@ class UEPWidget(RowTableWidget):
     """UI for configuring UEP source CASTEP jobs and launching analysis for completed rows.
 
     A UEP row stores the parameter dialog's values with the source-job task and
-    the formatted-density flag pinned, rather than the diff from its defaults.
+    the formatted-density flag pinned, rather than the diff from its defaults,
+    except that Basis Precision and SCF Energy Tolerance are stored only when
+    they differ from the page default, so a row left at ``FINE`` still takes a
+    project cutoff adopted later.
     """
 
     _LABEL_COLUMN = 0
@@ -221,6 +224,13 @@ class UEPWidget(RowTableWidget):
         if isinstance(data, str) and data.strip():
             return data.strip()
         return None
+
+    def _stored_row_values(self, row_id: int, values: Mapping[str, object]) -> dict[str, object]:
+        stored = super()._stored_row_values(row_id, values)
+        for name in _SCHEMA_DEFAULT_NAMES:
+            if name in stored and stored[name] == self._default_params.get(name):
+                del stored[name]
+        return stored
 
     def _effective_params_for_row(self, row_id: int) -> dict[str, object]:
         # The row's effective values reflect what would land in the rendered

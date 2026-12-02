@@ -83,15 +83,18 @@ def test_uep_widget_programmatic_defaults_and_source_updates_do_not_emit_form_st
     assert "xc_functional" not in widget._default_params
 
 
-def _run_and_render_param(widget: UEPWidget, *, project_cutoff: float | None = None) -> list[str]:
-    """Run every row with Run All Locally and return the first row's ``.param`` lines.
+def _run_and_render_params(
+    widget: UEPWidget, *, project_cutoff: float | None = None
+) -> dict[str, list[str]]:
+    """Click Run Locally and return each row's ``.param`` basis lines, by label.
 
     The project cutoff goes to the adapter, as the controller passes it.
     """
 
     configs: list[UepConfig] = []
     widget.configure_requested.connect(configs.append)
-    widget._run_local_selected_rows()
+    widget._run_local_button.click()
+    widget.configure_requested.disconnect(configs.append)
     assert len(configs) == 1
     expansion = expand_uep_jobs(
         host_structure=si_pair_host(),
@@ -100,22 +103,22 @@ def _run_and_render_param(widget: UEPWidget, *, project_cutoff: float | None = N
         project_kpoint_grid=None,
         project_kpoint_reference_lattice=None,
     )
-    return write_param(expansion.jobs[0].param_file).splitlines()
-
-
-def _basis_lines(lines: list[str]) -> list[str]:
     keywords = ("BASIS_PRECISION", "CUT_OFF_ENERGY", "ELEC_ENERGY_TOL")
-    return [line for line in lines if line.startswith(keywords)]
+    return {
+        str(job.provenance["label"]): [
+            line for line in write_param(job.param_file).splitlines() if line.startswith(keywords)
+        ]
+        for job in expansion.jobs
+    }
 
 
 def test_an_unconfigured_uep_row_writes_fine_and_the_scf_tolerance(qapp) -> None:
     widget = UEPWidget()
     widget._add_row()
 
-    assert _basis_lines(_run_and_render_param(widget)) == [
-        "BASIS_PRECISION : FINE",
-        "ELEC_ENERGY_TOL : 1e-06 eV",
-    ]
+    assert _run_and_render_params(widget) == {
+        "source_01": ["BASIS_PRECISION : FINE", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
 
 
 def test_the_project_cutoff_replaces_fine_on_unconfigured_uep_rows_until_it_is_cleared(
@@ -125,16 +128,14 @@ def test_the_project_cutoff_replaces_fine_on_unconfigured_uep_rows_until_it_is_c
     widget._add_row()
 
     widget.set_project_defaults(cutoff_energy=500.0, kpoint_grid=None)
-    assert _basis_lines(_run_and_render_param(widget, project_cutoff=500.0)) == [
-        "CUT_OFF_ENERGY : 500 eV",
-        "ELEC_ENERGY_TOL : 1e-06 eV",
-    ]
+    assert _run_and_render_params(widget, project_cutoff=500.0) == {
+        "source_01": ["CUT_OFF_ENERGY : 500 eV", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
 
     widget.set_project_defaults(cutoff_energy=None, kpoint_grid=None)
-    assert _basis_lines(_run_and_render_param(widget)) == [
-        "BASIS_PRECISION : FINE",
-        "ELEC_ENERGY_TOL : 1e-06 eV",
-    ]
+    assert _run_and_render_params(widget) == {
+        "source_01": ["BASIS_PRECISION : FINE", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
 
 
 def test_a_uep_rows_own_cutoff_or_basis_precision_wins_over_the_page_default(qapp) -> None:
@@ -150,22 +151,53 @@ def test_a_uep_rows_own_cutoff_or_basis_precision_wins_over_the_page_default(qap
     )
 
     # No project cutoff: the row's cutoff, not FINE as well.
-    widget._table.selectRow(0)
-    assert _basis_lines(_run_and_render_param(widget)) == [
-        "CUT_OFF_ENERGY : 450 eV",
-        "ELEC_ENERGY_TOL : 1e-06 eV",
-    ]
+    assert _run_and_render_params(widget) == {
+        "own_cutoff": ["CUT_OFF_ENERGY : 450 eV", "ELEC_ENERGY_TOL : 1e-06 eV"],
+        "own_basis": ["BASIS_PRECISION : PRECISE", "ELEC_ENERGY_TOL : 1e-06 eV"],
+    }
 
-    # A project cutoff: the row's basis precision, not the cutoff as well.
+    # A project cutoff: the row's own basis precision, not the cutoff as well.
     widget.set_project_defaults(cutoff_energy=500.0, kpoint_grid=None)
-    configs: list[UepConfig] = []
-    widget.configure_requested.connect(configs.append)
-    widget._run_local_selected_rows()
-    values = {row.label: row.parameter_values for row in configs[-1].rows}
-    assert values["own_cutoff"]["cut_off_energy"] == ValueWithUnit(450.0, "eV")
-    assert "basis_precision" not in values["own_cutoff"]
-    assert values["own_basis"]["basis_precision"] == "PRECISE"
-    assert "cut_off_energy" not in values["own_basis"]
+    assert _run_and_render_params(widget, project_cutoff=500.0) == {
+        "own_cutoff": ["CUT_OFF_ENERGY : 450 eV", "ELEC_ENERGY_TOL : 1e-06 eV"],
+        "own_basis": ["BASIS_PRECISION : PRECISE", "ELEC_ENERGY_TOL : 1e-06 eV"],
+    }
+
+
+def test_a_uep_row_accepted_at_fine_takes_a_project_cutoff_adopted_later(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    # OK, with nothing changed, while the project has no cutoff.
+    monkeypatch.setattr(ParameterDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+    assert _run_and_render_params(widget) == {
+        "source_01": ["BASIS_PRECISION : FINE", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
+
+    widget.set_project_defaults(cutoff_energy=600.0, kpoint_grid=None)
+
+    assert _run_and_render_params(widget, project_cutoff=600.0) == {
+        "source_01": ["CUT_OFF_ENERGY : 600 eV", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
+
+
+def test_a_uep_row_that_chose_fine_over_the_project_cutoff_keeps_it(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    widget.set_project_defaults(cutoff_energy=600.0, kpoint_grid=None)
+
+    def _choose_fine(dialog: ParameterDialog) -> int:
+        # As when the Basis Precision radio is picked over the cutoff, left at FINE.
+        group = dialog._group_key_for_name("basis_precision")
+        dialog._on_exclusive_toggled(group, "basis_precision", True)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _choose_fine)
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+    assert _run_and_render_params(widget, project_cutoff=600.0) == {
+        "source_01": ["BASIS_PRECISION : FINE", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
 
 
 def test_the_uep_dialog_shows_the_shared_rows_first_with_fine_chosen(qapp, monkeypatch) -> None:
