@@ -2556,7 +2556,9 @@ procedure's steps, in order:
    Job Dashboard and the page refresh (even when every row stayed, since a job
    may have been cancelled), and the status bar reports the outcome,
    folders moved by ``Move files`` counted as ``moved`` (``Removed no …`` when
-   only some of a row's jobs went).
+   only some of a row's jobs went); when a save during the removal failed
+   (``autosave_after_removal``), the status bar then shows
+   ``removal_autosave_failure``, so the failed save is the message left on show.
 
 Without a project the rows just leave the page. The window handles are on the
 shared context: ``prompt_job_file_disposition``, ``cancel_jobs``,
@@ -2574,7 +2576,9 @@ handle on the row; ``removed_row_name``, ``removal_status`` and
 ``drop_removed_rows`` name, count and drop the rows; ``rows_kept_partly``
 deals with a row that stays although some of its jobs went (one of its other
 items failed), and ``autosave_after_removal`` saves the project with
-``removal_autosave_failure`` as the status when the save fails; ``row_noun`` and ``removed_entry_noun`` word the question, the
+``removal_autosave_failure`` as the status when the save fails (the context's
+``persist_ui_state`` returns ``False`` then, and ``remove_keys`` shows that status
+again after its own); ``row_noun`` and ``removed_entry_noun`` word the question, the
 warning and the status. ``row_removal_items(keys, row_jobs, row_name=...)``
 builds the items of rows with string keys from each row's jobs and the folders
 their moved files go under: one item per job, a job two rows share with the

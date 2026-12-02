@@ -1122,6 +1122,33 @@ def test_a_removed_pristine_row_stays_gone_after_reopening_without_saving(
     assert job.id not in reopened.jobs
 
 
+def test_a_pristine_removal_whose_save_fails_says_so_after_the_removal(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    doc, definition, _jobs, job_dir = _two_pristine_rows_one_with_files(window, tmp_path)
+    window._pristine_relaxation_view.set_form_state(
+        {"name_prefix": "pristine_relax", "rows": [{"label": "row_1"}, {"label": "row_2"}]}
+    )
+    window._project_service.save_project(doc)
+    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **_kwargs: "delete")
+
+    def fail_to_save(_document) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(window._project_service, "save_project", fail_to_save)
+
+    window._pristine_relaxation_controller.remove_keys(["row_2"])
+
+    # The row went, but the project on disk still holds it: the status bar says so last.
+    assert not job_dir.exists()
+    assert "row_2" not in definition.parameters["job_ids_by_label"]
+    assert (
+        window.statusBar().currentMessage()
+        == "Pristine relaxation rows were removed, but autosave failed."
+    )
+
+
 def _two_pristine_rows_one_with_files(window, tmp_path: Path):
     """Two pristine rows with jobs; only the second job's folder holds files."""
 
