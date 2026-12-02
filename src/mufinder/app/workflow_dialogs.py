@@ -37,9 +37,11 @@ def included_rows_text(noun: str, names: Sequence[str], *, every: bool = False) 
     """Return the line a parameter dialog opens with, naming the rows it applies to.
 
     ``noun`` is what the page calls its rows, in the plural (``"rows"``,
-    ``"cutoffs"``, ``"sources"``), and ``names`` names them as the table does:
-    ``Included rows: relax_1, relax_2``. Past the third name the rest are
-    counted: ``Included rows: relax_1, relax_2, relax_3 and 27 more``. With
+    ``"cutoffs"``, ``"sources"``), and ``names`` names them as the table does,
+    a name the user chose in single quotes and a value as the app writes it:
+    ``Included rows: 'relax_1', 'relax_2'``, ``Included cutoffs: 300 eV``. Past
+    the third name the rest are counted:
+    ``Included rows: 'relax_1', 'relax_2', 'relax_3' and 27 more``. With
     ``every`` it names them all, for the line's tooltip and accessible name. With
     no names there is no line (``""``). Every Configure or Inspect dialog opened
     from a job table's rows starts with this line.

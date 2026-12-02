@@ -471,7 +471,7 @@ def test_energy_barriers_dialog_heading_gives_the_direction_of_same_named_hops(
 
     request = controller.configure_request(["source-key"])
 
-    assert request.intro_text == "Included paths: siteA → siteB along c · 2.5 Å"
+    assert request.intro_text == "Included paths: 'siteA → siteB along c' · 2.5 Å"
 
 
 def _path_removal_page(tmp_path: Path, *, file_answer: str | None = "delete"):
@@ -1184,7 +1184,7 @@ def test_neb_dialog_heading_falls_back_when_the_endpoints_no_longer_resolve(
     # No eligible endpoint any more: the stored sites still name the hop.
     request = controller.configure_request(["source-key"])
     assert request is not None
-    assert request.intro_text == "Included paths: siteA → siteB · 2.5 Å"
+    assert request.intro_text == "Included paths: 'siteA → siteB' · 2.5 Å"
 
     # Without its sites the heading says so, and never shows the internal key.
     del document.sites[UUID(source["reactant_site_id"])]
@@ -1207,7 +1207,7 @@ def test_energy_barriers_controller_configure_request_and_apply(tmp_path: Path) 
     assert request is not None
     assert request.keys == ("source-key",)
     assert request.title == "Configure NEB Parameters"
-    assert request.intro_text == "Included paths: siteA → siteB · 2.5 Å"
+    assert request.intro_text == "Included paths: 'siteA → siteB' · 2.5 Å"
     assert request.read_only is False
     assert request.num_farms == 2
     assert request.species_options == ("Si", "H:mu")
@@ -1419,9 +1419,9 @@ def test_neb_dialog_names_the_paths_it_opens_for(
     several = controller.configure_request(["source-key", "source-key-2"])
 
     assert one is not None and several is not None
-    assert one.intro_text == "Included paths: siteA → siteB along c · 2.5 Å"
+    assert one.intro_text == "Included paths: 'siteA → siteB along c' · 2.5 Å"
     assert several.intro_text.startswith(
-        "Included paths: siteA → siteB along c · 2.5 Å, siteA → siteB along "
+        "Included paths: 'siteA → siteB along c' · 2.5 Å, 'siteA → siteB along "
     )
     opened = record_parameter_dialog_intros(monkeypatch)
     controller.configure_paths(["source-key", "source-key-2"])
@@ -1447,7 +1447,7 @@ def test_neb_dialog_names_a_finished_path_without_its_sites_as_the_table_does(
     (row,) = view.sources[-1]
     assert row.hop.startswith("barrier_neb")
     assert request is not None
-    assert request.intro_text == f"Included paths: {row.hop} · {row.path_length}"
+    assert request.intro_text == f"Included paths: '{row.hop}' · {row.path_length}"
 
 
 def test_neb_dialog_gives_each_path_its_length_as_the_table_does(tmp_path: Path) -> None:

@@ -1441,7 +1441,7 @@ def test_muon_relaxation_parameter_dialog_names_the_rows_it_opens_for(qapp, monk
     widget = MuonRelaxationWidget()
     _stage_muon_rows(widget, 3)
     widget.show()
-    names = [f"{widget._active_table().item(row, 0).text()} (positive muon)" for row in range(3)]
+    names = [f"'{widget._active_table().item(row, 0).text()}' (positive muon)" for row in range(3)]
 
     check_dialog_names_rows(
         monkeypatch,
@@ -1462,7 +1462,7 @@ def test_the_parameter_dialog_names_a_blank_muon_row_by_its_place_and_charge(
     table = widget._active_table()
     table.item(1, widget._LABEL_COLUMN).setText("")
     widget.show()
-    names = [f"{table.item(row, 0).text()} (positive muon)" for row in (0, 2)]
+    names = [f"'{table.item(row, 0).text()}' (positive muon)" for row in (0, 2)]
 
     check_dialog_names_rows(
         monkeypatch,

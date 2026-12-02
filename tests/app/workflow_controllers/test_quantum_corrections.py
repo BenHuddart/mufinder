@@ -1171,7 +1171,9 @@ def test_quantum_controller_configure_request_opens_editable_ready_rows(tmp_path
     assert request.locked_reason == ""
     assert request.num_farms == 1
     assert request.species_options == ("Si", "H:mu")
-    assert "Included sources: siteA (positive muon), siteB (positive muon)" in request.intro_text
+    assert (
+        "Included sources: 'siteA' (positive muon), 'siteB' (positive muon)" in request.intro_text
+    )
     assert "Displacements required for the phonon run: 6" in request.intro_text
     assert "stage" not in request.intro_text.lower()
     # No row carries a phonon method: every row runs finite displacement.
@@ -2580,9 +2582,9 @@ def test_quantum_configure_dialog_names_the_sources_it_opens_for(
     several = controller.configure_request([first, second])
 
     assert one is not None and several is not None
-    assert one.intro_text.startswith("Included sources: siteA (positive muon)\n")
+    assert one.intro_text.startswith("Included sources: 'siteA' (positive muon)\n")
     assert several.intro_text.startswith(
-        "Included sources: siteA (positive muon), siteB (positive muon)\n"
+        "Included sources: 'siteA' (positive muon), 'siteB' (positive muon)\n"
     )
     opened = record_parameter_dialog_intros(monkeypatch)
     controller.run_configure_dialog(several)

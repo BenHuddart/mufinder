@@ -1326,8 +1326,9 @@ class RowTableWidget(QWidget):
     def _dialog_row_names(self, row_ids: tuple[int, ...]) -> list[str]:
         """Name the rows with ``row_ids``, in that order, as the parameter dialog does.
 
-        A row is named as the table shows it; one whose label is blank by its
-        place in its table (``row 3``). The tables are read once.
+        A row is named by its label in single quotes (``'relax_1'``), with
+        whatever the page adds after it; one whose label is blank by its place
+        in its table (``row 3``). The tables are read once.
         """
 
         wanted = {int(row_id) for row_id in row_ids}
@@ -1335,7 +1336,7 @@ class RowTableWidget(QWidget):
             entry.row_id: self._row_display_label(
                 entry.row,
                 table=entry.table,
-                label=None if entry.label.strip() else f"row {entry.row + 1}",
+                label=f"'{entry.label}'" if entry.label.strip() else f"row {entry.row + 1}",
             )
             for entry in self._row_entries()
             if entry.row_id in wanted

@@ -753,9 +753,9 @@ def test_configure_dialog_names_the_sources_it_opens_for(
     several = controller.configure_request([key, str(other.id)])
 
     assert one is not None and several is not None
-    assert one.intro_text.startswith("Included sources: siteA (positive muon)\n")
+    assert one.intro_text.startswith("Included sources: 'siteA' (positive muon)\n")
     assert several.intro_text.startswith(
-        "Included sources: siteA (positive muon), siteB (positive muon)\n"
+        "Included sources: 'siteA' (positive muon), 'siteB' (positive muon)\n"
     )
     opened = record_parameter_dialog_intros(monkeypatch)
     controller.run_configure_dialog(several)
@@ -777,7 +777,7 @@ def test_configure_dialog_tells_a_site_s_two_charge_states_apart(tmp_path: Path)
 
     assert request is not None
     assert request.intro_text.startswith(
-        "Included sources: siteA (positive muon), siteA (muonium)\n"
+        "Included sources: 'siteA' (positive muon), 'siteA' (muonium)\n"
     )
 
 
@@ -794,10 +794,10 @@ def test_configure_dialog_for_many_sources_lists_them_all_in_its_tooltip(
     opened = record_parameter_dialog_intros(monkeypatch)
     controller.run_configure_dialog(request)
 
-    every = ", ".join(f"site{letter} (positive muon)" for letter in "ABCD")
+    every = ", ".join(f"'site{letter}' (positive muon)" for letter in "ABCD")
     assert request.intro_text.startswith(
-        "Included sources: siteA (positive muon), siteB (positive muon), "
-        "siteC (positive muon) and 1 more\n"
+        "Included sources: 'siteA' (positive muon), 'siteB' (positive muon), "
+        "'siteC' (positive muon) and 1 more\n"
     )
     assert request.intro_full_text.startswith(f"Included sources: {every}\n")
     assert opened[0].tooltip == request.intro_full_text

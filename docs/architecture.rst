@@ -2826,11 +2826,15 @@ A Configure or Inspect dialog opened for a job table's rows starts with a line
 naming the rows it applies to, built by ``included_rows_text`` in
 ``mufinder.app.workflow_dialogs``: ``Included <rows>:`` with the noun the page
 uses for its rows (``rows``, ``cutoffs``, ``grids``, ``UEP source jobs``,
-``sources``, ``paths``), then the names the table shows, comma-separated; a
-muon relaxation, Hyperfine Coupling or Quantum Corrections row adds its charge
-state in brackets (``siteA (positive muon)``). Past the third name the rest are
-counted (``Included rows: a, b, c and 27 more``). A row with a blank label is
-named by its place in its table (``row 3``). A workflow's own note follows
+``sources``, ``paths``), then the names the table shows, comma-separated. A
+name the user chose (a row label, a site, a path) is in single quotes, as
+``docs/ui_text.rst`` asks; a value the app writes (``300 eV``, ``2 x 2 x 2``) is
+not. A muon relaxation, Hyperfine Coupling or Quantum Corrections row adds its
+charge state in brackets after the name (``'siteA' (positive muon)``); an
+energy-barrier path adds its length (``'siteA → siteB' · 2.5 Å``). Past the
+third name the rest are counted (``Included rows: 'a', 'b', 'c' and 27
+more``). A row with a blank label is named by its place in its table
+(``row 3``), and a path with no name ``Unnamed path``, neither in quotes. A workflow's own note follows
 on the next line. When the line is cut short, its tooltip and accessible name
 name every row (``included_rows_text(..., every=True)``, passed as
 ``intro_full_text``); otherwise the accessible name is the line itself. The

@@ -1570,14 +1570,17 @@ def _hop_heading(
     candidate: EnergyBarrierNebCandidate,
     hop_name: str | None,
 ) -> str:
-    """Return the hop as the page names it, with its length.
+    """Return the hop as the page names it, in single quotes, with its length.
 
-    A path whose endpoints are no longer eligible is named by its stored sites.
+    A path whose endpoints are no longer eligible is named by its stored sites,
+    and one with neither ``Unnamed path``, without quotes.
     """
 
     if hop_name is None:
         names = energy_barrier_source_site_labels(document, candidate.source)
-        hop_name = f"{names[0]} → {names[1]}" if names is not None else "Unnamed path"
+        hop_name = f"'{names[0]} → {names[1]}'" if names is not None else "Unnamed path"
+    else:
+        hop_name = f"'{hop_name}'"
     length_ang = float_from_source(candidate.source, "path_length_ang")
     # The length as the table's Length column gives it.
     return hop_name if length_ang is None else f"{hop_name} · {length_ang:.4g} Å"

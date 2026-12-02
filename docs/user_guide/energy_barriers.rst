@@ -244,11 +244,11 @@ Configuration UI
 ----------------
 
 The first line of the configuration dialog names the paths it is for as the
-table does, each with its length as the ``Length`` column gives it
-(``Included paths: 8g · site 1 → 16m · site 2 · 1.719 Å``). When the page holds
-both charge states the name carries the charge state too (``Included paths:
-4c · site 1 → 4c · site 1 · positive muon · 1.59 Å``), and hops the page tells
-apart by their direction name it. For more than three paths the line names the
+table does, each in single quotes and with its length as the ``Length`` column
+gives it (``Included paths: '8g · site 1 → 16m · site 2' · 1.719 Å``). When the
+page holds both charge states the name carries the charge state too
+(``Included paths: '4c · site 1 → 4c · site 1 · positive muon' · 1.59 Å``), and
+hops the page tells apart by their direction name it. For more than three paths the line names the
 first three and counts the rest; its tooltip names them all.
 Its rows start with the settings
 shared by every workflow, then the three a band usually needs:

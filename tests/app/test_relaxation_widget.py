@@ -2356,8 +2356,8 @@ def test_relaxation_parameter_dialog_names_the_rows_it_opens_for(qapp, monkeypat
         widget._table,
         configure_column=widget._CONFIGURE_COLUMN,
         batch_button=widget._batch_configure_button,
-        one="Included rows: relax_1",
-        several="Included rows: relax_1, relax_2, relax_3",
+        one="Included rows: 'relax_1'",
+        several="Included rows: 'relax_1', 'relax_2', 'relax_3'",
     )
     widget.close()
 
@@ -2372,8 +2372,8 @@ def test_relaxation_parameter_dialog_counts_rows_past_the_third(qapp, monkeypatc
     select_table_rows(widget._table, range(5))
     QTest.mouseClick(widget._batch_configure_button, Qt.MouseButton.LeftButton)
 
-    every = "Included rows: relax_1, relax_2, relax_3, relax_4, relax_5"
+    every = "Included rows: " + ", ".join(f"'relax_{n}'" for n in range(1, 6))
     assert opened == [
-        DialogIntro("Included rows: relax_1, relax_2, relax_3 and 2 more", every, every)
+        DialogIntro("Included rows: 'relax_1', 'relax_2', 'relax_3' and 2 more", every, every)
     ]
     widget.close()

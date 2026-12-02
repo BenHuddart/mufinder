@@ -197,12 +197,13 @@ class CompletedRowEditsController(WorkflowJobController):
     def site_names(self, candidates: Sequence[QuantumSourceCandidate]) -> list[str]:
         """Return how a list names each of ``candidates``' rows: its site, then its charge state.
 
-        ``siteA (positive muon)``, as the Site and Charge columns give it, so one
-        site's two charge states read apart.
+        ``'siteA' (positive muon)``, as the Site and Charge columns give it, so one
+        site's two charge states read apart; the site, a name the user can
+        choose, is in single quotes.
         """
 
         return [
-            f"{label} ({charge})" if charge else label
+            f"'{label}' ({charge})" if charge else f"'{label}'"
             for label, charge in self._sites_and_charges(candidates)
         ]
 
