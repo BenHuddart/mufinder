@@ -32,6 +32,21 @@ RowKeyT = TypeVar("RowKeyT", bound=Hashable)
 #: A source table's Configure dialog.
 DialogT = TypeVar("DialogT", bound=ParameterDialog)
 
+#: The label of the farm-count control (``NUM_FARMS``).
+FARM_COUNT_LABEL = "Task farms"
+
+
+def farm_count_label(spin: QSpinBox, parent: QWidget) -> QLabel:
+    """Return the farm-count label for ``spin`` and name ``spin`` after it.
+
+    The label is the spin box's buddy, and the spin box's accessible name.
+    """
+
+    label = QLabel(FARM_COUNT_LABEL, parent)
+    label.setBuddy(spin)
+    spin.setAccessibleName(FARM_COUNT_LABEL)
+    return label
+
 
 @dataclass(frozen=True)
 class RowParameterRequest(Generic[RowKeyT]):
@@ -363,13 +378,11 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
         images_note.setWordWrap(True)
         images_note.setObjectName("hintText")
 
-        farms_label = QLabel("Task farms", self._table_widget)
         farms_value = QWidget(self._table_widget)
         self._num_farms_spin = QSpinBox(farms_value)
         # CASTEP rejects NUM_FARMS outside 1..999 (parameters_validate).
         self._num_farms_spin.setRange(1, 999)
-        self._num_farms_spin.setAccessibleName("Task farms")
-        farms_label.setBuddy(self._num_farms_spin)
+        farms_label = farm_count_label(self._num_farms_spin, self._table_widget)
         self._farm_hint = QLabel("", farms_value)
         self._farm_hint.setWordWrap(True)
         farms_layout = QHBoxLayout(farms_value)

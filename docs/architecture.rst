@@ -631,7 +631,9 @@ defined by two of these modules, and a pinned count may only fall.
        ``RowParameterRequest`` and returning a ``RowParameterResult``), the
        source tables' Configure dialog runner (``run_source_configure_dialog``,
        driven by a ``SourceConfigureRequest`` and returning a
-       ``SourceConfigureResult``) and the workflow configure dialogs.
+       ``SourceConfigureResult``), the workflow configure dialogs and the
+       label of their farm-count control (``FARM_COUNT_LABEL``,
+       ``farm_count_label``).
    * - ``mufinder.app.param_dialog``
      - The CASTEP parameter dialog the configure dialogs build on
        (``ParameterDialog``).
