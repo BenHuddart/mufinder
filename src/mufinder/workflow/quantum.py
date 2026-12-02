@@ -169,8 +169,10 @@ def expand_quantum_phonon_jobs(
     phonons (:data:`QUANTUM_PHONON_METHOD`); a ``PHONON_METHOD`` in a layer
     applied after it (a config's ``param_overrides`` or ``user_overrides``) is
     refused. The defaults layers sit below the workflow's own value, so theirs
-    never reaches the file. The method and the farm count are recorded in the
-    provenance.
+    never reaches the file. The farm count comes from ``config.num_farms``
+    only: any ``NUM_FARMS`` keyword in ``config.param_overrides`` is dropped so
+    the rendered ``.param`` always agrees with ``provenance["num_farms"]``. The
+    method and the farm count are recorded in the provenance.
     """
 
     require_jobs(jobs, "quantum phonon job")
@@ -189,7 +191,9 @@ def expand_quantum_phonon_jobs(
         base = InputTemplate(cell=_cell_base_template(config), param=_param_base_template(config))
         patch_template = compose_patch(
             base,
-            InputTemplate(cell=config.cell_overrides, param=config.param_overrides),
+            InputTemplate(
+                cell=config.cell_overrides, param=_without_num_farms(config.param_overrides)
+            ),
         )
         patch = JobPatch(
             label_suffix=label,
@@ -306,6 +310,23 @@ def _refuse_phonon_method_override(template: ParamTemplate | None) -> None:
             f"Quantum Corrections writes PHONON_METHOD : {QUANTUM_PHONON_METHOD} itself; "
             f"remove the PHONON_METHOD override ({override_method!r})."
         )
+
+
+def _without_num_farms(template: ParamTemplate | None) -> ParamTemplate | None:
+    """Return ``template`` without any ``NUM_FARMS`` keyword, which comes from ``config.num_farms``."""
+
+    if template is None:
+        return None
+    keywords = tuple(
+        assignment
+        for assignment in template.keywords
+        if canonical_keyword_name("param", assignment.name) != "num_farms"
+    )
+    if len(keywords) == len(template.keywords):
+        return template
+    if not keywords and not template.extra_blocks:
+        return None
+    return ParamTemplate(keywords=keywords, extra_blocks=template.extra_blocks)
 
 
 def _param_keyword_value(template: ParamTemplate | None, name: str) -> object | None:

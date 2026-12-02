@@ -481,8 +481,13 @@ def source_row_parameter_values(
     params, _advanced, _extras = workflow_row_configuration(definition, key)
     values = dict(inherited)
     values.update(params)
-    for name in dropped:
-        values.pop(name, None)
+    dropped_names = {name.strip().lower() for name in dropped}
+    if dropped_names:
+        values = {
+            name: value
+            for name, value in values.items()
+            if name.strip().lower() not in dropped_names
+        }
     for name, value in (defaults or {}).items():
         values.setdefault(name, value)
     return values

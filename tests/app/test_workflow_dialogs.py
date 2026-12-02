@@ -690,3 +690,32 @@ def test_quantum_dialog_reports_an_edited_farm_count_even_back_at_its_first_valu
     assert dialog.num_farms_edited() is True
     assert dialog.num_farms() == 1
     dialog.deleteLater()
+
+
+def test_quantum_dialog_blocks_stray_num_farms_keyword_row(qapp) -> None:
+    specs = [
+        *_quantum_specs(),
+        KeywordSpec(
+            name="num_farms",
+            file="param",
+            kind="scalar",
+            value_type="int",
+            widget_hint="spinbox",
+            category="parallel",
+            advanced_workflows=("quantum_corrections",),
+            user_visible=False,
+        ),
+    ]
+    dialog = QuantumCorrectionsConfigDialog(
+        specs=specs,
+        num_farms=3,
+        values={"num_farms": 7},
+        advanced_names=("num_farms",),
+    )
+    try:
+        assert "num_farms" not in dialog._rows
+        assert "num_farms" not in dialog.collect_values()
+        assert dialog.num_farms() == 3
+    finally:
+        dialog.close()
+        dialog.deleteLater()

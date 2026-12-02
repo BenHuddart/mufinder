@@ -1139,6 +1139,101 @@ def test_a_saved_farm_count_above_the_most_castep_accepts_reads_as_that_most(
     assert workflow_row_configuration(reopened_definition, second)[2] == {"num_farms": 5000}
 
 
+@pytest.mark.parametrize(
+    ("row_settings", "expected_line"),
+    [
+        ({"parameter_values": {"num_farms": 7}, "num_farms": 3}, "NUM_FARMS : 3"),
+        ({"parameter_values": {"num_farms": 7}}, None),
+        ({"parameter_values": {"NUM_FARMS": 7}, "num_farms": 3}, "NUM_FARMS : 3"),
+        ({"parameter_values": {"NUM_FARMS": 7}}, None),
+    ],
+    ids=["extras-farmed", "extras-off", "uppercase-extras-farmed", "uppercase-extras-off"],
+)
+def test_quantum_controller_materialize_ignores_stray_num_farms_parameter_row(
+    tmp_path: Path, row_settings: dict[str, object], expected_line: str | None
+) -> None:
+    """A persisted ``num_farms`` keyword row must not override the row's extras.
+
+    The extras value drives the table's ``Farms`` column, output filenames and
+    submission rank checks; a stray keyword copy in a hand-edited project is
+    dropped before rendering.
+    """
+
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key = next(iter(candidates))
+    store_workflow_row_configuration(definition, key, row_settings)
+    controller = _quantum_document_controller(service, document, output_root)
+
+    preview = controller.row_inputs(definition, key)
+    assert preview is not None
+    jobs = controller.materialize([key])
+    assert len(jobs) == 1
+    param_text = (output_root / "quantum_siteA" / "quantum_siteA.param").read_text(encoding="utf-8")
+
+    for rendered in (preview.param, param_text):
+        assert "NUM_FARMS : 7" not in rendered
+        if expected_line is None:
+            assert "NUM_FARMS" not in rendered
+        else:
+            assert rendered.count("NUM_FARMS") == 1
+            assert expected_line in rendered
+
+
+def test_quantum_controller_configure_drops_stray_num_farms_parameter_row(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key = next(iter(candidates))
+    store_workflow_row_configuration(
+        definition,
+        key,
+        {
+            "parameter_values": {"num_farms": 7, "NUM_FARMS": 9, "max_scf_cycles": 80},
+            "added_advanced": ["num_farms", "NUM_FARMS", "max_scf_cycles"],
+            "num_farms": 3,
+        },
+    )
+    controller = _quantum_document_controller(service, document, output_root)
+
+    request = controller.configure_request([key])
+
+    assert request is not None
+    assert request.num_farms == 3
+    assert "num_farms" not in request.row_values[0]
+    assert "NUM_FARMS" not in request.row_values[0]
+    assert request.row_values[0]["max_scf_cycles"] == 80
+    assert "num_farms" not in request.advanced_names
+    assert "NUM_FARMS" not in request.advanced_names
+    assert "max_scf_cycles" in request.advanced_names
+
+
+def test_quantum_controller_completed_row_with_stray_num_farms_stays_completed(
+    tmp_path: Path,
+) -> None:
+    """Dropping a stray ``num_farms`` keyword row does not mark a completed row edited."""
+
+    _service, _document, definition, keys, controller, jobs, _results, root = _completed_rows(
+        tmp_path
+    )
+    key = keys[0]
+    # Simulate a completed run written before the stray keyword row was dropped.
+    param_path = root / "quantum_siteA" / "quantum_siteA.param"
+    param_path.write_text(
+        param_path.read_text(encoding="utf-8") + "NUM_FARMS : 7\n",
+        encoding="utf-8",
+    )
+    store_workflow_row_configuration(
+        definition, key, {"parameter_values": {"num_farms": 7}, "num_farms": 3}
+    )
+
+    preview = controller.row_inputs(definition, key)
+    assert preview is not None
+    assert "NUM_FARMS : 3" in preview.param
+    assert "NUM_FARMS : 7" not in preview.param
+    assert controller.parameters_changed_since_run(definition, key, jobs[0]) is False
+    assert controller.build_states()[key].status == "completed"
+
+
 def test_quantum_controller_submit_cluster_reaches_cluster_backend(tmp_path: Path) -> None:
     service = ProjectService()
     document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
@@ -1783,11 +1878,12 @@ def test_quantum_controller_read_only_configure_gives_one_reason(
 
 
 def test_quantum_controller_parameter_surface_offers_no_phonon_method() -> None:
-    """``PHONON_METHOD`` is fixed, so it is neither a row nor under ``Add Parameter``."""
+    """``PHONON_METHOD`` and ``NUM_FARMS`` are neither rows nor under ``Add Parameter``."""
 
     names = [spec.name for spec in QuantumCorrectionsController.parameter_specs()]
 
     assert "phonon_method" not in names
+    assert "num_farms" not in names
     assert "task" not in names
 
 

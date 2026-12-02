@@ -356,6 +356,13 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
 
         return self._num_farms_edited
 
+    def _compute_blocked_names(self) -> set[str]:
+        # ``NUM_FARMS`` is owned by the dedicated Farms control and stored in
+        # the row's extras, not as a keyword row.
+        blocked = super()._compute_blocked_names()
+        blocked.add("num_farms")
+        return blocked
+
     def _mark_num_farms_edited(self) -> None:
         self._num_farms_edited = True
 
