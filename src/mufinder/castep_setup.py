@@ -175,7 +175,7 @@ def _adopt_legacy_keyword_catalog(setup: CastepSetup, settings: QSettings) -> bo
     """Copy a catalog saved at a user-chosen path into MuFinder's own copy.
 
     Before catalogs were installed as a managed copy, the setting held a path
-    the user chose, often inside a CASTEP source tree. When that file is still a
+    the user chose. When that file is still a
     complete catalog it is installed through :func:`install_keyword_catalog`, so
     the setting names the managed copy from then on and adoption happens once.
 

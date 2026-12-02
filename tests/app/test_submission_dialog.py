@@ -165,7 +165,7 @@ def test_submission_dialog_heading_keeps_many_labels_out_of_the_text(qapp, monke
 
 
 def test_submission_dialog_blocks_when_farms_exceed_cores(qapp, monkeypatch) -> None:
-    # CASTEP calls comms_abort() when farms outnumber MPI ranks, so this is a
+    # CASTEP aborts when farms outnumber MPI ranks, so this is a
     # certain failure rather than a slow run: the run button must be unavailable.
     monkeypatch.setattr(submission_dialog_module.QThread, "idealThreadCount", lambda: 16)
 

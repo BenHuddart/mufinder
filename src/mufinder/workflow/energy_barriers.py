@@ -165,13 +165,12 @@ class NudgedElasticBandSource:
 
     label: str
     reactant_structure: StructureSpec
-    # Fractional positions: CASTEP's POSITIONS_FRAC_PRODUCT/_INTERMEDIATE reader accepts tagged
-    # species (e.g. the muon "H:mu"); the POSITIONS_ABS_* reader does not and aborts with
-    # "Unknown element in cell file".
+    # Fractional positions: CASTEP accepts tagged species (e.g. the muon "H:mu") in
+    # POSITIONS_FRAC_PRODUCT and POSITIONS_FRAC_INTERMEDIATE but rejects them in the Cartesian
+    # POSITIONS_ABS_* blocks (see docs/castep/keyword_catalog.yaml).
     product_positions_frac: PositionBlock
-    # CASTEP's NEB driver requires an INTERMEDIATE structure (it seeds the central image and
-    # interpolates linearly to each endpoint); it does NOT build the band from the two endpoints
-    # alone. Callers should supply the minimum-image midpoint so the initial band is a straight
+    # A CASTEP NEB job needs an INTERMEDIATE structure as well as the two endpoints. Callers
+    # should supply the minimum-image midpoint so the initial band follows the straight
     # reactant->product line. None is only for renderer tests; a real NEB job without it aborts.
     intermediate_positions_frac: PositionBlock | None = None
     product_atomic_spins: tuple[float, ...] | None = None
@@ -322,8 +321,8 @@ def _nudged_elastic_band_param_template(
         # User/UI config may override this.
         KeywordAssignment("tssearch_max_path_points", 11),
     ]
-    # Only NEB is farm-aware: CASTEP's parameters_validate resets NUM_FARMS to 1 (with a
-    # warning) for any other TSSEARCH_METHOD, so emitting it there would be noise.
+    # Only NEB is farm-aware: CASTEP resets NUM_FARMS to 1 for any other TSSEARCH_METHOD
+    # (see NUM_FARMS in docs/castep/keyword_catalog.yaml), so emitting it there would be noise.
     if int(num_farms) > 1:
         keywords.append(KeywordAssignment("num_farms", max(1, int(num_farms))))
     return ParamTemplate(keywords=tuple(keywords))

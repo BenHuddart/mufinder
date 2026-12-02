@@ -4,9 +4,9 @@ Task farming splits a calculation across independent CASTEP farms, each of which
 gets ``floor(ranks / farms)`` MPI ranks. Two rules follow, and they differ in
 severity:
 
-* ``farms > ranks`` is fatal. CASTEP's ``comms_parallel_strategy`` calls
-  ``comms_abort()`` outright ("Not enough nodes ... for requested number of
-  farms"), so the job dies immediately rather than running slowly.
+* ``farms > ranks`` is fatal. CASTEP aborts the run (see ``NUM_FARMS`` in
+  ``docs/castep/keyword_catalog.yaml``), so the job dies immediately rather
+  than running slowly.
 * ``ranks % farms != 0`` merely wastes the remainder: those ranks are assigned
   to no farm and sit idle for the whole run.
 
