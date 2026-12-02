@@ -463,8 +463,9 @@ class JobDashboard(QWidget):
     def slot_actions(self, job: Job) -> tuple[str | None, str | None, str | None]:
         """Return the action each of a row's three slots shows for ``job``, or ``None``.
 
-        Slot 0 is ``Cancel`` on an active job and ``Resubmit…`` on an ended one
-        its workflow row still holds. Slot 1 is ``Check now`` on a job whose
+        Slot 0 is ``Cancel`` on an active job and ``Resubmit…`` on an ended one,
+        enabled as the context menu's ``Resubmit…`` would be for that job alone
+        (see :meth:`_apply_slot_actions`). Slot 1 is ``Check now`` on a job whose
         output may still be on the cluster, else ``Inspect…`` where it applies.
         Slot 2 is Dismiss on an ended job not yet dismissed. A slot with no
         action is left blank rather than showing a button that does nothing.
@@ -473,7 +474,7 @@ class JobDashboard(QWidget):
         if job.status == JobStatus.ACTIVE:
             run = "cancel"
         else:
-            run = "resubmit" if self.action_applies("resubmit", job) else None
+            run = "resubmit" if job.status in RESUBMITTABLE_JOB_STATES else None
         look = next(
             (kind for kind in ("check_now", "inspect") if self.action_applies(kind, job)), None
         )
@@ -612,7 +613,10 @@ class JobDashboard(QWidget):
     def _apply_slot_actions(self, cell: RowControlsCell, job: Job) -> None:
         """Show in each of a row's slots the action ``job``'s state calls for, or nothing.
 
-        A slot keeps its width whatever it shows, so the column's width never changes.
+        ``Resubmit…`` follows the context menu's rule for ``job`` alone
+        (:meth:`action_applies`): where it does not apply it is greyed out, with
+        the menu's reason (:meth:`resubmit_blocked_reason`) as its tooltip. A
+        slot keeps its width whatever it shows, so the column's width never changes.
         """
 
         for button, kind in zip(cell.row_controls, self.slot_actions(job), strict=True):
@@ -624,6 +628,13 @@ class JobDashboard(QWidget):
                 name = f"{ACTION_TEXTS[kind].rstrip('…')} {job.label}"
                 if button.accessibleName() != name:
                     button.setAccessibleName(name)
+            if kind in {"cancel", "resubmit"}:
+                applies = kind == "cancel" or self.action_applies(kind, job)
+                reason = "" if applies else self.resubmit_blocked_reason([job])
+                if button.isEnabled() != applies:
+                    button.setEnabled(applies)
+                if button.toolTip() != reason:
+                    button.setToolTip(reason)
             if button.isHidden() != (kind is None):
                 button.setHidden(kind is None)
 

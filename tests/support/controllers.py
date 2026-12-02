@@ -194,11 +194,11 @@ class RecordingSweepWindow:
     dialog's final state. ``confirm_choice`` answers ``confirm_answer``.
     ``select_simulation_cell_in_editor`` records the stage and the editor's
     initial matrix, then picks ``editor_selection`` when it is set.
-    ``refresh_jobs_table`` and ``refresh_journal_view`` append their names to
-    ``window_refreshes``. ``prompt_job_file_disposition`` records the file
-    question and answers ``file_answer``; ``cancel_jobs`` records the ids of
-    the jobs it is asked to cancel; ``report_cleanup_outcome`` records the
-    status it would show.
+    ``refresh_jobs_table``, ``refresh_journal_view`` and ``refresh_job_dashboard``
+    append their names to ``window_refreshes``. ``prompt_job_file_disposition``
+    records the file question and answers ``file_answer``; ``cancel_jobs``
+    records the ids of the jobs it is asked to cancel; ``report_cleanup_outcome``
+    records the status it would show.
     """
 
     def __init__(
@@ -267,6 +267,9 @@ class RecordingSweepWindow:
     def refresh_journal_view(self) -> None:
         self.window_refreshes.append("journal_view")
 
+    def refresh_job_dashboard(self) -> None:
+        self.window_refreshes.append("job_dashboard")
+
     def prompt_job_file_disposition(self, **question: object) -> str | None:
         self.file_questions.append(question)
         return self.file_answer
@@ -290,6 +293,7 @@ class RecordingSweepWindow:
             "refresh_after_default_adopted": self.refresh_after_default_adopted,
             "select_simulation_cell_in_editor": self.select_simulation_cell_in_editor,
             "refresh_journal_view": self.refresh_journal_view,
+            "refresh_job_dashboard": self.refresh_job_dashboard,
         }
 
 

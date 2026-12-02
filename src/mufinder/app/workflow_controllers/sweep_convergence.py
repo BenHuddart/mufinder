@@ -248,6 +248,9 @@ class SweepConvergenceDeps(Protocol):
     @property
     def refresh_journal_view(self) -> Callable[[], None]: ...
 
+    @property
+    def refresh_job_dashboard(self) -> Callable[[], None]: ...
+
 
 class SweepConvergenceController(WorkflowJobController):
     """Submit, materialize and refresh cycle for one convergence sweep.
@@ -1045,6 +1048,8 @@ class SweepConvergenceController(WorkflowJobController):
             return
         document.ui_state[self.active_key] = str(sweep_id)
         self.refresh_view()
+        # The dashboard's Resubmit… runs a job's row on the sweep on show.
+        self._deps.refresh_job_dashboard()
 
     def reveal_job(self, job_id: UUID) -> None:
         """Show the listed sweep whose row holds ``job_id``, unless the sweep on show has one."""

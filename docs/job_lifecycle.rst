@@ -934,9 +934,14 @@ the same place down the table (``JobDashboard.slot_actions``):
      - ``Check now`` when the scheduler was not told
      - ``✕``
 
-A slot with nothing to offer is left blank, never greyed out: a job with no
-workflow row, or an imported job, has no ``Resubmit…``, and a dismissed job
-shown with ``Show dismissed`` has no ``✕``. Each slot's buttons share the width
+A slot with nothing to offer is left blank, and a dismissed job shown with
+``Show dismissed`` has no ``✕``. An ended job's ``Resubmit…`` follows the
+context menu's rule for that job alone (``JobDashboard.action_applies``): on a
+job with no workflow row on show (removed, or on a sweep not on show) or an
+imported job it is greyed out, with the menu's reason
+(``JobDashboard.resubmit_blocked_reason``) as its tooltip. The dashboard is
+redrawn when a convergence page shows another sweep, so the button follows the
+sweep on show. Each slot's buttons share the width
 of the widest label the slot can show (``RowSlotButton``, which keeps its space
 when hidden), so the column's width does not change with the jobs' states. The
 actions:

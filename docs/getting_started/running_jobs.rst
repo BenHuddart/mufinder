@@ -54,7 +54,8 @@ with ``Configure…`` and removed with ``Remove``, as any other row.
 ``Run Local`` and ``Run on Cluster`` follow the run buttons' rule for the
 selected rows: disabled, with the same reason as their tooltip, when none of
 them can run. The Job Dashboard's ``Resubmit…`` says why in the same way when
-no selected job can run again.
+no selected job can run again, and so does a dashboard row's ``Resubmit…``
+button for its job.
 
 The last two entries reach a job's files on disk, whatever its status, and
 work for completed jobs, which the Job Dashboard does not list:
@@ -573,8 +574,10 @@ offer stays blank.
      - ``Check now``
      - ``✕``
 
-``Resubmit…`` is missing from a job that no workflow row holds any more, and
-from an imported job. A dismissed job listed with ``Show dismissed`` keeps its
+``Resubmit…`` is greyed out on a job that no workflow row holds any more, on a
+job whose sweep is not the one on show on its page, and on an imported job: it
+follows the same rule as the right-click menu's ``Resubmit…``, and its tooltip
+gives the same reason. A dismissed job listed with ``Show dismissed`` keeps its
 other buttons but has no ``✕``. Hold the pointer over ``✕`` to see what it
 does.
 
@@ -668,12 +671,12 @@ Using the dashboard from the keyboard
 The table is one stop on the way round the window, however many rows it has. Tab
 goes from the table to the current row's buttons, first slot to third, and then on
 to the next control in the window; Shift+Tab comes back the same way. Tab skips a
-blank slot. Shift+Tab from outside lands on the table, and Tab from there goes to
+blank slot and a greyed-out button. Shift+Tab from outside lands on the table, and Tab from there goes to
 the row's buttons. Passing through leaves the selection as it is.
 
 - With focus on the table, the arrow keys move the current row.
 - With focus on a button, Up and Down move to the same button on the row above or
-  below (or to that row's first button when its slot is blank), and Left and Right
+  below (or to that row's first button when its slot is blank or greyed out), and Left and Right
   move between the row's buttons. Up and Down select a row outside the selection,
   and leave the selection alone on a row inside it.
 - The context-menu key or Shift+F10 opens the right-click menu: for the row whose

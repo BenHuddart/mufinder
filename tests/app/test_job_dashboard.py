@@ -498,36 +498,72 @@ def test_dashboard_tooltip_keeps_the_raw_stamp_where_it_gives_no_check_now_reaso
     window.close()
 
 
+#: Why ``Resubmit…`` does not apply to an ended job, on its row button and in the menu.
+NO_ROW_REASON = "The selected job is imported or has no workflow row on show."
+
+
 @pytest.mark.parametrize(
-    ("status", "imported", "expected"),
+    ("status", "imported", "has_row", "expected"),
     [
-        ("failed", False, ("", "Inspect…", "✕")),
-        ("cancelled", False, ("", "", "✕")),
-        ("failed", True, ("", "Inspect…", "✕")),
-        ("cancelled", True, ("", "", "✕")),
+        ("failed", False, True, ("Resubmit…", True, "")),
+        ("cancelled", False, True, ("Resubmit…", True, "")),
+        ("failed", False, False, ("Resubmit…", False, NO_ROW_REASON)),
+        ("cancelled", False, False, ("Resubmit…", False, NO_ROW_REASON)),
+        ("failed", True, True, ("Resubmit…", False, NO_ROW_REASON)),
+        ("cancelled", True, True, ("Resubmit…", False, NO_ROW_REASON)),
     ],
-    ids=["rowless-failed", "rowless-cancelled", "imported-failed", "imported-cancelled"],
+    ids=[
+        "failed-with-row",
+        "cancelled-with-row",
+        "rowless-failed",
+        "rowless-cancelled",
+        "imported-failed",
+        "imported-cancelled",
+    ],
 )
-def test_dashboard_run_slot_is_blank_for_a_job_that_cannot_be_resubmitted(
-    main_window, tmp_path, monkeypatch, status, imported, expected
+def test_dashboard_resubmit_button_follows_the_menus_rule_and_reason(
+    main_window, tmp_path, monkeypatch, status, imported, has_row, expected
 ):
-    """A job with no row, or an imported one, shows no Resubmit…, not even a greyed one."""
+    """Issue 80: the row's Resubmit… is enabled when the menu's is, else greyed with its reason."""
 
     window = main_window
     service = ProjectService()
-    doc = service.create_project(tmp_path / "blank_run.mufinder", "BlankRun")
+    doc = service.create_project(tmp_path / "run_slot.mufinder", "RunSlot")
     job = add_dashboard_job(service, doc, "j0", status)
     if imported:
         # Its row still holds it, but MuFinder did not run it.
         job.tags = [*job.tags, IMPORTED_JOB_TAG]
+    if has_row:
         monkeypatch.setattr(window._jobs, "_row_for_job", lambda _job: object())
     window._document = doc
 
     window._refresh_jobs_table()
 
-    assert row_actions(window) == expected
-    assert run_button(window).isHidden()
-    window.close()
+    button = run_button(window)
+    assert (button.text(), button.isEnabled(), button.toolTip()) == expected
+    assert not button.isHidden()
+    action = open_context_menu(window, monkeypatch).action("Resubmit…")
+    assert (action.enabled, action.tooltip) == expected[1:]
+
+
+def test_dashboard_running_job_offers_cancel_and_no_resubmit_button(
+    main_window, tmp_path, monkeypatch
+):
+    """A running job's run slot is Cancel; the menu's Resubmit… says why it does not apply."""
+
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "running_slot.mufinder", "RunningSlot")
+    add_dashboard_job(service, doc, "j0", "running")
+    monkeypatch.setattr(window._jobs, "_row_for_job", lambda _job: object())
+    window._document = doc
+
+    window._refresh_jobs_table()
+
+    button = run_button(window)
+    assert (button.text(), button.isEnabled(), button.toolTip()) == ("Cancel", True, "")
+    action = open_context_menu(window, monkeypatch).action("Resubmit…")
+    assert (action.enabled, action.tooltip) == (False, "The selected job is running.")
 
 
 @pytest.mark.parametrize(
@@ -737,9 +773,19 @@ def test_dashboard_row_buttons_follow_the_job_without_being_rebuilt(
     window._refresh_jobs_table()
 
     assert [slot_button(window, 0, slot) for slot in range(3)] == buttons
-    assert row_actions(window) == ("", "Inspect…", "✕")
+    assert row_actions(window) == ("Resubmit…", "Inspect…", "✕")
+    # No row holds the job, so its Resubmit… is greyed with the menu's reason.
+    assert (run_button(window).isEnabled(), run_button(window).toolTip()) == (False, NO_ROW_REASON)
     look_button(window).click()
     assert inspected == [[job.id]]
+
+    # Run again, the same button is an enabled Cancel with no reason.
+    set_job_state(job, "running")
+    window._refresh_jobs_table()
+
+    assert [slot_button(window, 0, slot) for slot in range(3)] == buttons
+    assert (run_button(window).text(), run_button(window).isEnabled()) == ("Cancel", True)
+    assert run_button(window).toolTip() == ""
     window.close()
 
 
@@ -2036,7 +2082,7 @@ def test_dashboard_reconcile_status_change_updates_in_place(main_window, tmp_pat
     for key in before:
         assert before[key] is after[key], f"row widget {key} was recreated on status change"
     assert after["status"].text() == "failed"
-    assert row_actions(window) == ("", "Inspect…", "✕")
+    assert row_actions(window) == ("Resubmit…", "Inspect…", "✕")
     window.close()
 
 
@@ -2618,7 +2664,8 @@ def test_main_window_dashboard_menu_offers_resubmit_only_for_jobs_with_a_row(
     open_context_menu(window, monkeypatch).action("Resubmit… (1 of 2)").triggered.emit()
 
     assert resubmitted == [[with_row.id]]
-    assert row_actions(window, 1)[0] == ""
+    assert row_actions(window, 1)[0] == "Resubmit…"
+    assert not run_button(window, 1).isEnabled()
     window.close()
 
 

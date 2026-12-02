@@ -71,7 +71,7 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 3778
+PINNED_MAIN_WINDOW_LINES = 3777
 PINNED_MAIN_WINDOW_METHODS = 155
 
 
@@ -1157,7 +1157,9 @@ JOB_TABLE_WIRING_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
         "The Job Dashboard keeps its own menu: it lists jobs, not workflow rows, and anchors "
         "the menu below a focused row button. It shares asks_for_context_menu and "
         "KEYBOARD_MENU_ECHO with the job tables. Its table is a RowControlsTable, which "
-        "create_workflow_table does not build, and moving it would change how it looks.",
+        "create_workflow_table does not build, and moving it would change how it looks. "
+        "A row's Resubmit… button sets its own enabled state and tooltip, from the rule "
+        "and reason its menu entry uses (action_applies, resubmit_blocked_reason).",
     ),
     "app/project_navigator.py": (
         frozenset(
