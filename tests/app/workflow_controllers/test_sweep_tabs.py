@@ -518,7 +518,7 @@ def test_run_configure_remove_and_examine_act_on_the_shown_sweep_only(
 
     # Removing a row on the first sweep leaves the second's.
     _show_tab(page, 0)
-    getattr(view, page.remove_signal).emit([key])
+    getattr(view, page.remove_signal).emit([key], 0)
     assert key not in _keys(page)
     assert jobs[key].id not in window._document.jobs
     _show_tab(page, 1)

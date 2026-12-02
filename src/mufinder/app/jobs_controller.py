@@ -176,9 +176,6 @@ from mufinder.workflow.naming import cluster_workflow_directory_fragment
 
 _LOG = logging.getLogger(__name__)
 
-#: The end of the file question when several rows go: Cancel keeps all of them.
-MULTI_ROW_KEEP_TEXT = "or Cancel to keep every row being removed, with its job and files."
-
 
 def checkpoint_line(probes: Sequence[CheckpointProbeResult]) -> str:
     """Return the run-again question's line on the jobs' checkpoints.
@@ -729,17 +726,25 @@ class JobsController(QObject):
     ) -> str | None:
         """Ask what to do with a removed row's job files; ``None`` keeps the row.
 
-        Every row removal that finds files in a job's folder asks this. Cancel is
-        the default button and the Escape choice, so Enter and Escape keep the
-        row, its job and its files. ``keep_text`` says so for one row; for
-        several (``include_apply_all``) Cancel keeps every row being removed,
-        since every question is asked before anything changes, and says so.
+        Every row removal that finds files in a job's folder asks this, with
+        ``Delete files``, ``Move files`` and, with ``include_apply_all``,
+        ``Delete all`` and ``Move all``; the detail says what each of them
+        does, then ``keep_text`` what ``Cancel`` keeps. Cancel is the default
+        button and the Escape choice, so Enter and Escape keep the row, its job
+        and its files.
         """
 
         choices = [("delete", "Delete files"), ("archive", "Move files")]
+        explained = [
+            "'Delete files' to delete those files",
+            "'Move files' to move them into a separate 'removed_from_workflow' subfolder",
+        ]
         if include_apply_all:
             choices += [("delete_all", "Delete all"), ("archive_all", "Move all")]
-            keep_text = MULTI_ROW_KEEP_TEXT
+            explained.append(
+                "'Delete all' or 'Move all' to do the same with these files and with all the "
+                "files still to be asked about"
+            )
         choices.append(("cancel", "Cancel"))
         answer = workflow_table_utils.confirm_choice(
             self._parent(),
@@ -748,10 +753,7 @@ class JobsController(QObject):
             choices,
             default="cancel",
             escape="cancel",
-            detail=(
-                "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
-                f"separate 'removed_from_workflow' subfolder, {keep_text}"
-            ),
+            detail=f"Choose {', '.join(explained)}, {keep_text}",
             destructive=("delete", "delete_all"),
             icon=QMessageBox.Icon.Warning,
         )

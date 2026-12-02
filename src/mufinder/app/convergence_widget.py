@@ -159,7 +159,8 @@ class CutoffRangeDialog(QDialog):
 class CutoffConvergenceWidget(SweepConvergenceWidget):
     """UI for configuring cutoff convergence sweeps and per-cutoff parameters."""
 
-    remove_cutoff_requested = Signal(object)
+    #: The rows' keys and how many rows go with them (:meth:`_request_removals`).
+    remove_cutoff_requested = Signal(object, int)
 
     _CODEC = CUTOFF_KEY_CODEC
     _WORKFLOW_STAGE = "convergence_cutoff"

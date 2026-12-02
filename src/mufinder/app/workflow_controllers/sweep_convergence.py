@@ -563,10 +563,10 @@ class SweepConvergenceController(WorkflowJobController):
     def removed_row_name(self, item: JobCleanupItem) -> str:
         return self.key_codec.describe(item.key[0])  # type: ignore[index]
 
-    def removal_status(self, removed: Sequence[JobCleanupItem]) -> str:
+    def removal_status(self, removed: Sequence[JobCleanupItem], count: int) -> str:
         """Return the removal's status, with the jobs it left (:func:`_with_jobs_left`)."""
 
-        return _with_jobs_left(super().removal_status(removed), *self._jobs_left(removed))
+        return _with_jobs_left(super().removal_status(removed, count), *self._jobs_left(removed))
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the rows ``removed`` from the page and the sweep on show.
@@ -1214,7 +1214,10 @@ class SweepConvergenceController(WorkflowJobController):
         ]
         shown = self.active_definition() is definition
         plan = [self.removal_cleanup_item(key, (definition, config), others=others) for key in keys]
-        outcome = self.clean_up_removed_rows(plan)
+        # The rows whose job stays with another sweep go too, with the sweep.
+        outcome = self.clean_up_removed_rows(
+            plan, rows_alongside=len(self.sweep_keys(definition)) - len(keys)
+        )
         if outcome.cancelled:
             return
         removed: list[Any] = []

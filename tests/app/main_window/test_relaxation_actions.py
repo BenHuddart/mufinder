@@ -5,6 +5,7 @@ from __future__ import annotations
 from mufinder.app.relaxation_types import MuonRelaxationRow
 from mufinder.services.job_monitoring import job_status_word
 from datetime import UTC, datetime, timedelta
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,10 +29,12 @@ from mufinder.app.workflow_config_codecs import (
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, ComparisonTable, Job, Result, Structure
 from mufinder.science.supercell_matching import normalize_for_comparison
+from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.project_service import ProjectService
 from mufinder.services.project_summary import pristine_relaxation_complete
 
 from tests.support.controllers import pristine_sync_definition
+from tests.support.jobs import set_job_state
 from tests.support.main_window import open_project_with_host
 from tests.support.qt import answer_next_message_box, record_warnings
 
@@ -1256,6 +1259,8 @@ def _a_running_pristine_row(window, tmp_path: Path, monkeypatch, rows=None):
     """
 
     service, doc, host = open_project_with_host(window, tmp_path)
+    # No process owns the job, so the periodic check must not stop it meanwhile.
+    window._jobs.check_timer.stop()
     definition = pristine_sync_definition(service, doc, host, rows=("row_1",))
     doc.ui_state[window._ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY] = str(definition.id)
     job = service.add_job(
@@ -1387,4 +1392,105 @@ def test_removing_both_rows_of_a_saved_repeat_removes_its_job_once(
     assert not job_dir.exists()
     assert definition.id not in doc.calculations
     assert view.collect_state()["rows"] == []
+    window.close()
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="folder modes do not stop deletion here"
+)
+def test_a_running_pristine_row_whose_folder_cannot_be_updated_keeps_its_job_running(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    view = window._pristine_relaxation_view
+    doc, definition, job, job_dir, asked, cancelled = _a_running_pristine_row(
+        window, tmp_path, monkeypatch
+    )
+    warnings = record_warnings(monkeypatch)
+    monkeypatch.setattr(JobFileCleanup, "FILESYSTEM_RETRY_DELAYS", (0.0,))
+    job_dir.chmod(0o555)
+    try:
+        view._table.cellWidget(0, view._REMOVE_COLUMN).click()
+    finally:
+        job_dir.chmod(0o755)
+
+    assert len(asked) == 1
+    # The files were checked before the job was cancelled: it was not.
+    assert cancelled == []
+    assert warnings == [
+        ("File cleanup failed", "Could not update files for relaxation row_1:\npermission denied")
+    ]
+    assert job.status == JobStatus.ACTIVE
+    assert job.id in doc.jobs
+    assert definition.parameters["job_ids_by_label"] == {"row_1": str(job.id)}
+    assert [state["label"] for state in view.collect_state()["rows"]] == ["row_1"]
+    assert window._pristine_relaxation_controller.build_states()["row_1"].status == "running"
+    window.close()
+
+
+def test_a_pristine_row_whose_files_fail_after_its_job_was_cancelled_shows_the_job_cancelled(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A failure no check can foresee (a file another program holds): the job was
+    # cancelled first, and the row that stays says so.
+    window = main_window
+    view = window._pristine_relaxation_view
+    doc, _definition, job, job_dir, _asked, _cancelled = _a_running_pristine_row(
+        window, tmp_path, monkeypatch
+    )
+    cancelled: list[Job] = []
+
+    def _cancel(jobs: list[Job]) -> None:
+        for each in jobs:
+            cancelled.append(each)
+            set_job_state(each, "cancelled")
+
+    monkeypatch.setattr(window._jobs, "cancel_jobs", _cancel)
+    warnings = record_warnings(monkeypatch)
+
+    def _held(_path: Path) -> None:
+        raise OSError("busy")
+
+    monkeypatch.setattr(window._job_file_cleanup, "delete_path", _held)
+
+    view._table.cellWidget(0, view._REMOVE_COLUMN).click()
+
+    assert cancelled == [job]
+    assert [title for title, _text in warnings] == ["File cleanup failed"]
+    assert job.id in doc.jobs
+    assert job_dir.exists()
+    assert [state["label"] for state in view.collect_state()["rows"]] == ["row_1"]
+    assert window._pristine_relaxation_controller.build_states()["row_1"].status == "cancelled"
+    window.close()
+
+
+def test_a_pristine_removal_with_an_unlabelled_row_counts_every_row(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    view = window._pristine_relaxation_view
+    doc, _definition, job, job_dir, _asked, _cancelled = _a_running_pristine_row(
+        window, tmp_path, monkeypatch, rows=[{"label": "row_1"}, {"label": ""}]
+    )
+    questions: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        window._jobs,
+        "prompt_job_file_disposition",
+        lambda **question: questions.append(question) or "delete",
+    )
+
+    view._table.selectAll()
+    view._remove_selected_button.click()
+
+    assert [question["text"] for question in questions] == [
+        "Relaxation row_1 (1 of 2 being removed) has associated files in pristine_relax_row_1."
+    ]
+    assert questions[0]["include_apply_all"] is False
+    assert questions[0]["keep_text"] == (
+        "or 'Cancel' to keep every relaxation being removed, with its job and files."
+    )
+    assert job.id not in doc.jobs
+    assert not job_dir.exists()
+    assert view.collect_state()["rows"] == []
+    assert window.statusBar().currentMessage() == "Removed 2 relaxations; deleted 1 folder"
     window.close()

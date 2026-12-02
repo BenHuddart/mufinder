@@ -283,8 +283,9 @@ right-click menu, or Delete/Backspace):
   holds files (cutoff and k-point sweeps, pristine and muon relaxations,
   energy-barrier paths), one prompt then asks what to do with them:
   ``Delete files``, ``Move files`` (into a ``removed_from_workflow`` folder)
-  and, for several rows, ``Delete all`` / ``Move all``. ``Cancel`` is its
-  default button and its Escape choice. Every row's question is answered
+  and, when more than one folder may be asked about, ``Delete all`` /
+  ``Move all``; for several rows it also says which of them it is about. ``Cancel`` is its default button and its
+  Escape choice. Every row's question is answered
   before anything is removed, cancelled, deleted or moved, and ``Cancel`` at
   any of them keeps every row of the batch as it was, rows not yet configured
   included.

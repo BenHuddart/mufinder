@@ -63,15 +63,21 @@ Running the workflow
    job is still queued or running and will be cancelled. When the job's folder
    holds files, the removal also asks what to do with them, path by path in
    table order: ``Delete files`` deletes them, ``Move files`` moves them into a
-   ``removed_from_workflow`` folder, ``Delete all`` and ``Move all`` answer for
-   every later path, and ``Cancel`` (the default, which Enter and Escape
-   choose) keeps the path. Every question is answered before anything changes:
-   only then are jobs cancelled, files deleted or moved and paths removed, and
-   ``Cancel`` at any question leaves the table as it was, selection included,
-   running jobs still running. A path whose files cannot be deleted or moved
-   stays with a warning, and the other paths still go. After a removal the
-   table has the keyboard focus, on the path that took the place of the first
-   path removed.
+   ``removed_from_workflow`` folder, and ``Cancel`` (the default, which Enter
+   and Escape choose) keeps the path. When several paths go, each question says
+   which of them it is about (``1 of 3 being removed``); when more than one
+   folder may be asked about it adds ``Delete all`` and ``Move all``, which
+   answer for that folder and every one still to be asked about. Every
+   question is answered before anything changes: only then are jobs cancelled,
+   files deleted or moved and paths removed, and ``Cancel`` at any question
+   leaves the table as it was, selection included, running jobs still running.
+   A queued or running job's folder is checked before the job is cancelled: a
+   folder MuFinder has no permission to delete or move keeps its path, with a
+   warning that says why, and its job keeps running; the other paths still go. If the files still
+   cannot be deleted or moved once the job is cancelled (a file another program
+   holds open), the path stays with a warning and shows its job cancelled.
+   After a removal the table has the keyboard focus, on the path that took the
+   place of the first path removed.
 6. **Configure the NEB jobs.** Select the paths and click ``Configure…`` (see
    `Configuration UI`_).
 7. **Run them.** Click ``Run All Locally`` or ``Run All on Cluster``; the

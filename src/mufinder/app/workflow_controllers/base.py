@@ -1124,16 +1124,17 @@ class WorkflowJobController:
 
         return item.label
 
-    def removal_status(self, removed: Sequence[JobCleanupItem]) -> str:
+    def removal_status(self, removed: Sequence[JobCleanupItem], count: int) -> str:
         """Return the status message of a removal whose rows ``removed`` went.
 
+        ``count`` is how many rows went: one per row of ``removed`` (distinct
+        keys), and the rows the page drops alongside them (:meth:`remove_keys`).
         Called once the rows' job records are deleted and before the rows
         leave the page and their definitions, so a job a row left stays
-        bound to it. Default: the rows (distinct keys) counted in
-        :attr:`removed_entry_noun`.
+        bound to it. Default: ``count`` in :attr:`removed_entry_noun`.
         """
 
-        return f"Removed {plural(len(_one_item_per_row(removed)), *self.removed_entry_noun)}"
+        return f"Removed {plural(count, *self.removed_entry_noun)}"
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Drop the rows ``removed`` from the page and its definitions.
@@ -1144,7 +1145,7 @@ class WorkflowJobController:
 
         raise NotImplementedError
 
-    def remove_keys(self, keys: Sequence[object]) -> None:
+    def remove_keys(self, keys: Sequence[object], rows_alongside: int = 0) -> None:
         """Remove the rows of ``keys`` with their jobs: the one row-removal procedure.
 
         The page has already confirmed the removal. Each row is one of
@@ -1157,23 +1158,48 @@ class WorkflowJobController:
         page refresh, whether or not a row went, and the status bar reports
         the removal (:meth:`removal_status`). Without a project the rows just
         leave the page.
+
+        ``keys`` holds one key per table row: a key two rows share (a saved
+        repeated label) is given once for each and goes once, counted as both.
+        ``rows_alongside`` counts the rows with no key that the page drops
+        itself once any row of ``keys`` goes (a repeated or unreadable sweep
+        value, a row without a label): the questions and the status count them
+        among the rows being removed.
         """
 
         if not keys:
             return
-        items = self.removal_items(keys)
+        items = self.removal_items(_distinct(keys))
         if self._context.document() is None:
             self.drop_removed_rows(items)
             return
-        outcome = self.clean_up_removed_rows(items)
+        counts = _key_counts(keys)
+
+        def table_rows(row: JobCleanupItem) -> int:
+            # On the row pages an item's key is its key as given; elsewhere one row each.
+            try:
+                return counts.get(row.key, 1)
+            except TypeError:
+                return 1
+
+        outcome = self.clean_up_removed_rows(
+            items, rows_alongside=rows_alongside, table_rows=table_rows
+        )
         if outcome.cancelled:
             return
         # A row with an item that failed stays, with what is left of its jobs.
-        failed = [failure.item.key for failure in outcome.failures]
-        removed = [item for item in outcome.cleaned if item.key not in failed]
+        groups = _row_groups(items)
+        row_of = {id(item): index for index, group in enumerate(groups) for item in group}
+        failed = {row_of[id(failure.item)] for failure in outcome.failures}
+        removed = [item for item in outcome.cleaned if row_of[id(item)] not in failed]
+        went = {row_of[id(item)] for item in removed}
         # Some of a row's jobs may have gone though the row stays: still reported.
         status = (
-            self.removal_status(removed) if removed else f"Removed no {self.removed_entry_noun[1]}"
+            self.removal_status(
+                removed, sum(table_rows(groups[row][0]) for row in went) + rows_alongside
+            )
+            if removed
+            else f"Removed no {self.removed_entry_noun[1]}"
         )
         if removed:
             self.drop_removed_rows(removed)
@@ -1183,24 +1209,48 @@ class WorkflowJobController:
         if outcome.cleaned:
             self._context.report_cleanup_outcome(status, outcome)
 
-    def clean_up_removed_rows(self, items: Sequence[JobCleanupItem]) -> JobCleanupOutcome:
+    def clean_up_removed_rows(
+        self,
+        items: Sequence[JobCleanupItem],
+        *,
+        rows_alongside: int = 0,
+        table_rows: Callable[[JobCleanupItem], int] | None = None,
+    ) -> JobCleanupOutcome:
         """Deal with the jobs and files of the rows ``items`` remove; return the outcome.
 
-        Each row whose folder holds files asks what to do with them (with
-        ``Delete all`` / ``Move all`` when several rows go), all before
-        anything changes; ``Cancel`` at any of them changes nothing. Then, row
-        by row, an item's queued or running jobs are cancelled, its files
-        deleted or moved and its jobs' records deleted. A row whose files
-        cannot be updated is warned about and keeps its jobs; the others still
-        go.
+        A row's items come together in ``items``, all with its key. Each row
+        whose folder holds files asks what to do with them, all before
+        anything changes; ``Cancel`` at any of them changes nothing. When
+        several rows go (each row counted as ``table_rows(its first item)``
+        table rows, one by default, and ``rows_alongside``, see
+        :meth:`remove_keys`) each question says which of them it is about and
+        ``Cancel`` keeps them all; when more than one folder may be asked about
+        it offers ``Delete all`` / ``Move all``. Then the folders of every row
+        with a queued or running job are checked
+        (``JobFileCleanup.file_update_error``); a row whose folder fails it
+        keeps its jobs running, its files and its records. Then, row by row,
+        an item's jobs are cancelled, its files deleted or moved and its jobs'
+        records deleted. A row whose files cannot be updated is warned about
+        and keeps its jobs; the others still go.
         """
 
         context = self._context
-        multi = len(items) > 1
+        weight = table_rows or (lambda _row: 1)
         # Read before any question: what the rows showed when the user chose to remove them.
         active = {
             id(item): [job for job in item.jobs if job.status == JobStatus.ACTIVE] for item in items
         }
+        # Each item's row's place among the rows being removed, and the items to check.
+        positions: dict[int, int] = {}
+        checked: set[int] = set()
+        counted = 0
+        for group in _row_groups(items):
+            positions.update((id(item), counted + 1) for item in group)
+            counted += weight(group[0])
+            if any(active[id(item)] for item in group):
+                checked.update(id(item) for item in group)
+        total = counted + rows_alongside
+        folders = sum(item.directory is not None for item in items)
 
         def cancel_if_active(item: JobCleanupItem) -> None:
             if jobs := active.get(id(item)):
@@ -1209,10 +1259,11 @@ class WorkflowJobController:
         outcome = self._context.job_file_cleanup.execute(
             list(items),
             choose_disposition=lambda item: self._ask_removal_file_disposition(
-                item, include_apply_all=multi
+                item, position=positions[id(item)], total=total, apply_all=folders > 1
             ),
             stop_on_error=False,
             before_going=cancel_if_active,
+            check_first=lambda item: id(item) in checked,
         )
         for failure in outcome.failures:
             context.show_warning(
@@ -1240,18 +1291,31 @@ class WorkflowJobController:
         self._context.persist_ui_state(failure_message=self.removal_autosave_failure)
 
     def _ask_removal_file_disposition(
-        self, item: JobCleanupItem, *, include_apply_all: bool
+        self, item: JobCleanupItem, *, position: int, total: int, apply_all: bool
     ) -> str | None:
+        """Ask about the files of ``item``, the row ``position`` of the ``total`` being removed.
+
+        ``apply_all`` offers ``Delete all`` / ``Move all``, for when more than
+        one folder may be asked about.
+        """
+
         # Asked only about an item whose files are on disk.
         directory: Path = item.directory  # type: ignore[assignment]
+        noun = self.row_noun
+        several = total > 1
+        where = f" ({position} of {total} being removed)" if several else ""
         return self._context.prompt_job_file_disposition(
-            title=f"Remove {self.row_noun} with files",
+            title=f"Remove {noun} with files",
             text=(
-                f"{self.row_noun.capitalize()} {self.removed_row_name(item)} "
+                f"{noun.capitalize()} {self.removed_row_name(item)}{where} "
                 f"has associated files in {directory.name}."
             ),
-            keep_text=f"or Cancel to keep the {self.row_noun} entry.",
-            include_apply_all=include_apply_all,
+            keep_text=(
+                f"or 'Cancel' to keep every {noun} being removed, with its job and files."
+                if several
+                else f"or 'Cancel' to keep the {noun} entry."
+            ),
+            include_apply_all=apply_all,
         )
 
     # --- submission contract ---
@@ -1572,16 +1636,50 @@ class WorkflowJobController:
         raise NotImplementedError
 
 
-def _one_item_per_row(items: Sequence[JobCleanupItem]) -> list[JobCleanupItem]:
-    """Return the first of ``items`` for each row (each distinct ``key``), in order."""
+def _row_groups(items: Sequence[JobCleanupItem]) -> list[list[JobCleanupItem]]:
+    """Return ``items`` in rows: each run of items with one ``key``, in order.
 
-    rows: list[JobCleanupItem] = []
-    keys: list[object] = []
+    A page's :meth:`~WorkflowJobController.removal_items` gives a row's items together.
+    """
+
+    groups: list[list[JobCleanupItem]] = []
     for item in items:
-        if item.key not in keys:
-            keys.append(item.key)
-            rows.append(item)
-    return rows
+        if groups and groups[-1][0].key == item.key:
+            groups[-1].append(item)
+        else:
+            groups.append([item])
+    return groups
+
+
+def _distinct(keys: Sequence[object]) -> list[object]:
+    """Return ``keys`` without repeats, in order; a key that cannot be hashed is compared."""
+
+    seen: set[object] = set()
+    unhashable: list[object] = []
+    distinct: list[object] = []
+    for key in keys:
+        try:
+            if key in seen:
+                continue
+            seen.add(key)
+        except TypeError:
+            if key in unhashable:
+                continue
+            unhashable.append(key)
+        distinct.append(key)
+    return distinct
+
+
+def _key_counts(keys: Sequence[object]) -> dict[object, int]:
+    """Return how many times each hashable key of ``keys`` comes."""
+
+    counts: dict[object, int] = {}
+    for key in keys:
+        try:
+            counts[key] = counts.get(key, 0) + 1
+        except TypeError:
+            continue
+    return counts
 
 
 def locked_configuration_reason(

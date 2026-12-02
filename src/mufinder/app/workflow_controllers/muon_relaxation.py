@@ -609,10 +609,18 @@ class MuonRelaxationController(LabelledRowController):
             return job_dir.parent
         return super().removal_archive_root(job, job_dir)
 
-    def clean_up_removed_rows(self, items: Sequence[JobCleanupItem]) -> JobCleanupOutcome:
+    def clean_up_removed_rows(
+        self,
+        items: Sequence[JobCleanupItem],
+        *,
+        rows_alongside: int = 0,
+        table_rows: Callable[[JobCleanupItem], int] | None = None,
+    ) -> JobCleanupOutcome:
         """Clean up as the base does, then refresh the Relaxation Analysis page if a job went."""
 
-        outcome = super().clean_up_removed_rows(items)
+        outcome = super().clean_up_removed_rows(
+            items, rows_alongside=rows_alongside, table_rows=table_rows
+        )
         if outcome.cleaned:
             self._deps.refresh_relaxation_analysis()
         return outcome

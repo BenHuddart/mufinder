@@ -517,10 +517,14 @@ def test_energy_barriers_path_removal_asks_about_the_paths_in_the_order_given(
     folders = [str(question["text"]).rsplit(" ", 1)[-1] for question in window.file_questions]
     assert folders == ["neb_source-key-3.", "neb_source-key.", "neb_source-key-2."]
     assert window.file_questions[0]["title"] == "Remove path with files"
-    assert window.file_questions[0]["text"] == (
-        "Path siteA → siteB has associated files in neb_source-key-3."
+    assert [question["text"] for question in window.file_questions] == [
+        f"Path siteA → siteB ({position} of 3 being removed) has associated files in {folder}"
+        for position, folder in enumerate(folders, start=1)
+    ]
+    assert window.file_questions[0]["include_apply_all"] is True
+    assert window.file_questions[0]["keep_text"] == (
+        "or 'Cancel' to keep every path being removed, with its job and files."
     )
-    assert window.file_questions[0]["keep_text"] == "or Cancel to keep the path entry."
     assert all(job.id not in document.jobs for job in jobs.values())
     assert not any(output_root.iterdir())
     assert controller.neb_candidates() == []

@@ -2513,7 +2513,7 @@ candidate is left untouched.
 Row removal
 ~~~~~~~~~~~
 
-``WorkflowJobController.remove_keys(keys)`` is the controller procedure for
+``WorkflowJobController.remove_keys(keys, rows_alongside)`` is the controller procedure for
 removing a page's rows with their jobs. The convergence sweeps, Pristine
 Relaxation, both Muon Relaxations tabs and Energy Barriers remove their rows
 through it; UEP drops its rows without their jobs. The page has confirmed the
@@ -2526,15 +2526,28 @@ procedure's steps, in order:
    per row, or one per job folder of a row, all with the row's key;
 2. every file question, before anything changes, through
    ``clean_up_removed_rows``: each item whose folder holds files asks what to do
-   with them (``Delete all`` / ``Move all`` when several items go), worded with
-   ``row_noun`` and ``removed_row_name``; ``Cancel`` at any of them keeps every
-   row, its jobs (still queued or running) and its files;
-3. item by item, through ``JobFileCleanup.execute`` (``stop_on_error=False``):
-   the item's queued or running jobs are cancelled (its ``before_going`` hook),
+   with them, worded with ``row_noun`` and ``removed_row_name``. ``keys`` has
+   one key per table row (a saved repeated label's key once for each of its
+   rows), and ``rows_alongside`` counts the rows with no key that the page
+   drops once any row goes (a repeated or unreadable sweep value, an unlabelled
+   row). When several rows go the question says which row of how many it is
+   about; when more than one folder may be asked about it offers ``Delete all``
+   / ``Move all``; its text names every button it shows. ``Cancel`` at any of
+   them keeps every row, its jobs (still queued or running) and its files;
+3. through ``JobFileCleanup.execute`` (``stop_on_error=False``): first the
+   folder of every item with a queued or running job is checked
+   (``JobFileCleanup.file_update_error``, a check that changes nothing that
+   the folder can be deleted, or renamed into the archive folder on the same
+   file system; asked for through ``check_first``); a row with a folder that
+   fails it keeps all its folders, jobs and records. Then item by item, the
+   item's queued or running jobs are cancelled (its ``before_going`` hook),
    then its files are deleted or moved and its jobs' records deleted; an item
    whose files cannot be updated is warned about and keeps its jobs, its row
-   stays, and the other rows still go;
-4. the status message (``removal_status``, the rows counted once each, read
+   stays, and the other rows still go. A folder the check refuses keeps its
+   jobs queued or running; one that fails after the cancel (a file another
+   program holds) keeps them cancelled, and the refreshed page shows that;
+4. the status message (``removal_status``, the table rows that went, with
+   ``rows_alongside``, read
    once the rows' job records are deleted and before the rows leave), the rows
    that went leave the page and their definitions (``drop_removed_rows``), the
    Job Dashboard and the page refresh (even when every row stayed, since a job

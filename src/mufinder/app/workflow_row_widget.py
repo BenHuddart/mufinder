@@ -137,8 +137,12 @@ _ACCEPTED_LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
 class RowRemover(Protocol):
     """Removes a table's rows with their jobs (a workflow controller)."""
 
-    def remove_keys(self, keys: Sequence[object]) -> None:
-        """Remove the rows of ``keys``, taking each row that goes off the table."""
+    def remove_keys(self, keys: Sequence[object], rows_alongside: int = 0) -> None:
+        """Remove the rows of ``keys``, taking each row that goes off the table.
+
+        ``keys`` has one key per row (a key two rows share comes twice), and
+        ``rows_alongside`` counts the rows with no key, which go once any row does.
+        """
 
     def cancelled_job_count(self, keys: Sequence[object]) -> int:
         """Return how many queued or running jobs removing the rows of ``keys`` cancels."""
@@ -1199,8 +1203,9 @@ class RowTableWidget(QWidget):
 
         With a row remover (:meth:`set_row_remover`) the labelled rows go
         through it, and the unlabelled ones (with no job behind them) go with
-        the first rows it drops. Otherwise ``remove_requested`` announces the
-        labelled rows and every row goes.
+        the first rows it drops; the remover counts them among the rows being
+        removed. Otherwise ``remove_requested`` announces the labelled rows and
+        every row goes.
         """
 
         if self._splits_a_repeated_label(row_ids):
@@ -1215,7 +1220,8 @@ class RowTableWidget(QWidget):
             key = self._labelled_key_at_row(row, table=table)
             going.setdefault(key, []).append(row_id)
             removable.append(row_id)
-        removed_keys = [key for key in going if key is not None]
+        # One per labelled row: a saved repeat's rows share a key, which goes once.
+        removed_keys = [key for key, ids in going.items() if key is not None for _id in ids]
         if not removable:
             return
         table, first_row = min(
@@ -1226,12 +1232,13 @@ class RowTableWidget(QWidget):
         if removed_keys and self._row_remover is not None:
             self._rows_going = going
             try:
-                self._row_remover.remove_keys(removed_keys)
+                # The unlabelled rows, with no job of their own, go with the first that does.
+                self._row_remover.remove_keys(removed_keys, rows_alongside=len(going.get(None, [])))
             finally:
                 self._rows_going = None
         else:
             if removed_keys:
-                self.remove_requested.emit(removed_keys)
+                self.remove_requested.emit(list(dict.fromkeys(removed_keys)))
             self._drop_rows(removable)
         if table.rowCount() < rows_before:
             focus_table_after_removal(table, first_row)
