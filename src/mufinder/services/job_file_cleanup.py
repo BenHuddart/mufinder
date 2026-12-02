@@ -421,12 +421,13 @@ class JobFileCleanup:
         reported with that error and keeps its files and records, and so does
         every other item with its ``key`` (another folder of its row),
         unreported. Then, without ``stop_on_error``, ``before_going`` is given
-        in one call, before any item changes, every item going ahead whose
-        folder was answered for or kept (another job uses it, it is not the
-        item's own, or it holds an archive folder): with nothing between their
-        calls, a job it stops cannot free a place for another job it is about
-        to stop. Every other item going ahead (one with no folder on disk when
-        the questions were asked), and every item with ``stop_on_error``, is
+        in one call, before any item changes, every item going ahead that has
+        no folder, or whose folder was answered for or kept (another job uses
+        it, or it is not the item's own): with nothing between their calls, a
+        job it stops cannot free a place for another job it is about to stop.
+        Every other item going ahead (one whose folder was not on disk when
+        the questions were asked, or that holds an archive folder an earlier
+        answer moves files into), and every item with ``stop_on_error``, is
         given to it alone at its turn, just before it changes. An item that
         stays for a reason found only then (a file operation that fails
         anyway, such as a file another program holds) keeps what
@@ -457,8 +458,11 @@ class JobFileCleanup:
         gone_ahead: set[int] = set()
 
         def go_ahead(*items: JobCleanupItem) -> None:
-            fresh = [item for item in items if id(item) not in gone_ahead]
-            gone_ahead.update(id(item) for item in fresh)
+            fresh: list[JobCleanupItem] = []
+            for item in items:
+                if id(item) not in gone_ahead:
+                    gone_ahead.add(id(item))
+                    fresh.append(item)
             if before_going is not None and fresh:
                 before_going(fresh)
 
@@ -497,12 +501,15 @@ class JobFileCleanup:
                     held_keys.append(item.key)
 
         if not stop_on_error:
-            # The items whose folders were answered for or kept, together, before any change.
+            # The items with no folder, or whose folder was answered for or kept, together.
             go_ahead(
                 *(
                     item
                     for item in ordered
-                    if (id(item) in answers or id(item) in kept_when_asked)
+                    if item.refusal is None
+                    and (
+                        item.directory is None or id(item) in answers or id(item) in kept_when_asked
+                    )
                     and id(item) not in refused_by_check
                     and (item.key is None or item.key not in held_keys)
                     and self._folder_refusal(item) is None
@@ -601,8 +608,8 @@ class JobFileCleanup:
         moves a folder holding its own, whose answer it takes. Once an answer is
         an ``*_all`` one, it is every later item's. With ``stop_on_error`` no
         item after a refused one is asked about, since the plan stops there.
-        The ``id`` of each item not asked about because its folder stays is
-        added to ``kept``.
+        The ``id`` of each item not asked about because its folder stays (it is
+        not its own, or another job uses it) is added to ``kept``.
         """
 
         together = {
@@ -630,11 +637,11 @@ class JobFileCleanup:
             if covering is not None:
                 answers[id(item)] = covering
                 continue
-            if self._folder_kept_because(item, together, bound) is not None or any(
-                archive_folder.is_relative_to(folder) for archive_folder in archive_folders
-            ):
+            if self._folder_kept_because(item, together, bound) is not None:
                 if kept is not None:
                     kept.add(id(item))
+                continue
+            if any(archive_folder.is_relative_to(folder) for archive_folder in archive_folders):
                 continue
             answer = shared or choose_disposition(item)
             if answer is None:

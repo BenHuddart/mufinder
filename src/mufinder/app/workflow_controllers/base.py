@@ -1241,7 +1241,8 @@ class WorkflowJobController:
         keeps its jobs running, its files and its records. Then the queued or
         running jobs of the other rows are cancelled together, in one request,
         so a slot a running job frees cannot start a queued job being removed
-        (a row with no folder on disk when it was asked about has its jobs
+        (a row whose folder was not on disk when it was asked about, or holds
+        the archive folder another row's files move into, has its jobs
         cancelled at its turn). Then, row by row, an item's files are deleted or moved and
         its jobs' records deleted. A row whose files cannot be updated is
         warned about and keeps its jobs; the others still go.

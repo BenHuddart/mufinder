@@ -886,10 +886,10 @@ defined by two of these modules, and a pinned count may only fall.
        takes its answer, and Cancel at any question leaves the whole plan
        untouched), then deletes or archives each item's files as answered,
        calls an optional ``before_going`` hook with the items going ahead
-       (without ``stop_on_error``, once with every item going ahead whose
-       folder was answered for or kept, after every question and check and
-       before any item changes; any other item, and every item with
-       ``stop_on_error``, alone at its turn), deletes
+       (without ``stop_on_error``, once with every item going ahead that has
+       no folder or whose folder was answered for or kept, after every
+       question and check and before any item changes; any other item, and
+       every item with ``stop_on_error``, alone at its turn), deletes
        the records (``delete_job_records``)
        and returns a ``JobCleanupOutcome`` naming each folder deleted, archived
        or kept. A link is refused and its item stays; any other folder that is not
@@ -2549,8 +2549,9 @@ procedure's steps, in order:
    running jobs of every other row are cancelled together, in one
    ``cancel_jobs`` request (the ``before_going`` hook, given those rows' items
    before any change), so a local run slot that a cancelled running job frees
-   cannot start a queued job of the same removal; an item with no folder on
-   disk when the questions were asked has its jobs cancelled at its turn.
+   cannot start a queued job of the same removal; an item whose folder was
+   not on disk when the questions were asked, or holds the archive folder an
+   earlier item's files move into, has its jobs cancelled at its turn.
    Then item by item, its files are deleted or moved and its jobs' records
    deleted; an item
    whose files cannot be updated is warned about and keeps its jobs, its row
