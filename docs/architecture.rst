@@ -2629,17 +2629,19 @@ The harness holds the procedure as the one way to remove rows with their jobs
 (``tests/test_agent_harness.py``,
 ``test_rows_are_removed_only_through_the_shared_procedure``). The
 confirmation (``confirm_row_removal``, ``confirm_removal_with_jobs``), the
-file question (``prompt_job_file_disposition``), ``JobFileCleanup.execute``
-and deleting a job's records (``delete_job_records``, or the project's
-``jobs`` directly) are reached only from the procedure, the window handle it
-is given and the confirmations of the row table, the sweep table and the
-Energy Barriers path table (``ROW_REMOVAL_HOMES``). The other callers that
-stay are named with their reasons in ``ROW_REMOVAL_EXCEPTIONS``: ``File >
-Remove Imported Relaxations``, which removes a whole import batch after one
-confirmation of its own, and the magnetic structure builder, whose components
-have no jobs. The Job Dashboard's ``Dismiss`` keeps a job's records, and UEP
-drops its rows without their jobs after the row table's confirmation, so
-neither needs an entry.
+file question (``prompt_job_file_disposition``), the clean-up
+(``clean_up_removed_rows``, ``JobFileCleanup.execute``) and deleting a job's
+records (``delete_job_records``, or the project's ``jobs`` directly) are
+reached only from the procedure, the convergence sweeps' Remove Sweep (which
+takes a whole sweep's rows through ``clean_up_removed_rows``), the window
+handle the procedure is given and the confirmations of the row table, the
+sweep table and the Energy Barriers path table (``ROW_REMOVAL_HOMES``). The
+other callers that stay are named with their reasons in
+``ROW_REMOVAL_EXCEPTIONS``: ``File > Remove Imported Relaxations``, which
+removes a whole import batch after one confirmation of its own, and the
+magnetic structure builder, whose components have no jobs. The Job
+Dashboard's ``Dismiss`` keeps a job's records, and UEP drops its rows without
+their jobs after the row table's confirmation, so neither needs an entry.
 
 In-place row parameter edits
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
