@@ -704,6 +704,31 @@ def test_the_dashboards_resubmit_button_follows_a_new_and_a_removed_sweep(
     assert (button.isEnabled(), button.toolTip()) == (True, "")
 
 
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_dashboards_resubmit_button_follows_a_project_opened_over_another(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """The page shows the last project's rows until the new one's are restored."""
+
+    window = main_window
+    open_project_with_host(window, tmp_path / "second")
+    page = sweep_page(window, kind)
+    failed = finish_sweep(window, page, keys=(page.extra,))[page.extra]
+    set_job_state(failed, "failed")
+    second = window._document
+    window._project_service.save_project(second)
+    open_project_with_host(window, tmp_path / "first")
+    finish_sweep(window, page)
+    window._project_service.save_project(window._document)
+
+    assert window.open_project(second.project_root)
+
+    button = run_button(window, job_row(window, failed.id))
+    assert (button.text(), button.isEnabled(), button.toolTip()) == ("Resubmit…", True, "")
+    action = open_context_menu(window, monkeypatch, job_row(window, failed.id)).action("Resubmit…")
+    assert (action.enabled, action.tooltip) == (True, "")
+
+
 #: Why the dashboard's Resubmit… does not apply to a job of a sweep not on show.
 NO_ROW_REASON = "The selected job is imported or has no workflow row on show."
 

@@ -1058,9 +1058,42 @@ def test_configure_registers_an_active_definition_without_creating_jobs(tmp_path
     assert document.ui_state[controller.active_key] == str(definition.id)
     assert document.jobs == {}
     assert not (document.project_root / "files" / "convergence_cutoff").exists()
-    # The first sweep stored comes on show, so the Job Dashboard follows it.
+    # The first sweep stored comes on show, so the Job Dashboard follows its rows.
     assert window.window_refreshes == ["jobs_table", "job_dashboard", "journal_view"]
     assert statuses == ["Configured 2 cutoff jobs; input files will be generated on submission"]
+
+
+def test_the_job_dashboard_is_redrawn_when_the_rows_on_show_hold_other_jobs(
+    tmp_path: Path,
+) -> None:
+    """Issue 80: its Resubmit… follows the jobs the rows on show hold, and nothing else."""
+
+    service = ProjectService()
+    document = _host_document(service, tmp_path)
+    window = RecordingSweepWindow()
+    controller = _examine_controller(document, window, service=service)
+    controller.configure(_cutoff_config(300.0, 400.0))
+    (definition,) = document.calculations.values()
+    window.window_refreshes.clear()
+
+    controller.refresh_view()
+    assert window.window_refreshes == []
+
+    job = service.add_job(
+        document,
+        label="conv_ecut_300",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    definition.parameters["job_ids_by_cutoff"]["300"] = str(job.id)
+    controller.refresh_view()
+    assert window.window_refreshes == ["job_dashboard"]
+    assert controller.key_for_job(job.id) is not None
+
+    del definition.parameters["job_ids_by_cutoff"]["300"]
+    controller.refresh_view()
+    assert window.window_refreshes == ["job_dashboard"] * 2
+    assert controller.key_for_job(job.id) is None
 
 
 def test_configure_runs_on_the_selected_saved_supercell(tmp_path: Path) -> None:
@@ -1101,14 +1134,8 @@ def test_configure_reuses_the_definition_with_the_same_configuration(tmp_path: P
     assert document.ui_state[controller.active_key] == str(definition.id)
     assert definition.parameters["job_ids_by_cutoff"] == {"300": str(job.id)}
     assert statuses[-1] == "Using existing cutoff setup with 2 cutoff jobs"
-    # Only the first configure changed the sweep on show.
-    assert window.window_refreshes == [
-        "jobs_table",
-        "job_dashboard",
-        "journal_view",
-        "jobs_table",
-        "journal_view",
-    ]
+    # Each configure changed the jobs the rows on show hold (none, then the 300 eV job).
+    assert window.window_refreshes == ["jobs_table", "job_dashboard", "journal_view"] * 2
 
 
 def test_configure_updates_the_sweep_in_place_for_a_changed_configuration(

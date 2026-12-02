@@ -56,7 +56,7 @@ class ConvergenceCutoffDeps:
     sweep's stage and calls back with the cell picked there; and
     ``refresh_journal_view`` refreshes the journal after a configuration is
     stored; ``refresh_job_dashboard`` redraws the Job Dashboard alone when the
-    sweep on show changes, as its ``Resubmit…`` follows that sweep. Warnings, the full Job Dashboard
+    jobs the rows on show hold change, as its ``Resubmit…`` follows them. Warnings, the full Job Dashboard
     refresh and the row-removal handles come from the shared context.
     """
 

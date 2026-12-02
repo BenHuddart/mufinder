@@ -911,7 +911,7 @@ def test_kpoint_configure_registers_an_active_definition_without_creating_jobs(
     assert definition.parameters["output_directory"] == "files/convergence_kpoint"
     assert document.ui_state[controller.active_key] == str(definition.id)
     assert document.jobs == {}
-    # The first sweep stored comes on show, so the Job Dashboard follows it.
+    # The first sweep stored comes on show, so the Job Dashboard follows its rows.
     assert window.window_refreshes == ["jobs_table", "job_dashboard", "journal_view"]
     assert statuses == ["Configured 2 k-point jobs; input files will be generated on submission"]
 
