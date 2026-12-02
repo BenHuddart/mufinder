@@ -171,7 +171,7 @@ class LabelledRowController(WorkflowJobController):
         if any(service.is_saved(document, "jobs", job.id) for item in removed for job in item.jobs):
             return True
         key_matches = self.row_key_matcher(removed_row_keys(removed))
-        for definition in self.definitions():
+        for definition in self.row_definitions():
             if not service.is_saved(document, "calculations", definition.id):
                 continue
             config = definition.parameters.get("configuration", {})

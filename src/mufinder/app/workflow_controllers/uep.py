@@ -515,7 +515,8 @@ class UepController(LabelledRowController):
         The jobs' records are gone. A window hands on its layout (and a search
         not yet stored) as it closes, so it closes first; then
         :func:`~mufinder.services.uep_results.forget_uep_source_jobs` drops
-        what the project still keeps for the jobs.
+        what the project still keeps for the jobs, and the Journal, which lists
+        the stored searches, is rebuilt.
         """
 
         gone = {job.id for item in items for job in item.jobs}
@@ -524,6 +525,7 @@ class UepController(LabelledRowController):
             return
         self.close_analysis_dialogs_for(gone)
         forget_uep_source_jobs(document, gone)
+        self._deps.refresh_journal_view()
 
     # --- the analysis windows ---
 

@@ -685,7 +685,7 @@ def _removal_page(tmp_path: Path, *, file_answer: str | None = "delete", save: b
     """Rows ``row_1`` (completed) and ``row_2`` (running), each with a job folder holding files.
 
     Returns ``(controller, view, window, document, root, jobs, persisted, refreshes)``;
-    ``refreshes`` records the Generation page's refreshes.
+    ``refreshes`` records the Generation page's and the Journal's refreshes.
     """
 
     service = ProjectService()
@@ -725,7 +725,10 @@ def _removal_page(tmp_path: Path, *, file_answer: str | None = "delete", save: b
     view = _FakeUepView(form)
     controller = UepController(
         context,
-        _stub_uep_deps(refresh_generation_table=lambda: refreshes.append("generation")),
+        _stub_uep_deps(
+            refresh_generation_table=lambda: refreshes.append("generation"),
+            refresh_journal_view=lambda: refreshes.append("journal"),
+        ),
         view,
     )
     return controller, view, window, document, root, jobs, persisted, refreshes
@@ -751,8 +754,8 @@ def test_a_removed_uep_row_asks_about_its_files_and_takes_its_job(tmp_path: Path
     assert window.cleanup_reports == ["Removed 1 UEP source job"]
     assert window.window_refreshes == ["jobs_table"]
     assert persisted == ["UEP rows were removed, but autosave failed."]
-    # The Generation page lists the searches of the jobs that are left.
-    assert refreshes == ["generation"]
+    # The Journal and the Generation page list the searches of the jobs that are left.
+    assert refreshes == ["journal", "generation"]
 
 
 def test_a_removed_running_uep_row_cancels_its_job_first(tmp_path: Path) -> None:
@@ -891,6 +894,12 @@ def test_a_uep_rows_job_on_another_source_structure_stays(tmp_path: Path) -> Non
     ]
     assert jobs["row_1"].id not in document.jobs
     assert other.id in document.jobs and (root / other.label).is_dir()
+    # Its definition keeps the row and the job's binding.
+    assert [
+        definition.parameters["job_ids_by_label"]
+        for definition in document.calculations.values()
+        if definition.input_structure_ids == [relaxed.id]
+    ] == [{"row_1": str(other.id)}]
 
 
 def test_a_uep_row_that_keeps_one_of_its_jobs_lets_go_of_the_other_before_saving(
@@ -923,7 +932,7 @@ def test_a_uep_row_that_keeps_one_of_its_jobs_lets_go_of_the_other_before_saving
     assert jobs["row_1"].id in document.jobs and other.id not in document.jobs
     assert view.dropped == []
     assert saved_layouts == [{}]
-    assert refreshes == ["generation"]
+    assert refreshes == ["journal", "generation"]
 
 
 def test_generation_is_rebuilt_once_the_removed_rows_left_their_definition(

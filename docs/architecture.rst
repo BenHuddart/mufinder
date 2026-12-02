@@ -2626,7 +2626,8 @@ saved, and its ``clean_up_removed_rows`` refreshes the Relaxation Analysis page
 once any job went. The UEP controller's ``row_definitions`` are the active
 definition and those sharing its context (``definition_workflow_context_matches``,
 as its mapping sync matches them): a row's job on another source structure is
-another calculation with its own search, and stays. Its ``drop_removed_rows``
+another calculation with its own search, and stays, bound to the row of that
+definition (``remove_rows`` drops rows from the row definitions only). Its ``drop_removed_rows``
 and ``rows_kept_partly`` first let go of what the jobs that went leave behind
 (``forget_removed_jobs``: each job's analysis window closes,
 ``close_analysis_dialogs_for``, then its stored search and the window's kept
@@ -2635,7 +2636,8 @@ after the window has closed since a closing window hands on its layout), so
 the save that follows holds neither, and then rebuild the Generation page,
 whose UEP rows list the active definition's stored searches.
 
-``remove_rows(labels)`` drops label-keyed rows from every definition.
+``remove_rows(labels)`` drops label-keyed rows from every row definition
+(``row_definitions``).
 ``remove_labels_from_definition`` drops the matching configuration rows
 (rewriting the configuration through the codec only when one is dropped) and
 the matching keys of the named mappings, then ``remove_definition_if_no_rows``

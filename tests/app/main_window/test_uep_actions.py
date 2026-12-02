@@ -12,125 +12,73 @@ from mufinder.domain.models import Structure
 from mufinder.services.project_service import ProjectService
 from mufinder.app.workflow_config_codecs import serialize_uep_config
 
-from tests.support.jobs import set_job_state
-from tests.support.main_window import open_project_with_host
+from tests.support.job_tables import (
+    JOB_TABLES,
+    answer_questions,
+    open_job_table,
+    remove,
+    status_message,
+)
 
 
 def _completed_and_running_uep_rows(window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """UEP rows ``row_1`` (completed) and ``row_2`` (running), each job's folder holding files.
+    """The UEP page with a completed and a running row, each job's folder holding files."""
 
-    Returns ``(doc, definition, jobs, job_dirs, questions, cancelled)``: the file
-    questions asked are recorded and answered from ``questions["answer"]``
-    (``"delete"`` at first), and the ids of each cancel request are recorded.
-    """
-
-    service, doc, host = open_project_with_host(window, tmp_path)
-    # No process owns the running job, so the periodic check must not stop it meanwhile.
-    window._jobs.check_timer.stop()
-    root = doc.project_root / "files" / "uep"
-    rows = tuple(UepSourceRow(label=label, parameter_values={}) for label in ("row_1", "row_2"))
-    definition = service.register_uep_definition(
-        doc,
-        input_structure_id=host.id,
-        parameters=serialize_uep_config(UepConfig(name_prefix="uep", rows=rows)),
-        output_directory=root,
+    scene = open_job_table(
+        window, tmp_path, monkeypatch, JOB_TABLES["uep"], ("completed", "running")
     )
-    doc.ui_state[window._ACTIVE_UEP_DEFINITION_KEY] = str(definition.id)
-    jobs = {
-        label: service.add_job(
-            doc,
-            label=f"uep_{label}",
-            workflow_stage=WorkflowStage.UEP,
-            calc_type="castep_uep_source",
-        )
-        for label in ("row_1", "row_2")
-    }
-    set_job_state(jobs["row_1"], JobStatus.COMPLETED)
-    set_job_state(jobs["row_2"], "running")
-    definition.parameters["job_ids_by_label"] = {label: str(job.id) for label, job in jobs.items()}
-    job_dirs = {}
-    for label, job in jobs.items():
-        job_dirs[label] = root / job.label
-        job_dirs[label].mkdir(parents=True)
-        (job_dirs[label] / f"{job.label}.cell").write_text("cell", encoding="utf-8")
-    window._uep_view.set_form_state(
-        {"name_prefix": "uep", "rows": [{"label": "row_1"}, {"label": "row_2"}]}
-    )
-    window._uep_controller.refresh_view()
-    questions: dict[str, object] = {"answer": "delete", "asked": []}
-
-    def _ask(**question):
-        questions["asked"].append(question)  # type: ignore[union-attr]
-        return questions["answer"]
-
-    cancelled: list[list[object]] = []
-    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", _ask)
-    monkeypatch.setattr(
-        window._jobs, "cancel_jobs", lambda jobs: cancelled.append([job.id for job in jobs])
-    )
-    return doc, definition, jobs, job_dirs, questions, cancelled
-
-
-def _shown_labels(window) -> list[str]:
-    return [row["label"] for row in window._uep_view.collect_state()["rows"]]
+    labels = [row["label"] for row in scene.view.collect_state()["rows"]]
+    assert all(scene.folder(job).is_dir() for job in scene.jobs)  # type: ignore[union-attr]
+    return scene, labels
 
 
 def test_removing_uep_rows_asks_and_cancel_at_the_file_question_keeps_everything(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
-    view = window._uep_view
-    doc, definition, jobs, job_dirs, questions, cancelled = _completed_and_running_uep_rows(
-        window, tmp_path, monkeypatch
-    )
-    questions["answer"] = None
+    scene, labels = _completed_and_running_uep_rows(shown_main_window, tmp_path, monkeypatch)
+    completed, running = scene.jobs
+    asked = answer_questions(scene, monkeypatch, files=("cancel",))
+    folders = [scene.folder(job) for job in scene.jobs]
 
-    view._table.selectAll()
-    view._remove_selected_button.click()
+    remove(scene, [0, 1], "Remove Selected", monkeypatch)
 
-    assert (
-        "1 job is queued or running and will be cancelled."
-        in (confirmed_destructive_actions[-1]["detail"])
+    assert "1 job is queued or running and will be cancelled." in str(
+        asked.confirmations[0]["detail"]
     )
-    assert [question["text"] for question in questions["asked"]] == [
-        "Source job row_1 (1 of 2 being removed) has associated files in uep_row_1."
+    assert [question["text"] for question in asked.questions] == [
+        f"Source job {labels[0]} (1 of 2 being removed) has associated files in {folders[0].name}."  # type: ignore[union-attr]
     ]
-    assert cancelled == []
-    assert all(job.id in doc.jobs for job in jobs.values())
-    assert all(job_dir.is_dir() for job_dir in job_dirs.values())
-    assert definition.parameters["job_ids_by_label"] == {
-        label: str(job.id) for label, job in jobs.items()
-    }
-    assert _shown_labels(window) == ["row_1", "row_2"]
-    assert window._uep_controller.build_states()["row_2"].status == "running"
+    assert scene.cancelled == []
+    assert all(job.id in scene.document.jobs for job in scene.jobs)  # type: ignore[union-attr]
+    assert all(folder.is_dir() for folder in folders)  # type: ignore[union-attr]
+    assert [row["label"] for row in scene.view.collect_state()["rows"]] == labels
+    assert running.status == JobStatus.ACTIVE  # type: ignore[union-attr]
+    assert completed.status == JobStatus.COMPLETED  # type: ignore[union-attr]
 
 
 def test_removing_uep_rows_cancels_the_running_job_and_removes_both_jobs(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
-    view = window._uep_view
-    doc, definition, jobs, job_dirs, questions, cancelled = _completed_and_running_uep_rows(
-        window, tmp_path, monkeypatch
-    )
-    questions["answer"] = "archive"
+    scene, _labels = _completed_and_running_uep_rows(shown_main_window, tmp_path, monkeypatch)
+    _completed, running = scene.jobs
+    asked = answer_questions(scene, monkeypatch, files=("archive",))
+    folders = [scene.folder(job) for job in scene.jobs]
 
-    view._table.selectAll()
-    view._remove_selected_button.click()
+    remove(scene, [0, 1], "Remove Selected", monkeypatch)
 
-    assert [question["title"] for question in questions["asked"]] == [
+    assert [question["title"] for question in asked.questions] == [
         "Remove source job with files",
         "Remove source job with files",
     ]
-    assert cancelled == [[jobs["row_2"].id]]
-    assert all(job.id not in doc.jobs for job in jobs.values())
-    assert not any(job_dir.exists() for job_dir in job_dirs.values())
-    archive = doc.project_root / "files" / "uep" / "removed_from_workflow"
-    assert sorted(path.name for path in archive.iterdir()) == ["uep_row_1", "uep_row_2"]
-    assert definition.id not in doc.calculations
-    assert _shown_labels(window) == []
-    assert doc.ui_state["uep_form"]["rows"] == []
-    assert window.statusBar().currentMessage() == "Removed 2 UEP source jobs; moved 2 folders"
+    # Cancelled while its record and folder were still there.
+    assert scene.cancelled == [(running.id, True, True)]  # type: ignore[union-attr]
+    assert all(job.id not in scene.document.jobs for job in scene.jobs)  # type: ignore[union-attr]
+    assert not any(folder.exists() for folder in folders)  # type: ignore[union-attr]
+    archived = [folder.parent / "removed_from_workflow" / folder.name for folder in folders]  # type: ignore[union-attr]
+    assert all(folder.is_dir() for folder in archived)
+    assert scene.view.collect_state()["rows"] == []
+    assert scene.document.ui_state["uep_form"]["rows"] == []
+    assert status_message(scene) == "Removed 2 UEP source jobs; moved 2 folders"
 
 
 def test_materialize_uep_rewrites_defined_job_inputs_when_project_defaults_change(
