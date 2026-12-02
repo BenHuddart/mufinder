@@ -1488,8 +1488,41 @@ def test_a_waiting_removal_loses_its_results_and_its_name_stays_taken(tmp_path: 
     assert cleanup.awaits_removal(job.id)
     assert result.id not in document.results
     assert done.id in document.runs and done.result_id is None
-    assert cleanup.unbound_job_labels(WorkflowStage.PRISTINE_RELAXATION) == {"relax_a"}
-    assert cleanup.unbound_job_labels(WorkflowStage.CONVERGENCE_CUTOFF) == set()
+    assert cleanup.unbound_job_names(WorkflowStage.PRISTINE_RELAXATION) == {"relax_a"}
+    assert cleanup.unbound_job_names(WorkflowStage.CONVERGENCE_CUTOFF) == set()
+
+
+def test_a_waiting_removal_keeps_the_folder_name_and_remote_seed_it_ran_under(
+    tmp_path: Path,
+) -> None:
+    # A job whose label is not its folder's name (Muon Relaxations) reserves both.
+    service, document = _project(tmp_path)
+    job = _job(service, document, "Site 1")
+    set_job_state(job, "running")
+    job.execution_target, job.remote_directory = "scarf", "/remote/positivemuon/mu_site_1"
+    folder = document.project_root / "files" / "pristine_relaxation" / "mu_site_1_local"
+    documents = [document]
+    cleanup = JobFileCleanup(
+        document_getter=lambda: documents[-1],
+        job_output_directory=lambda _job: folder,
+        job_seed_name=lambda _job: "mu_site_1",
+    )
+
+    cleanup.execute(
+        [cleanup.plan_item([job])],
+        choose_disposition=lambda _item: "delete",
+        stop_on_error=False,
+        wait_for={job.id},
+    )
+
+    assert cleanup.unbound_job_names(WorkflowStage.PRISTINE_RELAXATION) == {
+        "Site 1",
+        "mu_site_1",
+        "mu_site_1_local",
+    }
+    # A defined job no definition binds (one a reset detached) leaves its name free.
+    _job(service, document, "detached")
+    assert "detached" not in cleanup.unbound_job_names(WorkflowStage.PRISTINE_RELAXATION)
 
 
 def test_a_confirmed_cancel_deletes_the_record_with_its_row(tmp_path: Path) -> None:

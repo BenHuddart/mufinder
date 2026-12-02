@@ -1129,14 +1129,19 @@ class JobExecutionController:
             return False
         message = decision.observation or decision.marker
         awaiting = awaits_cluster_answer(job)
-        if not message and awaiting and _answers_awaited_check(evidence):
+        answered = _answers_awaited_check(evidence) and not (
+            # A removed row's job is deleted once answered: listed nowhere is no
+            # answer for it, since a failed accounting lookup reads the same.
+            evidence.scheduler == SchedulerState.NOT_LISTED and self._awaits_removal(job.id)
+        )
+        if not message and awaiting and answered:
             # The scheduler's answer settles the question even when the
             # decision has nothing more to say.
             message = f"scheduler reports {evidence.scheduler_detail or evidence.scheduler}"
         if not message:
             return False
         job.last_checked_at = evidence.checked_at
-        if awaiting and not _answers_awaited_check(evidence):
+        if awaiting and not answered:
             # The job may still be on the cluster and this check could not
             # say: the stamp, and with it Check now, stays.
             return True

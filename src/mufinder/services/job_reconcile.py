@@ -168,7 +168,7 @@ def reconcile(job: Job, evidence: JobEvidence) -> Decision | None:
     """
 
     cluster = is_cluster_job(job)
-    if cluster and not _about_this_submission(job, evidence):
+    if cluster and not about_this_submission(job, evidence):
         return None
     if job.status == JobStatus.ACTIVE:
         return _active_cluster(job, evidence) if cluster else _active_local(job, evidence)
@@ -177,7 +177,9 @@ def reconcile(job: Job, evidence: JobEvidence) -> Decision | None:
     return _unchanged(job)
 
 
-def _about_this_submission(job: Job, evidence: JobEvidence) -> bool:
+def about_this_submission(job: Job, evidence: JobEvidence) -> bool:
+    """Return whether cluster ``evidence`` is about ``job``'s current submission."""
+
     return evidence.remote_job_id == (job.remote_job_id or "").strip() and (
         evidence.remote_directory == (job.remote_directory or "").strip()
     )

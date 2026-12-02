@@ -1052,16 +1052,19 @@ A removed row's job waits for its cancellation
 The row-removal procedure (:doc:`/architecture`, Row removal) cancels a removed
 row's queued or running jobs before their records go. The row and its folder go
 at once; a job whose cancellation is not confirmed yet keeps its record and is a
-*waiting removal* until it is. ``JobFileCleanup.execute``, given the cancelled
-jobs as ``wait_for``, holds such a job instead of deleting it: it is unbound from
+*waiting removal* until it is. So is a job an earlier cancel left awaiting its
+cluster's answer (:ref:`awaiting-answer`), which is not cancelled again.
+``JobFileCleanup.execute``, given these jobs as ``wait_for``, holds such a job
+instead of deleting it: it is unbound from
 every definition, its runs' relaxations leave their sites and its results go, as
 when its records are deleted, while the job and its runs stay. It keeps its state, so
 it stays ``active`` with its last activity, and the Job Dashboard shows it as any
 job bound to no row (``Resubmit…`` greyed out), and no row takes it back: a
 Muon Relaxations row added again with its label does not bind it as it binds an
 active job of that label otherwise, and a row's new job never takes the name of an
-active or ended job no definition binds (``JobFileCleanup.unbound_job_labels``),
-since such a job finds its folder by its name. No field is stored:
+active or ended job no definition binds, nor its remote folder's name, nor the
+folder name its row gave a waiting removal (``JobFileCleanup.unbound_job_names``),
+since such a job finds its folder by its name and may still run in it. No field is stored:
 ``JobFileCleanup.awaits_removal`` holds the job records themselves in memory, so
 a project opened again, even the same one, has no waiting removals.
 
@@ -1069,8 +1072,12 @@ A cancellation is confirmed (``services.job_monitoring.cancellation_confirmed``)
 once the job is not active and does not await a check's answer
 (:ref:`awaiting-answer`). ``JobFileCleanup.settle_removal`` then deletes its
 records. ``JobsController`` calls it after every change a runner or a check makes
-to a job: ``job_cancelled`` from either runner, a cancel in the project only,
-``job_failed``, a cluster check's evidence and the local check.
+to a job: ``job_cancelled`` from either runner, a cancel in the project only, a
+cluster check's evidence and the local check. ``job_failed`` for a waiting removal
+(a killed process that exits with an error) ends it as ``cancelled``, the cancel
+the user asked for, and it goes. A cluster check that finds a waiting removal's
+run complete (a folder read begun before its row went) deletes it whatever its
+state: nothing is left to cancel.
 
 .. list-table::
    :header-rows: 1

@@ -73,6 +73,7 @@ from mufinder.services.job_paths import (
     job_directory_link_refusal,
     job_directory_on_disk,
     job_directory_refusal,
+    remote_directory_seed_name,
     resolved_path,
 )
 from mufinder.services.project_document import DEFINITION_JOB_MAPPINGS
@@ -244,6 +245,8 @@ class JobFileCleanup:
         # Waiting removals: jobs whose row went while their cancel was unconfirmed,
         # each with the very record held, so a project opened again holds none.
         self._waiting_removals: dict[UUID, Job] = {}
+        # The folder name each waiting removal's row gave it, before it was unbound.
+        self._waiting_folders: dict[UUID, str] = {}
 
     # --- planning ---
 
@@ -786,26 +789,35 @@ class JobFileCleanup:
                 refused.append(job)
         return refused
 
-    def unbound_job_labels(self, stage: WorkflowStage) -> set[str]:
-        """Return the labels of ``stage``'s active or ended jobs that no definition binds.
+    def unbound_job_names(self, stage: WorkflowStage) -> set[str]:
+        """Return the folder names ``stage``'s active or ended jobs no definition binds may use.
 
         Such a job (a removed row's job whose record was kept) finds its folder by
-        its label once one of that name exists, and may still write or be checked
-        into it, so a new job must not take it. A ``defined`` job no definition
-        binds (one a reset detached) has nothing there and leaves its name free.
+        its label once one of that name exists, may still run in its remote
+        folder (named after its seed) and, while it is a waiting removal, ran in
+        the folder its row gave it, so a new job must take none of these names.
+        A ``defined`` job no definition binds (one a reset detached) has nothing
+        there and leaves its name free.
         """
 
         document = self._document_getter()
         if document is None:
             return set()
         bound = self._bound_job_ids()
-        return {
-            job.label
-            for job in document.jobs.values()
-            if job.workflow_stage == stage
-            and job.status in {JobStatus.ACTIVE, JobStatus.ENDED}
-            and job.id not in bound
-        }
+        names: set[str] = set()
+        for job in document.jobs.values():
+            if (
+                job.workflow_stage != stage
+                or job.status not in {JobStatus.ACTIVE, JobStatus.ENDED}
+                or job.id in bound
+            ):
+                continue
+            names.add(job.label)
+            if seed := remote_directory_seed_name(job):
+                names.add(seed)
+            if self.awaits_removal(job.id) and (folder := self._waiting_folders.get(job.id)):
+                names.add(folder)
+        return names
 
     def _bound_job_ids(self) -> set[UUID]:
         """Return the jobs some definition's mappings bind."""
@@ -841,6 +853,7 @@ class JobFileCleanup:
 
         self._active_run_by_job.pop(job_id, None)
         self._waiting_removals.pop(job_id, None)
+        self._waiting_folders.pop(job_id, None)
         document.jobs.pop(job_id, None)
 
     @staticmethod
@@ -875,6 +888,9 @@ class JobFileCleanup:
         document = self._document_getter()
         if document is None:
             return
+        # The folder its row gave it, read while a definition still binds it.
+        if (folder := self._job_output_directory(job)) is not None:
+            self._waiting_folders[job.id] = folder.name
         run_ids, result_ids = job_runs_and_results(document, job.id)
         self._release_job(document, job.id, run_ids)
         # Its results go with its row; its runs stay with the record (one is still active).
@@ -886,6 +902,7 @@ class JobFileCleanup:
         # Entries of another project's jobs (one opened since) can never match again.
         for job_id in [job_id for job_id in self._waiting_removals if job_id not in document.jobs]:
             del self._waiting_removals[job_id]
+            self._waiting_folders.pop(job_id, None)
         self._waiting_removals[job.id] = job
 
     def awaits_removal(self, job_id: UUID) -> bool:

@@ -324,6 +324,24 @@ def test_complete_output_for_a_waiting_local_job_ends_it_cancelled_and_deletes_i
     )
 
 
+def test_a_waiting_local_job_whose_process_fails_ends_cancelled_and_goes(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The killed process exits with an error: the cancel the user asked for, not a failure.
+    row = _row(main_window, tmp_path, monkeypatch, "pristine")
+    _local_cancels(main_window, monkeypatch, at_once=False)
+    row.remove()
+    journal_before = len(main_window._document.provenance)
+
+    main_window._local_runner.job_failed.emit(row.job.id, "Process exited with code 137.")
+
+    assert row.job.id not in main_window._document.jobs
+    assert row.job.end_reason == EndReason.CANCELLED
+    assert [record.action for record in main_window._document.provenance[journal_before:]] == [
+        "job_cancelled"
+    ]
+
+
 @pytest.mark.parametrize("page", SOME_PAGES)
 def test_a_waiting_local_job_the_runner_lost_goes_at_the_next_check(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, page: str
@@ -457,7 +475,7 @@ def test_a_cluster_job_that_cannot_be_contacted_is_cancelled_awaiting_a_check(
 
 
 @pytest.mark.parametrize(
-    "scheduler", [SchedulerState.NOT_LISTED, SchedulerState.CANCELLED, SchedulerState.COMPLETED]
+    "scheduler", [SchedulerState.CANCELLED, SchedulerState.COMPLETED, SchedulerState.FAILED]
 )
 def test_check_now_that_settles_an_uncontacted_job_as_not_running_deletes_it(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scheduler: SchedulerState
@@ -521,6 +539,64 @@ def test_a_refresh_whose_jobs_all_went_still_answers_the_button(
 
     label = main_window._jobs._cluster_queue_checked_label.text()
     assert label == f"Queue last checked: {checked_at.astimezone().strftime('%H:%M:%S')}"
+
+
+def test_complete_output_a_check_finds_for_an_uncontacted_job_deletes_it(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A folder read begun before the row went: its run finished, nothing is left to cancel.
+    row = _row(main_window, tmp_path, monkeypatch, "cutoff", target=CLUSTER, remote_job_id=None)
+    _connect(main_window, monkeypatch)
+    row.remove()
+    assert cancel_not_sent_to_cluster(row.job)
+    results_before = set(main_window._document.results)
+
+    main_window._cluster_runner.job_checked.emit(
+        row.job.id,
+        _evidence(
+            row.job,
+            SchedulerState.NO_JOB_ID,
+            OutputState.COMPLETE,
+            parsed=CastepResult(completed=True, total_energy=-3.0),
+            on_request=True,
+        ),
+    )
+
+    assert row.job.id not in main_window._document.jobs
+    assert set(main_window._document.results) <= results_before
+
+
+@pytest.mark.parametrize("page", SOME_PAGES)
+def test_a_job_an_earlier_cancel_left_awaiting_its_cluster_waits_too(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, page: str
+) -> None:
+    # Cancelled in the project only before its row went: it may still be running there.
+    row = _row(main_window, tmp_path, monkeypatch, page, target=CLUSTER, remote_job_id="4242")
+    main_window._jobs.cancel_jobs([row.job])
+    assert cancel_not_sent_to_cluster(row.job)
+
+    row.remove()
+
+    assert not row.on_page()
+    assert main_window._document.jobs.get(row.job.id) is row.job
+    assert not _bound(main_window, row.job)
+    assert _on_dashboard(main_window, row.job)
+    assert row_actions(main_window, job_row(main_window, row.job.id))[1:] == ("Check now", "✕")
+
+
+def test_listed_nowhere_keeps_an_uncontacted_job_waiting(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _row(main_window, tmp_path, monkeypatch, "cutoff", target=CLUSTER, remote_job_id="4242")
+    row.remove()
+    _connect(main_window, monkeypatch)
+
+    main_window._cluster_runner.job_checked.emit(
+        row.job.id, _evidence(row.job, SchedulerState.NOT_LISTED, on_request=True)
+    )
+
+    assert main_window._document.jobs.get(row.job.id) is row.job
+    assert cancel_not_sent_to_cluster(row.job)
 
 
 def test_a_check_the_scheduler_does_not_answer_keeps_an_uncontacted_job(

@@ -2468,6 +2468,22 @@ def test_a_waiting_removal_the_scheduler_does_not_answer_for_stays_as_it_was(
     assert job_status_word(job) == "running"
 
 
+def test_listed_nowhere_does_not_answer_a_waiting_removal_cancelled_in_the_project(
+    tmp_path: Path,
+) -> None:
+    # Its record would go with the answer, and a failed accounting lookup reads the same.
+    controller, job = _awaiting_answer(tmp_path, "unsent-cancel", _REMOTE_ID)
+    controller.track_waiting_removals(lambda job_id: job_id == job.id)
+
+    controller.apply_evidence(job.id, _seen(SchedulerState.NOT_LISTED, on_request=True))
+
+    assert awaits_cluster_answer(job)
+
+    controller.apply_evidence(job.id, _seen(SchedulerState.CANCELLED, on_request=True))
+
+    assert not awaits_cluster_answer(job)
+
+
 def test_complete_output_never_completes_a_waiting_removal(tmp_path: Path) -> None:
     # The stated exception to "valid output completes a job": its row and folder are gone.
     controller, job, run = _waiting_removal(tmp_path, "running", output_dir=tmp_path)

@@ -60,6 +60,7 @@ from mufinder.services.job_file_cleanup import (
     JobFileCleanup,
 )
 from mufinder.services.job_file_export import JobFilesExport, job_files_export
+from mufinder.services.job_monitoring import awaits_cluster_answer
 from mufinder.services.job_paths import free_job_seed, job_output_directory
 from mufinder.services.job_results import find_job_derived_structure
 from mufinder.services.relaxed_structure_spins import apply_relaxed_cell_spins
@@ -443,7 +444,7 @@ class WorkflowJobController:
 
         reserved = self.reserved_names(output_root)
         # A job no row binds (a removed row's job kept since) finds its folder by name.
-        kept = self._context.job_file_cleanup.unbound_job_labels(spec.workflow_stage)
+        kept = self._context.job_file_cleanup.unbound_job_names(spec.workflow_stage)
         name = spec.name if seed is None else seed
         if seed is None and (
             name in reserved
@@ -1286,8 +1287,12 @@ class WorkflowJobController:
             stop_on_error=False,
             before_going=cancel_if_active,
             check_first=lambda item: id(item) in checked,
-            # A cancelled job's record waits until the cancellation is confirmed.
-            wait_for={job.id for jobs in active.values() for job in jobs},
+            # A cancelled job's record waits until the cancellation is confirmed, and so
+            # does one an earlier cancel left awaiting its cluster's answer.
+            wait_for={
+                *(job.id for jobs in active.values() for job in jobs),
+                *(job.id for item in items for job in item.jobs if awaits_cluster_answer(job)),
+            },
         )
         for failure in outcome.failures:
             context.show_warning(

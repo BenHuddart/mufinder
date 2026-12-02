@@ -46,7 +46,7 @@ from mufinder.services.cluster_status import (
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.job_paths import job_output_files
-from mufinder.services.job_reconcile import JobEvidence
+from mufinder.services.job_reconcile import JobEvidence, OutputState, about_this_submission
 from mufinder.services.ssh_client import (
     SSHAuthenticationError,
     SSHUnknownHostKeyError,
@@ -274,8 +274,10 @@ class JobsController(QObject):
         self._job_file_cleanup = job_file_cleanup
         # Checks treat a removed row's job waiting for its cancel as the clean-up holds it.
         job_execution.track_waiting_removals(job_file_cleanup.awaits_removal)
-        # The removed rows' jobs whose records went once their cancel was confirmed.
+        # The removed rows' jobs whose records went once their cancel was confirmed,
+        # in the project they went from.
         self._settled_removals: set[UUID] = set()
+        self._settled_in: ProjectDocument | None = None
         self._job_progress = job_progress
         self._active_run_by_job = active_run_by_job
         self._geometry_progress_dialogs: dict[UUID, GeometryProgressDialog] = {}
@@ -2618,6 +2620,10 @@ class JobsController(QObject):
     def _on_local_job_failed(self, job_id: UUID, message: str) -> None:
         if self._document is None:
             return
+        if self._job_file_cleanup.awaits_removal(job_id):
+            # A removed row's job ends as the cancel the user asked for, then goes.
+            self._record_cancel(job_id)
+            return
         update = self._job_execution.fail_job(job_id, message)
         if update.job is None:
             return
@@ -2658,8 +2664,16 @@ class JobsController(QObject):
 
         settled = self._job_file_cleanup.settle_removal(job_id, output_complete=output_complete)
         if settled:
-            self._settled_removals.add(job_id)
+            self._settled_removals_here().add(job_id)
         return settled
+
+    def _settled_removals_here(self) -> set[UUID]:
+        """Return the settled removals of the open project, forgetting another project's."""
+
+        if self._settled_in is not self._document:
+            self._settled_in = self._document
+            self._settled_removals = set()
+        return self._settled_removals
 
     def _on_cluster_job_checked(self, job_id: UUID, evidence: JobEvidence) -> None:
         """Apply what a check saw of one cluster job."""
@@ -2670,8 +2684,13 @@ class JobsController(QObject):
         job = update.job
         if job is None:
             return
-        # A removed row's job goes once a check settles it as not running.
-        settled = self._settle_removal(job_id)
+        # A removed row's job goes once a check settles it as not running, or
+        # finds its run's output complete (a read begun before its row went).
+        settled = self._settle_removal(
+            job_id,
+            output_complete=evidence.output == OutputState.COMPLETE
+            and about_this_submission(job, evidence),
+        )
         if update.finished is not None:
             self._on_local_job_finished(job_id, update.finished.parsed, update.finished.artifacts)
             # Recording the result can fail the job instead; that path reports itself.
@@ -2745,7 +2764,7 @@ class JobsController(QObject):
             and observed
             and self._document.jobs.keys().isdisjoint(observed)
             # A pass whose jobs were all removed rows' jobs its answers settled is this one's.
-            and self._settled_removals.isdisjoint(observed)
+            and self._settled_removals_here().isdisjoint(observed)
         ):
             return
         # Each job's evidence was applied before this arrives, and asked for
