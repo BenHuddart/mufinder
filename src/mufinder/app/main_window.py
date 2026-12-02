@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from uuid import UUID, uuid4
 
 from PySide6.QtCore import (
@@ -1700,7 +1700,7 @@ class MainWindow(QMainWindow):
         self._uep_controller.refresh_view()
         self._refresh_navigator()
 
-    def _persist_document_ui_state(self, *, failure_message: str) -> None:
+    def _persist_document_ui_state(self, *, failure_message: str) -> Literal[False] | None:
         if self._document is None:
             return
         self._uep_controller.flush_analysis_dialogs()
@@ -1709,8 +1709,8 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             _LOG.warning("Autosave failed: %s", exc)
             self.statusBar().showMessage(failure_message)
-        else:
-            self._close_save_failed = False
+            return False
+        self._close_save_failed = False
 
     def _request_dashboard_flush(self, *, failure_message: str) -> None:
         """Schedule a coalesced dashboard refresh + autosave for lifecycle handlers.

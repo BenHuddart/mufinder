@@ -121,7 +121,9 @@ class WorkflowControllerContext:
     prepare_jobs_for_resubmission: Callable[[Sequence[Job]], RunAgainPlan | None]
     show_info: Callable[[str, str], None]
     request_dashboard_flush: Callable[..., None]
-    persist_ui_state: Callable[..., None]
+    #: Saves the project, putting ``failure_message`` in the status bar when the
+    #: save fails; returns ``False`` then, and ``None`` otherwise.
+    persist_ui_state: Callable[..., Literal[False] | None]
     status_message: Callable[[str], None]
     #: Names the rows the submission in progress covers, ``()`` once it is over,
     #: so the backends' status message can report what applies to those rows.
@@ -277,6 +279,8 @@ class WorkflowJobController:
         self._rewritten_folders: dict[UUID, Path] = {}
         #: Existing jobs the submission in progress will rewrite in another folder.
         self._planned_moves: dict[UUID, Path] = {}
+        #: Whether the last save during the row removal in progress failed (:meth:`remove_keys`).
+        self._removal_save_failed = False
 
     # --- definition and job lookups ---
 
@@ -1140,7 +1144,8 @@ class WorkflowJobController:
         """Drop the rows ``removed`` from the page and its definitions.
 
         Without a project, from the page only. A page whose rows are labels may
-        drop them from its definitions through :meth:`remove_rows`.
+        drop them from its definitions through :meth:`remove_rows`. A page that
+        saves here does so through :meth:`autosave_after_removal`.
         """
 
         raise NotImplementedError
@@ -1156,8 +1161,9 @@ class WorkflowJobController:
         whose clean-up went leaves the page (:meth:`drop_removed_rows`); a row
         whose files could not be updated stays. Then the Job Dashboard and the
         page refresh, whether or not a row went, and the status bar reports
-        the removal (:meth:`removal_status`). Without a project the rows just
-        leave the page.
+        the removal (:meth:`removal_status`, followed by ``; autosave failed``
+        when the last save during the removal, :meth:`autosave_after_removal`,
+        failed). Without a project the rows just leave the page.
 
         ``keys`` holds one key per table row: a key two rows share (a saved
         repeated label) is given once for each and goes once, counted as both.
@@ -1174,6 +1180,7 @@ class WorkflowJobController:
             self.drop_removed_rows(items)
             return
         counts = _key_counts(keys)
+        self._removal_save_failed = False
 
         def table_rows(row: JobCleanupItem) -> int:
             # On the row pages an item's key is its key as given; elsewhere one row each.
@@ -1207,6 +1214,9 @@ class WorkflowJobController:
         self._context.refresh_jobs_table()
         self.refresh_view()
         if outcome.cleaned:
+            if self._removal_save_failed:
+                # The removal's status replaces the save's failure message: it says so itself.
+                status = f"{status}; autosave failed"
             self._context.report_cleanup_outcome(status, outcome)
 
     def clean_up_removed_rows(
@@ -1282,13 +1292,20 @@ class WorkflowJobController:
 
         Called by :meth:`clean_up_removed_rows` when a row's other item could
         not be cleaned up: the jobs of ``cleaned`` are gone from the project
-        and from disk while the row stays. Default: nothing.
+        and from disk while the row stays. Default: nothing. A page that saves
+        here does so through :meth:`autosave_after_removal`.
         """
 
     def autosave_after_removal(self) -> None:
-        """Save the project after a row removal, saying so when the save fails."""
+        """Save the project after a row removal, saying so when the save fails.
 
-        self._context.persist_ui_state(failure_message=self.removal_autosave_failure)
+        During :meth:`remove_keys` the removal's status replaces that message,
+        so when this was the removal's last save, that status says it failed.
+        A page saves during a removal through this method only.
+        """
+
+        saved = self._context.persist_ui_state(failure_message=self.removal_autosave_failure)
+        self._removal_save_failed = saved is False
 
     def _ask_removal_file_disposition(
         self, item: JobCleanupItem, *, position: int, total: int, apply_all: bool

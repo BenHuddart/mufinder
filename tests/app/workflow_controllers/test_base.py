@@ -1136,6 +1136,46 @@ def test_the_removal_status_counts_the_rows_that_went(tmp_path: Path) -> None:
     assert page.rows == ["b"]
 
 
+class _SavingRemovalController(_RemovalController):
+    """A page that saves the project once its removed rows have gone."""
+
+    removal_autosave_failure = "Points were removed, but autosave failed."
+
+    def drop_removed_rows(self, removed):
+        super().drop_removed_rows(removed)
+        self.autosave_after_removal()
+
+
+@pytest.mark.parametrize(
+    ("saved", "shown"),
+    [
+        (False, ["Removed 1 point; autosave failed"]),
+        (None, ["Removed 1 point"]),
+    ],
+    ids=["save-fails", "save-works"],
+)
+def test_a_removal_whose_save_fails_says_so_in_its_status(
+    tmp_path: Path, saved: bool | None, shown: list[str]
+) -> None:
+    page, _window, _document, _root, jobs = _removal_page(tmp_path, "a", "b")
+    messages: list[str] = []
+    page = _SavingRemovalController(
+        dataclasses.replace(
+            page._context,
+            persist_ui_state=lambda *, failure_message: saved,
+            status_message=messages.append,
+            report_cleanup_outcome=lambda status, _outcome: messages.append(status),
+        ),
+        jobs,
+    )
+
+    page.remove_keys(["a"])
+
+    # The removal's status replaces the save's failure message, so it says the save failed.
+    assert messages == shown
+    assert page.rows == ["b"]
+
+
 def test_rows_the_page_drops_alongside_count_in_the_question_and_the_status(
     tmp_path: Path,
 ) -> None:

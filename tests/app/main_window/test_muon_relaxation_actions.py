@@ -421,6 +421,44 @@ def test_muon_relaxation_row_removal_autosaves_persisted_staged_site_revert(
     window.close()
 
 
+def test_a_muon_removal_whose_save_fails_says_so_in_its_status(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "muon_remove_save_fails.mufinder", "MuonSaveFails")
+    site = MuonSite(
+        label="Random Site 1",
+        status="staged",
+        initial_fractional_position=[0.1, 0.2, 0.3],
+        generation_method="random",
+    )
+    doc.sites[site.id] = site
+    doc.ui_state["muon_relaxation_form"] = {
+        "rows": [
+            {
+                "site_id": str(site.id),
+                "label": "Random Site 1",
+                "fractional_position": [0.1, 0.2, 0.3],
+                "charge_state": "positive_muon",
+            }
+        ]
+    }
+    service.save_project(doc)
+    window._document = doc
+
+    def _save_project(_document) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(window._project_service, "save_project", _save_project)
+
+    window._muon_relaxation_controller.remove_keys(["positivemuon:Random Site 1"])
+
+    assert doc.ui_state["muon_relaxation_form"]["rows"] == []
+    assert window.statusBar().currentMessage() == "Removed 1 relaxation; autosave failed"
+    window.close()
+
+
 def test_muon_relaxation_row_removal_keeps_site_staged_when_other_jobs_share_site(
     main_window, tmp_path: Path
 ) -> None:

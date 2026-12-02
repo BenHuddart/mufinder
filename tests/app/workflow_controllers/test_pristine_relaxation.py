@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from mufinder.services.job_monitoring import job_status_word
 import copy
+import dataclasses
 import os
 from pathlib import Path
 
@@ -1534,6 +1535,69 @@ def test_a_row_that_lost_some_of_its_jobs_saves_the_project_without_them(
     # The old job's folder is gone: reopening must not bring its record back.
     assert jobs["row_1_old"].id not in document.jobs
     assert persisted == ["Pristine relaxation rows were removed, but autosave failed."]
+
+
+def _failing_row_1_folder(controller, monkeypatch: pytest.MonkeyPatch) -> None:
+    cleanup = controller._context.job_file_cleanup
+    delete_path = cleanup.delete_path
+
+    def fail_on_row_1(path: Path) -> None:
+        if path.name == "pristine_row_1":
+            raise PermissionError("locked")
+        delete_path(path)
+
+    monkeypatch.setattr(cleanup, "delete_path", fail_on_row_1)
+
+
+def _saves_answering(controller, *results: bool | None) -> None:
+    """Make the controller's saves return ``results`` in turn (``False``: the save failed)."""
+
+    answers = iter(results)
+    controller._context = dataclasses.replace(
+        controller._context, persist_ui_state=lambda *, failure_message: next(answers)
+    )
+
+
+@pytest.mark.parametrize(
+    ("results", "status"),
+    [
+        ((False, None), "Removed 1 relaxation"),
+        ((None, False), "Removed 1 relaxation; autosave failed"),
+    ],
+    ids=["first-save-fails", "last-save-fails"],
+)
+def test_a_removal_says_autosave_failed_when_its_last_save_failed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    results: tuple[bool | None, ...],
+    status: str,
+) -> None:
+    # Row 1 stays having lost a job (one save), row 2 goes (a second save).
+    controller, view, window, _document, _root, _jobs, _persisted = _removal_page(
+        tmp_path, save=True
+    )
+    _failing_row_1_folder(controller, monkeypatch)
+    _saves_answering(controller, *results)
+
+    controller.remove_keys(["row_1", "row_2"])
+
+    assert view.dropped == [["row_2"]]
+    assert window.cleanup_reports == [status]
+
+
+def test_a_removal_where_no_row_went_and_the_save_failed_says_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, view, window, _document, _root, _jobs, _persisted = _removal_page(
+        tmp_path, save=True
+    )
+    _failing_row_1_folder(controller, monkeypatch)
+    _saves_answering(controller, False)
+
+    controller.remove_keys(["row_1"])
+
+    assert view.dropped == []
+    assert window.cleanup_reports == ["Removed no relaxations; autosave failed"]
 
 
 def test_a_removal_where_every_row_stays_still_refreshes(
