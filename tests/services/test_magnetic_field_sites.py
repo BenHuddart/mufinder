@@ -663,6 +663,11 @@ def test_load_project_repairs_legacy_supercell_uep_selections_as_tidying(tmp_pat
     document = uep_search_document(
         tmp_path, host, (0.75, 1.0, 0.75), supercell=(2, 1, 1), source=relaxed
     )
+    # Settle the synthetic UEP search log first so dirty-state checks reflect only ui_state repair.
+    service = ProjectService()
+    service.save_project(document)
+    document = service.load_project(document.project_root)
+    service.save_project(document)
     (option,) = uep_cluster_muon_site_options(document, host)
     legacy_site = to_jsonable(
         {
@@ -679,7 +684,6 @@ def test_load_project_repairs_legacy_supercell_uep_selections_as_tidying(tmp_pat
     document.ui_state["magnetic_field_workspaces"] = [
         {"id": "ws-1", "title": "Pinned", "form": {"selected_muon_site": dict(legacy_site)}}
     ]
-    service = ProjectService()
     service.save_project(document)
 
     reopened = service.load_project(document.project_root)
@@ -696,11 +700,9 @@ def test_load_project_repairs_legacy_supercell_uep_selections_as_tidying(tmp_pat
     ] == pytest.approx([0.5, 0.0, 0.75])
     assert service.unsaved_changes(reopened) is UnsavedChanges.TIDYING
 
-    # Once saved in host-cell coordinates, reopening leaves ui_state untouched.
+    # Once saved in host-cell coordinates, reopening reports no unsaved changes.
     service.save_project(reopened)
     fresh = ProjectService()
     clean = fresh.load_project(document.project_root)
     assert repair_saved_uep_site_selections(clean) is False
-    assert clean.ui_state == reopened.ui_state
-    ui_key = (fresh._resolved_root(document.project_root), "ui_state", "ui_state")
-    assert ui_key in fresh._content_hashes
+    assert fresh.unsaved_changes(clean) is UnsavedChanges.NONE

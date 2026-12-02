@@ -274,6 +274,7 @@ def _confirm_and_remove_first_uep_row(window, monkeypatch: pytest.MonkeyPatch) -
     from PySide6.QtWidgets import QPushButton
 
     from mufinder.app import workflow_table_utils
+    from tests.support.main_window import flush_dashboard
     from tests.support.qt import click_button, select_table_rows
 
     confirmed: list[str] = []
@@ -290,6 +291,7 @@ def _confirm_and_remove_first_uep_row(window, monkeypatch: pytest.MonkeyPatch) -
         if button.text() == "Remove Selected"
     ]
     click_button(remove_button)
+    flush_dashboard(window)
     return confirmed
 
 
@@ -298,10 +300,12 @@ def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
 ) -> None:
     """Issue #139: save a UEP site from a relaxed source, remove the UEP row, reopen."""
 
-    from PySide6.QtWidgets import QInputDialog
+    from PySide6.QtWidgets import QDialog, QInputDialog
 
     from mufinder.app.main_window import MainWindow
+    from mufinder.app.magnetic_site_dialog import MuonSiteSelectionDialog
     from mufinder.services.magnetic_field_sites import site_cartesian_position
+    from tests.support.qt import click_button
 
     doc, host, site = _relaxed_uep_project(tmp_path)
     assert site.fractional_position == pytest.approx((0.5, 0.0, 0.75))
@@ -310,17 +314,21 @@ def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
     service.save_project(doc)
 
     monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("Pinned UEP", True))
+    monkeypatch.setattr(
+        MuonSiteSelectionDialog,
+        "exec",
+        lambda dialog: (dialog.accept(), QDialog.DialogCode.Accepted)[1],
+    )
     window = main_window
     reopened = MainWindow()
     try:
         assert window.open_project(doc.project_root)
-        # Save the UEP site on the Magnetic Fields page and pin a workspace with it.
+        assert window.show_page("magnetic_fields")
+        # Select the UEP site and pin a workspace through the Magnetic Fields UI controls.
+        click_button(window._magnetic_field_view._select_site_button)
         assert window._magnetic_field_view.selected_muon_site() == site
-        window._on_magnetic_field_form_state_changed(window._magnetic_field_view.collect_state())
-        window._on_magnetic_field_pin_requested(
-            window._magnetic_field_view.collect_workspace_state()
-        )
-        window._project_service.save_project(window._document)
+        click_button(window._magnetic_field_view._pin_button)
+        window._save_project_action.trigger()
 
         # Drive the confirmed Remove action through the UI; removal autosaves the project.
         confirmed = _confirm_and_remove_first_uep_row(window, monkeypatch)
@@ -329,6 +337,7 @@ def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
 
         # Reopen the on-disk project in a fresh window via the public open_project entry point.
         assert reopened.open_project(doc.project_root)
+        assert reopened._document.jobs == {}
 
         page_site = reopened._magnetic_field_view.selected_muon_site()
         assert page_site is not None
@@ -383,6 +392,7 @@ def test_removing_uep_row_after_opening_legacy_supercell_selection_keeps_repaire
         assert window._document.jobs == {}
 
         assert reopened.open_project(doc.project_root)
+        assert reopened._document.jobs == {}
         page_site = reopened._magnetic_field_view.selected_muon_site()
         assert page_site is not None
         assert page_site.fractional_position == pytest.approx((0.5, 0.0, 0.75))

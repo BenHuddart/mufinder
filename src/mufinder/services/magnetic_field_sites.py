@@ -29,10 +29,17 @@ from mufinder.persistence.codec import (
 from mufinder.science.lattice import (
     fractional_to_cartesian,
 )
-from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE
+from mufinder.services.magnetic_field_results import (
+    MAGNETIC_FIELD_PAGE_OWNER,
+    UEP_SITE_SOURCE,
+    magnetic_field_owner_form,
+)
 from mufinder.services.muon_sites_summary import pinned_sites_by_representative
 from mufinder.services.project_document import ProjectDocument, active_host_structure
-from mufinder.services.project_summary import relaxation_analysis_workspaces
+from mufinder.services.project_summary import (
+    magnetic_field_workspaces,
+    relaxation_analysis_workspaces,
+)
 from mufinder.services.uep_results import uep_batch_searches
 from mufinder.services.uep_grouping import (
     uep_result_host_position,
@@ -318,14 +325,16 @@ def repair_saved_uep_site_selections(document: ProjectDocument) -> bool:
     if host is None:
         return False
     forms: list[dict[str, object]] = []
-    page_form = document.ui_state.get("magnetic_field_form")
+    page_form = magnetic_field_owner_form(document, MAGNETIC_FIELD_PAGE_OWNER)
     if isinstance(page_form, dict):
         forms.append(page_form)
-    workspaces = document.ui_state.get("magnetic_field_workspaces")
-    if isinstance(workspaces, list):
-        for workspace in workspaces:
-            if isinstance(workspace, dict) and isinstance(workspace.get("form"), dict):
-                forms.append(workspace["form"])
+    for workspace in magnetic_field_workspaces(document):
+        workspace_id = str(workspace.get("id", "")).strip()
+        if not workspace_id:
+            continue
+        workspace_form = magnetic_field_owner_form(document, workspace_id)
+        if isinstance(workspace_form, dict):
+            forms.append(workspace_form)
     changed = False
     for form in forms:
         raw_site = form.get("selected_muon_site")
@@ -345,9 +354,9 @@ def repair_saved_uep_site_selections(document: ProjectDocument) -> bool:
         cartesian = site_cartesian_position(fractional, host)
         stored_cartesian = float_triplet_or_none(raw_site.get("cartesian_position"))
         if (
-            np.allclose(stored_fractional, fractional, atol=1e-12)
+            np.allclose(stored_fractional, fractional, rtol=0.0, atol=1e-12)
             and stored_cartesian is not None
-            and np.allclose(stored_cartesian, cartesian, atol=1e-12)
+            and np.allclose(stored_cartesian, cartesian, rtol=0.0, atol=1e-12)
         ):
             continue
         form["selected_muon_site"] = {
