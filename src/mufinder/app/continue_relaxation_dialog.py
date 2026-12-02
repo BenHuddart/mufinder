@@ -246,18 +246,16 @@ class ContinueRelaxationDialog(ParameterDialog):
         self._row_default_values.update(self._opening_editor_values)
         self._opening_render = render_inputs(dict(self._opening_values), self.advanced_names())
 
-        self._checkpoint_label = QLabel(_checkpoint_status_text(checkpoint_probe), self)
-        self._checkpoint_label.setWordWrap(True)
+        self._checkpoint_label = self._make_wrapped_label(_checkpoint_status_text(checkpoint_probe))
         if checkpoint_probe.status == CheckpointProbeStatus.UNAVAILABLE:
             style_warning_text(self._checkpoint_label)
         else:
             style_hint_text(self._checkpoint_label)
 
-        self._summary_label = QLabel(
-            f"Will resubmit to {execution_target}, reusing the existing job directory: {reused_directory}",
-            self,
+        self._summary_label = self._make_wrapped_label(
+            f"Will resubmit to {execution_target}, reusing the existing job directory: {reused_directory}"
         )
-        self._summary_label.setWordWrap(True)
+        self._summary_label.set_tooltip_text(reused_directory)
         style_hint_text(self._summary_label)
 
         self._diff_group = QGroupBox("Parameter changes", self)
