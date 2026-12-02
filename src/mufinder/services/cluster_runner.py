@@ -69,13 +69,16 @@ class CheckTarget:
     user asked for, which looks at the output even of a cancelled job.
     ``read_output`` is ``False`` for a job whose output was already read to a
     verdict: the scheduler is still asked about it, but its folder is not read.
+    ``local_output_dir`` is ``None`` only for a job whose folder is never read:
+    a removed row's job whose cancellation is not confirmed, or one kept since
+    with no folder that awaits a check's answer.
     """
 
     job_id: UUID
     remote_job_id: str
     remote_dir: str
     seed_name: str
-    local_output_dir: Path
+    local_output_dir: Path | None
     cluster_name: str = ""
     retrieval: RetrievalFlags = RetrievalFlags()
     on_request: bool = False
@@ -518,7 +521,11 @@ class ClusterJobRunner(QObject):
                 detail=detail,
                 from_accounting=from_accounting and info is not None,
             )
-            read = target.read_output and bool(target.remote_dir)
+            read = (
+                target.read_output
+                and bool(target.remote_dir)
+                and target.local_output_dir is not None
+            )
             if read and wants_output(state, on_request=target.on_request):
                 if state in _REPORTED_FINISHED:
                     # Reported before the download, so the job reads as
@@ -559,13 +566,16 @@ class ClusterJobRunner(QObject):
     def _with_output(ssh: SSHConnection, target: CheckTarget, evidence: JobEvidence) -> JobEvidence:
         """Return ``evidence`` with what the job's remote folder holds."""
 
+        local_output_dir = target.local_output_dir
+        if local_output_dir is None:
+            return evidence
         try:
             result = retrieve_job_outputs(
                 ssh,
                 remote_job_id=target.remote_job_id,
                 remote_dir=target.remote_dir,
                 seed_name=target.seed_name,
-                local_output_dir=target.local_output_dir,
+                local_output_dir=local_output_dir,
                 retrieval=target.retrieval,
             )
         except Exception as exc:  # noqa: BLE001 - one job's folder must not end the pass

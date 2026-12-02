@@ -10,7 +10,7 @@ import sys
 import pytest
 
 import mufinder.services.job_file_cleanup as cleanup_module
-from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result
 from mufinder.domain.text import KeptFolder
 from mufinder.services.job_file_cleanup import (
@@ -19,7 +19,9 @@ from mufinder.services.job_file_cleanup import (
     JobCleanupItem,
     JobFileCleanup,
 )
+from mufinder.services.job_monitoring import CANCEL_NOT_SENT_SOURCE
 from mufinder.services.project_service import ProjectDocument, ProjectService
+from tests.support.jobs import set_job_state
 
 
 def _project(tmp_path: Path) -> tuple[ProjectService, ProjectDocument]:
@@ -1400,3 +1402,144 @@ def test_with_stop_on_error_nothing_after_a_refused_item_is_asked_about(tmp_path
     assert [failure.item.label for failure in outcome.failures] == [first.label]
     assert outcome.cleaned == ()
     assert all(directory.exists() for directory in directories.values())
+
+
+# -- A removed row's job waiting for its cancellation (a waiting removal) --------------
+
+
+def _removed_running_job(tmp_path: Path, *, cancel: str | None):
+    """Remove a row whose job is running, its cancel answered as ``cancel`` says.
+
+    ``cancel`` is ``None`` for a cancel not confirmed yet, ``"confirmed"`` for one
+    the runner confirms at once, and ``"in-project"`` for a cluster job cancelled
+    in the project only. Returns the cleanup, the documents it reads (one, which
+    a test may replace), the job, its run and the definition that bound it.
+    """
+
+    service, document = _project(tmp_path)
+    job = _job(service, document, "relax_a")
+    set_job_state(job, "running")
+    run = CalculationRun(job_id=job.id, status=JobStatus.ACTIVE)
+    document.runs[run.id] = run
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_geometry_optimization",
+        parameters={"job_ids_by_label": {"relax_a": str(job.id)}},
+    )
+    document.calculations[definition.id] = definition
+    directory = _job_directory(document, job.label)
+    documents = [document]
+    cleanup = JobFileCleanup(
+        document_getter=lambda: documents[-1],
+        job_output_directory=lambda job: directory if job.label == "relax_a" else None,
+        job_seed_name=lambda job: job.label,
+    )
+
+    def before_going(_items) -> None:
+        if cancel == "confirmed":
+            service.end_job(job, EndReason.CANCELLED)
+        elif cancel == "in-project":
+            job.execution_target = "scarf"
+            service.end_job(job, EndReason.CANCELLED)
+            job.last_status_source = CANCEL_NOT_SENT_SOURCE
+
+    outcome = cleanup.execute(
+        [cleanup.plan_item([job])],
+        choose_disposition=lambda _item: "delete",
+        stop_on_error=False,
+        before_going=before_going,
+        wait_for={job.id},
+    )
+    assert outcome.completed and not directory.exists()
+    return cleanup, documents, job, run, definition
+
+
+@pytest.mark.parametrize("cancel", [None, "in-project"])
+def test_an_unconfirmed_cancel_keeps_the_record_bound_to_no_row(tmp_path: Path, cancel) -> None:
+    cleanup, (document,), job, run, definition = _removed_running_job(tmp_path, cancel=cancel)
+
+    assert document.jobs.get(job.id) is job and run.id in document.runs
+    assert definition.parameters["job_ids_by_label"] == {}
+    assert cleanup.awaits_removal(job.id)
+    # Not confirmed yet: settling leaves it.
+    assert cleanup.settle_removal(job.id) is False
+    assert job.id in document.jobs
+
+
+def test_a_waiting_removal_loses_its_results_and_its_name_stays_taken(tmp_path: Path) -> None:
+    # A continued job: an earlier run's result, and a new run still going.
+    service, document = _project(tmp_path)
+    job = _job(service, document, "relax_a")
+    set_job_state(job, "running")
+    done = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
+    result = Result(calculation_run_id=done.id)
+    done.result_id = result.id
+    document.runs[done.id] = done
+    document.results[result.id] = result
+    cleanup = _cleanup(document, {})
+
+    cleanup.execute(
+        [cleanup.plan_item([job])],
+        choose_disposition=lambda _item: "delete",
+        stop_on_error=False,
+        wait_for={job.id},
+    )
+
+    assert cleanup.awaits_removal(job.id)
+    assert result.id not in document.results
+    assert done.id in document.runs and done.result_id is None
+    assert cleanup.unbound_job_labels(WorkflowStage.PRISTINE_RELAXATION) == {"relax_a"}
+    assert cleanup.unbound_job_labels(WorkflowStage.CONVERGENCE_CUTOFF) == set()
+
+
+def test_a_confirmed_cancel_deletes_the_record_with_its_row(tmp_path: Path) -> None:
+    cleanup, (document,), job, run, _definition = _removed_running_job(tmp_path, cancel="confirmed")
+
+    assert job.id not in document.jobs and run.id not in document.runs
+    assert not cleanup.awaits_removal(job.id)
+
+
+def test_settling_a_waiting_removal_deletes_it_once_its_cancel_is_confirmed(
+    tmp_path: Path,
+) -> None:
+    cleanup, (document,), job, run, _definition = _removed_running_job(tmp_path, cancel=None)
+    ProjectService().end_job(job, EndReason.CANCELLED)
+
+    assert cleanup.settle_removal(job.id) is True
+    assert job.id not in document.jobs and run.id not in document.runs
+    assert not cleanup.awaits_removal(job.id)
+
+
+def test_complete_output_settles_a_waiting_removal_whatever_its_state(tmp_path: Path) -> None:
+    cleanup, (document,), job, _run, _definition = _removed_running_job(tmp_path, cancel=None)
+
+    assert cleanup.settle_removal(job.id, output_complete=True) is True
+    assert job.id not in document.jobs
+
+
+def test_a_job_its_removal_did_not_cancel_is_deleted_whatever_its_state(tmp_path: Path) -> None:
+    service, document = _project(tmp_path)
+    job = _job(service, document, "relax_a")
+    set_job_state(job, "running")
+    cleanup = _cleanup(document, {})
+
+    cleanup.execute(
+        [cleanup.plan_item([job])], choose_disposition=lambda _item: "delete", stop_on_error=False
+    )
+
+    assert job.id not in document.jobs
+    assert not cleanup.awaits_removal(job.id)
+
+
+def test_a_project_opened_again_has_no_waiting_removals(tmp_path: Path) -> None:
+    cleanup, documents, job, _run, _definition = _removed_running_job(tmp_path, cancel=None)
+    service = ProjectService()
+    service.save_project(documents[0])
+    documents.append(service.load_project(documents[0].project_root))
+    reopened = documents[-1]
+
+    assert job.id in reopened.jobs
+    assert not cleanup.awaits_removal(job.id)
+    service.end_job(reopened.jobs[job.id], EndReason.CANCELLED)
+    assert cleanup.settle_removal(job.id) is False
+    assert job.id in reopened.jobs

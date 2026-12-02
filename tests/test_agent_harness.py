@@ -1570,10 +1570,12 @@ ROW_REMOVAL_HOMES: dict[str, tuple[frozenset[str], str]] = {
             {
                 "JobFileCleanup.execute: delete_job_records",
                 "JobFileCleanup.delete_job_records: jobs.pop",
+                "JobFileCleanup.settle_removal: delete_job_records",
             }
         ),
         "JobFileCleanup.execute deletes the records of each item's jobs once its files are "
-        "dealt with.",
+        "dealt with; settle_removal deletes those of a removed row's job once its cancel is "
+        "confirmed.",
     ),
     "app/main_window.py": (
         frozenset({"MainWindow._build_workflow_controller_context: prompt_job_file_disposition"}),

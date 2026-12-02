@@ -665,6 +665,36 @@ asks ``Cancel job 'name'?`` with ``Cancel job`` and ``Don't cancel``. ``Don't
 cancel`` is the default button and the Escape choice, and leaves every job as
 it was, whatever it is doing.
 
+.. _removed-row-jobs:
+
+A removed row's job
+~~~~~~~~~~~~~~~~~~~
+
+Removing a workflow row whose job is queued or running cancels that job. The
+row and its folder go at once, but the job stays on the dashboard until its
+cancellation is confirmed, so a job that may still be running is never lost
+from sight. It belongs to no row any more: ``Resubmit…`` is greyed out.
+
+- A queued local job is cancelled at once and goes with its row.
+- A running local job stays, reading ``running`` with ``Cancel``, until its
+  process has ended; then it goes.
+- A cluster job with a scheduler job ID on the connected cluster stays with its
+  last status and ``Cancel`` until the scheduler confirms the cancel, or a check
+  finds it cancelled, finished or failed; then it goes.
+- A cluster job MuFinder cannot contact (its cluster not connected, or no
+  scheduler job ID) is cancelled in the project only and reads ``cancelled``
+  with ``Check now`` and ``✕``, as any such job does (see ``Cancel`` above). A
+  check that finds it no longer queued or running removes it; one that finds it
+  queued or running makes it active again, with ``Cancel``. ``✕`` dismisses it
+  as usual: it is hidden, not deleted.
+
+Such a job never completes. If its output turns out complete, it is ended as
+cancelled and removed, since its row and folder are gone. A removed row's job
+still waiting when the project is closed is an ordinary job, bound to no row,
+when the project is opened again: it is checked like any other job, and ``✕``
+hides it as it hides any job. A row added again with the same name while such a
+job is kept gets a job folder of its own.
+
 Using the dashboard from the keyboard
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

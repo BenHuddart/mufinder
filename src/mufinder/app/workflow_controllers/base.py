@@ -431,21 +431,26 @@ class WorkflowJobController:
 
         The job is named for the folder it will be written to: the spec's own
         name, or a free one when another job, or another planned job, uses that
-        name. A folder no job's records use is taken as it stands, as it is for a
-        row removed and added again, and the row ``key`` names keeps a folder its
-        earlier jobs used. ``label`` overrides the job
+        name, or an active or ended job no definition binds carries it (a
+        removed row's job whose record was kept, which would find the folder by
+        its name). A folder no job's records use is taken as it stands, as it is
+        for a row removed and added again, and the row ``key`` names keeps a
+        folder its earlier jobs used. ``label`` overrides the job
         label for a workflow that does not name its jobs after their folder;
         ``seed`` is the folder name a workflow chose itself (see
         :meth:`reserved_names`).
         """
 
         reserved = self.reserved_names(output_root)
+        # A job no row binds (a removed row's job kept since) finds its folder by name.
+        kept = self._context.job_file_cleanup.unbound_job_labels(spec.workflow_stage)
         name = spec.name if seed is None else seed
         if seed is None and (
             name in reserved
+            or name in kept
             or self._folder_taken(output_root / name, self._row_job_ids({str(key)}))
         ):
-            name = free_job_seed(spec.name, output_root, reserved)
+            name = free_job_seed(spec.name, output_root, reserved | kept)
         job = self._context.project_service.new_job(
             label=name if label is None else label,
             workflow_stage=spec.workflow_stage,
@@ -1244,7 +1249,9 @@ class WorkflowJobController:
         (a row whose folder was not on disk when it was asked about, or holds
         the archive folder another row's files move into, has its jobs
         cancelled at its turn). Then, row by row, an item's files are deleted or moved and
-        its jobs' records deleted. A row whose files cannot be updated is
+        its jobs' records deleted. A cancelled job whose cancellation is not yet
+        confirmed keeps its record, bound to no row, until it is
+        (``JobFileCleanup.awaits_removal``). A row whose files cannot be updated is
         warned about and keeps its jobs; the others still go.
         """
 
@@ -1279,6 +1286,8 @@ class WorkflowJobController:
             stop_on_error=False,
             before_going=cancel_if_active,
             check_first=lambda item: id(item) in checked,
+            # A cancelled job's record waits until the cancellation is confirmed.
+            wait_for={job.id for jobs in active.values() for job in jobs},
         )
         for failure in outcome.failures:
             context.show_warning(

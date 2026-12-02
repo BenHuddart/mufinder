@@ -22,6 +22,9 @@ job records.
   :meth:`JobFileCleanup.clear_directory_contents`.
 - :meth:`JobFileCleanup.delete_job_records` deletes a job with its runs and
   results and unbinds it from every definition mapping.
+- A queued or running job whose row goes keeps its record until its
+  cancellation is confirmed: :meth:`JobFileCleanup.awaits_removal` names such a
+  waiting removal and :meth:`JobFileCleanup.settle_removal` deletes it once it is.
 - :meth:`JobFileCleanup.folder_used_by_another_job` is the check behind a kept folder,
   which a submission makes as well before writing into one.
 
@@ -63,6 +66,7 @@ from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import Job
 from mufinder.domain.text import KeptFolder, plain_error
+from mufinder.services.job_monitoring import cancellation_confirmed
 from mufinder.services.job_paths import (
     job_directory_foreign,
     job_directory_label,
@@ -237,6 +241,9 @@ class JobFileCleanup:
         self._job_seed_name = job_seed_name
         self._active_run_by_job = active_run_by_job if active_run_by_job is not None else {}
         self._run_file_op = run_file_op
+        # Waiting removals: jobs whose row went while their cancel was unconfirmed,
+        # each with the very record held, so a project opened again holds none.
+        self._waiting_removals: dict[UUID, Job] = {}
 
     # --- planning ---
 
@@ -388,6 +395,7 @@ class JobFileCleanup:
         stop_on_error: bool,
         before_going: Callable[[list[JobCleanupItem]], None] | None = None,
         check_first: Callable[[JobCleanupItem], bool] | None = None,
+        wait_for: Collection[UUID] = (),
     ) -> JobCleanupOutcome:
         """Clean each item of ``plan`` and return what happened.
 
@@ -432,6 +440,12 @@ class JobFileCleanup:
         stays for a reason found only then (a file operation that fails
         anyway, such as a file another program holds) keeps what
         ``before_going`` did.
+
+        ``wait_for`` names the jobs whose cancellation ``before_going`` asked
+        for. When such a job's item goes and the cancellation is not yet
+        confirmed (:func:`~mufinder.services.job_monitoring.cancellation_confirmed`),
+        its record is held instead of deleted (:meth:`awaits_removal`), bound to
+        no row, until :meth:`settle_removal` deletes it.
         """
 
         ordered = _overlapping_folders_together(plan)
@@ -587,7 +601,10 @@ class JobFileCleanup:
                         continue
             go_ahead(item)
             for job in item.jobs:
-                self.delete_job_records(job.id)
+                if job.id in wait_for and not cancellation_confirmed(job):
+                    self._hold_for_removal(job)
+                else:
+                    self.delete_job_records(job.id)
             cleaned.append(item)
         return outcome()
 
@@ -769,6 +786,27 @@ class JobFileCleanup:
                 refused.append(job)
         return refused
 
+    def unbound_job_labels(self, stage: WorkflowStage) -> set[str]:
+        """Return the labels of ``stage``'s active or ended jobs that no definition binds.
+
+        Such a job (a removed row's job whose record was kept) finds its folder by
+        its label once one of that name exists, and may still write or be checked
+        into it, so a new job must not take it. A ``defined`` job no definition
+        binds (one a reset detached) has nothing there and leaves its name free.
+        """
+
+        document = self._document_getter()
+        if document is None:
+            return set()
+        bound = self._bound_job_ids()
+        return {
+            job.label
+            for job in document.jobs.values()
+            if job.workflow_stage == stage
+            and job.status in {JobStatus.ACTIVE, JobStatus.ENDED}
+            and job.id not in bound
+        }
+
     def _bound_job_ids(self) -> set[UUID]:
         """Return the jobs some definition's mappings bind."""
 
@@ -795,19 +833,24 @@ class JobFileCleanup:
             return
 
         run_ids, result_ids = job_runs_and_results(document, job_id)
-
-        run_id_set = set(run_ids)
-        for site in document.sites.values():
-            if site.relaxation_run_id not in run_id_set:
-                continue
-            site.clear_relaxation()
-
+        self._release_job(document, job_id, run_ids)
         for result_id in result_ids:
             document.results.pop(result_id, None)
         for run_id in run_ids:
             document.runs.pop(run_id, None)
 
         self._active_run_by_job.pop(job_id, None)
+        self._waiting_removals.pop(job_id, None)
+        document.jobs.pop(job_id, None)
+
+    @staticmethod
+    def _release_job(document: ProjectDocument, job_id: UUID, run_ids: Sequence[UUID]) -> None:
+        """Unbind ``job_id`` from every definition and take its runs' relaxations off their sites."""
+
+        run_id_set = set(run_ids)
+        for site in document.sites.values():
+            if site.relaxation_run_id in run_id_set:
+                site.clear_relaxation()
         target = str(job_id)
         for definition in document.calculations.values():
             for mapping_name in DEFINITION_JOB_MAPPINGS:
@@ -817,7 +860,61 @@ class JobFileCleanup:
                 stale_keys = [key for key, value in mapping.items() if str(value) == target]
                 for key in stale_keys:
                     mapping.pop(key, None)
-        document.jobs.pop(job_id, None)
+
+    # --- waiting removals ---
+
+    def _hold_for_removal(self, job: Job) -> None:
+        """Keep ``job``'s record, bound to no row, until its cancellation is confirmed.
+
+        Its row is going: the job is unbound from every definition, its runs'
+        relaxations leave their sites and its results go, as when its records are
+        deleted, while the job and its runs stay until :meth:`settle_removal`
+        deletes them.
+        """
+
+        document = self._document_getter()
+        if document is None:
+            return
+        run_ids, result_ids = job_runs_and_results(document, job.id)
+        self._release_job(document, job.id, run_ids)
+        # Its results go with its row; its runs stay with the record (one is still active).
+        for result_id in result_ids:
+            document.results.pop(result_id, None)
+        for run_id in run_ids:
+            if (run := document.runs.get(run_id)) is not None and run.result_id in result_ids:
+                run.result_id = None
+        # Entries of another project's jobs (one opened since) can never match again.
+        for job_id in [job_id for job_id in self._waiting_removals if job_id not in document.jobs]:
+            del self._waiting_removals[job_id]
+        self._waiting_removals[job.id] = job
+
+    def awaits_removal(self, job_id: UUID) -> bool:
+        """Return whether ``job_id`` is a waiting removal: its row went, its cancel is unconfirmed.
+
+        Held in memory only, so a project opened again, even this one, holds none:
+        its records are then ordinary jobs bound to no row.
+        """
+
+        document = self._document_getter()
+        held = self._waiting_removals.get(job_id)
+        return held is not None and document is not None and document.jobs.get(job_id) is held
+
+    def settle_removal(self, job_id: UUID, *, output_complete: bool = False) -> bool:
+        """Delete a waiting removal's records once its cancellation is confirmed; say whether.
+
+        It is confirmed when the job is neither active nor awaiting a cluster's
+        answer (:func:`~mufinder.services.job_monitoring.cancellation_confirmed`),
+        or when ``output_complete``: its run has finished, so nothing is left to
+        cancel. Any other job is left alone.
+        """
+
+        document = self._document_getter()
+        if document is None or not self.awaits_removal(job_id):
+            return False
+        if not output_complete and not cancellation_confirmed(document.jobs[job_id]):
+            return False
+        self.delete_job_records(job_id)
+        return True
 
     # --- filesystem operations ---
 

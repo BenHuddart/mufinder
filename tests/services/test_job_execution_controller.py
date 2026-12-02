@@ -39,6 +39,7 @@ from mufinder.services.job_reconcile import (
     NO_LOCAL_PROCESS_MESSAGE,
     JobEvidence,
     OutputState,
+    ProcessState,
     SchedulerState,
 )
 from mufinder.services.job_file_cleanup import JobFileCleanup
@@ -2360,6 +2361,142 @@ def test_check_target_needs_a_local_output_folder(tmp_path: Path) -> None:
     job.remote_job_id, job.remote_directory = "1", "/remote/nowhere"
 
     assert controller.check_target(job) is None
+
+
+def test_an_ended_job_with_no_local_folder_is_asked_about_at_its_scheduler_only(
+    tmp_path: Path,
+) -> None:
+    # A removed row's job kept since, bound to no row: its scheduler can still settle it.
+    service, document = _document(tmp_path)
+    controller = _controller(document=document, service=service, output_dir=None)
+    job = _cluster_running_job(service, document, "removed")
+    job.remote_job_id, job.remote_directory = _REMOTE_ID, _REMOTE_DIR
+    controller.cancel_job(job.id)
+    assert controller.mark_cancel_not_sent(job.id)
+
+    target = controller.check_target(job, on_request=True)
+
+    assert target is not None
+    assert (target.read_output, target.local_output_dir) == (False, None)
+
+
+# -- A removed row's job waiting for its cancellation (a waiting removal) --------------
+
+
+def _waiting_removal(tmp_path: Path, status: str, *, output_dir: Path | None = None):
+    """Return ``(controller, job, run)`` for a cluster job in ``status`` that is a waiting removal."""
+
+    service, document = _document(tmp_path)
+    runner = FakeClusterRunner()
+    runner.connected_cluster_name = "scarf"
+    controller = JobExecutionController(
+        document_getter=lambda: document,
+        project_service=service,
+        local_runner=FakeLocalRunner(),
+        cluster_runner=runner,
+        job_output_directory=lambda _job: output_dir,
+        job_seed_name=lambda job: job.label,
+    )
+    controller.track_waiting_removals(lambda job_id: job_id in waiting)
+    job = make_job("removed", service=service, document=document, execution_target="scarf")
+    set_job_state(job, status)
+    job.remote_job_id = _REMOTE_ID
+    job.remote_directory = _REMOTE_DIR
+    run = _tracked_run(controller, document, job, status)
+    waiting = {job.id}
+    return controller, job, run
+
+
+def test_a_waiting_removal_is_checked_at_its_scheduler_only(tmp_path: Path) -> None:
+    # Its row and folder are gone: it needs no local folder, and its folder is never read.
+    controller, job, _run = _waiting_removal(tmp_path, "running")
+
+    for target in (controller.check_target(job), controller.check_target(job, on_request=True)):
+        assert target is not None
+        assert (target.read_output, target.local_output_dir) == (False, None)
+        assert (target.remote_job_id, target.remote_dir) == (_REMOTE_ID, _REMOTE_DIR)
+
+
+@pytest.mark.parametrize(
+    "scheduler",
+    [
+        SchedulerState.CANCELLED,
+        SchedulerState.COMPLETED,
+        SchedulerState.TIMED_OUT,
+        SchedulerState.FAILED,
+    ],
+)
+@pytest.mark.parametrize("status", ["queued", "running", "retrieving"])
+def test_a_waiting_removal_the_scheduler_no_longer_runs_ends_cancelled(
+    tmp_path: Path, status: str, scheduler: SchedulerState
+) -> None:
+    controller, job, run = _waiting_removal(tmp_path, status)
+
+    update = controller.apply_evidence(job.id, _seen(scheduler))
+
+    assert update.changed and update.finished is None
+    assert (job.status, job.end_reason) == (JobStatus.ENDED, EndReason.CANCELLED)
+    assert run.status == JobStatus.ENDED
+
+
+@pytest.mark.parametrize(
+    ("scheduler", "expected"),
+    [(SchedulerState.PENDING, "queued"), (SchedulerState.RUNNING, "running")],
+)
+def test_a_waiting_removal_the_scheduler_still_lists_stays_active(
+    tmp_path: Path, scheduler: SchedulerState, expected: str
+) -> None:
+    controller, job, _run = _waiting_removal(tmp_path, "running")
+
+    controller.apply_evidence(job.id, _seen(scheduler))
+
+    assert job_status_word(job) == expected
+
+
+# Listed nowhere is no answer: a failed accounting lookup reads the same (rule 1).
+@pytest.mark.parametrize(
+    "scheduler",
+    [SchedulerState.UNAVAILABLE, SchedulerState.NO_JOB_ID, SchedulerState.NOT_LISTED],
+)
+def test_a_waiting_removal_the_scheduler_does_not_answer_for_stays_as_it_was(
+    tmp_path: Path, scheduler: SchedulerState
+) -> None:
+    controller, job, _run = _waiting_removal(tmp_path, "running")
+
+    controller.apply_evidence(job.id, _seen(scheduler))
+
+    assert job_status_word(job) == "running"
+
+
+def test_complete_output_never_completes_a_waiting_removal(tmp_path: Path) -> None:
+    # The stated exception to "valid output completes a job": its row and folder are gone.
+    controller, job, run = _waiting_removal(tmp_path, "running", output_dir=tmp_path)
+
+    update = controller.apply_evidence(
+        job.id, _seen(SchedulerState.COMPLETED, OutputState.COMPLETE, parsed=_COMPLETE)
+    )
+
+    assert update.finished is None
+    assert (job.status, job.end_reason) == (JobStatus.ENDED, EndReason.CANCELLED)
+    assert run.result_id is None
+
+
+def test_a_local_waiting_removal_with_complete_output_ends_cancelled(tmp_path: Path) -> None:
+    controller, job, _run = _waiting_removal(tmp_path, "running", output_dir=tmp_path)
+    job.execution_target = "local"
+
+    update = controller.apply_evidence(
+        job.id,
+        JobEvidence(
+            checked_at=utc_now(),
+            process=ProcessState.NONE,
+            output=OutputState.COMPLETE,
+            parsed=_COMPLETE,
+        ),
+    )
+
+    assert update.finished is None
+    assert (job.status, job.end_reason) == (JobStatus.ENDED, EndReason.CANCELLED)
 
 
 @pytest.mark.parametrize(
