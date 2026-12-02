@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from mufinder.app import param_dialog as param_dialog_module
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
+from mufinder.castep_io.schema import KeywordSpec
 from tests.support.job_tables import answer_parameter_dialogs
 from tests.support.qt import click_button, pump_until, select_table_rows
 
@@ -293,3 +294,19 @@ def add_parameter_offers(dialog: ParameterDialog, monkeypatch: pytest.MonkeyPatc
     else:
         assert opened["count"] == 0, "disabled + Add Parameter should not open the picker"
     return offered
+
+
+def spin_polarized_spec(workflow: str = "convergence_kpoint") -> KeywordSpec:
+    """Return an advanced ``spin_polarized`` spec for ``workflow``."""
+
+    return KeywordSpec(
+        name="spin_polarized",
+        file="param",
+        kind="scalar",
+        value_type="bool",
+        widget_hint="checkbox",
+        label="Spin Polarized",
+        category="electronic",
+        advanced_workflows=(workflow,),
+        default_value=False,
+    )

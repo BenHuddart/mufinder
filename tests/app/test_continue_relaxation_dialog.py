@@ -21,6 +21,7 @@ from tests.support.parameter_dialogs import (
     add_parameter_offers,
     cut_lines_at_the_shortest,
     hidden_row_controls_at_least_width,
+    spin_polarized_spec,
     wrapped_lines,
 )
 from tests.support.qt import (
@@ -730,20 +731,7 @@ def test_a_long_checkpoint_error_stays_within_an_800px_screen(qapp, monkeypatch)
 
 
 def test_add_parameter_offers_no_row_already_shown(qapp, monkeypatch) -> None:
-    specs = [
-        *_continue_specs(),
-        KeywordSpec(
-            name="spin_polarized",
-            file="param",
-            kind="scalar",
-            value_type="bool",
-            widget_hint="checkbox",
-            label="Spin Polarized",
-            category="electronic",
-            advanced_workflows=("pristine_relaxation",),
-            default_value=False,
-        ),
-    ]
+    specs = [*_continue_specs(), spin_polarized_spec("pristine_relaxation")]
     dialog = _make_dialog(specs=specs)
     try:
         shown = list(dialog._displayed_names())
