@@ -123,6 +123,9 @@ class UepController(LabelledRowController):
     removed_entry_noun = ("UEP row", "UEP rows")
     removal_autosave_failure = "UEP rows were removed, but autosave failed."
     no_ready_message = "Only configured UEP source rows that are ready, failed, stopped or cancelled can be submitted."
+    deserialize_config = staticmethod(deserialize_uep_config)
+    serialize_config = staticmethod(serialize_uep_config)
+    row_signature = staticmethod(uep_row_signature)
 
     def __init__(
         self,

@@ -159,6 +159,12 @@ class LabelledRowRemover(RowRemover, Protocol):
     def binds_job(self, key: str) -> bool:
         """Return whether a definition of the page still binds the row key ``key`` to a job."""
 
+    def rename_row(self, old_key: str, new_key: str) -> None:
+        """Move the jobs the row key ``old_key`` binds to ``new_key``: a row was renamed."""
+
+    def matches_bound_job(self, key: str, row: Any) -> bool:
+        """Return whether the configuration row ``row`` has the settings ``key``'s job ran with."""
+
 
 def confirm_removal_with_jobs(
     parent: QWidget,
@@ -288,6 +294,8 @@ class RowTableWidget(QWidget):
         self._row_parameter_values: dict[int, dict[str, object]] = {}
         self._row_added_advanced: dict[int, set[str]] = {}
         self._runtime_states: dict[str, Any] = {}
+        #: Each table's rows by label while every row is refreshed (``None`` otherwise).
+        self._rows_by_label_cache: dict[int, dict[str, list[int]]] | None = None
         self._parameter_species_options: tuple[str, ...] = ()
         self._selection_feedbacks: list[SelectionFeedback] = []
 
@@ -930,7 +938,7 @@ class RowTableWidget(QWidget):
         label_item = target.item(row, self._LABEL_COLUMN)
         if label_item is not None:
             flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-            if not locked:
+            if not locked or (not read_only and self._repeat_may_be_renamed(row, table=target)):
                 flags |= Qt.ItemFlag.ItemIsEditable
                 label_item.setToolTip("")
             elif read_only:
@@ -988,11 +996,57 @@ class RowTableWidget(QWidget):
         return self._supercells.kpoint_adjustment_text(row_id)
 
     def _refresh_all_rows(self) -> None:
-        for table in self._all_tables():
-            previous = table.blockSignals(True)
+        self._rows_by_label_cache = {}
+        try:
+            for table in self._all_tables():
+                previous = table.blockSignals(True)
+                for row in range(table.rowCount()):
+                    self._refresh_row(row, table=table)
+                table.blockSignals(previous)
+        finally:
+            self._rows_by_label_cache = None
+
+    def _rows_labelled(self, label: str, *, table: QTableWidget) -> list[int]:
+        """Return the rows of ``table`` labelled ``label``, in order."""
+
+        cache = self._rows_by_label_cache
+        rows_by_label = cache.get(id(table)) if cache is not None else None
+        if rows_by_label is None:
+            rows_by_label = {}
             for row in range(table.rowCount()):
-                self._refresh_row(row, table=table)
-            table.blockSignals(previous)
+                rows_by_label.setdefault(self._label_at_row(row, table=table), []).append(row)
+            if cache is not None:
+                cache[id(table)] = rows_by_label
+        return rows_by_label.get(label, [])
+
+    def _row_matches_bound_job(self, row: int, label: str, *, table: QTableWidget) -> bool:
+        """Return whether the row, labelled ``label``, has the settings ``label``'s job ran with."""
+
+        row_id = self._row_id_at(row, table=table)
+        if self._row_remover is None or row_id is None:
+            return False
+        (config_row,) = self.config_for_rows((RowEntry(table, row, row_id, label),)).rows
+        return self._row_remover.matches_bound_job(
+            self._key_for_label(label, table=table), config_row
+        )
+
+    def _repeat_may_be_renamed(self, row: int, *, table: QTableWidget) -> bool:
+        """Return whether a locked row that repeats another row's label may still be renamed.
+
+        A saved form can hold two rows with one label, which share the job its
+        key binds. When another of them has the settings the job ran with
+        (``remover.matches_bound_job``), that row keeps the label and the job,
+        so this one may take another label although the job locks it.
+        """
+
+        label = self._label_at_row(row, table=table)
+        if not label or self._row_remover is None:
+            return False
+        return any(
+            self._row_matches_bound_job(other, label, table=table)
+            for other in self._rows_labelled(label, table=table)
+            if other != row
+        )
 
     def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
         if item.column() != self._LABEL_COLUMN:
@@ -1017,7 +1071,9 @@ class RowTableWidget(QWidget):
         if table is None or label == accepted:
             return True
         row = item.row()
-        reason = None
+        old_label = str(accepted or "")
+        kept_elsewhere = any(other != row for other in self._rows_labelled(old_label, table=table))
+        title, reason = "Duplicate label", None
         if label and any(
             self._label_at_row(other, table=table) == label
             for other in range(table.rowCount())
@@ -1026,6 +1082,9 @@ class RowTableWidget(QWidget):
             reason = f"Another row already has the job label '{label}'."
         elif self._label_held_by_a_job(label, table=table):
             reason = f"An existing job already has the job label '{label}'."
+        elif not label and not kept_elsewhere and self._label_held_by_a_job(old_label, table=table):
+            # A blank row has no key, so its job could follow it nowhere.
+            title, reason = "Invalid label", "Job labels must not be empty."
         if reason is not None:
             previous = table.blockSignals(True)
             try:
@@ -1036,20 +1095,46 @@ class RowTableWidget(QWidget):
             # MuFinder for another application does not bring it back.
             was_active = self.window().isActiveWindow()
             QMessageBox.warning(
-                self,
-                "Duplicate label",
-                f"{reason} The row keeps its label '{accepted or ''}'.",
+                self, title, f"{reason} The row keeps its label '{accepted or ''}'."
             )
             # The box opened while the cell editor was committing; once the
             # editor has closed, the table takes the focus back on that cell.
             QTimer.singleShot(0, self, lambda: self._focus_label_cell(item, activate=was_active))
             return False
+        if old_label and label:
+            self._move_jobs_with_row(row, old_label, label, table=table)
         previous = table.blockSignals(True)
         try:
             item.setData(_ACCEPTED_LABEL_ROLE, label)
         finally:
             table.blockSignals(previous)
         return True
+
+    def _move_jobs_with_row(
+        self, row: int, old_label: str, new_label: str, *, table: QTableWidget
+    ) -> None:
+        """Move the jobs ``old_label`` binds to ``new_label``: the renamed row keeps them.
+
+        Through the remover's ``rename_row``, so the old label is free and the
+        row's removal takes its jobs. When another row still has ``old_label``
+        (a repeat in a saved form), the jobs stay with that label, unless only
+        the renamed row has the settings they ran with.
+        """
+
+        remover = self._row_remover
+        if remover is None:
+            return
+        others = [other for other in self._rows_labelled(old_label, table=table) if other != row]
+        if others and not (
+            self._row_matches_bound_job(row, old_label, table=table)
+            and not any(
+                self._row_matches_bound_job(other, old_label, table=table) for other in others
+            )
+        ):
+            return
+        remover.rename_row(
+            self._key_for_label(old_label, table=table), self._key_for_label(new_label, table=table)
+        )
 
     def _focus_label_cell(self, item: QTableWidgetItem, *, activate: bool) -> None:
         """Give ``item``'s table the focus with ``item``'s label cell current."""

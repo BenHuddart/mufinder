@@ -16,6 +16,11 @@ through the base's one row-removal procedure
 - ``rows_kept_partly``: a row that stays after losing some of its jobs saves
   the project the same way.
 
+A renamed row keeps its jobs: :meth:`LabelledRowController.rename_row` moves
+their bindings and the row to its new key in every row definition, and
+:meth:`LabelledRowController.matches_bound_job` tells which of two rows a saved
+form gives one label has the settings their job ran with.
+
 A workflow adds what is its own by overriding a hook and calling it on
 ``super()``: Muon Relaxations returns the sites no row lists any more to
 ``generated`` and refreshes the Generation page when one changed
@@ -28,11 +33,13 @@ that went, and rebuilds the Generation page (``drop_removed_rows``,
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
-from typing import Protocol
+from typing import Any, ClassVar, Protocol
+from uuid import UUID
 
-from mufinder.domain.models import Job
+from mufinder.domain.models import CalculationDefinition, Job
+from mufinder.services.definition_mappings import LABEL_MAPPING, rename_row_in_definition
 from mufinder.services.job_file_cleanup import JobCleanupItem
 
 from mufinder.app.workflow_config_codecs import stored_row_keys
@@ -56,6 +63,13 @@ class LabelledRowController(WorkflowJobController):
     removed_entry_noun = ("relaxation", "relaxations")
     #: The ``ui_state`` key the page's form is saved under.
     form_state_key: str = ""
+    #: The page's configuration codec and the signature of one of its rows
+    #: (two rows with equal signatures run the same job), for renaming rows.
+    deserialize_config: ClassVar[Callable[[object], Any]]
+    serialize_config: ClassVar[Callable[[Any], dict[str, object]]]
+    row_signature: ClassVar[Callable[[Any], tuple[object, ...]]]
+    #: The mappings a row's key binds in: its jobs, and on Muon its seed names.
+    row_mapping_names: tuple[str, ...] = (LABEL_MAPPING,)
     _view: LabelledRowView
 
     def removed_row_label(self, key: str) -> str:
@@ -73,6 +87,111 @@ class LabelledRowController(WorkflowJobController):
         """
 
         return bool(self.jobs_for_removed_rows({key}))
+
+    def config_row_key(self, row: Any) -> str:
+        """Return the row key of a configuration row: its label."""
+
+        return str(row.label)
+
+    def label_for_key(self, key: str) -> str:
+        """Return the label a row of row key ``key`` shows: the key."""
+
+        return key
+
+    def binding_moves_to(self, new_key: str, raw_job_id: object) -> bool:
+        """Return whether a renamed row's binding to ``raw_job_id`` moves to ``new_key``.
+
+        When it names a job of the project.
+        """
+
+        return self._bound_job(raw_job_id) is not None
+
+    def _bound_job(self, raw_job_id: object) -> Job | None:
+        document = self._context.document()
+        if document is None:
+            return None
+        try:
+            return document.jobs.get(UUID(str(raw_job_id)))
+        except ValueError:
+            return None
+
+    def _bindings_of(self, definition: CalculationDefinition, key: str) -> list[str]:
+        """Return the mapping keys by which ``definition`` binds row key ``key`` to a job."""
+
+        mapping = definition.parameters.get(self.mapping_name, {})
+        if not isinstance(mapping, dict):
+            return []
+        key_matches = self.row_key_matcher({key})
+        return [
+            mapping_key
+            for mapping_key, raw_job_id in mapping.items()
+            if key_matches(mapping_key) and self._bound_job(raw_job_id) is not None
+        ]
+
+    def rename_row(self, old_key: str, new_key: str) -> None:
+        """Move the jobs row key ``old_key`` binds to ``new_key``, in every row definition.
+
+        A renamed row keeps its jobs. In each of :meth:`row_definitions` that
+        binds ``old_key`` to a job (on UEP, every source structure's; on Muon
+        Relaxations, by the charge-qualified key or a bare legacy one whose job
+        fits the new key), the binding moves to ``new_key`` with its seed name,
+        and the configuration row keyed ``old_key`` takes the new label
+        (:func:`~mufinder.services.definition_mappings.rename_row_in_definition`).
+        The old label is then free, and the renamed row shows the job and goes
+        with it when removed. The jobs, their labels and folders stay as they
+        are. Nothing moves to a blank key or to one a job holds already
+        (:meth:`binds_job`), which the row table refuses anyway. The page's
+        rows are refreshed when a job moved. The change is kept in memory with
+        the page's form; a save writes both.
+        """
+
+        if not new_key or new_key == old_key or self.binds_job(new_key):
+            return
+        mapping_name = self.mapping_name
+        moved = False
+        for definition in self.row_definitions():
+            mapping = definition.parameters.get(mapping_name, {})
+            keys = [
+                mapping_key
+                for mapping_key in self._bindings_of(definition, old_key)
+                if self.binding_moves_to(new_key, mapping[mapping_key])
+            ]
+            if not keys:
+                continue
+            rename_row_in_definition(
+                definition,
+                old_key,
+                new_key,
+                self.label_for_key(new_key),
+                mapping_keys=keys,
+                deserialize=self.deserialize_config,
+                serialize=self.serialize_config,
+                row_key=self.config_row_key,
+                mapping_names=self.row_mapping_names,
+            )
+            moved = True
+        if moved:
+            self.refresh_view()
+
+    def matches_bound_job(self, key: str, row: Any) -> bool:
+        """Return whether ``row`` has the settings of a definition's row that binds ``key`` to a job.
+
+        ``row`` is a configuration row of the page (``config_for_rows``). A
+        row of a saved form may repeat another's label, so both answer to the
+        job; the one whose settings the job ran with is the job's own row.
+        """
+
+        signature = self.row_signature(row)
+        for definition in self.row_definitions():
+            if not self._bindings_of(definition, key):
+                continue
+            config = self.deserialize_config(definition.parameters.get("configuration", {}))
+            if config is not None and any(
+                self.config_row_key(stored) == key and self.row_signature(stored) == signature
+                for stored in config.rows
+            ):
+                return True
+        return False
 
     def removal_archive_root(self, job: Job, job_dir: Path) -> Path:
         """Return where a removed row's moved files go: ``<root>/removed_from_workflow``.

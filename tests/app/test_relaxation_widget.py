@@ -809,6 +809,108 @@ def test_a_saved_form_repeat_goes_only_with_the_row_it_repeats(
     assert widget._table.rowCount() == 2
 
 
+def test_a_renamed_row_takes_its_jobs_to_the_new_label(qapp, monkeypatch) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state({"rows": [{"label": "relax_1"}, {"label": "relax_2"}]})
+    widget.set_runtime_states({"relax_2": RelaxationRunState(status="failed")})
+    remover = StubRowRemover(bound={"relax_2"})
+    widget.set_row_remover(remover)
+    warnings = record_warnings(monkeypatch)
+
+    widget._table.item(1, widget._LABEL_COLUMN).setText("renamed")
+    # The old label is free again; a row taking it moves nothing.
+    widget._table.item(0, widget._LABEL_COLUMN).setText("relax_2")
+
+    assert warnings == []
+    assert remover.renamed == [("relax_2", "renamed"), ("relax_1", "relax_2")]
+    assert remover.bound == {"renamed"}
+
+
+def test_a_row_with_a_job_keeps_a_label(qapp, monkeypatch) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state({"rows": [{"label": "relax_1"}, {"label": "relax_2"}]})
+    remover = StubRowRemover(bound={"relax_1"})
+    widget.set_row_remover(remover)
+    warnings = record_warnings(monkeypatch)
+
+    widget._table.item(0, widget._LABEL_COLUMN).setText(" ")
+    # A row with no job may still be left blank.
+    widget._table.item(1, widget._LABEL_COLUMN).setText("")
+
+    assert warnings == [
+        ("Invalid label", "Job labels must not be empty. The row keeps its label 'relax_1'.")
+    ]
+    assert [widget._label_at_row(row) for row in range(2)] == ["relax_1", ""]
+    assert remover.renamed == []
+
+
+@pytest.mark.parametrize(
+    ("renamed_row", "matching_rows", "moves"),
+    [(1, {0}, False), (0, {0}, True), (0, {0, 1}, False), (0, set(), False)],
+    ids=["repeat", "job's-own-row", "both-match", "neither-matches"],
+)
+def test_renaming_one_row_of_a_saved_repeat_moves_its_job_only_with_the_row_it_ran(
+    qapp, monkeypatch, renamed_row: int, matching_rows: set[int], moves: bool
+) -> None:
+    # The rows differ in their cell constraint; ``matching_rows`` have the job's settings.
+    widget = PristineRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {"label": "relax_1", "fix_all_cell": False},
+                {"label": "relax_1", "fix_all_cell": True},
+            ]
+        }
+    )
+    widget.set_runtime_states({"relax_1": RelaxationRunState(status="failed")})
+    remover = StubRowRemover(
+        bound={"relax_1"},
+        matches=lambda key, row: key == "relax_1" and int(row.fix_all_cell) in matching_rows,
+    )
+    widget.set_row_remover(remover)
+    warnings = record_warnings(monkeypatch)
+
+    widget._table.item(renamed_row, widget._LABEL_COLUMN).setText("renamed")
+
+    assert warnings == []
+    assert remover.renamed == ([("relax_1", "renamed")] if moves else [])
+
+
+@pytest.mark.parametrize(
+    ("matching_rows", "editable"),
+    [({0}, [False, True]), ({0, 1}, [True, True]), (set(), [False, False])],
+    ids=["one-matches", "both-match", "neither-matches"],
+)
+def test_a_locked_saved_repeat_can_be_renamed_while_the_other_row_keeps_the_job(
+    qapp, matching_rows: set[int], editable: list[bool]
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {"label": "relax_1", "fix_all_cell": False},
+                {"label": "relax_1", "fix_all_cell": True},
+                {"label": "relax_2"},
+            ]
+        }
+    )
+    widget.set_row_remover(
+        StubRowRemover(
+            bound={"relax_1", "relax_2"},
+            matches=lambda _key, row: int(row.fix_all_cell) in matching_rows,
+        )
+    )
+    widget.set_runtime_states(
+        {
+            "relax_1": RelaxationRunState(status="completed"),
+            "relax_2": RelaxationRunState(status="completed"),
+        }
+    )
+
+    flags = [widget._table.item(row, widget._LABEL_COLUMN).flags() for row in range(3)]
+    assert [bool(flag & Qt.ItemFlag.ItemIsEditable) for flag in flags] == [*editable, False]
+
+
 @pytest.mark.parametrize("remover", [True, False], ids=["remover", "no-remover"])
 def test_the_confirmation_says_a_running_job_is_cancelled_only_when_it_will_be(
     qapp, confirmed_destructive_actions, remover: bool

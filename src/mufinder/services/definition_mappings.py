@@ -3,7 +3,7 @@
 A workflow can hold several calculation definitions for the same context: a
 user who reconfigures a table creates a new definition rather than editing the
 old one in place. Each definition binds its rows to jobs through a
-``job_ids_by_<key>`` mapping in its parameters. Two operations keep those
+``job_ids_by_<key>`` mapping in its parameters. These operations keep those
 definitions consistent, and every workflow runs them through this module:
 
 - :func:`sync_equivalent_mappings` copies job bindings from every equivalent
@@ -18,6 +18,8 @@ definitions consistent, and every workflow runs them through this module:
   :func:`remove_source_keys_from_definition`; the generated paths those sources
   come from are dropped from the Energy Barriers form state by
   :func:`remove_generated_sources`.
+- :func:`rename_row_in_definition` moves a renamed row, its configuration row
+  and its job bindings, to the row's new label.
 
 A Run stores the page's configuration first. :func:`definition_stores_configuration`
 says whether a definition already holds that configuration, in its persisted
@@ -428,6 +430,50 @@ def remove_labels_from_definition(
     return remove_definition_if_no_rows(document, definition, active_key)
 
 
+def rename_row_in_definition(
+    definition: CalculationDefinition,
+    old_key: str,
+    new_key: str,
+    new_label: str,
+    *,
+    mapping_keys: Collection[str],
+    deserialize: Callable[[object], ConfigT | None],
+    serialize: Callable[[ConfigT], dict[str, object]],
+    row_key: Callable[[Any], str],
+    mapping_names: Iterable[str] = (LABEL_MAPPING,),
+) -> None:
+    """Move the row keyed ``old_key`` in ``definition`` to ``new_key``, with its jobs.
+
+    In each of ``mapping_names``, the first of ``mapping_keys`` it holds (the
+    row's bindings: ``old_key`` first, then on Muon Relaxations a bare legacy
+    key for it) is rebound under ``new_key``; a second stays where it is, so no
+    binding is lost. A configuration row whose ``row_key`` is
+    ``old_key`` takes the label ``new_label``. A row already keyed ``new_key``
+    is dropped first, so the definition never lists the key twice; the caller
+    renames only to a key no job holds, so that row has no job. The
+    configuration is rewritten only when a row changes.
+    """
+
+    config: _RowConfig | None = deserialize(definition.parameters.get("configuration", {}))  # type: ignore[assignment]
+    if config is not None and any(row_key(row) == old_key for row in config.rows):
+        rows = tuple(
+            replace(row, label=new_label) if row_key(row) == old_key else row
+            for row in config.rows
+            if row_key(row) != new_key
+        )
+        definition.parameters["configuration"] = serialize(replace(config, rows=rows))  # type: ignore[type-var]
+
+    for mapping_name in mapping_names:
+        mapping = definition.parameters.get(mapping_name, {})
+        if not isinstance(mapping, dict):
+            continue
+        held = [key for key in mapping_keys if key in mapping]
+        if held:
+            # A binding left under the new key names no job; the old key's own binding wins.
+            mapping.pop(new_key, None)
+            mapping[new_key] = mapping.pop(old_key if old_key in held else held[0])
+
+
 def remove_grid_keys_from_definition(
     definition: CalculationDefinition,
     keys: Collection[str],
@@ -627,6 +673,7 @@ __all__ = [
     "remove_grid_keys_from_definition",
     "remove_labels_from_definition",
     "remove_source_keys_from_definition",
+    "rename_row_in_definition",
     "sweep_definition_context_matches",
     "sweep_definition_has_context",
     "sync_equivalent_mappings",

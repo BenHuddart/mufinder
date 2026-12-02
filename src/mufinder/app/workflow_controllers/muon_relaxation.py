@@ -242,6 +242,10 @@ class MuonRelaxationController(LabelledRowController):
     form_state_key = "muon_relaxation_form"
     removal_autosave_failure = "Muon relaxation rows were removed, but autosave failed."
     no_ready_message = "Only configured muon-relaxation rows that are ready, failed, stopped or cancelled can be submitted."
+    deserialize_config = staticmethod(deserialize_muon_relaxation_config)
+    serialize_config = staticmethod(serialize_muon_relaxation_config)
+    row_signature = staticmethod(muon_relaxation_row_signature)
+    row_mapping_names = (LABEL_MAPPING, SEED_NAME_MAPPING)
 
     def __init__(
         self,
@@ -373,6 +377,26 @@ class MuonRelaxationController(LabelledRowController):
             )
 
         return matches
+
+    def config_row_key(self, row: MuonRelaxationRow) -> str:
+        """Return a configuration row's charge-qualified key (``"{prefix}:{label}"``)."""
+
+        return muon_relaxation_row_key(row)
+
+    def label_for_key(self, key: str) -> str:
+        """Return the label of a charge-qualified row key: the part after its prefix."""
+
+        return key.partition(":")[2] or key
+
+    def binding_moves_to(self, new_key: str, raw_job_id: object) -> bool:
+        """A renamed row's binding moves when its job fits ``new_key``'s charge state.
+
+        A bare legacy key matches a row in either tab; its job goes with the
+        renamed row only when it was run in that row's charge state
+        (:meth:`job_for_mapping_value`).
+        """
+
+        return self.job_for_mapping_value(new_key, str(raw_job_id)) is not None
 
     def remove_labels_from_definition(
         self, definition: CalculationDefinition, labels: Collection[str]

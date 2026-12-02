@@ -108,6 +108,9 @@ class PristineRelaxationController(LabelledRowController):
     removal_autosave_failure = "Pristine relaxation rows were removed, but autosave failed."
     no_ready_message = "Only configured pristine-relaxation rows that are ready, failed, stopped or cancelled can be submitted."
     planned_calc_type = "castep_pristine_relaxation"
+    deserialize_config = staticmethod(deserialize_pristine_relaxation_config)
+    serialize_config = staticmethod(serialize_pristine_relaxation_config)
+    row_signature = staticmethod(pristine_relaxation_row_signature)
 
     def __init__(
         self,

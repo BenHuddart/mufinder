@@ -11,6 +11,7 @@ import pytest
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Project
 from mufinder.services.definition_mappings import (
+    rename_row_in_definition,
     convergence_mapping_job_priority,
     definition_stores_configuration,
     definition_workflow_context_matches,
@@ -578,6 +579,73 @@ def test_remove_labels_uses_custom_matchers_across_mappings(document: ProjectDoc
 
     assert definition.parameters["job_ids_by_label"] == {"q:b": "3"}
     assert definition.parameters["job_seed_names_by_label"] == {}
+
+
+def _rename(definition: CalculationDefinition, old: str, new: str, keys, **options) -> None:
+    options.setdefault("row_key", lambda row: row.label)
+    rename_row_in_definition(
+        definition,
+        old,
+        new,
+        new.rpartition(":")[2],
+        mapping_keys=keys,
+        deserialize=_deserialize,
+        serialize=_serialize,
+        **options,
+    )
+
+
+def test_rename_moves_a_row_and_its_bindings(document: ProjectDocument) -> None:
+    definition = _definition(
+        document,
+        (_Row("a", "first"), _Row("b")),
+        job_ids_by_label={"a": "1", "b": "2"},
+        job_seed_names_by_label={"a": "seed_a"},
+    )
+
+    _rename(
+        definition,
+        "a",
+        "c",
+        ["a"],
+        mapping_names=("job_ids_by_label", "job_seed_names_by_label"),
+    )
+
+    assert definition.parameters["configuration"] == _serialize(
+        _Config(rows=(_Row("c", "first"), _Row("b")))
+    )
+    assert definition.parameters["job_ids_by_label"] == {"b": "2", "c": "1"}
+    assert definition.parameters["job_seed_names_by_label"] == {"c": "seed_a"}
+
+
+def test_rename_drops_a_row_left_under_the_new_label(document: ProjectDocument) -> None:
+    # A row once renamed away while it had no job still lists ``c`` here.
+    definition = _definition(
+        document,
+        (_Row("a", "first"), _Row("c", "stale")),
+        job_ids_by_label={"a": "1", "c": "gone"},
+    )
+
+    _rename(definition, "a", "c", ["a"])
+
+    assert definition.parameters["configuration"] == _serialize(_Config(rows=(_Row("c", "first"),)))
+    assert definition.parameters["job_ids_by_label"] == {"c": "1"}
+
+
+def test_rename_moves_the_old_keys_own_binding_and_keeps_a_second(
+    document: ProjectDocument,
+) -> None:
+    # A bare legacy key and the qualified key both bind the row: the qualified one moves.
+    definition = _definition(
+        document,
+        (_Row("a"),),
+        job_ids_by_label={"a": "legacy", "q:a": "1"},
+    )
+
+    _rename(definition, "q:a", "q:c", ["a", "q:a"], row_key=lambda row: f"q:{row.label}")
+
+    assert definition.parameters["job_ids_by_label"] == {"a": "legacy", "q:c": "1"}
+    assert definition.parameters["configuration"] == _serialize(_Config(rows=(_Row("c"),)))
 
 
 def test_remove_definition_if_no_rows_keeps_definitions_it_cannot_read(

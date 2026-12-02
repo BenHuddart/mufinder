@@ -715,8 +715,9 @@ defined by two of these modules, and a pinned count may only fall.
      - The row-removal hooks of a page whose rows are labels on a row table
        (``LabelledRowController``): one clean-up item per job folder of a
        row, dropping the rows from the definitions, the saved form and the
-       table, and the save afterwards. Pristine Relaxation, Muon
-       Relaxations and UEP use it.
+       table, and the save afterwards; and a renamed row's jobs moving to its
+       new key (``rename_row``). Pristine Relaxation, Muon Relaxations and UEP
+       use it.
    * - ``mufinder.app.workflow_controllers.completed_row_edits``
      - Running a completed source row again with other parameters
        (``CompletedRowEditsController``): Configure on a completed row whose
@@ -995,7 +996,8 @@ defined by two of these modules, and a pinned count may only fall.
        configuration in its persisted form and context
        (``definition_stores_configuration``), dropping rows and their bindings
        (``remove_labels_from_definition``, ``remove_definition_if_no_rows``),
-       the sweep and source-row equivalents, the convergence sweep context
+       moving a renamed row and its bindings to its new key
+       (``rename_row_in_definition``), the sweep and source-row equivalents, the convergence sweep context
        checks (``sweep_definition_has_context``, which tells a sweep's Run
        whether its cell changed, and ``sweep_definition_context_matches``,
        which the load step uses to carry over older builds' bindings),
@@ -1583,8 +1585,14 @@ past any label in use; a label whose submission key an existing job still holds 
 refused and skipped the same way, by the row remover's ``binds_job``
 (``LabelledRowController.binds_job``, the lookup a removal makes, across every row
 definition), since a row given that key would take the job's state and its removal the
-job; a loaded form may hold a repeat, and a removal of one of
-its rows without the other, a read-only row counting as left, is refused), row lookup, the selection and the row menu, the delete
+job; a renamed row takes its jobs to its new key through the remover's ``rename_row``
+(``LabelledRowController.rename_row``, which rebinds the key and relabels the row in
+every row definition that binds it, through
+``definition_mappings.rename_row_in_definition``), and a row with a job is not left
+blank; a loaded form may hold a repeat, and a removal of one of
+its rows without the other, a read-only row counting as left, is refused, while a locked
+row of a repeat may be renamed when another row of its label has the settings its job ran
+with (the remover's ``matches_bound_job``), which keeps the label and the job), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
 confirmation (with a row remover, ``set_row_remover``, the page's controller, the
 confirmation's count of jobs to cancel is the remover's ``cancelled_job_count``, and the
@@ -2657,6 +2665,18 @@ the save that follows holds neither, and then rebuild the Generation page,
 whose UEP rows list the active definition's stored searches. The Journal's
 ``UEP minima found`` entry stays: it is a provenance record, and a removal
 changes no provenance.
+
+A renamed row keeps its jobs. The row table hands the old and new keys to
+``LabelledRowController.rename_row``, which, in every row definition binding the
+old key to a job, moves the binding (and on Muon the seed name) to the new key
+and relabels the configuration row (``rename_row_in_definition``), then
+refreshes the page. Muon matches a bare legacy key as removal does, and moves
+it only when its job fits the new key's charge state (``binding_moves_to``).
+Each controller names its codec and row signature (``deserialize_config``,
+``serialize_config``, ``row_signature``) and its row keys (``config_row_key``,
+``label_for_key``). The jobs keep their labels and folders. When a saved form
+repeats the old label on another row, the jobs stay with that label unless only
+the renamed row has the settings they ran with (``matches_bound_job``).
 
 ``remove_rows(labels)`` drops label-keyed rows from every definition.
 ``remove_labels_from_definition`` drops the matching configuration rows
