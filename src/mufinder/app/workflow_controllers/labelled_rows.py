@@ -20,10 +20,10 @@ A workflow adds what is its own by overriding a hook and calling it on
 ``super()``: Muon Relaxations returns the sites no row lists any more to
 ``generated`` and refreshes the Generation page when one changed
 (``drop_labelled_rows``), and refreshes the Relaxation Analysis page after any
-clean-up (``clean_up_removed_rows``); UEP takes only the jobs on the active
-definition's source structure (``row_definitions``), closes the analysis window
-and drops the stored search of each job that went, and rebuilds the Generation
-page (``drop_removed_rows``, ``rows_kept_partly``).
+clean-up (``clean_up_removed_rows``); UEP, whose row is one row on every source
+structure, closes the analysis window and drops the stored search of each job
+that went, and rebuilds the Generation page (``drop_removed_rows``,
+``rows_kept_partly``).
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ class LabelledRowController(WorkflowJobController):
         folder ``job_dir`` is in.
         """
 
-        for definition in self.row_definitions():
+        for definition in self.definitions():
             mapping = definition.parameters.get(self.mapping_name, {})
             if not isinstance(mapping, dict) or str(job.id) not in {
                 str(value) for value in mapping.values()
@@ -171,7 +171,7 @@ class LabelledRowController(WorkflowJobController):
         if any(service.is_saved(document, "jobs", job.id) for item in removed for job in item.jobs):
             return True
         key_matches = self.row_key_matcher(removed_row_keys(removed))
-        for definition in self.row_definitions():
+        for definition in self.definitions():
             if not service.is_saved(document, "calculations", definition.id):
                 continue
             config = definition.parameters.get("configuration", {})

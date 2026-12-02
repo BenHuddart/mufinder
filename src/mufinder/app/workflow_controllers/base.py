@@ -1043,15 +1043,12 @@ class WorkflowJobController:
         raise NotImplementedError
 
     def remove_rows(self, labels: Iterable[str]) -> tuple[UUID, ...]:
-        """Template method: drop the rows ``labels`` name from every row definition.
+        """Template method: drop the rows ``labels`` name from every definition.
 
         Calls :meth:`remove_labels_from_definition` on each of
-        :meth:`row_definitions` (the definitions whose jobs for a row are that
-        row's own, so a definition whose same-named row is another calculation
-        keeps it and its job's binding) and returns the ids of the definitions
-        it deleted because no row was left. Confirmation and job-file cleanup
-        happen before this, in the window; refreshing and persisting happen
-        after.
+        :meth:`definitions` and returns the ids of the definitions it deleted
+        because no row was left. Confirmation and job-file cleanup happen
+        before this, in the window; refreshing and persisting happen after.
         """
 
         if self._context.document() is None:
@@ -1059,7 +1056,7 @@ class WorkflowJobController:
         removed = set(labels)
         return tuple(
             definition.id
-            for definition in self.row_definitions()
+            for definition in self.definitions()
             if self.remove_labels_from_definition(definition, removed)
         )
 

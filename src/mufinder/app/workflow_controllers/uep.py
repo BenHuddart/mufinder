@@ -48,7 +48,6 @@ from mufinder.domain.text import plural
 from mufinder.science.uep import UepError
 from mufinder.services.definition_mappings import (
     convergence_mapping_job_priority,
-    definition_workflow_context_matches,
     remove_labels_from_definition,
     sync_equivalent_mappings,
 )
@@ -471,25 +470,10 @@ class UepController(LabelledRowController):
         )
 
     # --- row removal (the base's remove_keys; LabelledRowController's hooks) ---
-
-    def row_definitions(self) -> list[CalculationDefinition]:
-        """Return the definitions on the page's source structure, whose jobs are its rows' jobs.
-
-        Those sharing the active definition's context (source structure and
-        output folder, as :meth:`sync_mappings` matches them). A row's job on
-        another source structure is another calculation, with its own search:
-        removing the row leaves it in the project.
-        """
-
-        document = self._context.document()
-        active = self.active_definition()
-        if document is None or active is None:
-            return []
-        return [
-            definition
-            for definition in self.definitions()
-            if definition_workflow_context_matches(document, definition, active)
-        ]
+    #
+    # A UEP row is one row on every source structure (the page's form is shared),
+    # so its jobs are those its label binds in every UEP definition: the base's
+    # row_definitions.
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
         """Let go of what the rows' jobs leave behind, drop the rows, then rebuild Generation.

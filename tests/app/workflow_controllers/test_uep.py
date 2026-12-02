@@ -848,33 +848,45 @@ def test_a_uep_row_whose_folder_cannot_be_updated_keeps_its_job_and_window(
     assert refreshes == []
 
 
-def _bind_row_1_elsewhere(service, document, root, *, structure: Structure | None = None) -> Job:
-    """Bind ``row_1`` to another job, with files, in a definition that is not active.
+def _bind_row_1_elsewhere(
+    service,
+    document,
+    root,
+    *,
+    structure: Structure | None = None,
+    status: object = JobStatus.COMPLETED,
+    activate: bool = False,
+) -> Job:
+    """Bind ``row_1`` to another job, with files, in another definition.
 
     On ``structure`` when given (another source structure), else on the active
-    definition's own structure.
+    definition's own structure. The new definition is active with ``activate``,
+    as when its structure is the one on show.
     """
 
     active = document.calculations[UUID(document.ui_state[UepController.active_key])]
     job = _uep_job(service, document, "uep_row_1_other")
-    set_job_state(job, JobStatus.COMPLETED)
-    service.register_uep_definition(
+    set_job_state(job, status)
+    other = service.register_uep_definition(
         document,
         input_structure_id=structure.id if structure is not None else active.input_structure_ids[0],
         parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="row_1"),))),
         output_directory=root,
         job_ids_by_label={"row_1": str(job.id)},
     )
-    document.ui_state[UepController.active_key] = str(active.id)
+    document.ui_state[UepController.active_key] = str((other if activate else active).id)
     (root / job.label).mkdir(parents=True)
     (root / job.label / f"{job.label}.cell").write_text("cell")
     return job
 
 
-def test_a_uep_rows_job_on_another_source_structure_stays(tmp_path: Path) -> None:
+def test_a_uep_row_is_removed_with_its_jobs_on_every_source_structure(tmp_path: Path) -> None:
+    # A UEP row is one row: removing it while the relaxed structure is on show
+    # also takes its job on the host, asking about each folder.
     controller, _view, window, document, root, jobs, _persisted, _refreshes = _removal_page(
         tmp_path
     )
+    host_definition_id = UUID(document.ui_state[UepController.active_key])
     service = controller._context.project_service
     relaxed = Structure(
         label="Relaxed host",
@@ -883,22 +895,27 @@ def test_a_uep_rows_job_on_another_source_structure_stays(tmp_path: Path) -> Non
         fractional_positions=[[0.0, 0.0, 0.0]],
     )
     service.add_structure(document, relaxed)
-    other = _bind_row_1_elsewhere(service, document, root, structure=relaxed)
+    other = _bind_row_1_elsewhere(
+        service, document, root, structure=relaxed, status="running", activate=True
+    )
 
-    assert controller.cancelled_job_count(["row_1"]) == 0
+    assert controller.cancelled_job_count(["row_1"]) == 1
     controller.remove_keys(["row_1"])
 
-    assert [question["text"] for question in window.file_questions] == [
-        "Row row_1 has associated files in uep_row_1."
+    assert sorted(question["text"] for question in window.file_questions) == [
+        "Row row_1 has associated files in uep_row_1.",
+        "Row row_1 has associated files in uep_row_1_other.",
     ]
-    assert jobs["row_1"].id not in document.jobs
-    assert other.id in document.jobs and (root / other.label).is_dir()
-    # Its definition keeps the row and the job's binding.
-    assert [
-        definition.parameters["job_ids_by_label"]
+    assert window.cancelled == [[other.id]]
+    assert jobs["row_1"].id not in document.jobs and other.id not in document.jobs
+    assert not (root / "uep_row_1").exists() and not (root / other.label).exists()
+    # Back on the host, no definition binds the label.
+    document.ui_state[UepController.active_key] = str(host_definition_id)
+    assert all(
+        "row_1" not in definition.parameters.get("job_ids_by_label", {})
         for definition in document.calculations.values()
-        if definition.input_structure_ids == [relaxed.id]
-    ] == [{"row_1": str(other.id)}]
+    )
+    assert "row_1" not in controller.build_states()
 
 
 def test_a_uep_row_that_keeps_one_of_its_jobs_lets_go_of_the_other_before_saving(

@@ -2604,9 +2604,7 @@ first, and one item with no jobs for a row without a job.
 ``mufinder.app.workflow_controllers.labelled_rows.LabelledRowController``
 supplies these hooks for a page whose rows are labels on a row table (Pristine
 Relaxation, Muon Relaxations and UEP). A row's items (``row_removal_items``) are one per job its key binds
-in any of the workflow's row definitions (``jobs_for_removed_rows`` over
-``row_definitions``: every definition, or for UEP those on the active
-definition's source structure and output folder), with moved
+in any of the workflow's definitions (``jobs_for_removed_rows``), with moved
 files kept under the binding definition's output folder
 (``removal_archive_root``). The table's confirmation counts the queued or
 running jobs those items cancel (``cancelled_job_count``), whether or not a row
@@ -2623,12 +2621,9 @@ row that stays after losing some of its jobs saves the project the same way
 muon controller's ``drop_labelled_rows`` also returns the sites no row lists any
 more to ``generated`` (``unstage_unlisted_sites``), saving when one of them is
 saved, and its ``clean_up_removed_rows`` refreshes the Relaxation Analysis page
-once any job went. The UEP controller's ``row_definitions`` are the active
-definition and those sharing its context (``definition_workflow_context_matches``,
-as its mapping sync matches them): a row's job on another source structure is
-another calculation with its own search, and stays, still bound in that
-definition (``remove_rows`` drops rows from the row definitions only), though the
-row leaves the saved form, which every source structure shares. Its ``drop_removed_rows``
+once any job went. A UEP row is one row on every source structure, since the
+page's saved form is shared: its items are its jobs in every UEP definition, a
+job it ran on another source structure included. The UEP controller's ``drop_removed_rows``
 and ``rows_kept_partly`` first let go of what the jobs that went leave behind
 (``forget_removed_jobs``: each job's analysis window closes,
 ``close_analysis_dialogs_for``, then its stored search and the window's kept
@@ -2639,8 +2634,7 @@ whose UEP rows list the active definition's stored searches. The Journal's
 ``UEP minima found`` entry stays: it is a provenance record, and a removal
 changes no provenance.
 
-``remove_rows(labels)`` drops label-keyed rows from every row definition
-(``row_definitions``).
+``remove_rows(labels)`` drops label-keyed rows from every definition.
 ``remove_labels_from_definition`` drops the matching configuration rows
 (rewriting the configuration through the codec only when one is dropped) and
 the matching keys of the named mappings, then ``remove_definition_if_no_rows``
