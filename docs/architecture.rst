@@ -2833,7 +2833,7 @@ not. A muon relaxation, Hyperfine Coupling or Quantum Corrections row adds its
 charge state in brackets after the name (``'siteA' (positive muon)``); an
 energy-barrier path adds its length (``'siteA → siteB' · 2.5 Å``). Past the
 third name the rest are counted (``Included rows: 'a', 'b', 'c' and 27
-more``). A row with a blank label is named by its place in its table
+more``), with no-break spaces so ``and 27 more`` stays on one line. A row with a blank label is named by its place in its table
 (``row 3``), and a path with no name ``Unnamed path``, neither in quotes. A workflow's own note follows
 on the next line. When the line is cut short, its tooltip and accessible name
 name every row (``included_rows_text(..., every=True)``, passed as
@@ -2842,8 +2842,10 @@ line is plain text, so a name shows as typed, and the tooltip keeps each name's
 spacing. The line wraps at the dialog's width and never widens the dialog: it
 wraps between words first, and breaks inside a name (between the characters a
 reader sees, through ``breakable``) only when that name is wider than a whole
-line; the tooltip breaks such a name the same way. A short dialog squeezes the
-parameters, never this line. The row widgets, the sweep widgets and the source
+line; the tooltip breaks such a name the same way. The dialog's minimum
+height is its layout's least height at the dialog's width, so a narrower dialog
+grows taller rather than draw this line, or any other wrapped line, over the
+widgets below; a short dialog shrinks the parameter rows. The row widgets, the sweep widgets and the source
 tables' Configure requests all build it there. The Continue Relaxation dialog
 keeps its own note instead.
 

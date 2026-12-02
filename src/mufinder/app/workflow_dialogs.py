@@ -41,7 +41,8 @@ def included_rows_text(noun: str, names: Sequence[str], *, every: bool = False) 
     a name the user chose in single quotes and a value as the app writes it:
     ``Included rows: 'relax_1', 'relax_2'``, ``Included cutoffs: 300 eV``. Past
     the third name the rest are counted:
-    ``Included rows: 'relax_1', 'relax_2', 'relax_3' and 27 more``. With
+    ``Included rows: 'relax_1', 'relax_2', 'relax_3' and 27 more``, with
+    no-break spaces in ``and 27 more`` so the count never wraps apart. With
     ``every`` it names them all, for the line's tooltip and accessible name. With
     no names there is no line (``""``). Every Configure or Inspect dialog opened
     from a job table's rows starts with this line.
@@ -52,7 +53,7 @@ def included_rows_text(noun: str, names: Sequence[str], *, every: bool = False) 
     named = len(names) if every else INCLUDED_ROWS_NAMED
     shown = ", ".join(names[:named])
     hidden = len(names) - named
-    return f"Included {noun}: {shown}" + (f" and {hidden} more" if hidden > 0 else "")
+    return f"Included {noun}: {shown}" + (f" and\u00a0{hidden}\u00a0more" if hidden > 0 else "")
 
 
 #: A source table's Configure dialog.

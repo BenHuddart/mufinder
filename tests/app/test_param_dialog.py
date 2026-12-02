@@ -2352,7 +2352,7 @@ def test_a_smaller_font_takes_the_break_points_out_of_a_name_that_now_fits(qapp)
     QApplication.processEvents()
 
     assert ZERO_WIDTH_SPACE not in label.text()
-    assert label.minimumHeight() == label.heightForWidth(label.width())
+    assert dialog.minimumHeight() == dialog.layout().totalMinimumHeightForWidth(dialog.width())
     dialog.close()
 
 

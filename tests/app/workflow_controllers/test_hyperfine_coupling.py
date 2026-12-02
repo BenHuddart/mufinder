@@ -30,7 +30,8 @@ from mufinder.app.workflow_controllers.hyperfine_coupling import (
 
 from tests.support.controllers import RecordingBackend, completed_castep_result, make_context
 from tests.support.muon_sites import add_relaxed_muon_site, relaxation_job_id
-from tests.support.parameter_dialogs import record_parameter_dialog_intros
+from tests.support.job_tables import answer_parameter_dialogs
+from tests.support.parameter_dialogs import overlaps_at_the_shortest, record_parameter_dialog_intros
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "hyperfine"
 
@@ -797,8 +798,29 @@ def test_configure_dialog_for_many_sources_lists_them_all_in_its_tooltip(
     every = ", ".join(f"'site{letter}' (positive muon)" for letter in "ABCD")
     assert request.intro_text.startswith(
         "Included sources: 'siteA' (positive muon), 'siteB' (positive muon), "
-        "'siteC' (positive muon) and 1 more\n"
+        "'siteC' (positive muon) and\u00a01\u00a0more\n"
     )
     assert request.intro_full_text.startswith(f"Included sources: {every}\n")
     assert opened[0].tooltip == request.intro_full_text
     assert opened[0].accessible_name == request.intro_full_text
+
+
+def test_the_configure_dialogs_row_line_overlaps_nothing_when_shortest(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    others = [
+        add_relaxed_muon_site(document, label=label, species=("Fe", "Fe", "H:mu"))
+        for label in ("siteB", "siteC", "siteD")
+    ]
+    request = controller.configure_request([key, *(str(site.id) for site in others)])
+    found: list[list[str]] = []
+    answer_parameter_dialogs(
+        monkeypatch,
+        on_open=lambda dialog: found.append(overlaps_at_the_shortest(dialog)),
+        accept=False,
+    )
+
+    controller.run_configure_dialog(request)
+
+    assert found == [[]]

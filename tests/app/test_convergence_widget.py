@@ -2480,7 +2480,7 @@ def test_sweep_parameter_dialog_counts_rows_past_the_third(
 
     every = "Included cutoffs: 300 eV, 360 eV, 420 eV, 480 eV, 540 eV"
     assert opened == [
-        DialogIntro("Included cutoffs: 300 eV, 360 eV, 420 eV and 2 more", every, every)
+        DialogIntro("Included cutoffs: 300 eV, 360 eV, 420 eV and\u00a02\u00a0more", every, every)
     ]
     widget.close()
 
@@ -2499,6 +2499,6 @@ def test_kpoint_parameter_dialog_names_the_grids_in_table_order(
     QTest.mouseClick(widget._batch_configure_button, Qt.MouseButton.LeftButton)
 
     assert [intro.text for intro in opened] == [
-        f"Included grids: {', '.join(shown[:3])} and 1 more"
+        f"Included grids: {', '.join(shown[:3])} and\u00a01\u00a0more"
     ]
     widget.close()

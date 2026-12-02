@@ -21,8 +21,9 @@ from mufinder.app.uep_widget import UEPWidget
 from mufinder.castep_io import write_cell
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
-from tests.support.parameter_dialogs import check_dialog_names_rows
-from tests.support.qt import record_warnings, select_table_rows
+from tests.support.job_tables import answer_parameter_dialogs
+from tests.support.parameter_dialogs import check_dialog_names_rows, overlaps_at_the_shortest
+from tests.support.qt import click_button, record_warnings, select_table_rows
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -977,4 +978,27 @@ def test_the_parameter_dialog_names_a_row_with_a_blank_label_by_its_place(
         several="Included UEP source jobs: 'source_01', row 2, 'source_03'",
         rows=(1, 0, 2),
     )
+    widget.close()
+
+
+def test_the_row_line_overlaps_nothing_in_the_shortest_dialog(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    for _ in range(3):
+        widget._add_row()
+    for row in (1, 2):
+        widget._table.item(row, widget._LABEL_COLUMN).setText(
+            f"source_0{row + 1}_variable_cell_with_a_tight_force_tolerance"
+        )
+    widget.show()
+    found: list[list[str]] = []
+    answer_parameter_dialogs(
+        monkeypatch,
+        on_open=lambda dialog: found.append(overlaps_at_the_shortest(dialog)),
+        accept=False,
+    )
+
+    select_table_rows(widget._table, (0, 1, 2))
+    click_button(widget._batch_configure_button)
+
+    assert found == [[]]
     widget.close()

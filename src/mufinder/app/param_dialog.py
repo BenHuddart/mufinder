@@ -313,8 +313,6 @@ class _IntroLabel(QLabel):
         fitted = self._fitted(self._typed, width)
         if fitted != self.text():
             self.setText(fitted)
-        # A short dialog squeezes the rest, never these lines.
-        self.setMinimumHeight(self.heightForWidth(width))
         # As rich text the tooltip word-wraps (plain text would run on as one
         # line), keeping each name's spacing; a name too long for the line
         # breaks there as it does here.
@@ -623,6 +621,36 @@ class ParameterDialog(QDialog):
 
         if self._intro_label is not None and text:
             self._intro_label.set_full_text(text)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().resizeEvent(event)
+        self._fit_height()
+
+    def event(self, event: QEvent) -> bool:
+        handled = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._fit_height()
+        return handled
+
+    def _fit_height(self) -> None:
+        """Keep room for every wrapped line at the dialog's width.
+
+        A window's minimum size leaves out how tall its wrapped labels grow as
+        it narrows, so made short enough the layout would squeeze them under
+        the widgets below. The minimum height is therefore the layout's least
+        height at the current width: a short dialog shrinks the parameter rows,
+        and nothing is drawn over anything else.
+        """
+
+        layout = self.layout()
+        if layout is None:
+            return
+        # The width as the layout would set it, which setting the height stops it doing.
+        minimum = QSize(
+            layout.totalMinimumSize().width(), layout.totalMinimumHeightForWidth(self.width())
+        )
+        if minimum != self.minimumSize():
+            self.setMinimumSize(minimum)
 
     def untouched_mixed_names(self) -> set[str]:
         """Return the mixed parameters the user left alone.

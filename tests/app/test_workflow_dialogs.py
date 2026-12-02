@@ -228,8 +228,11 @@ def _capture_exec(
         ([], ""),
         (["relax_2"], "Included rows: relax_2"),
         (["a", "b", "c"], "Included rows: a, b, c"),
-        (["a", "b", "c", "d"], "Included rows: a, b, c and 1 more"),
-        ([f"row_{n}" for n in range(30)], "Included rows: row_0, row_1, row_2 and 27 more"),
+        (["a", "b", "c", "d"], "Included rows: a, b, c and\u00a01\u00a0more"),
+        (
+            [f"row_{n}" for n in range(30)],
+            "Included rows: row_0, row_1, row_2 and\u00a027\u00a0more",
+        ),
     ],
 )
 def test_included_rows_text_names_three_rows_and_counts_the_rest(names, expected) -> None:
