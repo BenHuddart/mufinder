@@ -670,7 +670,12 @@ def select_rows(scene: Scene, rows: Sequence[int], *, current: int | None = None
 def row_control(scene: Scene, row: int, action: str) -> QAbstractButton | None:
     """The shown control of ``row`` whose accessible name starts with ``action``."""
 
-    table = scene.table
+    return table_row_control(scene.table, row, action)
+
+
+def table_row_control(table: QTableWidget, row: int, action: str) -> QAbstractButton | None:
+    """:func:`row_control` for a table outside a scene, such as a page built on its own."""
+
     for column in range(table.columnCount()):
         widget = table.cellWidget(row, column)
         if widget is None:

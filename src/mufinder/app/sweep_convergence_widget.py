@@ -436,12 +436,12 @@ class SweepConvergenceWidget(QWidget):
     - the wording: ``_TITLE``, ``_SUBTITLE``, ``_SWEEP_GROUP_TITLE`` (also the tab bar's name), ``_TABLE_NOUN`` (a tab's table is named ``<sweep> <noun>``),
       ``_KEY_COLUMN_LABEL``, the button texts, the Examine tooltips, the row
       nouns (``_ROW_NOUN`` also names each row's Remove and Configure buttons
-      for screen readers), the dialog subject and intro, and the warning
-      messages.
+      for screen readers), the dialog subject (the parameter dialog is titled
+      ``Configure <subject>`` or ``Inspect <subject>``, for one row or a
+      selection) and intro, and the warning messages.
 
     Behaviour one sweep alone has is a private override: the cutoff sweep
-    titles a single-row dialog by its cutoff (``_dialog_subject``), repairs
-    task-only rows (``_is_default_parameter_set``) and restores legacy
+    repairs task-only rows (``_is_default_parameter_set``) and restores legacy
     shared/override state (``_restore_legacy_parameters``).
     """
 
@@ -625,10 +625,6 @@ class SweepConvergenceWidget(QWidget):
         """
 
         raise NotImplementedError
-
-    def _dialog_subject(self, keys: tuple[Any, ...]) -> str:
-        del keys
-        return self._DIALOG_SUBJECT
 
     def _is_default_parameter_set(self, values: Mapping[str, Any]) -> bool:
         """Return whether sanitised ``values`` mean "this row uses the defaults"."""
@@ -1926,7 +1922,7 @@ class SweepConvergenceWidget(QWidget):
             RowParameterRequest(
                 specs=self._specs,
                 workflow_stage=self._WORKFLOW_STAGE,
-                subject=self._dialog_subject(keys),
+                subject=self._DIALOG_SUBJECT,
                 values=self._common_params([self._effective_params_for_key(key) for key in keys]),
                 row_values={key: self._effective_params_for_key(key) for key in keys},
                 row_advanced={key: self._added_advanced.get(key, set()) for key in keys},

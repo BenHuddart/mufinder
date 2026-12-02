@@ -1703,9 +1703,8 @@ three public hooks: ``next_key`` (the key a new row starts from),
 ``prompt_new_key`` (what Add asks for: the cutoff sweep adds the next cutoff,
 the k-point sweep opens a grid dialog) and ``generate_keys`` (the range or
 spacing generator dialog). A behaviour only one sweep has is an override of a
-private base method with a default: the cutoff sweep titles a one-row
-dialog by its cutoff (``_dialog_subject``), reads a task-only row as the
-defaults (``_is_default_parameter_set``) and restores legacy
+private base method with a default: the cutoff sweep reads a task-only row as
+the defaults (``_is_default_parameter_set``) and restores legacy
 ``shared_params`` / ``overrides`` state (``_restore_legacy_parameters``); the
 k-point sweep generates grids for the lattice of the shown sweep's cell
 (``set_generation_context``) and drops the shared defaults that conflict with
