@@ -32,6 +32,23 @@ RowKeyT = TypeVar("RowKeyT", bound=Hashable)
 #: A source table's Configure dialog.
 DialogT = TypeVar("DialogT", bound=ParameterDialog)
 
+#: The label of the farm-count control (``NUM_FARMS``) on every dialog that sets it.
+FARM_COUNT_LABEL = "Farms"
+
+
+def label_farm_count(spin: QSpinBox, parent: QWidget) -> QLabel:
+    """Label ``spin`` as the farm count: return its label, and name ``spin`` after it.
+
+    Quantum Corrections and Energy Barriers place the control differently, so
+    each builds its own spin box; the label, its buddy and the spin box's
+    accessible name come from here so the two dialogs read the same.
+    """
+
+    label = QLabel(FARM_COUNT_LABEL, parent)
+    label.setBuddy(spin)
+    spin.setAccessibleName(FARM_COUNT_LABEL)
+    return label
+
 
 @dataclass(frozen=True)
 class RowParameterRequest(Generic[RowKeyT]):
@@ -242,7 +259,6 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         )
         self._num_farms_spin = QSpinBox(self)
         self._num_farms_spin.setRange(1, 9999)
-        self._num_farms_spin.setAccessibleName("Farms")
         self._num_farms_spin.setValue(max(1, int(num_farms)))
         self._num_farms_spin.setEnabled(not read_only)
         self._num_farms_edited = False
@@ -251,7 +267,7 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         self._num_farms_spin.lineEdit().textEdited.connect(self._mark_num_farms_edited)
 
         farms_row = QHBoxLayout()
-        farms_row.addWidget(QLabel("Farms", self))
+        farms_row.addWidget(label_farm_count(self._num_farms_spin, self))
         farms_row.addWidget(self._num_farms_spin)
         farms_row.addWidget(QLabel("A value of 1 disables task farming.", self), 1)
 
@@ -363,13 +379,11 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
         images_note.setWordWrap(True)
         images_note.setObjectName("hintText")
 
-        farms_label = QLabel("Task farms", self._table_widget)
         farms_value = QWidget(self._table_widget)
         self._num_farms_spin = QSpinBox(farms_value)
         # CASTEP rejects NUM_FARMS outside 1..999 (parameters_validate).
         self._num_farms_spin.setRange(1, 999)
-        self._num_farms_spin.setAccessibleName("Task farms")
-        farms_label.setBuddy(self._num_farms_spin)
+        farms_label = label_farm_count(self._num_farms_spin, self._table_widget)
         self._farm_hint = QLabel("", farms_value)
         self._farm_hint.setWordWrap(True)
         farms_layout = QHBoxLayout(farms_value)
@@ -387,7 +401,7 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
                 after="tssearch_force_tol",
                 label=farms_label,
                 value=farms_value,
-                search_text="task farms num_farms",
+                search_text=f"{FARM_COUNT_LABEL} task farms num_farms",
             ),
         )
 

@@ -1436,14 +1436,14 @@ def test_neb_dialog_default_rows_in_order(qapp) -> None:
         "Images",
         "",  # The note on what the image count means.
         "Force tolerance (eV/Å)",
-        "Task farms",
+        "Farms",
         "XC Functional",
         "Spin Polarized",
         "TS Search Method",
         "Climbing image",
     ]
     assert dialog.num_farms() == 2
-    assert dialog._num_farms_spin.accessibleName() == "Task farms"
+    assert dialog._num_farms_spin.accessibleName() == "Farms"
     dialog.close()
 
 
@@ -1534,9 +1534,7 @@ def test_neb_dialog_shows_a_spring_constant_configured_earlier(qapp) -> None:
     assert "tssearch_neb_spring_constant" in dialog._visible_names()
     assert dialog.advanced_names() == ("tssearch_neb_spring_constant",)
     assert dialog.collect_values()["tssearch_neb_spring_constant"] == stored
-    assert _table_rows(dialog).index("Spring constant (eV/Å²)") > _table_rows(dialog).index(
-        "Task farms"
-    )
+    assert _table_rows(dialog).index("Spring constant (eV/Å²)") > _table_rows(dialog).index("Farms")
     dialog.close()
 
 
@@ -1564,7 +1562,7 @@ def test_neb_dialog_task_farm_row_survives_a_row_rebuild(qapp) -> None:
     assert dialog._num_farms_spin is spin
     assert dialog.num_farms() == 4
     assert "Max iterations" in _table_rows(dialog)
-    assert _table_rows(dialog).count("Task farms") == 1
+    assert _table_rows(dialog).count("Farms") == 1
     assert "11 images over 4 farms" in dialog._farm_hint.text()
     dialog.close()
 

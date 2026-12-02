@@ -362,7 +362,7 @@ def test_every_parameter_dialog_names_every_control(main_window, qapp, name) -> 
         assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
         assert dialog._task_display.accessibleName() == "Task"
         assert dialog._search_input.accessibleName() == "Search"
-        if isinstance(dialog, QuantumCorrectionsConfigDialog):
+        if isinstance(dialog, (QuantumCorrectionsConfigDialog, NudgedElasticBandConfigDialog)):
             assert dialog._num_farms_spin.accessibleName() == "Farms"
     finally:
         dialog.close()

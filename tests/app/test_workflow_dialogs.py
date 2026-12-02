@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PySide6.QtTest import QTest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QWidget
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QSpinBox, QWidget
 
 from mufinder.app import param_dialog as param_dialog_module
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
@@ -472,6 +472,42 @@ def _source_dialog_builders() -> list[object]:
             id="nudged-elastic-band",
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(
+            partial(
+                QuantumCorrectionsConfigDialog,
+                specs=QuantumCorrectionsController.parameter_specs(),
+            ),
+            id="quantum-corrections",
+        ),
+        pytest.param(
+            partial(
+                NudgedElasticBandConfigDialog,
+                specs=EnergyBarriersController.parameter_specs(),
+            ),
+            id="nudged-elastic-band",
+        ),
+    ],
+)
+def test_the_farm_count_has_one_label_on_every_dialog_that_sets_it(qapp, build) -> None:
+    dialog = build(num_farms=3)
+    try:
+        spins = [
+            label.buddy()
+            for label in dialog.findChildren(QLabel)
+            if label.text() == "Farms" and isinstance(label.buddy(), QSpinBox)
+        ]
+
+        assert len(spins) == 1
+        assert spins[0].accessibleName() == "Farms"
+        assert spins[0].value() == dialog.num_farms() == 3
+        assert not any(label.text() == "Task farms" for label in dialog.findChildren(QLabel))
+    finally:
+        dialog.close()
 
 
 def _batch_source_request(*, read_only: bool = False) -> SourceConfigureRequest:

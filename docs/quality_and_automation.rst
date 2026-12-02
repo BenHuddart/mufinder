@@ -237,8 +237,8 @@ is built (see :doc:`/architecture`, Widget contract). The census holds no
 dialogs, but the same count runs on every parameter dialog a workflow opens,
 which must have no unnamed control: the shared dialog of the row workflows
 and each workflow's own subclass. Their read-only ``Task`` field, search box
-and the Quantum Corrections ``Farms`` spin box are named after their visible
-labels.
+and the ``Farms`` spin box of Quantum Corrections and Energy Barriers are
+named after their visible labels.
 
 Job-table and parameter-dialog baselines
 ----------------------------------------
@@ -615,7 +615,7 @@ the real ``.phonon`` files, and on the Energy Barriers page the paths from site
 configured in its NEB dialog (40 images, 4 farms, 0.08 eV/Å, 3x3x3) and run with
 the trimmed band written as ``<seed>_farm001.ts``. ``configured_project``
 stops before that NEB job is submitted, for the configuration dialog and its
-``Task farms`` row, which a ``region`` rectangle grabs alone. The 3D viewers of
+``Farms`` row, which a ``region`` rectangle grabs alone. The 3D viewers of
 the path preview and the transition state look down a, where the muon stands
 clear of the atom columns. ``tests/docs/test_docs_gdru2si2.py`` pins the
 barrier, the image count, the zero-point energies, the witnesses and the site
