@@ -386,7 +386,7 @@ class JobFileCleanup:
         *,
         choose_disposition: Callable[[JobCleanupItem], FileDisposition | None],
         stop_on_error: bool,
-        before_going: Callable[[JobCleanupItem], None] | None = None,
+        before_going: Callable[[list[JobCleanupItem]], None] | None = None,
         check_first: Callable[[JobCleanupItem], bool] | None = None,
     ) -> JobCleanupOutcome:
         """Clean each item of ``plan`` and return what happened.
@@ -412,21 +412,33 @@ class JobFileCleanup:
         jobs of other items in ``plan`` do not count unless they are refused,
         since the rest go together. Every other item's job records are deleted.
 
-        ``before_going`` is called once for each item that is going ahead, once
-        every question is answered and before that item's files or job records
-        change, so a caller can stop a still-running job only once its removal is
-        certain. Each item answered for which ``check_first`` is true (one
-        whose ``before_going`` stops a job) has its folder checked with
-        :meth:`file_update_error` once every question is answered and before
-        any item changes: one that fails is reported with that error and keeps
-        its files and records, and so does every other item with its ``key``
-        (another folder of its row), unreported. A file operation that fails
-        anyway (a file another program holds, or an item not checked) leaves
-        the item, and what ``before_going`` did, in place.
+        ``before_going`` is given each item going ahead once, before that
+        item's files or job records change, so a caller can stop a
+        still-running job only once its removal is certain. Each item answered
+        for which ``check_first`` is true (one whose ``before_going`` stops a
+        job) has its folder checked with :meth:`file_update_error` once every
+        question is answered and before any item changes: one that fails is
+        reported with that error and keeps its files and records, and so does
+        every other item with its ``key`` (another folder of its row),
+        unreported. Then, without ``stop_on_error``, ``before_going`` is given
+        in one call, before any item changes, every item going ahead that has
+        no folder, or whose folder was answered for or kept (another job uses
+        it, or it is not the item's own): with nothing between their calls, a
+        job it stops cannot free a place for another job it is about to stop.
+        Every other item going ahead (one whose folder was not on disk when
+        the questions were asked, or that holds an archive folder an earlier
+        answer moves files into), and every item with ``stop_on_error``, is
+        given to it alone at its turn, just before it changes. An item that
+        stays for a reason found only then (a file operation that fails
+        anyway, such as a file another program holds) keeps what
+        ``before_going`` did.
         """
 
         ordered = _overlapping_folders_together(plan)
-        answers = self._ask_dispositions(ordered, choose_disposition, stop_on_error=stop_on_error)
+        kept_when_asked: set[int] = set()
+        answers = self._ask_dispositions(
+            ordered, choose_disposition, stop_on_error=stop_on_error, kept=kept_when_asked
+        )
         if answers is None:
             return JobCleanupOutcome(cancelled=True)
 
@@ -443,12 +455,16 @@ class JobFileCleanup:
             for job_id in ({job.id for job in item.jobs} | item.releases)
         }
         bound = self._bound_job_ids()
-        gone_ahead: list[JobCleanupItem] = []
+        gone_ahead: set[int] = set()
 
-        def go_ahead(item: JobCleanupItem) -> None:
-            if before_going is not None and not any(item is done for done in gone_ahead):
-                gone_ahead.append(item)
-                before_going(item)
+        def go_ahead(*items: JobCleanupItem) -> None:
+            fresh: list[JobCleanupItem] = []
+            for item in items:
+                if id(item) not in gone_ahead:
+                    gone_ahead.add(id(item))
+                    fresh.append(item)
+            if before_going is not None and fresh:
+                before_going(fresh)
 
         def outcome(*, cancelled: bool = False) -> JobCleanupOutcome:
             return JobCleanupOutcome(
@@ -483,6 +499,22 @@ class JobFileCleanup:
                 refused_by_check[id(item)] = error
                 if item.key is not None and item.key not in held_keys:
                     held_keys.append(item.key)
+
+        if not stop_on_error:
+            # The items with no folder, or whose folder was answered for or kept, together.
+            go_ahead(
+                *(
+                    item
+                    for item in ordered
+                    if item.refusal is None
+                    and (
+                        item.directory is None or id(item) in answers or id(item) in kept_when_asked
+                    )
+                    and id(item) not in refused_by_check
+                    and (item.key is None or item.key not in held_keys)
+                    and self._folder_refusal(item) is None
+                )
+            )
 
         for item in ordered:
             if item.refusal is not None:
@@ -565,6 +597,7 @@ class JobFileCleanup:
         choose_disposition: Callable[[JobCleanupItem], FileDisposition | None],
         *,
         stop_on_error: bool,
+        kept: set[int] | None = None,
     ) -> dict[int, FileDisposition] | None:
         """Ask what to do with the files of each item of ``plan``; ``None`` when one was cancelled.
 
@@ -575,6 +608,8 @@ class JobFileCleanup:
         moves a folder holding its own, whose answer it takes. Once an answer is
         an ``*_all`` one, it is every later item's. With ``stop_on_error`` no
         item after a refused one is asked about, since the plan stops there.
+        The ``id`` of each item not asked about because its folder stays (it is
+        not its own, or another job uses it) is added to ``kept``.
         """
 
         together = {
@@ -602,9 +637,11 @@ class JobFileCleanup:
             if covering is not None:
                 answers[id(item)] = covering
                 continue
-            if self._folder_kept_because(item, together, bound) is not None or any(
-                archive_folder.is_relative_to(folder) for archive_folder in archive_folders
-            ):
+            if self._folder_kept_because(item, together, bound) is not None:
+                if kept is not None:
+                    kept.add(id(item))
+                continue
+            if any(archive_folder.is_relative_to(folder) for archive_folder in archive_folders):
                 continue
             answer = shared or choose_disposition(item)
             if answer is None:

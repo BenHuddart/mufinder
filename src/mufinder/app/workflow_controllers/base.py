@@ -1238,10 +1238,14 @@ class WorkflowJobController:
         it offers ``Delete all`` / ``Move all``. Then the folders of every row
         with a queued or running job are checked
         (``JobFileCleanup.file_update_error``); a row whose folder fails it
-        keeps its jobs running, its files and its records. Then, row by row,
-        an item's jobs are cancelled, its files deleted or moved and its jobs'
-        records deleted. A row whose files cannot be updated is warned about
-        and keeps its jobs; the others still go.
+        keeps its jobs running, its files and its records. Then the queued or
+        running jobs of the other rows are cancelled together, in one request,
+        so a slot a running job frees cannot start a queued job being removed
+        (a row whose folder was not on disk when it was asked about, or holds
+        the archive folder another row's files move into, has its jobs
+        cancelled at its turn). Then, row by row, an item's files are deleted or moved and
+        its jobs' records deleted. A row whose files cannot be updated is
+        warned about and keeps its jobs; the others still go.
         """
 
         context = self._context
@@ -1262,8 +1266,9 @@ class WorkflowJobController:
         total = counted + rows_alongside
         folders = sum(item.directory is not None for item in items)
 
-        def cancel_if_active(item: JobCleanupItem) -> None:
-            if jobs := active.get(id(item)):
+        def cancel_if_active(going: list[JobCleanupItem]) -> None:
+            # In one request: a running job it stops cannot free a slot for a queued one.
+            if jobs := dedupe_jobs([job for item in going for job in active.get(id(item), ())]):
                 context.cancel_jobs(jobs)
 
         outcome = self._context.job_file_cleanup.execute(

@@ -148,7 +148,7 @@ def test_a_failed_file_update_after_before_going_keeps_the_item(
         [cleanup.plan_item([job])],
         choose_disposition=lambda _item: "delete",
         stop_on_error=False,
-        before_going=lambda item: gone.append(item.label),
+        before_going=lambda going: gone.extend(item.label for item in going),
     )
 
     assert gone == ["relax_a"]
@@ -179,9 +179,10 @@ def test_execute_asks_every_question_before_any_item_goes(
         )
         return next(answers)
 
-    def before_going(item):
-        on_disk = item.directory is not None and item.directory.exists()
-        events.append(("going", item.label, on_disk, item.jobs[0].id in document.jobs))
+    def before_going(going):
+        for item in going:
+            on_disk = item.directory is not None and item.directory.exists()
+            events.append(("going", item.label, on_disk, item.jobs[0].id in document.jobs))
 
     outcome = cleanup.execute(
         [cleanup.plan_item([job]) for job in jobs],
@@ -207,6 +208,130 @@ def test_execute_asks_every_question_before_any_item_goes(
     ]
     assert [item.label for item in outcome.cleaned] == ["relax_a", "relax_b", "relax_c"]
     assert not any(job.id in document.jobs for job in jobs)
+
+
+def test_before_going_is_given_every_item_going_ahead_in_one_call_before_anything_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Issue 111: a caller stopping jobs stops them all before any slot one frees is used.
+    # relax_b fails its check and stays; relax_c has no folder; relax_d's folder stays
+    # for another job but its records go; relax_e's folder was not on disk when asked,
+    # so it is given alone at its turn (files that appear by then would keep it).
+    service, document = _project(tmp_path)
+    jobs = {
+        label: _job(service, document, label)
+        for label in ("relax_a", "relax_b", "relax_c", "relax_d", "relax_e", "other")
+    }
+    jobs["other"].status = JobStatus.COMPLETED
+    directories = {
+        label: _job_directory(document, label) for label in ("relax_a", "relax_b", "relax_d")
+    }
+    directories["other"] = directories["relax_d"]
+    cleanup = _cleanup(document, directories)
+    monkeypatch.setattr(
+        cleanup,
+        "file_update_error",
+        lambda item, _disposition: OSError("busy") if item.label == "relax_b" else None,
+    )
+    calls: list[list[tuple[str, bool]]] = []
+
+    def before_going(going: list[JobCleanupItem]) -> None:
+        calls.append([(item.label, item.jobs[0].id in document.jobs) for item in going])
+        if len(calls) == 1:
+            assert all(directory.exists() for directory in directories.values())
+
+    missing = document.project_root / "files" / "pristine_relaxation" / "relax_e"
+    outcome = cleanup.execute(
+        [
+            *(
+                cleanup.plan_item([jobs[label]])
+                for label in ("relax_a", "relax_b", "relax_c", "relax_d")
+            ),
+            JobCleanupItem(label="relax_e", jobs=(jobs["relax_e"],), directory=missing),
+        ],
+        choose_disposition=lambda _item: "delete",
+        stop_on_error=False,
+        before_going=before_going,
+        check_first=lambda _item: True,
+    )
+
+    assert calls == [
+        [("relax_a", True), ("relax_c", True), ("relax_d", True)],
+        [("relax_e", True)],
+    ]
+    assert [item.label for item in outcome.cleaned] == [
+        "relax_a",
+        "relax_c",
+        "relax_d",
+        "relax_e",
+    ]
+    assert [failure.item.label for failure in outcome.failures] == ["relax_b"]
+    assert directories["relax_b"].exists() and directories["relax_d"].exists()
+
+
+def test_an_item_kept_only_for_an_archive_that_never_came_is_not_given_to_before_going(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # relax_a's files move into relax_b's folder, so relax_b is not asked about; relax_a
+    # fails its check, so no archive comes and relax_b stays, its job not stopped.
+    service, document = _project(tmp_path)
+    jobs = [_job(service, document, label) for label in ("relax_a", "relax_b")]
+    directories = {job.label: _job_directory(document, job.label) for job in jobs}
+    cleanup = _cleanup(document, directories)
+    monkeypatch.setattr(
+        cleanup,
+        "file_update_error",
+        lambda item, _disposition: OSError("busy") if item.label == "relax_a" else None,
+    )
+    asked: list[str] = []
+    calls: list[list[str]] = []
+
+    outcome = cleanup.execute(
+        [
+            cleanup.plan_item([jobs[0]], archive_root=directories["relax_b"]),
+            cleanup.plan_item([jobs[1]]),
+        ],
+        choose_disposition=lambda item: asked.append(item.label) or "archive",
+        stop_on_error=False,
+        before_going=lambda going: calls.append([item.label for item in going]),
+        check_first=lambda _item: True,
+    )
+
+    assert asked == ["relax_a"]
+    assert calls == []
+    assert outcome.cleaned == ()
+    assert [failure.item.label for failure in outcome.failures] == ["relax_a", "relax_b"]
+    assert all(job.id in document.jobs for job in jobs)
+
+
+def test_with_stop_on_error_before_going_is_given_each_item_at_its_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The plan stops at a failure, so an item after it must not have gone ahead.
+    service, document = _project(tmp_path)
+    jobs = [_job(service, document, label) for label in ("relax_a", "relax_b")]
+    directories = {job.label: _job_directory(document, job.label) for job in jobs}
+    cleanup = _cleanup(document, directories)
+    monkeypatch.setattr(JobFileCleanup, "FILESYSTEM_RETRY_DELAYS", (0.0,))
+
+    def _held(_path: Path) -> None:
+        raise OSError("busy")
+
+    monkeypatch.setattr(cleanup, "delete_path", _held)
+    calls: list[list[str]] = []
+
+    outcome = cleanup.execute(
+        [cleanup.plan_item([job]) for job in jobs],
+        choose_disposition=lambda _item: "delete",
+        stop_on_error=True,
+        before_going=lambda going: calls.append([item.label for item in going]),
+        check_first=lambda _item: True,
+    )
+
+    assert calls == [["relax_a"]]
+    assert [failure.item.label for failure in outcome.failures] == ["relax_a"]
+    assert outcome.cleaned == ()
+    assert all(job.id in document.jobs for job in jobs)
 
 
 def test_execute_skips_the_prompt_for_an_item_without_files(tmp_path: Path) -> None:
@@ -450,7 +575,7 @@ def test_a_folder_that_cannot_be_updated_is_found_before_before_going(
             [cleanup.plan_item([job])],
             choose_disposition=lambda _item: answer,
             stop_on_error=False,
-            before_going=lambda item: gone.append(item.label),
+            before_going=lambda going: gone.extend(item.label for item in going),
             check_first=lambda _item: True,
         )
     finally:
@@ -483,7 +608,7 @@ def test_a_read_only_folder_inside_a_job_folder_stops_its_delete_before_anything
             [cleanup.plan_item([job])],
             choose_disposition=lambda _item: "delete",
             stop_on_error=False,
-            before_going=lambda item: gone.append(item.label),
+            before_going=lambda going: gone.extend(item.label for item in going),
             check_first=lambda _item: True,
         )
     finally:
@@ -513,7 +638,7 @@ def test_an_archive_folder_that_cannot_be_written_stops_the_move_before_anything
             [cleanup.plan_item([job], archive_root=archive_root)],
             choose_disposition=lambda _item: "archive",
             stop_on_error=False,
-            before_going=lambda item: gone.append(item.label),
+            before_going=lambda going: gone.extend(item.label for item in going),
             check_first=lambda _item: True,
         )
     finally:
@@ -547,7 +672,7 @@ def test_a_folder_that_fails_the_check_holds_its_rows_other_folders_untouched(
             plan,
             choose_disposition=lambda _item: "delete",
             stop_on_error=False,
-            before_going=lambda item: gone.append(item.label),
+            before_going=lambda going: gone.extend(item.label for item in going),
             check_first=lambda _item: True,
         )
     finally:
@@ -580,7 +705,7 @@ def test_an_empty_read_only_folder_inside_a_job_folder_does_not_stop_its_delete(
             [cleanup.plan_item([job])],
             choose_disposition=lambda _item: "delete",
             stop_on_error=False,
-            before_going=lambda item: gone.append(item.label),
+            before_going=lambda going: gone.extend(item.label for item in going),
             check_first=lambda _item: True,
         )
     finally:
@@ -608,7 +733,7 @@ def test_an_item_not_checked_first_is_tried_and_reported_after_before_going(
             [cleanup.plan_item([job])],
             choose_disposition=lambda _item: "delete",
             stop_on_error=False,
-            before_going=lambda item: gone.append(item.label),
+            before_going=lambda going: gone.extend(item.label for item in going),
             check_first=lambda _item: False,
         )
     finally:
@@ -633,7 +758,7 @@ def test_a_file_where_the_archive_folder_would_be_stops_the_move_before_anything
         [cleanup.plan_item([job])],
         choose_disposition=lambda _item: "archive",
         stop_on_error=False,
-        before_going=lambda item: gone.append(item.label),
+        before_going=lambda going: gone.extend(item.label for item in going),
         check_first=lambda _item: True,
     )
 
@@ -663,7 +788,7 @@ def test_a_check_that_raises_is_reported_and_the_plan_goes_on(
         [cleanup.plan_item([job]) for job in jobs],
         choose_disposition=lambda _item: "delete",
         stop_on_error=False,
-        before_going=lambda item: gone.append(item.label),
+        before_going=lambda going: gone.extend(item.label for item in going),
         check_first=lambda _item: True,
     )
 
@@ -1230,8 +1355,8 @@ def test_files_that_appear_after_the_questions_keep_their_item(tmp_path: Path) -
     cleanup = _cleanup(document, {first.label: first_directory, second.label: second_directory})
     asked: list[str] = []
 
-    def before_going(item: JobCleanupItem) -> None:
-        if item.label == first.label:
+    def before_going(going: list[JobCleanupItem]) -> None:
+        if any(item.label == first.label for item in going):
             # Files land in the second job's folder after every question was asked.
             second_directory.mkdir(parents=True, exist_ok=True)
             (second_directory / "late.castep").write_text("x", encoding="utf-8")

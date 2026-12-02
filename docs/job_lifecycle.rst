@@ -512,8 +512,12 @@ Local runner behavior
   concurrency is saturated. Starting a process emits ``job_started`` and
   ``running``.
 - Cancelling a pending job emits ``job_cancelled`` without starting it;
-  cancelling a running one kills the process and the finish handler emits
-  ``job_cancelled``.
+  cancelling a running one kills the process and the finish handler, run from
+  the event loop once the process ends, emits ``job_cancelled`` and starts the
+  next pending job in the freed slot. A row removal therefore cancels its
+  rows' jobs in one request once its folder checks are done and before any
+  file or record changes, and ``cancel_jobs`` cancels local jobs before
+  cluster ones (see :doc:`/architecture`, Row removal).
 - A non-zero exit, missing ``.castep`` output, a parser failure or an
   unsuccessful CASTEP result emits ``job_failed``. A ``QProcess``
   ``FailedToStart`` error is reported at once as ``job_failed`` with *"The
