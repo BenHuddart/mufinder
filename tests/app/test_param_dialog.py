@@ -1694,7 +1694,10 @@ def test_neb_dialog_farm_hint_stays_within_the_table(qapp, farms, images) -> Non
     assert dialog._scroll_area.horizontalScrollBar().maximum() == 0
     longest_word = max(hint.text().split(), key=hint.fontMetrics().horizontalAdvance)
     assert hint.fontMetrics().horizontalAdvance(longest_word) <= hint.contentsRect().width()
-    for button in dialog._rows["tssearch_force_tol"].cells[2:4]:
+    reset, info = dialog._rows["tssearch_force_tol"].cells[2:4]
+    assert (reset.text(), info.text()) == ("Reset", "Info")
+    for button in (reset, info):
+        assert button.isVisible()
         assert button.mapTo(viewport, button.rect().topRight()).x() < viewport.width()
     dialog.close()
 
