@@ -2562,7 +2562,9 @@ procedure's steps, in order:
    not on disk when the questions were asked, or holds the archive folder an
    earlier item's files move into, has its jobs cancelled at its turn.
    Then item by item, its files are deleted or moved and its jobs' records
-   deleted; an item
+   deleted, except that a job whose cancellation is not confirmed yet keeps its
+   record, bound to no row, until it is (``wait_for``; see :doc:`/job_lifecycle`,
+   A removed row's job waits for its cancellation); an item
    whose files cannot be updated is warned about and keeps its jobs, its row
    stays, and the other rows still go. A folder the check refuses keeps its
    jobs queued or running; one that fails after the cancel (a file another

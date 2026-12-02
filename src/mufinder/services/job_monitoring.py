@@ -291,6 +291,17 @@ def awaits_cluster_answer(job: Job) -> bool:
     return cancel_not_sent_to_cluster(job) or cut_off_submission_unanswered(job)
 
 
+def cancellation_confirmed(job: Job) -> bool:
+    """Return whether ``job``, whose cancel was asked for, is known to be neither queued nor running.
+
+    It is no longer active, and it does not await a check's answer
+    (:func:`awaits_cluster_answer`): a cluster job cancelled in the project
+    only may still be on its cluster.
+    """
+
+    return job.status != JobStatus.ACTIVE and not awaits_cluster_answer(job)
+
+
 def check_now_reason(job: Job) -> str:
     """Return why ``job``'s row offers ``Check now``, in the words the status tooltip uses.
 

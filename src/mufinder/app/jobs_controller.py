@@ -46,7 +46,7 @@ from mufinder.services.cluster_status import (
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.job_paths import job_output_files
-from mufinder.services.job_reconcile import JobEvidence
+from mufinder.services.job_reconcile import JobEvidence, OutputState, about_this_submission
 from mufinder.services.ssh_client import (
     SSHAuthenticationError,
     SSHUnknownHostKeyError,
@@ -272,6 +272,12 @@ class JobsController(QObject):
         self._local_runner = local_runner
         self._cluster_runner = cluster_runner
         self._job_file_cleanup = job_file_cleanup
+        # Checks treat a removed row's job waiting for its cancel as the clean-up holds it.
+        job_execution.track_waiting_removals(job_file_cleanup.awaits_removal)
+        # The removed rows' jobs whose records went once their cancel was confirmed,
+        # in the project they went from.
+        self._settled_removals: set[UUID] = set()
+        self._settled_in: ProjectDocument | None = None
         self._job_progress = job_progress
         self._active_run_by_job = active_run_by_job
         self._geometry_progress_dialogs: dict[UUID, GeometryProgressDialog] = {}
@@ -2484,6 +2490,15 @@ class JobsController(QObject):
         job = self._document.jobs.get(job_id)
         if job is None:
             return
+        if self._job_file_cleanup.awaits_removal(job_id):
+            # Its row and folder are gone, so its output has nowhere to go: it
+            # ends as cancelled and its record with it.
+            self._job_execution.cancel_job(job_id)
+            self._settle_removal(job_id, output_complete=True)
+            self._deps.request_dashboard_flush(
+                failure_message="Cancelled job state was recorded, but autosave failed.",
+            )
+            return
         results_before = frozenset(self._document.results)
         try:
             self._record_finished_job(job, parsed, artifacts)
@@ -2605,9 +2620,14 @@ class JobsController(QObject):
     def _on_local_job_failed(self, job_id: UUID, message: str) -> None:
         if self._document is None:
             return
+        if self._job_file_cleanup.awaits_removal(job_id):
+            # A removed row's job ends as the cancel the user asked for, then goes.
+            self._record_cancel(job_id)
+            return
         update = self._job_execution.fail_job(job_id, message)
         if update.job is None:
             return
+        self._settle_removal(job_id)
         self._deps.request_dashboard_flush(
             failure_message="Failed job state was recorded, but autosave failed.",
         )
@@ -2632,10 +2652,28 @@ class JobsController(QObject):
             return None
         if not scheduler_told:
             self._job_execution.mark_cancel_not_sent(job_id)
+        # A removed row's job goes once its cancel is confirmed.
+        self._settle_removal(job_id)
         self._deps.request_dashboard_flush(
             failure_message="Cancelled job state was recorded, but autosave failed.",
         )
         return update.job
+
+    def _settle_removal(self, job_id: UUID, *, output_complete: bool = False) -> bool:
+        """Delete a removed row's job once its cancel is confirmed; say whether it went."""
+
+        settled = self._job_file_cleanup.settle_removal(job_id, output_complete=output_complete)
+        if settled:
+            self._settled_removals_here().add(job_id)
+        return settled
+
+    def _settled_removals_here(self) -> set[UUID]:
+        """Return the settled removals of the open project, forgetting another project's."""
+
+        if self._settled_in is not self._document:
+            self._settled_in = self._document
+            self._settled_removals = set()
+        return self._settled_removals
 
     def _on_cluster_job_checked(self, job_id: UUID, evidence: JobEvidence) -> None:
         """Apply what a check saw of one cluster job."""
@@ -2646,12 +2684,19 @@ class JobsController(QObject):
         job = update.job
         if job is None:
             return
+        # A removed row's job goes once a check settles it as not running, or
+        # finds its run's output complete (a read begun before its row went).
+        settled = self._settle_removal(
+            job_id,
+            output_complete=evidence.output == OutputState.COMPLETE
+            and about_this_submission(job, evidence),
+        )
         if update.finished is not None:
             self._on_local_job_finished(job_id, update.finished.parsed, update.finished.artifacts)
             # Recording the result can fail the job instead; that path reports itself.
             if job.status == JobStatus.COMPLETED:
                 self._deps.status_bar().showMessage(f"Completed cluster job {job.label}")
-        if update.changed or update.stamped:
+        if update.changed or update.stamped or settled:
             self._deps.request_dashboard_flush(
                 failure_message="Cluster job state was recorded, but autosave failed.",
             )
@@ -2718,6 +2763,8 @@ class JobsController(QObject):
             self._document is not None
             and observed
             and self._document.jobs.keys().isdisjoint(observed)
+            # A pass whose jobs were all removed rows' jobs its answers settled is this one's.
+            and self._settled_removals_here().isdisjoint(observed)
         ):
             return
         # Each job's evidence was applied before this arrives, and asked for
@@ -2957,7 +3004,7 @@ class JobsController(QObject):
         if self._document is None:
             return
         self._job_execution.check_cluster_jobs(skip_if_busy=True)
-        stopped = 0
+        stopped = settled = 0
         local_updates = self._job_execution.check_local_jobs(include_interrupted=project_opened)
         for update in local_updates:
             if update.job is None:
@@ -2967,12 +3014,18 @@ class JobsController(QObject):
                     update.job.id, update.finished.parsed, update.finished.artifacts
                 )
             elif update.job.status == JobStatus.ENDED:
-                stopped += 1
-        if stopped == 0:
+                # A removed row's job the runner no longer holds is not running: it goes.
+                if self._settle_removal(update.job.id):
+                    settled += 1
+                else:
+                    stopped += 1
+        if stopped == 0 and settled == 0:
             return
         self._deps.request_dashboard_flush(
             failure_message="Local jobs with no process were stopped, but autosave failed."
         )
+        if stopped == 0:
+            return
         self._deps.status_bar().showMessage(
             f"{plural(stopped, 'local job was', 'local jobs were')} stopped: MuFinder has no "
             f"process for {'it' if stopped == 1 else 'them'}"

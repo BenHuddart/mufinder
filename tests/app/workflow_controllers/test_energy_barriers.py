@@ -46,6 +46,7 @@ from mufinder.app.workflow_controllers.energy_barriers import (
     EnergyBarriersDeps,
 )
 
+from tests.support.jobs import set_job_state
 from tests.support.parameter_dialogs import record_parameter_dialog_intros
 from tests.support.energy_barriers import (
     NEB_TS_FIXTURE as _NEB_TS_FIXTURE,
@@ -543,11 +544,12 @@ def test_energy_barriers_path_removal_cancels_a_running_job_before_its_record_go
     running = jobs["source-key"]
     running.status = JobStatus.ACTIVE
     record_there: list[bool] = []
+    # The cancel is confirmed at once, so the record goes with its path.
     window.cancel_jobs = lambda cancelled: (
         record_there.extend(
             job.id in document.jobs and (output_root / job.label).is_dir() for job in cancelled
         )
-        or window.cancelled.append([job.id for job in cancelled])
+        or window.cancelled.append([set_job_state(job, "cancelled").id for job in cancelled])
     )
 
     assert controller.cancelled_job_count(["source-key", "source-key-2"]) == 1

@@ -12,6 +12,7 @@ from mufinder.domain.models import Structure
 from mufinder.services.project_service import ProjectService
 from mufinder.app.workflow_config_codecs import serialize_uep_config
 
+from tests.support.jobs import set_job_state
 from tests.support.job_tables import (
     JOB_TABLES,
     answer_questions,
@@ -179,8 +180,11 @@ def test_uep_deleted_row_does_not_reinherit_stale_status(
 ) -> None:
     window = main_window
     cancelled: list[list[object]] = []
+    # The cancel is confirmed at once, so the record goes with its row.
     monkeypatch.setattr(
-        window._jobs, "cancel_jobs", lambda jobs: cancelled.append([job.id for job in jobs])
+        window._jobs,
+        "cancel_jobs",
+        lambda jobs: cancelled.append([set_job_state(job, "cancelled").id for job in jobs]),
     )
     service = ProjectService()
     doc = service.create_project(tmp_path / "uep_deleted_stale.mufinder", "UepDeletedStale")

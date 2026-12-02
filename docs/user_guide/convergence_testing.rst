@@ -301,7 +301,9 @@ reopened. Rows that use the default parameters keep their completed jobs across
 a reload, so adding a cutoff and running submits only the new row.
 
 Removing a row removes its job from the project, on both pages. The
-confirmation says when a job is still queued or running and will be cancelled.
+confirmation says when a job is still queued or running and will be cancelled;
+such a job stays on the Job Dashboard until its cancellation is confirmed (see
+:ref:`removed-row-jobs`).
 When the job's directory contains files, removing the cutoff or grid also asks
 what to do with them: ``Delete files`` deletes them, ``Move files`` moves them
 into a ``removed_from_workflow`` folder, and ``Cancel`` (the default, which

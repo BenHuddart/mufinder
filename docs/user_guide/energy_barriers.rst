@@ -60,7 +60,9 @@ Running the workflow
 5. **Remove paths you do not need.** Use ``Remove Selected``, the row menu's
    ``Remove`` entry, or the ``Delete`` / ``Backspace`` shortcuts. Removing a
    path removes its NEB job from the project, and the confirmation says when a
-   job is still queued or running and will be cancelled. When the job's folder
+   job is still queued or running and will be cancelled; such a job stays on
+   the Job Dashboard until its cancellation is confirmed (see
+   :ref:`removed-row-jobs`). When the job's folder
    holds files, the removal also asks what to do with them, path by path in
    table order: ``Delete files`` deletes them, ``Move files`` moves them into a
    ``removed_from_workflow`` folder, and ``Cancel`` (the default, which Enter

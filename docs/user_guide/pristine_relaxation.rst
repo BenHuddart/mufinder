@@ -120,7 +120,8 @@ Removing rows
 Remove a row with its ``x`` button, the row menu's ``Remove``, ``Remove
 Selected`` or the ``Delete`` key (``Backspace`` on macOS). Removing a row
 removes its job from the project, and the confirmation says when a job is
-still queued or running and will be cancelled. With several rows selected, a
+still queued or running and will be cancelled; such a job stays on the Job
+Dashboard until its cancellation is confirmed (see :ref:`removed-row-jobs`). With several rows selected, a
 row's ``x`` first asks whether to remove ``All <N> selected rows`` or ``This row
 only``; that question is the confirmation, and for each choice that would
 cancel a queued or running job it says how many (``With 'All 3 selected rows',

@@ -17,6 +17,7 @@ from PySide6.QtCore import Qt
 import mufinder.app.main_window as main_window_module
 from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
+from tests.support.jobs import set_job_state
 from tests.support.qt import answer_next_message_box, record_warnings
 import mufinder.services.job_artifacts as job_artifacts_module
 from mufinder.castep_io.output_parser import CastepResult
@@ -1496,6 +1497,9 @@ def test_muon_relaxation_deleted_row_does_not_reinherit_stale_status(
 
     states = window._muon_relaxation_controller.build_states()
 
+    # Its cancel is not confirmed yet, so its record waits, bound to no row: the
+    # row added again with its label does not take it back.
+    assert running_job.id in doc.jobs
     assert states["positivemuon:Site 1"].status == "ready"
     assert new_definition.parameters.get("job_ids_by_label", {}) == {}
     assert old_definition.id not in doc.calculations
@@ -1755,8 +1759,11 @@ def _a_running_muon_row_and_its_repeat(project_with_host, monkeypatch):
         "prompt_job_file_disposition",
         lambda **kwargs: asked.append(kwargs["text"]) or "delete",
     )
+    # Each cancel is confirmed at once, as the local runner does for a queued job.
     monkeypatch.setattr(
-        window._jobs, "cancel_jobs", lambda jobs: cancelled.append([job.id for job in jobs])
+        window._jobs,
+        "cancel_jobs",
+        lambda jobs: cancelled.append([set_job_state(job, "cancelled").id for job in jobs]),
     )
     return window, doc, definition, job, job_dir, sites, asked, cancelled
 

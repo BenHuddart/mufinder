@@ -406,7 +406,12 @@ def test_remove_sweep_removes_its_jobs_and_files_and_cancels_running_ones(
         (output / job.label).mkdir(parents=True, exist_ok=True)
         (output / job.label / f"{job.label}.castep").write_text("x", encoding="utf-8")
     cancelled: list[list[Job]] = []
-    monkeypatch.setattr(window._jobs, "cancel_jobs", lambda batch, **_kw: cancelled.append(batch))
+    # The cancel is confirmed at once, so the job's record goes with its sweep.
+    monkeypatch.setattr(
+        window._jobs,
+        "cancel_jobs",
+        lambda batch, **_kw: cancelled.append([set_job_state(job, "cancelled") for job in batch]),
+    )
     asked: list[dict] = []
     monkeypatch.setattr(
         window._jobs,

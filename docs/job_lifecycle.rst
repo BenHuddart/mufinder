@@ -11,7 +11,9 @@ Two rules shape everything below:
 
 1. MuFinder never ends a cluster job because it lost track of it. A cluster
    job it cannot confirm stays active and says why on its dashboard row.
-2. Valid CASTEP output completes a job, however tracking went.
+2. Valid CASTEP output completes a job, however tracking went. The one
+   exception is a removed row's job still waiting for its cancellation to be
+   confirmed, which is never completed (see :ref:`waiting-removals`).
 
 Job states
 ----------
@@ -263,6 +265,8 @@ job the user cancelled as for any other ended job. ``defined`` and
 So a cluster job is never ended for want of evidence (rule 1), and complete
 output completes a job whatever the scheduler reports (rule 2). A job whose
 cluster is not connected is not checked at all; ``job_staleness`` marks it.
+``apply_evidence`` changes the decision for a waiting removal (see
+:ref:`waiting-removals`).
 
 .. _local-job-check:
 
@@ -313,7 +317,11 @@ remote folder, seed, local output folder, retrieval flags) and passes them to
 ``ClusterController.check_jobs``. Nothing is registered when a project opens.
 A job is a target when it has a local output folder and a remote folder; one
 with a scheduler job ID and no recorded folder gets the folder its cluster
-profile would give it. A job still being submitted is left out, and so is a job
+profile would give it. A waiting removal (see :ref:`waiting-removals`) and a
+job awaiting a check's answer whose local output folder cannot be found (a
+removed row's job kept since, bound to no row) are targets without one: their
+``read_output`` is off, so only the scheduler is asked about them, which can
+still settle a cancel the scheduler was not told about. A job still being submitted is left out, and so is a job
 with no scheduler job ID unless the user asked for the check.
 
 Checks are asked for in three ways:
@@ -1036,6 +1044,92 @@ ID) records only when it ran: a folder without complete output does not show
 that the job is not queued, so a job with no scheduler job ID stays open until
 complete output completes it or it runs again.
 
+.. _waiting-removals:
+
+A removed row's job waits for its cancellation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The row-removal procedure (:doc:`/architecture`, Row removal) cancels a removed
+row's queued or running jobs before their records go. The row and its folder go
+at once; a job whose cancellation is not confirmed yet keeps its record and is a
+*waiting removal* until it is. So is a job an earlier cancel left awaiting its
+cluster's answer (:ref:`awaiting-answer`), which is not cancelled again.
+``JobFileCleanup.execute``, given these jobs as ``wait_for``, holds such a job
+instead of deleting it: it is unbound from
+every definition, its runs' relaxations leave their sites and its results go, as
+when its records are deleted, while the job and its runs stay. It keeps its state, so
+it stays ``active`` with its last activity, and the Job Dashboard shows it as any
+job bound to no row (``Resubmit…`` greyed out), and no row takes it back: a
+Muon Relaxations row added again with its label does not bind it as it binds an
+active job of that label otherwise, and a row's new job never takes the name of an
+active or ended job no definition binds, nor its remote folder's name, nor the
+folder name its row gave a waiting removal (``JobFileCleanup.unbound_job_names``),
+since such a job finds its folder by its name and may still run in it. No field is stored:
+``JobFileCleanup.awaits_removal`` holds the job records themselves in memory, so
+a project opened again, even the same one, has no waiting removals.
+
+A cancellation is confirmed (``services.job_monitoring.cancellation_confirmed``)
+once the job is not active and does not await a check's answer
+(:ref:`awaiting-answer`). ``JobFileCleanup.settle_removal`` then deletes its
+records. ``JobsController`` calls it after every change a runner or a check makes
+to a job: ``job_cancelled`` from either runner, a cancel in the project only, a
+cluster check's evidence and the local check. ``job_failed`` for a waiting removal
+(a killed process that exits with an error) ends it as ``cancelled``, the cancel
+the user asked for, and it goes. A cluster check that finds a waiting removal's
+run complete (a folder read begun before its row went) deletes it whatever its
+state: nothing is left to cancel.
+
+.. list-table::
+   :header-rows: 1
+
+   * - The removed row's job
+     - Until confirmed
+     - Confirmed by
+   * - local, queued
+     - nothing: ``LocalJobRunner.cancel`` reports ``job_cancelled`` at once,
+       before the item's records are dealt with
+     - that report; the record goes with its row
+   * - local, running
+     - ``active``, its process killed
+     - ``job_cancelled`` from the finished process, or a local check that finds
+       no process (``interrupted``)
+   * - cluster, scheduler job ID on the connected cluster
+     - ``active``, the cancel sent through the worker; ``Cancel`` sends it again
+     - ``job_cancelled`` from the worker, or a check the scheduler answers with
+       ``cancelled``, ``completed``, ``timed_out`` or ``failed``
+   * - cluster, not connected or no scheduler job ID
+     - ``ended`` ``cancelled`` in the project only (``mark_cancel_not_sent``),
+       with ``Check now`` when it has a remote folder, and ``✕``
+     - a check that settles the question as for any such job
+       (:ref:`awaiting-answer`; ``Check now``, ``Refresh Queue``)
+
+A check of a waiting removal never reads its folder (its ``CheckTarget`` has
+``read_output`` off), so a check built after the removal never writes the
+removed folder again. For a waiting removal ``apply_evidence`` changes
+``reconcile``'s decision:
+
+- an active job the scheduler reports ``cancelled``, ``completed``,
+  ``timed_out`` or ``failed`` is no longer running and ends as ``cancelled``.
+  One listed nowhere (``not_listed``) stays active with its marker, since a
+  failed accounting lookup reads the same (rule 1);
+- a job the scheduler lists as pending or running stays, or becomes, active:
+  an ended one again under a fresh run, with ``Cancel``;
+- complete output never completes it. An active job ends as ``cancelled``, and
+  the jobs controller does the same with a waiting removal the local runner
+  reports finished, then deletes it (``settle_removal`` with
+  ``output_complete``). This is the stated exception to rule 2: its row and
+  folder are gone, so its result has nowhere to go.
+
+``✕`` is the ordinary dismiss: the job is hidden and stays a waiting removal, and
+``Refresh Queue`` still checks it. A waiting removal saved before its cancellation
+was confirmed (a page that saves as its rows go, or any save meanwhile) opens as an
+ordinary job bound to no row. Its record stays in the project; dismissing it
+hides it, as for any job. Its folder is gone, so one awaiting a check's answer is
+checked at its scheduler only (``Check now``, ``Refresh Queue``), which settles
+the cancel as for any other job; an active cluster one has no check target and
+keeps its last status until it is cancelled, and a local one is stopped by the
+check that opens the project.
+
 .. _workflow-row-menu:
 
 Every workflow table has the same row menu
@@ -1298,5 +1392,6 @@ These are pinned by ``tests/services/test_job_reconcile.py``,
 ``tests/services/test_project_service_transitions.py``,
 ``tests/services/test_cluster_runner.py``,
 ``tests/app/test_cluster_controller.py``,
-``tests/app/test_cluster_job_checks.py`` and
-``tests/app/test_job_check_wiring.py``.
+``tests/app/test_cluster_job_checks.py``,
+``tests/app/test_job_check_wiring.py`` and, for waiting removals,
+``tests/app/main_window/test_removed_row_job_record.py``.

@@ -197,7 +197,8 @@ class RecordingSweepWindow:
     ``refresh_jobs_table``, ``refresh_journal_view`` and ``refresh_job_dashboard``
     append their names to ``window_refreshes``. ``prompt_job_file_disposition``
     records the file question and answers ``file_answer``; ``cancel_jobs``
-    records the ids of the jobs it is asked to cancel; ``report_cleanup_outcome``
+    records the ids of the jobs it is asked to cancel and ends them as
+    cancelled, a cancel confirmed at once; ``report_cleanup_outcome``
     records the status it would show.
     """
 
@@ -276,6 +277,9 @@ class RecordingSweepWindow:
 
     def cancel_jobs(self, jobs: list[Job]) -> None:
         self.cancelled.append([job.id for job in jobs])
+        # Confirmed at once, as the local runner does for a queued job.
+        for job in jobs:
+            set_job_state(job, "cancelled")
 
     def report_cleanup_outcome(self, done: str, _outcome: object) -> None:
         self.cleanup_reports.append(done)

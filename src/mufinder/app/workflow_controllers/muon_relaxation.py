@@ -414,7 +414,8 @@ class MuonRelaxationController(LabelledRowController):
         calc type is bound, the highest by
         :func:`~mufinder.services.definition_mappings.relaxation_mapping_job_priority`
         and then the latest sent off, so a job running from the dashboard stays
-        on its row.
+        on its row. A removed row's job waiting for its cancellation is never
+        bound again.
         """
 
         document = self._context.document()
@@ -439,6 +440,8 @@ class MuonRelaxationController(LabelledRowController):
                 and job.calc_type == expected_calc_type
                 and job.label == row.label
                 and job.status == JobStatus.ACTIVE
+                # A removed row's job waiting for its cancel belongs to no row.
+                and not self._context.job_file_cleanup.awaits_removal(job.id)
             ]
             if not candidates:
                 continue

@@ -319,12 +319,26 @@ class JobExecutionController:
         self._active_run_by_job = active_run_by_job if active_run_by_job is not None else {}
         self._retrieval_for_job = retrieval_for_job
         self._remote_directory_for_job = remote_directory_for_job
+        # Whether a job is a waiting removal: its row went while its cancel was
+        # unconfirmed (``JobFileCleanup.awaits_removal``); see track_waiting_removals.
+        self._awaits_removal: Callable[[UUID], bool] = lambda _job_id: False
         # The marker each active job's last check left, when it could not
         # confirm the job. Derived, never saved: the next check rebuilds it.
         self._markers: dict[UUID, str] = {}
         # Cluster jobs that evidence changed since the last check summary, in
         # the order they changed.
         self._changed_by_checks: dict[UUID, None] = {}
+
+    def track_waiting_removals(self, awaits_removal: Callable[[UUID], bool]) -> None:
+        """Read which jobs are waiting removals from ``awaits_removal``.
+
+        A waiting removal is a removed row's job whose cancel is not confirmed
+        yet (``JobFileCleanup.awaits_removal``): its checks ask the scheduler
+        only and it is never completed (see :meth:`check_target` and
+        :meth:`apply_evidence`).
+        """
+
+        self._awaits_removal = awaits_removal
 
     @property
     def active_run_by_job(self) -> dict[UUID, UUID]:
@@ -1015,6 +1029,8 @@ class JobExecutionController:
         decision = reconcile(job, evidence)
         if decision is None:
             return LifecycleUpdate(job=job)
+        if self._awaits_removal(job_id):
+            decision = _waiting_removal_decision(job, evidence, decision)
         stamped = cluster and self._note_check(job, evidence, decision)
         if (decision.status, decision.activity) == (job.status, job.activity):
             return LifecycleUpdate(job=job, stamped=stamped)
@@ -1113,14 +1129,19 @@ class JobExecutionController:
             return False
         message = decision.observation or decision.marker
         awaiting = awaits_cluster_answer(job)
-        if not message and awaiting and _answers_awaited_check(evidence):
+        answered = _answers_awaited_check(evidence) and not (
+            # A removed row's job is deleted once answered: listed nowhere is no
+            # answer for it, since a failed accounting lookup reads the same.
+            evidence.scheduler == SchedulerState.NOT_LISTED and self._awaits_removal(job.id)
+        )
+        if not message and awaiting and answered:
             # The scheduler's answer settles the question even when the
             # decision has nothing more to say.
             message = f"scheduler reports {evidence.scheduler_detail or evidence.scheduler}"
         if not message:
             return False
         job.last_checked_at = evidence.checked_at
-        if awaiting and not _answers_awaited_check(evidence):
+        if awaiting and not answered:
             # The job may still be on the cluster and this check could not
             # say: the stamp, and with it Check now, stays.
             return True
@@ -1221,10 +1242,15 @@ class JobExecutionController:
     ) -> CheckTarget | None:
         """Return where to look for cluster ``job``, or ``None`` when there is nowhere.
 
-        A job needs a local output folder and either a scheduler job ID or a
-        remote folder. A job with an ID but no recorded folder gets the folder
-        its cluster profile would have given it. ``read_output`` is ``False``
-        for a job whose folder the check must not read.
+        A job needs a remote folder, which a job with a scheduler job ID but no
+        recorded folder gets from its cluster profile. An active job needs a
+        local output folder too. ``read_output`` is ``False`` for a job whose
+        folder the check must not read, and always for a job with no local
+        output folder and for a waiting removal, whose row and folder are gone:
+        only the scheduler is asked about them. A job awaiting a check's answer
+        with no local folder (a removed row's job kept since, bound to no row)
+        can still be asked about, so a check can settle a cancel its scheduler
+        was not told about.
         """
 
         if not is_cluster_job(job):
@@ -1238,7 +1264,8 @@ class JobExecutionController:
         if not remote_dir:
             return None
         output_dir = self._job_output_directory(job)
-        if output_dir is None:
+        waiting = self._awaits_removal(job.id)
+        if output_dir is None and not waiting and not awaits_cluster_answer(job):
             return None
         return CheckTarget(
             job_id=job.id,
@@ -1253,7 +1280,7 @@ class JobExecutionController:
                 else RetrievalFlags()
             ),
             on_request=on_request,
-            read_output=read_output,
+            read_output=read_output and output_dir is not None and not waiting,
         )
 
     def check_targets_for(self, job_ids: Sequence[UUID]) -> list[CheckTarget]:
@@ -1269,9 +1296,9 @@ class JobExecutionController:
     def read_cluster_progress(self, job_ids: Sequence[UUID]) -> list[UUID]:
         """Ask the cluster worker for jobs' geometry progress; return the jobs it cannot ask about.
 
-        A job with nowhere to look (no remote folder, no local output folder,
-        or no longer in the project) gets no answer from the worker, so the
-        caller must not wait for one.
+        A job with nowhere to look (no remote folder, no local output folder
+        and no :meth:`check_target` without one, or no longer in the project)
+        gets no answer from the worker, so the caller must not wait for one.
         """
 
         targets = self.check_targets_for(job_ids)
@@ -1534,6 +1561,43 @@ def _evidence_source(evidence: JobEvidence) -> str:
     """Return the monitor source of cluster ``evidence``: the queue, or the output folder."""
 
     return "scheduler_poll" if evidence.output == OutputState.NOT_LOOKED else "retrieval"
+
+
+#: Scheduler states that show a waiting removal is no longer queued or running.
+#: ``not_listed`` is not one: a failed accounting lookup reads the same (rule 1).
+_NOT_RUNNING_SCHEDULER_STATES = frozenset(
+    {
+        SchedulerState.CANCELLED,
+        SchedulerState.COMPLETED,
+        SchedulerState.TIMED_OUT,
+        SchedulerState.FAILED,
+    }
+)
+
+
+def _waiting_removal_decision(job: Job, evidence: JobEvidence, decision: Decision) -> Decision:
+    """Return ``decision`` for a waiting removal, whose row went while its cancel was unconfirmed.
+
+    Such a job is never completed, since its row and folder are gone: complete
+    output ends it as cancelled. An active job the scheduler reports
+    cancelled, completed, timed out or failed is no longer running and ends as
+    cancelled too, without its folder being read. Any other decision stands: a
+    job listed nowhere stays active, since a failed accounting lookup reads the
+    same.
+    """
+
+    cancelled = Decision(
+        status=JobStatus.ENDED, end_reason=EndReason.CANCELLED, observation=decision.observation
+    )
+    if job.status != JobStatus.ACTIVE:
+        if decision.status == JobStatus.COMPLETED:
+            return replace(decision, status=job.status, activity=job.activity)
+        return decision
+    if decision.status == JobStatus.COMPLETED:
+        return cancelled
+    if evidence.scheduler in _NOT_RUNNING_SCHEDULER_STATES and decision.status == JobStatus.ACTIVE:
+        return cancelled
+    return decision
 
 
 def _answers_awaited_check(evidence: JobEvidence) -> bool:

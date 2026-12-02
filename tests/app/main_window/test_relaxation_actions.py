@@ -1315,8 +1315,11 @@ def _a_running_pristine_row(window, tmp_path: Path, monkeypatch, rows=None):
         "prompt_job_file_disposition",
         lambda **kwargs: asked.append(kwargs["text"]) or "delete",
     )
+    # Each cancel is confirmed at once, as the local runner does for a queued job.
     monkeypatch.setattr(
-        window._jobs, "cancel_jobs", lambda jobs: cancelled.append([job.id for job in jobs])
+        window._jobs,
+        "cancel_jobs",
+        lambda jobs: cancelled.append([set_job_state(job, "cancelled").id for job in jobs]),
     )
     return doc, definition, job, job_dir, asked, cancelled
 

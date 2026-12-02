@@ -1096,9 +1096,16 @@ def test_a_row_removal_cancels_an_active_job_before_its_record_goes(tmp_path: Pa
     page.remove_keys(["a", "b"])
 
     assert window.cancelled == [("a", True)]
-    assert not any(job.id in document.jobs for job in jobs.values())
+    # The cancel is not confirmed yet: the running job's record waits for it.
+    cleanup = page._context.job_file_cleanup
+    assert jobs["a"].id in document.jobs and cleanup.awaits_removal(jobs["a"].id)
+    assert jobs["b"].id not in document.jobs
     assert not (root / "a").exists() and not (root / "b").exists()
     assert page.rows == []
+
+    set_job_state(jobs["a"], "cancelled")
+    assert cleanup.settle_removal(jobs["a"].id)
+    assert jobs["a"].id not in document.jobs
 
 
 def test_a_row_whose_files_cannot_be_updated_stays_and_the_others_go(
