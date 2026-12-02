@@ -71,6 +71,7 @@ import shiboken6
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.convergence_types import (
+    ROWS_FROM_DEFINITION_FIELD,
     SWEEP_FORMS_FIELD,
     ConvergenceConfig,
     SweepKeyCodec,
@@ -446,7 +447,7 @@ class SweepConvergenceWidget(QWidget):
       selection) and intro, and the warning messages.
 
     Behaviour one sweep alone has is a private override: the cutoff sweep
-    repairs task-only rows (``_is_default_parameter_set``) and restores legacy
+    repairs task-only rows (``_is_legacy_default_row``) and restores legacy
     shared/override state (``_restore_legacy_parameters``).
     """
 
@@ -637,7 +638,14 @@ class SweepConvergenceWidget(QWidget):
     def _is_default_parameter_set(self, values: Mapping[str, Any]) -> bool:
         """Return whether sanitised ``values`` mean "this row uses the defaults"."""
 
-        return values == self._default_params
+        return values == self._default_params or self._is_legacy_default_row(values)
+
+    def _is_legacy_default_row(self, values: Mapping[str, Any]) -> bool:
+        """Return whether sanitised saved ``values`` are what an older build
+        wrote for a row using the defaults. Default: no values are."""
+
+        del values
+        return False
 
     def _restore_legacy_parameters(self, state: Mapping[str, Any], keys: tuple[Any, ...]) -> None:
         """Restore rows from a state that has no ``_ROWS_STATE_FIELD`` but
@@ -1804,10 +1812,28 @@ class SweepConvergenceWidget(QWidget):
         return dict(self._default_params) if values is None else dict(values)
 
     def _set_parameter_values(
-        self, key: Any, values: Mapping[str, Any], advanced_names: set[str]
+        self,
+        key: Any,
+        values: Mapping[str, Any],
+        advanced_names: set[str],
+        *,
+        as_saved: bool = False,
     ) -> None:
+        """Give row ``key`` its own ``values``, or the defaults when they mean them.
+
+        Values equal to the page's defaults mean the defaults, unless
+        ``as_saved``: a saved row is restored as it was saved, whatever the
+        defaults are now, so only an older build's way of writing the defaults
+        (:meth:`_is_legacy_default_row`) means them.
+        """
+
         normalized = self._sanitize(values)
-        if self._is_default_parameter_set(normalized) and not advanced_names:
+        uses_defaults = (
+            self._is_legacy_default_row(normalized)
+            if as_saved
+            else self._is_default_parameter_set(normalized)
+        )
+        if uses_defaults and not advanced_names:
             self._parameter_values.pop(key, None)
             self._added_advanced.pop(key, None)
             return
@@ -2296,7 +2322,14 @@ class SweepConvergenceWidget(QWidget):
 
         Each value is read as the key column shows it, the form a row is saved
         under, so a value saved in a longer form keeps its row's parameters.
+        A configured row keeps the parameters it was saved with, even where
+        they equal the page's defaults, so it reopens as it was saved whichever
+        project the page showed before. Rows a sweep's definition gives
+        (``ROWS_FROM_DEFINITION_FIELD``) list every value with parameters, so
+        there a row equal to the defaults reads as using them.
         """
+
+        as_saved = not state.get(ROWS_FROM_DEFINITION_FIELD)
 
         self._parameter_values = {}
         self._added_advanced = {}
@@ -2329,7 +2362,7 @@ class SweepConvergenceWidget(QWidget):
                 advanced_names = {
                     str(name) for name in entry.get("added_advanced", []) if isinstance(name, str)
                 }
-                self._set_parameter_values(key, params, advanced_names)
+                self._set_parameter_values(key, params, advanced_names, as_saved=as_saved)
         elif "shared_params" in state or "overrides" in state:
             self._restore_legacy_parameters(state, keys)
         self._refresh_all_rows()

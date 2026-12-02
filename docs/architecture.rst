@@ -1697,7 +1697,13 @@ persisted form state keeps each sweep's own field names:
 ``kpoint_parameter_rows`` (each row's ``grid``); both also hold the generator
 dialog's ``range`` values, and per configured row its parameters and sorted
 ``added_advanced`` names. Restoring lists every key the key list or a
-configured row names, once, in that order.
+configured row names, once, in that order. A configured row is restored with
+the parameters it was saved with, never compared with the page's defaults, so
+it stays configured whichever project the page showed before. Only a sweep
+with no saved rows takes them from its definition, which lists every value
+with parameters; the controller marks those rows
+(``ROWS_FROM_DEFINITION_FIELD``), and there a row equal to the page's defaults
+reads as using them.
 
 Each sweep is a tab in a ``JobTableTabs`` (``mufinder.app.workflow_table_utils``),
 one table per tab, each wired with ``wire_job_table`` and an ``on_show`` test,
@@ -1724,7 +1730,7 @@ three public hooks: ``next_key`` (the key a new row starts from),
 the k-point sweep opens a grid dialog) and ``generate_keys`` (the range or
 spacing generator dialog). A behaviour only one sweep has is an override of a
 private base method with a default: the cutoff sweep reads a task-only row as
-the defaults (``_is_default_parameter_set``) and restores legacy
+the defaults (``_is_legacy_default_row``) and restores legacy
 ``shared_params`` / ``overrides`` state (``_restore_legacy_parameters``); the
 k-point sweep generates grids for the lattice of the shown sweep's cell
 (``set_generation_context``) and drops the shared defaults that conflict with

@@ -30,6 +30,11 @@ KPOINT_GRID_AXIS_RANGE: tuple[int, int] = (1, 9999)
 #: The field of a sweep page's saved form state that holds the rows of each of
 #: its sweeps, by sweep id: ``{id: {<keys field>: [...], <rows field>: [...]}}``.
 SWEEP_FORMS_FIELD = "sweep_forms"
+#: Set in the rows a sweep's definition gives for a sweep whose form state saved
+#: none. The definition lists every value with parameters, configured or not,
+#: so there a row equal to the page's defaults reads as using them. It is never
+#: saved.
+ROWS_FROM_DEFINITION_FIELD = "rows_from_definition"
 
 
 @dataclass(frozen=True, slots=True)

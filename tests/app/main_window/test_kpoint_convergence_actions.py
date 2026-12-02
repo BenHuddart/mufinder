@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtWidgets import QPushButton
 
 import mufinder.app.main_window as main_window_module
-from mufinder.app import workflow_table_utils
 from mufinder.app.convergence_adapter import convergence_job_name
 from mufinder.app.convergence_types import ConvergenceConfig
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
@@ -18,10 +17,9 @@ from mufinder.services.convergence_defaults import (
     CONVERGENCE_OVERVIEW_SNAPSHOTS_KEY,
     KPOINT_EXAMINER_STATE_KEY,
 )
-from mufinder.science.kpoint_grids import format_kpoint_grid
 from mufinder.services.project_service import ProjectService
-from tests.support.main_window import fake_local_submission, select_route
-from tests.support.qt import select_table_rows
+from tests.support.convergence_sweeps import run_row, sweep_page
+from tests.support.main_window import select_route
 from tests.support.structures import host_structure
 
 
@@ -480,10 +478,13 @@ def _saved_kpoint_project(
     *,
     cutoff: float | None = None,
     grids: tuple[tuple[int, int, int], ...] = ((2, 2, 2),),
+    configured: Mapping[tuple[int, int, int], Mapping[str, object]] | None = None,
 ) -> Path:
-    """A saved project whose K-Point page lists ``grids``, none configured or run.
+    """A saved project whose K-Point page lists ``grids``, none run.
 
-    With ``cutoff``, the project has that default cutoff.
+    With ``cutoff``, the project has that default cutoff. ``configured`` gives
+    a grid's saved row parameters, as its dialog stored them; the other grids
+    were never configured.
     """
 
     service = ProjectService()
@@ -496,6 +497,10 @@ def _saved_kpoint_project(
     doc.ui_state["kpoint_convergence_form"] = {
         "name_prefix": "Sweep 1",
         "kpoint_grids": [list(grid) for grid in grids],
+        "kpoint_parameter_rows": [
+            {"grid": list(grid), "params": dict(params), "added_advanced": []}
+            for grid, params in (configured or {}).items()
+        ],
     }
     service.save_project(doc)
     return doc.project_root
@@ -504,27 +509,9 @@ def _saved_kpoint_project(
 def _run_grid(window, grid: tuple[int, int, int], monkeypatch) -> str:
     """Run the row of ``grid`` with Run Selected Locally and return its ``.param``."""
 
-    submitted = fake_local_submission(window, monkeypatch)
-    assert window.show_page("convergence_kpoint")
-    view = window._kpoint_convergence_view
-    table = view._table
-    (row,) = [
-        row
-        for row in range(table.rowCount())
-        if table.item(row, view._KEY_COLUMN).text() == format_kpoint_grid(grid)
-    ]
-    select_table_rows(table, [row])
-    (run,) = [
-        button
-        for button in view.findChildren(QPushButton)
-        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT
-    ]
-    run.click()
-    ((job,),) = submitted
+    job, param = run_row(window, sweep_page(window, "kpoint"), grid, monkeypatch)
     assert job.label.endswith(f"kgrid_{grid[0]}x{grid[1]}x{grid[2]}"), job.label
-    folder = window._job_output_directory(job)
-    assert folder is not None
-    return (folder / f"{job.label}.param").read_text()
+    return param
 
 
 def test_clearing_the_project_cutoff_gives_unconfigured_kpoint_rows_basis_precision_again(
@@ -563,3 +550,134 @@ def test_opening_a_project_without_a_cutoff_gives_kpoint_rows_basis_precision_ag
     assert "BASIS_PRECISION" not in with_cutoff
     assert "BASIS_PRECISION : FINE" in without_cutoff
     assert "CUT_OFF_ENERGY" not in without_cutoff
+
+
+# A K-Point row's parameters as its dialog stores them, accepted with nothing
+# changed but the basis. With ``FINE`` they are the page's own defaults while
+# no project cutoff is set; with 500 eV, the defaults under a 500 eV cutoff.
+_ROW_DEFAULTS: dict[str, object] = {
+    "task": "SINGLEPOINT",
+    "elec_energy_tol": {"value": 1e-06, "unit": "eV"},
+    "xc_functional": "LDA",
+    "max_scf_cycles": 100,
+    "calculate_stress": False,
+    "symmetry_generate": True,
+}
+_ROW_AT_FINE = {**_ROW_DEFAULTS, "basis_precision": "FINE"}
+_ROW_AT_500_EV = {**_ROW_DEFAULTS, "cut_off_energy": {"value": 500.0, "unit": "eV"}}
+
+
+def _open_after(window, tmp_path: Path, previous: str) -> None:
+    """Open, in ``window``, the project ``previous`` names first ("fresh" opens none)."""
+
+    if previous == "no cutoff":
+        assert window.open_project(_saved_kpoint_project(tmp_path, "PreviousNoCutoff"))
+    elif previous == "500 eV":
+        assert window.open_project(_saved_kpoint_project(tmp_path, "Previous500", cutoff=500.0))
+
+
+_PREVIOUS = ("fresh", "no cutoff", "500 eV")
+
+
+@pytest.mark.parametrize("previous", _PREVIOUS)
+def test_a_kpoint_row_configured_with_fine_reopens_with_fine_in_a_cutoff_project(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previous: str
+) -> None:
+    window = main_window
+    _open_after(window, tmp_path, previous)
+    assert window.open_project(
+        _saved_kpoint_project(
+            tmp_path, "ConfiguredFine", cutoff=500.0, configured={(2, 2, 2): _ROW_AT_FINE}
+        )
+    )
+
+    param = _run_grid(window, (2, 2, 2), monkeypatch)
+
+    assert "BASIS_PRECISION : FINE" in param
+    assert "CUT_OFF_ENERGY" not in param
+
+
+@pytest.mark.parametrize("previous", _PREVIOUS)
+def test_a_kpoint_row_configured_at_500_ev_reopens_at_500_ev_in_a_project_without_a_cutoff(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previous: str
+) -> None:
+    window = main_window
+    _open_after(window, tmp_path, previous)
+    assert window.open_project(
+        _saved_kpoint_project(tmp_path, "Configured500", configured={(2, 2, 2): _ROW_AT_500_EV})
+    )
+
+    param = _run_grid(window, (2, 2, 2), monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 500 eV" in param
+    assert "BASIS_PRECISION" not in param
+
+
+@pytest.mark.parametrize("previous", _PREVIOUS)
+def test_a_kpoint_row_saved_unconfigured_follows_the_opened_projects_defaults(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previous: str
+) -> None:
+    window = main_window
+    _open_after(window, tmp_path, previous)
+    assert window.open_project(
+        _saved_kpoint_project(
+            tmp_path,
+            "Unconfigured",
+            cutoff=500.0,
+            grids=((2, 2, 2), (3, 3, 3), (4, 4, 4)),
+            configured={(2, 2, 2): _ROW_AT_FINE},
+        )
+    )
+
+    at_500 = _run_grid(window, (3, 3, 3), monkeypatch)
+    # As when the cutoff is changed on the page's Project Defaults strip.
+    window._kpoint_convergence_view.project_defaults_strip.cutoff_energy_change_requested.emit(
+        600.0
+    )
+    at_600 = _run_grid(window, (4, 4, 4), monkeypatch)
+    configured = _run_grid(window, (2, 2, 2), monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 500 eV" in at_500
+    assert "BASIS_PRECISION" not in at_500
+    assert "CUT_OFF_ENERGY : 600 eV" in at_600
+    assert "BASIS_PRECISION" not in at_600
+    assert "BASIS_PRECISION : FINE" in configured
+    assert "CUT_OFF_ENERGY" not in configured
+
+
+def test_kpoint_rows_a_sweep_saved_without_rows_recovers_follow_the_defaults(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no saved rows, the sweep's definition lists every grid with parameters;
+    a grid whose parameters equal the page's defaults uses the defaults."""
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "FromDefinition.mufinder", "FromDefinition")
+    host = host_structure(species=("Si",), positions=((0.0, 0.0, 0.0),))
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    definition = service.register_convergence_kpoint_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters={
+            "name_prefix": "Sweep 1",
+            "sweep_parameter": "kpoint_mp_grid",
+            "sweep_values": [[2, 2, 2]],
+            "shared_params": _ROW_AT_FINE,
+            "overrides": [],
+        },
+        output_directory=doc.project_root / "files" / "convergence_kpoint",
+    )
+    doc.ui_state[main_window_module.MainWindow._ACTIVE_KPOINT_DEFINITION_KEY] = str(definition.id)
+    service.save_project(doc)
+
+    window = main_window
+    assert window.open_project(doc.project_root)
+    # As when a cutoff is typed into the page's Project Defaults.
+    window._kpoint_convergence_view.project_defaults_strip.cutoff_energy_change_requested.emit(
+        500.0
+    )
+    param = _run_grid(window, (2, 2, 2), monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 500 eV" in param
+    assert "BASIS_PRECISION" not in param
