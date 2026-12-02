@@ -24,6 +24,18 @@ def test_cutoff_codec_round_trips_table_text_and_state() -> None:
     assert CUTOFF_KEY_CODEC.normalize("360") == 360.0
 
 
+def test_cutoff_codec_reads_a_value_as_the_key_column_shows_it() -> None:
+    # Eight significant figures, typed or saved: what a row is keyed and saved under.
+    assert CUTOFF_KEY_CODEC.parse("500.123456789") == 500.12346
+    assert CUTOFF_KEY_CODEC.parse("0500.0") == 500.0
+    assert CUTOFF_KEY_CODEC.coerce_shown(500.123456789) == 500.12346
+    assert CUTOFF_KEY_CODEC.coerce_shown("abc") is None
+    # A runtime or definition value keeps every figure.
+    assert CUTOFF_KEY_CODEC.coerce(500.123456789) == 500.123456789
+    assert KPOINT_GRID_CODEC.coerce_shown([5, 5, 5]) == (5, 5, 5)
+    assert KPOINT_GRID_CODEC.coerce_shown([0, 1, 1]) is None
+
+
 def test_cutoff_codec_coerce_rejects_non_numbers() -> None:
     assert CUTOFF_KEY_CODEC.coerce("abc") is None
     assert CUTOFF_KEY_CODEC.coerce(None) is None

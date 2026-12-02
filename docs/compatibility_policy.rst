@@ -68,6 +68,21 @@ Compatibility ledger
        as before.
      - Read and dropped; nothing to migrate. Keep the reader ignoring unknown
        ``range`` keys while projects saved with the flag may be loaded.
+   * - A cutoff row saved with more significant figures than the page shows
+     - ``mufinder.app.sweep_convergence_widget`` (``_restore_rows``) and
+       ``mufinder.app.convergence_widget`` (legacy ``overrides``), through
+       ``SweepKeyCodec.coerce_shown``; ``cutoff_energies``,
+       ``cutoff_parameter_rows[].cutoff`` and ``overrides[].cutoffs`` in
+       ``ui_state["convergence_form"]`` and its ``sweep_forms``
+     - A row is keyed and saved under its cutoff to the eight significant
+       figures the column shows. A cutoff saved with more (``500.123456789``)
+       is read as the cutoff shown (``500.12346``), so the row reopens with
+       its parameters; the next save writes that form. Of two saved cutoffs
+       alike to those figures, the first configured keeps its parameters.
+       Job definitions and their ``job_ids_by_cutoff`` keys are read as saved.
+     - Read normalisation; the saved value is rewritten only when the form
+       is next saved. Keep while projects saved with such a cutoff may be
+       loaded.
    * - ``convergence_sweeps``
      - Project ``ui_state``; ``mufinder.services.convergence_sweeps``
        (``settle_convergence_sweeps``, run by ``ProjectService.load_project``;

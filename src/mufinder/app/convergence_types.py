@@ -41,7 +41,9 @@ class SweepKeyCodec(Generic[SweepKeyT]):
     #: Turn a raw value (persisted state, a runtime-state key, a signal
     #: payload) into the key. Raises ``TypeError`` or ``ValueError``.
     normalize: Callable[[object], SweepKeyT]
-    #: Parse the key column's text. Raises ``ValueError``.
+    #: Parse the key column's text into the key as the column shows it, so a
+    #: value typed in a longer form is the value :attr:`format` shows.
+    #: Raises ``ValueError``.
     parse: Callable[[str], SweepKeyT]
     #: The key column's text for a key.
     format: Callable[[SweepKeyT], str]
@@ -62,6 +64,17 @@ class SweepKeyCodec(Generic[SweepKeyT]):
             return self.normalize(raw)
         except (TypeError, ValueError):
             return None
+
+    def coerce_shown(self, raw: object) -> SweepKeyT | None:
+        """Return the key for ``raw`` as the key column shows it, or ``None``.
+
+        A sweep row is keyed by its value as shown, so a value saved in a longer
+        form (a cutoff with more significant figures than the column shows)
+        reads back as the row it reopens as.
+        """
+
+        key = self.coerce(raw)
+        return None if key is None else self.parse(self.format(key))
 
 
 def normalize_kpoint_grid(raw: object) -> KPointGrid:
@@ -111,6 +124,18 @@ def normalize_cutoff(raw: object) -> float:
     return value
 
 
+def format_cutoff(cutoff: float) -> str:
+    """The key column's text for ``cutoff`` (eV): eight significant figures."""
+
+    return f"{float(cutoff):.8g}"
+
+
+def parse_cutoff(raw: object) -> float:
+    """Return the cutoff ``raw`` spells, to the figures :func:`format_cutoff` shows."""
+
+    return float(format_cutoff(normalize_cutoff(raw)))
+
+
 def cutoff_in_range(cutoff: float) -> bool:
     """Whether ``cutoff`` (eV) is in :data:`CUTOFF_RANGE_EV`."""
 
@@ -127,9 +152,9 @@ def kpoint_grid_in_range(grid: KPointGrid) -> bool:
 
 CUTOFF_KEY_CODEC: SweepKeyCodec[float] = SweepKeyCodec(
     normalize=normalize_cutoff,
-    parse=normalize_cutoff,
-    format=lambda cutoff: f"{float(cutoff):.8g}",
-    describe=lambda cutoff: f"{float(cutoff):.8g} eV",
+    parse=parse_cutoff,
+    format=format_cutoff,
+    describe=lambda cutoff: f"{format_cutoff(cutoff)} eV",
     to_state=float,
     order=float,
     in_range=cutoff_in_range,

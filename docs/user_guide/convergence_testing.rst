@@ -192,7 +192,11 @@ Sweep table
    ``Cutoff Energy (eV)`` / ``K-Point Grid``
       The swept value. Double-click to edit it while the row has no job
       (see below). A cutoff is a number from 1 to
-      10000 eV, the range ``Generate From Range…`` allows. A grid is written
+      10000 eV, the range ``Generate From Range…`` allows, and counts to the
+      eight significant figures the column shows: a cutoff typed with more
+      (``500.123456789``) runs, keeps its parameters and is saved as the
+      cutoff it reopens as (``500.12346``), and two cutoffs alike to those
+      figures are one value. A grid is written
       as ``4 x 4 x 4``; any three whole numbers from 1 to 9999 separated by
       non-digits are accepted, the range ``Add Grid`` allows. Any other value
       (text, ``nan``, a cutoff of ``0`` or ``-50``, a grid of ``10000 1 1``) is
