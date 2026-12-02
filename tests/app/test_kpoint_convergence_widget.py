@@ -358,7 +358,7 @@ def test_kpoint_widget_unconfigured_grid_builds_valid_config_after_cutoff_set(qa
     assert "basis_precision" not in config.shared_params
 
 
-def test_kpoint_widget_set_cutoff_default_none_leaves_basis_precision(qapp) -> None:
+def test_kpoint_widget_set_cutoff_default_none_restores_basis_precision(qapp) -> None:
     widget = KPointConvergenceWidget()
 
     widget.set_cutoff_default(340.0)
@@ -367,10 +367,12 @@ def test_kpoint_widget_set_cutoff_default_none_leaves_basis_precision(qapp) -> N
     widget.set_cutoff_default(None)
 
     assert "cut_off_energy" not in widget._default_params
-    # basis_precision was dropped once cut_off_energy was set and is not
-    # restored automatically when the cutoff default is cleared again; this
-    # matches the widget's existing "explicit override wins" contract.
-    assert "basis_precision" not in widget._default_params
+    assert widget._default_params["basis_precision"] == "FINE"
+    widget._add_row((2, 2, 2))
+    config = widget.build_config()
+    assert config is not None
+    assert config.shared_params["basis_precision"] == "FINE"
+    assert "cut_off_energy" not in config.shared_params
 
 
 def test_kpoint_widget_simulation_cell_combo_emits_expected_signals(qapp) -> None:

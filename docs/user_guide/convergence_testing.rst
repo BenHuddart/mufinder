@@ -492,7 +492,7 @@ Rows that have not been configured use these defaults:
      - K-point sweep
    * - ``Basis Precision`` / ``Cutoff Energy``
      - swept
-     - project default cutoff; ``FINE`` basis precision when none is set
+     - project default cutoff; ``FINE`` basis precision while none is set
    * - ``SCF Energy Tolerance``
      - 1e-06 eV
      - 1e-06 eV
