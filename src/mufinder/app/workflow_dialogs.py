@@ -32,14 +32,16 @@ RowKeyT = TypeVar("RowKeyT", bound=Hashable)
 #: A source table's Configure dialog.
 DialogT = TypeVar("DialogT", bound=ParameterDialog)
 
-#: The label of the farm-count control (``NUM_FARMS``).
-FARM_COUNT_LABEL = "Task farms"
+#: The label of the farm-count control (``NUM_FARMS``) on every dialog that sets it.
+FARM_COUNT_LABEL = "Farms"
 
 
 def farm_count_label(spin: QSpinBox, parent: QWidget) -> QLabel:
     """Return the farm-count label for ``spin`` and name ``spin`` after it.
 
-    The label is the spin box's buddy, and the spin box's accessible name.
+    Quantum Corrections and Energy Barriers place the control differently, so
+    each builds its own spin box; the label, its buddy and the spin box's
+    accessible name come from here so the two dialogs read the same.
     """
 
     label = QLabel(FARM_COUNT_LABEL, parent)
@@ -257,7 +259,6 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         )
         self._num_farms_spin = QSpinBox(self)
         self._num_farms_spin.setRange(1, 9999)
-        self._num_farms_spin.setAccessibleName("Farms")
         self._num_farms_spin.setValue(max(1, int(num_farms)))
         self._num_farms_spin.setEnabled(not read_only)
         self._num_farms_edited = False
@@ -266,7 +267,7 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         self._num_farms_spin.lineEdit().textEdited.connect(self._mark_num_farms_edited)
 
         farms_row = QHBoxLayout()
-        farms_row.addWidget(QLabel("Farms", self))
+        farms_row.addWidget(farm_count_label(self._num_farms_spin, self))
         farms_row.addWidget(self._num_farms_spin)
         farms_row.addWidget(QLabel("A value of 1 disables task farming.", self), 1)
 

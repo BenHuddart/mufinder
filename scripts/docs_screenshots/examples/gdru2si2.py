@@ -466,7 +466,7 @@ def prepare_neb_dialog(dialog: QWidget) -> None:
 
 
 def task_farm_row(dialog: Any) -> QRect:
-    """The ``Task farms`` row of the NEB configuration dialog, with its split of the images."""
+    """The ``Farms`` row of the NEB configuration dialog, with its split of the images."""
 
     settle(QApplication.instance())
     row = dialog._num_farms_spin.parentWidget()

@@ -257,7 +257,7 @@ shared by every workflow, then the three a band usually needs:
   climbing image is locked on and CASTEP would otherwise add the image itself;
 - ``Force tolerance (eV/Å)`` (``TSSEARCH_FORCE_TOL``), with CASTEP's own
   0.05 eV/Å default pre-filled;
-- ``Task farms``, the CASTEP task-farm count (see `Task farming`_).
+- ``Farms``, the CASTEP task-farm count (see `Task farming`_).
 
 The exchange-correlation functional and the spin treatment follow, and then the
 rows the workflow locks: ``TS Search Method`` (``NEB``) and ``Climbing image``
@@ -301,7 +301,7 @@ the ``NUM_FARMS`` parameter, which splits the MPI ranks into that many
 independent farms and gives each a contiguous block of images. A sweep then
 costs ``ceil(images / farms)`` SCFs instead of ``images``.
 
-Task farming is configured **per path**, in the ``Task farms`` control of the
+Task farming is configured **per path**, in the ``Farms`` control of the
 NEB configuration dialog, and defaults to 1 (disabled). It is a per-path
 setting rather than a submission-time one because ``NUM_FARMS`` is written into
 the job's ``.param`` when the job directory is generated, before any runtime is
@@ -328,7 +328,7 @@ pairing is visible before submission. The image count itself is left entirely to
 the user — it is a physical resolution choice, not a scheduling one.
 
 .. figure:: ../_generated/screenshots/gdru2si2_neb_task_farms.webp
-   :alt: The Task farms row of the NEB dialog set to 4, reading 41 images over
+   :alt: The Farms row of the NEB dialog set to 4, reading 41 images over
          4 farms, 11/10/10/10 per farm, 93% balance, and that the job needs at
          least 4 MPI ranks, ideally a multiple of 4.
 
