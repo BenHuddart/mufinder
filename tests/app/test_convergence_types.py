@@ -37,10 +37,20 @@ def test_cutoff_codec_round_trips_table_text_and_state() -> None:
 def test_cutoff_codec_keys_a_cutoff_as_the_column_shows_it(
     raw: object, key: float, text: str
 ) -> None:
-    assert CUTOFF_KEY_CODEC.coerce(raw) == key
+    assert CUTOFF_KEY_CODEC.coerce_shown(raw) == key
+    assert CUTOFF_KEY_CODEC.parse(str(raw)) == key
     assert CUTOFF_KEY_CODEC.format(key) == text
     assert CUTOFF_KEY_CODEC.parse(text) == key
     assert CUTOFF_KEY_CODEC.describe(key) == f"{text} eV"
+
+
+def test_a_cutoff_from_a_job_or_definition_keeps_every_figure() -> None:
+    # Only the page's rows are keyed as shown; a definition's or job's cutoff
+    # is matched as stored, as its job mapping was written.
+    assert CUTOFF_KEY_CODEC.coerce(360.00000000000006) == 360.00000000000006
+    assert CUTOFF_KEY_CODEC.coerce_shown("abc") is None
+    assert KPOINT_GRID_CODEC.coerce_shown([5, 5, 5]) == (5, 5, 5)
+    assert KPOINT_GRID_CODEC.coerce_shown([0, 1, 1]) is None
 
 
 def test_cutoff_codec_coerce_rejects_non_numbers() -> None:

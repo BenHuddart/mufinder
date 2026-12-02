@@ -191,12 +191,12 @@ Sweep table
 
    ``Cutoff Energy (eV)`` / ``K-Point Grid``
       The swept value. Double-click to edit it while the row has no job
-      (see below). A cutoff is a number from 1 to
-      10000 eV, the range ``Generate From Range…`` allows, to twelve
-      significant figures, the figures its CASTEP input and job name write: a
-      cutoff typed with more is the cutoff the column shows on reopening, and
-      the row runs, keeps its parameters and is saved as that cutoff. A grid is written
-      as ``4 x 4 x 4``; any three whole numbers from 1 to 9999 separated by
+      (see below). A cutoff is a number from 1 to 10000 eV, the range
+      ``Generate From Range…`` allows, to twelve significant figures, the
+      figures its CASTEP input and job name write: a cutoff typed with more is
+      the cutoff the column shows on reopening, and the row runs, keeps its
+      parameters and is saved as that cutoff. A grid is written as
+      ``4 x 4 x 4``; any three whole numbers from 1 to 9999 separated by
       non-digits are accepted, the range ``Add Grid`` allows. Any other value
       (text, ``nan``, a cutoff of ``0`` or ``-50``, a grid of ``10000 1 1``) is
       invalid: its row reads ``not generated``, goes last when rows are put in

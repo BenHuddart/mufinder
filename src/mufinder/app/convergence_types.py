@@ -44,7 +44,9 @@ class SweepKeyCodec(Generic[SweepKeyT]):
     #: Turn a raw value (persisted state, a runtime-state key, a signal
     #: payload) into the key. Raises ``TypeError`` or ``ValueError``.
     normalize: Callable[[object], SweepKeyT]
-    #: Parse the key column's text. Raises ``ValueError``.
+    #: Parse the key column's text into the key as the column shows it, so a
+    #: value typed in a longer form is the value :attr:`format` shows.
+    #: Raises ``ValueError``.
     parse: Callable[[str], SweepKeyT]
     #: The key column's text for a key.
     format: Callable[[SweepKeyT], str]
@@ -65,6 +67,16 @@ class SweepKeyCodec(Generic[SweepKeyT]):
             return self.normalize(raw)
         except (TypeError, ValueError):
             return None
+
+    def coerce_shown(self, raw: object) -> SweepKeyT | None:
+        """Return the key for ``raw`` as the key column shows it, or ``None``.
+
+        A row is keyed by its value as shown, so a value saved in a longer form
+        reads back as the row it reopens as.
+        """
+
+        key = self.coerce(raw)
+        return None if key is None else self.parse(self.format(key))
 
 
 def normalize_kpoint_grid(raw: object) -> KPointGrid:
@@ -112,17 +124,18 @@ def format_cutoff(cutoff: float) -> str:
 
 
 def normalize_cutoff(raw: object) -> float:
-    """Return ``raw`` as a finite cutoff in eV, to the figures :func:`format_cutoff` shows.
-
-    ``nan`` and ``inf`` are not cutoffs. A cutoff typed or saved with more
-    figures is the cutoff its row shows, so a row keeps its parameters and its
-    job under the value it reopens with.
-    """
+    """Return ``raw`` as a finite cutoff in eV; ``nan`` and ``inf`` are not cutoffs."""
 
     value = float(raw)  # type: ignore[arg-type]
     if not math.isfinite(value):
         raise ValueError("Cutoff energy must be a finite number.")
-    return float(format_cutoff(value))
+    return value
+
+
+def parse_cutoff(raw: object) -> float:
+    """Return the cutoff ``raw`` spells, to the figures :func:`format_cutoff` shows."""
+
+    return float(format_cutoff(normalize_cutoff(raw)))
 
 
 def cutoff_in_range(cutoff: float) -> bool:
@@ -141,7 +154,7 @@ def kpoint_grid_in_range(grid: KPointGrid) -> bool:
 
 CUTOFF_KEY_CODEC: SweepKeyCodec[float] = SweepKeyCodec(
     normalize=normalize_cutoff,
-    parse=normalize_cutoff,
+    parse=parse_cutoff,
     format=format_cutoff,
     describe=lambda cutoff: f"{format_cutoff(cutoff)} eV",
     to_state=float,

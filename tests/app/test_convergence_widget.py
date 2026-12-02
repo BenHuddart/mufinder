@@ -2543,6 +2543,23 @@ def test_a_legacy_override_saved_with_extra_digits_reopens_with_it(qapp) -> None
     assert _run_cycles(widget, 360.0) == 120
 
 
+def test_two_saved_cutoffs_alike_to_twelve_figures_reopen_as_one_row(qapp) -> None:
+    # As for a cutoff saved twice, the later saved row's parameters are kept.
+    widget = CutoffConvergenceWidget()
+    widget.set_form_state(
+        {
+            "cutoff_energies": [360.0, 360.00000000000006],
+            "cutoff_parameter_rows": [
+                {"cutoff": cutoff, "params": {**widget._default_params, "max_scf_cycles": cycles}}
+                for cutoff, cycles in ((360.0, 77), (360.00000000000006, 55))
+            ],
+        }
+    )
+
+    assert widget._table.rowCount() == 1
+    assert _run_cycles(widget, 360.0) == 55
+
+
 @pytest.mark.parametrize(
     ("widget_type", "keys", "one", "several"),
     [

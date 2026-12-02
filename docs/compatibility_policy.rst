@@ -68,20 +68,23 @@ Compatibility ledger
        as before.
      - Read and dropped; nothing to migrate. Keep the reader ignoring unknown
        ``range`` keys while projects saved with the flag may be loaded.
-   * - A sweep cutoff saved with more than twelve significant figures
-     - ``mufinder.app.convergence_types`` (``normalize_cutoff``, the cutoff
-       sweep's key codec); ``cutoff_energies``,
+   * - A sweep row's cutoff saved with more than twelve significant figures
+     - ``mufinder.app.sweep_convergence_widget`` (``_restore_rows``) and
+       ``mufinder.app.convergence_widget`` (legacy ``overrides``), through
+       ``SweepKeyCodec.coerce_shown``; ``cutoff_energies``,
        ``cutoff_parameter_rows[].cutoff`` and legacy ``overrides[].cutoffs`` in
-       ``ui_state["convergence_form"]`` and its ``sweep_forms``, and a cutoff
-       sweep definition's ``sweep_values``
-     - A cutoff is keyed, shown and saved to twelve significant figures, the
-       figures its CASTEP input, job name and ``job_ids_by_cutoff`` key write.
-       A saved cutoff with more (such as ``360.00000000000006``) reads as that
-       cutoff (``360``), so its row reopens with its parameters and with the
-       job its definition's ``job_ids_by_cutoff`` binds to it; the saved value is left as it is until the form or definition is next
-       saved. A cutoff saved with up to twelve figures reads unchanged.
-     - Read normalisation; nothing to migrate. Keep while projects saved with
-       such a cutoff may be loaded.
+       ``ui_state["convergence_form"]`` and its ``sweep_forms``
+     - A row's cutoff is shown, keyed and saved to twelve significant figures,
+       the figures its CASTEP input and job name write. A row saved with more
+       (such as ``360.00000000000006``) reads as the cutoff its row shows
+       (``360``), so it reopens with its parameters; of two saved rows alike to
+       those figures, the later one's parameters are kept, as for a cutoff
+       saved twice. A cutoff saved with up to twelve figures reads unchanged.
+       Job definitions, their ``sweep_values`` and ``job_ids_by_cutoff`` keys
+       are read as saved.
+     - Read normalisation; the saved value is rewritten only when the form is
+       next saved. Keep while projects saved with such a cutoff may be
+       loaded.
    * - ``convergence_sweeps``
      - Project ``ui_state``; ``mufinder.services.convergence_sweeps``
        (``settle_convergence_sweeps``, run by ``ProjectService.load_project``;

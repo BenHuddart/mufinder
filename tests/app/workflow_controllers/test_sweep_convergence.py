@@ -21,6 +21,7 @@ import mufinder.app.main_window as main_window_module
 from mufinder.app.convergence_widget import CutoffRangeDialog
 from mufinder.app.kpoint_convergence_widget import KPointSpacingDialog
 from mufinder.app.main_window import MainWindow
+from mufinder.app.param_dialog import ParameterDialog
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from mufinder.persistence.codec import to_jsonable
@@ -1035,14 +1036,19 @@ def test_a_cutoff_typed_with_many_figures_keeps_its_job_and_parameters_through_a
     jobs = finish_sweep(
         window, page, keys=(300.0, run), row_parameters={run: {"max_scf_cycles": 77}}
     )
-    # An unrun row configured, then edited in place to a cutoff with many figures.
+    # An unrun row edited in place to a cutoff with many figures, then configured.
     view = page.view
+    other_xc = "PBE" if view._default_params["xc_functional"] != "PBE" else "LDA"
     _add(page, monkeypatch, 600.0)
-    view._set_parameter_values(
-        600.0, {**view._default_params, "max_scf_cycles": 55}, {"max_scf_cycles"}
-    )
     (row,) = view._rows_for_keys((600.0,))
     view._table.item(row, view._KEY_COLUMN).setText("600.123456789")
+
+    def _accept(dialog) -> int:
+        dialog._rows["xc_functional"].editor.set_value(other_xc)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _accept)
+    _button(page, row, view._CONFIGURE_COLUMN).click()
 
     reopen_saved(window, window._document)
 
@@ -1052,6 +1058,9 @@ def test_a_cutoff_typed_with_many_figures_keeps_its_job_and_parameters_through_a
     assert keys == ["300", "500.123456789", "600.123456789"]
     _assert_finished_rows_kept(page, jobs, keys=(300.0, run))
     assert _ran_with(page, run)["max_scf_cycles"] == 77
-    assert view._table.cellWidget(2, view._CONFIGURE_COLUMN).text() == "Configured…"
+    assert _button(page, 2, view._CONFIGURE_COLUMN).text() == "Configured…"
     assert _row_texts(page)[600.123456789] == ("ready", "", "")
-    assert view._effective_params_for_key(600.123456789)["max_scf_cycles"] == 55
+    config = view.build_config()
+    assert config is not None
+    assert sweep_point_params(config, 600.123456789)["xc_functional"] == other_xc
+    assert sweep_point_params(config, run)["max_scf_cycles"] == 77
