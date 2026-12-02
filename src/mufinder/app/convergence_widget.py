@@ -234,11 +234,6 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
 
     # -- Cutoff-only behaviour ---------------------------------------------------
 
-    def _dialog_subject(self, keys: tuple[Any, ...]) -> str:
-        if len(keys) == 1:
-            return f"Parameters: {self._CODEC.describe(keys[0])}"
-        return self._DIALOG_SUBJECT
-
     def _is_default_parameter_set(self, values: Mapping[str, Any]) -> bool:
         # A task-only mapping is what the legacy-restore path used to write for
         # a default row; the parameter dialog cannot produce one. Reading it

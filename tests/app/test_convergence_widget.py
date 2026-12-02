@@ -23,7 +23,12 @@ from PySide6.QtWidgets import (
 import mufinder.app.convergence_widget as convergence_widget_module
 import mufinder.app.sweep_convergence_widget as sweep_widget_module
 from mufinder.app import selection_snapshot
-from tests.support.qt import answer_next_message_box, open_and_take_focus, select_table_rows
+from tests.support.qt import (
+    answer_next_message_box,
+    click_button,
+    open_and_take_focus,
+    select_table_rows,
+)
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -655,7 +660,7 @@ def test_convergence_widget_queued_cutoff_parameter_dialog_is_read_only(
 
     widget._open_parameter_dialog((300.0,))
 
-    assert observed == {"read_only": True, "title": "Inspect Parameters: 300 eV"}
+    assert observed == {"read_only": True, "title": "Inspect Cutoff Parameters"}
     assert widget._parameter_values[300.0]["max_scf_cycles"] == 50
     configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
     assert isinstance(configure_button, QPushButton)
@@ -686,7 +691,7 @@ def test_convergence_widget_cancelled_cutoff_parameters_are_editable(
 
     widget._open_parameter_dialog((300.0,))
 
-    assert observed == {"read_only": False, "title": "Configure Parameters: 300 eV"}
+    assert observed == {"read_only": False, "title": "Configure Cutoff Parameters"}
     assert widget._parameter_values[300.0]["max_scf_cycles"] == 99
 
 
@@ -1733,6 +1738,41 @@ def test_sweep_row_configure_opens_its_row_only(
         key_at_row=lambda row: widget._key_at_row(row, strict=False),
     )
     widget.close()
+
+
+@pytest.mark.parametrize(
+    ("widget_type", "keys", "subject"),
+    [
+        (CutoffConvergenceWidget, (300.0, 360.0, 420.0), "Cutoff Parameters"),
+        (KPointConvergenceWidget, ((2, 2, 2), (3, 3, 3), (4, 4, 4)), "K-Point Parameters"),
+    ],
+)
+def test_row_and_selection_dialogs_share_the_page_title(
+    qapp, widget_type, keys, subject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One row or several, Configure or Inspect: the title names the page, never a row.
+    widget = widget_type()
+    for key in keys:
+        widget._add_row(key)
+    widget.set_runtime_states({keys[2]: SweepPointRunState(status="running")})
+    titles: list[str] = []
+
+    def _record_title(dialog: ParameterDialog) -> int:
+        titles.append(dialog.windowTitle())
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(ParameterDialog, "exec", _record_title)
+    widget.show()
+
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+    click_button(widget._table.cellWidget(2, widget._CONFIGURE_COLUMN))
+    select_table_rows(widget._table, [0, 1])
+    click_button(widget._batch_configure_button)
+    select_table_rows(widget._table, [1, 2])
+    click_button(widget._batch_configure_button)
+    widget.close()
+
+    assert titles == [f"{verb} {subject}" for verb in ("Configure", "Inspect") * 2]
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])

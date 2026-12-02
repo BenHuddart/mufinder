@@ -464,6 +464,12 @@ Parameter dialogs
 
    The ``Configure…`` dialog of the 500 eV row.
 
+A row's ``Configure…``, ``Configure Selected Parameters…`` and the right-click
+``Configure…`` open the same dialog, titled ``Configure Cutoff Parameters`` on
+the cutoff page and ``Configure K-Point Parameters`` on the k-point page, for
+one row or several. When any row it opens is locked, the dialog is read-only and
+titled ``Inspect Cutoff Parameters`` / ``Inspect K-Point Parameters``.
+
 The row dialog follows the shared workflow layout, with the swept keyword
 shown as ``Variable (set by sweep)``. ``+ Add Parameter`` adds any other
 catalogued keyword. When several rows are configured together, a parameter
