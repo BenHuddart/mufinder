@@ -6,8 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PySide6.QtWidgets import QPushButton
 
 import mufinder.app.main_window as main_window_module
+from mufinder.app import workflow_table_utils
 from mufinder.app.convergence_adapter import convergence_job_name
 from mufinder.app.convergence_types import ConvergenceConfig
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
@@ -16,8 +18,11 @@ from mufinder.services.convergence_defaults import (
     CONVERGENCE_OVERVIEW_SNAPSHOTS_KEY,
     KPOINT_EXAMINER_STATE_KEY,
 )
+from mufinder.science.kpoint_grids import format_kpoint_grid
 from mufinder.services.project_service import ProjectService
-from tests.support.main_window import select_route
+from tests.support.main_window import fake_local_submission, select_route
+from tests.support.qt import select_table_rows
+from tests.support.structures import host_structure
 
 
 def test_kpoint_convergence_configured_registers_snapshot(main_window, tmp_path: Path) -> None:
@@ -467,3 +472,94 @@ def test_main_window_adopted_kpoint_grid_refreshes_the_window(main_window, tmp_p
     assert "2x2x2" in window.statusBar().currentMessage()
     assert window._main_stack.currentWidget() is window._kpoint_convergence_view
     window.close()
+
+
+def _saved_kpoint_project(
+    tmp_path: Path,
+    name: str,
+    *,
+    cutoff: float | None = None,
+    grids: tuple[tuple[int, int, int], ...] = ((2, 2, 2),),
+) -> Path:
+    """A saved project whose K-Point page lists ``grids``, none configured or run.
+
+    With ``cutoff``, the project has that default cutoff.
+    """
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / f"{name}.mufinder", name)
+    host = host_structure(species=("Si",), positions=((0.0, 0.0, 0.0),))
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    if cutoff is not None:
+        service.set_recommended_cutoff(doc, cutoff, method="manual", cell_id=str(host.id))
+    doc.ui_state["kpoint_convergence_form"] = {
+        "name_prefix": "Sweep 1",
+        "kpoint_grids": [list(grid) for grid in grids],
+    }
+    service.save_project(doc)
+    return doc.project_root
+
+
+def _run_grid(window, grid: tuple[int, int, int], monkeypatch) -> str:
+    """Run the row of ``grid`` with Run Selected Locally and return its ``.param``."""
+
+    submitted = fake_local_submission(window, monkeypatch)
+    assert window.show_page("convergence_kpoint")
+    view = window._kpoint_convergence_view
+    table = view._table
+    (row,) = [
+        row
+        for row in range(table.rowCount())
+        if table.item(row, view._KEY_COLUMN).text() == format_kpoint_grid(grid)
+    ]
+    select_table_rows(table, [row])
+    (run,) = [
+        button
+        for button in view.findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT
+    ]
+    run.click()
+    ((job,),) = submitted
+    assert job.label.endswith(f"kgrid_{grid[0]}x{grid[1]}x{grid[2]}"), job.label
+    folder = window._job_output_directory(job)
+    assert folder is not None
+    return (folder / f"{job.label}.param").read_text()
+
+
+def test_clearing_the_project_cutoff_gives_unconfigured_kpoint_rows_basis_precision_again(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    assert window.open_project(
+        _saved_kpoint_project(tmp_path, "KPointBasis", grids=((2, 2, 2), (3, 3, 3)))
+    )
+    strip = window._kpoint_convergence_view.project_defaults_strip
+
+    # As when a cutoff is typed into, then cleared from, the page's Project Defaults.
+    strip.cutoff_energy_change_requested.emit(500.0)
+    with_cutoff = _run_grid(window, (2, 2, 2), monkeypatch)
+    strip.cutoff_energy_change_requested.emit(None)
+    assert window._document.project.recommended_cutoff_energy is None
+    cleared = _run_grid(window, (3, 3, 3), monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 500 eV" in with_cutoff
+    assert "BASIS_PRECISION" not in with_cutoff
+    assert "BASIS_PRECISION : FINE" in cleared
+    assert "CUT_OFF_ENERGY" not in cleared
+
+
+def test_opening_a_project_without_a_cutoff_gives_kpoint_rows_basis_precision_again(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    assert window.open_project(_saved_kpoint_project(tmp_path, "WithCutoff", cutoff=500.0))
+    with_cutoff = _run_grid(window, (2, 2, 2), monkeypatch)
+
+    assert window.open_project(_saved_kpoint_project(tmp_path, "WithoutCutoff"))
+    without_cutoff = _run_grid(window, (2, 2, 2), monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 500 eV" in with_cutoff
+    assert "BASIS_PRECISION" not in with_cutoff
+    assert "BASIS_PRECISION : FINE" in without_cutoff
+    assert "CUT_OFF_ENERGY" not in without_cutoff

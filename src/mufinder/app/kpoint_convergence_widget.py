@@ -257,6 +257,9 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        # The rows' defaults before any project state is pushed in, so a default
+        # a project cutoff displaced comes back when the cutoff goes.
+        self._page_default_params = dict(self._default_params)
         # The lattice of the cell the sweep on show runs on: the grids are
         # generated for it.
         self._current_lattice: list[list[float]] | None = None
@@ -311,8 +314,15 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
     # -- Project state pushed in -------------------------------------------------
 
     def set_cutoff_default(self, cutoff_energy: float | None) -> None:
+        """Make the project default cutoff the basis of rows without their own values.
+
+        ``None`` (no project cutoff) gives those rows the page's Basis Precision
+        default again, which the cutoff had displaced.
+        """
+
         if cutoff_energy is None:
             self._default_params.pop("cut_off_energy", None)
+            self._restore_shared_default_conflicts("cut_off_energy")
         else:
             self._default_params["cut_off_energy"] = ValueWithUnit(float(cutoff_energy), "eV")
             self._drop_shared_default_conflicts("cut_off_energy")
@@ -333,6 +343,22 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
             return
         for conflict in spec.mutually_exclusive_with:
             self._default_params.pop(conflict, None)
+
+    def _restore_shared_default_conflicts(self, cleared_name: str) -> None:
+        """Give back the page defaults :meth:`_drop_shared_default_conflicts` dropped.
+
+        Once ``cleared_name`` no longer has a shared default, each default that
+        is mutually exclusive with it returns to the page's own value (e.g. the
+        ``basis_precision`` schema default once the project cutoff is cleared),
+        so unconfigured rows still write a basis.
+        """
+
+        spec = self._specs_by_name.get(cleared_name)
+        if spec is None:
+            return
+        for conflict in spec.mutually_exclusive_with:
+            if conflict in self._page_default_params:
+                self._default_params[conflict] = self._page_default_params[conflict]
 
     def set_generation_context(self, *, lattice_vectors: list[list[float]] | None) -> None:
         """Generate grids for the lattice of the sweep on show's cell; ``None`` when there is none."""
