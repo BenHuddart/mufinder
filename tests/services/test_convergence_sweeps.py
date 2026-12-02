@@ -34,11 +34,13 @@ from mufinder.services.convergence_sweeps import (
     sweep_name_problem,
     sweep_names,
     unique_sweep_name,
+    update_convergence_sweep,
     convergence_sweep_ids,
     cutoff_job_by_label,
     kpoint_job_by_label,
     settle_convergence_sweeps,
 )
+from mufinder.services.definition_mappings import REMOVED_SWEEP_KEYS
 from mufinder.services.project_service import (
     ProjectDocument,
     ProjectService,
@@ -1056,6 +1058,76 @@ def test_duplicate_names_in_a_kept_list_are_numbered_the_sweep_on_show_keeping_i
     loaded = _open(project, renamed={other.id: "Sweep 2"})
 
     assert _sweeps(loaded, CUTOFF) == [other.id, shown.id]
+
+
+@pytest.mark.parametrize("stage", [CUTOFF, KPOINT])
+@pytest.mark.parametrize("same_prefix", [True, False], ids=["same-prefix", "other-prefix"])
+def test_a_removed_value_never_gains_a_carried_binding_while_other_values_still_do(
+    project: _Project, stage: WorkflowStage, same_prefix: bool
+) -> None:
+    first, second = (300.0, 400.0) if stage == CUTOFF else ((2, 2, 2), (3, 3, 3))
+    older_prefix = "sweep" if same_prefix else "earlier"
+    job_first = project.job(stage, _job_label(older_prefix, first))
+    job_second = project.job(stage, _job_label(older_prefix, second))
+    project.sweep(
+        stage,
+        [first, second],
+        prefix=older_prefix,
+        jobs={first: job_first, second: job_second},
+    )
+    shown = project.sweep(stage, [first, second], prefix="sweep")
+    shown.parameters[REMOVED_SWEEP_KEYS] = [_mapping_key(first)]
+    project.document.ui_state[CONVERGENCE_SWEEPS_KEY] = {stage.value: [str(shown.id)]}
+
+    loaded = _open(project, carried={shown.id: {_mapping_key(second): job_second}})
+
+    assert _sweeps(loaded, stage) == [shown.id]
+    assert _page(loaded, stage) == {_mapping_key(second): job_second.id}
+    assert loaded.calculations[shown.id].parameters[REMOVED_SWEEP_KEYS] == [_mapping_key(first)]
+
+
+@pytest.mark.parametrize(
+    ("stage", "value", "raw_removed"),
+    [
+        (CUTOFF, 300.0, ["300.0", None, 123, True, "bad", "nan", "inf"]),
+        (KPOINT, (2, 2, 2), [" 2x2x2 ", None, [2, 2, 2], "bad", "0x2x2"]),
+    ],
+    ids=["cutoff", "kpoint"],
+)
+def test_non_canonical_and_malformed_removed_sweep_keys_are_handled_safely(
+    project: _Project, stage: WorkflowStage, value: Any, raw_removed: list[object]
+) -> None:
+    job = project.job(stage, _job_label("sweep", value))
+    project.sweep(stage, [value], prefix="sweep", jobs={value: job})
+    shown = project.sweep(stage, [value], prefix="sweep")
+    shown.parameters[REMOVED_SWEEP_KEYS] = raw_removed
+    project.document.ui_state[CONVERGENCE_SWEEPS_KEY] = {stage.value: [str(shown.id)]}
+
+    loaded = _open(project)
+
+    assert _page(loaded, stage) == {}
+
+
+def test_updating_and_renaming_a_sweep_keeps_its_removed_sweep_keys(project: _Project) -> None:
+    supercell = host_structure(label="2x2x2 supercell", lattice=10.0, origin="supercell")
+    project.service.add_structure(project.document, supercell)
+    sweep = project.sweep(CUTOFF, [400.0], prefix="sweep")
+    sweep.parameters[REMOVED_SWEEP_KEYS] = ["300"]
+
+    update_convergence_sweep(
+        project.document,
+        sweep,
+        configuration={**sweep.parameters["configuration"], "sweep_values": [300.0, 400.0]},
+        cell=(
+            supercell.id,
+            project.document.project_root / "files" / "convergence_cutoff",
+            "saved_supercell",
+            None,
+        ),
+    )
+    rename_convergence_sweep(sweep, "Renamed")
+
+    assert sweep.parameters[REMOVED_SWEEP_KEYS] == ["300"]
 
 
 _CUTOFF_ROW = {

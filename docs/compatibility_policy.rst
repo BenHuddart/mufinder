@@ -162,11 +162,27 @@ Compatibility ledger
        save writes them. No binding is removed or replaced, so a row the sweep
        binds keeps its own job even where an older build showed a higher-ranked
        one from an equivalent definition; that job stays bound in its older
-       definition, which is listed when the job is completed or in flight. When
-       the stored list names the sweep on show, its other sweeps are sweeps of
-       their own and lend no binding. Running it again adds nothing.
+       definition, which is listed when the job is completed or in flight. A
+       value recorded in ``removed_sweep_keys`` on the sweep never gains a
+       carried binding. When the stored list names the sweep on show, its other
+       sweeps are sweeps of their own and lend no binding. Running it again adds
+       nothing.
      - Read-side repair, idempotent. Keep while projects saved by builds that
        copied bindings may be loaded.
+   * - ``removed_sweep_keys``
+     - ``parameters`` of a cutoff or k-point convergence definition;
+       ``REMOVED_SWEEP_KEYS`` in ``mufinder.services.definition_mappings``
+       (written by ``remove_cutoff_from_definition`` and
+       ``remove_grid_keys_from_definition``; read by
+       ``settle_convergence_sweeps`` in ``mufinder.services.convergence_sweeps``)
+     - List of canonical mapping key strings (``"300"``, ``"2x2x2"``) of values
+       removed from a mapped sweep definition. Loading never carries an older
+       definition's job binding onto any key listed here, so a value removed
+       from a sweep and added back stays a new row after saving and reopening.
+       Additive and absent until a value is removed; projects without the key
+       load as an empty list, and older builds ignore the key.
+     - Current project data, not deprecated. Keep while the load-time binding
+       carry-over remains.
    * - ``name_prefix`` and ``sweep_forms`` of a convergence page's form state
      - ``ui_state["convergence_form"]`` and ``ui_state["kpoint_convergence_form"]``;
        ``mufinder.app.sweep_convergence_widget`` (``collect_state``,

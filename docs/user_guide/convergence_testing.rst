@@ -346,9 +346,10 @@ When two sweeps on the page both show one job, removing its row from one sweep
 leaves the job to the other: the row goes, but the job, its records and its
 files stay, nothing is cancelled and no file question is asked for it. The
 confirmation and the status bar say how many jobs another sweep also shows
-stay. A value added to the sweep again runs in a job and folder of its own. A
-job that only a sweep no tab shows holds is removed with the row, as any other
-job is.
+stay. A value added to the sweep again stays a new ``ready`` row, including
+after saving and reopening the project, and runs in a job and folder of its
+own. A job that only a sweep no tab shows holds is removed with the row, as any
+other job is.
 
 Several sweeps on a page
 ~~~~~~~~~~~~~~~~~~~~~~~~

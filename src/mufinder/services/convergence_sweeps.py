@@ -42,6 +42,7 @@ from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.persistence.codec import to_jsonable
 from mufinder.domain.models import CalculationDefinition, Job
 from mufinder.services.definition_mappings import (
+    REMOVED_SWEEP_KEYS,
     convergence_mapping_job_priority,
     sweep_definition_context_matches,
     sync_equivalent_mappings,
@@ -451,9 +452,10 @@ def settle_convergence_sweeps(document: ProjectDocument) -> set[UUID]:
       page used to copy in from equivalent definitions on every read: the same
       cell, output folder and row parameters, the same job-name prefix first,
       then any prefix into a row with no job. Only a row the definition does not
-      bind at all gains one, and only a binding to a job the project holds; no
-      binding is removed or replaced, and a definition written before job
-      mappings gains none. When the stored list names the sweep on show, its
+      bind at all — and whose key is not recorded in ``removed_sweep_keys`` as
+      removed by the user — gains one, and only a binding to a job the project
+      holds; no binding is removed or replaced, and a definition written before
+      job mappings gains none. When the stored list names the sweep on show, its
       other sweeps are not copied from.
     - A stored list keeps its order. Ids that name no definition of the stage, and
       repeats, are dropped. When what is left names the sweep on show it is kept.
@@ -623,6 +625,23 @@ def _parameters(definition: CalculationDefinition) -> Mapping[str, object]:
     return parameters if isinstance(parameters, dict) else {}
 
 
+def _removed_keys(sweep_stage: _SweepStage, definition: CalculationDefinition) -> set[str]:
+    """Return the canonical mapping keys recorded as removed from ``definition``."""
+
+    raw = _parameters(definition).get(REMOVED_SWEEP_KEYS)
+    if not isinstance(raw, list):
+        return set()
+    keys: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        parsed = sweep_stage.parse_mapping_key(item)
+        if parsed is None or (isinstance(parsed, float) and not math.isfinite(parsed)):
+            continue
+        keys.add(sweep_stage.mapping_key(parsed))
+    return keys
+
+
 def _carried_bindings(
     document: ProjectDocument,
     sweep_stage: _SweepStage,
@@ -635,12 +654,15 @@ def _carried_bindings(
     ones on every read, in two passes: the same job-name prefix first, then any
     prefix into rows with no job. The same copy is made on a copy of ``shown``,
     with the shared mapping copy, and of what it binds only the rows ``shown`` has
-    no binding for at all are returned: nothing it binds is replaced.
+    no binding for at all — and has not recorded as removed in
+    :data:`~mufinder.services.definition_mappings.REMOVED_SWEEP_KEYS` — are
+    returned: nothing it binds is replaced and no removed value is re-bound.
     """
 
     own = _parameters(shown).get(sweep_stage.mapping_name)
     if not isinstance(own, dict) or not isinstance(_parameters(shown).get("configuration"), dict):
         return {}
+    removed = _removed_keys(sweep_stage, shown)
     target = copy.deepcopy(shown)
     sources = [
         target if definition.id == shown.id else definition
@@ -676,19 +698,20 @@ def _carried_bindings(
             **extra,  # type: ignore[arg-type]
         )
 
-    sync(same_prefix)
+    sync(same_prefix, accept_job=lambda key, _job: key not in removed)
     bound = {
         key
         for key in target.parameters.get(sweep_stage.mapping_name, {})
         if job_for_mapping_key(document, target, key, mapping_name=sweep_stage.mapping_name)
         is not None
     }
-    sync(signatures, accept_job=lambda key, _job: key not in bound)
+    sync(signatures, accept_job=lambda key, _job: key not in bound and key not in removed)
     copied = target.parameters.get(sweep_stage.mapping_name, {})
     return {
         key: job_id
         for key, job_id in copied.items()
         if key not in own
+        and key not in removed
         and job_for_mapping_key(document, target, key, mapping_name=sweep_stage.mapping_name)
         is not None
     }

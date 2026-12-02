@@ -38,7 +38,7 @@ from mufinder.services.job_file_cleanup import JobFileCleanup
 from tests.support.controllers import accept_submission
 from tests.support.convergence_sweeps import SweepPage, click_remove, finish_sweep, sweep_page
 from tests.support.jobs import set_job_state
-from tests.support.main_window import open_project_with_host
+from tests.support.main_window import fake_local_submission, open_project_with_host
 from tests.support.qt import (
     answer_next_message_box,
     open_and_take_focus,
@@ -1129,6 +1129,175 @@ def test_a_value_added_again_never_writes_into_the_folder_of_the_job_it_left(
     assert new_job.id != jobs[first].id
     assert new_job.label != jobs[first].label
     assert (folder / f"{jobs[first].label}.castep").read_text(encoding="utf-8") == "done"
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_removed_value_added_back_stays_ready_after_cancelled_run_and_reopen(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Reopening a project never carries an older unlisted definition's job onto a removed value."""
+
+    window = main_window
+    page, jobs, shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    controller = page.controller
+    first, second, third = page.finished
+    document = window._document
+    # An older definition no tab lists binds the same shared job in the same context.
+    older = replace(
+        shown,
+        id=uuid4(),
+        created_at=shown.created_at - timedelta(days=1),
+        parameters=copy.deepcopy(shown.parameters),
+    )
+    document.calculations[older.id] = older
+    _job_folder(window, page, jobs[first])
+
+    # 1. Remove the row from the sweep on show: the shared job stays (the other tab shows it).
+    click_remove(page, first)
+    assert jobs[first].id in document.jobs
+
+    # 2. Add the same value to the sweep again: the row reads ready.
+    monkeypatch.setattr(page.view, "prompt_new_key", lambda: first)
+    page.view._add_button.click()
+    assert controller.build_states()[first].status == "ready"
+    assert controller.build_states()[first].job_id is None
+
+    # 3. Press Run and cancel the submission dialog (stores the sweep config with the re-added row).
+    submitted = fake_local_submission(window, monkeypatch, accept=False)
+    (row,) = page.view._rows_for_keys((first,))
+    page.view._table.clearSelection()
+    page.view._table.selectRow(row)
+    page.view._run_local_button.click()
+    assert submitted == []
+    assert first in [
+        controller.key_codec.coerce(raw)
+        for raw in shown.parameters["configuration"]["sweep_values"]
+    ]
+    assert controller.mapping_key(first) not in shown.parameters[controller.mapping_name]
+
+    # 4. Save, close and reopen the project: the re-added row stays ready, with no old job.
+    window._save_project()
+    reopened = MainWindow()
+    try:
+        assert reopened.open_project(document.project_root)
+        reopened_page = sweep_page(reopened, kind)
+        reopened_states = reopened_page.controller.build_states()
+        assert reopened_states[first].status == "ready"
+        assert reopened_states[first].job_id is None
+        assert reopened_states[second].job_id == jobs[second].id
+        assert reopened_states[third].job_id == jobs[third].id
+        saved_shown = reopened._document.calculations[shown.id]
+        assert (
+            reopened_page.controller.mapping_key(first)
+            not in saved_shown.parameters[reopened_page.controller.mapping_name]
+        )
+        # The other listed sweep still shows the shared job.
+        reopened_page.controller.show_sweep(other.id)
+        assert reopened_page.controller.build_states()[first].job_id == jobs[first].id
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_removed_value_added_back_never_picks_up_an_earlier_unlisted_job_on_reopen(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Even without a second tab, an unlisted older definition's own job is never carried over."""
+
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    controller = page.controller
+    first, second, third = page.finished
+    document = window._document
+    shown = controller.active_definition()
+    earlier_job = window._project_service.add_job(
+        document,
+        label=f"{jobs[first].label}_earlier",
+        workflow_stage=controller.stage,
+        calc_type=controller.job_calc_type,
+    )
+    earlier_job.status = JobStatus.COMPLETED
+    older = replace(
+        shown,
+        id=uuid4(),
+        created_at=shown.created_at - timedelta(days=1),
+        parameters=copy.deepcopy(shown.parameters),
+    )
+    older.parameters[controller.mapping_name][controller.mapping_key(first)] = str(earlier_job.id)
+    document.calculations[older.id] = older
+
+    click_remove(page, first)
+    assert jobs[first].id not in document.jobs
+    assert earlier_job.id in document.jobs
+
+    monkeypatch.setattr(page.view, "prompt_new_key", lambda: first)
+    page.view._add_button.click()
+    submitted = fake_local_submission(window, monkeypatch, accept=False)
+    (row,) = page.view._rows_for_keys((first,))
+    page.view._table.clearSelection()
+    page.view._table.selectRow(row)
+    page.view._run_local_button.click()
+    assert submitted == []
+
+    window._save_project()
+    reopened = MainWindow()
+    try:
+        assert reopened.open_project(document.project_root)
+        reopened_page = sweep_page(reopened, kind)
+        reopened_states = reopened_page.controller.build_states()
+        assert reopened_states[first].status == "ready"
+        assert reopened_states[first].job_id is None
+        assert reopened_states[second].job_id == jobs[second].id
+        assert reopened_states[third].job_id == jobs[third].id
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_removed_value_submitted_again_reopens_with_its_new_job(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Submitting a newly re-added value binds its own job and keeps it on reopen."""
+
+    window = main_window
+    page, jobs, shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    first = page.finished[0]
+    document = window._document
+    older = replace(
+        shown,
+        id=uuid4(),
+        created_at=shown.created_at - timedelta(days=1),
+        parameters=copy.deepcopy(shown.parameters),
+    )
+    document.calculations[older.id] = older
+    _job_folder(window, page, jobs[first])
+
+    click_remove(page, first)
+    monkeypatch.setattr(page.view, "prompt_new_key", lambda: first)
+    page.view._add_button.click()
+    (row,) = page.view._rows_for_keys((first,))
+    page.view._table.clearSelection()
+    page.view._table.selectRow(row)
+    given: list[Job] = []
+    monkeypatch.setattr(
+        window._jobs,
+        "submit_jobs_locally",
+        lambda run, **kwargs: given.extend(run) or accept_submission(run, kwargs),
+    )
+    page.view._run_local_button.click()
+    (new_job,) = given
+    assert new_job.id != jobs[first].id
+
+    window._save_project()
+    reopened = MainWindow()
+    try:
+        assert reopened.open_project(document.project_root)
+        reopened_page = sweep_page(reopened, kind)
+        assert reopened_page.controller.build_states()[first].job_id == new_job.id
+        reopened_page.controller.show_sweep(other.id)
+        assert reopened_page.controller.build_states()[first].job_id == jobs[first].id
+    finally:
+        reopened.close()
 
 
 # -- Several rows: every question first ---------------------------------------------
