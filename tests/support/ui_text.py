@@ -7,8 +7,13 @@ import re
 #: Words that keep their capitals in a title: proper nouns, and the page names
 #: ``docs/ui_text.rst`` lists, which a title may use to name the page. Acronyms
 #: (``UEP``, ``CASTEP``) and single capitals (``K-point``) pass without a listing.
+#: The other pages are left out on purpose: the navigator's ``Muon Sites`` and
+#: ``K-Point Grid`` would let ``Export Muon Sites CIF`` and ``Add K-Point Grid``
+#: pass, where the words name things, not pages. A title that names one of those
+#: pages adds it here.
 TITLE_PROPER_NOUNS = (
     "MuFinder",
+    "Qt",
     "Hubbard",
     "Gaussian",
     "Magnetic Fields",

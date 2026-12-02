@@ -1766,11 +1766,11 @@ def test_sweep_row_configure_opens_its_row_only(
         ),
     ],
 )
-def test_row_and_selection_dialogs_share_the_page_title(
+def test_row_and_selection_dialogs_share_one_title(
     qapp, widget_type, state, running, table_name, subject, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # One row or several, from its button, Configure Selected or the row menu,
-    # Configure or Inspect: the title names the page, never a row.
+    # Configure or Inspect: the title names the parameters (cutoff or K-point), never a row.
     widget = widget_type()
     widget.set_form_state(state)
     table = next(t for t in widget.findChildren(QTableWidget) if t.accessibleName() == table_name)
