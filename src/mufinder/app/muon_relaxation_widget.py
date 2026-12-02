@@ -322,13 +322,9 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         prefix = "muonium" if charge_state == MUONIUM_CHARGE_STATE else "positivemuon"
         return f"{prefix}:{label}"
 
-    def _submission_key_at_row(self, row: int, *, table: QTableWidget | None = None) -> str:
-        return self._runtime_key(
-            self._label_at_row(row, table=table),
-            self._charge_state_at_row(row, table=table),
-        )
-
     def _key_for_label(self, label: str, *, table: QTableWidget) -> str:
+        """Qualify ``label`` with ``table``'s charge state: each tab holds one charge state."""
+
         charge_state = next(
             (state for state, shown in self._tables_by_charge_state.items() if shown is table),
             POSITIVE_MUON_CHARGE_STATE,

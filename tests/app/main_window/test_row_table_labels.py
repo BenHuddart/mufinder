@@ -81,7 +81,10 @@ def test_a_new_or_renamed_row_cannot_take_a_label_an_existing_job_holds(
     if reopened:
         # The binding is in the saved definitions, so it holds the label on reopening.
         window._project_service.save_project(window._document)
-        assert window._open_project_from_path(scene.document.project_root)
+        # Opening records the project in Open Recent and the remembered folder.
+        monkeypatch.setattr(window._recent_projects, "record", lambda _path: None)
+        monkeypatch.setattr(window._file_dialogs, "remember", lambda *_args: None)
+        assert window.open_project(scene.document.project_root)
         put_table_on_show(window, scene.entry)
         assert labels() == ["renamed"]
         assert bindings() == held_keys

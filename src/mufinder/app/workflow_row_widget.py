@@ -428,10 +428,11 @@ class RowTableWidget(QWidget):
     def _submission_key_at_row(self, row: int, *, table: QTableWidget | None = None) -> str:
         """Return the key the row's job is submitted and tracked under."""
 
-        return self._label_at_row(row, table=table)
+        target = table or self._table
+        return self._key_for_label(self._label_at_row(row, table=target), table=target)
 
     def _key_for_label(self, label: str, *, table: QTableWidget) -> str:
-        """Return the key a row of ``table`` labelled ``label`` would be tracked under."""
+        """Return the key a row of ``table`` labelled ``label`` is tracked under: the label."""
 
         del table
         return label
