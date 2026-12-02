@@ -685,7 +685,8 @@ def _removal_page(tmp_path: Path, *, file_answer: str | None = "delete", save: b
     """Rows ``row_1`` (completed) and ``row_2`` (running), each with a job folder holding files.
 
     Returns ``(controller, view, window, document, root, jobs, persisted, refreshes)``;
-    ``refreshes`` records the Generation page's and the Journal's refreshes.
+    ``refreshes`` records the Generation page's and the Journal's refreshes (a removal
+    rebuilds Generation; the Journal's cards come from provenance, which stays).
     """
 
     service = ProjectService()
@@ -741,11 +742,9 @@ def test_a_removed_uep_row_asks_about_its_files_and_takes_its_job(tmp_path: Path
 
     controller.remove_keys(["row_1"])
 
-    assert [question["title"] for question in window.file_questions] == [
-        "Remove source job with files"
-    ]
-    assert window.file_questions[0]["text"] == "Source job row_1 has associated files in uep_row_1."
-    assert window.file_questions[0]["keep_text"] == "or 'Cancel' to keep the source job entry."
+    assert [question["title"] for question in window.file_questions] == ["Remove row with files"]
+    assert window.file_questions[0]["text"] == "Row row_1 has associated files in uep_row_1."
+    assert window.file_questions[0]["keep_text"] == "or 'Cancel' to keep the row entry."
     assert window.cancelled == []
     assert jobs["row_1"].id not in document.jobs
     assert not (root / "uep_row_1").exists()
@@ -754,8 +753,8 @@ def test_a_removed_uep_row_asks_about_its_files_and_takes_its_job(tmp_path: Path
     assert window.cleanup_reports == ["Removed 1 UEP source job"]
     assert window.window_refreshes == ["jobs_table"]
     assert persisted == ["UEP rows were removed, but autosave failed."]
-    # The Journal and the Generation page list the searches of the jobs that are left.
-    assert refreshes == ["journal", "generation"]
+    # The Generation page lists the searches of the jobs that are left.
+    assert refreshes == ["generation"]
 
 
 def test_a_removed_running_uep_row_cancels_its_job_first(tmp_path: Path) -> None:
@@ -766,8 +765,8 @@ def test_a_removed_running_uep_row_cancels_its_job_first(tmp_path: Path) -> None
 
     assert window.cancelled == [[jobs["row_2"].id]]
     assert [question["text"] for question in window.file_questions] == [
-        "Source job row_1 (1 of 2 being removed) has associated files in uep_row_1.",
-        "Source job row_2 (2 of 2 being removed) has associated files in uep_row_2.",
+        "Row row_1 (1 of 2 being removed) has associated files in uep_row_1.",
+        "Row row_2 (2 of 2 being removed) has associated files in uep_row_2.",
     ]
     assert all(job.id not in document.jobs for job in jobs.values())
     assert not (root / "uep_row_1").exists() and not (root / "uep_row_2").exists()
@@ -842,7 +841,7 @@ def test_a_uep_row_whose_folder_cannot_be_updated_keeps_its_job_and_window(
     controller.remove_keys(["row_1"])
 
     assert [title for title, _text in window.warnings] == ["File cleanup failed"]
-    assert window.warnings[0][1].startswith("Could not update files for source job row_1:")
+    assert window.warnings[0][1].startswith("Could not update files for row row_1:")
     assert jobs["row_1"].id in document.jobs and (root / "uep_row_1").is_dir()
     assert view.dropped == []
     assert dialog.closed == 0
@@ -890,7 +889,7 @@ def test_a_uep_rows_job_on_another_source_structure_stays(tmp_path: Path) -> Non
     controller.remove_keys(["row_1"])
 
     assert [question["text"] for question in window.file_questions] == [
-        "Source job row_1 has associated files in uep_row_1."
+        "Row row_1 has associated files in uep_row_1."
     ]
     assert jobs["row_1"].id not in document.jobs
     assert other.id in document.jobs and (root / other.label).is_dir()
@@ -932,7 +931,7 @@ def test_a_uep_row_that_keeps_one_of_its_jobs_lets_go_of_the_other_before_saving
     assert jobs["row_1"].id in document.jobs and other.id not in document.jobs
     assert view.dropped == []
     assert saved_layouts == [{}]
-    assert refreshes == ["journal", "generation"]
+    assert refreshes == ["generation"]
 
 
 def test_generation_is_rebuilt_once_the_removed_rows_left_their_definition(

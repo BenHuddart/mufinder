@@ -120,7 +120,7 @@ class UepController(LabelledRowController):
     active_key = "active_uep_definition_id"
     planned_calc_type = "castep_uep_source"
     form_state_key = "uep_form"
-    row_noun = "source job"
+    row_noun = "row"
     removed_entry_noun = ("UEP source job", "UEP source jobs")
     removal_autosave_failure = "UEP rows were removed, but autosave failed."
     no_ready_message = "Only configured UEP source rows that are ready, failed, stopped or cancelled can be submitted."
@@ -515,8 +515,8 @@ class UepController(LabelledRowController):
         The jobs' records are gone. A window hands on its layout (and a search
         not yet stored) as it closes, so it closes first; then
         :func:`~mufinder.services.uep_results.forget_uep_source_jobs` drops
-        what the project still keeps for the jobs, and the Journal, which lists
-        the stored searches, is rebuilt.
+        what the project still keeps for the jobs. The Journal's cards come from
+        the provenance records, which stay.
         """
 
         gone = {job.id for item in items for job in item.jobs}
@@ -525,7 +525,6 @@ class UepController(LabelledRowController):
             return
         self.close_analysis_dialogs_for(gone)
         forget_uep_source_jobs(document, gone)
-        self._deps.refresh_journal_view()
 
     # --- the analysis windows ---
 

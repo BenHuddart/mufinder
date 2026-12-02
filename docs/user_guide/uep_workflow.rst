@@ -115,12 +115,15 @@ before anything changes, and ``Cancel`` at any question leaves every row, job
 and file as it was, running jobs still running. A folder that cannot be deleted
 or moved keeps its row, with a warning that says why. A row's jobs are those it
 ran on the source structure the page is configured on: a job with the same label
-on another source structure is another calculation and stays in the project, with
-its row on that structure.
+on another source structure is another calculation and stays in the project,
+still bound in that structure's configuration. The row itself leaves the page's
+list, which every source structure shares.
 
 The job's batch search goes with it: ``Muon Sites -> Generation`` and
 ``Magnetic Fields`` no longer offer its UEP sites, and its analysis window
-closes if it is open. Sites already generated from the search stay. The status
+closes if it is open. Sites already generated from the search stay, and so does
+the search's ``UEP minima found`` entry in the :doc:`/user_guide/journal`, which
+records what was found. The status
 bar counts the source jobs removed and the folders deleted or moved, and when
 the saved project held the rows MuFinder saves it again straight away.
 

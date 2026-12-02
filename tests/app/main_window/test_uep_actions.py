@@ -46,7 +46,7 @@ def test_removing_uep_rows_asks_and_cancel_at_the_file_question_keeps_everything
         asked.confirmations[0]["detail"]
     )
     assert [question["text"] for question in asked.questions] == [
-        f"Source job {labels[0]} (1 of 2 being removed) has associated files in {folders[0].name}."  # type: ignore[union-attr]
+        f"Row {labels[0]} (1 of 2 being removed) has associated files in {folders[0].name}."  # type: ignore[union-attr]
     ]
     assert scene.cancelled == []
     assert all(job.id in scene.document.jobs for job in scene.jobs)  # type: ignore[union-attr]
@@ -67,8 +67,8 @@ def test_removing_uep_rows_cancels_the_running_job_and_removes_both_jobs(
     remove(scene, [0, 1], "Remove Selected", monkeypatch)
 
     assert [question["title"] for question in asked.questions] == [
-        "Remove source job with files",
-        "Remove source job with files",
+        "Remove row with files",
+        "Remove row with files",
     ]
     # Cancelled while its record and folder were still there.
     assert scene.cancelled == [(running.id, True, True)]  # type: ignore[union-attr]
