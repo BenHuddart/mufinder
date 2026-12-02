@@ -11,7 +11,7 @@ import sys
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt, QThread
-from PySide6.QtGui import QGuiApplication, QWindow
+from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -140,6 +140,34 @@ def _release_mouse_buttons(app: QApplication) -> None:
     probe.destroy()
 
 
+# The application property that keeps where the pointer was when ``qapp`` made
+# the session's application. A property rather than a module global: a test
+# that imports this module as ``tests.conftest`` gets a second copy of it.
+_POINTER_START_PROPERTY = "mufinderTestPointerStart"
+
+
+def _return_the_pointer(app: QApplication) -> bool:
+    """Put the offscreen pointer back where it was when the session began.
+
+    ``QTest.mouseMove`` moves the platform's pointer, and it stays where a test
+    left it. A window the next test shows and at once moves the mouse onto is
+    not yet exposed, so the offscreen platform tells it the pointer has entered
+    only when the pointer is over it already: whether its widget is under the
+    mouse would depend on which test ran before. Called once the test's windows
+    are deleted, so the move reaches none of them. On a real display it does
+    nothing rather than move the developer's pointer. Returns whether it moved
+    the pointer.
+    """
+
+    if QGuiApplication.platformName() != "offscreen":
+        return False
+    start = app.property(_POINTER_START_PROPERTY)
+    if not isinstance(start, QPoint) or QCursor.pos() == start:
+        return False
+    QCursor.setPos(start)
+    return True
+
+
 def _stop_qt_threads(app: QApplication) -> None:
     """Ask any QThreads parented into the widget tree to stop before teardown."""
 
@@ -224,6 +252,9 @@ def _cleanup_qt_application(
         except (RuntimeError, SystemError):
             continue
     _drain_qt_deferred_deletes(app)
+    if _return_the_pointer(app):
+        # Handle the move's events, and delete anything they leave for deletion.
+        _drain_qt_deferred_deletes(app)
     _collect_garbage(gc_module)
     if quit_app:
         app.quit()
@@ -246,6 +277,8 @@ def qapp() -> Generator[QApplication, None, None]:
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
+    if app.property(_POINTER_START_PROPERTY) is None:
+        app.setProperty(_POINTER_START_PROPERTY, QCursor.pos())
     app.setQuitOnLastWindowClosed(False)
     _session_garbage_collector = install_gui_garbage_collector(app)
     from mufinder.app.table_keyboard import install_screen_tab_order

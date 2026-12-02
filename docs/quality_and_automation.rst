@@ -776,6 +776,17 @@ preferences system or the registry, which this redirect does not reach.
 ``tests/test_settings_isolation.py`` checks that each redirected store resolves
 under ``tmp_path``.
 
+Every Qt test shares one application, so some state outlives a test: a theme a
+test applies, for one, stays applied. After each test the autouse per-test Qt
+cleanup in ``tests/conftest.py`` resets these parts of it: it closes and deletes
+the test's windows (but not the desktop widget Qt keeps for the application's
+lifetime), releases any mouse button or keyboard modifier left held, and on the
+offscreen platform puts the pointer back where it was when the session's
+application started. ``QTest.mouseMove`` moves the platform's pointer, and a
+window shown and at once moved onto is not told the pointer has entered it
+unless the pointer is over it already. ``tests/test_qt_isolation.py`` checks
+the cleanup.
+
 GUI-responsiveness trace logging
 ---------------------------------
 
