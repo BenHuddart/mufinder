@@ -58,9 +58,13 @@ def test_the_per_test_clean_up_puts_the_pointer_back(qapp) -> None:
     qapp.processEvents()
     assert QCursor.pos() != start
 
-    _cleanup_qt_application(qapp)
+    try:
+        _cleanup_qt_application(qapp)
 
-    assert QCursor.pos() == start
+        assert QCursor.pos() == start
+    finally:
+        # Should the clean-up fail, the next test in this worker still starts there.
+        QCursor.setPos(start)
 
 
 def test_the_per_test_clean_up_keeps_the_desktop_widget_qt_made(qapp) -> None:
