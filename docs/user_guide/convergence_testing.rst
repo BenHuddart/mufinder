@@ -327,7 +327,10 @@ reached through one, is refused and the row stays until the link is removed.
 Removing a sweep's last row leaves the sweep as an empty tab. The status bar
 counts the rows removed, a repeated value and a value that cannot be read
 included, and the folders deleted or moved, and the table keeps the keyboard
-focus, on the row after the removed ones.
+focus, on the row after the removed ones. MuFinder then saves the project, so
+the rows stay removed when the project is reopened; when that save fails the
+status bar says so, for example ``Removed 1 convergence cutoff entry; autosave
+failed; deleted 1 folder``.
 
 A sweep saved by a build that predates job mappings finds each row's job by
 its name alone, and another sweep's job can have the same name. Removing a row
@@ -379,7 +382,9 @@ Right-click a tab
    changes. ``Cancel`` at a file question keeps the whole sweep as it was. A sweep that finds its
    jobs by name, as above, is removed without its jobs, which stay in the
    project with their files, and a job another sweep also shows stays with
-   that sweep, as for a row. The last sweep on a page
+   that sweep, as for a row. MuFinder then saves the project, and the status
+   bar says when that save fails (``Removed sweep 'Sweep 2'; autosave failed``).
+   The last sweep on a page
    cannot be removed, only emptied by removing its rows. ``Delete`` and
    ``Backspace`` never remove a sweep.
 

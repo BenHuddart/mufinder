@@ -555,6 +555,9 @@ class SweepConvergenceWidget(QWidget):
         self._range_state: dict[str, object] = dict(self._DEFAULT_RANGE_STATE)
         self._parameter_species_options: tuple[str, ...] = ()
         self._restoring_form_state = False
+        # The key cells of the rows a removal in progress drops alongside its
+        # keys (``_request_removals``), which go with them (``remove_keys``).
+        self._rows_going_alongside: list[QTableWidgetItem | None] = []
         self._updating_simulation_cell = False
         # What the selector last showed (``set_simulation_cell_options``).
         self._simulation_cell_shown: tuple[Any, ...] | None = None
@@ -2041,9 +2044,11 @@ class SweepConvergenceWidget(QWidget):
         and the controller asks about their files, cancels their jobs once the
         removal is going ahead, and removes them by value through
         :meth:`remove_keys`. A row whose key does not parse, and a repeat of a
-        value an earlier row holds (it has no job of its own), is dropped here
-        afterwards, unless no row went (the removal was cancelled at a file
-        question, or no row's files could be updated), which keeps every row.
+        value an earlier row holds (it has no job of its own), goes with them
+        in that :meth:`remove_keys` call, so the form state the window saves
+        after it holds none of them, unless no row went (the removal was
+        cancelled at a file question, or no row's files could be updated), which
+        keeps every row. With no row of a value of its own they go here.
         The signal carries how many of these rows there are, so the file
         questions and the status count them among the rows being removed.
         ``confirmed`` skips the prompt for a caller that has already asked.
@@ -2065,26 +2070,45 @@ class SweepConvergenceWidget(QWidget):
         # Tracked by their key cells: the removal below moves rows.
         local_items = [table.item(row, self._KEY_COLUMN) for row in local_rows]
         if keys:
-            getattr(self, self._REMOVE_SIGNAL).emit(keys, len(local_rows))
+            # They go with the keys' rows (remove_keys), before the window saves the page.
+            self._rows_going_alongside = local_items
+            try:
+                getattr(self, self._REMOVE_SIGNAL).emit(keys, len(local_rows))
+            finally:
+                self._rows_going_alongside = []
             if table.rowCount() == count:
                 # Cancelled at a file question (or nothing could go): every row stays.
                 return
-        local_rows = sorted(
+        else:
+            self._remove_rows_of_items(local_items)
+        if table.rowCount() < count:
+            focus_table_after_removal(table, min(rows))
+
+    def _rows_of_items(self, items: Sequence[QTableWidgetItem | None]) -> list[int]:
+        """Return the rows of the table holding ``items`` (key cells) now, last first."""
+
+        table = self._table
+        return sorted(
             {
-                table.row(item)
-                for item in local_items
-                if item is not None and shiboken6.isValid(item) and item.tableWidget() is table
+                row
+                for item in items
+                if item is not None
+                and shiboken6.isValid(item)
+                and item.tableWidget() is table
+                and (row := table.row(item)) >= 0
             },
             reverse=True,
         )
-        for row in local_rows:
-            if row >= 0:
-                table.removeRow(row)
-        if local_rows:
+
+    def _remove_rows_of_items(self, items: Sequence[QTableWidgetItem | None]) -> None:
+        """Remove the rows holding ``items`` (key cells) and forget their parameters."""
+
+        rows = self._rows_of_items(items)
+        for row in rows:
+            self._table.removeRow(row)
+        if rows:
             self._refresh_all_rows()
             self._after_rows_removed()
-        if table.rowCount() < count:
-            focus_table_after_removal(table, min(rows))
 
     def _remove_selected_or_current(self) -> None:
         if self._table.state() == QAbstractItemView.State.EditingState:
@@ -2105,27 +2129,38 @@ class SweepConvergenceWidget(QWidget):
 
         From the sweep ``sweep_id``'s tab, or the tab on show without one. Only
         the first row holding a value goes (the one that shows its job); a
-        repeat of it stays, as an ordinary row that keeps the value's parameters.
+        repeat of it stays, as an ordinary row that keeps the value's parameters,
+        unless the removal request on show takes it alongside
+        (:meth:`_request_removals`): the repeated and unreadable rows that
+        request selected go in the same call, on the tab on show.
         """
 
         if sweep_id is not None and sweep_id != self._tab().sweep_id:
             tab = next((tab for tab in self._tab_states if tab.sweep_id == sweep_id), None)
             if tab is not None:
-                with self._on_tab(tab):
-                    self.remove_keys(keys)
+                # The rows a removal on show takes alongside stay for its own call.
+                pending, self._rows_going_alongside = self._rows_going_alongside, []
+                try:
+                    with self._on_tab(tab):
+                        self.remove_keys(keys)
+                finally:
+                    self._rows_going_alongside = pending
             return
         targets = {key for raw in keys if (key := self._CODEC.coerce(raw)) is not None}
-        if not targets:
+        # A removal from the page (_request_removals) drops its repeated and
+        # unreadable rows here too, so the state the window then saves holds none.
+        rows = set(self._rows_of_items(self._rows_going_alongside))
+        self._rows_going_alongside = []
+        if not targets and not rows:
             return
-        rows: list[int] = []
         for row in range(self._table.rowCount()):
             # By the value as typed: a row whose out-of-range value its job
             # kept valid is invalid once that job is gone, and still goes.
             key = self._stored_key_at_row(row)
             if key in targets:
                 targets.discard(key)
-                rows.append(row)
-        for row in reversed(rows):
+                rows.add(row)
+        for row in sorted(rows, reverse=True):
             self._table.removeRow(row)
         # _after_rows_removed forgets the parameters of every value no row holds now.
         if rows:

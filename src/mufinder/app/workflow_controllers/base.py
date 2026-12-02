@@ -280,7 +280,8 @@ class WorkflowJobController:
         self._rewritten_folders: dict[UUID, Path] = {}
         #: Existing jobs the submission in progress will rewrite in another folder.
         self._planned_moves: dict[UUID, Path] = {}
-        #: Whether the last save during the row removal in progress failed (:meth:`remove_keys`).
+        #: Whether the last save through :meth:`autosave_after_removal` failed: read by
+        #: :meth:`remove_keys`, which clears it first, and by a page's own removal after it saved.
         self._removal_save_failed = False
 
     # --- definition and job lookups ---
@@ -1220,10 +1221,7 @@ class WorkflowJobController:
         self._context.refresh_jobs_table()
         self.refresh_view()
         if outcome.cleaned:
-            if self._removal_save_failed:
-                # The removal's status replaces the save's failure message: it says so itself.
-                status = f"{status}; autosave failed"
-            self._context.report_cleanup_outcome(status, outcome)
+            self._context.report_cleanup_outcome(self.with_removal_save_failure(status), outcome)
 
     def clean_up_removed_rows(
         self,
@@ -1325,6 +1323,17 @@ class WorkflowJobController:
 
         saved = self._context.persist_ui_state(failure_message=self.removal_autosave_failure)
         self._removal_save_failed = saved is False
+
+    def with_removal_save_failure(self, status: str) -> str:
+        """Return a removal's ``status``, followed by ``; autosave failed`` when its last save failed.
+
+        The save is :meth:`autosave_after_removal`'s. The status replaces that
+        save's failure message, so it says so itself, before the folder counts.
+        :meth:`remove_keys` starts with no failed save; a removal procedure of a
+        page's own calls this only once it has saved through that method.
+        """
+
+        return f"{status}; autosave failed" if self._removal_save_failed else status
 
     def _ask_removal_file_disposition(
         self, item: JobCleanupItem, *, position: int, total: int, apply_all: bool

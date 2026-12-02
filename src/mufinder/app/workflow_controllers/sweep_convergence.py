@@ -578,10 +578,13 @@ class SweepConvergenceController(WorkflowJobController):
         return _with_jobs_left(super().removal_status(removed, count), *self._jobs_left(removed))
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
-        """Drop the rows ``removed`` from the page and the sweep on show.
+        """Drop the rows ``removed`` from the page and the sweep on show, then save.
 
         A sweep stays listed when its last row goes: an empty sweep is an
-        empty tab.
+        empty tab. The project is then saved through
+        :meth:`autosave_after_removal`, so reopening without saving does not
+        bring the rows back. The page's own repeated and unreadable rows have
+        left the table by then, with these (the widget's ``remove_keys``).
         """
 
         document = self._context.document()
@@ -596,6 +599,8 @@ class SweepConvergenceController(WorkflowJobController):
                 drop_convergence_sweep(document, self.stage, definition.id)
             keys.append(key)
         self._view.remove_keys(keys)
+        if document is not None:
+            self.autosave_after_removal()
 
     def _jobs_left(self, items: Sequence[JobCleanupItem]) -> tuple[list[Job], list[Job]]:
         """Return the jobs the removal of the rows of ``items`` leaves in the project.
@@ -1230,7 +1235,9 @@ class SweepConvergenceController(WorkflowJobController):
         question keeps the whole sweep as it was. When every row has gone the
         sweep is deleted and the sweep listed before it (else after it) is
         shown; a row whose files could not be updated keeps the sweep, with
-        that row. The last sweep on the page is never removed.
+        that row. Once the sweep or a row has gone the project is saved
+        (:meth:`autosave_after_removal`), and the status says when that save
+        failed. The last sweep on the page is never removed.
         """
 
         document = self._context.document()
@@ -1274,7 +1281,8 @@ class SweepConvergenceController(WorkflowJobController):
             key, _definition = item.key
             self.remove_key_from_definition(definition, key)
             removed.append(key)
-        if len(removed) == len(plan):
+        gone = len(removed) == len(plan)
+        if gone:
             neighbour = delete_convergence_sweep(document, self.stage, definition.id)
             if shown or document.ui_state.get(self.active_key) == str(definition.id):
                 if neighbour is not None:
@@ -1287,7 +1295,12 @@ class SweepConvergenceController(WorkflowJobController):
             status = f"Removed {plural(len(removed), *self.removed_entry_noun)}"
         self._context.refresh_jobs_table()
         self.refresh_view()
-        self._context.report_cleanup_outcome(_with_jobs_left(status, left, shared), outcome)
+        status = _with_jobs_left(status, left, shared)
+        # Saved once the page shows the sweeps that are left; not when every row stayed.
+        if gone or removed:
+            self.autosave_after_removal()
+            status = self.with_removal_save_failure(status)
+        self._context.report_cleanup_outcome(status, outcome)
 
     def form_snapshot(self) -> tuple[str, tuple[Any, ...]]:
         """Return the name of the sweep on show and its keys, as the form holds them.
