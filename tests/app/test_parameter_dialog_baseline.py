@@ -1,6 +1,6 @@
 """Every workflow's parameter dialog meets one contract, opened as a user opens it.
 
-``PARAMETER_DIALOGS`` names, for each workflow, the job table (in
+``PARAMETER_DIALOGS`` names, for each workflow stage, the job table (in
 ``tests/support/job_tables.py``) whose Configure opens its dialog and the dialog
 class it opens. Each dialog is opened from a row of that table in the scene
 project of :func:`~tests.support.job_tables.open_job_table`, and answered in
@@ -10,7 +10,7 @@ The contract: the shared rows ``basis_precision``, ``cut_off_energy``,
 ``elec_energy_tol`` and ``kpoint_mp_grid`` come first, in that order, among the
 rows a dialog shows, and every dialog shows all four, apart from the rows
 ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records for its
-workflow with the reason, which it leaves out; Configure and Inspect
+workflow stage with the reason, which it leaves out; Configure and Inspect
 titles follow one pattern; the dialog names the rows it applies to; OK is the
 default button and Escape cancels; a read-only dialog changes nothing when it
 is accepted. ``tests/app/test_accessible_names.py`` and
@@ -57,13 +57,13 @@ from tests.support.qt import open_and_take_focus
 #: The rows every workflow dialog shows first, in this order.
 SHARED_ROWS = ("basis_precision", "cut_off_energy", "elec_energy_tol", "kpoint_mp_grid")
 
-#: Workflow -> (the job table whose Configure opens its dialog, the dialog's class).
+#: Workflow stage -> (the job table whose Configure opens its dialog, the dialog's class).
 PARAMETER_DIALOGS: dict[str, tuple[str, str]] = {
     "convergence_cutoff": ("convergence_cutoff", "ParameterDialog"),
     "convergence_kpoint": ("convergence_kpoint", "ParameterDialog"),
     "pristine_relaxation": ("pristine_relaxation", "ParameterDialog"),
     "uep": ("uep", "ParameterDialog"),
-    "muon_relaxations": ("muon_relaxations:positive_muon", "ParameterDialog"),
+    "muon_relaxation": ("muon_relaxations:positive_muon", "ParameterDialog"),
     "hyperfine_coupling": ("hyperfine_coupling", "HyperfineCouplingConfigDialog"),
     "quantum_corrections": ("quantum_corrections", "QuantumCorrectionsConfigDialog"),
     "energy_barriers": ("energy_barriers", "NudgedElasticBandConfigDialog"),
@@ -143,7 +143,7 @@ def _open_dialog(
     configure_rows(scene, list(rows))
     require(len(opened) == 1, f"{len(opened)} dialogs opened")
     expected = {table: dialog for table, dialog in PARAMETER_DIALOGS.values()}
-    shared = {table: PARAMETER_DIALOGS["muon_relaxations"][1] for table in SHARED_DIALOGS}
+    shared = {table: PARAMETER_DIALOGS["muon_relaxation"][1] for table in SHARED_DIALOGS}
     opened_class = type(opened[0]).__name__
     require(opened_class == {**expected, **shared}[scene.entry.name], opened_class)
     return opened[0]
@@ -164,9 +164,8 @@ def test_the_shared_rows_come_first_in_the_shared_order(
 @pytest.mark.parametrize("workflow", cases("every_shared_row_shown"))
 def test_every_shared_row_is_shown(window, tmp_path, monkeypatch, workflow) -> None:
     scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
-    dialog = _open_dialog(scene, monkeypatch)
-    shown = parameter_rows(dialog)
-    excepted = SHARED_ROW_EXCEPTIONS.get(dialog._workflow_stage, {})
+    shown = parameter_rows(_open_dialog(scene, monkeypatch))
+    excepted = SHARED_ROW_EXCEPTIONS.get(workflow, {})
 
     # A recorded exception is left out, so a record that no longer holds fails too.
     assert [name for name in SHARED_ROWS if name not in shown] == [
@@ -174,17 +173,20 @@ def test_every_shared_row_is_shown(window, tmp_path, monkeypatch, workflow) -> N
     ]
 
 
-def test_the_kpoint_dialog_shows_every_shared_row_once_the_project_has_a_cutoff(
+def test_the_kpoint_dialog_shows_every_shared_row_first_once_the_project_has_a_cutoff(
     window, tmp_path, monkeypatch
 ) -> None:
     # The recorded k-point exception holds only while the project has no default cutoff.
     scene = _scene(window, tmp_path, monkeypatch, "convergence_kpoint", READY)
-    scene.document.project.recommended_cutoff_energy = 500.0
-    window._refresh_convergence_project_defaults()
+    # As when a cutoff is typed into the page's Project Defaults.
+    window._kpoint_convergence_view.project_defaults_strip.cutoff_energy_change_requested.emit(
+        500.0
+    )
+    require(scene.document.project.recommended_cutoff_energy == 500.0, "cutoff not set")
 
     shown = parameter_rows(_open_dialog(scene, monkeypatch))
 
-    assert [name for name in SHARED_ROWS if name not in shown] == []
+    assert shown[: len(SHARED_ROWS)] == list(SHARED_ROWS), shown
 
 
 @pytest.mark.parametrize("workflow", cases("title_pattern"))
@@ -302,9 +304,11 @@ def test_every_job_table_with_configure_opens_a_registered_dialog() -> None:
     assert configurable == tables
 
 
-def test_every_shared_row_exception_names_a_stage_a_shared_row_and_a_reason() -> None:
+def test_every_shared_row_exception_names_a_dialog_here_a_shared_row_and_a_reason() -> None:
+    # Keyed by workflow stage, as PARAMETER_DIALOGS is, so every record is checked above.
+    assert set(PARAMETER_DIALOGS) <= set(KNOWN_WORKFLOWS)
     for stage, rows in SHARED_ROW_EXCEPTIONS.items():
-        assert stage in KNOWN_WORKFLOWS, stage
+        assert stage in PARAMETER_DIALOGS, stage
         for name, reason in rows.items():
             assert name in SHARED_ROWS and reason.strip(), (stage, name)
 
