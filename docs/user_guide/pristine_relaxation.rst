@@ -68,12 +68,16 @@ there is a job, its table has one row per job. Drag the edge of the ``Label`` or
 ``Supercell`` header to widen the column; the other columns fit their contents.
 
 ``Label``
-   The job's name. Each row's label is its own: a label another row already
-   has is refused when typed, with a box saying so, and the row keeps its
-   label, with the keyboard focus back on it. So is a label an existing job
-   still holds although no row shows it, such as the old label of a row
-   renamed after its job failed, stopped or was cancelled: the box says an existing job
-   already has it. ``Add Job`` counts on past any label in use or held.
+   The job's name. A row that is ready, or whose job failed, stopped or was
+   cancelled, can be renamed, and its job moves with it: the row goes on
+   showing the job, removing the row removes the job, and the old label is
+   free for another row. The job keeps its own name and folder. A row with a
+   job cannot be left without a label: a blank label is refused with a box
+   that says so. Each row's label is its own: a label another row already has
+   is refused when typed, with a box saying so, and the row keeps its label,
+   with the keyboard focus back on it. So is a label an existing job still
+   holds although no row shows it: the box says an existing job already has
+   it. ``Add Job`` counts on past any label in use or held.
 ``Supercell``
    ``Unit cell`` or a saved supercell, plus ``Manage Supercells…``. A name too
    long for the column ends in ``…``. The drop-down's tooltip gives the full name
@@ -152,7 +156,11 @@ cancelled. The status bar counts every row removed. A folder another job also
 uses is not offered: the row goes, the folder stays and a box says why.
 Two rows with one label can come only from a saved form. They share one job,
 so one of them alone is not removed: a box asks to rename one of them, or to
-remove them together, which removes the job once.
+remove them together, which removes the job once. The job belongs to the row
+whose settings it ran with: while that row keeps the label, the other can be
+renamed even when the job has completed or is running, and the job stays with
+the row that kept the label. The renamed row is then ``ready`` and can be
+removed on its own.
 
 The status bar counts the rows removed and the folders deleted or moved, and
 the table keeps the keyboard focus, on the row after the removed ones. When the

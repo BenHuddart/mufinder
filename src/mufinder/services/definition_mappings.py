@@ -3,7 +3,7 @@
 A workflow can hold several calculation definitions for the same context: a
 user who reconfigures a table creates a new definition rather than editing the
 old one in place. Each definition binds its rows to jobs through a
-``job_ids_by_<key>`` mapping in its parameters. Two operations keep those
+``job_ids_by_<key>`` mapping in its parameters. These operations keep those
 definitions consistent, and every workflow runs them through this module:
 
 - :func:`sync_equivalent_mappings` copies job bindings from every equivalent
@@ -18,6 +18,8 @@ definitions consistent, and every workflow runs them through this module:
   :func:`remove_source_keys_from_definition`; the generated paths those sources
   come from are dropped from the Energy Barriers form state by
   :func:`remove_generated_sources`.
+- :func:`rename_row_in_definition` moves a renamed row, its configuration row
+  and its job bindings, to the row's new label.
 
 A Run stores the page's configuration first. :func:`definition_stores_configuration`
 says whether a definition already holds that configuration, in its persisted
@@ -428,6 +430,80 @@ def remove_labels_from_definition(
     return remove_definition_if_no_rows(document, definition, active_key)
 
 
+def rename_row_in_definition(
+    definition: CalculationDefinition,
+    old_key: str,
+    new_key: str,
+    new_label: str,
+    *,
+    mapping_keys: Collection[str],
+    deserialize: Callable[[object], ConfigT | None],
+    serialize: Callable[[ConfigT], dict[str, object]],
+    row_key: Callable[[Any], str],
+    relabels: Callable[[Any], bool] | None = None,
+    mapping_names: Sequence[str] = (LABEL_MAPPING,),
+) -> bool:
+    """Move the row keyed ``old_key`` in ``definition`` to ``new_key``, with its jobs.
+
+    ``mapping_keys`` are the row's bindings in the job mapping, the first of
+    ``mapping_names``: ``old_key``, and on Muon Relaxations a bare legacy key
+    for the row. The row's own binding (``old_key``'s, else the first of
+    ``mapping_keys`` the mapping holds) moves to ``new_key``, and so does every
+    other of ``mapping_keys`` that names the same job, which is an alias of it;
+    one that names another job stays where it is, so no binding is lost. The
+    other mappings (the seed names) follow the same keys, the first of them in
+    mapping order winning, as it does when a job's folder is looked up.
+
+    The first configuration row keyed ``old_key`` that ``relabels`` accepts
+    (default: the first keyed ``old_key``) takes the label ``new_label``; a
+    definition an older build saved can list a key twice. A row or a binding
+    already under ``new_key`` is dropped first, from every mapping once a
+    binding moves, so the definition never lists the key twice; the caller
+    renames only to a key no job holds, so neither has a job. The
+    configuration is rewritten only when a row changes. Returns whether a row
+    left under ``new_key`` was dropped, which may change the definition's input
+    sites.
+    """
+
+    accepts = relabels or (lambda _row: True)
+    dropped = False
+    config: _RowConfig | None = deserialize(definition.parameters.get("configuration", {}))  # type: ignore[assignment]
+    target = next(
+        (
+            index
+            for index, row in enumerate(config.rows if config is not None else ())
+            if row_key(row) == old_key and accepts(row)
+        ),
+        None,
+    )
+    if config is not None and target is not None:
+        rows = tuple(
+            replace(row, label=new_label) if index == target else row
+            for index, row in enumerate(config.rows)
+            if row_key(row) != new_key
+        )
+        dropped = len(rows) != len(config.rows)
+        definition.parameters["configuration"] = serialize(replace(config, rows=rows))  # type: ignore[type-var]
+
+    jobs = definition.parameters.get(mapping_names[0], {})
+    held = [key for key in mapping_keys if isinstance(jobs, dict) and key in jobs]
+    if not held:
+        return dropped
+    own = old_key if old_key in held else held[0]
+    moving = {own, *(key for key in held if jobs[key] == jobs[own])}
+    for mapping_name in mapping_names:
+        mapping = definition.parameters.get(mapping_name, {})
+        if not isinstance(mapping, dict):
+            continue
+        mapping.pop(new_key, None)
+        values = [mapping[key] for key in mapping if key in moving]
+        for key in moving:
+            mapping.pop(key, None)
+        if values:
+            mapping[new_key] = values[0]
+    return dropped
+
+
 def remove_grid_keys_from_definition(
     definition: CalculationDefinition,
     keys: Collection[str],
@@ -627,6 +703,7 @@ __all__ = [
     "remove_grid_keys_from_definition",
     "remove_labels_from_definition",
     "remove_source_keys_from_definition",
+    "rename_row_in_definition",
     "sweep_definition_context_matches",
     "sweep_definition_has_context",
     "sync_equivalent_mappings",

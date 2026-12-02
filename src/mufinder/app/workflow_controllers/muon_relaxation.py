@@ -242,6 +242,10 @@ class MuonRelaxationController(LabelledRowController):
     form_state_key = "muon_relaxation_form"
     removal_autosave_failure = "Muon relaxation rows were removed, but autosave failed."
     no_ready_message = "Only configured muon-relaxation rows that are ready, failed, stopped or cancelled can be submitted."
+    deserialize_config = staticmethod(deserialize_muon_relaxation_config)
+    serialize_config = staticmethod(serialize_muon_relaxation_config)
+    row_signature = staticmethod(muon_relaxation_row_signature)
+    row_mapping_names = (LABEL_MAPPING, SEED_NAME_MAPPING)
 
     def __init__(
         self,
@@ -374,6 +378,25 @@ class MuonRelaxationController(LabelledRowController):
 
         return matches
 
+    def config_row_key(self, row: MuonRelaxationRow) -> str:
+        """Return a configuration row's charge-qualified key (``"{prefix}:{label}"``)."""
+
+        return muon_relaxation_row_key(row)
+
+    def label_for_key(self, key: str) -> str:
+        """Return the label of a charge-qualified row key: the part after its prefix."""
+
+        return key.partition(":")[2] or key
+
+    def binding_fits(self, key: str, raw_job_id: object) -> bool:
+        """Return whether ``raw_job_id`` names a job of ``key``'s charge state.
+
+        A bare legacy key matches a row in either tab; its job is the row's only
+        when it was run in that row's charge state (:meth:`job_for_mapping_value`).
+        """
+
+        return self.job_for_mapping_value(key, str(raw_job_id)) is not None
+
     def remove_labels_from_definition(
         self, definition: CalculationDefinition, labels: Collection[str]
     ) -> bool:
@@ -415,7 +438,9 @@ class MuonRelaxationController(LabelledRowController):
         :func:`~mufinder.services.definition_mappings.relaxation_mapping_job_priority`
         and then the latest sent off, so a job running from the dashboard stays
         on its row. A removed row's job waiting for its cancellation is never
-        bound again.
+        bound again, nor is a job any definition of the page binds to another
+        row key (a renamed row's, whose old label another row may have taken);
+        a binding by a bare legacy key the row answers to does not count.
         """
 
         document = self._context.document()
@@ -426,6 +451,16 @@ class MuonRelaxationController(LabelledRowController):
             return
 
         mapping = ensure_job_mapping(definition)
+        # A job another row binds is that row's, though its label names this one:
+        # a renamed row keeps its job, and its old label may go to another row.
+        keys_by_job: dict[str, set[str]] = {}
+        for other in self.row_definitions():
+            other_mapping = other.parameters.get(self.mapping_name, {})
+            for bound_key, raw_job_id in (
+                other_mapping.items() if isinstance(other_mapping, dict) else ()
+            ):
+                if isinstance(bound_key, str):
+                    keys_by_job.setdefault(str(raw_job_id), set()).add(bound_key)
         for row in config.rows:
             key = muon_relaxation_row_key(row)
             existing = mapping.get(key)
@@ -433,6 +468,7 @@ class MuonRelaxationController(LabelledRowController):
                 continue
 
             expected_calc_type = muon_relaxation_calc_type(row.charge_state)
+            key_matches = self.row_key_matcher({key})
             candidates = [
                 job
                 for job in document.jobs.values()
@@ -442,6 +478,7 @@ class MuonRelaxationController(LabelledRowController):
                 and job.status == JobStatus.ACTIVE
                 # A removed row's job waiting for its cancel belongs to no row.
                 and not self._context.job_file_cleanup.awaits_removal(job.id)
+                and all(key_matches(bound) for bound in keys_by_job.get(str(job.id), ()))
             ]
             if not candidates:
                 continue
@@ -454,6 +491,7 @@ class MuonRelaxationController(LabelledRowController):
                 ),
             )
             mapping[key] = str(job.id)
+            keys_by_job.setdefault(str(job.id), set()).add(key)
 
     def definition_and_row_for_job(
         self, job: Job

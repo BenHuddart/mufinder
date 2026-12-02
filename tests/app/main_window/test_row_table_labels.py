@@ -1,10 +1,16 @@
-"""A row table's new or renamed row never takes a label an existing job still holds.
+"""A row table's labels and the jobs bound to them.
 
 Pristine Relaxation, a Muon Relaxations tab and UEP share the row table
-(``RowTableWidget``) and the row controller (``LabelledRowController``). A row
-whose job ended can be renamed, and the definition it ran from still binds its
-old label to that job; no row shows the label. A new row given that label would
-take the job's state, and removing the row would take the job.
+(``RowTableWidget``) and the row controller (``LabelledRowController``). A
+row's jobs are bound to its key (its label, charge-qualified on Muon) in the
+definitions it ran from:
+
+- renaming a row moves its jobs to the new label, in every definition that
+  binds the old one, so the old label is free and the row's removal takes them;
+- a label a definition still binds with no row showing it (left by an older
+  build's rename) is refused to a new or renamed row;
+- of two rows a saved form gives one label, a locked one may be renamed when
+  the other has the settings their job ran with; the job stays with that row.
 """
 
 from __future__ import annotations
@@ -12,20 +18,30 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 import pytest
+
+from mufinder.app import workflow_table_utils
+from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+from mufinder.domain.models import Structure
+from mufinder.app.uep_types import UepConfig, UepSourceRow
+from mufinder.app.workflow_config_codecs import serialize_uep_config, stored_row_keys
 
 from tests.support.job_tables import (
     JOB_TABLES,
+    Scene,
     answer_questions,
     open_job_table,
     put_table_on_show,
     remove,
 )
+from tests.support.jobs import set_job_state
+from tests.support.submission_snapshot import reopen_saved
 from tests.support.qt import (
     answer_next_message_box,
     pump_until,
     record_warnings,
+    select_table_rows,
     type_into_cell,
 )
 
@@ -37,63 +53,230 @@ ROW_TABLES = {
 }
 
 
+def _controller(scene: Scene):
+    return getattr(scene.window, ROW_TABLES[scene.entry.name])
+
+
+def _labels(scene: Scene) -> list[str]:
+    column = scene.view._LABEL_COLUMN
+    return [scene.table.item(row, column).text() for row in range(scene.table.rowCount())]
+
+
+def _statuses(scene: Scene) -> list[str]:
+    column = scene.view._STATUS_COLUMN
+    return [
+        scene.table.item(row, column).text().strip().lower()
+        for row in range(scene.table.rowCount())
+    ]
+
+
+def _bindings(scene: Scene, job_id) -> list[str]:
+    """The mapping keys by which the page's definitions bind ``job_id``."""
+
+    return [
+        key
+        for definition in _controller(scene).definitions()
+        for key, bound in definition.parameters.get("job_ids_by_label", {}).items()
+        if bound == str(job_id)
+    ]
+
+
+def _definition_keys(scene: Scene) -> set[str]:
+    """Every row key the page's definitions list a row under (charge-qualified on Muon)."""
+
+    return {
+        key
+        for definition in _controller(scene).definitions()
+        for row in definition.parameters.get("configuration", {}).get("rows", [])
+        for key in stored_row_keys(row)
+    }
+
+
+def _reopen(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    window = scene.window
+    # Opening records the project in Open Recent and the remembered folder.
+    monkeypatch.setattr(window._recent_projects, "record", lambda _path: None)
+    monkeypatch.setattr(window._file_dialogs, "remember", lambda *_args: None)
+    reopen_saved(window, window._document)
+    put_table_on_show(window, scene.entry)
+
+
+def _rename(scene: Scene, row: int, label: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Type ``label`` into ``row``'s label cell; no box may open."""
+
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        type_into_cell(scene.table, row, scene.view._LABEL_COLUMN, label)
+    assert warnings == []
+
+
 @pytest.mark.parametrize("reopened", [False, True], ids=["open", "reopened"])
 @pytest.mark.parametrize("name", list(ROW_TABLES))
-def test_a_new_or_renamed_row_cannot_take_a_label_an_existing_job_holds(
+def test_renaming_a_row_moves_its_job_to_the_new_label(
     shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, reopened: bool
 ) -> None:
     scene = open_job_table(
         shown_main_window, tmp_path, monkeypatch, JOB_TABLES[name], ("ready", "failed")
     )
-    view, table = scene.view, scene.table
-    column = view._LABEL_COLUMN
     job = scene.jobs[1]
     assert job is not None
+    folder = scene.folder(job)
+    assert folder is not None and folder.exists()
+    old = _labels(scene)[1]
+    (old_key,) = _bindings(scene, job.id)
+    new_key = old_key.replace(old, "renamed")
+
+    _rename(scene, 1, "renamed", monkeypatch)
+
+    # The row shows its job, which every definition now binds under the new label.
+    assert _labels(scene)[1] == "renamed"
+    assert _statuses(scene)[1] == "failed"
+    assert set(_bindings(scene, job.id)) == {new_key}
+    assert new_key in _definition_keys(scene) and old_key not in _definition_keys(scene)
+    if reopened:
+        _reopen(scene, monkeypatch)
+        assert _labels(scene) == [_labels(scene)[0], "renamed"]
+        assert _statuses(scene)[1] == "failed"
+        assert set(_bindings(scene, job.id)) == {new_key}
+
+    # The old label is free: another row takes it and shows no job.
+    _rename(scene, 0, old, monkeypatch)
+    assert _labels(scene) == [old, "renamed"]
+    assert _statuses(scene)[0] != "failed"
+
+    # Removing the renamed row takes its job and folder; the other row stays.
+    answer_questions(scene, monkeypatch)
+    remove(scene, [1], "Remove Selected", monkeypatch)
+    assert _labels(scene) == [old]
+    assert job.id not in scene.window._document.jobs
+    assert not folder.exists()
+
+
+def test_renaming_a_positive_muon_row_leaves_the_muonium_row_its_job(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene = open_job_table(
+        shown_main_window,
+        tmp_path,
+        monkeypatch,
+        JOB_TABLES["muon_relaxations:positive_muon"],
+        ("ready", "failed"),
+    )
     window = scene.window
-    controller = getattr(window, ROW_TABLES[name])
+    # The same site, relaxed as muonium too, on the Muonium tab.
+    muonium = JOB_TABLES["muon_relaxations:muonium"]
+    put_table_on_show(window, muonium)
+    muonium_table = muonium.table(window)
+    select_table_rows(muonium_table, [1])
+    (run,) = [
+        button
+        for button in window._main_stack.currentWidget().findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
+    ]
+    run.click()
+    QApplication.processEvents()
+    (muonium_job,) = scene.submitted[-1]
+    set_job_state(muonium_job, "failed")
+    put_table_on_show(window, scene.entry)
+    old = _labels(scene)[1]
+    assert _bindings(scene, muonium_job.id) == [f"muonium:{old}"]
 
-    def labels() -> list[str]:
-        return [table.item(row, column).text() for row in range(table.rowCount())]
+    _rename(scene, 1, "renamed", monkeypatch)
 
-    def bindings() -> list[str]:
-        return [
-            key
-            for definition in controller.definitions()
-            for key, job_id in definition.parameters.get("job_ids_by_label", {}).items()
-            if job_id == str(job.id)
-        ]
+    assert set(_bindings(scene, scene.jobs[1].id)) == {"positivemuon:renamed"}
+    assert _bindings(scene, muonium_job.id) == [f"muonium:{old}"]
+    window._muon_relaxation_controller.refresh_view()
+    column = window._muon_relaxation_view._LABEL_COLUMN
+    assert muonium_table.item(1, column).text() == old
+    assert (
+        muonium_table.item(1, window._muon_relaxation_view._STATUS_COLUMN).text().strip().lower()
+        == "failed"
+    )
+    # The positive-muon label is free in its own tab.
+    _rename(scene, 0, old, monkeypatch)
+    assert _labels(scene) == [old, "renamed"]
 
-    held = labels()[1]
-    held_keys = bindings()
+
+def test_renaming_a_uep_row_moves_its_jobs_on_every_source_structure(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene = open_job_table(
+        shown_main_window, tmp_path, monkeypatch, JOB_TABLES["uep"], ("ready", "failed")
+    )
+    window, document, service = scene.window, scene.document, scene.window._project_service
+    old = _labels(scene)[1]
+    host_definition = window._uep_controller.active_definition()
+    assert host_definition is not None
+    # The same row, run on a relaxed structure as well.
+    relaxed = Structure(
+        label="Relaxed host",
+        lattice_vectors=[[4.1, 0.0, 0.0], [0.0, 4.1, 0.0], [0.0, 0.0, 4.1]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(document, relaxed)
+    other_job = service.add_job(
+        document,
+        label="uep_other",
+        workflow_stage=host_definition.workflow_stage,
+        calc_type="castep_uep_source",
+    )
+    set_job_state(other_job, "failed")
+    service.register_uep_definition(
+        document,
+        input_structure_id=relaxed.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label=old),))),
+        output_directory=tmp_path / "uep_relaxed",
+        job_ids_by_label={old: str(other_job.id)},
+    )
+    document.ui_state[window._uep_controller.active_key] = str(host_definition.id)
+
+    _rename(scene, 1, "renamed", monkeypatch)
+
+    assert _bindings(scene, scene.jobs[1].id) == ["renamed"]
+    assert _bindings(scene, other_job.id) == ["renamed"]
+    assert old not in _definition_keys(scene)
+    answer_questions(scene, monkeypatch)
+    remove(scene, [1], "Remove Selected", monkeypatch)
+    assert scene.jobs[1].id not in document.jobs and other_job.id not in document.jobs
+
+
+@pytest.mark.parametrize("name", list(ROW_TABLES))
+def test_a_label_an_older_build_left_bound_cannot_be_taken(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    scene = open_job_table(
+        shown_main_window, tmp_path, monkeypatch, JOB_TABLES[name], ("ready", "failed")
+    )
+    window, table, column = scene.window, scene.table, scene.view._LABEL_COLUMN
+    job = scene.jobs[1]
+    assert job is not None
+    first, held = _labels(scene)
+    held_keys = _bindings(scene, job.id)
     assert len(held_keys) == 1
 
-    # The ended row is renamed: its definition still binds its old label to its
-    # job, and no row shows that label. Then a ready row goes, so the next new
-    # row counts to the held label.
-    with monkeypatch.context() as patch:
-        warnings = record_warnings(patch)
-        type_into_cell(table, 1, column, "renamed")
-    assert warnings == []
+    # An older build renamed the ended row in the saved form only: its definition
+    # still binds the old label to the job, and no row shows that label.
+    form = window._document.ui_state[_controller(scene).form_state_key]
+    (saved_row,) = [
+        row
+        for row in form["rows"]
+        if row.get("label") == held
+        and row.get("charge_state", POSITIVE_MUON_CHARGE_STATE) == POSITIVE_MUON_CHARGE_STATE
+    ]
+    saved_row["label"] = "renamed"
+    _reopen(scene, monkeypatch)
+    assert _labels(scene) == [first, "renamed"]
+    assert _bindings(scene, job.id) == held_keys
     answer_questions(scene, monkeypatch)
     remove(scene, [0], "Remove Selected", monkeypatch)
-    assert labels() == ["renamed"]
-    assert bindings() == held_keys
-    if reopened:
-        # The binding is in the saved definitions, so it holds the label on reopening.
-        window._project_service.save_project(window._document)
-        # Opening records the project in Open Recent and the remembered folder.
-        monkeypatch.setattr(window._recent_projects, "record", lambda _path: None)
-        monkeypatch.setattr(window._file_dialogs, "remember", lambda *_args: None)
-        assert window.open_project(scene.document.project_root)
-        put_table_on_show(window, scene.entry)
-        assert labels() == ["renamed"]
-        assert bindings() == held_keys
+    assert _labels(scene) == ["renamed"]
 
     scene.entry.add_rows(window, 1)
 
-    new_label = labels()[1]
+    new_label = _labels(scene)[1]
     assert new_label != held
-    assert table.item(1, view._STATUS_COLUMN).text().strip().lower() != "failed"
+    assert _statuses(scene)[1] != "failed"
 
     seen = answer_next_message_box(key=Qt.Key.Key_Return)
     type_into_cell(table, 1, column, held)
@@ -104,8 +287,55 @@ def test_a_new_or_renamed_row_cannot_take_a_label_an_existing_job_holds(
         f"An existing job already has the job label '{held}'. "
         f"The row keeps its label '{new_label}'."
     )
-    assert labels() == ["renamed", new_label]
+    assert _labels(scene) == ["renamed", new_label]
     assert QApplication.focusWidget() is table
     assert (table.currentRow(), table.currentColumn()) == (1, column)
     assert job.id in window._document.jobs
-    assert bindings() == held_keys
+    assert _bindings(scene, job.id) == held_keys
+
+
+@pytest.mark.parametrize("name", list(ROW_TABLES))
+def test_a_saved_repeat_whose_job_ended_can_rename_the_row_its_job_did_not_run(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    scene = open_job_table(
+        shown_main_window, tmp_path, monkeypatch, JOB_TABLES[name], ("completed",)
+    )
+    window, table, column = scene.window, scene.table, scene.view._LABEL_COLUMN
+    job = scene.jobs[0]
+    assert job is not None
+    folder = scene.folder(job)
+    label = _labels(scene)[0]
+    keys = _bindings(scene, job.id)
+
+    # A form saved before repeats were refused: a second row with the label and
+    # other settings, right after the first in its table.
+    form = window._document.ui_state[_controller(scene).form_state_key]
+    index = next(index for index, row in enumerate(form["rows"]) if row.get("label") == label)
+    repeat = dict(form["rows"][index])
+    repeat["supercell_matrix"] = [[2, 0, 0], [0, 1, 0], [0, 0, 1]]
+    form["rows"].insert(index + 1, repeat)
+    _reopen(scene, monkeypatch)
+    assert _labels(scene) == [label, label]
+    assert _statuses(scene) == ["completed", "completed"]
+    # The row the job ran stays locked; its repeat can be renamed.
+    assert not table.item(0, column).flags() & Qt.ItemFlag.ItemIsEditable
+    assert table.item(1, column).flags() & Qt.ItemFlag.ItemIsEditable
+
+    _rename(scene, 1, "renamed", monkeypatch)
+
+    assert _labels(scene) == [label, "renamed"]
+    assert _statuses(scene) == ["completed", "ready"]
+    assert _bindings(scene, job.id) == keys
+    _reopen(scene, monkeypatch)
+    assert _labels(scene) == [label, "renamed"]
+    assert _statuses(scene) == ["completed", "ready"]
+
+    # The renamed row goes alone and the job stays with the other row.
+    asked = answer_questions(scene, monkeypatch)
+    remove(scene, [1], "Remove Selected", monkeypatch)
+    assert asked.questions == []
+    assert _labels(scene) == [label]
+    assert job.id in window._document.jobs
+    assert folder is not None and folder.exists()
+    assert _bindings(scene, job.id) == keys

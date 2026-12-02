@@ -64,6 +64,7 @@ from tests.support.qt import (
     pump_until,
     record_warnings,
     select_table_rows,
+    type_into_cell,
 )
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
@@ -807,6 +808,119 @@ def test_a_saved_form_repeat_goes_only_with_the_row_it_repeats(
     assert confirmed_destructive_actions == []
     assert asked == []
     assert widget._table.rowCount() == 2
+
+
+def test_a_renamed_row_takes_its_jobs_to_the_new_label(qapp, monkeypatch) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state({"rows": [{"label": "relax_1"}, {"label": "relax_2"}]})
+    widget.set_runtime_states({"relax_2": RelaxationRunState(status="failed")})
+    remover = StubRowRemover(bound={"relax_2"})
+    widget.set_row_remover(remover)
+    warnings = record_warnings(monkeypatch)
+
+    widget._table.item(1, widget._LABEL_COLUMN).setText("renamed")
+    # The old label is free again; a row taking it moves nothing.
+    widget._table.item(0, widget._LABEL_COLUMN).setText("relax_2")
+
+    assert warnings == []
+    # Each rename hands over the row under its old label, with no row keeping it.
+    assert [(old, new, row.label, kept) for old, new, row, kept in remover.renamed] == [
+        ("relax_2", "renamed", "relax_2", []),
+        ("relax_1", "relax_2", "relax_1", []),
+    ]
+    assert remover.bound == {"renamed"}
+
+
+def test_a_row_with_a_job_keeps_a_label(qapp, monkeypatch) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state({"rows": [{"label": "relax_1"}, {"label": "relax_2"}]})
+    remover = StubRowRemover(bound={"relax_1"})
+    widget.set_row_remover(remover)
+    warnings = record_warnings(monkeypatch)
+    open_and_take_focus(widget)
+
+    type_into_cell(widget._table, 0, widget._LABEL_COLUMN, " ")
+    # A row with no job may still be left blank.
+    type_into_cell(widget._table, 1, widget._LABEL_COLUMN, " ")
+
+    assert warnings == [
+        ("Invalid label", "Job labels must not be empty. The row keeps its label 'relax_1'.")
+    ]
+    assert [row["label"] for row in widget.collect_state()["rows"]] == ["relax_1", ""]
+    assert remover.renamed == []
+
+
+def test_renaming_one_row_of_a_saved_repeat_hands_over_the_row_that_keeps_the_label(
+    qapp, monkeypatch
+) -> None:
+    # The rows differ in their cell constraint.
+    widget = PristineRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {"label": "relax_1", "fix_all_cell": False},
+                {"label": "relax_1", "fix_all_cell": True},
+            ]
+        }
+    )
+    widget.set_runtime_states({"relax_1": RelaxationRunState(status="failed")})
+    remover = StubRowRemover(bound={"relax_1"})
+    widget.set_row_remover(remover)
+    warnings = record_warnings(monkeypatch)
+    open_and_take_focus(widget)
+
+    type_into_cell(widget._table, 1, widget._LABEL_COLUMN, "renamed")
+
+    assert warnings == []
+    ((old, new, row, kept),) = remover.renamed
+    assert (old, new, row.label, row.fix_all_cell) == ("relax_1", "renamed", "relax_1", True)
+    assert [(other.label, other.fix_all_cell) for other in kept] == [("relax_1", False)]
+
+
+@pytest.mark.parametrize(
+    ("takes_from", "editable"),
+    [({False}, [False, True]), (set(), [True, True]), ({False, True}, [False, False])],
+    ids=["first-row-takes", "neither-takes", "both-take"],
+)
+def test_a_locked_saved_repeat_can_be_renamed_when_it_takes_no_job(
+    qapp, monkeypatch, takes_from: set[bool], editable: list[bool]
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {"label": "relax_1", "fix_all_cell": False},
+                {"label": "relax_1", "fix_all_cell": True},
+                {"label": "relax_2"},
+            ]
+        }
+    )
+    asked: list[tuple[str, bool, list[bool]]] = []
+
+    def takes(key, row, kept) -> bool:
+        asked.append((key, row.fix_all_cell, [other.fix_all_cell for other in kept]))
+        return row.fix_all_cell in takes_from
+
+    remover = StubRowRemover(bound={"relax_1", "relax_2"}, takes=takes)
+    widget.set_row_remover(remover)
+    widget.set_runtime_states(
+        {
+            "relax_1": RelaxationRunState(status="completed"),
+            "relax_2": RelaxationRunState(status="completed"),
+        }
+    )
+
+    flags = [widget._table.item(row, widget._LABEL_COLUMN).flags() for row in range(3)]
+    assert [bool(flag & Qt.ItemFlag.ItemIsEditable) for flag in flags] == [*editable, False]
+    # Each row of the repeat is asked about, with the other as the row keeping the label.
+    assert asked[-2:] == [("relax_1", False, [True]), ("relax_1", True, [False])]
+    if editable[1]:
+        warnings = record_warnings(monkeypatch)
+        open_and_take_focus(widget)
+        type_into_cell(widget._table, 1, widget._LABEL_COLUMN, "renamed")
+        assert warnings == []
+        assert widget._label_at_row(1) == "renamed"
+        assert remover.bound == {"relax_1", "relax_2"}
 
 
 @pytest.mark.parametrize("remover", [True, False], ids=["remover", "no-remover"])
