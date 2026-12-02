@@ -1,10 +1,10 @@
 """Row removal for a workflow whose rows are labels on a row table.
 
-Pristine Relaxation and Muon Relaxations list one labelled row per job on a
-:class:`~mufinder.app.workflow_row_widget.RowTableWidget`. Their rows leave
+Pristine Relaxation, Muon Relaxations and UEP list one labelled row per job on
+a :class:`~mufinder.app.workflow_row_widget.RowTableWidget`. Their rows leave
 through the base's one row-removal procedure
 (:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.remove_keys`);
-:class:`LabelledRowController` supplies its hooks once for both:
+:class:`LabelledRowController` supplies its hooks once for all three:
 
 - ``removal_items``: one clean-up item per job folder of a row (a row bound to
   jobs in several definitions has one per job), all keyed by the row's key; a
@@ -20,7 +20,10 @@ A workflow adds what is its own by overriding a hook and calling it on
 ``super()``: Muon Relaxations returns the sites no row lists any more to
 ``generated`` and refreshes the Generation page when one changed
 (``drop_labelled_rows``), and refreshes the Relaxation Analysis page after any
-clean-up (``clean_up_removed_rows``).
+clean-up (``clean_up_removed_rows``); UEP, whose row is one row on every source
+structure, closes the analysis window and drops the stored search of each job
+that went, and rebuilds the Generation page (``drop_removed_rows``,
+``rows_kept_partly``).
 """
 
 from __future__ import annotations

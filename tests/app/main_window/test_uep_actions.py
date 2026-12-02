@@ -4,12 +4,81 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 
 from mufinder.app.uep_types import UepConfig, UepSourceRow
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import Structure
 from mufinder.services.project_service import ProjectService
 from mufinder.app.workflow_config_codecs import serialize_uep_config
+
+from tests.support.job_tables import (
+    JOB_TABLES,
+    answer_questions,
+    open_job_table,
+    remove,
+    status_message,
+)
+
+
+def _completed_and_running_uep_rows(window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The UEP page with a completed and a running row, each job's folder holding files."""
+
+    scene = open_job_table(
+        window, tmp_path, monkeypatch, JOB_TABLES["uep"], ("completed", "running")
+    )
+    labels = [row["label"] for row in scene.view.collect_state()["rows"]]
+    assert all(scene.folder(job).is_dir() for job in scene.jobs)  # type: ignore[union-attr]
+    return scene, labels
+
+
+def test_removing_uep_rows_asks_and_cancel_at_the_file_question_keeps_everything(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene, labels = _completed_and_running_uep_rows(shown_main_window, tmp_path, monkeypatch)
+    completed, running = scene.jobs
+    asked = answer_questions(scene, monkeypatch, files=("cancel",))
+    folders = [scene.folder(job) for job in scene.jobs]
+
+    remove(scene, [0, 1], "Remove Selected", monkeypatch)
+
+    assert "1 job is queued or running and will be cancelled." in str(
+        asked.confirmations[0]["detail"]
+    )
+    assert [question["text"] for question in asked.questions] == [
+        f"Row {labels[0]} (1 of 2 being removed) has associated files in {folders[0].name}."  # type: ignore[union-attr]
+    ]
+    assert scene.cancelled == []
+    assert all(job.id in scene.document.jobs for job in scene.jobs)  # type: ignore[union-attr]
+    assert all(folder.is_dir() for folder in folders)  # type: ignore[union-attr]
+    assert [row["label"] for row in scene.view.collect_state()["rows"]] == labels
+    assert running.status == JobStatus.ACTIVE  # type: ignore[union-attr]
+    assert completed.status == JobStatus.COMPLETED  # type: ignore[union-attr]
+
+
+def test_removing_uep_rows_cancels_the_running_job_and_removes_both_jobs(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene, _labels = _completed_and_running_uep_rows(shown_main_window, tmp_path, monkeypatch)
+    _completed, running = scene.jobs
+    asked = answer_questions(scene, monkeypatch, files=("archive",))
+    folders = [scene.folder(job) for job in scene.jobs]
+
+    remove(scene, [0, 1], "Remove Selected", monkeypatch)
+
+    assert [question["title"] for question in asked.questions] == [
+        "Remove row with files",
+        "Remove row with files",
+    ]
+    # Cancelled while its record and folder were still there.
+    assert scene.cancelled == [(running.id, True, True)]  # type: ignore[union-attr]
+    assert all(job.id not in scene.document.jobs for job in scene.jobs)  # type: ignore[union-attr]
+    assert not any(folder.exists() for folder in folders)  # type: ignore[union-attr]
+    archived = [folder.parent / "removed_from_workflow" / folder.name for folder in folders]  # type: ignore[union-attr]
+    assert all(folder.is_dir() for folder in archived)
+    assert scene.view.collect_state()["rows"] == []
+    assert scene.document.ui_state["uep_form"]["rows"] == []
+    assert status_message(scene) == "Removed 2 UEP rows; moved 2 folders"
 
 
 def test_materialize_uep_rewrites_defined_job_inputs_when_project_defaults_change(
@@ -105,8 +174,14 @@ def test_uep_preserves_running_row_across_reconfiguration(main_window, tmp_path:
     window.close()
 
 
-def test_uep_deleted_row_does_not_reinherit_stale_status(main_window, tmp_path: Path) -> None:
+def test_uep_deleted_row_does_not_reinherit_stale_status(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     window = main_window
+    cancelled: list[list[object]] = []
+    monkeypatch.setattr(
+        window._jobs, "cancel_jobs", lambda jobs: cancelled.append([job.id for job in jobs])
+    )
     service = ProjectService()
     doc = service.create_project(tmp_path / "uep_deleted_stale.mufinder", "UepDeletedStale")
     host = Structure(
@@ -135,8 +210,11 @@ def test_uep_deleted_row_does_not_reinherit_stale_status(main_window, tmp_path: 
     running_job.activity = JobActivity.RUNNING
     old_definition.parameters["job_ids_by_label"] = {"row_1": str(running_job.id)}
 
-    window._uep_view.remove_requested.emit(["row_1"])
+    window._uep_controller.remove_keys(["row_1"])
 
+    # The row's job went with it, cancelled first.
+    assert cancelled == [[running_job.id]]
+    assert running_job.id not in doc.jobs
     new_definition = service.register_uep_definition(
         doc,
         input_structure_id=host.id,

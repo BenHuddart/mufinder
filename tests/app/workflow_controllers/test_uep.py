@@ -9,8 +9,11 @@ flushing and closing.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+import dataclasses
+import copy
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from PySide6.QtWidgets import QDialog, QWidget
@@ -19,7 +22,7 @@ from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, Structure
 from mufinder.services.project_service import ProjectDocument, ProjectService
-from mufinder.services.uep_results import UEP_ANALYSIS_STATES_KEY
+from mufinder.services.uep_results import UEP_ANALYSIS_STATES_KEY, uep_batch_search
 
 from mufinder.app.workflow_controllers import uep as uep_module
 from mufinder.app.workflow_controllers.pristine_relaxation import PristineRelaxationController
@@ -33,6 +36,7 @@ from tests.support.controllers import (
     FakeRelaxationView,
     FakeRowState,
     RecordingBackend,
+    RecordingSweepWindow,
     job_with_status,
     make_context,
     muon_host_document,
@@ -40,6 +44,7 @@ from tests.support.controllers import (
     pristine_sync_definition,
 )
 from tests.support.jobs import set_job_state
+from tests.support.uep_results import fake_optimization, store_search
 
 
 # --------------------------------------------------------------------------- #
@@ -54,16 +59,13 @@ from tests.support.jobs import set_job_state
 # present-vs-absent flag branches.
 
 
-class _FakeUepView:
-    """Minimal UEPWidget stand-in for controller tests."""
+class _FakeUepView(FakeRelaxationView):
+    """Minimal UEPWidget stand-in for controller tests: a row table with a source picker."""
 
-    def __init__(self) -> None:
-        self.runtime_states: list[dict] = []
+    def __init__(self, form_state: dict | None = None) -> None:
+        super().__init__(form_state)
         self.source_options: list[tuple[list[dict], str | None, str]] = []
         self.species_options: list[tuple[str, ...]] = []
-
-    def set_runtime_states(self, states) -> None:
-        self.runtime_states.append(dict(states))
 
     def set_source_structure_options(self, options, *, selected_id, summary) -> None:
         self.source_options.append((list(options), selected_id, summary))
@@ -659,20 +661,322 @@ def test_configure_reports_a_configuration_the_adapter_refuses(
     assert not document.calculations
 
 
-def test_remove_labelled_rows_drops_the_rows_and_refreshes(tmp_path: Path) -> None:
+# --------------------------------------------------------------------------- #
+# Row removal (the base's remove_keys with LabelledRowController's hooks)
+# --------------------------------------------------------------------------- #
+
+
+class _RemovalDialog:
+    """An open analysis window, recording ``close``.
+
+    Like the real window, it hands on its layout as it closes (``on_close``).
+    """
+
+    def __init__(self, on_close: Callable[[], None] = lambda: None) -> None:
+        self.closed = 0
+        self.on_close = on_close
+
+    def close(self) -> None:
+        self.closed += 1
+        self.on_close()
+
+
+def _removal_page(tmp_path: Path, *, file_answer: str | None = "delete", save: bool = False):
+    """Rows ``row_1`` (completed) and ``row_2`` (running), each with a job folder holding files.
+
+    Returns ``(controller, view, window, document, root, jobs, persisted, refreshes)``;
+    ``refreshes`` records the Generation page's and the Journal's refreshes (a removal
+    rebuilds Generation; the Journal's cards come from provenance, which stays).
+    """
+
     service = ProjectService()
     document, host = muon_host_document(service, tmp_path)
-    definition = _uep_sync_definition(service, document, host, {"row_1": "1"})
-    view = _FakeUepView()
-    controller = UepController(make_context(document=document), _stub_uep_deps(), view)
+    root = document.project_root / "files" / "uep"
+    jobs = {label: _uep_job(service, document, f"uep_{label}") for label in ("row_1", "row_2")}
+    set_job_state(jobs["row_1"], JobStatus.COMPLETED)
+    set_job_state(jobs["row_2"], "running")
+    definition = service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(
+            UepConfig(rows=(UepSourceRow(label="row_1"), UepSourceRow(label="row_2")))
+        ),
+        output_directory=root,
+        job_ids_by_label={label: str(job.id) for label, job in jobs.items()},
+    )
+    document.ui_state[UepController.active_key] = str(definition.id)
+    for job in jobs.values():
+        (root / job.label).mkdir(parents=True)
+        (root / job.label / f"{job.label}.cell").write_text("cell")
+    form = {"name_prefix": "uep", "rows": [{"label": "row_1"}, {"label": "row_2"}]}
+    document.ui_state["uep_form"] = copy.deepcopy(form)
+    if save:
+        service.save_project(document)
+    window = RecordingSweepWindow(file_answer=file_answer)
+    persisted: list[str] = []
+    refreshes: list[str] = []
+    context = make_context(
+        document=document,
+        project_service=service,
+        window=window,
+        persisted=persisted,
+        job_output_directory=lambda job: root / job.label,
+        definition_output_directory=lambda _definition: root,
+    )
+    view = _FakeUepView(form)
+    controller = UepController(
+        context,
+        _stub_uep_deps(
+            refresh_generation_table=lambda: refreshes.append("generation"),
+            refresh_journal_view=lambda: refreshes.append("journal"),
+        ),
+        view,
+    )
+    return controller, view, window, document, root, jobs, persisted, refreshes
 
-    controller.remove_labelled_rows(set())
-    assert definition.id in document.calculations
-    assert view.runtime_states == []
 
-    controller.remove_labelled_rows({"row_1"})
-    assert definition.id not in document.calculations
-    assert view.runtime_states == [{}]
+def test_a_removed_uep_row_asks_about_its_files_and_takes_its_job(tmp_path: Path) -> None:
+    controller, view, window, document, root, jobs, persisted, refreshes = _removal_page(
+        tmp_path, save=True
+    )
+
+    controller.remove_keys(["row_1"])
+
+    assert [question["title"] for question in window.file_questions] == ["Remove row with files"]
+    assert window.file_questions[0]["text"] == "Row row_1 has associated files in uep_row_1."
+    assert window.file_questions[0]["keep_text"] == "or 'Cancel' to keep the row entry."
+    assert window.cancelled == []
+    assert jobs["row_1"].id not in document.jobs
+    assert not (root / "uep_row_1").exists()
+    assert view.dropped == [["row_1"]]
+    assert [row["label"] for row in document.ui_state["uep_form"]["rows"]] == ["row_2"]
+    assert window.cleanup_reports == ["Removed 1 UEP row"]
+    assert window.window_refreshes == ["jobs_table"]
+    assert persisted == ["UEP rows were removed, but autosave failed."]
+    # The Generation page lists the searches of the jobs that are left.
+    assert refreshes == ["generation"]
+
+
+def test_a_removed_running_uep_row_cancels_its_job_first(tmp_path: Path) -> None:
+    controller, view, window, document, root, jobs, _persisted, _refreshes = _removal_page(tmp_path)
+
+    assert controller.cancelled_job_count(["row_1", "row_2"]) == 1
+    controller.remove_keys(["row_1", "row_2"])
+
+    assert window.cancelled == [[jobs["row_2"].id]]
+    assert [question["text"] for question in window.file_questions] == [
+        "Row row_1 (1 of 2 being removed) has associated files in uep_row_1.",
+        "Row row_2 (2 of 2 being removed) has associated files in uep_row_2.",
+    ]
+    assert all(job.id not in document.jobs for job in jobs.values())
+    assert not (root / "uep_row_1").exists() and not (root / "uep_row_2").exists()
+    assert view.dropped == [["row_1", "row_2"]]
+    assert window.cleanup_reports == ["Removed 2 UEP rows"]
+
+
+def test_cancel_at_a_uep_file_question_leaves_everything(tmp_path: Path) -> None:
+    controller, view, window, document, root, jobs, persisted, refreshes = _removal_page(
+        tmp_path, file_answer=None, save=True
+    )
+    dialog = _RemovalDialog()
+    controller.analysis_dialogs[jobs["row_1"].id] = dialog  # type: ignore[assignment]
+
+    controller.remove_keys(["row_1", "row_2"])
+
+    assert len(window.file_questions) == 1
+    assert window.cancelled == []
+    assert all(job.id in document.jobs for job in jobs.values())
+    assert all((root / job.label).is_dir() for job in jobs.values())
+    assert view.dropped == []
+    assert len(document.ui_state["uep_form"]["rows"]) == 2
+    assert (window.cleanup_reports, window.window_refreshes, persisted, refreshes) == (
+        [],
+        [],
+        [],
+        [],
+    )
+    assert dialog.closed == 0
+
+
+def test_a_removed_uep_rows_analysis_window_closes_and_its_layout_goes(tmp_path: Path) -> None:
+    controller, _view, _window, document, _root, jobs, _persisted, _refreshes = _removal_page(
+        tmp_path
+    )
+    removed = _RemovalDialog(
+        # The window hands on its layout as it closes, after its job went.
+        lambda: controller.analysis_state_changed(jobs["row_1"].id, {"current_tab": 2})
+    )
+    kept = _RemovalDialog()
+    controller.analysis_dialogs[jobs["row_1"].id] = removed  # type: ignore[assignment]
+    controller.analysis_dialogs[jobs["row_2"].id] = kept  # type: ignore[assignment]
+    document.ui_state[UEP_ANALYSIS_STATES_KEY] = {
+        str(jobs["row_1"].id): {"current_tab": 1},
+        str(jobs["row_2"].id): {"current_tab": 0},
+    }
+    # Stored while the job had no run, so not among the job's own results.
+    store_search(
+        document, jobs["row_1"].id, results=[fake_optimization((0.1, 0.2, 0.3), total=-1.0)]
+    )
+
+    controller.remove_keys(["row_1"])
+
+    assert uep_batch_search(document, jobs["row_1"].id) is None
+    assert (removed.closed, kept.closed) == (1, 0)
+    assert list(controller.analysis_dialogs) == [jobs["row_2"].id]
+    assert document.ui_state[UEP_ANALYSIS_STATES_KEY] == {str(jobs["row_2"].id): {"current_tab": 0}}
+
+
+def test_a_uep_row_whose_folder_cannot_be_updated_keeps_its_job_and_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, view, window, document, root, jobs, _persisted, refreshes = _removal_page(tmp_path)
+    dialog = _RemovalDialog()
+    controller.analysis_dialogs[jobs["row_1"].id] = dialog  # type: ignore[assignment]
+
+    def fail(_path: Path) -> None:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(controller._context.job_file_cleanup, "delete_path", fail)
+
+    controller.remove_keys(["row_1"])
+
+    assert [title for title, _text in window.warnings] == ["File cleanup failed"]
+    assert window.warnings[0][1].startswith("Could not update files for row row_1:")
+    assert jobs["row_1"].id in document.jobs and (root / "uep_row_1").is_dir()
+    assert view.dropped == []
+    assert dialog.closed == 0
+    assert refreshes == []
+
+
+def _bind_row_1_elsewhere(
+    service,
+    document,
+    root,
+    *,
+    structure: Structure | None = None,
+    status: object = JobStatus.COMPLETED,
+    activate: bool = False,
+) -> Job:
+    """Bind ``row_1`` to another job, with files, in another definition.
+
+    On ``structure`` when given (another source structure), else on the active
+    definition's own structure. The new definition is active with ``activate``,
+    as when its structure is the one on show.
+    """
+
+    active = document.calculations[UUID(document.ui_state[UepController.active_key])]
+    job = _uep_job(service, document, "uep_row_1_other")
+    set_job_state(job, status)
+    other = service.register_uep_definition(
+        document,
+        input_structure_id=structure.id if structure is not None else active.input_structure_ids[0],
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="row_1"),))),
+        output_directory=root,
+        job_ids_by_label={"row_1": str(job.id)},
+    )
+    document.ui_state[UepController.active_key] = str((other if activate else active).id)
+    (root / job.label).mkdir(parents=True)
+    (root / job.label / f"{job.label}.cell").write_text("cell")
+    return job
+
+
+def test_a_uep_row_is_removed_with_its_jobs_on_every_source_structure(tmp_path: Path) -> None:
+    # A UEP row is one row: removing it while the relaxed structure is on show
+    # also takes its job on the host, asking about each folder.
+    controller, _view, window, document, root, jobs, _persisted, _refreshes = _removal_page(
+        tmp_path
+    )
+    host_definition_id = UUID(document.ui_state[UepController.active_key])
+    service = controller._context.project_service
+    relaxed = Structure(
+        label="Relaxed host",
+        lattice_vectors=[[4.1, 0.0, 0.0], [0.0, 4.1, 0.0], [0.0, 0.0, 4.1]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(document, relaxed)
+    other = _bind_row_1_elsewhere(
+        service, document, root, structure=relaxed, status="running", activate=True
+    )
+
+    assert controller.cancelled_job_count(["row_1"]) == 1
+    controller.remove_keys(["row_1"])
+
+    assert sorted(question["text"] for question in window.file_questions) == [
+        "Row row_1 has associated files in uep_row_1.",
+        "Row row_1 has associated files in uep_row_1_other.",
+    ]
+    assert window.cancelled == [[other.id]]
+    assert jobs["row_1"].id not in document.jobs and other.id not in document.jobs
+    assert not (root / "uep_row_1").exists() and not (root / other.label).exists()
+    # Back on the host, no definition binds the label.
+    document.ui_state[UepController.active_key] = str(host_definition_id)
+    assert all(
+        "row_1" not in definition.parameters.get("job_ids_by_label", {})
+        for definition in document.calculations.values()
+    )
+    assert "row_1" not in controller.build_states()
+
+
+def test_a_uep_row_that_keeps_one_of_its_jobs_lets_go_of_the_other_before_saving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, view, _window, document, root, jobs, _persisted, refreshes = _removal_page(tmp_path)
+    service = controller._context.project_service
+    other = _bind_row_1_elsewhere(service, document, root)
+    service.save_project(document)
+    document.ui_state[UEP_ANALYSIS_STATES_KEY] = {str(other.id): {"current_tab": 1}}
+    cleanup = controller._context.job_file_cleanup
+    delete_path = cleanup.delete_path
+
+    def fail_on_row_1(path: Path) -> None:
+        if path.name == "uep_row_1":
+            raise PermissionError("locked")
+        delete_path(path)
+
+    monkeypatch.setattr(cleanup, "delete_path", fail_on_row_1)
+    saved_layouts: list[dict] = []
+    monkeypatch.setattr(
+        controller,
+        "autosave_after_removal",
+        lambda: saved_layouts.append(dict(document.ui_state[UEP_ANALYSIS_STATES_KEY])),
+    )
+
+    controller.remove_keys(["row_1"])
+
+    # The row stays with the job whose folder could not go; the other job went.
+    assert jobs["row_1"].id in document.jobs and other.id not in document.jobs
+    assert view.dropped == []
+    assert saved_layouts == [{}]
+    assert refreshes == ["generation"]
+
+
+def test_generation_is_rebuilt_once_the_removed_rows_left_their_definition(
+    tmp_path: Path,
+) -> None:
+    controller, _view, _window, document, _root, _jobs, _persisted, _refreshes = _removal_page(
+        tmp_path
+    )
+    definition_id = UUID(document.ui_state[UepController.active_key])
+    seen: list[bool] = []
+    controller._deps = dataclasses.replace(
+        controller._deps,
+        refresh_generation_table=lambda: seen.append(definition_id in document.calculations),
+    )
+
+    controller.remove_keys(["row_1", "row_2"])
+
+    # The emptied definition is gone, so Generation reads the definition left active.
+    assert seen == [False]
+
+
+def test_without_a_project_uep_rows_just_leave_the_page() -> None:
+    view = _FakeUepView({"rows": [{"label": "row_1"}]})
+    controller = UepController(make_context(document=None), _stub_uep_deps(), view)
+
+    controller.remove_keys(["row_1"])
+
+    assert view.dropped == [["row_1"]]
 
 
 def test_active_job_ids_reads_the_active_definitions_bindings(tmp_path: Path) -> None:

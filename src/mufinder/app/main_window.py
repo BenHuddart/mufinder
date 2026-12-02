@@ -626,12 +626,8 @@ class MainWindow(QMainWindow):
         self._uep_view.submit_cluster_requested.connect(
             lambda values: self._uep_controller.submit(values, target="cluster")
         )
+        self._uep_view.set_row_remover(self._uep_controller)
         self._connect_workflow_row_actions(self._uep_view, self._uep_controller)
-        self._uep_view.remove_requested.connect(
-            lambda payload: self._uep_controller.remove_labelled_rows(
-                self._removed_row_labels(payload)
-            )
-        )
         self._muon_generation_view = MuonGenerationWidget()
         self._site_generation_controller = SiteGenerationController(
             self._build_workflow_controller_context(),
@@ -2893,18 +2889,6 @@ class MainWindow(QMainWindow):
             return
         self._document.ui_state["pristine_relaxation_form"] = state
         self._pristine_relaxation_controller.refresh_view()
-
-    @staticmethod
-    def _removed_row_labels(payload: object) -> set[str]:
-        if payload is None:
-            return set()
-        if isinstance(payload, str):
-            values = [payload]
-        elif isinstance(payload, (list, tuple, set)):
-            values = list(payload)
-        else:
-            values = [payload]
-        return {str(value).strip() for value in values if str(value).strip()}
 
     def _connect_workflow_row_actions(self, view, controller: WorkflowJobController) -> None:
         """Route a workflow table's row-menu Cancel / Inspect Failure signals.

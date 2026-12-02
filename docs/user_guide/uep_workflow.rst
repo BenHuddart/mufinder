@@ -100,6 +100,31 @@ removes the row. A label another row already has is refused when typed, as on
 Pristine Relaxation. The analysis window computes the potential grid when it needs
 it; the project does not store one.
 
+Removing rows
+~~~~~~~~~~~~~
+
+Remove a row with its ``x`` button, the row menu's ``Remove``, ``Remove
+Selected`` or the ``Delete`` key (``Backspace`` on macOS). Removing a row
+removes its source job from the project, as on Pristine Relaxation (see
+:ref:`relaxation-row-removal`). The confirmation says when a job is still queued
+or running and will be cancelled. When the job's folder holds files, the removal
+asks what to do with them: ``Delete files`` deletes them, ``Move files`` moves
+them into a ``removed_from_workflow`` folder, and ``Cancel`` (the default, which
+Enter and Escape choose) keeps the row and its job. Every question is answered
+before anything changes, and ``Cancel`` at any question leaves every row, job
+and file as it was, running jobs still running. A folder that cannot be deleted
+or moved keeps its row, with a warning that says why. The page's rows are one
+list for every source structure, so a row is removed with the jobs it ran on
+each of them, and each job's folder is asked about in turn.
+
+The job's batch search goes with it: ``Muon Sites -> Generation`` and
+``Magnetic Fields`` no longer offer its UEP sites, and its analysis window
+closes if it is open. Sites already generated from the search stay, and so does
+the search's ``UEP minima found`` entry in the :doc:`/user_guide/journal`, which
+records what was found. The status
+bar counts the rows removed and the folders deleted or moved, and when
+the saved project held the rows MuFinder saves it again straight away.
+
 The analysis window
 -------------------
 
