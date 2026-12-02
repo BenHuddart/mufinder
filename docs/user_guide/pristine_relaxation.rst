@@ -120,7 +120,11 @@ Removing rows
 Remove a row with its ``x`` button, the row menu's ``Remove``, ``Remove
 Selected`` or the ``Delete`` key (``Backspace`` on macOS). Removing a row
 removes its job from the project, and the confirmation says when a job is
-still queued or running and will be cancelled. When the job's folder holds
+still queued or running and will be cancelled. With several rows selected, a
+row's ``x`` first asks whether to remove ``All <N> selected rows`` or ``This row
+only``; that question is the confirmation, and for each choice that would
+cancel a queued or running job it says how many (``With 'All 3 selected rows',
+1 job is queued or running and will be cancelled.``). When the job's folder holds
 files, the removal also asks what to do with them: ``Delete files`` deletes
 them, ``Move files`` moves them into a ``removed_from_workflow`` folder, and
 ``Cancel`` (the default, which Enter and Escape choose) keeps the row and its

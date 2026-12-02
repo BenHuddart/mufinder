@@ -101,6 +101,7 @@ from mufinder.app.workflow_table_utils import (
     SupercellColumn,
     bind_delete_shortcuts,
     bind_row_context_menu,
+    cancelled_jobs_text,
     confirm_row_removal,
     create_workflow_table,
     name_row_control,
@@ -1105,6 +1106,7 @@ class RowTableWidget(QWidget):
                 parent=self,
                 action="Remove",
                 confirm_unprompted=lambda: self._confirm_removal((row_id,)),
+                consequence=lambda row_ids: cancelled_jobs_text(self._cancelled_job_count(row_ids)),
             )
             if target_row_ids:
                 self._remove_rows_by_id(target_row_ids)
@@ -1132,8 +1134,18 @@ class RowTableWidget(QWidget):
             self,
             len(row_ids),
             [self._row_status_for_id(row_id) for row_id in rows_by_key.values()],
-            self._row_remover.cancelled_job_count(list(rows_by_key)),
+            self._cancelled_job_count(row_ids),
         )
+
+    def _cancelled_job_count(self, row_ids: Sequence[int]) -> int:
+        """Return how many queued or running jobs removing ``row_ids`` cancels.
+
+        Only a row remover cancels jobs; without one the rows just leave.
+        """
+
+        if self._row_remover is None:
+            return 0
+        return self._row_remover.cancelled_job_count(list(self._first_row_per_key(row_ids)))
 
     def _delete_selected_rows(self, table: QTableWidget | None = None) -> None:
         target = table or self._active_table()

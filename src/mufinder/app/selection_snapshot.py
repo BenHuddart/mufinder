@@ -496,6 +496,7 @@ def ask_selection_scope(
     destructive: bool = False,
     *,
     cancel_label: str = "Cancel",
+    detail: str = "",
 ) -> SelectionScope:
     """Ask whether an in-row action applies to the selection, one row, or nothing.
 
@@ -504,6 +505,7 @@ def ask_selection_scope(
     all-selected choice otherwise. ``cancel_label`` names the Cancel button; a
     prompt whose action is itself a cancellation names it otherwise
     (``Don't cancel``), so the safe answer does not share the action's word.
+    ``detail``, when given, is shown under *body*: what each choice also does.
 
     Kept as a module-level function so tests can replace it instead of driving
     a modal dialog.
@@ -512,6 +514,8 @@ def ask_selection_scope(
     box.setIcon(QMessageBox.Icon.Question)
     box.setWindowTitle(title)
     box.setText(body)
+    if detail:
+        box.setInformativeText(detail)
     all_button = box.addButton(all_label, QMessageBox.ButtonRole.AcceptRole)
     one_button = box.addButton(one_label, QMessageBox.ButtonRole.ActionRole)
     cancel_button = (
@@ -615,6 +619,7 @@ def resolve_target_keys(
     noun: tuple[str, str] = ("row", "rows"),
     confirm_unprompted: Callable[[], bool] | None = None,
     cancel_label: str = "Cancel",
+    consequence: Callable[[tuple[KeyT, ...]], str] | None = None,
 ) -> tuple[KeyT, ...]:
     """Return the row keys the action should apply to, prompting when appropriate.
 
@@ -640,6 +645,12 @@ def resolve_target_keys(
 
     *cancel_label* names the prompt's Cancel button; pass ``Don't cancel``
     when *action* is itself a cancellation.
+
+    *consequence* says what acting on some keys does beyond the action itself,
+    as a sentence that starts with a count ("1 job is queued or running and
+    will be cancelled."), or ``""`` for nothing.  The prompt then names each
+    choice that does something more, with what it does: "With 'All 3 selected
+    rows', 1 job is …".
 
     *action* is the verb phrase the prompt is built from ("Remove", "Set this
     supercell on", …) and *noun* the singular/plural name of a row, so every
@@ -686,14 +697,25 @@ def resolve_target_keys(
         body = f"{action} all {n_eligible} selected {plural}?"
         all_label = f"All {n_eligible} selected {plural}"
 
+    one_label = f"This {singular} only"
+    detail = (
+        "\n".join(
+            f"With '{label}', {said}"
+            for label, keys in ((all_label, eligible), (one_label, (clicked_key,)))
+            if (said := consequence(keys))
+        )
+        if consequence is not None
+        else ""
+    )
     scope = ask_selection_scope(
         parent,
         title if title is not None else f"Apply to selected {plural}?",
         body,
         all_label,
-        f"This {singular} only",
+        one_label,
         confirm_unprompted is not None,
         cancel_label=cancel_label,
+        detail=detail,
     )
 
     # A refresh during the prompt can have removed the control's row.

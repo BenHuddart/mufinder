@@ -830,6 +830,61 @@ def test_the_confirmation_names_ended_work_beside_a_cancel_no_row_shows(
     )
 
 
+_ALL_CANCELS = "With 'All 2 selected rows', 1 job is queued or running and will be cancelled."
+_ONE_CANCELS = "With 'This row only', 1 job is queued or running and will be cancelled."
+
+
+@pytest.mark.parametrize(
+    ("clicked_row", "informative"),
+    [(1, _ALL_CANCELS), (0, f"{_ALL_CANCELS}\n{_ONE_CANCELS}")],
+    ids=["other-row", "running-row"],
+)
+def test_the_scope_question_says_which_choice_cancels_a_job(
+    qapp, clicked_row: int, informative: str
+) -> None:
+    # Two rows selected, the first with a running job: a row's x asks which to remove.
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    running = widget._label_at_row(0)
+    widget.set_runtime_states({running: RelaxationRunState(status="running")})
+    removed: list[list[str]] = []
+    widget.set_row_remover(
+        StubRowRemover(
+            lambda keys: removed.append(list(keys)), cancelling=lambda keys: int(running in keys)
+        )
+    )
+    open_and_take_focus(widget)
+    select_table_rows(widget._table, (0, 1))
+    seen = answer_next_message_box()
+
+    click_button(widget._table.cellWidget(clicked_row, widget._REMOVE_COLUMN))
+    pump_until(lambda: "informative" in seen)
+
+    assert seen["text"] == "Remove all 2 selected rows?"
+    assert seen["informative"] == informative
+    # The safe answer is still the default, and Escape removed nothing.
+    assert seen["default"] == seen["escape"] == "Cancel"
+    assert removed == []
+    assert widget._table.rowCount() == 2
+
+
+def test_the_scope_question_says_nothing_of_cancelling_when_no_choice_cancels(qapp) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    widget.set_row_remover(StubRowRemover())
+    open_and_take_focus(widget)
+    select_table_rows(widget._table, (0, 1))
+    seen = answer_next_message_box(click="All 2 selected rows")
+
+    click_button(widget._table.cellWidget(1, widget._REMOVE_COLUMN))
+    pump_until(lambda: "informative" in seen)
+
+    assert seen["text"] == "Remove all 2 selected rows?"
+    assert seen["informative"] == ""
+
+
 def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> None:
     widget = PristineRelaxationWidget()
     for _ in range(40):

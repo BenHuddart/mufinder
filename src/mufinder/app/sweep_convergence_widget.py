@@ -114,6 +114,7 @@ from mufinder.app.workflow_table_utils import (
     JobTableTabs,
     JobTableWiring,
     bind_delete_shortcuts,
+    cancelled_jobs_text,
     confirm_row_removal,
     create_workflow_table,
     name_row_control,
@@ -930,12 +931,7 @@ class SweepConvergenceWidget(QWidget):
                     "jobs another sweep also shows stay",
                 )
                 held += f" {kept} in the project."
-        cancelled = (
-            f" {plural(tab.active_job_count, 'job is', 'jobs are')} queued or running "
-            "and will be cancelled."
-            if tab.active_job_count
-            else ""
-        )
+        cancelled = f" {cancelled_jobs_text(tab.active_job_count)}" if tab.active_job_count else ""
         if not workflow_table_utils.confirm_destructive(
             self,
             "Remove sweep",
