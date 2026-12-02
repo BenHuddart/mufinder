@@ -169,9 +169,9 @@ class NudgedElasticBandSource:
     # POSITIONS_FRAC_PRODUCT and POSITIONS_FRAC_INTERMEDIATE but rejects them in the Cartesian
     # POSITIONS_ABS_* blocks (see docs/castep/keyword_catalog.yaml).
     product_positions_frac: PositionBlock
-    # A CASTEP NEB job needs an INTERMEDIATE structure as well as the two endpoints. Callers
-    # should supply the minimum-image midpoint so the initial band follows the straight
-    # reactant->product line. None is only for renderer tests; a real NEB job without it aborts.
+    # A CASTEP NEB job needs an INTERMEDIATE structure as well as the two endpoints. The
+    # Energy Barriers controller supplies an IDPP-seeded central image. None is only for
+    # renderer tests; a real NEB job without it aborts.
     intermediate_positions_frac: PositionBlock | None = None
     product_atomic_spins: tuple[float, ...] | None = None
     intermediate_atomic_spins: tuple[float, ...] | None = None

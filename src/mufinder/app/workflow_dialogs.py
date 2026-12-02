@@ -381,7 +381,7 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
 
         farms_value = QWidget(self._table_widget)
         self._num_farms_spin = QSpinBox(farms_value)
-        # The upper bound is MuFinder's own: the keyword catalog records no limit for NUM_FARMS.
+        # CASTEP rejects NUM_FARMS above 999 (observed in a run; see the keyword catalog).
         self._num_farms_spin.setRange(1, 999)
         farms_label = label_farm_count(self._num_farms_spin, self._table_widget)
         self._farm_hint = QLabel("", farms_value)
