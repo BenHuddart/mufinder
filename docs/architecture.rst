@@ -319,8 +319,8 @@ defined by two of these modules, and a pinned count may only fall.
        rule (``run_blocked_reason_for_rows``: a row runs when its status is
        ready, then the page's own ``run_blocked_reason`` judges it; while no
        row can run, both Run entries and the run buttons are disabled with
-       the reason as tooltip, and the Job Dashboard's ``Resubmit…`` uses it
-       too; a page passes ``status_for_row`` and ``run_blocked_reason`` to
+       the reason as tooltip, and the Job Dashboard's ``Resubmit…``, in its
+       menu and on its row buttons, uses it too; a page passes ``status_for_row`` and ``run_blocked_reason`` to
        ``standard_row_actions`` and to ``wire_job_table`` or, for a source
        table, ``SelectionFeedback``),
        the supercell column and its k-point suggestions (``SupercellColumn``),

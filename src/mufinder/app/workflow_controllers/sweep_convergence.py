@@ -248,6 +248,9 @@ class SweepConvergenceDeps(Protocol):
     @property
     def refresh_journal_view(self) -> Callable[[], None]: ...
 
+    @property
+    def refresh_job_dashboard(self) -> Callable[[], None]: ...
+
 
 class SweepConvergenceController(WorkflowJobController):
     """Submit, materialize and refresh cycle for one convergence sweep.
@@ -308,6 +311,12 @@ class SweepConvergenceController(WorkflowJobController):
         self._simulation_cell_fallback: tuple[ProjectDocument, str] | None = None
         # The project whose sweeps the page shows (:meth:`restore_view`).
         self._restored_document: ProjectDocument | None = None
+        # The jobs the rows on show held when the Job Dashboard was last redrawn
+        # for this page (:meth:`refresh_view`); ``None`` before the first.
+        self._dashboard_job_ids: frozenset[UUID] | None = None
+        # While that redraw runs, each of those jobs' row key, which
+        # :meth:`key_for_job` answers from instead of building the states again.
+        self._row_keys_in_redraw: dict[UUID, Any] | None = None
 
     # --- hooks ---
 
@@ -716,6 +725,7 @@ class SweepConvergenceController(WorkflowJobController):
         document = self._context.document()
         if document is None:
             self._view.set_runtime_states({})
+            self._dashboard_job_ids = None
             return
         if self._restored_document is document:
             # Until the page has been given this project's sweeps, its tabs are
@@ -723,7 +733,46 @@ class SweepConvergenceController(WorkflowJobController):
             self.refresh_sweeps()
             # The selector shows the cell of the sweep on show, and locks with it.
             self.refresh_simulation_cell()
-        self._view.set_runtime_states(self.build_states())
+        states = self.build_states()
+        self._view.set_runtime_states(states)
+        self._redraw_dashboard_for_rows_on_show(states)
+
+    def _redraw_dashboard_for_rows_on_show(self, states: dict[Any, SweepPointRunState]) -> None:
+        """Redraw the Job Dashboard when the jobs the rows on show hold have changed.
+
+        The dashboard's ``Resubmit…`` runs a job's row on the sweep on show, and
+        :meth:`key_for_job` answers from these states alone, so a job that
+        leaves or joins them loses or gains it. Every way they change (a tab,
+        ``New Sweep…``, ``Remove Sweep``, an edit of the rows, opening a
+        project) ends here.
+        """
+
+        row_keys = {state.job_id: key for key, state in states.items() if state.job_id is not None}
+        job_ids = frozenset(row_keys)
+        if job_ids == self._dashboard_job_ids:
+            return
+        self._dashboard_job_ids = job_ids
+        # The redraw asks key_for_job about every ended job; nothing it does
+        # changes these states, so they answer.
+        self._row_keys_in_redraw = row_keys
+        try:
+            self._deps.refresh_job_dashboard()
+        finally:
+            self._row_keys_in_redraw = None
+
+    def key_for_job(self, job_id: UUID) -> object | None:
+        """Return the key of the row on the sweep on show bound to ``job_id``, or ``None``.
+
+        :meth:`jobs_for_keys` reads the same states, so the base class's second
+        pass, which rebuilds them for every key, could find nothing more. The Job
+        Dashboard asks this of every ended job each time it is redrawn; during a
+        redraw :meth:`refresh_view` starts, the states it built answer.
+        """
+
+        if self._row_keys_in_redraw is not None:
+            return self._row_keys_in_redraw.get(job_id)
+        states = self.build_states()
+        return next((key for key, state in states.items() if state.job_id == job_id), None)
 
     # --- sweep tabs ---
 

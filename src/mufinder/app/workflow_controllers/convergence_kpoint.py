@@ -62,8 +62,9 @@ class ConvergenceKpointDeps:
     ``select_simulation_cell_in_editor`` opens the Supercell Editor for the
     sweep's stage and calls back with the cell picked there; and
     ``refresh_journal_view`` refreshes the journal after a configuration is
-    stored. Warnings, the Job Dashboard refresh and the row-removal handles come
-    from the shared context.
+    stored; ``refresh_job_dashboard`` redraws the Job Dashboard alone when the
+    jobs the rows on show hold change, as its ``Resubmit…`` follows them. Warnings, the full Job Dashboard
+    refresh and the row-removal handles come from the shared context.
     """
 
     deserialize_convergence_config: Callable[[object], ConvergenceConfig | None]
@@ -74,6 +75,7 @@ class ConvergenceKpointDeps:
     refresh_after_default_adopted: Callable[[], None]
     select_simulation_cell_in_editor: Callable[..., None]
     refresh_journal_view: Callable[[], None]
+    refresh_job_dashboard: Callable[[], None]
 
 
 class ConvergenceKpointController(SweepConvergenceController):

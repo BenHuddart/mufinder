@@ -2236,10 +2236,9 @@ class MainWindow(QMainWindow):
                 self, *args, **kwargs
             ),
             "refresh_after_default_adopted": lambda: self._refresh_after_convergence_default(),
-            "select_simulation_cell_in_editor": lambda *args, **kwargs: (
-                self._select_simulation_cell_in_editor(*args, **kwargs)
-            ),
+            "select_simulation_cell_in_editor": self._select_simulation_cell_in_editor,
             "refresh_journal_view": lambda: self._refresh_journal_view(),
+            "refresh_job_dashboard": lambda: self._job_dashboard.refresh(),
         }
 
     def _run_convergence_examiner(

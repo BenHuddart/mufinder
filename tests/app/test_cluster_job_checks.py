@@ -648,7 +648,7 @@ def test_a_cancel_the_cluster_never_received_offers_check_now(simulated, tmp_pat
     _cancel_while_disconnected(window, job)
 
     assert job_status_word(job) == "cancelled"
-    assert row_actions(window, job_row(window, job.id)) == ("", "Check now", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "Check now", "✕")
     assert (
         "Cancelled in the project only: SCARF was not told, so the job may still be "
         "running there. Use 'Check now' to find out."
@@ -713,7 +713,7 @@ def test_a_check_the_scheduler_answers_settles_an_unsent_cancel(
 
     assert job_status_word(job) == "cancelled"
     assert not cancel_not_sent_to_cluster(job)
-    assert row_actions(window, job_row(window, job.id)) == ("", "", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "", "✕")
     assert "was not told" not in _status_tooltip(window, job)
     assert not _refresh_queue_shown(window)
 
@@ -736,7 +736,7 @@ def test_a_cancel_the_scheduler_confirmed_never_offers_check_now(
 
     assert job_status_word(job) == "cancelled"
     assert not cancel_not_sent_to_cluster(job)
-    assert row_actions(window, job_row(window, job.id)) == ("", "", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "", "✕")
     assert not _refresh_queue_shown(window)
 
 
@@ -756,7 +756,7 @@ def test_a_late_submission_whose_cancel_failed_can_be_found_by_a_check(
     window._refresh_jobs_table()
 
     assert job.remote_job_id == "702"
-    assert row_actions(window, job_row(window, job.id)) == ("", "Check now", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "Check now", "✕")
     cluster.scheduler.queue["702"] = "PD"
     window._jobs._on_check_now_from_dashboard([job.id])
     assert job_status_word(job) == "queued"
@@ -787,7 +787,7 @@ def test_a_job_whose_result_was_not_recorded_is_completed_by_a_check(
     _put_complete_output(cluster, job)
     window._refresh_jobs_table()
 
-    assert row_actions(window, job_row(window, job.id)) == ("", "Check now", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "Check now", "✕")
     assert _refresh_queue_shown(window)
 
     if press == "check_now":
@@ -818,7 +818,7 @@ def test_a_result_that_still_cannot_be_recorded_leaves_the_job_as_it_was(
 
     assert job_status_word(job) == "failed"
     assert job.error_message == f"{RESULT_NOT_RECORDED_PREFIX}: still broken"
-    assert row_actions(window, job_row(window, job.id)) == ("", "Check now", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "Check now", "✕")
 
 
 def test_a_job_with_no_scheduler_job_id_is_cancelled_as_not_sent(simulated, tmp_path: Path) -> None:
@@ -831,13 +831,13 @@ def test_a_job_with_no_scheduler_job_id_is_cancelled_as_not_sent(simulated, tmp_
     window._refresh_jobs_table()
 
     assert cancel_not_sent_to_cluster(job)
-    assert row_actions(window, job_row(window, job.id)) == ("", "Check now", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "Check now", "✕")
     # With no ID there is no scheduler to ask, and an empty folder does not show
     # the job is not queued: the question stays open, and the tooltip says why.
     window._jobs._on_check_now_from_dashboard([job.id])
     window._refresh_jobs_table()
     assert job_status_word(job) == "cancelled"
-    assert row_actions(window, job_row(window, job.id)) == ("", "Check now", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "Check now", "✕")
     assert "SCARF was not told" in _status_tooltip(window, job)
     # Complete output from the run completes it.
     _put_complete_output(cluster, job)
@@ -867,7 +867,7 @@ def test_a_cut_off_submission_keeps_saying_why_while_a_check_finds_nothing(
 ) -> None:
     service, document, window, cluster = simulated
     job = _cut_off(document, service, tmp_path, window)
-    assert row_actions(window, job_row(window, job.id)) == ("", "Check now", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "Check now", "✕")
     assert _CUT_OFF_REASON in _status_tooltip(window, job)
 
     window._jobs._on_check_now_from_dashboard([job.id])
@@ -876,7 +876,7 @@ def test_a_cut_off_submission_keeps_saying_why_while_a_check_finds_nothing(
     # The check ran and read the folder, which holds nothing.
     assert cluster.passes[-1][0] == ["cut_off"]
     assert job.last_checked_at is not None
-    assert row_actions(window, job_row(window, job.id)) == ("", "Check now", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "Check now", "✕")
     assert _CUT_OFF_REASON in _status_tooltip(window, job)
     assert _refresh_queue_shown(window)
 
@@ -893,7 +893,7 @@ def test_a_cut_off_submission_the_scheduler_answers_for_is_settled(
     window._refresh_jobs_table()
 
     assert job_status_word(job) == "cancelled"
-    assert row_actions(window, job_row(window, job.id)) == ("", "", "✕")
+    assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "", "✕")
     assert "Use 'Check now'" not in _status_tooltip(window, job)
     assert not _refresh_queue_shown(window)
 

@@ -1664,7 +1664,7 @@ def test_dashboard_offers_retrieval_for_a_cluster_job_mufinder_lost_track_of(mai
 
     window._refresh_jobs_table()
 
-    assert row_actions(window) == ("", "Check now", "✕")
+    assert row_actions(window) == ("Resubmit…", "Check now", "✕")
     window.close()
 
 
@@ -1900,15 +1900,15 @@ def test_dashboard_check_now_stays_on_the_row_whether_or_not_the_cluster_is_conn
     orphaned_cluster_job(service, doc)
     window._document = doc
     window._refresh_jobs_table()
-    assert row_actions(window) == ("", "Check now", "✕")
+    assert row_actions(window) == ("Resubmit…", "Check now", "✕")
 
     _connect_to_scarf(window)
     window._jobs._on_cluster_connection_status_changed(True)
-    assert row_actions(window) == ("", "Check now", "✕")
+    assert row_actions(window) == ("Resubmit…", "Check now", "✕")
 
     window._cluster_runner._connected = False
     window._jobs._on_cluster_connection_status_changed(False)
-    assert row_actions(window) == ("", "Check now", "✕")
+    assert row_actions(window) == ("Resubmit…", "Check now", "✕")
     window.close()
 
 

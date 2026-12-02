@@ -2384,9 +2384,9 @@ def test_a_job_without_a_row_is_not_offered_resubmit(
 
     assert not window._jobs.can_resubmit(failed)
     assert not dashboard.action_applies("resubmit", failed)
-    # The run slot is left blank, not greyed out.
-    assert dashboard.slot_actions(cancelled) == (None, None, "dismiss")
-    assert dashboard.slot_actions(failed) == (None, "inspect", "dismiss")
+    # The run slot shows Resubmit…, greyed out (issue 80).
+    assert dashboard.slot_actions(cancelled) == ("resubmit", None, "dismiss")
+    assert dashboard.slot_actions(failed) == ("resubmit", "inspect", "dismiss")
     dialogs = capture_failed_job_dialogs(monkeypatch)
     window._jobs.inspect_failed_jobs([failed])
     assert dialogs[0].resubmit_button is None

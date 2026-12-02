@@ -44,6 +44,7 @@ from tests.support.convergence_sweeps import (
     save_supercell,
     sweep_page,
 )
+from tests.support.dashboard import job_row, open_context_menu, run_button
 from tests.support.jobs import set_job_state
 from tests.support.main_window import open_project_with_host
 from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
@@ -641,6 +642,95 @@ def test_the_dashboard_opens_a_job_on_its_sweeps_tab(
 
     assert page.view._sweep_tabs.currentIndex() == 0
     assert page.view._selected_keys() == (page.finished[1],)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_dashboards_resubmit_button_follows_the_sweep_on_show(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """Issue 80: the row button follows the menu's rule and reason as the tab changes.
+
+    Resubmit runs the job's row on the sweep on show, so a failed job of a
+    sweep not on show has none: its button is greyed with the menu's reason.
+    """
+
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    failed = jobs[page.finished[0]]
+    set_job_state(failed, "failed")
+    _show_tab(page, 0)
+    window._refresh_jobs_table()
+    button = run_button(window, job_row(window, failed.id))
+    reason = NO_ROW_REASON
+    assert (button.text(), button.isEnabled(), button.toolTip()) == ("Resubmit…", True, "")
+
+    _show_tab(page, 1)
+
+    assert (button.text(), button.isEnabled(), button.toolTip()) == ("Resubmit…", False, reason)
+    action = open_context_menu(window, monkeypatch, job_row(window, failed.id)).action("Resubmit…")
+    assert (action.enabled, action.tooltip) == (False, reason)
+
+    _show_tab(page, 0)
+
+    assert (button.isEnabled(), button.toolTip()) == (True, "")
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_dashboards_resubmit_button_follows_a_new_and_a_removed_sweep(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """New Sweep… and Remove Sweep change the sweep on show without a tab click."""
+
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    failed = jobs[page.finished[0]]
+    set_job_state(failed, "failed")
+    _show_tab(page, 0)
+    window._refresh_jobs_table()
+    button = run_button(window, job_row(window, failed.id))
+    assert button.isEnabled()
+
+    _new_sweep(page, monkeypatch, "Sweep 3")
+
+    assert _tab_names(page)[page.view._sweep_tabs.currentIndex()] == "Sweep 3"
+    assert (button.isEnabled(), button.toolTip()) == (False, NO_ROW_REASON)
+
+    # Sweep 2 goes first, so removing Sweep 3, on show, brings the job's sweep on show.
+    _menu_action(page, 1, "Remove Sweep").trigger()
+    assert (button.isEnabled(), button.toolTip()) == (False, NO_ROW_REASON)
+    _menu_action(page, 1, "Remove Sweep").trigger()
+
+    assert len(_tab_names(page)) == 1
+    assert (button.isEnabled(), button.toolTip()) == (True, "")
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_dashboards_resubmit_button_follows_a_project_opened_over_another(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """The page shows the last project's rows until the new one's are restored."""
+
+    window = main_window
+    open_project_with_host(window, tmp_path / "second")
+    page = sweep_page(window, kind)
+    failed = finish_sweep(window, page, keys=(page.extra,))[page.extra]
+    set_job_state(failed, "failed")
+    second = window._document
+    window._project_service.save_project(second)
+    open_project_with_host(window, tmp_path / "first")
+    finish_sweep(window, page)
+    window._project_service.save_project(window._document)
+
+    assert window.open_project(second.project_root)
+
+    button = run_button(window, job_row(window, failed.id))
+    assert (button.text(), button.isEnabled(), button.toolTip()) == ("Resubmit…", True, "")
+    action = open_context_menu(window, monkeypatch, job_row(window, failed.id)).action("Resubmit…")
+    assert (action.enabled, action.tooltip) == (True, "")
+
+
+#: Why the dashboard's Resubmit… does not apply to a job of a sweep not on show.
+NO_ROW_REASON = "The selected job is imported or has no workflow row on show."
 
 
 #: What Run says, and the page's warning line shows, for a sweep whose cell has gone.
