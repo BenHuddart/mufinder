@@ -1506,3 +1506,253 @@ def test_job_table_wiring_rule_fails_on_a_page_that_wires_itself() -> None:
         trees, {**exceptions, "app/plain_dialog.py": (frozenset({"<module>: QMenu("}), "")}
     )
     assert stale == {"app/plain_dialog.py": ["<module>: QMenu("]}
+
+
+#: The steps of a row removal that only the shared procedure takes
+#: (``docs/architecture.rst``, Row removal): the confirmation (``confirm_row_removal``
+#: and its wrapper ``confirm_removal_with_jobs``), the file question
+#: (``prompt_job_file_disposition`` and the procedure's ``_ask_removal_file_disposition``)
+#: and deleting a job's records (``delete_job_records``). A use is any mention of
+#: one of these names, a call or a callable handed on; defining one is not a use.
+ROW_REMOVAL_NAMES = frozenset(
+    {
+        "confirm_row_removal",
+        "confirm_removal_with_jobs",
+        "prompt_job_file_disposition",
+        "_ask_removal_file_disposition",
+        "delete_job_records",
+    }
+)
+
+#: Also uses: ``<cleanup>.execute`` (``JobFileCleanup.execute``), on a receiver whose
+#: name holds this word, and a job record deleted directly (``jobs.pop``,
+#: ``del jobs[``). A clean-up reached any other way (a call's result) is not seen.
+ROW_REMOVAL_CLEANUP_WORD = "cleanup"
+
+#: The procedure itself and the pages' confirmations before they hand their rows to
+#: it, as ``<class.function>: <use>`` with the reason. Each entry must still be needed.
+ROW_REMOVAL_HOMES: dict[str, tuple[frozenset[str], str]] = {
+    "app/workflow_controllers/base.py": (
+        frozenset(
+            {
+                "WorkflowControllerContext: prompt_job_file_disposition",
+                "WorkflowJobController.clean_up_removed_rows: job_file_cleanup.execute",
+                "WorkflowJobController.clean_up_removed_rows: _ask_removal_file_disposition",
+                "WorkflowJobController._ask_removal_file_disposition: prompt_job_file_disposition",
+            }
+        ),
+        "The procedure: remove_keys asks every file question and runs the clean-up through "
+        "clean_up_removed_rows.",
+    ),
+    "services/job_file_cleanup.py": (
+        frozenset(
+            {
+                "JobFileCleanup.execute: delete_job_records",
+                "JobFileCleanup.delete_job_records: jobs.pop",
+            }
+        ),
+        "JobFileCleanup.execute deletes the records of each item's jobs once its files are "
+        "dealt with.",
+    ),
+    "app/main_window.py": (
+        frozenset({"MainWindow._build_workflow_controller_context: prompt_job_file_disposition"}),
+        "Hands the window's file question to the procedure's shared context.",
+    ),
+    "app/workflow_row_widget.py": (
+        frozenset(
+            {
+                "confirm_removal_with_jobs: confirm_row_removal",
+                "RowTableWidget._confirm_removal: confirm_row_removal",
+                "RowTableWidget._confirm_removal: confirm_removal_with_jobs",
+            }
+        ),
+        "The row table's confirmation before it hands its rows to the procedure: Pristine "
+        "Relaxation, Muon Relaxations and UEP.",
+    ),
+    "app/sweep_convergence_widget.py": (
+        frozenset({"SweepConvergenceWidget._confirm_removal: confirm_row_removal"}),
+        "The convergence sweeps' confirmation before their rows go to the procedure.",
+    ),
+    "app/energy_barriers_widget.py": (
+        frozenset({"EnergyBarriersWidget._delete_selected_sources: confirm_removal_with_jobs"}),
+        "Energy Barriers' confirmation before its paths go to the procedure.",
+    ),
+}
+
+#: Other callers that stay, with the reason. Each entry must still be needed, so the
+#: list can only shrink.
+ROW_REMOVAL_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
+    "services/relaxation_import_removal.py": (
+        frozenset({"remove_imported_relaxations: jobs.pop"}),
+        "File > Remove Imported Relaxations removes a whole import batch, refused while other "
+        "work uses it, after one confirmation of its own; it is not a page's rows.",
+    ),
+    "app/magnetic_structure_builder.py": (
+        frozenset(
+            {"MagneticStructureBuilderDialog._remove_selected_components: confirm_row_removal"}
+        ),
+        "Removes the builder's magnetic components, which have no jobs, with the same "
+        "confirmation.",
+    ),
+}
+
+
+class _RowRemovalUses(ast.NodeVisitor):
+    """Each use in one module, as ``<scope>: <use>``, ``<scope>`` the enclosing class and function."""
+
+    def __init__(self) -> None:
+        self._scope: list[str] = []
+        self.uses: set[str] = set()
+
+    def _add(self, use: str) -> None:
+        self.uses.add(f"{'.'.join(self._scope) or '<module>'}: {use}")
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._scope.append(node.name)
+        self.generic_visit(node)
+        self._scope.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._scope.append(node.name)
+        self.generic_visit(node)
+        self._scope.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in ROW_REMOVAL_NAMES:
+            self._add(node.id)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        receiver = _simple_name(node.value)
+        if node.attr in ROW_REMOVAL_NAMES:
+            self._add(node.attr)
+        elif node.attr == "execute" and receiver and ROW_REMOVAL_CLEANUP_WORD in receiver.lower():
+            self._add(f"{receiver}.execute")
+        elif node.attr == "pop" and receiver == "jobs":
+            self._add("jobs.pop")
+        self.generic_visit(node)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        for target in node.targets:
+            if isinstance(target, ast.Subscript) and _simple_name(target.value) == "jobs":
+                self._add("del jobs[")
+        self.generic_visit(node)
+
+
+def _row_removal_findings(
+    trees: dict[str, ast.AST],
+    allowed: dict[str, tuple[frozenset[str], str]],
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """``(offenders, stale)``: uses not allowed, and allowances not used."""
+
+    seen: dict[str, set[str]] = {}
+    for module, tree in trees.items():
+        visitor = _RowRemovalUses()
+        visitor.visit(tree)
+        seen[module] = visitor.uses
+    offenders = {
+        module: sorted(uses - allowed.get(module, (frozenset(), ""))[0])
+        for module, uses in seen.items()
+        if uses - allowed.get(module, (frozenset(), ""))[0]
+    }
+    stale = {
+        module: sorted(uses - seen.get(module, set()))
+        for module, (uses, _reason) in allowed.items()
+        if uses - seen.get(module, set())
+    }
+    return offenders, stale
+
+
+def test_rows_are_removed_only_through_the_shared_procedure() -> None:
+    """A page removes rows with their jobs only through ``WorkflowJobController.remove_keys``.
+
+    The confirmation, the file question, ``JobFileCleanup.execute`` and deleting a
+    job's records are reached only from the procedure (``ROW_REMOVAL_HOMES``) and the
+    callers named in ``ROW_REMOVAL_EXCEPTIONS``. A Job Dashboard dismissal keeps the
+    job's records, so it uses none of them.
+    """
+
+    assert not ROW_REMOVAL_HOMES.keys() & ROW_REMOVAL_EXCEPTIONS.keys()
+    trees = {
+        path.relative_to(SOURCE_ROOT).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
+        for path in sorted(SOURCE_ROOT.rglob("*.py"))
+    }
+    offenders, stale = _row_removal_findings(trees, {**ROW_REMOVAL_HOMES, **ROW_REMOVAL_EXCEPTIONS})
+    assert not offenders, (
+        "Remove rows through WorkflowJobController.remove_keys (docs/architecture.rst, Row "
+        "removal), or name another caller in ROW_REMOVAL_EXCEPTIONS with the reason: "
+        f"{offenders}"
+    )
+    assert not stale, f"Remove these from ROW_REMOVAL_HOMES or ROW_REMOVAL_EXCEPTIONS: {stale}"
+
+
+_SELF_REMOVING_PAGE = """
+class SelfRemovingPage(QWidget):
+    def _remove_selected(self):
+        if not confirm_row_removal(self, 2):
+            return
+        for item in self._items():
+            choice = self._jobs.prompt_job_file_disposition(title="Remove row with files")
+            self._context.job_file_cleanup.execute([item], choose_disposition=lambda i: choice)
+
+    def _forget(self, document, job):
+        self._cleanup.delete_job_records(job.id)
+        document.jobs.pop(job.id, None)
+        del document.jobs[job.id]
+
+    def _wire(self, controller):
+        controller.ask = self._jobs.prompt_job_file_disposition
+        confirm_removal_with_jobs(self, 1, [], 0)
+        self._runner.execute()
+        self._slice_planes.pop(0)
+"""
+
+#: Synthetic modules for the rule's own test, so it does not follow the real pages.
+_ROW_REMOVAL_RULE_FIXTURES = {
+    "app/self_removing_page.py": _SELF_REMOVING_PAGE,
+    # Defining a question is not a use of it.
+    "app/questions.py": "def confirm_row_removal(parent, count):\n    return True",
+    # An allowance covers its own scope, not a second use elsewhere in the module.
+    "app/allowed_page.py": (
+        "class AllowedPage(QWidget):\n"
+        "    def _confirm_removal(self, rows):\n"
+        "        return confirm_row_removal(self, len(rows))\n"
+        "\n"
+        "    def _remove_components(self, rows):\n"
+        "        return confirm_row_removal(self, len(rows))"
+    ),
+}
+
+
+def test_row_removal_rule_fails_on_a_page_that_removes_rows_itself() -> None:
+    trees = {module: ast.parse(source) for module, source in _ROW_REMOVAL_RULE_FIXTURES.items()}
+    allowed = {
+        "app/allowed_page.py": (
+            frozenset({"AllowedPage._confirm_removal: confirm_row_removal"}),
+            "the fixture's own confirmation",
+        ),
+    }
+
+    offenders, stale = _row_removal_findings(trees, allowed)
+
+    assert offenders == {
+        "app/self_removing_page.py": [
+            "SelfRemovingPage._forget: del jobs[",
+            "SelfRemovingPage._forget: delete_job_records",
+            "SelfRemovingPage._forget: jobs.pop",
+            "SelfRemovingPage._remove_selected: confirm_row_removal",
+            "SelfRemovingPage._remove_selected: job_file_cleanup.execute",
+            "SelfRemovingPage._remove_selected: prompt_job_file_disposition",
+            "SelfRemovingPage._wire: confirm_removal_with_jobs",
+            "SelfRemovingPage._wire: prompt_job_file_disposition",
+        ],
+        "app/allowed_page.py": ["AllowedPage._remove_components: confirm_row_removal"],
+    }
+    assert stale == {}
+
+    # An allowance that is no longer needed is reported.
+    _offenders, stale = _row_removal_findings(
+        trees, {**allowed, "app/questions.py": (frozenset({"<module>: jobs.pop"}), "")}
+    )
+    assert stale == {"app/questions.py": ["<module>: jobs.pop"]}

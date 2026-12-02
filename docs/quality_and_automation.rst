@@ -967,6 +967,21 @@ The harness tests currently verify:
   variable or a call, and a key sequence written as a string are not seen. That
   every job table is registered is the job-table baseline's check
   (``test_every_job_table_is_registered``).
+- Rows are removed with their jobs only through
+  ``WorkflowJobController.remove_keys`` (see :doc:`/architecture`, Row
+  removal). No module under ``src/mufinder`` names ``confirm_row_removal``,
+  ``confirm_removal_with_jobs``, ``prompt_job_file_disposition``,
+  ``_ask_removal_file_disposition`` or ``delete_job_records``, calls
+  ``execute`` on a receiver whose name holds ``cleanup``, or deletes a job
+  record directly (``jobs.pop``, ``del jobs[…]``), outside the scopes
+  ``ROW_REMOVAL_HOMES`` names: the procedure, the window handle it is given
+  and the pages' confirmations before they hand their rows to it.
+  ``ROW_REMOVAL_EXCEPTIONS`` names each other use, by module and enclosing
+  class and function, with the reason: Remove Imported Relaxations and the
+  magnetic structure builder. Defining one of these names is not a use; a use
+  in another class or function of the same module is not excused; an entry
+  no longer needed fails, so the exceptions only shrink. A clean-up reached through
+  a call's result or a receiver named otherwise is not seen.
 - ``PINNED_LITERAL_STYLE_CALLS`` counts the ``setContentsMargins``,
   ``setSpacing`` and ``setPixelSize`` calls outside ``mufinder.app.theme`` that
   pass a non-zero literal; a count may only fall (see :doc:`/branding`, Scales).
