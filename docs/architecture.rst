@@ -2821,6 +2821,11 @@ opened through ``mufinder.app.workflow_dialogs``):
 - Each parameter kind has its own typed widget: drop-downs, checkboxes,
   numeric controls, triplets and unit-aware float inputs.
 - Each parameter has a help dialog sourced from the keyword metadata.
+- Each parameter row's ``Reset`` and ``Info`` buttons, and the remove button
+  of a parameter added with ``+ Add Parameter``, are named for screen readers
+  after the row's keyword as the row shows it: ``Reset Cutoff Energy``,
+  ``Info on Cutoff Energy``, and ``Remove`` with the keyword for an added
+  parameter.
 - The dialog returns structured values that map onto ``InputTemplate`` /
   ``JobPatch`` data, never raw text.
 - The search box only filters which rows are shown. Pressing ``OK`` with a

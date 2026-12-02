@@ -238,7 +238,8 @@ dialogs, but the same count runs on every parameter dialog a workflow opens,
 which must have no unnamed control: the shared dialog of the row workflows
 and each workflow's own subclass. Their read-only ``Task`` field, search box
 and the ``Farms`` spin box of Quantum Corrections and Energy Barriers are
-named after their visible labels.
+named after their visible labels, and each parameter row's ``Reset`` and
+``Info`` buttons have names of their own, which say the row's keyword.
 
 Job-table and parameter-dialog baselines
 ----------------------------------------
@@ -276,9 +277,12 @@ parameter dialog (``PARAMETER_DIALOGS``) from its job table and checks that
 the shared rows come first in their order and are all shown, apart from the
 rows ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records
 for that workflow stage with the reason, that Configure and Inspect titles
-follow one pattern, that the dialog names the rows it applies to, that OK is
-the default and Escape cancels, and that an accepted read-only dialog changes
-nothing.
+follow one pattern, that the dialog names the rows it applies to, that the
+dialog, made as short as it goes at each of several widths from the
+narrowest, shows every wrapped line above and below its rows in full (the
+catalog notice, that line with the workflow's note, the ``mixed`` note), that
+OK is the default and Escape cancels, and that an accepted read-only dialog
+changes nothing.
 
 In both modules ``KNOWN_DIVERGENCES`` holds each clause a table or workflow
 does not meet yet, as a strict expected failure for that table alone, naming

@@ -11,9 +11,11 @@ The contract: the shared rows ``basis_precision``, ``cut_off_energy``,
 rows a dialog shows, and every dialog shows all four, apart from the rows
 ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records for its
 workflow stage with the reason, which it leaves out; Configure and Inspect
-titles follow one pattern; the dialog names the rows it applies to; OK is the
-default button and Escape cancels; a read-only dialog changes nothing when it
-is accepted. ``tests/app/test_accessible_names.py`` and
+titles follow one pattern; the dialog names the rows it applies to; made as
+short as it goes at each of several widths from the narrowest, the dialog
+shows every wrapped line above and below its rows in full; OK is the default
+button and Escape cancels; a read-only dialog changes nothing when it is
+accepted. ``tests/app/test_accessible_names.py`` and
 ``tests/app/test_keyboard_baseline.py`` check a parameter dialog's names and Tab
 order on dialogs they build directly; this module opens each workflow's own.
 
@@ -26,12 +28,14 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 import mufinder.app
+import mufinder.app.param_dialog as param_dialog_module
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.workflow_parameters import SHARED_ROW_EXCEPTIONS
 from mufinder.castep_io.catalog_overrides import KNOWN_WORKFLOWS
@@ -52,6 +56,7 @@ from tests.support.job_tables import (
     snapshot,
 )
 from tests.support.keyboard import DialogKeys
+from tests.support.parameter_dialogs import cut_lines_at_the_shortest, wrapped_lines
 from tests.support.qt import open_and_take_focus
 
 #: The rows every workflow dialog shows first, in this order.
@@ -95,6 +100,7 @@ CLAUSES = (
     "every_shared_row_shown",
     "title_pattern",
     "names_its_rows",
+    "wrapped_lines_in_full",
     "ok_default_escape_cancels",
     "read_only_changes_nothing",
 )
@@ -207,6 +213,39 @@ def test_the_dialog_names_the_rows_it_applies_to(window, tmp_path, monkeypatch, 
 
     assert labels[0] in one, (labels[0], one)
     assert all(label in both for label in labels), (labels, both)
+
+
+@pytest.mark.parametrize("workflow", cases("wrapped_lines_in_full"))
+def test_every_wrapped_line_is_shown_in_full_at_the_least_size(
+    window, tmp_path, monkeypatch, workflow
+) -> None:
+    scene = _scene(window, tmp_path, monkeypatch, workflow, READY, READY)
+    # The starter catalog's notice shows whichever catalog this machine has set up.
+    monkeypatch.setattr(
+        param_dialog_module, "keyword_catalog_status", lambda: SimpleNamespace(is_starter=True)
+    )
+    found: dict[str, object] = {}
+
+    def _shrink(dialog: ParameterDialog) -> None:
+        # Every line shows: the catalog notice, the intro with any note, the mixed-values note.
+        dialog.set_mixed_names(parameter_rows(dialog)[:1])
+        dialog.show()
+        QApplication.processEvents()
+        found["lines"] = [label.objectName() for label in wrapped_lines(dialog)]
+        try:
+            found["cut"] = cut_lines_at_the_shortest(dialog)
+        finally:
+            dialog.hide()
+            QApplication.processEvents()
+
+    _open_dialog(scene, monkeypatch, rows=(0, 1), on_open=_shrink, accept=False)
+
+    require("cut" in found, "the dialog was not measured")
+    require(
+        {"catalogFallbackNotice", "parameterDialogIntro", "hintText"} <= set(found["lines"]),
+        found["lines"],
+    )
+    assert found["cut"] == []
 
 
 @pytest.mark.parametrize("workflow", cases("ok_default_escape_cancels"))
