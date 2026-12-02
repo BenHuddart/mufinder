@@ -113,7 +113,9 @@ them into a ``removed_from_workflow`` folder, and ``Cancel`` (the default, which
 Enter and Escape choose) keeps the row and its job. Every question is answered
 before anything changes, and ``Cancel`` at any question leaves every row, job
 and file as it was, running jobs still running. A folder that cannot be deleted
-or moved keeps its row, with a warning that says why.
+or moved keeps its row, with a warning that says why. A row's jobs are those it
+ran on the source structure the page is configured on: a job with the same label
+on another source structure is another calculation and stays in the project.
 
 The job's batch search goes with it: ``Muon Sites -> Generation`` and
 ``Magnetic Fields`` no longer offer its UEP sites, and its analysis window

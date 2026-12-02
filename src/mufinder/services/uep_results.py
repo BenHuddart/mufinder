@@ -237,7 +237,10 @@ def forget_uep_source_jobs(document: ProjectDocument, job_ids: Collection[UUID])
 
     gone = {str(job_id) for job_id in job_ids}
     for record in _search_records(document):
-        if isinstance(record.data, Mapping) and record.data.get("source_job_id") in gone:
+        source_job_id = (
+            record.data.get("source_job_id") if isinstance(record.data, Mapping) else None
+        )
+        if isinstance(source_job_id, str) and source_job_id in gone:
             del document.results[record.id]
     states = document.ui_state.get(UEP_ANALYSIS_STATES_KEY)
     if isinstance(states, dict) and not gone.isdisjoint(states):

@@ -1565,11 +1565,6 @@ ROW_REMOVAL_HOMES: dict[str, tuple[frozenset[str], str]] = {
         "The Muon Relaxations override calls the procedure's clean-up, then refreshes the "
         "Relaxation Analysis page.",
     ),
-    "app/workflow_controllers/uep.py": (
-        frozenset({"UepController.clean_up_removed_rows: clean_up_removed_rows"}),
-        "The UEP override calls the procedure's clean-up, then closes the analysis windows of "
-        "the jobs that went, drops their searches and rebuilds the Generation page.",
-    ),
     "services/job_file_cleanup.py": (
         frozenset(
             {

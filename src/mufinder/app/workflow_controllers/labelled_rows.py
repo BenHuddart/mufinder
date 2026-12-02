@@ -20,8 +20,10 @@ A workflow adds what is its own by overriding a hook and calling it on
 ``super()``: Muon Relaxations returns the sites no row lists any more to
 ``generated`` and refreshes the Generation page when one changed
 (``drop_labelled_rows``), and refreshes the Relaxation Analysis page after any
-clean-up (``clean_up_removed_rows``); UEP closes the analysis window of each job
-that went and rebuilds the Generation page (``clean_up_removed_rows``).
+clean-up (``clean_up_removed_rows``); UEP takes only the jobs on the active
+definition's source structure (``row_definitions``), closes the analysis window
+and drops the stored search of each job that went, and rebuilds the Generation
+page (``drop_removed_rows``, ``rows_kept_partly``).
 """
 
 from __future__ import annotations

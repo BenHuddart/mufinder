@@ -226,8 +226,14 @@ def test_uep_preserves_running_row_across_reconfiguration(main_window, tmp_path:
     window.close()
 
 
-def test_uep_deleted_row_does_not_reinherit_stale_status(main_window, tmp_path: Path) -> None:
+def test_uep_deleted_row_does_not_reinherit_stale_status(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     window = main_window
+    cancelled: list[list[object]] = []
+    monkeypatch.setattr(
+        window._jobs, "cancel_jobs", lambda jobs: cancelled.append([job.id for job in jobs])
+    )
     service = ProjectService()
     doc = service.create_project(tmp_path / "uep_deleted_stale.mufinder", "UepDeletedStale")
     host = Structure(
@@ -258,6 +264,9 @@ def test_uep_deleted_row_does_not_reinherit_stale_status(main_window, tmp_path: 
 
     window._uep_controller.remove_keys(["row_1"])
 
+    # The row's job went with it, cancelled first.
+    assert cancelled == [[running_job.id]]
+    assert running_job.id not in doc.jobs
     new_definition = service.register_uep_definition(
         doc,
         input_structure_id=host.id,

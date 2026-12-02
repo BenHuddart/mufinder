@@ -48,11 +48,12 @@ from mufinder.domain.text import plural
 from mufinder.science.uep import UepError
 from mufinder.services.definition_mappings import (
     convergence_mapping_job_priority,
+    definition_workflow_context_matches,
     remove_labels_from_definition,
     sync_equivalent_mappings,
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
-from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
+from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.uep_results import (
     forget_uep_source_jobs,
     store_uep_analysis_state,
@@ -471,33 +472,58 @@ class UepController(LabelledRowController):
 
     # --- row removal (the base's remove_keys; LabelledRowController's hooks) ---
 
-    def clean_up_removed_rows(
-        self,
-        items: Sequence[JobCleanupItem],
-        *,
-        rows_alongside: int = 0,
-        table_rows: Callable[[JobCleanupItem], int] | None = None,
-    ) -> JobCleanupOutcome:
-        """Clean up as the base does, then let go of what the jobs that went leave behind.
+    def row_definitions(self) -> list[CalculationDefinition]:
+        """Return the definitions on the page's source structure, whose jobs are its rows' jobs.
 
-        The analysis window of each job that went closes, then the job's stored
-        search and kept layout go
-        (:func:`~mufinder.services.uep_results.forget_uep_source_jobs`), and the
-        Generation page, which lists the stored searches, is rebuilt.
+        Those sharing the active definition's context (source structure and
+        output folder, as :meth:`sync_mappings` matches them). A row's job on
+        another source structure is another calculation, with its own search:
+        removing the row leaves it in the project.
         """
 
-        outcome = super().clean_up_removed_rows(
-            items, rows_alongside=rows_alongside, table_rows=table_rows
-        )
-        gone = {job.id for item in outcome.cleaned for job in item.jobs}
-        if gone:
-            # A window hands on its layout (and a search not yet stored) as it closes.
-            self.close_analysis_dialogs_for(gone)
-            document = self._context.document()
-            if document is not None:
-                forget_uep_source_jobs(document, gone)
-            self._deps.refresh_generation_table()
-        return outcome
+        document = self._context.document()
+        active = self.active_definition()
+        if document is None or active is None:
+            return []
+        return [
+            definition
+            for definition in self.definitions()
+            if definition_workflow_context_matches(document, definition, active)
+        ]
+
+    def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
+        """Let go of what the rows' jobs leave behind, drop the rows, then rebuild Generation.
+
+        See :meth:`forget_removed_jobs`. The Generation page lists the stored
+        searches of the active definition, which may change as the rows go.
+        """
+
+        self.forget_removed_jobs(removed)
+        super().drop_removed_rows(removed)
+        self._deps.refresh_generation_table()
+
+    def rows_kept_partly(self, cleaned: Sequence[JobCleanupItem]) -> None:
+        """Let go of what the jobs of ``cleaned`` leave behind before the save, then rebuild Generation."""
+
+        self.forget_removed_jobs(cleaned)
+        super().rows_kept_partly(cleaned)
+        self._deps.refresh_generation_table()
+
+    def forget_removed_jobs(self, items: Sequence[JobCleanupItem]) -> None:
+        """Close the analysis window of each job of ``items``, then drop its search and layout.
+
+        The jobs' records are gone. A window hands on its layout (and a search
+        not yet stored) as it closes, so it closes first; then
+        :func:`~mufinder.services.uep_results.forget_uep_source_jobs` drops
+        what the project still keeps for the jobs.
+        """
+
+        gone = {job.id for item in items for job in item.jobs}
+        document = self._context.document()
+        if not gone or document is None:
+            return
+        self.close_analysis_dialogs_for(gone)
+        forget_uep_source_jobs(document, gone)
 
     # --- the analysis windows ---
 

@@ -2604,7 +2604,9 @@ first, and one item with no jobs for a row without a job.
 ``mufinder.app.workflow_controllers.labelled_rows.LabelledRowController``
 supplies these hooks for a page whose rows are labels on a row table (Pristine
 Relaxation, Muon Relaxations and UEP). A row's items (``row_removal_items``) are one per job its key binds
-in any of the workflow's definitions (``jobs_for_removed_rows``), with moved
+in any of the workflow's row definitions (``jobs_for_removed_rows`` over
+``row_definitions``: every definition, or for UEP those on the active
+definition's source structure and output folder), with moved
 files kept under the binding definition's output folder
 (``removal_archive_root``). The table's confirmation counts the queued or
 running jobs those items cancel (``cancelled_job_count``), whether or not a row
@@ -2621,12 +2623,17 @@ row that stays after losing some of its jobs saves the project the same way
 muon controller's ``drop_labelled_rows`` also returns the sites no row lists any
 more to ``generated`` (``unstage_unlisted_sites``), saving when one of them is
 saved, and its ``clean_up_removed_rows`` refreshes the Relaxation Analysis page
-once any job went. The UEP controller's ``clean_up_removed_rows`` closes the
-analysis window of each source job that went (``close_analysis_dialogs_for``),
-then drops the job's stored search and the window's kept layout and view
-(``mufinder.services.uep_results.forget_uep_source_jobs``; after the window
-has closed, since a closing window hands on its layout), and rebuilds the
-Generation page, whose UEP rows list the stored searches.
+once any job went. The UEP controller's ``row_definitions`` are the active
+definition and those sharing its context (``definition_workflow_context_matches``,
+as its mapping sync matches them): a row's job on another source structure is
+another calculation with its own search, and stays. Its ``drop_removed_rows``
+and ``rows_kept_partly`` first let go of what the jobs that went leave behind
+(``forget_removed_jobs``: each job's analysis window closes,
+``close_analysis_dialogs_for``, then its stored search and the window's kept
+layout and view go, ``mufinder.services.uep_results.forget_uep_source_jobs``,
+after the window has closed since a closing window hands on its layout), so
+the save that follows holds neither, and then rebuild the Generation page,
+whose UEP rows list the active definition's stored searches.
 
 ``remove_rows(labels)`` drops label-keyed rows from every definition.
 ``remove_labels_from_definition`` drops the matching configuration rows
@@ -2662,7 +2669,7 @@ file question (``prompt_job_file_disposition``), the clean-up
 (``clean_up_removed_rows``, ``JobFileCleanup.execute``) and deleting a job's
 records (``delete_job_records``, or the project's ``jobs`` directly) are
 reached only from the procedure (with ``JobFileCleanup.execute``, which
-deletes the records, and the Muon Relaxations and UEP overrides of
+deletes the records, and the Muon Relaxations override of
 ``clean_up_removed_rows``), the convergence sweeps' Remove Sweep (which takes
 a whole sweep's rows through ``clean_up_removed_rows``), the window handle the
 procedure is given and the confirmations of the row table, the sweep table

@@ -521,6 +521,8 @@ def test_the_searches_and_analysis_states_of_jobs_that_went_are_dropped(tmp_path
     kept_search = store_search(
         document, kept, results=[fake_optimization((0.1, 0.2, 0.3), total=-1.0)]
     )
+    malformed = store_search(document, "x", results=[])
+    malformed.data["source_job_id"] = ["not", "an", "id"]
 
     forget_uep_source_jobs(document, [uuid4()])
     assert document.ui_state[UEP_ANALYSIS_STATES_KEY] is states
@@ -529,6 +531,8 @@ def test_the_searches_and_analysis_states_of_jobs_that_went_are_dropped(tmp_path
     forget_uep_source_jobs(document, [gone])
     assert document.ui_state[UEP_ANALYSIS_STATES_KEY] == {str(kept): {"current_tab": 0}}
     assert [search.result_id for search in uep_batch_searches(document)] == [kept_search.id]
+    # A search whose job id is malformed is not this removal's to drop.
+    assert malformed.id in document.results
 
     document.ui_state[UEP_ANALYSIS_STATES_KEY] = ["not", "a", "mapping"]
     forget_uep_source_jobs(document, [kept])

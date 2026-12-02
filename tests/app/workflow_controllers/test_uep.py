@@ -10,9 +10,10 @@ flushing and closing.
 from __future__ import annotations
 
 from collections.abc import Callable
+import dataclasses
 import copy
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from PySide6.QtWidgets import QDialog, QWidget
@@ -843,6 +844,105 @@ def test_a_uep_row_whose_folder_cannot_be_updated_keeps_its_job_and_window(
     assert view.dropped == []
     assert dialog.closed == 0
     assert refreshes == []
+
+
+def _bind_row_1_elsewhere(service, document, root, *, structure: Structure | None = None) -> Job:
+    """Bind ``row_1`` to another job, with files, in a definition that is not active.
+
+    On ``structure`` when given (another source structure), else on the active
+    definition's own structure.
+    """
+
+    active = document.calculations[UUID(document.ui_state[UepController.active_key])]
+    job = _uep_job(service, document, "uep_row_1_other")
+    set_job_state(job, JobStatus.COMPLETED)
+    service.register_uep_definition(
+        document,
+        input_structure_id=structure.id if structure is not None else active.input_structure_ids[0],
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="row_1"),))),
+        output_directory=root,
+        job_ids_by_label={"row_1": str(job.id)},
+    )
+    document.ui_state[UepController.active_key] = str(active.id)
+    (root / job.label).mkdir(parents=True)
+    (root / job.label / f"{job.label}.cell").write_text("cell")
+    return job
+
+
+def test_a_uep_rows_job_on_another_source_structure_stays(tmp_path: Path) -> None:
+    controller, _view, window, document, root, jobs, _persisted, _refreshes = _removal_page(
+        tmp_path
+    )
+    service = controller._context.project_service
+    relaxed = Structure(
+        label="Relaxed host",
+        lattice_vectors=[[4.1, 0.0, 0.0], [0.0, 4.1, 0.0], [0.0, 0.0, 4.1]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(document, relaxed)
+    other = _bind_row_1_elsewhere(service, document, root, structure=relaxed)
+
+    assert controller.cancelled_job_count(["row_1"]) == 0
+    controller.remove_keys(["row_1"])
+
+    assert [question["text"] for question in window.file_questions] == [
+        "Source job row_1 has associated files in uep_row_1."
+    ]
+    assert jobs["row_1"].id not in document.jobs
+    assert other.id in document.jobs and (root / other.label).is_dir()
+
+
+def test_a_uep_row_that_keeps_one_of_its_jobs_lets_go_of_the_other_before_saving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, view, _window, document, root, jobs, _persisted, refreshes = _removal_page(tmp_path)
+    service = controller._context.project_service
+    other = _bind_row_1_elsewhere(service, document, root)
+    service.save_project(document)
+    document.ui_state[UEP_ANALYSIS_STATES_KEY] = {str(other.id): {"current_tab": 1}}
+    cleanup = controller._context.job_file_cleanup
+    delete_path = cleanup.delete_path
+
+    def fail_on_row_1(path: Path) -> None:
+        if path.name == "uep_row_1":
+            raise PermissionError("locked")
+        delete_path(path)
+
+    monkeypatch.setattr(cleanup, "delete_path", fail_on_row_1)
+    saved_layouts: list[dict] = []
+    monkeypatch.setattr(
+        controller,
+        "autosave_after_removal",
+        lambda: saved_layouts.append(dict(document.ui_state[UEP_ANALYSIS_STATES_KEY])),
+    )
+
+    controller.remove_keys(["row_1"])
+
+    # The row stays with the job whose folder could not go; the other job went.
+    assert jobs["row_1"].id in document.jobs and other.id not in document.jobs
+    assert view.dropped == []
+    assert saved_layouts == [{}]
+    assert refreshes == ["generation"]
+
+
+def test_generation_is_rebuilt_once_the_removed_rows_left_their_definition(
+    tmp_path: Path,
+) -> None:
+    controller, _view, _window, document, _root, _jobs, _persisted, _refreshes = _removal_page(
+        tmp_path
+    )
+    definition_id = UUID(document.ui_state[UepController.active_key])
+    seen: list[bool] = []
+    controller._deps = dataclasses.replace(
+        controller._deps,
+        refresh_generation_table=lambda: seen.append(definition_id in document.calculations),
+    )
+
+    controller.remove_keys(["row_1", "row_2"])
+
+    # The emptied definition is gone, so Generation reads the definition left active.
+    assert seen == [False]
 
 
 def test_without_a_project_uep_rows_just_leave_the_page() -> None:
