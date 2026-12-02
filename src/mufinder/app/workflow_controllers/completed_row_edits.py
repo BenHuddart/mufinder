@@ -469,9 +469,12 @@ class CompletedRowEditsController(WorkflowJobController):
         )
         before = workflow_row_configuration(definition, key)
         after = workflow_row_configuration(preview, key)
+        fixed = {name.strip().lower() for name in self.fixed_keyword_names}
+        before_advanced = {name for name in before[1] if name.strip().lower() not in fixed}
+        after_advanced = {name for name in after[1] if name.strip().lower() not in fixed}
         return (
             self.runtime_configuration(definition, key) != self.runtime_configuration(preview, key)
-            or set(before[1]) != set(after[1])
+            or before_advanced != after_advanced
             or num_farms_from_extras(before[2]) != num_farms_from_extras(after[2])
         )
 

@@ -378,6 +378,7 @@ class ParameterDialog(QDialog):
         intro_full_text: str | None = None,
         read_only: bool = False,
         editable_names: Iterable[str] | None = None,
+        blocked_names: Iterable[str] = (),
         species_options: Sequence[str] = (),
         values: dict[str, Any] | None = None,
         preferred_exclusive: str | None = None,
@@ -412,6 +413,9 @@ class ParameterDialog(QDialog):
             None
             if editable_names is None
             else {str(name).strip() for name in editable_names if str(name).strip()}
+        )
+        self._extra_blocked_names = frozenset(
+            str(name).strip() for name in blocked_names if str(name).strip()
         )
         self._species_options = tuple(species_options)
         self._task_spec: KeywordSpec | None = None
@@ -587,7 +591,7 @@ class ParameterDialog(QDialog):
                     self._task_editor.set_value(value)
                     self._task = str(self._task_editor.value()).strip().upper()
                 continue
-            if name not in self._specs_by_name:
+            if name not in self._specs_by_name or name in self._blocked_names:
                 continue
             self._values[name] = value
             if self._is_advanced_name(name):
@@ -825,7 +829,7 @@ class ParameterDialog(QDialog):
             )
         }
 
-        blocked = set()
+        blocked = set(self._extra_blocked_names)
         for name, spec in self._specs_by_name.items():
             if name in locked_names:
                 continue

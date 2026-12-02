@@ -236,6 +236,45 @@ def test_expand_quantum_phonon_jobs_ignores_num_farms_in_param_overrides(
     assert jobs[0].provenance["num_farms"] == num_farms
 
 
+@pytest.mark.parametrize(
+    "layer_name",
+    ["global_defaults", "workflow_defaults", "structure_defaults", "user_overrides"],
+)
+@pytest.mark.parametrize(
+    ("num_farms", "expected_line"),
+    [(1, None), (4, "NUM_FARMS : 4")],
+    ids=["single-farm", "farmed"],
+)
+def test_expand_quantum_phonon_jobs_ignores_num_farms_in_template_layers(
+    layer_name: str, num_farms: int, expected_line: str | None
+) -> None:
+    from mufinder.workflow.types import InputTemplate
+
+    layer = InputTemplate(
+        param=ParamTemplate(
+            keywords=(
+                KeywordAssignment("NUM_FARMS", 7),
+                KeywordAssignment("max_scf_cycles", 120),
+            )
+        )
+    )
+    jobs = expand_quantum_phonon_jobs(
+        jobs=(QuantumPhononJobConfig(source=_source(), num_farms=num_farms),),
+        name_prefix="quantum_phonon",
+        **{layer_name: layer},
+    )
+
+    param_text = write_param(jobs[0].param_file)
+    assert "MAX_SCF_CYCLES : 120" in param_text
+    assert "NUM_FARMS : 7" not in param_text
+    if expected_line is None:
+        assert "NUM_FARMS" not in param_text
+    else:
+        assert param_text.count("NUM_FARMS") == 1
+        assert expected_line in param_text
+    assert jobs[0].provenance["num_farms"] == num_farms
+
+
 def test_expand_quantum_phonon_jobs_merges_cell_and_param_overrides() -> None:
     jobs = expand_quantum_phonon_jobs(
         jobs=(

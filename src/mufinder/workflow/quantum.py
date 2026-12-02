@@ -170,13 +170,18 @@ def expand_quantum_phonon_jobs(
     applied after it (a config's ``param_overrides`` or ``user_overrides``) is
     refused. The defaults layers sit below the workflow's own value, so theirs
     never reaches the file. The farm count comes from ``config.num_farms``
-    only: any ``NUM_FARMS`` keyword in ``config.param_overrides`` is dropped so
-    the rendered ``.param`` always agrees with ``provenance["num_farms"]``. The
-    method and the farm count are recorded in the provenance.
+    only: any ``NUM_FARMS`` keyword in the defaults or override layers is
+    dropped so the rendered ``.param`` always agrees with
+    ``provenance["num_farms"]``. The method and the farm count are recorded in
+    the provenance.
     """
 
     require_jobs(jobs, "quantum phonon job")
     _refuse_phonon_method_override(user_overrides.param if user_overrides is not None else None)
+    clean_global_defaults = _without_num_farms_in_input(global_defaults)
+    clean_workflow_defaults = _without_num_farms_in_input(workflow_defaults)
+    clean_structure_defaults = _without_num_farms_in_input(structure_defaults)
+    clean_user_overrides = _without_num_farms_in_input(user_overrides)
 
     resolved: list[JobSpec] = []
     for config in jobs:
@@ -229,11 +234,11 @@ def expand_quantum_phonon_jobs(
                 name=job_name(name_prefix, label),
                 base_structure=structure,
                 workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
-                global_defaults=global_defaults,
-                workflow_defaults=workflow_defaults,
-                structure_defaults=structure_defaults,
+                global_defaults=clean_global_defaults,
+                workflow_defaults=clean_workflow_defaults,
+                structure_defaults=clean_structure_defaults,
                 patch=patch,
-                user_overrides=user_overrides,
+                user_overrides=clean_user_overrides,
                 tags=("quantum_corrections", "phonon", *tags),
                 provenance=provenance,
             )
@@ -327,6 +332,17 @@ def _without_num_farms(template: ParamTemplate | None) -> ParamTemplate | None:
     if not keywords and not template.extra_blocks:
         return None
     return ParamTemplate(keywords=keywords, extra_blocks=template.extra_blocks)
+
+
+def _without_num_farms_in_input(template: InputTemplate | None) -> InputTemplate | None:
+    if template is None or template.param is None:
+        return template
+    param = _without_num_farms(template.param)
+    if param is template.param:
+        return template
+    if template.cell is None and param is None:
+        return None
+    return InputTemplate(cell=template.cell, param=param)
 
 
 def _param_keyword_value(template: ParamTemplate | None, name: str) -> object | None:

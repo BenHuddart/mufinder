@@ -1234,6 +1234,49 @@ def test_quantum_controller_completed_row_with_stray_num_farms_stays_completed(
     assert controller.build_states()[key].status == "completed"
 
 
+def test_quantum_controller_unchanged_configure_on_completed_row_with_stray_num_farms_is_noop(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Accepting Configure without edits leaves a completed row with stray ``num_farms`` alone."""
+
+    from PySide6.QtWidgets import QDialog
+
+    from mufinder.app.workflow_dialogs import QuantumCorrectionsConfigDialog
+
+    persisted: list[str] = []
+    _service, _document, definition, keys, controller, _jobs, _results, root = _completed_rows(
+        tmp_path, persisted=persisted
+    )
+    persisted.clear()
+    key = keys[0]
+    param_path = root / "quantum_siteA" / "quantum_siteA.param"
+    param_path.write_text(
+        param_path.read_text(encoding="utf-8") + "NUM_FARMS : 3\n",
+        encoding="utf-8",
+    )
+    store_workflow_row_configuration(
+        definition,
+        key,
+        {
+            "parameter_values": {"num_farms": 7},
+            "added_advanced": ["num_farms"],
+            "num_farms": 3,
+        },
+    )
+    monkeypatch.setattr(
+        QuantumCorrectionsConfigDialog,
+        "exec",
+        lambda self: QDialog.DialogCode.Accepted,
+    )
+    before = workflow_row_configuration(definition, key)
+
+    controller.configure_sources([key])
+
+    assert workflow_row_configuration(definition, key) == before
+    assert persisted == []
+    assert controller.build_states()[key].status == "completed"
+
+
 def test_quantum_controller_submit_cluster_reaches_cluster_backend(tmp_path: Path) -> None:
     service = ProjectService()
     document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
