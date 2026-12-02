@@ -323,7 +323,7 @@ Compatibility ledger
      - Inert stored data, with no reader to retire. Needs no migration.
    * - Task-only ``cutoff_parameter_rows`` entries
      - ``convergence_form`` UI state, read by
-       ``CutoffConvergenceWidget._is_default_parameter_set``
+       ``CutoffConvergenceWidget._is_legacy_default_row``
      - A cutoff row saved with parameters of exactly ``{"task": ...}`` and no
        advanced keywords is read back as "uses the defaults". A restore bug
        wrote such entries for default rows, which made the rows stop matching

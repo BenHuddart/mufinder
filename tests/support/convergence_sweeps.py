@@ -3,8 +3,9 @@
 :func:`finish_sweep` configures a sweep through its page, as the Run buttons do,
 and binds a completed job with a total energy, a maximum force and a maximum
 stress to each sweep value, so the page shows finished rows. :func:`click_remove`
-presses a row's ``x``. :func:`save_supercell` saves a supercell for a page's
-stage and :func:`change_host` makes another structure the host.
+presses a row's ``x`` and :func:`run_row` runs one row and returns its
+``.param``. :func:`save_supercell` saves a supercell for a page's stage and
+:func:`change_host` makes another structure the host.
 """
 
 from __future__ import annotations
@@ -13,12 +14,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import pytest
+from PySide6.QtWidgets import QPushButton
+
+from mufinder.app import workflow_table_utils
 from mufinder.app.main_window import MainWindow
 from mufinder.app.sweep_convergence_widget import SweepConvergenceWidget
 from mufinder.app.workflow_controllers.sweep_convergence import SweepConvergenceController
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationRun, Job, Result, Structure
 
+from tests.support.main_window import fake_local_submission
 from tests.support.structures import host_structure
 
 
@@ -151,6 +157,30 @@ def click_remove(page: SweepPage, key: Any) -> None:
     view._table.clearSelection()
     (row,) = view._rows_for_keys((key,))
     view._table.cellWidget(row, view._REMOVE_COLUMN).click()
+
+
+def run_row(
+    window: MainWindow, page: SweepPage, key: Any, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Job, str]:
+    """Run the row holding ``key`` with Run Selected Locally; return its job and ``.param``.
+
+    The local runner is faked by :func:`~tests.support.main_window.fake_local_submission`.
+    """
+
+    submitted = fake_local_submission(window, monkeypatch)
+    assert window.show_page(f"convergence_{page.kind}")
+    view = page.view
+    assert view.select_rows_for_keys((key,))
+    (run,) = [
+        button
+        for button in view.findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT
+    ]
+    run.click()
+    ((job,),) = submitted
+    folder = window._job_output_directory(job)
+    assert folder is not None
+    return job, (folder / f"{job.label}.param").read_text()
 
 
 def save_supercell(window: MainWindow, page: SweepPage) -> Structure:

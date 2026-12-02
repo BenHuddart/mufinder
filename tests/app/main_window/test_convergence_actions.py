@@ -26,7 +26,8 @@ from mufinder.services.project_service import (
     StructureHostMismatch,
 )
 from tests.support.controllers import accept_submission
-from tests.support.main_window import open_project_with_host, select_route
+from tests.support.convergence_sweeps import run_row, sweep_page
+from tests.support.main_window import open_project_with_host, project_with_host, select_route
 from tests.support.structures import host_structure
 
 
@@ -2155,3 +2156,63 @@ def test_remove_cutoff_shows_why_its_folder_was_refused(
     assert len(warnings) == 1
     assert "its folder is a link" in warnings[0]
     assert "None" not in warnings[0]
+
+
+def _saved_cutoff_project(
+    tmp_path: Path,
+    name: str,
+    *,
+    xc_functional: str | None = None,
+    configured: dict[str, object] | None = None,
+    legacy: bool = False,
+) -> Path:
+    """A saved project whose Cutoff page lists 300 eV, not run.
+
+    With ``xc_functional``, the project has that default functional. With
+    ``configured``, the row has those parameters, as its dialog stored them,
+    or with ``legacy`` as an older build stored them (``shared_params``).
+    """
+
+    service, doc, host = project_with_host(tmp_path, name)
+    if xc_functional is not None:
+        service.set_recommended_xc_functional(doc, xc_functional)
+    form: dict[str, object] = {"name_prefix": "Sweep 1", "cutoff_energies": [300.0]}
+    if legacy:
+        form.update(shared_params=configured or {}, overrides=[])
+    else:
+        rows = [] if configured is None else [{"cutoff": 300.0, "params": configured}]
+        form["cutoff_parameter_rows"] = rows
+    doc.ui_state["convergence_form"] = form
+    service.save_project(doc)
+    return doc.project_root
+
+
+@pytest.mark.parametrize("legacy", (False, True), ids=("rows", "legacy shared_params"))
+@pytest.mark.parametrize("previous", ("fresh", "PBE project"))
+def test_a_cutoff_row_configured_with_pbe_reopens_with_pbe(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previous: str, legacy: bool
+) -> None:
+    """A saved row keeps its own functional, even where it equals the previous project's."""
+
+    window = main_window
+    if previous == "PBE project":
+        assert window.open_project(_saved_cutoff_project(tmp_path, "Previous", xc_functional="PBE"))
+    # Configured with PBE while this project had no default functional. Under a
+    # PBE project default these are exactly the page's defaults.
+    row = {
+        "task": "SINGLEPOINT",
+        "elec_energy_tol": {"value": 1e-06, "unit": "eV"},
+        "xc_functional": "PBE",
+        "spin_polarized": False,
+        "max_scf_cycles": 100,
+        "calculate_stress": False,
+        "metals_method": "DM",
+        "symmetry_generate": True,
+    }
+    assert window.open_project(
+        _saved_cutoff_project(tmp_path, "ConfiguredPBE", configured=row, legacy=legacy)
+    )
+
+    _job, param = run_row(window, sweep_page(window, "cutoff"), 300.0, monkeypatch)
+
+    assert "XC_FUNCTIONAL : PBE" in param

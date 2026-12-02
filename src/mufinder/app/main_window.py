@@ -1502,6 +1502,7 @@ class MainWindow(QMainWindow):
             with trace.stage("_refresh_muon_generation_table"):
                 self._refresh_muon_generation_table()
             with trace.stage("convergence views"):
+                self._refresh_convergence_project_defaults()  # before the rows
                 for controller in (
                     self._convergence_controller,
                     self._kpoint_convergence_controller,
@@ -1521,7 +1522,6 @@ class MainWindow(QMainWindow):
                     self._document.ui_state.get("muon_relaxation_form", {})
                 )
             with trace.stage("relaxation rows"):
-                self._refresh_convergence_project_defaults()
                 self._refresh_workflow_defaults(self._pristine_relaxation_view)
                 self._pristine_relaxation_controller.refresh_view()
                 self._refresh_workflow_defaults(self._muon_relaxation_view)

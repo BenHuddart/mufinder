@@ -100,6 +100,7 @@ from mufinder.workflow.types import JobSpec
 
 from mufinder.app.convergence_adapter import convergence_job_name, expand_convergence_jobs
 from mufinder.app.convergence_types import (
+    ROWS_FROM_DEFINITION_FIELD,
     SWEEP_FORMS_FIELD,
     ConvergenceConfig,
     KPointGrid,
@@ -1074,6 +1075,7 @@ class SweepConvergenceController(WorkflowJobController):
             # Each value with the parameters the sweep stores for it; a row whose
             # parameters are the page's defaults reads as using them.
             # A row's own values beyond the shared ones stay shown in its dialog.
+            recovered[ROWS_FROM_DEFINITION_FIELD] = True
             recovered[self.rows_state_field] = [
                 {
                     self.row_key_field: self.key_codec.to_state(key),

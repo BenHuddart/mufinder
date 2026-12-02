@@ -297,8 +297,11 @@ settings, add a sweep with ``New Sweep…``, which copies the values and the row
 own parameters, and run it.
 
 Every sweep's rows, and which tab is on show, are restored when the project is
-reopened. Rows that use the default parameters keep their completed jobs across
-a reload, so adding a cutoff and running submits only the new row.
+reopened. A row you configured reopens with the parameters it was saved with,
+whichever project was open before; a row you never configured uses the
+defaults of the project just opened. Rows that use the default parameters keep
+their completed jobs across a reload, so adding a cutoff and running submits
+only the new row.
 
 Removing a row removes its job from the project, on both pages. The
 confirmation says when a job is still queued or running and will be cancelled;

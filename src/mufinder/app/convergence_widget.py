@@ -234,13 +234,13 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
 
     # -- Cutoff-only behaviour ---------------------------------------------------
 
-    def _is_default_parameter_set(self, values: Mapping[str, Any]) -> bool:
+    def _is_legacy_default_row(self, values: Mapping[str, Any]) -> bool:
         # A task-only mapping is what the legacy-restore path used to write for
         # a default row; the parameter dialog cannot produce one. Reading it
         # back as "defaults" repairs rows saved that way, so they match the
         # definition their jobs ran under again.
         task_only = {"task": self._default_params.get("task", infer_task(self._WORKFLOW_STAGE))}
-        return values in (self._default_params, task_only)
+        return values == task_only
 
     def _restore_legacy_parameters(self, state: Mapping[str, Any], keys: tuple[Any, ...]) -> None:
         # Only a legacy state (or a definition's configuration) carries
