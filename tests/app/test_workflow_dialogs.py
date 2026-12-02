@@ -16,7 +16,6 @@ from mufinder.app.param_widgets import create_param_editor
 from mufinder.app.workflow_controllers.energy_barriers import EnergyBarriersController
 from mufinder.app.workflow_controllers.hyperfine_coupling import HyperfineCouplingController
 from mufinder.app.workflow_controllers.quantum_corrections import QuantumCorrectionsController
-from mufinder.app.workflow_config_codecs import MAX_FARM_COUNT
 from mufinder.app.workflow_dialogs import (
     HyperfineCouplingConfigDialog,
     NudgedElasticBandConfigDialog,
@@ -575,14 +574,16 @@ def test_the_farm_count_stops_at_the_most_castep_accepts(qapp, build) -> None:
             if label.text() == "Farms" and isinstance(label.buddy(), QSpinBox)
         )
 
-        assert MAX_FARM_COUNT == 999
-        assert (spin.minimum(), spin.maximum()) == (1, MAX_FARM_COUNT)
-        assert spin.value() == dialog.num_farms() == MAX_FARM_COUNT
+        assert (spin.minimum(), spin.maximum()) == (1, 999)
+        assert spin.value() == dialog.num_farms() == 999
 
+        # Stepping up from the top stays there; a fourth digit cannot be typed.
+        QTest.keyClick(spin, Qt.Key.Key_Up)
+        assert dialog.num_farms() == 999
         spin.selectAll()
         QTest.keyClicks(spin.lineEdit(), "1000")
         spin.interpretText()
-        assert dialog.num_farms() <= MAX_FARM_COUNT
+        assert dialog.num_farms() == 100
     finally:
         dialog.close()
 

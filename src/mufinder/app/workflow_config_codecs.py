@@ -505,7 +505,9 @@ def num_farms_from_extras(extras: Mapping[str, object]) -> int:
     """Return a row's CASTEP task-farm count from its extras, from 1 to ``MAX_FARM_COUNT``.
 
     A saved count outside that range is brought to the nearest end of it, so a
-    count CASTEP would reject is never shown, seeded into a dialog or written.
+    row saved with more farms than CASTEP accepts shows, seeds its dialog and
+    writes ``NUM_FARMS`` as ``MAX_FARM_COUNT``. The saved value itself is left as
+    it is until the row's farm count is next stored.
     """
 
     raw = extras.get("num_farms", 1)

@@ -433,13 +433,27 @@ def test_workflow_row_configuration_exists_ignores_blank_extras() -> None:
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [(3, 3), ("2", 2), (0, 1), ("lots", 1), (None, 1), (999, 999), (1000, 999), ("5000", 999)],
+    [
+        (3, 3),
+        ("2", 2),
+        (0, 1),
+        (-5, 1),
+        ("lots", 1),
+        (None, 1),
+        (999, 999),
+        (1000, 999),
+        ("5000", 999),
+    ],
 )
 def test_num_farms_from_extras_is_from_one_to_the_most_castep_accepts(
     raw: object, expected: int
 ) -> None:
     assert num_farms_from_extras({"num_farms": raw}) == expected
+
+
+def test_num_farms_from_extras_without_a_count_is_one_and_the_most_is_999() -> None:
     assert num_farms_from_extras({}) == 1
+    # CASTEP 26.11 rejects NUM_FARMS above 999 (see the keyword catalog).
     assert MAX_FARM_COUNT == 999
 
 
