@@ -269,7 +269,9 @@ and uses the word of the button chosen; focus is on the table after a removal;
 the row menu opens on a right-click, the Menu key and Shift+F10, and on a row
 outside the selection acts on that row; Cancel from the menu asks first; run
 buttons and menu entries are disabled with a reason when no row can run, and a
-selection of only blank rows runs nothing; a row's Configure opens that row,
+selection of only blank rows runs nothing; a blank row's controls are named
+``row N`` (with charge state on Muon Relaxations) and refresh when rows leave;
+a row's Configure opens that row,
 Configure Selected the selection, and a completed row's dialog is read-only.
 The page is compared before and after: rows and their values, the selection,
 the count label, the jobs, cancellation requests, the files under ``files/``,

@@ -782,6 +782,73 @@ def test_configure_dialog_tells_a_site_s_two_charge_states_apart(tmp_path: Path)
     )
 
 
+def test_configure_dialog_names_a_blank_source_by_its_visible_table_place(
+    tmp_path: Path, configure_with, replace_questions
+) -> None:
+    infos: list[tuple[str, str]] = []
+    document, controller, view, key, _output_root = _setup(tmp_path, infos=infos)
+    # Track only the blank site so pinned-site scoping hides 'siteA' and puts
+    # the blank site at visible row 1, even though it sits second in candidates().
+    blank = add_relaxed_muon_site(
+        document, label="", species=("Fe", "Fe", "H:mu"), total_energy=-99.0
+    )
+    blank_key = str(blank.id)
+    (job,) = controller.materialize([blank_key])
+    job.status = JobStatus.COMPLETED
+    candidate = controller.candidate_by_key(blank_key)
+    assert candidate is not None
+    candidate.site.label = ""
+    candidate.job.label = ""
+    candidate.structure.label = ""
+    controller.refresh_view()
+
+    visible_keys = [row.key for row in view.sources[-1]]
+    assert visible_keys == [blank_key]
+
+    request = controller.configure_request([blank_key])
+
+    assert request is not None
+    assert request.intro_text.startswith("Included sources: row 1 (positive muon)\n")
+    assert controller.site_title(blank_key) == "row 1, positive muon"
+
+    # Public entry point: running an unchanged completed blank row names row 1, never its UUID.
+    assert controller.nothing_to_run([blank_key]) is True
+    assert len(infos) == 1
+    assert infos[0][0] == "Nothing to run"
+    assert infos[0][1].startswith("Row 1 (positive muon) has completed.")
+    assert blank_key not in infos[0][1]
+
+    # Public entry point: changing parameters on a completed blank row names row 1.
+    asked, answer = replace_questions
+    answer[0] = False
+    configure_with(_LOOSER_TOLERANCE)
+    controller.configure_sources([blank_key])
+    assert [question["text"] for question in asked] == [
+        "Change the parameters of row 1 (positive muon)? Running the row again replaces its "
+        "hyperfine result."
+    ]
+
+    # An unlisted blank source does not invent a table row number in site_title().
+    unlisted = add_relaxed_muon_site(document, label="", species=("Fe", "Fe", "H:mu"))
+    unlisted_candidate = controller.candidate_by_key(str(unlisted.id))
+    assert unlisted_candidate is not None
+    unlisted_candidate.site.label = ""
+    unlisted_candidate.job.label = ""
+    unlisted_candidate.structure.label = ""
+    assert controller.site_title(str(unlisted.id)) == ""
+
+    # Showing every site puts all rows in the table; the blank site's dialog
+    # name matches its new visible row number.
+    controller.set_show_every_site(True)
+    visible_keys = [row.key for row in view.sources[-1]]
+    blank_place = visible_keys.index(blank_key) + 1
+    both = controller.configure_request([key, blank_key])
+    assert both is not None
+    assert both.intro_text.startswith(
+        f"Included sources: 'siteA' (positive muon), row {blank_place} (positive muon)\n"
+    )
+
+
 def test_configure_dialog_for_many_sources_lists_them_all_in_its_tooltip(
     tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:

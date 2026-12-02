@@ -105,6 +105,7 @@ from mufinder.app.workflow_table_utils import (
     confirm_row_removal,
     create_workflow_table,
     name_row_control,
+    row_display_name,
     selected_table_rows,
     set_workflow_table_item,
     standard_row_actions,
@@ -429,13 +430,15 @@ class RowTableWidget(QWidget):
         del row_ids
         return dict(self._LOCKED_DIALOG_VALUES)
 
-    def _row_display_label(self, row: int, *, table: QTableWidget, label: str | None = None) -> str:
-        """Return how the row is named in dialogs and warnings.
+    def _row_display_label(self, row: int, *, table: QTableWidget, quoted: bool = False) -> str:
+        """Return how the row is named in controls, dialogs and warnings.
 
-        ``label`` stands in for the row's own label (a blank row's place).
+        A blank label is named by its 1-based place in ``table`` (``row N``).
+        With ``quoted``, a non-blank label goes in single quotes; ``row N`` is
+        never quoted.
         """
 
-        return self._label_at_row(row, table=table) if label is None else label
+        return row_display_name(self._label_at_row(row, table=table), row, quoted=quoted)
 
     def _submission_key_at_row(self, row: int, *, table: QTableWidget | None = None) -> str:
         """Return the key the row's job is submitted and tracked under."""
@@ -1113,9 +1116,10 @@ class RowTableWidget(QWidget):
             # Read before the box takes the activation: a commit made by leaving
             # MuFinder for another application does not bring it back.
             was_active = self.window().isActiveWindow()
-            QMessageBox.warning(
-                self, title, f"{reason} The row keeps its label '{accepted or ''}'."
+            kept = (
+                f"The row keeps its label '{old_label}'." if old_label else "Its label stays blank."
             )
+            QMessageBox.warning(self, title, f"{reason} {kept}")
             # The box opened while the cell editor was committing; once the
             # editor has closed, the table takes the focus back on that cell.
             QTimer.singleShot(0, self, lambda: self._focus_label_cell(item, activate=was_active))
@@ -1457,6 +1461,7 @@ class RowTableWidget(QWidget):
             self._forget_row(row_id)
             dropped = True
         if dropped:
+            self._refresh_all_rows()
             self._refresh_batch_button_state()
             self._emit_state()
 
@@ -1504,11 +1509,7 @@ class RowTableWidget(QWidget):
 
         wanted = {int(row_id) for row_id in row_ids}
         names = {
-            entry.row_id: self._row_display_label(
-                entry.row,
-                table=entry.table,
-                label=f"'{entry.label}'" if entry.label.strip() else f"row {entry.row + 1}",
-            )
+            entry.row_id: self._row_display_label(entry.row, table=entry.table, quoted=True)
             for entry in self._row_entries()
             if entry.row_id in wanted
         }
@@ -2170,7 +2171,7 @@ class SourceTableWidget(QWidget):
         table = self._sources_table
         button = SelectionSnapshotPushButton(table)
         button.propagates_to_selection = False
-        name_row_control(button, "Configure", self.source_row_label(row))
+        name_row_control(button, "Configure", self.source_row_label(row), row=row_index)
         style_workflow_configure_button(
             button,
             workflow_label=self._SOURCE_WORKFLOW_LABEL,

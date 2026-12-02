@@ -112,6 +112,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "configure_selected_opens_selection": (),
     "completed_row_dialog_read_only": (),
     "accessible_names": (),
+    "blank_row_controls_named": (),
 }
 
 
@@ -534,6 +535,38 @@ def test_every_control_of_the_table_area_has_a_name(window, tmp_path, monkeypatc
     area = window._job_tray.dock if scene.entry.is_dashboard else scene.view
 
     assert unnamed_controls(area, buddy_addresses(window)) == []
+
+
+def _row_control_names(table, row: int) -> list[str]:
+    names: list[str] = []
+    for column in range(table.columnCount()):
+        widget = table.cellWidget(row, column)
+        if widget is None:
+            continue
+        for control in getattr(widget, "row_controls", None) or (widget,):
+            names.append(control.accessibleName())
+    return names
+
+
+@pytest.mark.parametrize("name", cases("blank_row_controls_named"))
+def test_a_blank_rows_controls_are_named_row_n_and_refresh_when_rows_leave(
+    window, tmp_path, monkeypatch, name
+) -> None:
+    scene = _open(window, tmp_path, monkeypatch, name, READY, READY, READY)
+    scene.table.item(1, 0).setText("")
+    QApplication.processEvents()
+
+    suffix = f" ({scene.entry.tab.lower()})" if scene.entry.tab else ""
+    before = _row_control_names(scene.table, 1)
+    require(bool(before), f"{name}: row 1 has no cell controls")
+    assert all(label.endswith(f" row 2{suffix}") for label in before), before
+
+    answer_questions(scene, monkeypatch, confirm=True)
+    remove(scene, [0], "Delete", monkeypatch)
+
+    after = _row_control_names(scene.table, 0)
+    require(len(after) == len(before), (before, after))
+    assert all(label.endswith(f" row 1{suffix}") for label in after), after
 
 
 # ------------------------------------------------------------------- the registry

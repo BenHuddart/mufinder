@@ -1576,7 +1576,7 @@ def _hop_heading(
     and one with neither ``Unnamed path``, without quotes.
     """
 
-    if hop_name is None:
+    if hop_name is None or not hop_name.strip():
         names = energy_barrier_source_site_labels(document, candidate.source)
         hop_name = f"'{names[0]} → {names[1]}'" if names is not None else "Unnamed path"
     else:

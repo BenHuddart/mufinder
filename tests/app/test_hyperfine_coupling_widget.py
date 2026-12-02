@@ -164,3 +164,22 @@ def test_row_configure_opens_its_row_only(qapp, monkeypatch) -> None:
         key_at_row=lambda row: "abc"[row],
     )
     widget.close()
+
+
+def test_hyperfine_blank_source_row_configure_button_is_named_row_n(qapp) -> None:
+    widget = HyperfineCouplingWidget()
+    widget.set_sources(
+        [
+            HyperfineSourceRow("a", "Site A", "Positive muon", "relax-a", "ready"),
+            HyperfineSourceRow("b", "", "Positive muon", "relax-b", "ready"),
+        ]
+    )
+
+    assert (
+        widget._sources_table.cellWidget(0, widget._SOURCE_CONFIGURE_COLUMN).accessibleName()
+        == "Configure Site A"
+    )
+    assert (
+        widget._sources_table.cellWidget(1, widget._SOURCE_CONFIGURE_COLUMN).accessibleName()
+        == "Configure row 2"
+    )

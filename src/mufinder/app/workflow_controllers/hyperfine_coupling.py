@@ -58,7 +58,6 @@ from mufinder.services.job_results import parse_numeric
 from mufinder.services.muon_sites_summary import (
     HYPERFINE_COUPLING_SCOPE,
     DownstreamSiteScope,
-    downstream_site_scope,
     set_show_every_relaxed_site,
 )
 from mufinder.services.source_candidates import (
@@ -769,15 +768,7 @@ class HyperfineCouplingController(CompletedRowEditsController):
         states = self.build_states()
         candidates = self.candidates()
         definition = self.active_definition()
-        # The pinned list keeps every row this workflow already tracks, so a
-        # configured or submitted site never drops out of the table.
-        tracked_keys = [
-            candidate.key
-            for candidate in candidates
-            if self.row_job(definition, candidate.key) is not None
-            or workflow_row_configuration_exists(definition, candidate.key)
-        ]
-        scope = downstream_site_scope(document, HYPERFINE_COUPLING_SCOPE, candidates)
+        scope, listed = self.listed_candidates_and_scope(candidates, definition)
         self._view.set_site_scope(show_every_site=scope.show_every_site, notice=scope.notice)
         source_rows = [
             HyperfineSourceRow(
@@ -789,7 +780,7 @@ class HyperfineCouplingController(CompletedRowEditsController):
                 configured=workflow_row_configuration_exists(definition, candidate.key),
                 pinned_label=scope.pinned_label(candidate.key),
             )
-            for candidate in scope.scoped_candidates(candidates, keep_keys=tracked_keys)
+            for candidate in listed
         ]
         self._view.set_sources(source_rows)
         self._view.set_results(

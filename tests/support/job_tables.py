@@ -187,6 +187,7 @@ _SOURCE_NOT_REMOVABLE: dict[str, str] = {
     "status_uses_word_of_button": NO_REMOVAL,
     "focus_on_table_after_removal": NO_REMOVAL,
     "blank_rows_run_nothing": NO_FREE_TEXT_ROW,
+    "blank_row_controls_named": NO_FREE_TEXT_ROW,
     "accessible_names": CENSUS,
 }
 
@@ -294,6 +295,7 @@ JOB_TABLES: dict[str, JobTable] = {
                 "removal_asks_first:row control": NO_ROW_REMOVE,
                 "row_configure_opens_that_row": SOURCE_CONFIGURE_ONLY,
                 "blank_rows_run_nothing": NO_FREE_TEXT_ROW,
+                "blank_row_controls_named": NO_FREE_TEXT_ROW,
                 "accessible_names": CENSUS,
             },
         ),
@@ -312,6 +314,7 @@ JOB_TABLES: dict[str, JobTable] = {
                 "running_job_cancelled_before_record_goes": DASHBOARD_RUNNING,
                 "run_buttons_disabled_with_reason": NO_RUN_BUTTONS,
                 "blank_rows_run_nothing": NO_FREE_TEXT_ROW,
+                "blank_row_controls_named": NO_FREE_TEXT_ROW,
                 "row_configure_opens_that_row": NO_CONFIGURE,
                 "configure_selected_opens_selection": NO_CONFIGURE,
                 "completed_row_dialog_read_only": NO_CONFIGURE,

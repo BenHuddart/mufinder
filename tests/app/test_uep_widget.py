@@ -1148,6 +1148,37 @@ def test_the_parameter_dialog_names_a_row_with_a_blank_label_by_its_place(
     widget.close()
 
 
+def test_uep_blank_row_controls_are_named_row_n_and_refresh_on_removal(qapp) -> None:
+    widget = UEPWidget()
+    for _ in range(3):
+        widget._add_row()
+    widget._table.item(1, widget._LABEL_COLUMN).setText("")
+
+    assert widget._table.cellWidget(1, widget._SUPERCELL_COLUMN).accessibleName() == (
+        "Supercell for row 2"
+    )
+    assert widget._table.cellWidget(1, widget._CONFIGURE_COLUMN).accessibleName() == (
+        "Configure row 2"
+    )
+    assert widget._table.cellWidget(1, widget._WIZARD_COLUMN).accessibleName() == (
+        "Open Wizard for row 2"
+    )
+    assert widget._table.cellWidget(1, widget._REMOVE_COLUMN).accessibleName() == "Remove row 2"
+
+    widget.remove_rows_for_keys(["source_01"])
+
+    assert widget._table.cellWidget(0, widget._SUPERCELL_COLUMN).accessibleName() == (
+        "Supercell for row 1"
+    )
+    assert widget._table.cellWidget(0, widget._CONFIGURE_COLUMN).accessibleName() == (
+        "Configure row 1"
+    )
+    assert widget._table.cellWidget(0, widget._WIZARD_COLUMN).accessibleName() == (
+        "Open Wizard for row 1"
+    )
+    assert widget._table.cellWidget(0, widget._REMOVE_COLUMN).accessibleName() == "Remove row 1"
+
+
 def test_the_row_line_overlaps_nothing_in_the_shortest_dialog(qapp, monkeypatch) -> None:
     widget = UEPWidget()
     for _ in range(3):

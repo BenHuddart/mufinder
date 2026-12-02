@@ -3074,3 +3074,84 @@ def test_disconnected_active_cluster_job_gets_the_stale_icon(qapp, tmp_path: Pat
     assert item.icon().isNull()
     assert "Stale" not in item.toolTip()
     window.close()
+
+
+def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
+    qapp, tmp_path: Path
+) -> None:
+    window = MainWindow()
+    try:
+        service = ProjectService()
+        doc = service.create_project(tmp_path / "blank_job.mufinder", "BlankJob")
+        first = _add_job(service, doc, label="First")
+        first.status = JobStatus.ACTIVE
+        first.activity = JobActivity.RUNNING
+        second = _add_job(service, doc, label="")
+        second.status = JobStatus.ACTIVE
+        second.activity = JobActivity.RUNNING
+        window._document = doc
+        window._refresh_jobs_table()
+
+        # Dashboard orders newest-first; locate the blank row and ensure a named row sits above it.
+        blank_row = next(
+            row
+            for row in range(window._job_dashboard.table.rowCount())
+            if window._job_dashboard.job_id_at_row(row) == second.id
+        )
+        if blank_row == 0:
+            first.created_at = second.created_at + timedelta(seconds=10)
+            window._refresh_jobs_table()
+            blank_row = 1
+
+        cell = window._job_dashboard.table.cellWidget(
+            blank_row, window._job_dashboard.ACTION_COLUMN
+        )
+        shown_names = [btn.accessibleName() for btn in cell.row_controls if not btn.isHidden()]
+        assert shown_names == ["Cancel row 2"]
+
+        # Removing the first job shifts the blank row to row 1 and refreshes its accessible name.
+        doc.jobs.pop(first.id)
+        window._refresh_jobs_table()
+
+        cell = window._job_dashboard.table.cellWidget(0, window._job_dashboard.ACTION_COLUMN)
+        shown_names = [btn.accessibleName() for btn in cell.row_controls if not btn.isHidden()]
+        assert shown_names == ["Cancel row 1"]
+    finally:
+        window.close()
+
+
+def test_dashboard_blank_job_cancel_and_dismiss_confirmations_name_row_n(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = MainWindow()
+    try:
+        service = ProjectService()
+        doc = service.create_project(tmp_path / "blank_confirm.mufinder", "BlankConfirm")
+        first = _add_job(service, doc, label="First")
+        first.status = JobStatus.ACTIVE
+        first.activity = JobActivity.RUNNING
+        second = _add_job(service, doc, label="")
+        second.status = JobStatus.ACTIVE
+        second.activity = JobActivity.RUNNING
+        first.created_at = second.created_at + timedelta(seconds=10)
+        window._document = doc
+        window._refresh_jobs_table()
+
+        prompts: list[str] = []
+        monkeypatch.setattr(
+            workflow_table_utils,
+            "confirm_destructive",
+            lambda _parent, _title, text, *_args, **_kwargs: prompts.append(text) or False,
+        )
+
+        window._job_dashboard.run_menu_action("cancel", [second.id])
+        assert prompts == ["Cancel job row 2?"]
+
+        second.status = JobStatus.ENDED
+        second.end_reason = EndReason.UNKNOWN
+        window._refresh_jobs_table()
+
+        window._job_dashboard.run_menu_action("dismiss", [second.id])
+        assert prompts == ["Cancel job row 2?", "Dismiss job row 2 from the dashboard?"]
+    finally:
+        window.close()

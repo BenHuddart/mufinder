@@ -70,6 +70,8 @@ from mufinder.app.workflow_table_utils import (
     KEYBOARD_MENU_ECHO,
     SelectionFeedback,
     asks_for_context_menu,
+    blank_row_name,
+    name_row_control,
     partial_count_suffix,
     run_blocked_reason_for_rows,
     select_only_row,
@@ -584,9 +586,9 @@ class JobDashboard(QWidget):
             self.CORES_COLUMN,
             QTableWidgetItem("" if job.num_processes is None else str(job.num_processes)),
         )
-        self.table.setCellWidget(row, self.ACTION_COLUMN, self._make_action_cell(job))
+        self.table.setCellWidget(row, self.ACTION_COLUMN, self._make_action_cell(job, row=row))
 
-    def _make_action_cell(self, job: Job) -> RowControlsCell:
+    def _make_action_cell(self, job: Job, *, row: int) -> RowControlsCell:
         """Build a row's three action slots (see :meth:`slot_actions`)."""
 
         buttons: list[RowSlotButton] = []
@@ -609,10 +611,10 @@ class JobDashboard(QWidget):
             )
             buttons.append(button)
         cell = RowControlsCell(*buttons)
-        self._apply_slot_actions(cell, job)
+        self._apply_slot_actions(cell, job, row=row)
         return cell
 
-    def _apply_slot_actions(self, cell: RowControlsCell, job: Job) -> None:
+    def _apply_slot_actions(self, cell: RowControlsCell, job: Job, *, row: int) -> None:
         """Show in each of a row's slots the action ``job``'s state calls for, or nothing.
 
         ``Resubmit…`` follows the context menu's rule for ``job`` alone
@@ -627,9 +629,7 @@ class JobDashboard(QWidget):
                 text = "" if kind == "dismiss" else ACTION_TEXTS[kind]
                 if button.text() != text:
                     button.setText(text)
-                name = f"{ACTION_TEXTS[kind].rstrip('…')} {job.label}"
-                if button.accessibleName() != name:
-                    button.setAccessibleName(name)
+                name_row_control(button, ACTION_TEXTS[kind].rstrip("…"), job.label, row=row)
             if kind in {"cancel", "resubmit"}:
                 applies = kind == "cancel" or self.action_applies(kind, job)
                 reason = "" if applies else self.resubmit_blocked_reason([job])
@@ -682,7 +682,7 @@ class JobDashboard(QWidget):
         }
         action_cell = table.cellWidget(row, self.ACTION_COLUMN)
         if action_cell is not None:
-            self._apply_slot_actions(action_cell, job)
+            self._apply_slot_actions(action_cell, job, row=row)
         return changed
 
     def _apply_label_cell(self, item: QTableWidgetItem, job: Job, *, now) -> None:
@@ -1142,12 +1142,16 @@ class JobDashboard(QWidget):
         # here; on a multi-row selection the three-way prompt is the
         # confirmation.
         clicked_job = document.jobs.get(job_id)
-        clicked_label = clicked_job.label if clicked_job is not None else str(job_id)
+        clicked_label = clicked_job.label if clicked_job is not None else ""
+        clicked_row = self._row_for_job_id(job_id)
         single_confirmations = {
-            "cancel": lambda: self.confirm_cancel_and_dismiss([clicked_label], []),
+            "cancel": lambda: self.confirm_cancel_and_dismiss(
+                [clicked_label], [], cancel_rows=[clicked_row]
+            ),
             "dismiss": lambda: self.confirm_cancel_and_dismiss(
                 [],
                 [clicked_label],
+                dismiss_rows=[clicked_row],
                 unretrieved_note=unretrieved_output_note(
                     [clicked_job] if clicked_job is not None else []
                 ),
@@ -1307,16 +1311,32 @@ class JobDashboard(QWidget):
         if kind in {"cancel", "dismiss"} and document is not None:
             jobs = [job for job_id in job_ids if (job := document.jobs.get(job_id)) is not None]
             labels = [job.label for job in jobs]
+            rows = (
+                [self._row_for_job_id(jobs[0].id)]
+                if len(jobs) == 1 and not jobs[0].label.strip()
+                else ()
+            )
             confirmed = (
-                self.confirm_cancel_and_dismiss(labels, [])
+                self.confirm_cancel_and_dismiss(labels, [], cancel_rows=rows)
                 if kind == "cancel"
                 else self.confirm_cancel_and_dismiss(
-                    [], labels, unretrieved_note=unretrieved_output_note(jobs)
+                    [],
+                    labels,
+                    dismiss_rows=rows,
+                    unretrieved_note=unretrieved_output_note(jobs),
                 )
             )
             if not confirmed:
                 return
         self.action_requested.emit(kind, list(job_ids))
+
+    def _row_for_job_id(self, job_id: UUID) -> int | None:
+        """Return the visible table row showing ``job_id``, or ``None``."""
+
+        for row in range(self.table.rowCount()):
+            if self.job_id_at_row(row) == job_id:
+                return row
+        return None
 
     def delete_selected(self) -> None:
         """Apply Delete/Backspace to the selected jobs.
@@ -1334,9 +1354,23 @@ class JobDashboard(QWidget):
         dismissable_jobs = [job for job in jobs if self.action_applies("dismiss", job)]
         if not active_jobs and not dismissable_jobs:
             return
+        cancel_rows = (
+            [self._row_for_job_id(active_jobs[0].id)]
+            if len(active_jobs) == 1 and not dismissable_jobs and not active_jobs[0].label.strip()
+            else ()
+        )
+        dismiss_rows = (
+            [self._row_for_job_id(dismissable_jobs[0].id)]
+            if len(dismissable_jobs) == 1
+            and not active_jobs
+            and not dismissable_jobs[0].label.strip()
+            else ()
+        )
         if not self.confirm_cancel_and_dismiss(
             [job.label for job in active_jobs],
             [job.label for job in dismissable_jobs],
+            cancel_rows=cancel_rows,
+            dismiss_rows=dismiss_rows,
             unretrieved_note=unretrieved_output_note(
                 dismissable_jobs, prompt_job_count=len(active_jobs) + len(dismissable_jobs)
             ),
@@ -1351,6 +1385,8 @@ class JobDashboard(QWidget):
         cancel_labels: Sequence[str],
         dismiss_labels: Sequence[str],
         *,
+        cancel_rows: Sequence[int | None] = (),
+        dismiss_rows: Sequence[int | None] = (),
         unretrieved_note: str = "",
     ) -> bool:
         """Ask once before cancelling and dismissing jobs; a lone job is named.
@@ -1364,20 +1400,29 @@ class JobDashboard(QWidget):
         def with_note(detail: str) -> str:
             return f"{detail}\n\n{unretrieved_note}" if unretrieved_note else detail
 
+        def single_job_phrase(label: str, row: int | None) -> str:
+            if label.strip():
+                return f"job '{label}'"
+            if row is not None:
+                return f"job {blank_row_name(row)}"
+            return "this job"
+
         if len(cancel_labels) + len(dismiss_labels) == 1:
             if cancel_labels:
+                row = cancel_rows[0] if cancel_rows else None
                 return workflow_table_utils.confirm_destructive(
                     parent,
                     "Cancel job",
-                    f"Cancel job '{cancel_labels[0]}'?",
+                    f"Cancel {single_job_phrase(cancel_labels[0], row)}?",
                     "",
                     "Cancel job",
                     workflow_table_utils.DONT_CANCEL_TEXT,
                 )
+            row = dismiss_rows[0] if dismiss_rows else None
             return workflow_table_utils.confirm_destructive(
                 parent,
                 "Dismiss job",
-                f"Dismiss job '{dismiss_labels[0]}' from the dashboard?",
+                f"Dismiss {single_job_phrase(dismiss_labels[0], row)} from the dashboard?",
                 with_note("The job stays in the project. Show it again with Show dismissed."),
                 "Dismiss job",
             )

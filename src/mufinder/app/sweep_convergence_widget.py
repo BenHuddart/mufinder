@@ -115,6 +115,7 @@ from mufinder.app.workflow_table_utils import (
     JobTableTabs,
     JobTableWiring,
     bind_delete_shortcuts,
+    blank_row_name,
     cancelled_jobs_text,
     confirm_row_removal,
     create_workflow_table,
@@ -1716,7 +1717,8 @@ class SweepConvergenceWidget(QWidget):
                 flags |= Qt.ItemFlag.ItemIsEditable
                 key_item.setToolTip("")
             key_item.setFlags(flags)
-            row_label = f"{self._ROW_NOUN} {key_item.text().strip()}"
+            key_text = key_item.text().strip()
+            row_label = f"{self._ROW_NOUN} {key_text}" if key_text else blank_row_name(row)
             name_row_control(self._table.cellWidget(row, self._REMOVE_COLUMN), "Remove", row_label)
             name_row_control(
                 self._table.cellWidget(row, self._CONFIGURE_COLUMN), "Configure", row_label

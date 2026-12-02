@@ -688,7 +688,7 @@ class PolarisationWidget(QWidget):
                 weight.setMaximumWidth(90)
                 weight.setValue(float(weights.get(source.owner, 1.0)))
                 weight.valueChanged.connect(self._on_setting_changed)
-                name_row_control(weight, "Weight for", source.label)
+                name_row_control(weight, "Weight for", source.label, row=row)
                 table.setCellWidget(row, _WEIGHT_COLUMN, weight)
         finally:
             table.blockSignals(False)

@@ -248,6 +248,21 @@ def test_included_rows_text_names_every_row_when_asked() -> None:
     assert included_rows_text("rows", [], every=True) == ""
 
 
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        ([""], "Included rows: row 1"),
+        (["   "], "Included rows: row 1"),
+        (["'a'", "", "'c'"], "Included rows: 'a', row 2, 'c'"),
+        (["", "   "], "Included rows: row 1, row 2"),
+        (["' Site A '", ""], "Included rows: ' Site A ', row 2"),
+    ],
+)
+def test_included_rows_text_names_blank_entries_as_row_number(names, expected) -> None:
+    assert included_rows_text("rows", names) == expected
+    assert included_rows_text("rows", names, every=True) == expected
+
+
 def test_the_row_parameter_dialog_reads_out_the_rows_it_names(qapp, monkeypatch) -> None:
     opened = record_parameter_dialog_intros(monkeypatch)
 
