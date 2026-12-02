@@ -24,16 +24,23 @@ def test_cutoff_codec_round_trips_table_text_and_state() -> None:
     assert CUTOFF_KEY_CODEC.normalize("360") == 360.0
 
 
-def test_cutoff_codec_reads_a_value_as_the_key_column_shows_it() -> None:
-    # Eight significant figures, typed or saved: what a row is keyed and saved under.
-    assert CUTOFF_KEY_CODEC.parse("500.123456789") == 500.12346
-    assert CUTOFF_KEY_CODEC.parse("0500.0") == 500.0
-    assert CUTOFF_KEY_CODEC.coerce_shown(500.123456789) == 500.12346
-    assert CUTOFF_KEY_CODEC.coerce_shown("abc") is None
-    # A runtime or definition value keeps every figure.
-    assert CUTOFF_KEY_CODEC.coerce(500.123456789) == 500.123456789
-    assert KPOINT_GRID_CODEC.coerce_shown([5, 5, 5]) == (5, 5, 5)
-    assert KPOINT_GRID_CODEC.coerce_shown([0, 1, 1]) is None
+@pytest.mark.parametrize(
+    ("raw", "key", "text"),
+    [
+        ("500.123456789", 500.123456789, "500.123456789"),
+        ("0500.0", 500.0, "500"),
+        # Twelve significant figures, as a CASTEP input and a job name write a cutoff.
+        ("500.12345678901234", 500.123456789, "500.123456789"),
+        (360.00000000000006, 360.0, "360"),
+    ],
+)
+def test_cutoff_codec_keys_a_cutoff_as_the_column_shows_it(
+    raw: object, key: float, text: str
+) -> None:
+    assert CUTOFF_KEY_CODEC.coerce(raw) == key
+    assert CUTOFF_KEY_CODEC.format(key) == text
+    assert CUTOFF_KEY_CODEC.parse(text) == key
+    assert CUTOFF_KEY_CODEC.describe(key) == f"{text} eV"
 
 
 def test_cutoff_codec_coerce_rejects_non_numbers() -> None:

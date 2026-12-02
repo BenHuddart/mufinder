@@ -2433,7 +2433,9 @@ def test_a_row_saved_while_its_value_is_text_is_not_saved_with_its_old_value(
 @pytest.mark.parametrize(
     ("widget_type", "typed", "shown", "key"),
     [
-        (CutoffConvergenceWidget, "500.123456789", "500.12346", 500.12346),
+        (CutoffConvergenceWidget, "500.123456789", "500.123456789", 500.123456789),
+        # Past the twelve significant figures a CASTEP input and job name write.
+        (CutoffConvergenceWidget, "500.12345678901234", "500.123456789", 500.123456789),
         (CutoffConvergenceWidget, "500.0", "500", 500.0),
         (CutoffConvergenceWidget, "0500", "500", 500.0),
         (CutoffConvergenceWidget, "5e2", "500", 500.0),
@@ -2444,7 +2446,7 @@ def test_a_row_saved_while_its_value_is_text_is_not_saved_with_its_old_value(
 def test_a_value_typed_with_extra_digits_keeps_its_parameters_after_reopening(
     qapp, widget_type, typed, shown, key
 ) -> None:
-    # The configured row is edited to a value typed in a longer form than the
+    # The configured row is edited to a value typed in another form than the
     # column shows once reopened; the row is saved under the form it reopens with.
     widget, _first, _second, _fresh = _configured_sweep(widget_type, 0)
     _type_value(widget, 1, typed)
@@ -2462,33 +2464,53 @@ def test_a_value_typed_with_extra_digits_keeps_its_parameters_after_reopening(
     assert reopened._table.item(row, reopened._KEY_COLUMN).text() == shown
     assert _button_text(reopened, row) == "Configured…"
     assert _run_cycles(reopened, key) == 77
-    assert reopened.collect_state()[reopened._ROWS_STATE_FIELD] == (state[widget._ROWS_STATE_FIELD])
+    assert reopened.collect_state()[reopened._ROWS_STATE_FIELD] == state[widget._ROWS_STATE_FIELD]
 
 
-def test_cutoffs_that_agree_to_the_figures_shown_are_one_value(qapp) -> None:
-    # Two cutoffs the column shows alike are the same cutoff: the second row is
-    # a repeat, sharing the first's parameters, and the sweep runs the cutoff once,
-    # at the value shown.
+def test_cutoffs_alike_to_twelve_significant_figures_are_one_value(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first row is edited to 360 with a difference past the figures a
+    # cutoff is written to: it is the second row's value, and both share its
+    # parameters, so the sweep is refused as listing a value twice.
     widget, _first, second, _fresh = _configured_sweep(CutoffConvergenceWidget, 0)
-    _type_value(widget, 0, "360.000000001")
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        convergence_widget_module.QMessageBox,
+        "warning",
+        lambda _parent, title, _message: warnings.append(title),
+    )
+
+    _type_value(widget, 0, "360.0000000000001")
 
     assert _button_text(widget, 0) == _button_text(widget, 1) == "Configured…"
-    assert widget._collect_keys() == (360.0, 360.0)
     assert _saved_cycles(widget, second) == 77
+    assert widget.build_config() is None
+    assert warnings == ["Duplicate cutoffs"]
 
 
-def test_a_cutoff_saved_with_more_digits_than_shown_reopens_with_its_parameters(qapp) -> None:
-    # A project saved before the fix stored a row under the cutoff as typed; it
-    # reopens under the cutoff as shown, with its parameters, and is saved in
-    # that form from then on. Legacy ``cutoff_energies`` / ``cutoff_parameter_rows``.
+@pytest.mark.parametrize(
+    ("saved", "shown", "key"),
+    [
+        # As a project saved before the fix stored a row typed with more
+        # figures than the column showed: it reopened as 500.12346.
+        (500.123456789, "500.123456789", 500.123456789),
+        # Past twelve significant figures, as a sum can leave a float.
+        (360.00000000000006, "360", 360.0),
+    ],
+)
+def test_a_cutoff_saved_with_extra_digits_reopens_with_its_parameters(
+    qapp, saved, shown, key
+) -> None:
+    # ``cutoff_energies`` / ``cutoff_parameter_rows`` as saved.
     widget = CutoffConvergenceWidget()
     widget.set_form_state(
         {
             "name_prefix": "conv",
-            "cutoff_energies": [300.0, 500.123456789],
+            "cutoff_energies": [300.0, saved],
             "cutoff_parameter_rows": [
                 {
-                    "cutoff": 500.123456789,
+                    "cutoff": saved,
                     "params": {**widget._default_params, "max_scf_cycles": 77},
                     "added_advanced": ["max_scf_cycles"],
                 }
@@ -2496,31 +2518,29 @@ def test_a_cutoff_saved_with_more_digits_than_shown_reopens_with_its_parameters(
         }
     )
 
-    assert [widget._table.item(row, 0).text() for row in range(widget._table.rowCount())] == [
-        "300",
-        "500.12346",
-    ]
+    texts = [widget._table.item(row, 0).text() for row in range(widget._table.rowCount())]
+    assert texts == ["300", shown]
     assert _button_text(widget, 1) == "Configured…"
-    assert _run_cycles(widget, 500.12346) == 77
+    assert _run_cycles(widget, key) == 77
     state = widget.collect_state()
-    assert state["cutoff_energies"] == [300.0, 500.12346]
-    assert [entry["cutoff"] for entry in state["cutoff_parameter_rows"]] == [500.12346]
+    assert state["cutoff_energies"] == [300.0, key]
+    assert [entry["cutoff"] for entry in state["cutoff_parameter_rows"]] == [key]
 
 
-def test_a_legacy_override_saved_with_more_digits_than_shown_reopens_with_it(qapp) -> None:
-    # Legacy ``shared_params`` / ``overrides`` keyed by the cutoff as typed.
+def test_a_legacy_override_saved_with_extra_digits_reopens_with_it(qapp) -> None:
+    # Legacy ``shared_params`` / ``overrides``, keyed by the cutoff as saved.
     widget = CutoffConvergenceWidget()
     widget.set_form_state(
         {
             "name_prefix": "conv",
-            "cutoff_energies": [300.0, 500.123456789],
+            "cutoff_energies": [300.0, 360.00000000000006],
             "shared_params": {"task": "SINGLEPOINT", "max_scf_cycles": 70},
-            "overrides": [{"cutoffs": [500.123456789], "params": {"max_scf_cycles": 120}}],
+            "overrides": [{"cutoffs": [360.00000000000006], "params": {"max_scf_cycles": 120}}],
         }
     )
 
     assert _run_cycles(widget, 300.0) == 70
-    assert _run_cycles(widget, 500.12346) == 120
+    assert _run_cycles(widget, 360.0) == 120
 
 
 @pytest.mark.parametrize(

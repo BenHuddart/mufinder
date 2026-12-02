@@ -273,7 +273,7 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
                 name for name in params if name in self._specs_by_name and params[name] is not None
             }
             for raw_cutoff in entry.get("cutoffs", []):
-                cutoff = self._CODEC.coerce_shown(raw_cutoff)
+                cutoff = self._CODEC.coerce(raw_cutoff)
                 if cutoff is None:
                     continue
                 overrides_by_cutoff[cutoff] = dict(params)
