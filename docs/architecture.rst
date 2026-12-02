@@ -216,9 +216,11 @@ into workflow-layer ``expand_*`` calls. Their shared machinery lives in
   layers the project exchange-correlation functional and cut-off energy over
   the workflow defaults, and each supercell adapter seeds the cutoff per row
   through :func:`~mufinder.app.adapter_common.inherited_project_cutoff`, so a
-  row that sets ``basis_precision`` does not also inherit the cutoff (without an
-  inherited cutoff or a row-level basis choice, rows write ``BASIS_PRECISION :
-  FINE``), and
+  row that sets ``basis_precision`` does not also inherit the cutoff. For the
+  relaxation adapters (whose rows carry stored diffs), rows with neither an
+  inherited or explicit ``cut_off_energy`` nor a row-level ``basis_precision``
+  receive ``BASIS_PRECISION : FINE`` (UEP rows carry ``FINE`` through
+  ``UEPWidget``'s effective parameters).
   :func:`~mufinder.app.adapter_common.kpoint_reference_lattice` picks the
   lattice the project grid was converged on (the recorded reference, else the
   host cell). Per row, :func:`~mufinder.app.adapter_common.require_row_label`

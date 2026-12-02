@@ -1860,22 +1860,15 @@ def _run_muon_row(
     """Run one Muon Relaxations row locally and return its ``.param`` text."""
 
     from mufinder.domain.charge_states import muon_charge_state_prefix
-    from tests.support.job_tables import block_modal_dialogs
-    from tests.support.main_window import fake_local_submission
+    from tests.support.main_window import run_workflow_row_param
 
-    with monkeypatch.context() as patch:
-        boxes = block_modal_dialogs(patch)
-        submitted = fake_local_submission(window, patch)
-        assert window.show_page("muon_relaxations")
-        view = window._muon_relaxation_view
-        key = f"{muon_charge_state_prefix(charge_state)}:{label}"
-        assert view.select_rows_for_keys({key})
-        view._run_local_button.click()
-        assert boxes == []
-    ((job,),) = submitted
-    folder = window._job_output_directory(job)
-    assert folder is not None
-    return (folder / f"{window._job_seed_name(job)}.param").read_text(encoding="utf-8")
+    return run_workflow_row_param(
+        window,
+        page_key="muon_relaxations",
+        view=window._muon_relaxation_view,
+        row_key=f"{muon_charge_state_prefix(charge_state)}:{label}",
+        monkeypatch=monkeypatch,
+    )
 
 
 @pytest.mark.parametrize("charge_state", ["positive_muon", "muonium"])

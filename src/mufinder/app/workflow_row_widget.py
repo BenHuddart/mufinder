@@ -1974,16 +1974,18 @@ class RelaxationRowTableWidget(RowTableWidget):
         cleaned = sanitize_parameter_mapping(values, self._specs_by_name)
         implicit = self._implicit_params_for_row(row_id)
         previous = self._row_parameter_values.get(row_id, {})
-        # A Basis Precision the row already stores (for instance FINE picked over
-        # a project cutoff, or saved with a completed job) stays stored when the
-        # project cutoff goes or Configure is accepted unchanged.
+        # Keep an explicit Basis Precision when the row already stored a basis
+        # choice (FINE picked over a project cutoff, a saved completed job, or a
+        # switch from a custom cutoff/PRECISE to FINE), while still leaving an
+        # untouched default row unconfigured so it follows a later project cutoff.
+        previous_has_basis = "basis_precision" in previous or "cut_off_energy" in previous
         return {
             name: value
             for name, value in cleaned.items()
             if not (
                 name in implicit
                 and value == implicit[name]
-                and not (name == "basis_precision" and previous.get(name) == value)
+                and not (name == "basis_precision" and previous_has_basis)
             )
         }
 

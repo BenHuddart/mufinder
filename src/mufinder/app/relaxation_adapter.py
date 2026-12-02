@@ -277,7 +277,7 @@ def expand_pristine_relaxation_jobs(
     )
     reference_lattice = kpoint_reference_lattice(project_kpoint_reference_lattice, host_structure)
 
-    expanded_jobs: list[JobSpec] = []
+    jobs: list[tuple[RelaxationJobConfig, InputTemplate]] = []
     kpoint_adjustments: list[KpointAdjustment] = []
     seen_labels: set[str] = set()
     for row in config.rows:
@@ -306,32 +306,38 @@ def expand_pristine_relaxation_jobs(
         if prepared.kpoint_adjustment is not None:
             kpoint_adjustments.append(prepared.kpoint_adjustment)
 
-        expanded_jobs.extend(
-            expand_relaxation_jobs(
-                jobs=(
-                    RelaxationJobConfig(
-                        label=label,
-                        structure=prepared.structure,
-                        fix_all_cell=row.fix_all_cell,
-                        kpoint_grid=prepared.kpoint_grid,
-                        cell_overrides=prepared.template.cell,
-                        param_overrides=prepared.template.param,
-                        provenance={
-                            "supercell_matrix": (
-                                [list(line) for line in row.supercell_matrix]
-                                if row.supercell_matrix is not None
-                                else None
-                            )
-                        },
-                    ),
+        jobs.append(
+            (
+                RelaxationJobConfig(
+                    label=label,
+                    structure=prepared.structure,
+                    fix_all_cell=row.fix_all_cell,
+                    kpoint_grid=prepared.kpoint_grid,
+                    cell_overrides=prepared.template.cell,
+                    param_overrides=prepared.template.param,
+                    provenance={
+                        "supercell_matrix": (
+                            [list(line) for line in row.supercell_matrix]
+                            if row.supercell_matrix is not None
+                            else None
+                        )
+                    },
                 ),
-                name_prefix=config.name_prefix,
-                workflow_defaults=workflow_defaults,
-                tags=("pristine_relaxation",),
+                workflow_defaults,
             )
         )
 
-    return AdapterExpansion(jobs=tuple(expanded_jobs), kpoint_adjustments=tuple(kpoint_adjustments))
+    expanded = [
+        spec
+        for job_config, workflow_defaults in jobs
+        for spec in expand_relaxation_jobs(
+            jobs=(job_config,),
+            name_prefix=config.name_prefix,
+            workflow_defaults=workflow_defaults,
+            tags=("pristine_relaxation",),
+        )
+    ]
+    return AdapterExpansion(jobs=tuple(expanded), kpoint_adjustments=tuple(kpoint_adjustments))
 
 
 def expand_muon_relaxation_jobs(

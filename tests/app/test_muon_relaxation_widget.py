@@ -454,7 +454,12 @@ def test_muon_relaxation_widget_backspace_shortcut_removes_selected_jobs_from_ac
     assert widget._tables_by_charge_state["positive_muon"].rowCount() == 1
 
 
-def test_muon_relaxation_widget_project_cutoff_removes_basis_precision_default(qapp) -> None:
+def test_muon_relaxation_widget_project_cutoff_removes_basis_precision_default(
+    qapp, monkeypatch
+) -> None:
+    from tests.support.job_tables import answer_parameter_dialogs
+    from tests.support.qt import click_button
+
     site_id = uuid4()
     widget = MuonRelaxationWidget()
     widget.add_staged_sites(
@@ -467,21 +472,30 @@ def test_muon_relaxation_widget_project_cutoff_removes_basis_precision_default(q
         ]
     )
 
+    def _dialog_values() -> dict[str, object]:
+        seen: list[dict[str, object]] = []
+        answer_parameter_dialogs(
+            monkeypatch,
+            on_open=lambda dialog: seen.append(dialog.collect_values()),
+            accept=False,
+        )
+        click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+        assert len(seen) == 1
+        return seen[0]
+
     widget.set_project_defaults(
         cutoff_energy=650.0, kpoint_grid=None, kpoint_reference_lattice=None
     )
 
-    effective = widget._effective_params_for_row(1)
-    assert effective["cut_off_energy"] == ValueWithUnit(650.0, "eV")
-    assert "basis_precision" not in effective
-    assert widget._build_config_or_warn() is not None
+    with_cutoff = _dialog_values()
+    assert with_cutoff["cut_off_energy"] == ValueWithUnit(650.0, "eV")
+    assert "basis_precision" not in with_cutoff
 
     widget.set_project_defaults(cutoff_energy=None, kpoint_grid=None, kpoint_reference_lattice=None)
 
-    cleared = widget._effective_params_for_row(1)
+    cleared = _dialog_values()
     assert cleared["basis_precision"] == "FINE"
     assert "cut_off_energy" not in cleared
-    assert widget._build_config_or_warn() is not None
 
 
 def test_muon_relaxation_widget_explicit_basis_precision_removes_implicit_cutoff(qapp) -> None:

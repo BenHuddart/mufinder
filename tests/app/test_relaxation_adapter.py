@@ -510,6 +510,7 @@ def test_expand_pristine_relaxation_jobs_defaults_basis_precision_and_honors_row
             PristineRelaxationRow(
                 label="own_basis", parameter_values={"basis_precision": "PRECISE"}
             ),
+            PristineRelaxationRow(label="own_fine", parameter_values={"basis_precision": "FINE"}),
             PristineRelaxationRow(label="own_cutoff", parameter_values={"cut_off_energy": 450.0}),
         ),
     )
@@ -526,6 +527,8 @@ def test_expand_pristine_relaxation_jobs_defaults_basis_precision_and_honors_row
     assert "CUT_OFF_ENERGY" not in by_label["default_row"]
     assert "BASIS_PRECISION : PRECISE" in by_label["own_basis"]
     assert "CUT_OFF_ENERGY" not in by_label["own_basis"]
+    assert "BASIS_PRECISION : FINE" in by_label["own_fine"]
+    assert "CUT_OFF_ENERGY" not in by_label["own_fine"]
     assert "CUT_OFF_ENERGY : 450 eV" in by_label["own_cutoff"]
     assert "BASIS_PRECISION" not in by_label["own_cutoff"]
 
@@ -543,6 +546,8 @@ def test_expand_pristine_relaxation_jobs_defaults_basis_precision_and_honors_row
     assert "BASIS_PRECISION" not in by_label_cutoff["default_row"]
     assert "BASIS_PRECISION : PRECISE" in by_label_cutoff["own_basis"]
     assert "CUT_OFF_ENERGY" not in by_label_cutoff["own_basis"]
+    assert "BASIS_PRECISION : FINE" in by_label_cutoff["own_fine"]
+    assert "CUT_OFF_ENERGY" not in by_label_cutoff["own_fine"]
     assert "CUT_OFF_ENERGY : 450 eV" in by_label_cutoff["own_cutoff"]
     assert "BASIS_PRECISION" not in by_label_cutoff["own_cutoff"]
 
@@ -571,6 +576,13 @@ def test_expand_muon_relaxation_jobs_defaults_basis_precision_and_honors_row_bas
             ),
             MuonRelaxationRow(
                 site_id=uuid4(),
+                label="own_fine",
+                initial_fractional_position=(0.25, 0.2, 0.3),
+                charge_state=charge_state,
+                parameter_values={"basis_precision": "FINE"},
+            ),
+            MuonRelaxationRow(
+                site_id=uuid4(),
                 label="own_cutoff",
                 initial_fractional_position=(0.3, 0.2, 0.3),
                 charge_state=charge_state,
@@ -591,6 +603,8 @@ def test_expand_muon_relaxation_jobs_defaults_basis_precision_and_honors_row_bas
     assert "CUT_OFF_ENERGY" not in by_label["default_site"]
     assert "BASIS_PRECISION : PRECISE" in by_label["own_basis"]
     assert "CUT_OFF_ENERGY" not in by_label["own_basis"]
+    assert "BASIS_PRECISION : FINE" in by_label["own_fine"]
+    assert "CUT_OFF_ENERGY" not in by_label["own_fine"]
     assert "CUT_OFF_ENERGY : 450 eV" in by_label["own_cutoff"]
     assert "BASIS_PRECISION" not in by_label["own_cutoff"]
 
@@ -608,5 +622,7 @@ def test_expand_muon_relaxation_jobs_defaults_basis_precision_and_honors_row_bas
     assert "BASIS_PRECISION" not in by_label_cutoff["default_site"]
     assert "BASIS_PRECISION : PRECISE" in by_label_cutoff["own_basis"]
     assert "CUT_OFF_ENERGY" not in by_label_cutoff["own_basis"]
+    assert "BASIS_PRECISION : FINE" in by_label_cutoff["own_fine"]
+    assert "CUT_OFF_ENERGY" not in by_label_cutoff["own_fine"]
     assert "CUT_OFF_ENERGY : 450 eV" in by_label_cutoff["own_cutoff"]
     assert "BASIS_PRECISION" not in by_label_cutoff["own_cutoff"]

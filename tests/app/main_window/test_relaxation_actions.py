@@ -1651,21 +1651,15 @@ def _saved_pristine_project(
 def _run_pristine_row(window: MainWindow, label: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """Run the Pristine Relaxation row ``label`` locally and return its ``.param`` text."""
 
-    from tests.support.job_tables import block_modal_dialogs
-    from tests.support.main_window import fake_local_submission
+    from tests.support.main_window import run_workflow_row_param
 
-    with monkeypatch.context() as patch:
-        boxes = block_modal_dialogs(patch)
-        submitted = fake_local_submission(window, patch)
-        assert window.show_page("pristine_relaxation")
-        view = window._pristine_relaxation_view
-        assert view.select_rows_for_keys({label})
-        view._run_local_button.click()
-        assert boxes == []
-    ((job,),) = submitted
-    folder = window._job_output_directory(job)
-    assert folder is not None
-    return (folder / f"{window._job_seed_name(job)}.param").read_text(encoding="utf-8")
+    return run_workflow_row_param(
+        window,
+        page_key="pristine_relaxation",
+        view=window._pristine_relaxation_view,
+        row_key=label,
+        monkeypatch=monkeypatch,
+    )
 
 
 def test_clearing_the_project_cutoff_gives_unconfigured_pristine_rows_basis_precision_again(
@@ -1799,3 +1793,51 @@ def test_a_pristine_row_accepted_at_fine_takes_a_project_cutoff_adopted_later(
 
     assert "CUT_OFF_ENERGY : 600 eV" in rendered
     assert "BASIS_PRECISION" not in rendered
+
+
+@pytest.mark.parametrize(
+    "initial_params",
+    [{"cut_off_energy": 450.0}, {"basis_precision": "PRECISE"}],
+    ids=["from-cutoff", "from-precise"],
+)
+def test_a_pristine_row_explicitly_switched_to_fine_keeps_it_when_a_cutoff_is_adopted(
+    main_window,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    initial_params: dict[str, object],
+) -> None:
+    from PySide6.QtWidgets import QDialog, QRadioButton
+
+    from mufinder.app.param_dialog import ParameterDialog
+    from tests.support.qt import click_button
+
+    window = main_window
+    assert window.open_project(
+        _saved_pristine_project(
+            tmp_path,
+            "PristineSwitchFine",
+            rows=({"label": "relax_1", "params": initial_params},),
+        )
+    )
+    view = window._pristine_relaxation_view
+    strip = view.project_defaults_strip
+
+    def _switch_to_fine(dialog: ParameterDialog) -> int:
+        (radio,) = [
+            radio
+            for radio in dialog.findChildren(QRadioButton)
+            if radio.accessibleName() == "Basis Precision"
+        ]
+        radio.click()
+        dialog._rows["basis_precision"].editor.set_value("FINE")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _switch_to_fine)
+    click_button(view._table.cellWidget(0, view._CONFIGURE_COLUMN))
+
+    # Adopting a project cutoff later must not overwrite the explicit switch to FINE.
+    strip.cutoff_energy_change_requested.emit(700.0)
+    rendered = _run_pristine_row(window, "relax_1", monkeypatch)
+
+    assert "BASIS_PRECISION : FINE" in rendered
+    assert "CUT_OFF_ENERGY" not in rendered

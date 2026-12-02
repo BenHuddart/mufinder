@@ -1280,31 +1280,47 @@ def test_relaxation_widget_does_not_pre_fill_spacing_for_gamma_only(qapp) -> Non
     assert "kpoint_mp_spacing" not in effective
 
 
-def test_relaxation_widget_set_project_defaults_keeps_cutoff_over_basis_precision(qapp) -> None:
-    # Without a project default cutoff the page defaults to BASIS_PRECISION FINE.
+def test_relaxation_widget_set_project_defaults_keeps_cutoff_over_basis_precision(
+    qapp, monkeypatch
+) -> None:
+    # Without a project default cutoff the Configure dialog offers BASIS_PRECISION FINE.
     # Setting a project cutoff replaces it with cut_off_energy, and clearing the
     # cutoff brings BASIS_PRECISION FINE back for unconfigured rows.
     widget = PristineRelaxationWidget()
-    assert widget._default_params["basis_precision"] == "FINE"
-    assert "cut_off_energy" not in widget._default_params
+    widget._add_row()
+
+    def _dialog_values() -> dict[str, object]:
+        seen: list[dict[str, object]] = []
+        answer_parameter_dialogs(
+            monkeypatch,
+            on_open=lambda dialog: seen.append(dialog.collect_values()),
+            accept=False,
+        )
+        click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+        assert len(seen) == 1
+        return seen[0]
+
+    initial = _dialog_values()
+    assert initial["basis_precision"] == "FINE"
+    assert "cut_off_energy" not in initial
 
     widget.set_project_defaults(
         cutoff_energy=800.0,
         kpoint_grid=None,
         kpoint_reference_lattice=None,
     )
-
-    assert widget._default_params["cut_off_energy"] == ValueWithUnit(800.0, "eV")
-    assert "basis_precision" not in widget._default_params
+    with_cutoff = _dialog_values()
+    assert with_cutoff["cut_off_energy"] == ValueWithUnit(800.0, "eV")
+    assert "basis_precision" not in with_cutoff
 
     widget.set_project_defaults(
         cutoff_energy=None,
         kpoint_grid=None,
         kpoint_reference_lattice=None,
     )
-
-    assert widget._default_params["basis_precision"] == "FINE"
-    assert "cut_off_energy" not in widget._default_params
+    cleared = _dialog_values()
+    assert cleared["basis_precision"] == "FINE"
+    assert "cut_off_energy" not in cleared
 
 
 def test_relaxation_widget_unconfigured_row_builds_valid_config_after_cutoff_set(qapp) -> None:
