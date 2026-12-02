@@ -160,6 +160,7 @@ from mufinder.app.workflow_dialogs import (
     NudgedElasticBandConfigDialog,
     SourceConfigureRequest,
     SourceConfigureResult,
+    included_rows_text,
     run_source_configure_dialog,
 )
 from mufinder.app.workflow_parameters import (
@@ -994,17 +995,26 @@ class EnergyBarriersController(WorkflowJobController):
             not workflow_row_state_is_configurable(states, candidate.key)
             for candidate in candidates
         )
-        first = candidates[0]
+        hop_names = self._hop_names()
+        # A path whose endpoints are no longer eligible is named as its table row
+        # names it: by its finished band, when it has one.
+        unnamed = {candidate.key for candidate in candidates} - hop_names.keys()
+        if unnamed:
+            sources = energy_barrier_neb_sources_by_job_id(document, self.definitions())
+            for key, band in self._completed_bands().items():
+                if key in unnamed:
+                    hop_names[key] = _band_hop_name(document, band, sources.get(band.job.id))
+        paths = [
+            _hop_heading(document, candidate, hop_names.get(candidate.key))
+            for candidate in candidates
+        ]
         return SourceConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
             advanced_names=frozenset(advanced_names),
             title="Inspect NEB Parameters" if read_only else "Configure NEB Parameters",
-            intro_text=(
-                _hop_heading(document, first, self._hop_names().get(first.key))
-                if len(candidates) == 1
-                else f"Selected paths: {len(candidates)}"
-            ),
+            intro_text=included_rows_text("paths", paths),
+            intro_full_text=included_rows_text("paths", paths, every=True),
             read_only=read_only,
             num_farms=(
                 num_farms_values[0]
@@ -1560,16 +1570,20 @@ def _hop_heading(
     candidate: EnergyBarrierNebCandidate,
     hop_name: str | None,
 ) -> str:
-    """Return the hop as the page names it, with its length.
+    """Return the hop as the page names it, in single quotes, with its length.
 
-    A path whose endpoints are no longer eligible is named by its stored sites.
+    A path whose endpoints are no longer eligible is named by its stored sites,
+    and one with neither ``Unnamed path``, without quotes.
     """
 
     if hop_name is None:
         names = energy_barrier_source_site_labels(document, candidate.source)
-        hop_name = f"{names[0]} → {names[1]}" if names is not None else "Selected path"
+        hop_name = f"'{names[0]} → {names[1]}'" if names is not None else "Unnamed path"
+    else:
+        hop_name = f"'{hop_name}'"
     length_ang = float_from_source(candidate.source, "path_length_ang")
-    return hop_name if length_ang is None else f"{hop_name} · {length_ang:.2f} Å"
+    # The length as the table's Length column gives it.
+    return hop_name if length_ang is None else f"{hop_name} · {length_ang:.4g} Å"
 
 
 def _source_ids(

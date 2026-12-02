@@ -196,7 +196,7 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
     _CONFIGURE_NOUN = "cutoff"
     _REMOVAL_NOUN = ("cutoff", "cutoffs")
     _DIALOG_SUBJECT = "Cutoff Parameters"
-    _DIALOG_INTRO_PREFIX = "Included cutoffs: "
+    _DIALOG_ROW_NOUN = "cutoffs"
     _INVALID_PARAMETERS_PREFIX = "Cutoff"
     _NO_SELECTION_MESSAGE = ("No cutoffs selected", "Select one or more cutoff rows first.")
     _INVALID_KEYS_MESSAGE = (

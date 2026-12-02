@@ -50,8 +50,16 @@ from mufinder.services.structure_export import (
     RelaxedStructureExport,
 )
 from mufinder.persistence.codec import to_jsonable
+from tests.support.job_tables import answer_parameter_dialogs
+from tests.support.parameter_dialogs import (
+    DialogIntro,
+    check_dialog_names_rows,
+    overlaps_at_the_shortest,
+    record_parameter_dialog_intros,
+)
 from tests.support.qt import (
     answer_next_message_box,
+    click_button,
     open_and_take_focus,
     pump_until,
     record_warnings,
@@ -2338,3 +2346,62 @@ def test_relaxation_widget_disabled_symmetry_survives_saving_and_reaches_the_cel
 
 def test_pristine_row_keeps_symmetry_on_when_it_says_nothing() -> None:
     assert "SYMMETRY_GENERATE" in _expand_pristine_row({"task": "GEOMETRYOPTIMIZATION"})
+
+
+def test_relaxation_parameter_dialog_names_the_rows_it_opens_for(qapp, monkeypatch) -> None:
+    widget = PristineRelaxationWidget()
+    for _ in range(3):
+        widget._add_row()
+    widget.show()
+
+    check_dialog_names_rows(
+        monkeypatch,
+        widget._table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        one="Included rows: 'relax_1'",
+        several="Included rows: 'relax_1', 'relax_2', 'relax_3'",
+    )
+    widget.close()
+
+
+def test_relaxation_parameter_dialog_counts_rows_past_the_third(qapp, monkeypatch) -> None:
+    widget = PristineRelaxationWidget()
+    for _ in range(5):
+        widget._add_row()
+    widget.show()
+    opened = record_parameter_dialog_intros(monkeypatch)
+
+    select_table_rows(widget._table, range(5))
+    QTest.mouseClick(widget._batch_configure_button, Qt.MouseButton.LeftButton)
+
+    every = "Included rows: " + ", ".join(f"'relax_{n}'" for n in range(1, 6))
+    assert opened == [
+        DialogIntro(
+            "Included rows: 'relax_1', 'relax_2', 'relax_3' and\u00a02\u00a0more", every, every
+        )
+    ]
+    widget.close()
+
+
+def test_the_row_line_overlaps_nothing_in_the_shortest_dialog(qapp, monkeypatch) -> None:
+    widget = PristineRelaxationWidget()
+    for _ in range(3):
+        widget._add_row()
+    for row in (1, 2):
+        widget._table.item(row, widget._LABEL_COLUMN).setText(
+            f"relax_0{row + 1}_variable_cell_with_a_tight_force_tolerance"
+        )
+    widget.show()
+    found: list[list[str]] = []
+    answer_parameter_dialogs(
+        monkeypatch,
+        on_open=lambda dialog: found.append(overlaps_at_the_shortest(dialog)),
+        accept=False,
+    )
+
+    select_table_rows(widget._table, (0, 1, 2))
+    click_button(widget._batch_configure_button)
+
+    assert found == [[]]
+    widget.close()

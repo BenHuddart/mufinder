@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app.eliding_label import ElidingLabel
+from mufinder.app.eliding_label import ElidingLabel, breakable
 from mufinder.app.theme import style_warning_text
 from mufinder.persistence.json_store import PROJECT_FOLDER_SUFFIX
 
@@ -26,16 +26,12 @@ _MINIMUM_WIDTH = 520
 _CHARACTERS_NOT_IN_A_NAME = ("/", "\\", "\0")
 # A label only wraps at word boundaries, and a longer word could not fit its line.
 _LONGEST_UNBROKEN_WORD = 40
-_ZERO_WIDTH_SPACE = "\u200b"
 
 
 def _wrappable(text: str) -> str:
     """Let a label wrap ``text`` anywhere inside a word too long for one line."""
 
-    return " ".join(
-        _ZERO_WIDTH_SPACE.join(word) if len(word) > _LONGEST_UNBROKEN_WORD else word
-        for word in text.split(" ")
-    )
+    return breakable(text, lambda word: len(word) <= _LONGEST_UNBROKEN_WORD)
 
 
 class NewProjectDialog(QDialog):

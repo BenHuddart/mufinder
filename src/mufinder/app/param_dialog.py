@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from html import escape
 from typing import Any, Iterable
 
-from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QModelIndex, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QSizePolicy,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -32,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.eliding_label import breakable
 from mufinder.app.help_dialog import ParameterHelpDialog
 from mufinder.app.param_widgets import ParamEditorBase, create_param_editor
 from mufinder.castep_io.gui_metadata import (
@@ -264,6 +267,81 @@ class _WrappedRowDelegate(QStyledItemDelegate):
 _ROW_PADDING = 6
 
 
+class _IntroLabel(QLabel):
+    """The dialog's opening lines: plain text that wraps between words first.
+
+    A word-wrapped label breaks only at spaces, so a word wider than the whole
+    line (a long row name with no space in it) would run past the dialog's edge.
+    Such a word alone gets break points between its characters (``breakable``),
+    so it wraps inside itself; every word that fits on a line keeps whole and
+    moves to the next line instead. The line never sets the dialog's width. The
+    break points, and the height the line keeps, follow the width and the font.
+    """
+
+    def __init__(self, text: str, parent: QWidget) -> None:
+        super().__init__(parent)
+        self._typed = text
+        self._full = text
+        # Row names are shown as typed: a name with markup in it stays text.
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        self.setText(text)
+        self.setAccessibleName(text)
+
+    def set_full_text(self, text: str) -> None:
+        """Make ``text`` the accessible name and, when it says more, the tooltip."""
+
+        self._full = text
+        self.setAccessibleName(text)
+        self._refit(self.width())
+
+    def _text_width(self, width: int) -> int:
+        margins = self.contentsMargins()
+        return max(1, width - margins.left() - margins.right() - 2 * self.margin())
+
+    def _fitted(self, text: str, width: int) -> str:
+        """Return ``text`` with break points inside each word wider than ``width``."""
+
+        metrics = self.fontMetrics()
+        room = self._text_width(width)
+        return breakable(text, lambda word: metrics.horizontalAdvance(word) <= room)
+
+    def _refit(self, width: int) -> None:
+        fitted = self._fitted(self._typed, width)
+        if fitted != self.text():
+            self.setText(fitted)
+        # As rich text the tooltip word-wraps (plain text would run on as one
+        # line), keeping each name's spacing; a name too long for the line
+        # breaks there as it does here.
+        self.setToolTip(
+            f'<p style="white-space: pre-wrap">{escape(self._fitted(self._full, width))}</p>'
+            if self._full != self._typed
+            else ""
+        )
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt API naming.
+        margins = self.contentsMargins()
+        bounds = self.fontMetrics().boundingRect(
+            QRect(0, 0, self._text_width(width), 1_000_000),
+            # As QLabel draws it: a tab pasted into a row label opens out.
+            int(Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextExpandTabs),
+            self._fitted(self._typed, width),
+        )
+        return bounds.height() + margins.top() + margins.bottom() + 2 * self.margin()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        self._refit(event.size().width())
+        super().resizeEvent(event)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._refit(self.width())
+
+
 def _tab_stops_in(widget: QWidget) -> list[QWidget]:
     """The controls in ``widget`` that take Tab focus, in the order they were created.
 
@@ -297,6 +375,7 @@ class ParameterDialog(QDialog):
         workflow_stage: str,
         locked_values: dict[str, str] | None = None,
         intro_text: str | None = None,
+        intro_full_text: str | None = None,
         read_only: bool = False,
         editable_names: Iterable[str] | None = None,
         species_options: Sequence[str] = (),
@@ -311,7 +390,9 @@ class ParameterDialog(QDialog):
         ``values`` (with ``preferred_exclusive``), ``advanced_names`` and
         ``mixed_names`` are applied as :meth:`set_values`,
         :meth:`set_advanced_names` and :meth:`set_mixed_names` apply them, in
-        that order, and the rows are then built once. Each exclusive group's
+        that order, and the rows are then built once. ``intro_full_text`` is
+        ``intro_text`` with every row named (see :meth:`set_intro_full_text`).
+        Each exclusive group's
         choice therefore comes from the seed alone, never from the defaults of
         editors built along the way.
         """
@@ -380,11 +461,13 @@ class ParameterDialog(QDialog):
             self._catalog_notice.setObjectName("catalogFallbackNotice")
             root.addWidget(self._catalog_notice)
 
+        self._intro_label: _IntroLabel | None = None
         if intro_text:
-            self._intro_label = QLabel(intro_text, self)
-            self._intro_label.setWordWrap(True)
+            self._intro_label = _IntroLabel(intro_text, self)
             self._intro_label.setObjectName("parameterDialogIntro")
             root.addWidget(self._intro_label)
+            if intro_full_text is not None:
+                self.set_intro_full_text(intro_full_text)
 
         self._mixed_notice = QLabel(
             "Parameters marked 'mixed' differ between the selected rows. Each row keeps its "
@@ -529,6 +612,48 @@ class ParameterDialog(QDialog):
         self._mixed_names = {str(name) for name in names if str(name) in self._specs_by_name}
         self._mixed_notice.setVisible(bool(self._mixed_names))
         self._rebuild_rows()
+
+    def set_intro_full_text(self, text: str) -> None:
+        """Give the opening lines, when cut short, ``text`` in full.
+
+        ``text`` is the intro with every row named. It becomes the line's
+        accessible name and, when it says more than the line shows, its tooltip.
+        """
+
+        if self._intro_label is not None and text:
+            self._intro_label.set_full_text(text)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().resizeEvent(event)
+        self._fit_height()
+
+    def event(self, event: QEvent) -> bool:
+        handled = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._fit_height()
+        return handled
+
+    def _fit_height(self) -> None:
+        """Keep room for every wrapped line at the dialog's width.
+
+        A window's minimum size leaves out how tall its wrapped labels grow as
+        it narrows, so made short enough the layout would squeeze them under
+        the widgets below. The minimum height is therefore the layout's least
+        height at the current width: a short dialog shrinks the parameter rows,
+        and nothing is drawn over anything else.
+        """
+
+        layout = self.layout()
+        if layout is None:
+            return
+        # The width as the layout would set it, which setting the height stops it doing.
+        least = layout.totalMinimumSize()
+        if layout.hasHeightForWidth():
+            # Without a wrapped line shown, Qt answers -1 here.
+            least.setHeight(max(least.height(), layout.totalMinimumHeightForWidth(self.width())))
+        minimum = least
+        if minimum != self.minimumSize():
+            self.setMinimumSize(minimum)
 
     def untouched_mixed_names(self) -> set[str]:
         """Return the mixed parameters the user left alone.

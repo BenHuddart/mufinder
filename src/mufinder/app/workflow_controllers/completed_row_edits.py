@@ -191,11 +191,32 @@ class CompletedRowEditsController(WorkflowJobController):
         candidate = self.candidate_by_key(key)
         if candidate is None:
             return ""
-        document = self._context.document()
-        scope = downstream_site_scope(document, self.site_scope, self.candidates())
-        label = scope.site_name(candidate)
-        charge = charge_state_label_for_job(candidate.job)
+        ((label, charge),) = self._sites_and_charges([candidate])
         return f"{label}, {charge}" if charge else label
+
+    def site_names(self, candidates: Sequence[QuantumSourceCandidate]) -> list[str]:
+        """Return how a list names each of ``candidates``' rows: its site, then its charge state.
+
+        ``'siteA' (positive muon)``, as the Site and Charge columns give it, so one
+        site's two charge states read apart; the site, a name the user can
+        choose, is in single quotes.
+        """
+
+        return [
+            f"'{label}' ({charge})" if charge else f"'{label}'"
+            for label, charge in self._sites_and_charges(candidates)
+        ]
+
+    def _sites_and_charges(
+        self, candidates: Sequence[QuantumSourceCandidate]
+    ) -> list[tuple[str, str]]:
+        """Return each candidate's site name in :attr:`site_scope` and its charge-state label."""
+
+        scope = downstream_site_scope(self._context.document(), self.site_scope, self.candidates())
+        return [
+            (scope.site_name(candidate), charge_state_label_for_job(candidate.job))
+            for candidate in candidates
+        ]
 
     def dialog_parent(self) -> object:
         """Return the window the workflow's dialogs and questions open over."""

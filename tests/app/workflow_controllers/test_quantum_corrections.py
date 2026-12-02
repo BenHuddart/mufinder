@@ -45,6 +45,7 @@ from mufinder.app.workflow_controllers.quantum_corrections import (
 )
 
 from tests.support.jobs import set_job_state
+from tests.support.parameter_dialogs import record_parameter_dialog_intros
 from tests.support.quantum_corrections import (
     QUANTUM_PHONON_TEXT as _QUANTUM_PHONON_TEXT,
     bind_phonon as _bind_phonon,
@@ -1170,7 +1171,9 @@ def test_quantum_controller_configure_request_opens_editable_ready_rows(tmp_path
     assert request.locked_reason == ""
     assert request.num_farms == 1
     assert request.species_options == ("Si", "H:mu")
-    assert "Selected sources: 2" in request.intro_text
+    assert (
+        "Included sources: 'siteA' (positive muon), 'siteB' (positive muon)" in request.intro_text
+    )
     assert "Displacements required for the phonon run: 6" in request.intro_text
     assert "stage" not in request.intro_text.lower()
     # No row carries a phonon method: every row runs finite displacement.
@@ -2565,3 +2568,26 @@ def test_a_window_sorted_on_muon_coupling_closes_cleanly_when_its_result_goes(
     controller.refresh_view()
 
     assert controller.analysis_dialog(results[0].id) is None
+
+
+def test_quantum_configure_dialog_names_the_sources_it_opens_for(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    controller = _quantum_document_controller(service, document, output_root)
+    first, second = candidates
+
+    one = controller.configure_request([first])
+    several = controller.configure_request([first, second])
+
+    assert one is not None and several is not None
+    assert one.intro_text.startswith("Included sources: 'siteA' (positive muon)\n")
+    assert several.intro_text.startswith(
+        "Included sources: 'siteA' (positive muon), 'siteB' (positive muon)\n"
+    )
+    opened = record_parameter_dialog_intros(monkeypatch)
+    controller.run_configure_dialog(several)
+    assert several.intro_full_text == several.intro_text
+    assert opened[0].accessible_name == several.intro_full_text
+    assert opened[0].tooltip == ""

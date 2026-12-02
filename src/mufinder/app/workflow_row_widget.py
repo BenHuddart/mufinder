@@ -79,7 +79,11 @@ from mufinder.app.theme import (
     style_section_subtitle,
     style_section_title,
 )
-from mufinder.app.workflow_dialogs import RowParameterRequest, run_row_parameter_dialog
+from mufinder.app.workflow_dialogs import (
+    RowParameterRequest,
+    included_rows_text,
+    run_row_parameter_dialog,
+)
 from mufinder.app.workflow_parameters import (
     drop_default_conflicts,
     drop_explicit_conflicts,
@@ -198,8 +202,9 @@ class RowTableWidget(QWidget):
       ``_COLUMN_HEADERS``;
     - ``_WORKFLOW_STAGE`` (its CASTEP task follows from it) and
       ``_PINNED_PARAMS``, values every row carries whatever the dialog says;
-    - the parameter dialog's ``_DIALOG_SUBJECT``, ``_LOCKED_DIALOG_VALUES`` and
-      fixed ``_DIALOG_INTRO`` (default: the included row labels);
+    - the parameter dialog's ``_DIALOG_SUBJECT``, ``_LOCKED_DIALOG_VALUES``,
+      ``_DIALOG_ROW_NOUN`` (what its first line calls the rows it names) and
+      ``_DIALOG_INTRO``, a note shown below those names (default: none);
     - ``_EMPTY_STATUS`` for a row with no job, ``_CONFIGURE_NOUN``,
       ``_ROW_LABEL_TEMPLATE``, ``_NAME_PREFIX_DEFAULT`` (``None``: no job-name
       prefix field), ``_ADD_ROW_TEXT`` (``None``: no Add button),
@@ -243,6 +248,7 @@ class RowTableWidget(QWidget):
     _WORKFLOW_STAGE = ""
     _PINNED_PARAMS: Mapping[str, object] = {}
     _DIALOG_SUBJECT = "Parameters"
+    _DIALOG_ROW_NOUN = "rows"
     _DIALOG_INTRO: str | None = None
     _LOCKED_DIALOG_VALUES: Mapping[str, str] = {}
 
@@ -403,10 +409,13 @@ class RowTableWidget(QWidget):
         del row_ids
         return dict(self._LOCKED_DIALOG_VALUES)
 
-    def _row_display_label(self, row: int, *, table: QTableWidget) -> str:
-        """Return how the row is named in dialogs and warnings."""
+    def _row_display_label(self, row: int, *, table: QTableWidget, label: str | None = None) -> str:
+        """Return how the row is named in dialogs and warnings.
 
-        return self._label_at_row(row, table=table)
+        ``label`` stands in for the row's own label (a blank row's place).
+        """
+
+        return self._label_at_row(row, table=table) if label is None else label
 
     def _submission_key_at_row(self, row: int, *, table: QTableWidget | None = None) -> str:
         """Return the key the row's job is submitted and tracked under."""
@@ -1314,17 +1323,32 @@ class RowTableWidget(QWidget):
                 common["kpoint_mp_grid"] = suggested_grid
         return common
 
-    def _dialog_intro_text(self, row_ids: tuple[int, ...]) -> str:
-        if self._DIALOG_INTRO is not None:
-            return self._DIALOG_INTRO
-        labels = [
-            self._row_display_label(location[1], table=location[0])
-            for row_id in row_ids
-            if (location := self._row_location_for_id(row_id)) is not None
-        ]
-        return "Included rows: " + ", ".join(labels)
+    def _dialog_row_names(self, row_ids: tuple[int, ...]) -> list[str]:
+        """Name the rows with ``row_ids``, in that order, as the parameter dialog does.
+
+        A row is named by its label in single quotes (``'relax_1'``), with
+        whatever the page adds after it; one whose label is blank by its place
+        in its table (``row 3``). The tables are read once.
+        """
+
+        wanted = {int(row_id) for row_id in row_ids}
+        names = {
+            entry.row_id: self._row_display_label(
+                entry.row,
+                table=entry.table,
+                label=f"'{entry.label}'" if entry.label.strip() else f"row {entry.row + 1}",
+            )
+            for entry in self._row_entries()
+            if entry.row_id in wanted
+        }
+        return [names[int(row_id)] for row_id in row_ids if int(row_id) in names]
+
+    def _dialog_intro_text(self, names: Sequence[str], *, every: bool = False) -> str:
+        line = included_rows_text(self._DIALOG_ROW_NOUN, names, every=every)
+        return "\n".join(part for part in (line, self._DIALOG_INTRO) if part)
 
     def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
+        names = self._dialog_row_names(row_ids)
         result = run_row_parameter_dialog(
             RowParameterRequest(
                 specs=self._specs,
@@ -1338,7 +1362,8 @@ class RowTableWidget(QWidget):
                 sanitize=lambda values: sanitize_parameter_mapping(values, self._specs_by_name),
                 locked_values=self._dialog_locked_values(row_ids),
                 read_only=self._row_parameters_locked(row_ids),
-                intro_text=self._dialog_intro_text(row_ids),
+                intro_text=self._dialog_intro_text(names),
+                intro_full_text=self._dialog_intro_text(names, every=True),
                 species_options=self._parameter_species_options,
             ),
             parent=self,

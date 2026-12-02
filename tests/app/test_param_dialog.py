@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
+import unicodedata
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,10 +22,12 @@ from PySide6.QtWidgets import (
 
 import mufinder.app.param_dialog as param_dialog_module
 from mufinder.app.param_widgets import HubbardUParamEditor
+from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from tests.support.keyword_catalogs import catalog_entry, refresh_from_catalog
+from tests.support.parameter_dialogs import DialogIntro, dialog_intro
 from tests.support.qt import (
     buttons_left_to_right,
     open_and_take_focus,
@@ -2126,4 +2129,284 @@ def test_a_rebuild_while_the_dialog_is_inactive_returns_its_focus_to_the_task(qa
 
     assert "cut_off_energy" not in dialog._rows
     assert focused is task_choice
+    dialog.close()
+
+
+def test_the_intro_line_shows_row_names_exactly_as_typed(qapp) -> None:
+    intro = "Included rows: Si<i>O</i> & <b>x</b>\nA note on the next line."
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+
+    shown = dialog_intro(dialog)
+
+    assert shown.text == intro
+    assert shown.accessible_name == intro
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+    assert label.textFormat() == Qt.TextFormat.PlainText
+    dialog.close()
+
+
+def test_a_long_row_name_does_not_widen_the_dialog(qapp) -> None:
+    plain = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text="Included rows: a"
+    )
+    long_name = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text="Included rows: " + "relaxation_of_the_muon_site_" * 20,
+    )
+
+    assert long_name.minimumSizeHint().width() == plain.minimumSizeHint().width()
+    assert long_name.sizeHint().width() == plain.sizeHint().width()
+    plain.close()
+    long_name.close()
+
+
+def test_a_long_row_name_wraps_inside_the_dialog_rather_than_being_cut(qapp) -> None:
+    intro = "Included rows: " + "relaxation_of_the_muon_site_" * 20
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+
+    assert label.heightForWidth(300) > 4 * label.fontMetrics().height()
+    assert dialog_intro(dialog).accessible_name == intro
+    dialog.close()
+
+
+def test_the_intro_line_wraps_between_names_before_inside_one(qapp) -> None:
+    name = "relax_{}_variable_cell_with_a_tight_force_tolerance"
+    intro = "Included rows: " + ", ".join(name.format(n) for n in ("02", "03", "04"))
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    dialog.resize(900, 700)
+    dialog.show()
+    QApplication.processEvents()
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+    # A line about two thirds of the intro wide, whatever the font: too narrow
+    # for all three names, wide enough for any one of them.
+    advance = label.fontMetrics().horizontalAdvance
+    dialog.resize(dialog.width() - label.width() + advance(intro) * 2 // 3, 700)
+    QApplication.processEvents()
+
+    assert advance(intro) > label.width() > advance(name.format("02") + ", ")
+    assert ZERO_WIDTH_SPACE not in label.text()
+    assert label.height() >= 2 * label.fontMetrics().height()
+    dialog.close()
+
+
+def test_a_cut_short_intro_line_gives_every_name_in_its_tooltip(qapp) -> None:
+    shown = "Included rows: a, b, c and 2 more\nA note."
+    every = "Included rows: a, b, c, d, e\nA note."
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text=shown,
+        intro_full_text=every,
+    )
+
+    assert dialog_intro(dialog) == DialogIntro(shown, every, every)
+    dialog.close()
+
+
+def test_the_intro_tooltip_wraps_and_shows_names_as_typed(qapp) -> None:
+    every = "Included rows: " + ", ".join(f"x<{n}>&y" for n in range(30))
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text="Included rows: x<0>&y, x<1>&y, x<2>&y and 27 more",
+        intro_full_text=every,
+    )
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+
+    # Rich text, which a tooltip word-wraps, with each name escaped.
+    assert label.toolTip().startswith("<p")
+    assert dialog_intro(dialog).tooltip == every
+    dialog.close()
+
+
+def test_the_intro_tooltip_keeps_each_names_spacing(qapp) -> None:
+    every = "Included rows: site  A, site A, site   A, site B\nA note."
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text="Included rows: site  A, site A, site   A and 1 more\nA note.",
+        intro_full_text=every,
+    )
+
+    assert dialog_intro(dialog).tooltip == every
+    dialog.close()
+
+
+def test_a_name_too_long_for_the_line_wraps_in_the_intro_tooltip_too(qapp) -> None:
+    long_name = "relaxation_of_the_muon_site_" * 20
+    every = f"Included rows: a, b, c, {long_name}"
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text="Included rows: a, b, c and 1 more",
+        intro_full_text=every,
+    )
+    dialog.resize(500, 700)
+    dialog.show()
+    QApplication.processEvents()
+    tooltip = dialog.findChild(QLabel, "parameterDialogIntro").toolTip()
+
+    assert ZERO_WIDTH_SPACE.join("relax") in tooltip
+    assert f"a,{ZERO_WIDTH_SPACE}" not in tooltip
+    assert dialog_intro(dialog).tooltip == every
+    dialog.close()
+
+
+def test_a_bigger_font_rewraps_a_long_name_without_a_resize(qapp) -> None:
+    intro = "Included rows: relaxation_of_the_muon_site_with_a_long_name"
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+    name = intro.split(" ")[-1]
+    dialog.resize(label.fontMetrics().horizontalAdvance(name) + 200, 700)
+    dialog.show()
+    QApplication.processEvents()
+    assert ZERO_WIDTH_SPACE not in label.text()
+    size = dialog.size()
+
+    font = label.font()
+    if font.pixelSize() > 0:
+        font.setPixelSize(font.pixelSize() * 3)
+    else:
+        font.setPointSizeF(font.pointSizeF() * 3)
+    label.setFont(font)
+    QApplication.processEvents()
+
+    assert dialog.size() == size
+    assert ZERO_WIDTH_SPACE in label.text()
+    assert label.text().replace(ZERO_WIDTH_SPACE, "") == intro
+    dialog.close()
+
+
+def test_a_long_row_name_wraps_between_characters_never_inside_one(qapp) -> None:
+    # A decomposed accent, an emoji sequence and a flag each draw as one character.
+    intro = "Included rows: " + "site_é_\U0001f469‍\U0001f52c_\U0001f1ec\U0001f1e7_" * 30
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    dialog.resize(400, 700)
+    dialog.show()
+    QApplication.processEvents()
+    shown = dialog.findChild(QLabel, "parameterDialogIntro").text()
+
+    assert ZERO_WIDTH_SPACE in shown
+    assert shown.replace(ZERO_WIDTH_SPACE, "") == intro
+    for piece in shown.split(ZERO_WIDTH_SPACE)[1:]:
+        assert not unicodedata.combining(piece[0]), piece
+        assert piece[0] not in "‍\U0001f52c\U0001f1e7", piece
+    dialog.close()
+
+
+def test_a_short_dialog_keeps_room_for_every_line_of_the_intro(qapp) -> None:
+    names = ", ".join("relaxation_of_a_variable_cell_" * 3 + str(n) for n in range(3))
+    intro = f"Included rows: {names}\nA note on the next line."
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    dialog.show()
+    QApplication.processEvents()
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+
+    for width, height in ((420, 325), (dialog.minimumWidth(), 1)):
+        dialog.resize(width, height)
+        QApplication.processEvents()
+        assert (
+            label.height()
+            >= label.heightForWidth(label.width())
+            > 3 * (label.fontMetrics().height())
+        ), (width, label.size())
+    dialog.close()
+
+
+def test_a_smaller_font_takes_the_break_points_out_of_a_name_that_now_fits(qapp) -> None:
+    name = "relaxation_of_the_muon_site_with_a_long_name"
+    intro = f"Included rows: {name}"
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+    font = label.font()
+    if font.pixelSize() > 0:
+        font.setPixelSize(font.pixelSize() * 3)
+    else:
+        font.setPointSizeF(font.pointSizeF() * 3)
+    label.setFont(font)
+    dialog.show()
+    QApplication.processEvents()
+    dialog.resize(
+        dialog.width() - label.width() + label.fontMetrics().horizontalAdvance(name) // 2, 700
+    )
+    QApplication.processEvents()
+    assert ZERO_WIDTH_SPACE in label.text()
+
+    label.setFont(QApplication.font())
+    QApplication.processEvents()
+
+    assert ZERO_WIDTH_SPACE not in label.text()
+    assert dialog.minimumHeight() == dialog.layout().totalMinimumHeightForWidth(dialog.width())
+    dialog.close()
+
+
+def test_a_name_joined_by_no_break_spaces_is_broken_as_one_word(qapp) -> None:
+    part = "relaxation_of_the_muon_site"
+    intro = "Included rows: " + " ".join([part] * 12)
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    dialog.resize(500, 700)
+    dialog.show()
+    QApplication.processEvents()
+    shown = dialog.findChild(QLabel, "parameterDialogIntro").text()
+
+    assert ZERO_WIDTH_SPACE.join("relax") in shown
+    assert shown.replace(ZERO_WIDTH_SPACE, "") == intro
+    dialog.close()
+
+
+def test_a_dialog_with_no_wrapped_line_keeps_the_layouts_minimum_height(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        param_dialog_module, "keyword_catalog_status", lambda: SimpleNamespace(is_starter=False)
+    )
+    messages: list[str] = []
+    previous = qInstallMessageHandler(lambda _kind, _context, text: messages.append(text))
+    try:
+        dialog = ParameterDialog(specs=_dialog_specs(), workflow_stage="convergence_kpoint")
+        dialog.show()
+        dialog.resize(dialog.width(), 1)
+        QApplication.processEvents()
+    finally:
+        qInstallMessageHandler(previous)
+
+    # Qt refuses a negative minimum, with a warning, rather than set it.
+    assert not [text for text in messages if "Negative sizes" in text]
+    assert not dialog.layout().hasHeightForWidth()
+    assert dialog.minimumHeight() == dialog.layout().totalMinimumSize().height() > 0
+    assert dialog.height() == dialog.minimumHeight()
+    dialog.close()
+
+
+def test_the_intro_line_measures_a_pasted_tab_as_it_draws_it(qapp) -> None:
+    intro = "Included rows: " + ", ".join("'relax_A\tcell_fixed\tstage_3'" for _ in range(3))
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
+    )
+    label = dialog.findChild(QLabel, "parameterDialogIntro")
+    drawn = QLabel(intro)
+    drawn.setTextFormat(Qt.TextFormat.PlainText)
+    drawn.setWordWrap(True)
+    drawn.setFont(label.font())
+
+    for width in (300, 600, 900):
+        assert label.heightForWidth(width) == drawn.heightForWidth(width), width
     dialog.close()

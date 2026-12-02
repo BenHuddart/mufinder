@@ -33,6 +33,7 @@ from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
 from tests.support.controllers import StubRowRemover
+from tests.support.parameter_dialogs import check_dialog_names_rows
 from tests.support.qt import (
     answer_next_message_box,
     open_and_take_focus,
@@ -1434,3 +1435,42 @@ def test_a_refused_label_does_not_pull_the_focus_to_a_tab_left_behind(qapp) -> N
     assert positive.item(1, widget._LABEL_COLUMN).text() == "Site B"
     assert not positive.isVisible()
     assert QApplication.focusWidget() is not positive
+
+
+def test_muon_relaxation_parameter_dialog_names_the_rows_it_opens_for(qapp, monkeypatch) -> None:
+    widget = MuonRelaxationWidget()
+    _stage_muon_rows(widget, 3)
+    widget.show()
+    names = [f"'{widget._active_table().item(row, 0).text()}' (positive muon)" for row in range(3)]
+
+    check_dialog_names_rows(
+        monkeypatch,
+        widget._active_table(),
+        configure_column=widget._CONFIGURE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        one=f"Included rows: {names[0]}",
+        several=f"Included rows: {', '.join(names)}",
+    )
+    widget.close()
+
+
+def test_the_parameter_dialog_names_a_blank_muon_row_by_its_place_and_charge(
+    qapp, monkeypatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    _stage_muon_rows(widget, 3)
+    table = widget._active_table()
+    table.item(1, widget._LABEL_COLUMN).setText("")
+    widget.show()
+    names = [f"'{table.item(row, 0).text()}' (positive muon)" for row in (0, 2)]
+
+    check_dialog_names_rows(
+        monkeypatch,
+        table,
+        configure_column=widget._CONFIGURE_COLUMN,
+        batch_button=widget._batch_configure_button,
+        one="Included rows: row 2 (positive muon)",
+        several=f"Included rows: {names[0]}, row 2 (positive muon), {names[1]}",
+        rows=(1, 0, 2),
+    )
+    widget.close()

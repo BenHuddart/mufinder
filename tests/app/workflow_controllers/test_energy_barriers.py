@@ -46,6 +46,7 @@ from mufinder.app.workflow_controllers.energy_barriers import (
     EnergyBarriersDeps,
 )
 
+from tests.support.parameter_dialogs import record_parameter_dialog_intros
 from tests.support.energy_barriers import (
     NEB_TS_FIXTURE as _NEB_TS_FIXTURE,
     add_band as _add_band,
@@ -470,7 +471,7 @@ def test_energy_barriers_dialog_heading_gives_the_direction_of_same_named_hops(
 
     request = controller.configure_request(["source-key"])
 
-    assert request.intro_text == "siteA → siteB along c · 2.50 Å"
+    assert request.intro_text == "Included paths: 'siteA → siteB along c' · 2.5 Å"
 
 
 def _path_removal_page(tmp_path: Path, *, file_answer: str | None = "delete"):
@@ -1183,13 +1184,13 @@ def test_neb_dialog_heading_falls_back_when_the_endpoints_no_longer_resolve(
     # No eligible endpoint any more: the stored sites still name the hop.
     request = controller.configure_request(["source-key"])
     assert request is not None
-    assert request.intro_text == "siteA → siteB · 2.50 Å"
+    assert request.intro_text == "Included paths: 'siteA → siteB' · 2.5 Å"
 
     # Without its sites the heading says so, and never shows the internal key.
     del document.sites[UUID(source["reactant_site_id"])]
     request = controller.configure_request(["source-key"])
     assert request is not None
-    assert request.intro_text == "Selected path · 2.50 Å"
+    assert request.intro_text == "Included paths: Unnamed path · 2.5 Å"
 
 
 def test_energy_barriers_controller_configure_request_and_apply(tmp_path: Path) -> None:
@@ -1206,7 +1207,7 @@ def test_energy_barriers_controller_configure_request_and_apply(tmp_path: Path) 
     assert request is not None
     assert request.keys == ("source-key",)
     assert request.title == "Configure NEB Parameters"
-    assert request.intro_text == "siteA → siteB · 2.50 Å"
+    assert request.intro_text == "Included paths: 'siteA → siteB' · 2.5 Å"
     assert request.read_only is False
     assert request.num_farms == 2
     assert request.species_options == ("Si", "H:mu")
@@ -1391,3 +1392,78 @@ def test_energy_barriers_controller_materialize_gives_a_path_its_own_folder(
     assert job.label == f"{name}_2"
     assert (output_root / job.label / f"{job.label}.cell").read_text(encoding="utf-8") == before
     assert cell.read_text(encoding="utf-8") == "another job's cell"
+
+
+def test_neb_dialog_names_the_paths_it_opens_for(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = [
+        {
+            **source,
+            "path_start_fractional": [0.0, 0.0, 0.0],
+            "path_end_fractional": [0.0, 0.0, 0.25],
+        },
+        {
+            **source,
+            "key": "source-key-2",
+            "path_index": 2,
+            "path_start_fractional": [0.0, 0.0, 0.0],
+            "path_end_fractional": [0.25, 0.25, 0.0],
+        },
+    ]
+    controller = _neb_controller(service, document, output_root)
+
+    one = controller.configure_request(["source-key"])
+    several = controller.configure_request(["source-key", "source-key-2"])
+
+    assert one is not None and several is not None
+    assert one.intro_text == "Included paths: 'siteA → siteB along c' · 2.5 Å"
+    assert several.intro_text.startswith(
+        "Included paths: 'siteA → siteB along c' · 2.5 Å, 'siteA → siteB along "
+    )
+    opened = record_parameter_dialog_intros(monkeypatch)
+    controller.configure_paths(["source-key", "source-key-2"])
+    assert several.intro_full_text == several.intro_text
+    assert opened[0].accessible_name == several.intro_full_text
+
+
+def test_neb_dialog_names_a_finished_path_without_its_sites_as_the_table_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    job, _result = _add_band(service, document)
+    definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
+    del document.sites[UUID(source["reactant_site_id"])]
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    monkeypatch.setattr(controller, "candidates", lambda: [])
+
+    controller.refresh_view()
+    request = controller.configure_request(["source-key"])
+
+    (row,) = view.sources[-1]
+    assert row.hop.startswith("barrier_neb")
+    assert request is not None
+    assert request.intro_text == f"Included paths: '{row.hop}' · {row.path_length}"
+
+
+def test_neb_dialog_gives_each_path_its_length_as_the_table_does(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = [
+        {**source, "path_length_ang": 2.501},
+        {**source, "key": "source-key-2", "path_index": 2, "path_length_ang": 2.502},
+    ]
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    controller.refresh_view()
+    request = controller.configure_request(["source-key", "source-key-2"])
+
+    lengths = [row.path_length for row in view.sources[-1]]
+    assert lengths == ["2.501 Å", "2.502 Å"]
+    assert request is not None
+    assert all(f"· {length}" in request.intro_text for length in lengths)

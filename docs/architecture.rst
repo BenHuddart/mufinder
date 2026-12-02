@@ -295,9 +295,10 @@ defined by two of these modules, and a pinned count may only fall.
      - Owns
    * - ``mufinder.app.eliding_label``
      - The single-line label that elides instead of widening its parent
-       (``ElidingLabel``, at the end or, for a path, in the middle) and the
+       (``ElidingLabel``, at the end or, for a path, in the middle), the
        combo box whose current text elides instead
-       of clipping (``ElidingComboBox``)
+       of clipping (``ElidingComboBox``), and the break points that let a
+       word-wrapped label wrap a word too long for its line (``breakable``)
    * - ``mufinder.app.workflow_table_utils``
      - Workflow row tables (``create_workflow_table``,
        ``set_workflow_table_item``, ``fill_workflow_table`` for a table of
@@ -631,9 +632,10 @@ defined by two of these modules, and a pinned count may only fall.
        ``RowParameterRequest`` and returning a ``RowParameterResult``), the
        source tables' Configure dialog runner (``run_source_configure_dialog``,
        driven by a ``SourceConfigureRequest`` and returning a
-       ``SourceConfigureResult``), the workflow configure dialogs and the
-       label of their farm-count control (``FARM_COUNT_LABEL``,
-       ``label_farm_count``).
+       ``SourceConfigureResult``), the line every parameter dialog opened from
+       a job table starts with, naming its rows (``included_rows_text``), the
+       workflow configure dialogs and the label of their farm-count control
+       (``FARM_COUNT_LABEL``, ``label_farm_count``).
    * - ``mufinder.app.param_dialog``
      - The CASTEP parameter dialog the configure dialogs build on
        (``ParameterDialog``).
@@ -2819,6 +2821,33 @@ opened through ``mufinder.app.workflow_dialogs``):
   search active still validates and saves every parameter in the dialog,
   including hidden ones and either/or pairs of which only one member matches
   the search.
+
+A Configure or Inspect dialog opened for a job table's rows starts with a line
+naming the rows it applies to, built by ``included_rows_text`` in
+``mufinder.app.workflow_dialogs``: ``Included <rows>:`` with the noun the page
+uses for its rows (``rows``, ``cutoffs``, ``grids``, ``UEP source jobs``,
+``sources``, ``paths``), then the names the table shows, comma-separated. A
+name the user chose (a row label, a site, a path) is in single quotes, as
+``docs/ui_text.rst`` asks; a value the app writes (``300 eV``, ``2 x 2 x 2``) is
+not. A muon relaxation, Hyperfine Coupling or Quantum Corrections row adds its
+charge state in brackets after the name (``'siteA' (positive muon)``); an
+energy-barrier path adds its length (``'siteA → siteB' · 2.5 Å``). Past the
+third name the rest are counted (``Included rows: 'a', 'b', 'c' and 27
+more``), with no-break spaces so ``and 27 more`` stays on one line. A row with a blank label is named by its place in its table
+(``row 3``), and a path with no name ``Unnamed path``, neither in quotes. A workflow's own note follows
+on the next line. When the line is cut short, its tooltip and accessible name
+name every row (``included_rows_text(..., every=True)``, passed as
+``intro_full_text``); otherwise the accessible name is the line itself. The
+line is plain text, so a name shows as typed, and the tooltip keeps each name's
+spacing. The line wraps at the dialog's width and never widens the dialog: it
+wraps between words first, and breaks inside a name (between the characters a
+reader sees, through ``breakable``) only when that name is wider than a whole
+line; the tooltip breaks such a name the same way. The dialog's minimum
+height is its layout's least height at the dialog's width, so a narrower dialog
+grows taller rather than draw this line, or any other wrapped line, over the
+widgets below; a short dialog shrinks the parameter rows. The row widgets, the sweep widgets and the source
+tables' Configure requests all build it there. The Continue Relaxation dialog
+keeps its own note instead.
 
 Configuring several rows at once (``Configure Selected Parameters…`` or
 ``Configure…`` in the row menu) opens one parameter dialog for all of them:
