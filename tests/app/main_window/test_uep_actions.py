@@ -235,21 +235,13 @@ def test_uep_deleted_row_does_not_reinherit_stale_status(
     window.close()
 
 
-def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Issue #139: save a UEP site from a relaxed source, remove the UEP row, reopen."""
+def _relaxed_uep_project(tmp_path: Path):
+    """A saved project with a strained relaxed CoF2 UEP search and one removable UEP row."""
 
     from dataclasses import replace
     from uuid import uuid4
 
-    from PySide6.QtWidgets import QInputDialog
-
-    from mufinder.app.main_window import MainWindow
-    from mufinder.services.magnetic_field_sites import (
-        site_cartesian_position,
-        uep_cluster_muon_site_options,
-    )
+    from mufinder.services.magnetic_field_sites import uep_cluster_muon_site_options
     from tests.support.magnetic_field_sites import cof2_host, uep_search_document
 
     host = cof2_host()
@@ -259,7 +251,6 @@ def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
     doc = uep_search_document(
         tmp_path, host, (0.75, 1.0, 0.75), supercell=(2, 1, 1), source=relaxed
     )
-    # Give the UEP definition a full serialized config so remove_keys drops the row as in the app.
     (definition,) = doc.calculations.values()
     job_ids_by_label = dict(definition.parameters["job_ids_by_label"])
     definition.parameters = {
@@ -273,35 +264,71 @@ def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
         "selected_source_structure_id": str(relaxed.id),
         "rows": [{"label": "row_1", "parameter_values": {}, "added_advanced": []}],
     }
-
     (site,) = uep_cluster_muon_site_options(doc, host)
+    return doc, host, site
+
+
+def _confirm_and_remove_first_uep_row(window, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Select row 0 on the UEP page and confirm removal through the Remove Selected button."""
+
+    from PySide6.QtWidgets import QPushButton
+
+    from mufinder.app import workflow_table_utils
+    from tests.support.qt import click_button, select_table_rows
+
+    confirmed: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, title, *_args, **_kwargs: confirmed.append(str(title)) or True,
+    )
+    assert window.show_page("uep")
+    select_table_rows(window._uep_view._table, [0])
+    (remove_button,) = [
+        button
+        for button in window._uep_view.findChildren(QPushButton)
+        if button.text() == "Remove Selected"
+    ]
+    click_button(remove_button)
+    return confirmed
+
+
+def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #139: save a UEP site from a relaxed source, remove the UEP row, reopen."""
+
+    from PySide6.QtWidgets import QInputDialog
+
+    from mufinder.app.main_window import MainWindow
+    from mufinder.services.magnetic_field_sites import site_cartesian_position
+
+    doc, host, site = _relaxed_uep_project(tmp_path)
     assert site.fractional_position == pytest.approx((0.5, 0.0, 0.75))
     expected_cartesian = site_cartesian_position((0.5, 0.0, 0.75), host)
-
-    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("Pinned UEP", True))
-    window = main_window
-    window._document = doc
-    window._refresh_ui_after_project_change()
-
-    # Save the UEP site on the Magnetic Fields page and pin a workspace with it.
-    window._magnetic_field_view._selected_muon_site = site
-    saved_form = window._magnetic_field_view.collect_state()
-    window._on_magnetic_field_form_state_changed(saved_form)
-    window._on_magnetic_field_pin_requested(window._magnetic_field_view.collect_workspace_state())
     service = ProjectService()
     service.save_project(doc)
 
-    # Remove the UEP row (which removes the source job and its stored search) and save.
-    window._uep_controller.remove_keys(["row_1"])
-    assert doc.jobs == {}
-    service.save_project(doc)
-
-    # Reopen the saved project in a fresh window and check both the page and pinned workspace.
-    reloaded_doc = service.load_project(doc.project_root)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("Pinned UEP", True))
+    window = main_window
     reopened = MainWindow()
     try:
-        reopened._document = reloaded_doc
-        reopened._refresh_ui_after_project_change()
+        assert window.open_project(doc.project_root)
+        # Save the UEP site on the Magnetic Fields page and pin a workspace with it.
+        assert window._magnetic_field_view.selected_muon_site() == site
+        window._on_magnetic_field_form_state_changed(window._magnetic_field_view.collect_state())
+        window._on_magnetic_field_pin_requested(
+            window._magnetic_field_view.collect_workspace_state()
+        )
+        window._project_service.save_project(window._document)
+
+        # Drive the confirmed Remove action through the UI; removal autosaves the project.
+        confirmed = _confirm_and_remove_first_uep_row(window, monkeypatch)
+        assert confirmed
+        assert window._document.jobs == {}
+
+        # Reopen the on-disk project in a fresh window via the public open_project entry point.
+        assert reopened.open_project(doc.project_root)
 
         page_site = reopened._magnetic_field_view.selected_muon_site()
         assert page_site is not None
@@ -314,6 +341,52 @@ def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
         assert workspace_site is not None
         assert workspace_site.fractional_position == pytest.approx((0.5, 0.0, 0.75))
         assert workspace_site.cartesian_position == pytest.approx(expected_cartesian)
+    finally:
+        reopened.close()
+        window.close()
+
+
+def test_removing_uep_row_after_opening_legacy_supercell_selection_keeps_repaired_position(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opening a project with a legacy job-cell UEP site repairs it before row removal autosaves."""
+
+    from mufinder.app.main_window import MainWindow
+    from mufinder.persistence.codec import to_jsonable
+    from mufinder.services.magnetic_field_sites import site_cartesian_position
+
+    doc, host, site = _relaxed_uep_project(tmp_path)
+    expected_cartesian = site_cartesian_position((0.5, 0.0, 0.75), host)
+    doc.ui_state["magnetic_field_form"] = {
+        "selected_muon_site": to_jsonable(
+            {
+                "source": site.source,
+                "label": site.label,
+                "fractional_position": [0.75, 1.0, 0.75],
+                "cartesian_position": site.properties["representative"]["optimized_position_ang"],
+                "cluster_label": site.cluster_label,
+                "source_label": site.source_label,
+                "properties": site.properties,
+            }
+        )
+    }
+    service = ProjectService()
+    service.save_project(doc)
+
+    window = main_window
+    reopened = MainWindow()
+    try:
+        assert window.open_project(doc.project_root)
+        # Remove the UEP row without editing Magnetic Fields; autosave keeps the repaired site.
+        confirmed = _confirm_and_remove_first_uep_row(window, monkeypatch)
+        assert confirmed
+        assert window._document.jobs == {}
+
+        assert reopened.open_project(doc.project_root)
+        page_site = reopened._magnetic_field_view.selected_muon_site()
+        assert page_site is not None
+        assert page_site.fractional_position == pytest.approx((0.5, 0.0, 0.75))
+        assert page_site.cartesian_position == pytest.approx(expected_cartesian)
     finally:
         reopened.close()
         window.close()

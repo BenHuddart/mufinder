@@ -88,6 +88,7 @@ from mufinder.services.supercell_assets import (
     WorkflowSupercellSelection,
 )
 from mufinder.science.structure_io import load_structure_file
+from mufinder.services.magnetic_field_sites import repair_saved_uep_site_selections
 from mufinder.services.uep_results import regroup_saved_uep_searches
 from mufinder.services.convergence_sweeps import settle_convergence_sweeps
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
@@ -694,6 +695,10 @@ class ProjectService:
         for definition_id in settled:
             self._content_hashes.pop((root_key, "calculations", str(definition_id)), None)
             unsaved_keys.add(("calculations", str(definition_id)))
+        try:
+            repair_saved_uep_site_selections(document)
+        except Exception:  # noqa: BLE001 - repairing a saved UEP site must not stop a project opening.
+            _LOG.exception("Could not repair saved UEP muon-site selections of %s", project_root)
         # An upgrade made here is kept by the next save, even if nothing else changes:
         # no recorded hash is what ``unsaved_changes`` reports as still to write.
         ui_key = (root_key, self._UI_STATE_ENTITY_TYPE, self._UI_STATE_ENTITY_ID)

@@ -18,6 +18,7 @@ from mufinder.services.magnetic_field_sites import (
     distortion_structure,
     muon_site_options,
     relaxation_cluster_muon_site_options,
+    repair_saved_uep_site_selections,
     same_muon_site,
     site_cartesian_position,
     site_source_job_ids,
@@ -563,6 +564,12 @@ def test_saved_uep_site_keeps_its_position_when_source_job_is_removed(
 
     job_id = UUID(str(saved.properties["source_job_id"]))
     document.jobs.pop(job_id)
+    # First check with definition bindings still present (exercises job_id not in document.jobs),
+    # then after full cleanup that also clears job_ids_by_label.
+    restored_while_bound = uep_site_in_host_cell(document, host, saved)
+    assert restored_while_bound.fractional_position == pytest.approx((0.5, 0.0, 0.75))
+    assert restored_while_bound.cartesian_position == pytest.approx(expected_cartesian)
+
     for definition in document.calculations.values():
         definition.parameters.pop("job_ids_by_label", None)
 
@@ -643,3 +650,57 @@ def test_saved_uep_site_keeps_its_position_when_source_job_id_is_missing_or_unbo
     unbound = uep_site_in_host_cell(document, host, saved)
     assert unbound.fractional_position == pytest.approx((0.5, 0.0, 0.75))
     assert unbound.cartesian_position == pytest.approx(expected_cartesian)
+
+
+def test_load_project_repairs_legacy_supercell_uep_selections_as_tidying(tmp_path) -> None:
+    from mufinder.persistence.codec import to_jsonable
+    from mufinder.services.project_service import ProjectService, UnsavedChanges
+
+    host = cof2_host()
+    relaxed = replace(
+        host, id=uuid4(), lattice_vectors=[[4.8, 0.0, 0.0], [0.0, 4.8, 0.0], [0.0, 0.0, 3.2]]
+    )
+    document = uep_search_document(
+        tmp_path, host, (0.75, 1.0, 0.75), supercell=(2, 1, 1), source=relaxed
+    )
+    (option,) = uep_cluster_muon_site_options(document, host)
+    legacy_site = to_jsonable(
+        {
+            "source": option.source,
+            "label": option.label,
+            "fractional_position": [0.75, 1.0, 0.75],
+            "cartesian_position": option.properties["representative"]["optimized_position_ang"],
+            "cluster_label": option.cluster_label,
+            "source_label": option.source_label,
+            "properties": option.properties,
+        }
+    )
+    document.ui_state["magnetic_field_form"] = {"selected_muon_site": dict(legacy_site)}
+    document.ui_state["magnetic_field_workspaces"] = [
+        {"id": "ws-1", "title": "Pinned", "form": {"selected_muon_site": dict(legacy_site)}}
+    ]
+    service = ProjectService()
+    service.save_project(document)
+
+    reopened = service.load_project(document.project_root)
+
+    expected_cartesian = list(site_cartesian_position((0.5, 0.0, 0.75), host))
+    assert reopened.ui_state["magnetic_field_form"]["selected_muon_site"][
+        "fractional_position"
+    ] == pytest.approx([0.5, 0.0, 0.75])
+    assert reopened.ui_state["magnetic_field_form"]["selected_muon_site"][
+        "cartesian_position"
+    ] == pytest.approx(expected_cartesian)
+    assert reopened.ui_state["magnetic_field_workspaces"][0]["form"]["selected_muon_site"][
+        "fractional_position"
+    ] == pytest.approx([0.5, 0.0, 0.75])
+    assert service.unsaved_changes(reopened) is UnsavedChanges.TIDYING
+
+    # Once saved in host-cell coordinates, reopening leaves ui_state untouched.
+    service.save_project(reopened)
+    fresh = ProjectService()
+    clean = fresh.load_project(document.project_root)
+    assert repair_saved_uep_site_selections(clean) is False
+    assert clean.ui_state == reopened.ui_state
+    ui_key = (fresh._resolved_root(document.project_root), "ui_state", "ui_state")
+    assert ui_key in fresh._content_hashes

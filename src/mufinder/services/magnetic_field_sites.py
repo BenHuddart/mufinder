@@ -31,7 +31,7 @@ from mufinder.science.lattice import (
 )
 from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE
 from mufinder.services.muon_sites_summary import pinned_sites_by_representative
-from mufinder.services.project_document import ProjectDocument
+from mufinder.services.project_document import ProjectDocument, active_host_structure
 from mufinder.services.project_summary import relaxation_analysis_workspaces
 from mufinder.services.uep_results import uep_batch_searches
 from mufinder.services.uep_grouping import (
@@ -245,6 +245,25 @@ def uep_cluster_muon_site_options(
     )
 
 
+def _uep_host_position_from_source(
+    document: ProjectDocument,
+    host_structure: Structure,
+    properties: Mapping[str, object],
+) -> tuple[float, float, float] | None:
+    """Return a saved UEP result's host-cell fractional position while its source exists."""
+
+    result = properties.get("representative")
+    if not isinstance(result, Mapping):
+        return None
+    job_id = uuid_or_none(properties.get("source_job_id"))
+    if job_id is None or job_id not in document.jobs:
+        return None
+    source_id = uep_source_structure_id(document, job_id)
+    if source_id is None or source_id not in document.structures:
+        return None
+    return uep_result_host_position(result, uep_search_lattice(document, host_structure, job_id))
+
+
 def uep_site_in_host_cell(
     document: ProjectDocument,
     host_structure: Structure,
@@ -275,15 +294,7 @@ def uep_site_in_host_cell(
                     },
                 )
         return site
-    job_id = uuid_or_none(properties.get("source_job_id"))
-    if job_id is None or job_id not in document.jobs:
-        return site
-    source_id = uep_source_structure_id(document, job_id)
-    if source_id is None or source_id not in document.structures:
-        return site
-    fractional = uep_result_host_position(
-        result, uep_search_lattice(document, host_structure, job_id)
-    )
+    fractional = _uep_host_position_from_source(document, host_structure, properties)
     if fractional is None:
         return site
     return replace(
@@ -291,6 +302,61 @@ def uep_site_in_host_cell(
         fractional_position=fractional,
         cartesian_position=site_cartesian_position(fractional, host_structure),
     )
+
+
+def repair_saved_uep_site_selections(document: ProjectDocument) -> bool:
+    """Rewrite any saved UEP selection whose position still holds job-cell coordinates.
+
+    Checks the Magnetic Fields page form and every saved workspace form in
+    ``document.ui_state`` while the selection's source job and source structure
+    are still in the project, so a later source removal or autosave keeps the
+    repaired host-cell position. Selections already at their host-cell position
+    are left untouched. Returns whether any saved form changed.
+    """
+
+    host = active_host_structure(document)
+    if host is None:
+        return False
+    forms: list[dict[str, object]] = []
+    page_form = document.ui_state.get("magnetic_field_form")
+    if isinstance(page_form, dict):
+        forms.append(page_form)
+    workspaces = document.ui_state.get("magnetic_field_workspaces")
+    if isinstance(workspaces, list):
+        for workspace in workspaces:
+            if isinstance(workspace, dict) and isinstance(workspace.get("form"), dict):
+                forms.append(workspace["form"])
+    changed = False
+    for form in forms:
+        raw_site = form.get("selected_muon_site")
+        if not isinstance(raw_site, Mapping):
+            continue
+        if str(raw_site.get("source", "")).strip() != UEP_SITE_SOURCE:
+            continue
+        stored_fractional = float_triplet_or_none(raw_site.get("fractional_position"))
+        if stored_fractional is None:
+            continue
+        properties = raw_site.get("properties")
+        if not isinstance(properties, Mapping):
+            continue
+        fractional = _uep_host_position_from_source(document, host, properties)
+        if fractional is None:
+            continue
+        cartesian = site_cartesian_position(fractional, host)
+        stored_cartesian = float_triplet_or_none(raw_site.get("cartesian_position"))
+        if (
+            np.allclose(stored_fractional, fractional, atol=1e-12)
+            and stored_cartesian is not None
+            and np.allclose(stored_cartesian, cartesian, atol=1e-12)
+        ):
+            continue
+        form["selected_muon_site"] = {
+            **raw_site,
+            "fractional_position": list(fractional),
+            "cartesian_position": list(cartesian),
+        }
+        changed = True
+    return changed
 
 
 def relaxation_cluster_muon_site_options(
@@ -432,6 +498,7 @@ __all__ = [
     "distortion_structure",
     "muon_site_options",
     "relaxation_cluster_muon_site_options",
+    "repair_saved_uep_site_selections",
     "same_muon_site",
     "site_cartesian_position",
     "site_source_job_ids",

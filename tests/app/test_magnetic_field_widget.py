@@ -333,10 +333,12 @@ def test_saved_relaxed_uep_selection_keeps_position_after_source_removal(
     )
     (site,) = uep_cluster_muon_site_options(document, host)
     widget = MagneticFieldWidget()
-    widget.set_document(document)
-    widget._selected_muon_site = site
-    saved_state = widget.collect_state()
-    widget.close()
+    try:
+        widget.set_document(document)
+        assert widget.selected_muon_site() == site
+        saved_state = widget.collect_state()
+    finally:
+        widget.close()
 
     if remove == "source_job":
         job_id = UUID(str(site.properties["source_job_id"]))
