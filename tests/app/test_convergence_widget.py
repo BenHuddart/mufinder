@@ -30,6 +30,7 @@ from tests.support.qt import (
     open_and_take_focus,
     select_table_rows,
 )
+from tests.support.job_tables import table_row_control
 from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
@@ -1780,21 +1781,13 @@ def test_row_and_selection_dialogs_share_the_page_title(
     install_fake_menu(monkeypatch)
     widget.show()
 
-    def _row_configure(row: int) -> QPushButton:
-        return next(
-            button
-            for column in range(table.columnCount())
-            if isinstance(button := table.cellWidget(row, column), QPushButton)
-            and button.accessibleName().startswith("Configure ")
-        )
-
     configure_selected = next(
         button
         for button in widget.findChildren(QPushButton)
         if button.text() == "Configure Selected Parameters…"
     )
-    click_button(_row_configure(0))
-    click_button(_row_configure(2))
+    click_button(table_row_control(table, 0, "Configure"))
+    click_button(table_row_control(table, 2, "Configure"))
     for rows in ([0, 1], [1, 2]):
         select_table_rows(table, rows)
         click_button(configure_selected)
