@@ -633,7 +633,7 @@ defined by two of these modules, and a pinned count may only fall.
        driven by a ``SourceConfigureRequest`` and returning a
        ``SourceConfigureResult``), the workflow configure dialogs and the
        label of their farm-count control (``FARM_COUNT_LABEL``,
-       ``farm_count_label``).
+       ``label_farm_count``).
    * - ``mufinder.app.param_dialog``
      - The CASTEP parameter dialog the configure dialogs build on
        (``ParameterDialog``).
