@@ -277,6 +277,18 @@ def confirm_choice(
     return escape
 
 
+def cancelled_jobs_text(count: int) -> str:
+    """Say that ``count`` queued or running jobs will be cancelled; ``""`` for none.
+
+    The one wording of a removal's cancellations, in its confirmation and in
+    the question a row's remove button asks when several rows are selected.
+    """
+
+    if count <= 0:
+        return ""
+    return f"{plural(count, 'job is', 'jobs are')} queued or running and will be cancelled."
+
+
 def confirm_row_removal(
     parent: QWidget,
     count: int,
@@ -304,10 +316,7 @@ def confirm_row_removal(
         return False
     details: list[str] = []
     if cancelling_count:
-        details.append(
-            f"{plural(cancelling_count, 'job is', 'jobs are')} queued or running "
-            "and will be cancelled."
-        )
+        details.append(cancelled_jobs_text(cancelling_count))
     settled = submitted_count - cancelling_count
     if settled > 0:
         details.append(

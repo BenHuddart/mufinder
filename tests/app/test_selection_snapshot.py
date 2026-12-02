@@ -141,6 +141,64 @@ def test_resolve_partial_eligibility_prompts_with_subset(qapp, monkeypatch):
     assert "2 of 4" in prompts[0]
 
 
+@pytest.mark.parametrize(
+    ("clicked", "detail"),
+    [
+        ("b", "With '2 eligible rows', 1 marked."),
+        ("a", "With '2 eligible rows', 1 marked.\nWith 'This row only', 1 marked."),
+    ],
+)
+def test_resolve_names_each_choice_with_a_consequence(qapp, monkeypatch, clicked, detail):
+    asked: list[dict] = []
+    monkeypatch.setattr(
+        selection_snapshot,
+        "ask_selection_scope",
+        lambda *a, **kw: asked.append(kw) or SelectionScope.CANCEL,
+    )
+
+    btn = _make_widget(qapp)
+    resolve_target_keys(
+        btn,
+        clicked_key=clicked,
+        snapshot_keys=["a", "b", "c"],
+        eligibility=lambda k: k in ("a", "b"),
+        parent=btn,
+        # Only key "a" has something more done to it.
+        consequence=lambda keys: "1 marked." if "a" in keys else "",
+    )
+
+    # A choice with nothing more to say is not named.
+    assert asked[0]["detail"] == detail
+
+
+def test_ask_selection_scope_shows_its_detail_under_the_question(qapp, monkeypatch):
+    seen: dict[str, str] = {}
+
+    def _fake_exec(box):
+        seen["text"] = box.text()
+        seen["informative"] = box.informativeText()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
+
+    selection_snapshot.ask_selection_scope(
+        QPushButton(),
+        "Apply to selected rows?",
+        "Remove all 2 selected rows?",
+        "All 2 selected rows",
+        "This row only",
+        True,
+        detail="With 'All 2 selected rows', 1 job is queued or running and will be cancelled.",
+    )
+
+    assert seen == {
+        "text": "Remove all 2 selected rows?",
+        "informative": (
+            "With 'All 2 selected rows', 1 job is queued or running and will be cancelled."
+        ),
+    }
+
+
 def test_resolve_clears_snapshot_after_consumption(qapp, monkeypatch):
     monkeypatch.setattr(
         selection_snapshot,
@@ -236,7 +294,15 @@ def test_resolve_prompt_wording_names_action_count_and_noun(qapp, monkeypatch):
     safe_labels: list[str] = []
 
     def _fake(
-        _parent, title, body, all_label, one_label, is_destructive=False, *, cancel_label="Cancel"
+        _parent,
+        title,
+        body,
+        all_label,
+        one_label,
+        is_destructive=False,
+        *,
+        cancel_label="Cancel",
+        detail="",
     ):
         asked.append((title, body, all_label, one_label))
         destructive.append(is_destructive)
@@ -287,7 +353,9 @@ def test_resolve_passes_the_safe_label_to_the_prompt(qapp, monkeypatch):
     # A cancellation is confirmed with a safe answer that is not "Cancel" too.
     seen: list[str] = []
 
-    def _fake(_parent, _title, _body, _all, _one, _destructive=False, *, cancel_label="Cancel"):
+    def _fake(
+        _parent, _title, _body, _all, _one, _destructive=False, *, cancel_label="Cancel", detail=""
+    ):
         seen.append(cancel_label)
         return SelectionScope.CANCEL
 

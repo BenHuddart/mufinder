@@ -101,6 +101,7 @@ from mufinder.app.workflow_table_utils import (
     SupercellColumn,
     bind_delete_shortcuts,
     bind_row_context_menu,
+    cancelled_jobs_text,
     confirm_row_removal,
     create_workflow_table,
     name_row_control,
@@ -1105,6 +1106,7 @@ class RowTableWidget(QWidget):
                 parent=self,
                 action="Remove",
                 confirm_unprompted=lambda: self._confirm_removal((row_id,)),
+                consequence=self._removal_consequence,
             )
             if target_row_ids:
                 self._remove_rows_by_id(target_row_ids)
@@ -1134,6 +1136,28 @@ class RowTableWidget(QWidget):
             [self._row_status_for_id(row_id) for row_id in rows_by_key.values()],
             self._row_remover.cancelled_job_count(list(rows_by_key)),
         )
+
+    def _removal_consequence(self, row_ids: Sequence[int]) -> str:
+        """Say how many queued or running jobs removing ``row_ids`` cancels, for the scope question.
+
+        Nothing for a removal that would be refused (it splits a repeated label),
+        and nothing for a read-only row, which the removal leaves.
+        """
+
+        if self._splits_a_repeated_label(row_ids, warn=False):
+            return ""
+        going = [row_id for row_id in row_ids if not self._row_is_read_only(row_id)]
+        return cancelled_jobs_text(self._cancelled_job_count(going))
+
+    def _cancelled_job_count(self, row_ids: Sequence[int]) -> int:
+        """Return how many queued or running jobs removing ``row_ids`` cancels.
+
+        Only a row remover cancels jobs; without one the rows just leave.
+        """
+
+        if self._row_remover is None:
+            return 0
+        return self._row_remover.cancelled_job_count(list(self._first_row_per_key(row_ids)))
 
     def _delete_selected_rows(self, table: QTableWidget | None = None) -> None:
         target = table or self._active_table()
@@ -1166,24 +1190,28 @@ class RowTableWidget(QWidget):
     def _first_row_per_key(self, row_ids: Sequence[int]) -> dict[str, int]:
         """Return each labelled key of ``row_ids``, with the first of them that has it."""
 
+        # One pass over the tables, not one per row: the scope question asks this
+        # of every selected row before it opens.
+        locations: dict[int, RowEntry] = {}
+        for entry in self._row_entries():
+            locations.setdefault(entry.row_id, entry)
         first_by_key: dict[str, int] = {}
         for row_id in row_ids:
-            location = self._row_location_for_id(row_id)
+            location = locations.get(int(row_id))
             if location is None:
                 continue
-            table, row = location
-            key = self._labelled_key_at_row(row, table=table)
+            key = self._labelled_key_at_row(location.row, table=location.table)
             if key is not None:
                 first_by_key.setdefault(key, row_id)
         return first_by_key
 
-    def _splits_a_repeated_label(self, row_ids: Sequence[int]) -> bool:
+    def _splits_a_repeated_label(self, row_ids: Sequence[int], *, warn: bool = True) -> bool:
         """Refuse a removal that takes some but not all rows of one label; say so.
 
         A table refuses a repeated label when it is typed, but a loaded form
         may hold one. Its rows share one job, which a removal of one of them
         would take from the other. A read-only row never goes this way, so it
-        counts as one left.
+        counts as one left. ``warn=False`` only checks, without the warning.
         """
 
         going = {row_id for row_id in row_ids if not self._row_is_read_only(row_id)}
@@ -1198,7 +1226,7 @@ class RowTableWidget(QWidget):
             for key, row_id in self._first_row_per_key(sorted(going)).items()
             if key in kept and (location := self._row_location_for_id(row_id)) is not None
         ]
-        if split:
+        if split and warn:
             QMessageBox.warning(
                 self,
                 "Duplicate label",
