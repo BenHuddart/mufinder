@@ -547,7 +547,7 @@ keywords:
       widget_hint: dropdown
       default_value: FINE
       basic_workflows: [convergence_kpoint, pristine_relaxation, uep, muon_relaxation]
-      advanced_workflows: [convergence_cutoff, convergence_kpoint, muon_relaxation]
+      advanced_workflows: [convergence_cutoff, convergence_kpoint, muon_relaxation, uep]
 
   - name: CUT_OFF_ENERGY
     canonical_name: cut_off_energy

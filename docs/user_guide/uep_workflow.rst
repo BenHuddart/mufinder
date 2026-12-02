@@ -71,7 +71,8 @@ Open ``UEP`` in the project navigator, then:
    ``K-Point MP Grid`` first. A row writes the project default cutoff, or
    ``BASIS_PRECISION : FINE`` while the project has none, and
    ``ELEC_ENERGY_TOL : 1e-06 eV``, unless you choose otherwise in its dialog.
-   A cutoff or Basis Precision chosen there stays with the row when the
+   Once a row's dialog has been accepted, the cutoff it showed, or a Basis
+   Precision picked over the project cutoff, stays with the row when the
    project default cutoff changes; a row left at ``FINE`` takes a project
    cutoff adopted later. ``Generate Symmetry`` is on by default;
    unchecking it leaves ``SYMMETRY_GENERATE`` out of that row's ``.cell`` file.

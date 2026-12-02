@@ -56,9 +56,9 @@ class UEPWidget(RowTableWidget):
 
     A UEP row stores the parameter dialog's values with the source-job task and
     the formatted-density flag pinned, rather than the diff from its defaults,
-    except that Basis Precision and SCF Energy Tolerance are stored only when
-    they differ from the page default, so a row left at ``FINE`` still takes a
-    project cutoff adopted later.
+    except that Basis Precision and SCF Energy Tolerance left at the page
+    default are not stored unless the row already stores them, so a row left at
+    ``FINE`` still takes a project cutoff adopted later.
     """
 
     _LABEL_COLUMN = 0
@@ -226,9 +226,16 @@ class UEPWidget(RowTableWidget):
         return None
 
     def _stored_row_values(self, row_id: int, values: Mapping[str, object]) -> dict[str, object]:
+        # A page default the dialog hands back untouched is left to the page,
+        # so it follows the project cutoff; one the row already stores stays.
+        previous = self._row_parameter_values.get(row_id, {})
         stored = super()._stored_row_values(row_id, values)
         for name in _SCHEMA_DEFAULT_NAMES:
-            if name in stored and stored[name] == self._default_params.get(name):
+            if (
+                name in stored
+                and name not in previous
+                and stored[name] == self._default_params.get(name)
+            ):
                 del stored[name]
         return stored
 
