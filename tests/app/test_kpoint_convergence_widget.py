@@ -31,6 +31,13 @@ from mufinder.app.kpoint_convergence_widget import (
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.science.kpoint_grids import generate_kpoint_grids
+from tests.support.qt import (
+    answer_next_message_box,
+    click_button,
+    open_and_take_focus,
+    pump_until,
+    select_table_rows,
+)
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -967,35 +974,34 @@ def test_kpoint_widget_declined_removal_cancels_nothing(
     assert emitted == []
 
 
-def test_kpoint_widget_remove_button_scope_prompt_does_not_cover_running_jobs(
-    qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+def test_kpoint_widget_remove_button_scope_prompt_names_running_jobs_without_reconfirming(
+    qapp, confirmed_destructive_actions
 ) -> None:
-    from mufinder.app import selection_snapshot
-    from mufinder.app.selection_snapshot import SelectionScope
-
     widget = KPointConvergenceWidget()
     widget._add_row((2, 2, 2))
     widget._add_row((3, 3, 2))
-    monkeypatch.setattr(
-        selection_snapshot, "ask_selection_scope", lambda *a, **kw: SelectionScope.ALL_SELECTED
-    )
+    widget.set_runtime_states({(2, 2, 2): SweepPointRunState(status="running")})
+    requested: list[list[tuple[int, int, int]]] = []
+    widget.remove_grid_requested.connect(lambda grids: requested.append(list(grids)))
     cancelled: list[object] = []
     widget.cancel_requested.connect(cancelled.append)
 
-    # No running rows: the three-way prompt is the only confirmation.
-    button = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
-    button.selection_snapshot_rows = (0, 1)
-    button.clicked.emit()
-    assert confirmed_destructive_actions == []
+    try:
+        open_and_take_focus(widget)
+        select_table_rows(widget._table, (0, 1))
+        seen = answer_next_message_box(click="All 2 selected rows")
 
-    # A running row: the prompt said nothing about cancelling, so ask again.
-    widget.set_runtime_states({(2, 2, 2): SweepPointRunState(status="running")})
-    button = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
-    button.selection_snapshot_rows = (0, 1)
-    button.clicked.emit()
-    assert [prompt["detail"] for prompt in confirmed_destructive_actions] == [
-        "1 job is queued or running and will be cancelled."
-    ]
+        click_button(widget._table.cellWidget(1, widget._REMOVE_COLUMN))
+        assert pump_until(lambda: "informative" in seen)
+    finally:
+        widget.close()
+
+    assert seen["text"] == "Remove all 2 selected rows?"
+    assert seen["informative"] == (
+        "With 'All 2 selected rows', 1 job is queued or running and will be cancelled."
+    )
+    assert confirmed_destructive_actions == []
+    assert requested == [[(2, 2, 2), (3, 3, 2)]]
     assert cancelled == []
 
 

@@ -25,10 +25,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 import pytest
 
-from mufinder.app import selection_snapshot, workflow_table_utils
+from mufinder.app import workflow_table_utils
 import mufinder.app.main_window as main_window_module
 from mufinder.app.main_window import MainWindow
-from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
@@ -43,6 +42,7 @@ from tests.support.main_window import open_project_with_host
 from tests.support.qt import (
     answer_next_message_box,
     open_and_take_focus,
+    pump_until,
     record_warnings,
     select_table_rows,
 )
@@ -791,35 +791,30 @@ def test_a_row_known_by_name_with_no_job_leaves_a_folder_of_its_name(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_several_rows_known_by_name_are_confirmed_from_a_rows_remove_button(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+def test_several_rows_known_by_name_are_named_in_the_scope_question_without_reconfirming(
+    main_window, tmp_path, kind: str, confirmed_destructive_actions
 ) -> None:
     window = main_window
     page, jobs, _legacy, _other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
     view = page.view
     table = view._table
     rows = view._rows_for_keys(tuple(page.finished))
-    scopes: list[str] = []
-
-    def _all_selected(_parent, title, *_args, **_kwargs) -> SelectionScope:
-        # The three-way question answered "the selected rows", none of whose jobs runs.
-        scopes.append(title)
-        return SelectionScope.ALL_SELECTED
-
-    monkeypatch.setattr(selection_snapshot, "ask_selection_scope", _all_selected)
     assert window.show_page(f"convergence_{kind}")
     try:
         open_and_take_focus(window)
         select_table_rows(table, rows)
+        seen = answer_next_message_box(click="All 3 selected rows")
         QTest.mouseClick(table.cellWidget(rows[0], view._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
+        assert pump_until(lambda: "informative" in seen)
         QApplication.processEvents()
     finally:
         window.hide()
 
-    assert len(scopes) == 1
-    assert [prompt["detail"] for prompt in confirmed_destructive_actions] == [
-        "3 jobs stay in the project, on the Job Dashboard."
-    ]
+    assert seen["informative"] == (
+        "With 'All 3 selected rows', 3 jobs stay in the project, on the Job Dashboard.\n"
+        "With 'This row only', 1 job stays in the project, on the Job Dashboard."
+    )
+    assert confirmed_destructive_actions == []
     assert {twin.id, *(job.id for job in jobs.values())} <= set(window._document.jobs)
     assert _listed(page) == []
 
@@ -991,7 +986,7 @@ def test_a_selection_removes_its_own_jobs_and_leaves_the_one_another_sweep_shows
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_rows_whose_job_another_sweep_shows_are_confirmed_from_a_rows_remove_button(
+def test_rows_whose_job_another_sweep_shows_are_named_in_the_scope_question_without_reconfirming(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
     window = main_window
@@ -999,25 +994,60 @@ def test_rows_whose_job_another_sweep_shows_are_confirmed_from_a_rows_remove_but
     view = page.view
     table = view._table
     rows = view._rows_for_keys(tuple(page.finished[:2]))
-    monkeypatch.setattr(
-        selection_snapshot, "ask_selection_scope", lambda *_a, **_k: SelectionScope.ALL_SELECTED
-    )
     _answer(monkeypatch, "delete")
     assert window.show_page(f"convergence_{kind}")
     try:
         open_and_take_focus(window)
         select_table_rows(table, rows)
+        seen = answer_next_message_box(click="All 2 selected rows")
         QTest.mouseClick(table.cellWidget(rows[0], view._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
+        assert pump_until(lambda: "informative" in seen)
         QApplication.processEvents()
     finally:
         window.hide()
 
-    # The three-way question does not say a job stays, so the removal is confirmed again.
-    assert [prompt["detail"] for prompt in confirmed_destructive_actions][-1].endswith(
-        "1 job another sweep also shows stays in the project."
+    assert seen["informative"] == (
+        "With 'All 2 selected rows', 1 job another sweep also shows stays in the project.\n"
+        "With 'This row only', 1 job another sweep also shows stays in the project."
     )
+    assert confirmed_destructive_actions == []
     assert jobs[page.finished[0]].id in window._document.jobs
     assert _listed(page) == [page.finished[2]]
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_scope_question_combines_cancelled_and_kept_jobs_without_reconfirming(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    page, jobs, _shown, _other = _sweep_sharing_a_job(window, tmp_path, kind)
+    first, second, third = page.finished
+    cancelled = _run(window, page, jobs, (first, second), monkeypatch)
+    view = page.view
+    table = view._table
+    rows = view._rows_for_keys((first, second))
+    _answer(monkeypatch, "delete")
+    assert window.show_page(f"convergence_{kind}")
+    try:
+        open_and_take_focus(window)
+        select_table_rows(table, rows)
+        seen = answer_next_message_box(click="All 2 selected rows")
+        QTest.mouseClick(table.cellWidget(rows[0], view._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
+        assert pump_until(lambda: "informative" in seen)
+        QApplication.processEvents()
+    finally:
+        window.hide()
+
+    # The shared running row stays (not cancelled); the other running row is cancelled.
+    assert seen["informative"] == (
+        "With 'All 2 selected rows', 1 job is queued or running and will be cancelled. "
+        "1 job another sweep also shows stays in the project.\n"
+        "With 'This row only', 1 job another sweep also shows stays in the project."
+    )
+    assert confirmed_destructive_actions == []
+    assert [job_id for job_id, _in_project, _folder in cancelled] == [jobs[second].id]
+    assert jobs[first].id in window._document.jobs
+    assert _listed(page) == [third]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)

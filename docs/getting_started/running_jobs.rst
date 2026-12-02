@@ -291,11 +291,9 @@ right-click menu, or Delete/Backspace):
   any of them keeps every row of the batch as it was, rows not yet configured
   included.
 - For a row control on a multi-row selection the three-way prompt is the
-  confirmation, so you are not asked twice. On the Pristine Relaxation and Muon
-  Relaxations pages that prompt names each choice that would cancel a queued or
-  running job and says how many. The exception is removing cutoff or k-point
-  rows whose job is still queued or running: that prompt does not mention
-  cancellation, so those removals are confirmed again with it stated.
+  confirmation, so you are not asked twice. When removing rows, that prompt
+  names each choice that would cancel a queued or running job and says how
+  many (and, on the convergence pages, any jobs that stay in the project).
 - A single-row ``Cancel`` or ``Dismiss`` on the Job Dashboard, and ``Cancel``
   or ``Dismiss`` in a workflow table's or the dashboard's right-click menu, ask
   before acting, as does Delete or Backspace on the dashboard. Running a job

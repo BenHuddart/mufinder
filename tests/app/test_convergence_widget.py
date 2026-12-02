@@ -28,6 +28,7 @@ from tests.support.qt import (
     answer_next_message_box,
     click_button,
     open_and_take_focus,
+    pump_until,
     select_table_rows,
 )
 from tests.support.job_tables import table_row_control
@@ -1352,35 +1353,150 @@ def test_convergence_widget_project_xc_functional_keeps_configured_rows(qapp) ->
     assert widget._effective_params_for_key(400.0)["xc_functional"] == "PBESOL"
 
 
-def test_convergence_widget_remove_button_scope_prompt_does_not_cover_running_jobs(
-    qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+@pytest.mark.parametrize(
+    ("widget_type", "keys", "signal_name"),
+    [
+        (CutoffConvergenceWidget, (300.0, 360.0), "remove_cutoff_requested"),
+        (KPointConvergenceWidget, ((2, 2, 2), (3, 3, 2)), "remove_grid_requested"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("clicked_row", "answer", "expected_detail", "expected_removed"),
+    [
+        (
+            1,
+            {"click": "This row only"},
+            "With 'All 2 selected rows', 1 job is queued or running and will be cancelled.",
+            [1],
+        ),
+        (
+            1,
+            {"click": "All 2 selected rows"},
+            "With 'All 2 selected rows', 1 job is queued or running and will be cancelled.",
+            [0, 1],
+        ),
+        (
+            0,
+            {"click": "All 2 selected rows"},
+            "With 'All 2 selected rows', 1 job is queued or running and will be cancelled.\n"
+            "With 'This row only', 1 job is queued or running and will be cancelled.",
+            [0, 1],
+        ),
+        (
+            0,
+            {"key": Qt.Key.Key_Escape},
+            "With 'All 2 selected rows', 1 job is queued or running and will be cancelled.\n"
+            "With 'This row only', 1 job is queued or running and will be cancelled.",
+            [],
+        ),
+    ],
+)
+def test_sweep_remove_scope_question_states_cancellations_without_reconfirming(
+    qapp,
+    confirmed_destructive_actions,
+    widget_type,
+    keys,
+    signal_name,
+    clicked_row,
+    answer,
+    expected_detail,
+    expected_removed,
 ) -> None:
-    from mufinder.app.selection_snapshot import SelectionScope
-
-    widget = CutoffConvergenceWidget()
-    widget._add_row(300.0)
-    widget._add_row(360.0)
-    monkeypatch.setattr(
-        selection_snapshot, "ask_selection_scope", lambda *a, **kw: SelectionScope.ALL_SELECTED
-    )
+    widget = widget_type()
+    for key in keys:
+        widget._add_row(key)
+    widget.set_runtime_states({keys[0]: SweepPointRunState(status="running")})
+    requested: list[list[object]] = []
+    getattr(widget, signal_name).connect(lambda removed: requested.append(list(removed)))
     cancelled: list[object] = []
     widget.cancel_requested.connect(cancelled.append)
 
-    # No running rows: the three-way prompt is the only confirmation.
-    button = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
-    button.selection_snapshot_rows = (0, 1)
-    button.clicked.emit()
-    assert confirmed_destructive_actions == []
+    try:
+        open_and_take_focus(widget)
+        select_table_rows(widget._table, (0, 1))
+        seen = answer_next_message_box(**answer)
 
-    # A running row: the prompt said nothing about cancelling, so ask again.
-    widget.set_runtime_states({300.0: SweepPointRunState(status="running")})
-    button = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
-    button.selection_snapshot_rows = (0, 1)
-    button.clicked.emit()
-    assert [prompt["detail"] for prompt in confirmed_destructive_actions] == [
-        "1 job is queued or running and will be cancelled."
-    ]
+        click_button(widget._table.cellWidget(clicked_row, widget._REMOVE_COLUMN))
+        assert pump_until(lambda: "informative" in seen)
+    finally:
+        widget.close()
+
+    assert seen["text"] == "Remove all 2 selected rows?"
+    assert seen["informative"] == expected_detail
+    # The scope question is the only confirmation, even with a running job.
+    assert confirmed_destructive_actions == []
+    assert requested == ([[keys[index] for index in expected_removed]] if expected_removed else [])
     assert cancelled == []
+
+
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_sweep_remove_scope_question_counts_no_cancel_for_a_repeat_row(
+    qapp, confirmed_destructive_actions, widget_type
+) -> None:
+    widget = widget_type()
+    key = 300.0 if widget_type is CutoffConvergenceWidget else (2, 2, 2)
+    other = 360.0 if widget_type is CutoffConvergenceWidget else (3, 3, 2)
+    widget._add_row(key)
+    widget._add_row(other)
+    widget.set_runtime_states({key: SweepPointRunState(status="running")})
+    # Edit the second row to repeat the running row's value: the repeat owns no job.
+    widget._table.item(1, widget._KEY_COLUMN).setText(widget._CODEC.format(key))
+
+    try:
+        open_and_take_focus(widget)
+        select_table_rows(widget._table, (0, 1))
+        seen = answer_next_message_box(click="This row only")
+
+        click_button(widget._table.cellWidget(1, widget._REMOVE_COLUMN))
+        assert pump_until(lambda: "informative" in seen)
+    finally:
+        widget.close()
+
+    assert seen["informative"] == (
+        "With 'All 2 selected rows', 1 job is queued or running and will be cancelled."
+    )
+    assert confirmed_destructive_actions == []
+    assert widget._table.rowCount() == 1
+
+
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_sweep_single_row_remove_button_still_confirms_once(
+    qapp, monkeypatch: pytest.MonkeyPatch, widget_type
+) -> None:
+    widget = widget_type()
+    keys = (300.0, 360.0) if widget_type is CutoffConvergenceWidget else ((2, 2, 2), (3, 3, 2))
+    signal_name = (
+        "remove_cutoff_requested"
+        if widget_type is CutoffConvergenceWidget
+        else "remove_grid_requested"
+    )
+    for key in keys:
+        widget._add_row(key)
+    widget.set_runtime_states({keys[0]: SweepPointRunState(status="running")})
+    requested: list[list[object]] = []
+    getattr(widget, signal_name).connect(lambda removed: requested.append(list(removed)))
+    answers = [False, True]
+    prompts: list[tuple[object, ...]] = []
+
+    def _confirm(_parent, title, text, detail="", *_rest, **_kwargs) -> bool:
+        prompts.append((title, text, detail))
+        return answers.pop(0)
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm)
+
+    try:
+        open_and_take_focus(widget)
+        select_table_rows(widget._table, (0,))
+        click_button(widget._table.cellWidget(0, widget._REMOVE_COLUMN))
+        assert requested == []
+
+        click_button(widget._table.cellWidget(0, widget._REMOVE_COLUMN))
+        assert requested == [[keys[0]]]
+    finally:
+        widget.close()
+
+    assert len(prompts) == 2
+    assert prompts[0][2] == "1 job is queued or running and will be cancelled."
 
 
 @pytest.mark.parametrize(
@@ -1411,6 +1527,7 @@ def test_convergence_widget_remove_button_prompt_defaults_to_cancel(
     assert sorted(seen["buttons"]) == ["All 3 selected rows", "Cancel", "This row only"]
     assert seen["default"] == "Cancel"
     assert seen["escape"] == "Cancel"
+    assert seen["informative"] == ""
     assert requested == removed
     assert confirmed_destructive_actions == []
     widget.close()
