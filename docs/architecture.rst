@@ -328,8 +328,9 @@ defined by two of these modules, and a pinned count may only fall.
        the supercell column and its k-point suggestions (``SupercellColumn``),
        confirmations with action-named buttons (``confirm_destructive`` for a
        delete, remove, cancel or dismiss; ``confirm_choice`` for a
-       question with other or more answers; no Yes/No buttons; the sentence
-       for a removal's cancelled jobs, ``cancelled_jobs_text``), selection feedback
+       question with other or more answers; no Yes/No buttons; the sentences
+       for a removal's cancelled or kept jobs, ``cancelled_jobs_text`` and
+       ``kept_jobs_text``), selection feedback
        (``SelectionFeedback``, ``selected_table_rows``), wiring a job table
        into its page (``wire_job_table`` binds the row menu, the selection
        feedback for the page's shared count label and run and remove buttons,

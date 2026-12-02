@@ -582,6 +582,30 @@ def test_confirm_row_removal_of_nothing_is_declined_without_asking(
     assert confirmed_destructive_actions == []
 
 
+def test_kept_jobs_text_names_by_name_and_shared_jobs() -> None:
+    assert workflow_table_utils.kept_jobs_text() == ""
+    assert (
+        workflow_table_utils.kept_jobs_text(by_name_count=1)
+        == "1 job stays in the project, on the Job Dashboard."
+    )
+    assert (
+        workflow_table_utils.kept_jobs_text(by_name_count=3)
+        == "3 jobs stay in the project, on the Job Dashboard."
+    )
+    assert (
+        workflow_table_utils.kept_jobs_text(for_another_sweep_count=1)
+        == "1 job another sweep also shows stays in the project."
+    )
+    assert (
+        workflow_table_utils.kept_jobs_text(for_another_sweep_count=2)
+        == "2 jobs another sweep also shows stay in the project."
+    )
+    assert workflow_table_utils.kept_jobs_text(by_name_count=1, for_another_sweep_count=2) == (
+        "1 job stays in the project, on the Job Dashboard. "
+        "2 jobs another sweep also shows stay in the project."
+    )
+
+
 # ---------------------------------------------------------------------------
 # Shared row menu
 # ---------------------------------------------------------------------------

@@ -289,6 +289,29 @@ def cancelled_jobs_text(count: int) -> str:
     return f"{plural(count, 'job is', 'jobs are')} queued or running and will be cancelled."
 
 
+def kept_jobs_text(*, by_name_count: int = 0, for_another_sweep_count: int = 0) -> str:
+    """Say how many jobs a removal leaves in the project; ``""`` for none.
+
+    The one wording for jobs a convergence removal leaves alone, in row and
+    sweep confirmations and in the row-removal scope question: first jobs
+    found by name alone (a sweep saved before job mappings), then jobs
+    another listed sweep also shows.
+    """
+
+    parts: list[str] = []
+    if by_name_count > 0:
+        kept = plural(by_name_count, "job stays", "jobs stay")
+        parts.append(f"{kept} in the project, on the Job Dashboard.")
+    if for_another_sweep_count > 0:
+        kept = plural(
+            for_another_sweep_count,
+            "job another sweep also shows stays",
+            "jobs another sweep also shows stay",
+        )
+        parts.append(f"{kept} in the project.")
+    return " ".join(parts)
+
+
 def confirm_row_removal(
     parent: QWidget,
     count: int,
@@ -322,16 +345,11 @@ def confirm_row_removal(
         details.append(
             f"{plural(settled, *noun)} already {'has' if settled == 1 else 'have'} a submitted job."
         )
-    if kept_by_name_count:
-        kept = plural(kept_by_name_count, "job stays", "jobs stay")
-        details.append(f"{kept} in the project, on the Job Dashboard.")
-    if kept_for_another_sweep_count:
-        kept = plural(
-            kept_for_another_sweep_count,
-            "job another sweep also shows stays",
-            "jobs another sweep also shows stay",
-        )
-        details.append(f"{kept} in the project.")
+    if kept := kept_jobs_text(
+        by_name_count=kept_by_name_count,
+        for_another_sweep_count=kept_for_another_sweep_count,
+    ):
+        details.append(kept)
     return confirm_destructive(
         parent,
         f"Remove {noun[0] if count == 1 else noun[1]}",

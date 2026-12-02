@@ -118,6 +118,7 @@ from mufinder.app.workflow_table_utils import (
     cancelled_jobs_text,
     confirm_row_removal,
     create_workflow_table,
+    kept_jobs_text,
     name_row_control,
     selected_table_rows,
     standard_row_actions,
@@ -935,13 +936,8 @@ class SweepConvergenceWidget(QWidget):
             held = f"Its {kept} in the project, on the Job Dashboard."
         else:
             held = f"It holds {plural(tab.job_count, 'job')}."
-            if tab.shared_job_count:
-                kept = plural(
-                    tab.shared_job_count,
-                    "job another sweep also shows stays",
-                    "jobs another sweep also shows stay",
-                )
-                held += f" {kept} in the project."
+            if kept := kept_jobs_text(for_another_sweep_count=tab.shared_job_count):
+                held += f" {kept}"
         cancelled = f" {cancelled_jobs_text(tab.active_job_count)}" if tab.active_job_count else ""
         if not workflow_table_utils.confirm_destructive(
             self,
@@ -1873,6 +1869,7 @@ class SweepConvergenceWidget(QWidget):
         *,
         action: str,
         confirm_unprompted: Callable[[int], bool] | None = None,
+        consequence: Callable[[tuple[int, ...]], str] | None = None,
     ) -> tuple[int, ...]:
         """Return the rows a row's remove button acts on: its own row, or the selection after asking.
 
@@ -1886,6 +1883,20 @@ class SweepConvergenceWidget(QWidget):
         table = self._table
         own = table.item(row, self._KEY_COLUMN)
         snapshot = [table.item(index, self._KEY_COLUMN) for index in button.selection_snapshot_rows]
+
+        def _item_rows(selected: Sequence[QTableWidgetItem | None]) -> tuple[int, ...]:
+            return tuple(
+                sorted(
+                    {
+                        item.row()
+                        for item in selected
+                        if item is not None
+                        and shiboken6.isValid(item)
+                        and item.tableWidget() is table
+                    }
+                )
+            )
+
         items = resolve_target_keys(
             button,
             clicked_key=own,
@@ -1896,14 +1907,11 @@ class SweepConvergenceWidget(QWidget):
             confirm_unprompted=(
                 None if confirm_unprompted is None else lambda: confirm_unprompted(row)
             ),
+            consequence=(
+                None if consequence is None else lambda selected: consequence(_item_rows(selected))
+            ),
         )
-        return tuple(
-            sorted(
-                item.row()
-                for item in items
-                if item is not None and shiboken6.isValid(item) and item.tableWidget() is table
-            )
-        )
+        return _item_rows(items)
 
     def _configure_button_clicked(self, button: SelectionSnapshotPushButton) -> None:
         """Open the parameter dialog for the button's own row, whatever is selected.
@@ -1979,18 +1987,6 @@ class SweepConvergenceWidget(QWidget):
 
     # -- Removal -----------------------------------------------------------------
 
-    def _active_keys(self, rows: Sequence[int]) -> list[Any]:
-        """The keys of ``rows`` whose job is queued or running and goes with the row."""
-
-        repeats = self._repeat_rows()
-        return [
-            key
-            for row in rows
-            if (key := self._key_at_row(row, strict=False)) is not None
-            and self._runtime_status_at_row(row, repeats) in ACTIVE_WORKFLOW_ROW_STATUSES
-            and self._kept_job_at_row(row, repeats) is None
-        ]
-
     def _kept_job_at_row(
         self, row: int, repeats: frozenset[int]
     ) -> tuple[UUID, SweepPointRunState] | None:
@@ -2008,13 +2004,16 @@ class SweepConvergenceWidget(QWidget):
             return runtime.job_id, runtime
         return None
 
-    def _kept_jobs(self, rows: Sequence[int]) -> tuple[set[UUID], set[UUID]]:
+    def _kept_jobs(
+        self, rows: Sequence[int], *, repeats: frozenset[int] | None = None
+    ) -> tuple[set[UUID], set[UUID]]:
         """The distinct jobs behind ``rows`` that their removal leaves.
 
         First the jobs found by name, then those another listed sweep also shows.
         """
 
-        repeats = self._repeat_rows()
+        if repeats is None:
+            repeats = self._repeat_rows()
         by_name: set[UUID] = set()
         shared: set[UUID] = set()
         for row in rows:
@@ -2023,6 +2022,22 @@ class SweepConvergenceWidget(QWidget):
                 (by_name if kept[1].found_by_name else shared).add(kept[0])
         return by_name, shared
 
+    def _removal_consequence(self, rows: Sequence[int]) -> str:
+        """Say what removing ``rows`` cancels or leaves in the project, for the scope question."""
+
+        repeats = self._repeat_rows()
+        cancelling = sum(
+            self._runtime_status_at_row(row, repeats) in ACTIVE_WORKFLOW_ROW_STATUSES
+            for row in rows
+            if self._kept_job_at_row(row, repeats) is None
+        )
+        by_name, shared = self._kept_jobs(rows, repeats=repeats)
+        parts = (
+            cancelled_jobs_text(cancelling),
+            kept_jobs_text(by_name_count=len(by_name), for_another_sweep_count=len(shared)),
+        )
+        return " ".join(part for part in parts if part)
+
     def _confirm_removal(self, rows: Sequence[int]) -> bool:
         repeats = self._repeat_rows()
         statuses = [
@@ -2030,7 +2045,7 @@ class SweepConvergenceWidget(QWidget):
             for row in rows
             if self._kept_job_at_row(row, repeats) is None
         ]
-        by_name, shared = self._kept_jobs(rows)
+        by_name, shared = self._kept_jobs(rows, repeats=repeats)
         return confirm_row_removal(
             self,
             len(rows),
@@ -2042,24 +2057,16 @@ class SweepConvergenceWidget(QWidget):
         )
 
     def _remove_button_clicked(self, button: SelectionSnapshotToolButton) -> None:
-        asked_single: list[bool] = []
         rows = self._target_rows(
             button,
             action="Remove",
-            confirm_unprompted=lambda row: (
-                asked_single.append(True) or self._confirm_removal((row,))
-            ),
+            confirm_unprompted=lambda row: self._confirm_removal((row,)),
+            consequence=self._removal_consequence,
         )
         if rows:
-            # The three-way prompt is the confirmation for a multi-row removal,
-            # but it says nothing about running jobs, or about jobs that stay
-            # (found by name, or another sweep's too), so those rows are
-            # confirmed again with that spelled out.
-            self._request_removals(
-                rows,
-                confirmed=bool(asked_single)
-                or not (self._active_keys(rows) or any(self._kept_jobs(rows))),
-            )
+            # Either the three-way prompt (which names what each choice cancels
+            # or leaves) or the single-row confirmation already confirmed this.
+            self._request_removals(rows, confirmed=True)
 
     def _request_removals(self, rows: tuple[int, ...], *, confirmed: bool = False) -> None:
         """Remove ``rows`` after one confirmation covering the whole batch.
