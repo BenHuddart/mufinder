@@ -1324,35 +1324,6 @@ class WorkflowJobController:
         saved = self._context.persist_ui_state(failure_message=self.removal_autosave_failure)
         self._removal_save_failed = saved is False
 
-    def removal_touches_saved_project(self, removed: Sequence[JobCleanupItem]) -> bool:
-        """Return whether removing the rows of ``removed`` changes the saved project.
-
-        True when one of them had files on disk, when the saved project holds
-        one of their jobs, or when a saved definition lists one of the rows
-        (:meth:`saved_definitions_list_rows`). Read before the rows leave their
-        definitions. A page saves after a removal (:meth:`autosave_after_removal`)
-        only when this holds, so removing rows the saved copy never held writes
-        nothing.
-        """
-
-        document = self._context.document()
-        if document is None:
-            return False
-        service = self._context.project_service
-        if any(item.directory is not None for item in removed):
-            return True
-        if any(service.is_saved(document, "jobs", job.id) for item in removed for job in item.jobs):
-            return True
-        return self.saved_definitions_list_rows(removed)
-
-    def saved_definitions_list_rows(self, removed: Sequence[JobCleanupItem]) -> bool:
-        """Return whether a saved definition lists one of the rows of ``removed``.
-
-        For :meth:`removal_touches_saved_project`. Default: no.
-        """
-
-        return False
-
     def with_removal_save_failure(self, status: str) -> str:
         """Return a removal's ``status``, followed by ``; autosave failed`` when its last save failed.
 

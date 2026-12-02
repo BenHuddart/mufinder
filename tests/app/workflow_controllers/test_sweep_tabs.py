@@ -508,25 +508,6 @@ def test_removing_an_empty_sweep_saves_the_project(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_removing_a_sweep_the_saved_project_never_held_does_not_save(
-    main_window, tmp_path, monkeypatch, kind: str
-) -> None:
-    window = main_window
-    page, _jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
-    service = window._project_service
-    service.save_project(window._document)
-    _new_sweep(page, monkeypatch, "Empty", copies=False)
-    saves: list[object] = []
-    monkeypatch.setattr(service, "save_project", saves.append)
-
-    _menu_action(page, 2, "Remove Sweep").trigger()
-
-    assert saves == []
-    assert _tab_names(page) == ["sweep", "Sweep 2"]
-    assert window.statusBar().currentMessage() == "Removed sweep 'Empty'"
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
 def test_a_remove_sweep_whose_save_fails_says_so_in_its_status(
     main_window, tmp_path, monkeypatch, kind: str
 ) -> None:

@@ -581,15 +581,13 @@ class SweepConvergenceController(WorkflowJobController):
         """Drop the rows ``removed`` from the page and the sweep on show, then save.
 
         A sweep stays listed when its last row goes: an empty sweep is an
-        empty tab. When the saved copy held the rows
-        (:meth:`removal_touches_saved_project`) the project is then saved
-        through :meth:`autosave_after_removal`, so reopening without saving does
-        not bring them back. The page's own repeated and unreadable rows have
+        empty tab. The project is then saved through
+        :meth:`autosave_after_removal`, so reopening without saving does not
+        bring the rows back. The page's own repeated and unreadable rows have
         left the table by then, with these (the widget's ``remove_keys``).
         """
 
         document = self._context.document()
-        autosave = self.removal_touches_saved_project(removed)
         keys: list[Any] = []
         for item in removed:
             key, definition = item.key  # type: ignore[misc]
@@ -601,25 +599,8 @@ class SweepConvergenceController(WorkflowJobController):
                 drop_convergence_sweep(document, self.stage, definition.id)
             keys.append(key)
         self._view.remove_keys(keys)
-        if autosave:
+        if document is not None:
             self.autosave_after_removal()
-
-    def saved_definitions_list_rows(self, removed: Sequence[JobCleanupItem]) -> bool:
-        """Return whether a saved sweep lists the value of a row of ``removed``."""
-
-        document = self._context.document()
-        if document is None:
-            return False
-        service = self._context.project_service
-        for item in removed:
-            key, definition = item.key  # type: ignore[misc]
-            if (
-                definition is not None
-                and service.is_saved(document, "calculations", definition.id)
-                and key in self.sweep_keys(definition)
-            ):
-                return True
-        return False
 
     def _jobs_left(self, items: Sequence[JobCleanupItem]) -> tuple[list[Job], list[Job]]:
         """Return the jobs the removal of the rows of ``items`` leaves in the project.
@@ -1255,9 +1236,8 @@ class SweepConvergenceController(WorkflowJobController):
         sweep is deleted and the sweep listed before it (else after it) is
         shown; a row whose files could not be updated keeps the sweep, with
         that row. Once the sweep or a row has gone the project is saved
-        (:meth:`autosave_after_removal`) when its saved copy held the sweep or
-        a row's job or files, and the status says when that save failed. The
-        last sweep on the page is never removed.
+        (:meth:`autosave_after_removal`), and the status says when that save
+        failed. The last sweep on the page is never removed.
         """
 
         document = self._context.document()
@@ -1290,10 +1270,6 @@ class SweepConvergenceController(WorkflowJobController):
         ]
         shown = self.active_definition() is definition
         plan = [self.removal_cleanup_item(key, (definition, config), others=others) for key in keys]
-        # Read before anything goes: whether the saved copy holds the sweep or its rows' jobs.
-        autosave = self._context.project_service.is_saved(
-            document, "calculations", definition.id
-        ) or self.removal_touches_saved_project(plan)
         # The rows whose job stays with another sweep go too, with the sweep.
         outcome = self.clean_up_removed_rows(
             plan, rows_alongside=len(self.sweep_keys(definition)) - len(keys)
@@ -1321,7 +1297,7 @@ class SweepConvergenceController(WorkflowJobController):
         self.refresh_view()
         status = _with_jobs_left(status, left, shared)
         # Saved once the page shows the sweeps that are left; not when every row stayed.
-        if autosave and (gone or removed):
+        if gone or removed:
             self.autosave_after_removal()
             status = self.with_removal_save_failure(status)
         self._context.report_cleanup_outcome(status, outcome)

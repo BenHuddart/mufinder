@@ -2129,14 +2129,22 @@ class SweepConvergenceWidget(QWidget):
 
         From the sweep ``sweep_id``'s tab, or the tab on show without one. Only
         the first row holding a value goes (the one that shows its job); a
-        repeat of it stays, as an ordinary row that keeps the value's parameters.
+        repeat of it stays, as an ordinary row that keeps the value's parameters,
+        unless the removal request on show takes it alongside
+        (:meth:`_request_removals`): the repeated and unreadable rows that
+        request selected go in the same call, on the tab on show.
         """
 
         if sweep_id is not None and sweep_id != self._tab().sweep_id:
             tab = next((tab for tab in self._tab_states if tab.sweep_id == sweep_id), None)
             if tab is not None:
-                with self._on_tab(tab):
-                    self.remove_keys(keys)
+                # The rows a removal on show takes alongside stay for its own call.
+                pending, self._rows_going_alongside = self._rows_going_alongside, []
+                try:
+                    with self._on_tab(tab):
+                        self.remove_keys(keys)
+                finally:
+                    self._rows_going_alongside = pending
             return
         targets = {key for raw in keys if (key := self._CODEC.coerce(raw)) is not None}
         # A removal from the page (_request_removals) drops its repeated and

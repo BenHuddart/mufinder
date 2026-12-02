@@ -203,26 +203,6 @@ def test_a_row_removal_whose_save_fails_says_so_in_its_status(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_removing_a_row_the_saved_project_never_held_does_not_save(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    page, _jobs = _finished_page(main_window, tmp_path, kind)
-    service = main_window._project_service
-    service.save_project(main_window._document)
-    monkeypatch.setattr(page.view, "prompt_new_key", lambda: page.extra)
-    page.view._add_button.click()
-    saves: list[object] = []
-    monkeypatch.setattr(service, "save_project", saves.append)
-
-    click_remove(page, page.extra)
-
-    # A row added since the last save, with no job: the saved copy never held it.
-    assert saves == []
-    assert _listed(page) == list(page.finished)
-    assert main_window.statusBar().currentMessage() == WORDING[kind]["removed"]
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
 @pytest.mark.parametrize("answer", ["archive", "delete"])
 def test_a_finished_rows_files_are_asked_about_and_the_answer_is_done(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str

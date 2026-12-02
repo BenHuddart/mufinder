@@ -154,13 +154,22 @@ class LabelledRowController(WorkflowJobController):
         ]
         document.ui_state[self.form_state_key] = {**state, "rows": kept}
 
-    def saved_definitions_list_rows(self, removed: Sequence[JobCleanupItem]) -> bool:
-        """Return whether a saved definition's configuration lists a row of ``removed``."""
+    def removal_touches_saved_project(self, removed: Sequence[JobCleanupItem]) -> bool:
+        """Return whether removing the rows of ``removed`` changes the saved project.
+
+        True when one of them had files on disk, when the saved project holds
+        one of their jobs, or when a saved definition lists one of the rows.
+        Read before the rows leave their definitions.
+        """
 
         document = self._context.document()
         if document is None:
             return False
         service = self._context.project_service
+        if any(item.directory is not None for item in removed):
+            return True
+        if any(service.is_saved(document, "jobs", job.id) for item in removed for job in item.jobs):
+            return True
         key_matches = self.row_key_matcher(removed_row_keys(removed))
         for definition in self.definitions():
             if not service.is_saved(document, "calculations", definition.id):
