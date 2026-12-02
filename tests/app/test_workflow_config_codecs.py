@@ -35,6 +35,7 @@ from mufinder.app.workflow_config_codecs import (
     muon_relaxation_row_key,
     muon_relaxation_row_signature,
     normalized_supercell_matrix,
+    MAX_FARM_COUNT,
     num_farms_from_extras,
     row_settings_payload,
     serialize_convergence_config,
@@ -430,10 +431,30 @@ def test_workflow_row_configuration_exists_ignores_blank_extras() -> None:
     assert workflow_row_configuration_exists(definition, "missing") is False
 
 
-@pytest.mark.parametrize(("raw", "expected"), [(3, 3), ("2", 2), (0, 1), ("lots", 1), (None, 1)])
-def test_num_farms_from_extras_is_at_least_one(raw: object, expected: int) -> None:
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (3, 3),
+        ("2", 2),
+        (0, 1),
+        (-5, 1),
+        ("lots", 1),
+        (None, 1),
+        (999, 999),
+        (1000, 999),
+        ("5000", 999),
+    ],
+)
+def test_num_farms_from_extras_is_from_one_to_the_most_castep_accepts(
+    raw: object, expected: int
+) -> None:
     assert num_farms_from_extras({"num_farms": raw}) == expected
+
+
+def test_num_farms_from_extras_without_a_count_is_one_and_the_most_is_999() -> None:
     assert num_farms_from_extras({}) == 1
+    # CASTEP 26.11 rejects NUM_FARMS above 999 (see the keyword catalog).
+    assert MAX_FARM_COUNT == 999
 
 
 def test_row_settings_payload_drops_task_and_sorts_advanced() -> None:

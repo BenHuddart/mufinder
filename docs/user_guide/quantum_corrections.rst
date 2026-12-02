@@ -288,7 +288,9 @@ rows ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy Tolerance``, and
    inheriting its relaxation's settings, with the SCF tolerance tightened to
    ``1e-10`` eV.
 
-- ``Farms`` — the ``NUM_FARMS`` value; ``1`` disables task farming.
+- ``Farms`` — the ``NUM_FARMS`` value, from 1 to 999, the most CASTEP
+  accepts; ``1`` disables task farming. A project saved with a count above
+  999 reads it as 999.
 
 The ``Task`` row is shown locked at ``PHONON``. There is no phonon-method
 choice: every row runs finite displacement (see `CASTEP phonon methods`_).

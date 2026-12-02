@@ -558,6 +558,9 @@ Quantum corrections
   ``PHONON_METHOD : FINITEDISPLACEMENT``, ``NONSCF_EIGENVALUE_TOL`` and explicit
   ``H:mu`` ``SPECIES_MASS`` / ``SPECIES_GAMMA`` blocks, which a fresh run reads
   from its own ``.cell``; ``num_farms`` greater than one adds ``NUM_FARMS``.
+  The farm count runs from 1 to 999, the most CASTEP accepts, on Quantum
+  Corrections and Energy Barriers alike; a saved count above 999 is read as
+  999.
 - Finite displacement is the only phonon method; the configuration offers no
   method or pseudopotential choice. A row an older version configured for DFPT
   or linear response is submitted as finite displacement with a one-line

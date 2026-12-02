@@ -546,6 +546,48 @@ def test_the_farm_count_has_one_label_on_every_dialog_that_sets_it(qapp, build) 
         dialog.close()
 
 
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(
+            partial(
+                QuantumCorrectionsConfigDialog,
+                specs=QuantumCorrectionsController.parameter_specs(),
+            ),
+            id="quantum-corrections",
+        ),
+        pytest.param(
+            partial(
+                NudgedElasticBandConfigDialog,
+                specs=EnergyBarriersController.parameter_specs(),
+            ),
+            id="nudged-elastic-band",
+        ),
+    ],
+)
+def test_the_farm_count_stops_at_the_most_castep_accepts(qapp, build) -> None:
+    dialog = build(num_farms=5000)
+    try:
+        spin = next(
+            label.buddy()
+            for label in dialog.findChildren(QLabel)
+            if label.text() == "Farms" and isinstance(label.buddy(), QSpinBox)
+        )
+
+        assert (spin.minimum(), spin.maximum()) == (1, 999)
+        assert spin.value() == dialog.num_farms() == 999
+
+        # Stepping up from the top stays there; a fourth digit cannot be typed.
+        QTest.keyClick(spin, Qt.Key.Key_Up)
+        assert dialog.num_farms() == 999
+        spin.selectAll()
+        QTest.keyClicks(spin.lineEdit(), "1000")
+        spin.interpretText()
+        assert dialog.num_farms() == 100
+    finally:
+        dialog.close()
+
+
 def _batch_source_request(*, read_only: bool = False) -> SourceConfigureRequest:
     return SourceConfigureRequest(
         keys=("a", "b"),
