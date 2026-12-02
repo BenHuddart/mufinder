@@ -273,10 +273,12 @@ the stored form and definitions, and whether the project has unsaved changes.
 
 ``tests/app/test_parameter_dialog_baseline.py`` opens each workflow's
 parameter dialog (``PARAMETER_DIALOGS``) from its job table and checks that
-the shared rows come first in their order and are all shown, that Configure
-and Inspect titles follow one pattern, that the dialog names the rows it
-applies to, that OK is the default and Escape cancels, and that an accepted
-read-only dialog changes nothing.
+the shared rows come first in their order and are all shown, apart from the
+rows ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records
+for that workflow stage with the reason, that Configure and Inspect titles
+follow one pattern, that the dialog names the rows it applies to, that OK is
+the default and Escape cancels, and that an accepted read-only dialog changes
+nothing.
 
 In both modules ``KNOWN_DIVERGENCES`` holds each clause a table or workflow
 does not meet yet, as a strict expected failure for that table alone, naming

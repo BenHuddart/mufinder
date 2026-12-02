@@ -154,6 +154,34 @@ COMMON_WORKFLOW_PARAMETER_NAMES = (
     "kpoint_mp_spacing",
 )
 
+#: The shared rows a workflow's parameter dialog leaves out by design, keyed by
+#: the dialog's workflow stage (``convergence_cutoff``, ``convergence_kpoint``,
+#: ...), each with its reason. Every other workflow dialog shows
+#: ``basis_precision``, ``cut_off_energy``, ``elec_energy_tol`` and
+#: ``kpoint_mp_grid``. The record says why the dialog of a row that uses the
+#: page's defaults, in a project with no default cutoff, does not show the row;
+#: it changes nothing a job writes.
+SHARED_ROW_EXCEPTIONS: dict[str, dict[str, str]] = {
+    "convergence_cutoff": {
+        "basis_precision": (
+            "The page sweeps CUT_OFF_ENERGY, and BASIS_PRECISION is the other half of that "
+            "either-or choice, so each job writes its swept cutoff and no basis precision."
+        ),
+        "kpoint_mp_grid": (
+            "A cutoff job writes no k-point keyword unless one is added with + Add Parameter, "
+            "so CASTEP chooses the sampling."
+        ),
+    },
+    "convergence_kpoint": {
+        "cut_off_energy": (
+            "The page's basis is the project default cutoff, the cutoff its grids sit "
+            "alongside, and the dialog shows it once the project has one. Without one, the "
+            "dialog offers Basis Precision, the other half of that either-or choice, and "
+            "+ Add Parameter adds a cutoff."
+        ),
+    },
+}
+
 
 def seed_xc_functional_default(
     default_params: dict[str, Any],
