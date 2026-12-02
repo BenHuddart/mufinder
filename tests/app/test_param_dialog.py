@@ -1657,9 +1657,30 @@ def test_neb_dialog_farm_hint_counts_the_farms_at_a_large_count(qapp) -> None:
     dialog.close()
 
 
+def test_neb_dialog_farm_hint_counts_the_farms_when_a_farm_takes_many_images(qapp) -> None:
+    dialog = _neb_dialog(num_farms=8, values={"tssearch_max_path_points": 7991})
+    assert dialog._farm_hint.text().startswith(
+        "7991 images over 8 farms → 999/999/999/999/999/999/999/998 per farm"
+    )
+
+    dialog.set_values({"tssearch_max_path_points": 8001})
+
+    assert dialog._farm_hint.text().startswith(
+        "8001 images over 8 farms → 1 farm with 1001 images, 7 with 1000 images (100% balance)."
+    )
+    dialog.close()
+
+
+def test_neb_dialog_farm_hint_counts_one_image_in_the_singular(qapp) -> None:
+    dialog = _neb_dialog(num_farms=2, values={"tssearch_max_path_points": 1})
+
+    assert dialog._farm_hint.text().startswith("1 image over 2 farms → 1/0 per farm")
+    dialog.close()
+
+
 @pytest.mark.parametrize(
     ("farms", "images"),
-    [(4, 11), (8, 9999), (12, 11), (999, 11), (999, 9999)],
+    [(4, 11), (8, 7991), (8, 100_000_001), (12, 11), (999, 11), (999, 9999)],
 )
 def test_neb_dialog_farm_hint_stays_within_the_table(qapp, farms, images) -> None:
     dialog = _neb_dialog(num_farms=farms, values={"tssearch_max_path_points": images})
@@ -1671,6 +1692,8 @@ def test_neb_dialog_farm_hint_stays_within_the_table(qapp, farms, images) -> Non
     hint_right = hint.mapTo(viewport, hint.rect().topRight()).x()
     assert hint_right < viewport.width()
     assert dialog._scroll_area.horizontalScrollBar().maximum() == 0
+    longest_word = max(hint.text().split(), key=hint.fontMetrics().horizontalAdvance)
+    assert hint.fontMetrics().horizontalAdvance(longest_word) <= hint.contentsRect().width()
     for button in dialog._rows["tssearch_force_tol"].cells[2:4]:
         assert button.mapTo(viewport, button.rect().topRight()).x() < viewport.width()
     dialog.close()
