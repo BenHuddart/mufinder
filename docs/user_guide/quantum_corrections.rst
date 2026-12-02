@@ -341,8 +341,8 @@ between rows are marked as mixed and are left untouched unless you edit them.
      - Everything. Changing a completed row's parameters asks first, and
        running it again replaces its result (see `Running the workflow`_).
    * - Anything else, for any selected row
-     - Nothing; the dialog opens read-only as ``Inspect Quantum Corrections
-       Parameters`` so the stored inputs stay traceable to the submitted job.
+     - Nothing; the dialog opens read-only as ``Inspect quantum corrections
+       parameters`` so the stored inputs stay traceable to the submitted job.
        One line says why: cancel an active job to edit it. A completed row
        whose job's input files are missing also opens read-only.
 

@@ -331,7 +331,7 @@ def test_configure_on_a_completed_row_opens_editable_and_unchanged_writes_nothin
     opened = _edit(window, candidate, monkeypatch, change=False)
 
     assert opened[-1]["read_only"] is False
-    assert opened[-1]["title"] == "Configure Hyperfine Coupling Parameters"
+    assert opened[-1]["title"] == "Configure hyperfine coupling parameters"
     assert confirmed_destructive_actions == []
     after = {
         str(path.relative_to(doc.project_root)): path.read_bytes()

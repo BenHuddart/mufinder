@@ -235,7 +235,7 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
     _ROW_NOUN = "K-Point Grid"
     _CONFIGURE_NOUN = "grid"
     _REMOVAL_NOUN = ("grid", "grids")
-    _DIALOG_SUBJECT = "K-Point Parameters"
+    _DIALOG_SUBJECT = "K-point parameters"
     _DIALOG_ROW_NOUN = "grids"
     _INVALID_PARAMETERS_PREFIX = "Grid"
     _NO_SELECTION_MESSAGE = ("No grids selected", "Select one or more k-point rows first.")

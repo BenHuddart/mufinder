@@ -1014,6 +1014,17 @@ The harness tests currently verify:
   subscripts excepted) contains ``(s)`` after a word, three dots or ``->``:
   counts go through ``mufinder.domain.text.plural``, the ellipsis is ``…`` and
   menu paths are written ``Setup > CASTEP`` (see :doc:`/ui_text`).
+- Every literal dialog title under ``src/mufinder/app`` (``setWindowTitle``;
+  ``QMessageBox`` and ``QFileDialog`` built or called statically;
+  ``QInputDialog`` and ``QColorDialog``; a controller's bound ``show_warning``,
+  ``show_info`` and ``confirm_choice``; a ``PlotFrame`` or configure request's
+  ``title``; and each app function or class that passes its ``title`` on to one
+  of these, directly or through an attribute it stores it in) is in sentence
+  case: no word after the first starts with a capital and a small letter, apart
+  from proper nouns and the page names :doc:`/ui_text` lists. A title held in a
+  variable or constant, or built by concatenation, is not read.
+  ``PINNED_TITLE_CASE_DIALOG_TITLES`` counts the places each title-case title is
+  set; a count may only fall.
 - The private methods that two or more workflow widget modules define match
   a pinned name-to-count table; a count may only fall and no new shared name
   may appear (see :doc:`/architecture`, Shared workflow infrastructure).

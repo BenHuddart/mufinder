@@ -230,7 +230,7 @@ class ContinueRelaxationDialog(ParameterDialog):
             advanced_names=initial_advanced,
             parent=parent,
         )
-        self.setWindowTitle("Continue Relaxation")
+        self.setWindowTitle("Continue relaxation")
 
         self._render_inputs = render_inputs
         self._old_inputs = old_inputs

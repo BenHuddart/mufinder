@@ -64,7 +64,7 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
     )
 
     _WORKFLOW_STAGE = "pristine_relaxation"
-    _DIALOG_SUBJECT = "Relaxation Parameters"
+    _DIALOG_SUBJECT = "relaxation parameters"
     _LOCKED_DIALOG_VALUES = {
         "task": "GEOMETRYOPTIMIZATION",
         "fix_all_cell": "Variable (set by row control)",

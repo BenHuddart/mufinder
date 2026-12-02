@@ -1215,7 +1215,7 @@ def test_energy_barriers_controller_configure_request_and_apply(tmp_path: Path) 
 
     assert request is not None
     assert request.keys == ("source-key",)
-    assert request.title == "Configure NEB Parameters"
+    assert request.title == "Configure NEB parameters"
     assert request.intro_text == "Included paths: 'siteA → siteB' · 2.5 Å"
     assert request.read_only is False
     assert request.num_farms == 2
@@ -1240,7 +1240,7 @@ def test_energy_barriers_controller_configure_request_and_apply(tmp_path: Path) 
     definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
     inspected = controller.configure_request(["source-key"])
     assert inspected is not None
-    assert (inspected.title, inspected.read_only) == ("Inspect NEB Parameters", True)
+    assert (inspected.title, inspected.read_only) == ("Inspect NEB parameters", True)
     assert controller.configure_request(["missing"]) is None
 
 
@@ -1276,7 +1276,7 @@ def test_energy_barriers_farm_count_edit_on_an_ended_row_takes_effect_on_the_rer
 
     request = controller.configure_request(["source-key"])
     assert request is not None
-    assert (request.title, request.read_only) == ("Configure NEB Parameters", False)
+    assert (request.title, request.read_only) == ("Configure NEB parameters", False)
 
     controller.apply_configuration(request.keys, configure_result(), {"num_farms": 4})
     controller.submit(["source-key"], target="local")

@@ -4211,7 +4211,7 @@ def test_main_window_configures_neb_paths_through_the_dialog(
     window._energy_barriers_controller.configure_paths(["path-1"])
 
     assert len(opened) == 1
-    assert opened[0]["title"] == "Configure NEB Parameters"
+    assert opened[0]["title"] == "Configure NEB parameters"
     assert opened[0]["intro_text"].startswith("Included paths: 'siteA → siteB' · ")
     assert opened[0]["read_only"] is False
     assert opened[0]["values"]["tssearch_max_path_points"] == 11

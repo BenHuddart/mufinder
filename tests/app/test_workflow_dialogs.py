@@ -194,7 +194,7 @@ def _row_request(
             basic_names=workflow_basic_parameter_names(),
         ),
         workflow_stage="pristine_relaxation",
-        subject="Relaxation Parameters",
+        subject="relaxation parameters",
         values=dict(next(iter(row_values.values()), {})) if values is None else values,
         row_values=row_values,
         row_advanced=row_advanced or {},
@@ -284,7 +284,7 @@ def test_run_row_parameter_dialog_merges_batch_edit_into_each_row(qapp, monkeypa
 
     assert result is not None
     (dialog,) = opened
-    assert dialog.windowTitle() == "Configure Relaxation Parameters"
+    assert dialog.windowTitle() == "Configure relaxation parameters"
     assert dialog.untouched_mixed_names() == {"max_scf_cycles"}
     assert len(sanitized) == 1 and result.values["sanitized"] is True
     # The differing parameter the user left alone stays per row; the edit applies to both.
@@ -338,7 +338,7 @@ def test_run_row_parameter_dialog_inspects_locked_rows_without_a_result(
 
     assert result is None
     (dialog,) = opened
-    assert dialog.windowTitle() == "Inspect Relaxation Parameters"
+    assert dialog.windowTitle() == "Inspect relaxation parameters"
     assert dialog._read_only is True
 
 

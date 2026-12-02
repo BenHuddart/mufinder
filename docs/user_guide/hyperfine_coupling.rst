@@ -177,8 +177,8 @@ of the CASTEP keywords the catalog allows for a ``MAGRES`` task. The defaults
 come from the source relaxation, with ``elec_energy_tol`` tightened to
 ``1e-9 eV``: the spin density at the muon is a small difference of two large
 densities and needs a well-converged ground state. The dialog is titled
-``Configure Hyperfine Coupling Parameters`` (``Inspect Hyperfine Coupling
-Parameters`` for a queued or running row, or a completed row whose input files
+``Configure hyperfine coupling parameters`` (``Inspect hyperfine coupling
+parameters`` for a queued or running row, or a completed row whose input files
 are missing).
 
 The workflow sets ``TASK``, ``MAGRES_TASK``, ``SPIN_POLARIZED`` (in either

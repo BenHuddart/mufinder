@@ -1200,7 +1200,7 @@ def test_quantum_controller_configure_request_opens_editable_ready_rows(tmp_path
 
     assert request is not None
     assert request.keys == tuple(candidates)
-    assert request.title == "Configure Quantum Corrections Parameters"
+    assert request.title == "Configure quantum corrections parameters"
     assert request.read_only is False
     assert request.locked_reason == ""
     assert request.num_farms == 1
@@ -1234,7 +1234,7 @@ def test_quantum_controller_configure_request_edits_a_defined_job(tmp_path: Path
 
     assert request is not None
     assert request.read_only is False
-    assert request.title == "Configure Quantum Corrections Parameters"
+    assert request.title == "Configure quantum corrections parameters"
     assert request.locked_reason == ""
 
 
@@ -1270,7 +1270,7 @@ def test_quantum_controller_farm_count_edit_on_an_ended_row_takes_effect_on_the_
     assert request is not None
     assert request.read_only is False
     assert request.locked_reason == ""
-    assert request.title == "Configure Quantum Corrections Parameters"
+    assert request.title == "Configure quantum corrections parameters"
 
     controller.apply_configuration(request.keys, configure_result(), {"num_farms": 3})
     controller.submit([key], target="local")
@@ -1356,7 +1356,7 @@ def test_quantum_controller_configure_opens_editable_on_a_completed_row(tmp_path
     assert request is not None
     assert request.read_only is False
     assert request.locked_reason == ""
-    assert request.title == "Configure Quantum Corrections Parameters"
+    assert request.title == "Configure quantum corrections parameters"
     assert controller.build_states()[keys[0]].status == "completed"
 
 
@@ -1776,7 +1776,7 @@ def test_quantum_controller_read_only_configure_gives_one_reason(
 
     assert request is not None
     assert request.read_only is True
-    assert request.title == "Inspect Quantum Corrections Parameters"
+    assert request.title == "Inspect quantum corrections parameters"
     assert expected in request.locked_reason
     assert "\n" not in request.locked_reason
     assert request.intro_text.endswith(request.locked_reason)
