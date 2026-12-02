@@ -23,7 +23,7 @@ from mufinder.app.workflow_parameters import (
     mixed_parameter_names,
     shared_parameter_values,
 )
-from mufinder.app.workflow_table_utils import row_display_name
+from mufinder.app.workflow_table_utils import blank_row_name
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.domain.text import plural
 from mufinder.science.energy_barriers import NebFarmDistribution, neb_farm_distribution
@@ -46,13 +46,16 @@ def included_rows_text(noun: str, names: Sequence[str], *, every: bool = False) 
     ``Included rows: 'relax_1', 'relax_2', 'relax_3' and 27 more``, with
     no-break spaces in ``and 27 more`` so the count never wraps apart. With
     ``every`` it names them all, for the line's tooltip and accessible name. With
-    no names there is no line (``""``). Every Configure or Inspect dialog opened
+    no names there is no line (``""``). Callers that know each row's table
+    position pre-resolve blank labels through ``row_display_name`` /
+    ``blank_row_name``; any blank entry passed directly falls back to its
+    1-based position in ``names``. Every Configure or Inspect dialog opened
     from a job table's rows starts with this line.
     """
 
     if not names:
         return ""
-    resolved = [row_display_name(name, index) for index, name in enumerate(names)]
+    resolved = [name if name.strip() else blank_row_name(index) for index, name in enumerate(names)]
     named = len(resolved) if every else INCLUDED_ROWS_NAMED
     shown = ", ".join(resolved[:named])
     hidden = len(resolved) - named

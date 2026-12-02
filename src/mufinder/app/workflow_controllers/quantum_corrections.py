@@ -85,7 +85,6 @@ from mufinder.services.job_paths import (
 )
 from mufinder.services.muon_sites_summary import (
     QUANTUM_CORRECTIONS_SCOPE,
-    downstream_site_scope,
     set_show_every_relaxed_site,
 )
 from mufinder.services.source_candidates import (
@@ -809,7 +808,11 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             )
             if job is not None:
                 _definition, key = self.definition_and_key_for_job(job)
-                title = (self.site_title(key) if key is not None else "") or job.label
+                title = (
+                    (self.site_title(key) if key is not None else "")
+                    or job.label.strip()
+                    or "Quantum phonon"
+                )
         return phonon_path, title
 
     def _analysis_site_context(
@@ -1385,6 +1388,21 @@ class QuantumCorrectionsController(CompletedRowEditsController):
 
     # --- view contract ---
 
+    def tracked_row_keys(
+        self,
+        definition: CalculationDefinition | None,
+        candidates: Sequence[QuantumSourceCandidate],
+    ) -> list[str]:
+        """Keep every site this workflow already tracks, including legacy single-point jobs."""
+
+        return [
+            candidate.key
+            for candidate in candidates
+            if self.phonon_job_for_key(definition, candidate.key) is not None
+            or self.legacy_singlepoint_job_for_key(definition, candidate.key) is not None
+            or workflow_row_configuration_exists(definition, candidate.key)
+        ]
+
     def refresh_view(self) -> None:
         """Rebuild the table: one row per listed site, with its result's columns.
 
@@ -1408,18 +1426,9 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         definition = self.active_definition()
         ranking = zpe_ranking(document, candidates)
         relative_energies = quantum_source_relative_energies(candidates)
-        # The pinned list keeps every row this workflow already tracks, so a
-        # configured or submitted site never drops out of the table.
-        tracked_keys = [
-            candidate.key
-            for candidate in candidates
-            if self.phonon_job_for_key(definition, candidate.key) is not None
-            or self.legacy_singlepoint_job_for_key(definition, candidate.key) is not None
-            or workflow_row_configuration_exists(definition, candidate.key)
-        ]
-        scope = downstream_site_scope(document, QUANTUM_CORRECTIONS_SCOPE, candidates)
+        scope, listed = self.listed_candidates_and_scope(candidates, definition)
         self._view.set_site_scope(show_every_site=scope.show_every_site, notice=scope.notice)
-        for candidate in scope.scoped_candidates(candidates, keep_keys=tracked_keys):
+        for candidate in listed:
             state = quantum_states.get(candidate.key)
             _params, _advanced, extras = workflow_row_configuration(definition, candidate.key)
             row = QuantumSourceRow(

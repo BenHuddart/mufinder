@@ -517,14 +517,15 @@ def blank_row_name(row: int) -> str:
 def row_display_name(label: str, row: int, *, quoted: bool = False) -> str:
     """Return ``label`` (in single quotes when ``quoted``), or ``row N`` when blank.
 
-    A user-chosen label goes in single quotes in dialogs and messages; the
-    ``row N`` placeholder is never quoted.
+    A label containing only whitespace counts as blank; non-blank labels keep
+    their exact spacing when quoted, while unquoted control names strip outer
+    whitespace. The ``row N`` placeholder is never quoted.
     """
 
     cleaned = label.strip()
     if not cleaned:
         return blank_row_name(row)
-    return f"'{cleaned}'" if quoted else cleaned
+    return f"'{label}'" if quoted else cleaned
 
 
 def name_row_control(

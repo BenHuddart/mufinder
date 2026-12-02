@@ -38,7 +38,7 @@ from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationDefinition, Job
 from mufinder.workflow.types import JobSpec
 from mufinder.domain.text import plural
-from mufinder.services.muon_sites_summary import downstream_site_scope
+from mufinder.services.muon_sites_summary import DownstreamSiteScope, downstream_site_scope
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
     charge_state_label_for_job,
@@ -51,6 +51,7 @@ from mufinder.app.workflow_config_codecs import (
     row_settings_payload,
     store_workflow_row_configuration,
     workflow_row_configuration,
+    workflow_row_configuration_exists,
 )
 from mufinder.app.workflow_controllers.base import (
     WorkflowControllerContext,
@@ -181,21 +182,61 @@ class CompletedRowEditsController(WorkflowJobController):
 
         raise NotImplementedError
 
+    def tracked_row_keys(
+        self,
+        definition: CalculationDefinition | None,
+        candidates: Sequence[QuantumSourceCandidate],
+    ) -> list[str]:
+        """Return keys of ``candidates`` that stay listed in pinned-sites mode."""
+
+        return [
+            candidate.key
+            for candidate in candidates
+            if self.row_job(definition, candidate.key) is not None
+            or workflow_row_configuration_exists(definition, candidate.key)
+        ]
+
+    def listed_candidates_and_scope(
+        self,
+        candidates: Sequence[QuantumSourceCandidate] | None = None,
+        definition: CalculationDefinition | None = None,
+    ) -> tuple[DownstreamSiteScope, list[QuantumSourceCandidate]]:
+        """Return the page's site scope and the candidates shown in its table, in table order."""
+
+        all_candidates = list(self.candidates()) if candidates is None else list(candidates)
+        active = self.active_definition() if definition is None else definition
+        scope = downstream_site_scope(self._context.document(), self.site_scope, all_candidates)
+        tracked = self.tracked_row_keys(active, all_candidates)
+        return scope, scope.scoped_candidates(all_candidates, keep_keys=tracked)
+
     def site_title(self, key: str) -> str:
         """Return how the row ``key`` names its site and charge state, ``""`` for no such row.
 
         The site's :meth:`~mufinder.services.muon_sites_summary.DownstreamSiteScope.site_name`
-        in :attr:`site_scope`.
+        in :attr:`site_scope`, or its 1-based table place (``row N``) when blank.
         """
 
         candidate = self.candidate_by_key(key)
         if candidate is None:
             return ""
-        ((_row_index, label, charge),) = self._sites_and_charges([candidate])
-        cleaned = label.strip()
-        if not cleaned:
-            return ""
-        return f"{cleaned}, {charge}" if charge else cleaned
+        ((row_index, label, charge),) = self._sites_and_charges([candidate])
+        name = workflow_table_utils.row_display_name(label, row_index)
+        return f"{name}, {charge}" if charge else name
+
+    def _single_site_phrase(self, key: str, *, capitalize: bool = False) -> str:
+        """Name one row for a confirmation or notice without exposing its internal key."""
+
+        candidate = self.candidate_by_key(key)
+        if candidate is None:
+            return "This site" if capitalize else "this site"
+        ((row_index, label, charge),) = self._sites_and_charges([candidate])
+        if label.strip():
+            titled = f"{label}, {charge}" if charge else label
+            return f"'{titled}'"
+        placeholder = workflow_table_utils.blank_row_name(row_index)
+        if capitalize:
+            placeholder = placeholder.capitalize()
+        return f"{placeholder} ({charge})" if charge else placeholder
 
     def site_names(self, candidates: Sequence[QuantumSourceCandidate]) -> list[str]:
         """Return how a list names each of ``candidates``' rows: its site, then its charge state.
@@ -203,7 +244,7 @@ class CompletedRowEditsController(WorkflowJobController):
         ``'siteA' (positive muon)``, as the Site and Charge columns give it, so one
         site's two charge states read apart; the site, a name the user can
         choose, is in single quotes, and a blank site name falls back to its
-        1-based place in the table (``row 2 (positive muon)``).
+        1-based place in the visible table (``row 2 (positive muon)``).
         """
 
         names: list[str] = []
@@ -215,11 +256,10 @@ class CompletedRowEditsController(WorkflowJobController):
     def _sites_and_charges(
         self, candidates: Sequence[QuantumSourceCandidate]
     ) -> list[tuple[int, str, str]]:
-        """Return each candidate's table index, site name in :attr:`site_scope` and charge-state label."""
+        """Return each candidate's visible table index, site name and charge-state label."""
 
-        all_candidates = self.candidates()
-        row_by_key = {candidate.key: index for index, candidate in enumerate(all_candidates)}
-        scope = downstream_site_scope(self._context.document(), self.site_scope, all_candidates)
+        scope, listed = self.listed_candidates_and_scope()
+        row_by_key = {candidate.key: index for index, candidate in enumerate(listed)}
         return [
             (
                 row_by_key.get(candidate.key, index),
@@ -355,7 +395,7 @@ class CompletedRowEditsController(WorkflowJobController):
 
         if len(keys) == 1:
             text = (
-                f"Change the parameters of '{self.site_title(keys[0]) or keys[0]}'? Running "
+                f"Change the parameters of {self._single_site_phrase(keys[0])}? Running "
                 f"the row again replaces its {self.result_noun}."
             )
         else:
@@ -576,7 +616,7 @@ class CompletedRowEditsController(WorkflowJobController):
         """Return the notice for a run whose rows have all completed with their parameters unchanged."""
 
         if len(keys) == 1:
-            subject = f"'{self.site_title(keys[0]) or keys[0]}' has"
+            subject = f"{self._single_site_phrase(keys[0], capitalize=True)} has"
             pronoun, owner = "it", "its"
         else:
             subject = f"These {len(keys)} sites have"

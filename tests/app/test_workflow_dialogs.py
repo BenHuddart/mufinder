@@ -255,6 +255,7 @@ def test_included_rows_text_names_every_row_when_asked() -> None:
         (["   "], "Included rows: row 1"),
         (["'a'", "", "'c'"], "Included rows: 'a', row 2, 'c'"),
         (["", "   "], "Included rows: row 1, row 2"),
+        (["' Site A '", ""], "Included rows: ' Site A ', row 2"),
     ],
 )
 def test_included_rows_text_names_blank_entries_as_row_number(names, expected) -> None:

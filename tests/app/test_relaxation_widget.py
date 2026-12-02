@@ -2523,42 +2523,42 @@ def test_relaxation_parameter_dialog_names_blank_row_alone_and_among_named(
         widget._add_row()
     widget._table.item(1, widget._LABEL_COLUMN).setText("")
     widget.show()
-
-    check_dialog_names_rows(
-        monkeypatch,
-        widget._table,
-        configure_column=widget._CONFIGURE_COLUMN,
-        batch_button=widget._batch_configure_button,
-        one="Included rows: row 2",
-        several="Included rows: 'relax_1', row 2, 'relax_3'",
-        rows=(1, 0, 2),
-    )
-    widget.close()
+    try:
+        check_dialog_names_rows(
+            monkeypatch,
+            widget._table,
+            configure_column=widget._CONFIGURE_COLUMN,
+            batch_button=widget._batch_configure_button,
+            one="Included rows: row 2",
+            several="Included rows: 'relax_1', row 2, 'relax_3'",
+            rows=(1, 0, 2),
+        )
+    finally:
+        widget.close()
 
 
 def test_refusing_a_duplicate_label_on_a_blank_row_says_its_label_stays_blank(
     qapp, monkeypatch
 ) -> None:
     widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    widget._table.item(1, widget._LABEL_COLUMN).setText("")
-    warnings: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        QMessageBox,
-        "warning",
-        lambda _parent, title, text: warnings.append((title, text)),
-    )
+    try:
+        widget._add_row()
+        widget._add_row()
+        widget._table.item(1, widget._LABEL_COLUMN).setText("")
+        warnings = record_warnings(monkeypatch)
 
-    widget._table.item(1, widget._LABEL_COLUMN).setText("relax_1")
+        widget._table.item(1, widget._LABEL_COLUMN).setText("relax_1")
+        QApplication.processEvents()
 
-    assert widget._label_at_row(1) == ""
-    assert warnings == [
-        (
-            "Duplicate label",
-            "Another row already has the job label 'relax_1'. Its label stays blank.",
-        )
-    ]
+        assert widget._label_at_row(1) == ""
+        assert warnings == [
+            (
+                "Duplicate label",
+                "Another row already has the job label 'relax_1'. Its label stays blank.",
+            )
+        ]
+    finally:
+        widget.close()
 
 
 def _expand_pristine_row(values: dict[str, object]) -> str:

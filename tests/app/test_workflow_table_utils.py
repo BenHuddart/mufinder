@@ -97,7 +97,8 @@ def test_blank_row_name_and_row_display_name_format_labels_and_blank_rows() -> N
     assert blank_row_name(2) == "row 3"
 
     assert row_display_name(" mu1 ", 1) == "mu1"
-    assert row_display_name(" mu1 ", 1, quoted=True) == "'mu1'"
+    assert row_display_name(" mu1 ", 1, quoted=True) == "' mu1 '"
+    assert row_display_name("mu1", 1, quoted=True) == "'mu1'"
     assert row_display_name("", 1) == "row 2"
     assert row_display_name("   ", 1, quoted=True) == "row 2"
 

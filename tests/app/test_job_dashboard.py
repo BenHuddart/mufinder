@@ -3114,3 +3114,40 @@ def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
     shown_names = [btn.accessibleName() for btn in cell.row_controls if not btn.isHidden()]
     assert shown_names == ["Cancel row 1"]
     window.close()
+
+
+def test_dashboard_blank_job_cancel_and_dismiss_confirmations_name_row_n(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = MainWindow()
+    try:
+        service = ProjectService()
+        doc = service.create_project(tmp_path / "blank_confirm.mufinder", "BlankConfirm")
+        first = _add_job(service, doc, label="First")
+        first.status = JobStatus.ACTIVE
+        first.activity = JobActivity.RUNNING
+        second = _add_job(service, doc, label="")
+        second.status = JobStatus.ACTIVE
+        second.activity = JobActivity.RUNNING
+        first.created_at = second.created_at + timedelta(seconds=10)
+        window._document = doc
+        window._refresh_jobs_table()
+
+        prompts: list[str] = []
+        monkeypatch.setattr(
+            workflow_table_utils,
+            "confirm_destructive",
+            lambda _parent, _title, text, *_args, **_kwargs: prompts.append(text) or False,
+        )
+
+        window._job_dashboard.run_menu_action("cancel", [second.id])
+        assert prompts == ["Cancel job row 2?"]
+
+        second.status = JobStatus.ENDED
+        second.end_reason = EndReason.UNKNOWN
+        window._refresh_jobs_table()
+
+        window._job_dashboard.run_menu_action("dismiss", [second.id])
+        assert prompts == ["Cancel job row 2?", "Dismiss job row 2 from the dashboard?"]
+    finally:
+        window.close()

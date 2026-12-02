@@ -70,6 +70,7 @@ from mufinder.app.workflow_table_utils import (
     KEYBOARD_MENU_ECHO,
     SelectionFeedback,
     asks_for_context_menu,
+    blank_row_name,
     name_row_control,
     partial_count_suffix,
     run_blocked_reason_for_rows,
@@ -1141,12 +1142,16 @@ class JobDashboard(QWidget):
         # here; on a multi-row selection the three-way prompt is the
         # confirmation.
         clicked_job = document.jobs.get(job_id)
-        clicked_label = clicked_job.label if clicked_job is not None else str(job_id)
+        clicked_label = clicked_job.label if clicked_job is not None else ""
+        clicked_row = self._row_for_job_id(job_id)
         single_confirmations = {
-            "cancel": lambda: self.confirm_cancel_and_dismiss([clicked_label], []),
+            "cancel": lambda: self.confirm_cancel_and_dismiss(
+                [clicked_label], [], cancel_rows=[clicked_row]
+            ),
             "dismiss": lambda: self.confirm_cancel_and_dismiss(
                 [],
                 [clicked_label],
+                dismiss_rows=[clicked_row],
                 unretrieved_note=unretrieved_output_note(
                     [clicked_job] if clicked_job is not None else []
                 ),
@@ -1306,16 +1311,28 @@ class JobDashboard(QWidget):
         if kind in {"cancel", "dismiss"} and document is not None:
             jobs = [job for job_id in job_ids if (job := document.jobs.get(job_id)) is not None]
             labels = [job.label for job in jobs]
+            rows = [self._row_for_job_id(job.id) for job in jobs]
             confirmed = (
-                self.confirm_cancel_and_dismiss(labels, [])
+                self.confirm_cancel_and_dismiss(labels, [], cancel_rows=rows)
                 if kind == "cancel"
                 else self.confirm_cancel_and_dismiss(
-                    [], labels, unretrieved_note=unretrieved_output_note(jobs)
+                    [],
+                    labels,
+                    dismiss_rows=rows,
+                    unretrieved_note=unretrieved_output_note(jobs),
                 )
             )
             if not confirmed:
                 return
         self.action_requested.emit(kind, list(job_ids))
+
+    def _row_for_job_id(self, job_id: UUID) -> int | None:
+        """Return the visible table row showing ``job_id``, or ``None``."""
+
+        for row in range(self.table.rowCount()):
+            if self.job_id_at_row(row) == job_id:
+                return row
+        return None
 
     def delete_selected(self) -> None:
         """Apply Delete/Backspace to the selected jobs.
@@ -1336,6 +1353,8 @@ class JobDashboard(QWidget):
         if not self.confirm_cancel_and_dismiss(
             [job.label for job in active_jobs],
             [job.label for job in dismissable_jobs],
+            cancel_rows=[self._row_for_job_id(job.id) for job in active_jobs],
+            dismiss_rows=[self._row_for_job_id(job.id) for job in dismissable_jobs],
             unretrieved_note=unretrieved_output_note(
                 dismissable_jobs, prompt_job_count=len(active_jobs) + len(dismissable_jobs)
             ),
@@ -1350,6 +1369,8 @@ class JobDashboard(QWidget):
         cancel_labels: Sequence[str],
         dismiss_labels: Sequence[str],
         *,
+        cancel_rows: Sequence[int | None] = (),
+        dismiss_rows: Sequence[int | None] = (),
         unretrieved_note: str = "",
     ) -> bool:
         """Ask once before cancelling and dismissing jobs; a lone job is named.
@@ -1363,20 +1384,29 @@ class JobDashboard(QWidget):
         def with_note(detail: str) -> str:
             return f"{detail}\n\n{unretrieved_note}" if unretrieved_note else detail
 
+        def single_job_phrase(label: str, row: int | None) -> str:
+            if label.strip():
+                return f"job '{label}'"
+            if row is not None:
+                return f"job {blank_row_name(row)}"
+            return "this job"
+
         if len(cancel_labels) + len(dismiss_labels) == 1:
             if cancel_labels:
+                row = cancel_rows[0] if cancel_rows else None
                 return workflow_table_utils.confirm_destructive(
                     parent,
                     "Cancel job",
-                    f"Cancel job '{cancel_labels[0]}'?",
+                    f"Cancel {single_job_phrase(cancel_labels[0], row)}?",
                     "",
                     "Cancel job",
                     workflow_table_utils.DONT_CANCEL_TEXT,
                 )
+            row = dismiss_rows[0] if dismiss_rows else None
             return workflow_table_utils.confirm_destructive(
                 parent,
                 "Dismiss job",
-                f"Dismiss job '{dismiss_labels[0]}' from the dashboard?",
+                f"Dismiss {single_job_phrase(dismiss_labels[0], row)} from the dashboard?",
                 with_note("The job stays in the project. Show it again with Show dismissed."),
                 "Dismiss job",
             )

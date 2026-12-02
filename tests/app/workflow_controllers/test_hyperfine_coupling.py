@@ -782,25 +782,59 @@ def test_configure_dialog_tells_a_site_s_two_charge_states_apart(tmp_path: Path)
     )
 
 
-def test_configure_dialog_names_a_blank_source_by_its_table_place(tmp_path: Path) -> None:
-    document, controller, _view, key, _output_root = _setup(tmp_path)
-    blank = add_relaxed_muon_site(document, label="", species=("Fe", "Fe", "H:mu"))
-    candidate = controller.candidate_by_key(str(blank.id))
+def test_configure_dialog_names_a_blank_source_by_its_visible_table_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document, controller, view, key, _output_root = _setup(tmp_path)
+    # Track only the blank site so pinned-site scoping hides 'siteA' and puts
+    # the blank site at visible row 1, even though it sits second in candidates().
+    blank = add_relaxed_muon_site(
+        document, label="", species=("Fe", "Fe", "H:mu"), total_energy=-99.0
+    )
+    blank_key = str(blank.id)
+    controller.materialize([blank_key])
+    candidate = controller.candidate_by_key(blank_key)
     assert candidate is not None
     candidate.site.label = ""
     candidate.job.label = ""
     candidate.structure.label = ""
+    controller.refresh_view()
 
-    ordered = controller.candidates()
-    blank_place = next(index for index, item in enumerate(ordered) if item.key == str(blank.id)) + 1
+    visible_keys = [row.key for row in view.sources[-1]]
+    assert visible_keys == [blank_key]
 
-    request = controller.configure_request([key, str(blank.id)])
+    request = controller.configure_request([blank_key])
 
     assert request is not None
-    assert request.intro_text.startswith(
+    assert request.intro_text.startswith("Included sources: row 1 (positive muon)\n")
+    assert controller.site_title(blank_key) == "row 1, positive muon"
+
+    title, body = controller._only_completed_notice([blank_key])
+    assert title == "Nothing to run"
+    assert body.startswith("Row 1 (positive muon) has completed.")
+    assert blank_key not in body
+
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive",
+        lambda _parent, _title, text, *_args, **_kwargs: prompts.append(text) or False,
+    )
+    assert controller._confirm_replacing_results([blank_key]) is False
+    assert prompts == [
+        "Change the parameters of row 1 (positive muon)? Running the row again replaces its "
+        "hyperfine result."
+    ]
+
+    # Showing every site puts both rows in the table; the blank site's dialog
+    # name matches its new visible row number.
+    controller.set_show_every_site(True)
+    visible_keys = [row.key for row in view.sources[-1]]
+    blank_place = visible_keys.index(blank_key) + 1
+    both = controller.configure_request([key, blank_key])
+    assert both is not None
+    assert both.intro_text.startswith(
         f"Included sources: 'siteA' (positive muon), row {blank_place} (positive muon)\n"
     )
-    assert controller.site_title(str(blank.id)) == ""
 
 
 def test_configure_dialog_for_many_sources_lists_them_all_in_its_tooltip(
