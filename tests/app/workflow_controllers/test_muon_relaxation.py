@@ -1912,6 +1912,43 @@ def test_form_config_reads_the_live_form_then_the_saved_one(tmp_path: Path) -> N
     assert no_project.form_config() is None
 
 
+def test_dashboard_sync_leaves_a_renamed_rows_job_off_the_row_that_took_its_old_label(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    rows = tuple(
+        MuonRelaxationRow(
+            site_id=uuid4(),
+            label=label,
+            initial_fractional_position=(0.1, 0.2, 0.3),
+            charge_state="positive_muon",
+        )
+        for label in ("renamed", "Site 1")
+    )
+    # The job ran as "Site 1"; that row was renamed, and a new row took the label.
+    job = _muon_job(service, document, "Site 1", "castep_positivemuon_relaxation")
+    set_job_state(job, JobStatus.ACTIVE)
+    definition = service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=rows)),
+        output_directory=document.project_root / "files" / "muon_relaxation",
+        job_ids_by_label={"positivemuon:renamed": str(job.id)},
+    )
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+
+    controller.sync_active_dashboard_jobs(definition)
+
+    assert definition.parameters["job_ids_by_label"] == {"positivemuon:renamed": str(job.id)}
+
+
 def test_dashboard_sync_binds_an_unmapped_row_to_its_latest_active_job(tmp_path: Path) -> None:
     from datetime import UTC, datetime
 

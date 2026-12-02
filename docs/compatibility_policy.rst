@@ -136,16 +136,19 @@ Compatibility ledger
        ``LabelledRowController.rename_row``
      - A data change, not a renamed field. Renaming a row moves its jobs to the
        new label: in every definition of the page that binds the old key to a
-       job (every source structure's on UEP; the charge-qualified key, or a
-       bare legacy key whose job fits the tab, on Muon) the binding and seed
-       name are stored under the new key and the configuration row takes the
-       new label; a row the definition still listed under the new label, with
-       no job, is dropped. Written in memory when the edit is accepted and to
-       disk by the next save, with the page's form. The jobs' labels and
-       folders are not changed. Projects saved before this keep a renamed
-       row's binding under its old label, and nothing rewrites it on loading,
-       since nothing records which row was renamed: that label stays held
-       (refused to a new or renamed row). An older build reads the rewritten definitions as any
+       job (every source structure's on UEP; on Muon the charge-qualified key,
+       or a bare legacy key whose job fits the tab, and a bare legacy key naming
+       the same job goes too) the binding and seed name are stored under the
+       new key and the configuration row takes the new label; a row the
+       definition still listed under the new label, with no job, is dropped.
+       Of two rows a saved form gives one label, a definition's binding moves
+       only when the renamed row alone has the settings its row ran with.
+       Written in memory when the edit is accepted and to disk by the next
+       save, with the page's form. The jobs' labels and folders are not
+       changed. Projects saved before this keep a renamed row's binding under
+       its old label, and nothing rewrites it on loading, since nothing records
+       which row was renamed: that label stays held (refused to a new or
+       renamed row). An older build reads the rewritten definitions as any
        other and shows the job on the renamed row.
      - Current project data, not deprecated.
    * - Bindings older builds copied between equivalent convergence sweeps

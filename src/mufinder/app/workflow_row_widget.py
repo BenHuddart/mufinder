@@ -159,11 +159,15 @@ class LabelledRowRemover(RowRemover, Protocol):
     def binds_job(self, key: str) -> bool:
         """Return whether a definition of the page still binds the row key ``key`` to a job."""
 
-    def rename_row(self, old_key: str, new_key: str) -> None:
-        """Move the jobs the row key ``old_key`` binds to ``new_key``: a row was renamed."""
+    def rename_row(self, old_key: str, new_key: str, row: Any, kept: Sequence[Any] = ()) -> None:
+        """Move the jobs of a renamed row from ``old_key`` to ``new_key``.
 
-    def matches_bound_job(self, key: str, row: Any) -> bool:
-        """Return whether the configuration row ``row`` has the settings ``key``'s job ran with."""
+        ``row`` is the row as a configuration row under its old label, and
+        ``kept`` the rows that keep that label (a repeat in a saved form).
+        """
+
+    def row_takes_jobs(self, key: str, row: Any, kept: Sequence[Any] = ()) -> bool:
+        """Return whether renaming ``row`` away from ``key`` would take jobs with it."""
 
 
 def confirm_removal_with_jobs(
@@ -793,11 +797,11 @@ class RowTableWidget(QWidget):
     def _label_held_by_a_job(self, label: str, *, table: QTableWidget) -> bool:
         """Return whether a definition of the page still binds ``label`` in ``table`` to a job.
 
-        No row need show that job: a renamed row whose job ended leaves its old
-        label bound. A row given the label would take the job's state, and its
-        removal the job, so a new or renamed row never takes it. The row
-        remover (:meth:`set_row_remover`) knows the bindings; without one,
-        no label is held.
+        No row need show that job: a project saved by an older build can keep
+        a renamed row's old label bound. A row given the label would take the
+        job's state, and its removal the job, so a new or renamed row never
+        takes it. The row remover (:meth:`set_row_remover`) knows the
+        bindings; without one, no label is held.
         """
 
         return (
@@ -1019,34 +1023,47 @@ class RowTableWidget(QWidget):
                 cache[id(table)] = rows_by_label
         return rows_by_label.get(label, [])
 
-    def _row_matches_bound_job(self, row: int, label: str, *, table: QTableWidget) -> bool:
-        """Return whether the row, labelled ``label``, has the settings ``label``'s job ran with."""
+    def _config_rows(self, rows: Sequence[int], label: str, *, table: QTableWidget) -> list[Any]:
+        """Return ``rows`` of ``table`` as configuration rows labelled ``label``."""
 
-        row_id = self._row_id_at(row, table=table)
-        if self._row_remover is None or row_id is None:
+        entries = tuple(
+            RowEntry(table, row, row_id, label)
+            for row in rows
+            if (row_id := self._row_id_at(row, table=table)) is not None
+        )
+        return list(self.config_for_rows(entries).rows) if entries else []
+
+    def _row_takes_jobs(self, row: int, label: str, *, table: QTableWidget) -> bool:
+        """Return whether renaming the row, labelled ``label``, would take jobs with it.
+
+        The other rows labelled ``label`` (a repeat in a saved form) keep their
+        label; the remover's ``row_takes_jobs`` says whose jobs go.
+        """
+
+        if self._row_remover is None or not label:
             return False
-        (config_row,) = self.config_for_rows((RowEntry(table, row, row_id, label),)).rows
-        return self._row_remover.matches_bound_job(
-            self._key_for_label(label, table=table), config_row
+        config_rows = self._config_rows([row], label, table=table)
+        others = [other for other in self._rows_labelled(label, table=table) if other != row]
+        return bool(config_rows) and self._row_remover.row_takes_jobs(
+            self._key_for_label(label, table=table),
+            config_rows[0],
+            self._config_rows(others, label, table=table),
         )
 
     def _repeat_may_be_renamed(self, row: int, *, table: QTableWidget) -> bool:
         """Return whether a locked row that repeats another row's label may still be renamed.
 
-        A saved form can hold two rows with one label, which share the job its
-        key binds. When another of them has the settings the job ran with
-        (``remover.matches_bound_job``), that row keeps the label and the job,
-        so this one may take another label although the job locks it.
+        A saved form can hold two rows with one label, which share the jobs its
+        key binds. When renaming this one would take none of them
+        (``remover.row_takes_jobs``: the other row has the settings they ran
+        with), it may take another label although a job locks it; the jobs
+        stay with the other row.
         """
 
         label = self._label_at_row(row, table=table)
-        if not label or self._row_remover is None:
+        if not label or not any(other != row for other in self._rows_labelled(label, table=table)):
             return False
-        return any(
-            self._row_matches_bound_job(other, label, table=table)
-            for other in self._rows_labelled(label, table=table)
-            if other != row
-        )
+        return self._row_remover is not None and not self._row_takes_jobs(row, label, table=table)
 
     def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
         if item.column() != self._LABEL_COLUMN:
@@ -1062,7 +1079,10 @@ class RowTableWidget(QWidget):
         Rows are told apart by label within a table (one table per charge state
         on Muon Relaxations), so a repeat is refused when it is typed, and so is
         a label an existing job still holds (:meth:`_label_held_by_a_job`): the
-        row keeps its label and a box says why. Returns whether the edit stands.
+        row keeps its label and a box says why. So is a blank label for a row
+        whose rename would take jobs, which a blank row could not keep. An edit
+        that stands takes the row's jobs to its new label
+        (:meth:`_move_jobs_with_row`). Returns whether the edit stands.
         """
 
         table = item.tableWidget()
@@ -1072,7 +1092,6 @@ class RowTableWidget(QWidget):
             return True
         row = item.row()
         old_label = str(accepted or "")
-        kept_elsewhere = any(other != row for other in self._rows_labelled(old_label, table=table))
         title, reason = "Duplicate label", None
         if label and any(
             self._label_at_row(other, table=table) == label
@@ -1082,8 +1101,8 @@ class RowTableWidget(QWidget):
             reason = f"Another row already has the job label '{label}'."
         elif self._label_held_by_a_job(label, table=table):
             reason = f"An existing job already has the job label '{label}'."
-        elif not label and not kept_elsewhere and self._label_held_by_a_job(old_label, table=table):
-            # A blank row has no key, so its job could follow it nowhere.
+        elif not label and self._row_takes_jobs(row, old_label, table=table):
+            # A blank row has no key, so its jobs could follow it nowhere.
             title, reason = "Invalid label", "Job labels must not be empty."
         if reason is not None:
             previous = table.blockSignals(True)
@@ -1116,24 +1135,21 @@ class RowTableWidget(QWidget):
         """Move the jobs ``old_label`` binds to ``new_label``: the renamed row keeps them.
 
         Through the remover's ``rename_row``, so the old label is free and the
-        row's removal takes its jobs. When another row still has ``old_label``
-        (a repeat in a saved form), the jobs stay with that label, unless only
-        the renamed row has the settings they ran with.
+        row's removal takes its jobs. Other rows that still have ``old_label``
+        (a repeat in a saved form) are passed along: a job whose settings one
+        of them has stays with the label.
         """
 
         remover = self._row_remover
-        if remover is None:
+        config_rows = self._config_rows([row], old_label, table=table)
+        if remover is None or not config_rows:
             return
         others = [other for other in self._rows_labelled(old_label, table=table) if other != row]
-        if others and not (
-            self._row_matches_bound_job(row, old_label, table=table)
-            and not any(
-                self._row_matches_bound_job(other, old_label, table=table) for other in others
-            )
-        ):
-            return
         remover.rename_row(
-            self._key_for_label(old_label, table=table), self._key_for_label(new_label, table=table)
+            self._key_for_label(old_label, table=table),
+            self._key_for_label(new_label, table=table),
+            config_rows[0],
+            self._config_rows(others, old_label, table=table),
         )
 
     def _focus_label_cell(self, item: QTableWidgetItem, *, activate: bool) -> None:

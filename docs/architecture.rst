@@ -1588,11 +1588,12 @@ definition), since a row given that key would take the job's state and its remov
 job; a renamed row takes its jobs to its new key through the remover's ``rename_row``
 (``LabelledRowController.rename_row``, which rebinds the key and relabels the row in
 every row definition that binds it, through
-``definition_mappings.rename_row_in_definition``), and a row with a job is not left
-blank; a loaded form may hold a repeat, and a removal of one of
+``definition_mappings.rename_row_in_definition``), and a row whose rename would take
+jobs is not left blank; a loaded form may hold a repeat, and a removal of one of
 its rows without the other, a read-only row counting as left, is refused, while a locked
-row of a repeat may be renamed when another row of its label has the settings its job ran
-with (the remover's ``matches_bound_job``), which keeps the label and the job), row lookup, the selection and the row menu, the delete
+row of a repeat may be renamed when renaming it would take none of the jobs (the
+remover's ``row_takes_jobs``: another row of its label has the settings they ran with,
+and keeps the label and the jobs)), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
 confirmation (with a row remover, ``set_row_remover``, the page's controller, the
 confirmation's count of jobs to cancel is the remover's ``cancelled_job_count``, and the
@@ -2666,17 +2667,23 @@ whose UEP rows list the active definition's stored searches. The Journal's
 ``UEP minima found`` entry stays: it is a provenance record, and a removal
 changes no provenance.
 
-A renamed row keeps its jobs. The row table hands the old and new keys to
-``LabelledRowController.rename_row``, which, in every row definition binding the
-old key to a job, moves the binding (and on Muon the seed name) to the new key
-and relabels the configuration row (``rename_row_in_definition``), then
-refreshes the page. Muon matches a bare legacy key as removal does, and moves
-it only when its job fits the new key's charge state (``binding_moves_to``).
-Each controller names its codec and row signature (``deserialize_config``,
-``serialize_config``, ``row_signature``) and its row keys (``config_row_key``,
-``label_for_key``). The jobs keep their labels and folders. When a saved form
-repeats the old label on another row, the jobs stay with that label unless only
-the renamed row has the settings they ran with (``matches_bound_job``).
+A renamed row keeps its jobs. The row table hands the old and new keys, the
+row (as a configuration row under its old label) and the rows that keep the old
+label to ``LabelledRowController.rename_row``, which, in every row definition
+binding the old key to a job, moves the binding (and on Muon the seed name, and
+a bare legacy key naming the same job) to the new key and relabels the
+configuration row (``rename_row_in_definition``), then refreshes the page. Muon
+matches a bare legacy key as removal does, and moves it only when its job fits
+the tab's charge state (``binding_fits``). Each controller names its codec and
+row signature (``deserialize_config``, ``serialize_config``, ``row_signature``)
+and its row keys (``config_row_key``, ``label_for_key``). The jobs keep their
+labels and folders. When a saved form repeats the old label on another row, each
+definition's job stays with that label unless only the renamed row has the
+settings that definition's row ran with (``row_takes_jobs`` asks the same
+question without renaming). The Muon dashboard fallback that binds an active job
+to a row by its job label (``sync_active_dashboard_jobs``) skips a job the
+definition binds to another row, so a row that takes a renamed row's old label
+does not take its job.
 
 ``remove_rows(labels)`` drops label-keyed rows from every definition.
 ``remove_labels_from_definition`` drops the matching configuration rows

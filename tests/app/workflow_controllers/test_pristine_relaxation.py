@@ -1271,6 +1271,93 @@ def test_pristine_controller_remove_rows_reports_deleted_definitions(tmp_path: P
     assert kept.parameters["job_ids_by_label"] == {"row_2": "2"}
 
 
+def _renaming_page(tmp_path: Path):
+    """Two definitions bind ``row_1``: one a job run unconstrained, one a job run with a fixed cell."""
+
+    from mufinder.app.relaxation_types import PristineRelaxationConfig, PristineRelaxationRow
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    jobs = {}
+    for fixed in (False, True):
+        job = _pristine_job(service, document, f"pristine_relax_row_1_{fixed}")
+        set_job_state(job, "failed")
+        jobs[fixed] = job
+        service.register_pristine_relaxation_definition(
+            document,
+            input_structure_id=host.id,
+            parameters=serialize_pristine_relaxation_config(
+                PristineRelaxationConfig(
+                    rows=(
+                        PristineRelaxationRow(label="row_1", fix_all_cell=fixed),
+                        PristineRelaxationRow(label="row_2"),
+                    )
+                )
+            ),
+            output_directory=document.project_root / "files" / "pristine_relaxation",
+            job_ids_by_label={"row_1": str(job.id)},
+        )
+    view = FakeRelaxationView()
+    controller = PristineRelaxationController(
+        make_context(document=document, project_service=service), view
+    )
+    rows = {fixed: PristineRelaxationRow(label="row_1", fix_all_cell=fixed) for fixed in jobs}
+    return controller, document, jobs, rows, view
+
+
+def _bound(document: ProjectDocument) -> list[tuple[dict, list[str]]]:
+    """Each definition's job mapping and row labels."""
+
+    return [
+        (
+            dict(definition.parameters["job_ids_by_label"]),
+            [row["label"] for row in definition.parameters["configuration"]["rows"]],
+        )
+        for definition in document.calculations.values()
+    ]
+
+
+def test_renaming_a_row_moves_its_jobs_in_every_definition(tmp_path: Path) -> None:
+    controller, document, jobs, rows, view = _renaming_page(tmp_path)
+    assert controller.row_takes_jobs("row_1", rows[False])
+
+    controller.rename_row("row_1", "renamed", rows[False])
+
+    assert _bound(document) == [
+        ({"renamed": str(jobs[False].id)}, ["renamed", "row_2"]),
+        ({"renamed": str(jobs[True].id)}, ["renamed", "row_2"]),
+    ]
+    assert not controller.binds_job("row_1")
+    # The page was refreshed with the moved jobs.
+    assert view.runtime_states
+
+
+def test_renaming_a_row_to_a_label_a_job_holds_or_a_blank_moves_nothing(tmp_path: Path) -> None:
+    controller, document, _jobs, rows, view = _renaming_page(tmp_path)
+    before = _bound(document)
+
+    controller.rename_row("row_1", "", rows[False])
+    controller.rename_row("row_2", "row_1", rows[False])
+
+    assert _bound(document) == before
+    assert view.runtime_states == []
+
+
+def test_renaming_one_row_of_a_saved_repeat_moves_only_the_jobs_it_ran(tmp_path: Path) -> None:
+    # The saved form repeats row_1: one row unconstrained, one with a fixed cell.
+    controller, document, jobs, rows, _view = _renaming_page(tmp_path)
+    assert controller.row_takes_jobs("row_1", rows[True], [rows[False]])
+    assert not controller.row_takes_jobs("row_1", rows[True], [rows[True]])
+
+    controller.rename_row("row_1", "renamed", rows[True], [rows[False]])
+
+    # Each job stays with the row that has its settings.
+    assert _bound(document) == [
+        ({"row_1": str(jobs[False].id)}, ["row_1", "row_2"]),
+        ({"renamed": str(jobs[True].id)}, ["renamed", "row_2"]),
+    ]
+
+
 def test_remove_rows_without_a_document_removes_nothing() -> None:
     controller = PristineRelaxationController(make_context(), FakeRelaxationView())
 

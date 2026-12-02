@@ -320,10 +320,10 @@ class StubRowRemover:
     ``alongside`` records each removal's ``rows_alongside``; the
     confirmation's cancellation count is ``cancelling(keys)`` of the keys whose
     every row goes (none by default). ``bound`` holds the row keys an existing
-    job holds (none by default); ``renamed`` records each ``rename_row`` as
-    ``(old key, new key)``, which moves the key in ``bound``. ``matches(key,
-    row)`` says whether a configuration row has its job's settings (never, by
-    default).
+    job holds (none by default). ``takes(key, row, kept)`` says whether
+    renaming a row away from ``key`` takes its jobs (by default, when ``key``
+    is bound); ``renamed`` records each ``rename_row`` as ``(old key, new key,
+    row, kept rows)``, and one that takes jobs moves the key in ``bound``.
     """
 
     def __init__(
@@ -331,26 +331,26 @@ class StubRowRemover:
         remove=lambda _keys: None,
         cancelling=lambda _keys: 0,
         bound=frozenset(),
-        matches=lambda _key, _row: False,
+        takes=None,
     ) -> None:
         self.remove = remove
         self.cancelling = cancelling
         self.bound = set(bound)
-        self.matches = matches
+        self.takes = takes
         self.alongside: list[int] = []
-        self.renamed: list[tuple[str, str]] = []
+        self.renamed: list[tuple] = []
 
     def binds_job(self, key: str) -> bool:
         return key in self.bound
 
-    def rename_row(self, old_key: str, new_key: str) -> None:
-        self.renamed.append((old_key, new_key))
-        if old_key in self.bound:
+    def row_takes_jobs(self, key: str, row, kept=()) -> bool:
+        return self.takes(key, row, list(kept)) if self.takes else key in self.bound
+
+    def rename_row(self, old_key: str, new_key: str, row, kept=()) -> None:
+        self.renamed.append((old_key, new_key, row, list(kept)))
+        if self.row_takes_jobs(old_key, row, kept):
             self.bound.discard(old_key)
             self.bound.add(new_key)
-
-    def matches_bound_job(self, key: str, row) -> bool:
-        return self.matches(key, row)
 
     def remove_keys(self, keys, rows_alongside: int = 0) -> None:
         self.alongside.append(rows_alongside)

@@ -440,18 +440,21 @@ def rename_row_in_definition(
     deserialize: Callable[[object], ConfigT | None],
     serialize: Callable[[ConfigT], dict[str, object]],
     row_key: Callable[[Any], str],
-    mapping_names: Iterable[str] = (LABEL_MAPPING,),
+    mapping_names: Sequence[str] = (LABEL_MAPPING,),
 ) -> None:
     """Move the row keyed ``old_key`` in ``definition`` to ``new_key``, with its jobs.
 
-    In each of ``mapping_names``, the first of ``mapping_keys`` it holds (the
-    row's bindings: ``old_key`` first, then on Muon Relaxations a bare legacy
-    key for it) is rebound under ``new_key``; a second stays where it is, so no
-    binding is lost. A configuration row whose ``row_key`` is
-    ``old_key`` takes the label ``new_label``. A row already keyed ``new_key``
-    is dropped first, so the definition never lists the key twice; the caller
-    renames only to a key no job holds, so that row has no job. The
-    configuration is rewritten only when a row changes.
+    ``mapping_keys`` are the row's bindings in the job mapping, the first of
+    ``mapping_names``: ``old_key``, and on Muon Relaxations a bare legacy key
+    for the row. The row's own binding (``old_key``'s, else the first of
+    ``mapping_keys`` the mapping holds) moves to ``new_key``, and so does every
+    other of ``mapping_keys`` that names the same job, which is an alias of it;
+    one that names another job stays where it is, so no binding is lost. The
+    other mappings (the seed names) follow the same keys. A configuration row
+    whose ``row_key`` is ``old_key`` takes the label ``new_label``. A row or a
+    binding already under ``new_key`` is dropped first, so the definition never
+    lists the key twice; the caller renames only to a key no job holds, so
+    neither has a job. The configuration is rewritten only when a row changes.
     """
 
     config: _RowConfig | None = deserialize(definition.parameters.get("configuration", {}))  # type: ignore[assignment]
@@ -463,15 +466,20 @@ def rename_row_in_definition(
         )
         definition.parameters["configuration"] = serialize(replace(config, rows=rows))  # type: ignore[type-var]
 
+    jobs = definition.parameters.get(mapping_names[0], {})
+    held = [key for key in mapping_keys if isinstance(jobs, dict) and key in jobs]
+    if not held:
+        return
+    own = old_key if old_key in held else held[0]
+    moving = [own, *(key for key in held if key != own and jobs[key] == jobs[own])]
     for mapping_name in mapping_names:
         mapping = definition.parameters.get(mapping_name, {})
         if not isinstance(mapping, dict):
             continue
-        held = [key for key in mapping_keys if key in mapping]
-        if held:
-            # A binding left under the new key names no job; the old key's own binding wins.
+        values = [mapping.pop(key) for key in moving if key in mapping]
+        if values:
             mapping.pop(new_key, None)
-            mapping[new_key] = mapping.pop(old_key if old_key in held else held[0])
+            mapping[new_key] = values[0]
 
 
 def remove_grid_keys_from_definition(

@@ -388,15 +388,14 @@ class MuonRelaxationController(LabelledRowController):
 
         return key.partition(":")[2] or key
 
-    def binding_moves_to(self, new_key: str, raw_job_id: object) -> bool:
-        """A renamed row's binding moves when its job fits ``new_key``'s charge state.
+    def binding_fits(self, key: str, raw_job_id: object) -> bool:
+        """Return whether ``raw_job_id`` names a job of ``key``'s charge state.
 
-        A bare legacy key matches a row in either tab; its job goes with the
-        renamed row only when it was run in that row's charge state
-        (:meth:`job_for_mapping_value`).
+        A bare legacy key matches a row in either tab; its job is the row's only
+        when it was run in that row's charge state (:meth:`job_for_mapping_value`).
         """
 
-        return self.job_for_mapping_value(new_key, str(raw_job_id)) is not None
+        return self.job_for_mapping_value(key, str(raw_job_id)) is not None
 
     def remove_labels_from_definition(
         self, definition: CalculationDefinition, labels: Collection[str]
@@ -439,7 +438,8 @@ class MuonRelaxationController(LabelledRowController):
         :func:`~mufinder.services.definition_mappings.relaxation_mapping_job_priority`
         and then the latest sent off, so a job running from the dashboard stays
         on its row. A removed row's job waiting for its cancellation is never
-        bound again.
+        bound again, nor is a job the definition binds to another row (a
+        renamed row's, whose old label another row may have taken).
         """
 
         document = self._context.document()
@@ -450,6 +450,9 @@ class MuonRelaxationController(LabelledRowController):
             return
 
         mapping = ensure_job_mapping(definition)
+        # A job another row binds is that row's, though its label names this one:
+        # a renamed row keeps its job, and its old label may go to another row.
+        bound = {str(raw_job_id) for raw_job_id in mapping.values()}
         for row in config.rows:
             key = muon_relaxation_row_key(row)
             existing = mapping.get(key)
@@ -466,6 +469,7 @@ class MuonRelaxationController(LabelledRowController):
                 and job.status == JobStatus.ACTIVE
                 # A removed row's job waiting for its cancel belongs to no row.
                 and not self._context.job_file_cleanup.awaits_removal(job.id)
+                and str(job.id) not in bound
             ]
             if not candidates:
                 continue
@@ -478,6 +482,7 @@ class MuonRelaxationController(LabelledRowController):
                 ),
             )
             mapping[key] = str(job.id)
+            bound.add(str(job.id))
 
     def definition_and_row_for_job(
         self, job: Job

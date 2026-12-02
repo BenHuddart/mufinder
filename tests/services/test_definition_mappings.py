@@ -648,6 +648,30 @@ def test_rename_moves_the_old_keys_own_binding_and_keeps_a_second(
     assert definition.parameters["configuration"] == _serialize(_Config(rows=(_Row("c"),)))
 
 
+def test_rename_moves_a_legacy_alias_of_the_same_job_with_its_seed(
+    document: ProjectDocument,
+) -> None:
+    # A legacy bare key and the qualified key name the same job: both are the row's.
+    definition = _definition(
+        document,
+        (_Row("a"),),
+        job_ids_by_label={"a": "1", "q:a": "1"},
+        job_seed_names_by_label={"a": "seed_a"},
+    )
+
+    _rename(
+        definition,
+        "q:a",
+        "q:c",
+        ["a", "q:a"],
+        row_key=lambda row: f"q:{row.label}",
+        mapping_names=("job_ids_by_label", "job_seed_names_by_label"),
+    )
+
+    assert definition.parameters["job_ids_by_label"] == {"q:c": "1"}
+    assert definition.parameters["job_seed_names_by_label"] == {"q:c": "seed_a"}
+
+
 def test_remove_definition_if_no_rows_keeps_definitions_it_cannot_read(
     document: ProjectDocument,
 ) -> None:
