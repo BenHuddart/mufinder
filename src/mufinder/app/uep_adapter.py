@@ -6,6 +6,7 @@ from mufinder.app.adapter_common import (
     AdapterExpansion,
     KpointAdjustment,
     claim_unique_name,
+    inherited_project_cutoff,
     kpoint_reference_lattice,
     prepare_row,
     require_row_label,
@@ -36,17 +37,23 @@ def expand_uep_jobs(
     if not config.rows:
         raise ValueError("At least one UEP source row must be configured.")
 
-    workflow_defaults = _template_from_values(
-        seed_workflow_defaults(
-            {
-                "task": "SINGLEPOINT",
-                "symmetry_generate": True,
-                "write_formatted_density": True,
-            },
-            project_xc_functional=project_xc_functional,
-            project_cutoff_energy=project_cutoff_energy,
+    page_defaults = {
+        "task": "SINGLEPOINT",
+        "symmetry_generate": True,
+        "write_formatted_density": True,
+    }
+    # With and without the project cutoff: a row that sets its own basis
+    # precision does not inherit the cutoff (inherited_project_cutoff).
+    defaults_by_cutoff = {
+        cutoff: _template_from_values(
+            seed_workflow_defaults(
+                page_defaults,
+                project_xc_functional=project_xc_functional,
+                project_cutoff_energy=cutoff,
+            )
         )
-    )
+        for cutoff in {project_cutoff_energy, None}
+    }
     reference_lattice = kpoint_reference_lattice(project_kpoint_reference_lattice, host_structure)
 
     seen_labels: set[str] = set()
@@ -55,6 +62,9 @@ def expand_uep_jobs(
     for row in config.rows:
         label = require_row_label(row.label, workflow="UEP source")
         claim_unique_name(label, seen_labels, workflow="UEP source")
+        workflow_defaults = defaults_by_cutoff[
+            inherited_project_cutoff(project_cutoff_energy, row.parameter_values)
+        ]
 
         prepared = prepare_row(
             label=label,

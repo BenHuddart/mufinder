@@ -9,7 +9,15 @@ import pytest
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QComboBox, QDialog, QLabel, QMessageBox, QPushButton, QToolButton
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+    QToolButton,
+)
 
 from mufinder.app import workflow_table_utils
 from mufinder.app import selection_snapshot as selection_snapshot_module
@@ -18,10 +26,10 @@ from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.uep_adapter import expand_uep_jobs
 from mufinder.app.uep_types import UepConfig, UepRunState, UepSourceRow
 from mufinder.app.uep_widget import UEPWidget
-from mufinder.castep_io import write_cell
+from mufinder.castep_io import write_cell, write_param
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
-from tests.support.job_tables import answer_parameter_dialogs
+from tests.support.job_tables import answer_parameter_dialogs, parameter_rows
 from tests.support.parameter_dialogs import check_dialog_names_rows, overlaps_at_the_shortest
 from tests.support.qt import click_button, record_warnings, select_table_rows
 from tests.support.row_configure import check_row_configure_targets
@@ -81,6 +89,165 @@ def test_uep_widget_programmatic_defaults_and_source_updates_do_not_emit_form_st
 
     widget.set_project_defaults(cutoff_energy=None, kpoint_grid=None)
     assert "xc_functional" not in widget._default_params
+
+
+def _run_and_render_params(
+    widget: UEPWidget, monkeypatch, *, project_cutoff: float | None = None
+) -> dict[str, list[str]]:
+    """Click Run Locally and return each row's ``.param`` basis lines, by label.
+
+    The project cutoff goes to the adapter, as the controller passes it.
+    """
+
+    warnings = record_warnings(monkeypatch)
+    configs: list[UepConfig] = []
+    widget.configure_requested.connect(configs.append)
+    widget._run_local_button.click()
+    widget.configure_requested.disconnect(configs.append)
+    assert warnings == []
+    assert len(configs) == 1
+    expansion = expand_uep_jobs(
+        host_structure=si_pair_host(),
+        config=configs[0],
+        project_cutoff_energy=project_cutoff,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+    keywords = ("BASIS_PRECISION", "CUT_OFF_ENERGY", "ELEC_ENERGY_TOL")
+    return {
+        str(job.provenance["label"]): [
+            line for line in write_param(job.param_file).splitlines() if line.startswith(keywords)
+        ]
+        for job in expansion.jobs
+    }
+
+
+def test_an_unconfigured_uep_row_writes_fine_and_the_scf_tolerance(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+
+    assert _run_and_render_params(widget, monkeypatch) == {
+        "source_01": ["BASIS_PRECISION : FINE", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
+
+
+def test_the_project_cutoff_replaces_fine_on_unconfigured_uep_rows_until_it_is_cleared(
+    qapp, monkeypatch
+) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+
+    widget.set_project_defaults(cutoff_energy=500.0, kpoint_grid=None)
+    assert _run_and_render_params(widget, monkeypatch, project_cutoff=500.0) == {
+        "source_01": ["CUT_OFF_ENERGY : 500 eV", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
+
+    widget.set_project_defaults(cutoff_energy=None, kpoint_grid=None)
+    assert _run_and_render_params(widget, monkeypatch) == {
+        "source_01": ["BASIS_PRECISION : FINE", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
+
+
+def test_a_uep_rows_own_cutoff_or_basis_precision_wins_over_the_page_default(
+    qapp, monkeypatch
+) -> None:
+    widget = UEPWidget()
+    widget.set_form_state(
+        {
+            "name_prefix": "uep",
+            "rows": [
+                {"label": "own_cutoff", "parameter_values": {"cut_off_energy": 450.0}},
+                {"label": "own_basis", "parameter_values": {"basis_precision": "PRECISE"}},
+            ],
+        }
+    )
+
+    # No project cutoff: the row's cutoff, not FINE as well.
+    assert _run_and_render_params(widget, monkeypatch) == {
+        "own_cutoff": ["CUT_OFF_ENERGY : 450 eV", "ELEC_ENERGY_TOL : 1e-06 eV"],
+        "own_basis": ["BASIS_PRECISION : PRECISE", "ELEC_ENERGY_TOL : 1e-06 eV"],
+    }
+
+    # A project cutoff: the row's own basis precision, not the cutoff as well.
+    widget.set_project_defaults(cutoff_energy=500.0, kpoint_grid=None)
+    assert _run_and_render_params(widget, monkeypatch, project_cutoff=500.0) == {
+        "own_cutoff": ["CUT_OFF_ENERGY : 450 eV", "ELEC_ENERGY_TOL : 1e-06 eV"],
+        "own_basis": ["BASIS_PRECISION : PRECISE", "ELEC_ENERGY_TOL : 1e-06 eV"],
+    }
+
+
+def test_a_uep_row_accepted_at_fine_takes_a_project_cutoff_adopted_later(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    # OK, with nothing changed, while the project has no cutoff.
+    monkeypatch.setattr(ParameterDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+    assert _run_and_render_params(widget, monkeypatch) == {
+        "source_01": ["BASIS_PRECISION : FINE", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
+
+    widget.set_project_defaults(cutoff_energy=600.0, kpoint_grid=None)
+
+    assert _run_and_render_params(widget, monkeypatch, project_cutoff=600.0) == {
+        "source_01": ["CUT_OFF_ENERGY : 600 eV", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
+
+
+def test_a_uep_row_that_chose_fine_over_the_project_cutoff_keeps_it(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    widget.set_project_defaults(cutoff_energy=600.0, kpoint_grid=None)
+
+    def _choose_fine(dialog: ParameterDialog) -> int:
+        # The Basis Precision radio is picked over the cutoff, left at FINE.
+        (radio,) = [
+            radio
+            for radio in dialog.findChildren(QRadioButton)
+            if radio.accessibleName() == "Basis Precision"
+        ]
+        radio.click()
+        return QDialog.DialogCode.Accepted
+
+    def _accept_unchanged(_dialog: ParameterDialog) -> int:
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _choose_fine)
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+    assert _run_and_render_params(widget, monkeypatch, project_cutoff=600.0) == {
+        "source_01": ["BASIS_PRECISION : FINE", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
+
+    # The choice outlives a cleared cutoff and an OK with nothing changed.
+    widget.set_project_defaults(cutoff_energy=None, kpoint_grid=None)
+    monkeypatch.setattr(ParameterDialog, "exec", _accept_unchanged)
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+    widget.set_project_defaults(cutoff_energy=700.0, kpoint_grid=None)
+    assert _run_and_render_params(widget, monkeypatch, project_cutoff=700.0) == {
+        "source_01": ["BASIS_PRECISION : FINE", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }
+
+
+def test_the_uep_dialog_shows_the_shared_rows_first_with_fine_chosen(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    seen: dict[str, object] = {}
+
+    def _look(dialog: ParameterDialog) -> None:
+        seen["shown"] = parameter_rows(dialog)
+        seen["values"] = dialog.collect_values()
+
+    answer_parameter_dialogs(monkeypatch, on_open=_look, accept=False)
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+    assert seen["shown"][:4] == [
+        "basis_precision",
+        "cut_off_energy",
+        "elec_energy_tol",
+        "kpoint_mp_grid",
+    ]
+    assert seen["values"]["basis_precision"] == "FINE"
+    assert seen["values"]["elec_energy_tol"] == ValueWithUnit(1e-6, "eV")
+    assert "cut_off_energy" not in seen["values"]
 
 
 def test_uep_widget_supercell_dropdown_lists_project_cells(qapp) -> None:

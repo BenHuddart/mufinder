@@ -16,6 +16,7 @@ from mufinder.app.workflow_parameters import (
     reorder_workflow_parameter_specs,
     restore_structured_value,
     sanitize_parameter_mapping,
+    seed_cutoff_energy_default,
     seed_xc_functional_default,
     shared_parameter_values,
     spec_is_blocked_by_locked,
@@ -195,6 +196,30 @@ def test_seed_xc_functional_default_prefers_project_then_schema_default() -> Non
 
     seed_xc_functional_default(defaults, None, schema_default=None)
     assert "xc_functional" not in defaults
+
+
+def test_seed_cutoff_energy_default_displaces_basis_precision_until_the_cutoff_goes() -> None:
+    from mufinder.castep_io.schema import get_keyword_spec
+
+    specs = {
+        name: get_keyword_spec("param", name) for name in ("cut_off_energy", "basis_precision")
+    }
+    page_defaults = {"basis_precision": "FINE", "elec_energy_tol": ValueWithUnit(1e-6, "eV")}
+    defaults: dict[str, object] = dict(page_defaults)
+
+    seed_cutoff_energy_default(defaults, 500.0, page_defaults=page_defaults, specs_by_name=specs)
+    assert defaults == {
+        "cut_off_energy": ValueWithUnit(500.0, "eV"),
+        "elec_energy_tol": ValueWithUnit(1e-6, "eV"),
+    }
+
+    seed_cutoff_energy_default(defaults, None, page_defaults=page_defaults, specs_by_name=specs)
+    assert defaults == page_defaults
+
+    # A page that starts with no basis precision gets none back.
+    bare: dict[str, object] = {"cut_off_energy": ValueWithUnit(500.0, "eV")}
+    seed_cutoff_energy_default(bare, None, page_defaults={}, specs_by_name=specs)
+    assert bare == {}
 
 
 # ---------------------------------------------------------------------------

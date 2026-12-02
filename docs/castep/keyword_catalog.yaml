@@ -546,7 +546,8 @@ keywords:
       category: electronic
       widget_hint: dropdown
       default_value: FINE
-      advanced_workflows: [convergence_cutoff, convergence_kpoint, muon_relaxation]
+      basic_workflows: [convergence_kpoint, pristine_relaxation, uep, muon_relaxation]
+      advanced_workflows: [convergence_cutoff, convergence_kpoint, muon_relaxation, uep]
 
   - name: CUT_OFF_ENERGY
     canonical_name: cut_off_energy
@@ -565,7 +566,7 @@ keywords:
       category: electronic
       widget_hint: unit_float
       default_value: 340.0
-      basic_workflows: [convergence_cutoff]
+      basic_workflows: [convergence_cutoff, uep]
       advanced_workflows: [convergence_kpoint, muon_relaxation, uep]
 
   - name: SPIN_POLARIZED
@@ -668,7 +669,7 @@ keywords:
       category: scf
       widget_hint: unit_float
       default_value: 1.0e-6
-      basic_workflows: [convergence_cutoff, convergence_kpoint, muon_relaxation]
+      basic_workflows: [convergence_cutoff, convergence_kpoint, uep, muon_relaxation]
 
   - name: NONSCF_EIGENVALUE_TOL
     canonical_name: nonscf_eigenvalue_tol

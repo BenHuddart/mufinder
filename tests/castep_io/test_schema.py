@@ -399,6 +399,31 @@ def test_starter_catalog_offers_spin_polarized_but_not_net_spin_in_every_workflo
     assert not spin_override.get("basic_workflows")
 
 
+@pytest.mark.parametrize("catalog", ["starter", "loaded"])
+def test_the_uep_page_shows_the_basis_pair_and_scf_tolerance_in_its_basic_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog: str
+) -> None:
+    from mufinder.castep_io.gui_metadata import keyword_visible_in_workflow
+
+    names = ("basis_precision", "cut_off_energy", "elec_energy_tol")
+    isolate_catalog_sources(monkeypatch)
+    if catalog == "loaded":
+        refresh_from_catalog(
+            tmp_path,
+            monkeypatch,
+            cell={},
+            param={name: catalog_entry("String") for name in names},
+        )
+    assert schema_module.keyword_catalog_status().is_starter == (catalog == "starter")
+
+    for name in names:
+        assert keyword_visible_in_workflow(
+            get_keyword_spec("param", name),
+            workflow_stage="uep",
+            include_advanced=False,
+        ), name
+
+
 # --- Keyword specs inferred from a CASTEP catalog ------------------------------
 
 

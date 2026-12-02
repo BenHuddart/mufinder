@@ -214,7 +214,9 @@ into workflow-layer ``expand_*`` calls. Their shared machinery lives in
 - The supercell adapters (pristine relaxation, muon relaxation, UEP) share one
   expansion prologue. :func:`~mufinder.app.adapter_common.seed_workflow_defaults`
   layers the project exchange-correlation functional and cut-off energy over
-  the workflow defaults, and
+  the workflow defaults (UEP seeds the cutoff per row through
+  :func:`~mufinder.app.adapter_common.inherited_project_cutoff`, so a row that
+  sets ``basis_precision`` does not also inherit the cutoff), and
   :func:`~mufinder.app.adapter_common.kpoint_reference_lattice` picks the
   lattice the project grid was converged on (the recorded reference, else the
   host cell). Per row, :func:`~mufinder.app.adapter_common.require_row_label`
@@ -602,7 +604,8 @@ defined by two of these modules, and a pinned count may only fall.
        ``geometry_relaxation_parameter_specs``, ``clone_spec_for_workflow``),
        the shared-row ordering, schema and project defaults
        (``workflow_default_params``, ``drop_default_conflicts``,
-       ``drop_explicit_conflicts``, ``seed_xc_functional_default``),
+       ``drop_explicit_conflicts``, ``seed_xc_functional_default``,
+       ``seed_cutoff_energy_default``),
        sanitising and restoring persisted parameter values
        (``sanitize_parameter_mapping``, ``restore_structured_value``), the
        values rows edited together share or differ on
@@ -2828,7 +2831,9 @@ method. Seeding a workflow widget's row defaults
 is a separate step: the widgets' ``set_project_defaults`` /
 ``set_xc_functional_default`` methods update the shared row defaults, using
 ``seed_xc_functional_default`` from ``mufinder.app.workflow_parameters`` for
-the functional. When adding a workflow that consumes project defaults, give
+the functional and, on the UEP and K-Point pages,
+``seed_cutoff_energy_default`` for the cutoff, which also gives rows their
+``basis_precision`` default back when the cutoff is cleared. When adding a workflow that consumes project defaults, give
 its widget a strip, add it to ``MainWindow._project_defaults_strips``, and pass
 ``project_xc_functional`` to its adapter alongside the cutoff and k-point
 defaults.
