@@ -672,6 +672,39 @@ def test_rename_moves_a_legacy_alias_of_the_same_job_with_its_seed(
     assert definition.parameters["job_seed_names_by_label"] == {"q:c": "seed_a"}
 
 
+def test_rename_drops_a_seed_left_under_the_new_key(document: ProjectDocument) -> None:
+    # Row a has no seed name; a row once named c left one behind.
+    definition = _definition(
+        document,
+        (_Row("a"),),
+        job_ids_by_label={"a": "1"},
+        job_seed_names_by_label={"c": "seed_c"},
+    )
+
+    _rename(
+        definition,
+        "a",
+        "c",
+        ["a"],
+        mapping_names=("job_ids_by_label", "job_seed_names_by_label"),
+    )
+
+    assert definition.parameters["job_ids_by_label"] == {"c": "1"}
+    assert definition.parameters["job_seed_names_by_label"] == {}
+
+
+def test_rename_relabels_only_the_row_relabels_accepts(document: ProjectDocument) -> None:
+    definition = _definition(
+        document, (_Row("a", "first"), _Row("a", "second")), job_ids_by_label={"a": "1"}
+    )
+
+    _rename(definition, "a", "c", ["a"], relabels=lambda row: row.signature == "second")
+
+    assert definition.parameters["configuration"] == _serialize(
+        _Config(rows=(_Row("a", "first"), _Row("c", "second")))
+    )
+
+
 def test_remove_definition_if_no_rows_keeps_definitions_it_cannot_read(
     document: ProjectDocument,
 ) -> None:

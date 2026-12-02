@@ -2672,7 +2672,11 @@ row (as a configuration row under its old label) and the rows that keep the old
 label to ``LabelledRowController.rename_row``, which, in every row definition
 binding the old key to a job, moves the binding (and on Muon the seed name, and
 a bare legacy key naming the same job) to the new key and relabels the
-configuration row (``rename_row_in_definition``), then refreshes the page. Muon
+configuration row (``rename_row_in_definition``; a row left under the new label
+with no job is dropped, and the definition's input sites follow its rows), then
+refreshes the page. Of a definition an older build saved with the key twice, the
+row with the renamed row's settings is relabelled, and with neither nothing
+moves there. Muon
 matches a bare legacy key as removal does, and moves it only when its job fits
 the tab's charge state (``binding_fits``). Each controller names its codec and
 row signature (``deserialize_config``, ``serialize_config``, ``row_signature``)
@@ -2681,9 +2685,9 @@ labels and folders. When a saved form repeats the old label on another row, each
 definition's job stays with that label unless only the renamed row has the
 settings that definition's row ran with (``row_takes_jobs`` asks the same
 question without renaming). The Muon dashboard fallback that binds an active job
-to a row by its job label (``sync_active_dashboard_jobs``) skips a job the
-definition binds to another row, so a row that takes a renamed row's old label
-does not take its job.
+to a row by its job label (``sync_active_dashboard_jobs``) skips a job any of the
+page's definitions binds to another row key, so a row that takes a renamed row's
+old label does not take its job.
 
 ``remove_rows(labels)`` drops label-keyed rows from every definition.
 ``remove_labels_from_definition`` drops the matching configuration rows

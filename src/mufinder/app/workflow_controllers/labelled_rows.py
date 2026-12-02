@@ -117,45 +117,47 @@ class LabelledRowController(WorkflowJobController):
 
     def _bindings_going_with(
         self, definition: CalculationDefinition, key: str, row: Any, kept: Sequence[Any]
-    ) -> list[str]:
+    ) -> tuple[list[str], Any | None]:
         """Return the bindings of row key ``key`` in ``definition`` that go with ``row``.
 
-        The mapping keys by which ``definition`` binds ``key`` to a job of that
-        key (:meth:`row_key_matcher`, :meth:`binding_fits`). When the rows
-        ``kept`` keep the label (a repeat in a saved form), the jobs go with
-        ``row`` only when it, and none of ``kept``, has the settings of the
-        definition's row for ``key`` (:attr:`row_signature`): the job's own
-        row keeps its job.
+        With them, the definition's row for ``key`` that goes too (``None``:
+        the first). The bindings are the mapping keys by which ``definition``
+        binds ``key`` to a job of that key (:meth:`row_key_matcher`,
+        :meth:`binding_fits`). The definition's row for ``key`` is its only one;
+        a definition an older build saved can list the key twice, and then it is
+        the one with ``row``'s settings (:attr:`row_signature`), or none goes.
+        When the rows ``kept`` keep the label (a repeat in a saved form), the
+        jobs go with ``row`` only when it, and none of ``kept``, has the
+        settings of the definition's row: the job's own row keeps its job.
         """
 
         mapping = definition.parameters.get(self.mapping_name, {})
         if not isinstance(mapping, dict):
-            return []
+            return [], None
         key_matches = self.row_key_matcher({key})
         keys = [
             mapping_key
             for mapping_key, raw_job_id in mapping.items()
             if key_matches(mapping_key) and self.binding_fits(key, raw_job_id)
         ]
-        if not keys or not kept:
-            return keys
+        if not keys:
+            return [], None
         config = self.deserialize_config(definition.parameters.get("configuration", {}))
-        stored = next(
-            (
-                stored
-                for stored in getattr(config, "rows", ())
-                if self.config_row_key(stored) == key
-            ),
-            None,
-        )
-        if stored is None:
-            return []
-        signature = self.row_signature(stored)
-        if self.row_signature(row) != signature or any(
-            self.row_signature(other) == signature for other in kept
-        ):
-            return []
-        return keys
+        stored = [
+            stored for stored in getattr(config, "rows", ()) if self.config_row_key(stored) == key
+        ]
+        signature = self.row_signature(row)
+        if len(stored) > 1:
+            stored = [other for other in stored if self.row_signature(other) == signature][:1]
+            if not stored:
+                return [], None
+        if not kept:
+            return keys, stored[0] if stored else None
+        if not stored or self.row_signature(stored[0]) != signature:
+            return [], None
+        if any(self.row_signature(other) == signature for other in kept):
+            return [], None
+        return keys, stored[0]
 
     def row_takes_jobs(self, key: str, row: Any, kept: Sequence[Any] = ()) -> bool:
         """Return whether renaming ``row``, keyed ``key``, would take jobs with it.
@@ -166,7 +168,7 @@ class LabelledRowController(WorkflowJobController):
         """
 
         return any(
-            self._bindings_going_with(definition, key, row, kept)
+            self._bindings_going_with(definition, key, row, kept)[0]
             for definition in self.row_definitions()
         )
 
@@ -178,10 +180,11 @@ class LabelledRowController(WorkflowJobController):
         Relaxations, by the charge-qualified key or a bare legacy one whose job
         fits the tab), the binding moves to ``new_key`` with its seed name, and
         the configuration row keyed ``old_key`` takes the new label
-        (:func:`~mufinder.services.definition_mappings.rename_row_in_definition`).
-        The old label is then free, and the renamed row shows the job and goes
-        with it when removed. The jobs, their labels and folders stay as they
-        are.
+        (:func:`~mufinder.services.definition_mappings.rename_row_in_definition`);
+        when that drops a row left under the new label, the definition's input
+        sites follow its rows (:meth:`configured_site_ids`). The old label is
+        then free, and the renamed row shows the job and goes with it when
+        removed. The jobs, their labels and folders stay as they are.
 
         ``row`` is the renamed row as a configuration row, under its old label,
         and ``kept`` the rows that still have that label: a saved form may
@@ -197,10 +200,10 @@ class LabelledRowController(WorkflowJobController):
             return
         moved = False
         for definition in self.row_definitions():
-            keys = self._bindings_going_with(definition, old_key, row, kept)
+            keys, stored = self._bindings_going_with(definition, old_key, row, kept)
             if not keys:
                 continue
-            rename_row_in_definition(
+            dropped = rename_row_in_definition(
                 definition,
                 old_key,
                 new_key,
@@ -209,8 +212,13 @@ class LabelledRowController(WorkflowJobController):
                 deserialize=self.deserialize_config,
                 serialize=self.serialize_config,
                 row_key=self.config_row_key,
+                relabels=None if stored is None else (lambda candidate: candidate == stored),
                 mapping_names=self.row_mapping_names,
             )
+            if dropped:
+                definition.input_site_ids = self.configured_site_ids(
+                    definition.parameters.get("configuration", {})
+                )
             moved = True
         if moved:
             self.refresh_view()

@@ -1358,6 +1358,44 @@ def test_renaming_one_row_of_a_saved_repeat_moves_only_the_jobs_it_ran(tmp_path:
     ]
 
 
+def test_a_definition_that_lists_a_label_twice_relabels_only_the_renamed_rows_settings(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import PristineRelaxationConfig, PristineRelaxationRow
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    job = _pristine_job(service, document, "pristine_relax_row_1")
+    set_job_state(job, "failed")
+    rows = {
+        fixed: PristineRelaxationRow(label="row_1", fix_all_cell=fixed) for fixed in (False, True)
+    }
+    definition = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(rows=(rows[False], rows[True]))
+        ),
+        output_directory=document.project_root / "files" / "pristine_relaxation",
+        job_ids_by_label={"row_1": str(job.id)},
+    )
+    controller = PristineRelaxationController(
+        make_context(document=document, project_service=service), FakeRelaxationView()
+    )
+    unlisted = PristineRelaxationRow(
+        label="row_1", supercell_matrix=((2, 0, 0), (0, 1, 0), (0, 0, 1))
+    )
+    assert not controller.row_takes_jobs("row_1", unlisted)
+
+    controller.rename_row("row_1", "renamed", rows[True])
+
+    assert [
+        (row["label"], row["fix_all_cell"])
+        for row in definition.parameters["configuration"]["rows"]
+    ] == [("row_1", False), ("renamed", True)]
+    assert definition.parameters["job_ids_by_label"] == {"renamed": str(job.id)}
+
+
 def test_remove_rows_without_a_document_removes_nothing() -> None:
     controller = PristineRelaxationController(make_context(), FakeRelaxationView())
 

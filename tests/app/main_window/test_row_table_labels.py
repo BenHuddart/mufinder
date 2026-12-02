@@ -36,6 +36,7 @@ from tests.support.job_tables import (
     remove,
 )
 from tests.support.jobs import set_job_state
+from tests.support.submission_snapshot import reopen_saved
 from tests.support.qt import (
     answer_next_message_box,
     pump_until,
@@ -93,11 +94,10 @@ def _definition_keys(scene: Scene) -> set[str]:
 
 def _reopen(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
     window = scene.window
-    window._project_service.save_project(window._document)
     # Opening records the project in Open Recent and the remembered folder.
     monkeypatch.setattr(window._recent_projects, "record", lambda _path: None)
     monkeypatch.setattr(window._file_dialogs, "remember", lambda *_args: None)
-    assert window.open_project(scene.document.project_root)
+    reopen_saved(window, window._document)
     put_table_on_show(window, scene.entry)
 
 
