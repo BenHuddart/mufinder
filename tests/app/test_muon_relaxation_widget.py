@@ -1508,3 +1508,45 @@ def test_the_scope_question_names_the_cancel_only_for_the_choice_that_makes_it(
     # The row alone goes, with no further question; the queued row stays.
     assert confirmed_destructive_actions == []
     assert removed == [["positivemuon:Staged Site"]]
+
+
+def test_the_scope_question_counts_no_cancel_for_an_imported_row_the_removal_leaves(
+    qapp,
+) -> None:
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": label,
+                    "fractional_position": [x, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                    "imported": imported,
+                }
+                for x, label, imported in (
+                    (0.1, "Imported Site", True),
+                    (0.4, "Staged Site", False),
+                )
+            ]
+        }
+    )
+    imported_key = "positivemuon:Imported Site"
+    removed: list[list[str]] = []
+    widget.set_row_remover(
+        StubRowRemover(
+            lambda keys: removed.append(list(keys)),
+            cancelling=lambda keys: int(imported_key in keys),
+        )
+    )
+    open_and_take_focus(widget)
+    select_table_rows(widget._table, (0, 1))
+    seen = answer_next_message_box()
+
+    QTest.mouseClick(widget._table.cellWidget(1, widget._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
+    pump_until(lambda: "informative" in seen)
+
+    # An imported row is removed another way, so no choice cancels its job.
+    assert seen["text"] == "Remove all 2 selected rows?"
+    assert seen["informative"] == ""
+    assert removed == []

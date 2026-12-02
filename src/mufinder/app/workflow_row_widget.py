@@ -1140,12 +1140,14 @@ class RowTableWidget(QWidget):
     def _removal_consequence(self, row_ids: Sequence[int]) -> str:
         """Say how many queued or running jobs removing ``row_ids`` cancels, for the scope question.
 
-        Nothing for a removal that would be refused (it splits a repeated label).
+        Nothing for a removal that would be refused (it splits a repeated label),
+        and nothing for a read-only row, which the removal leaves.
         """
 
         if self._splits_a_repeated_label(row_ids, warn=False):
             return ""
-        return cancelled_jobs_text(self._cancelled_job_count(row_ids))
+        going = [row_id for row_id in row_ids if not self._row_is_read_only(row_id)]
+        return cancelled_jobs_text(self._cancelled_job_count(going))
 
     def _cancelled_job_count(self, row_ids: Sequence[int]) -> int:
         """Return how many queued or running jobs removing ``row_ids`` cancels.
@@ -1188,13 +1190,17 @@ class RowTableWidget(QWidget):
     def _first_row_per_key(self, row_ids: Sequence[int]) -> dict[str, int]:
         """Return each labelled key of ``row_ids``, with the first of them that has it."""
 
+        # One pass over the tables, not one per row: the scope question asks this
+        # of every selected row before it opens.
+        locations: dict[int, RowEntry] = {}
+        for entry in self._row_entries():
+            locations.setdefault(entry.row_id, entry)
         first_by_key: dict[str, int] = {}
         for row_id in row_ids:
-            location = self._row_location_for_id(row_id)
+            location = locations.get(int(row_id))
             if location is None:
                 continue
-            table, row = location
-            key = self._labelled_key_at_row(row, table=table)
+            key = self._labelled_key_at_row(location.row, table=location.table)
             if key is not None:
                 first_by_key.setdefault(key, row_id)
         return first_by_key
