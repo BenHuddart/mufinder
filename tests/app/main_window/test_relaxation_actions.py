@@ -1122,7 +1122,7 @@ def test_a_removed_pristine_row_stays_gone_after_reopening_without_saving(
     assert job.id not in reopened.jobs
 
 
-def test_a_pristine_removal_whose_save_fails_says_so_after_the_removal(
+def test_a_pristine_removal_whose_save_fails_says_so_in_its_status(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = main_window
@@ -1145,7 +1145,7 @@ def test_a_pristine_removal_whose_save_fails_says_so_after_the_removal(
     assert "row_2" not in definition.parameters["job_ids_by_label"]
     assert (
         window.statusBar().currentMessage()
-        == "Removed 1 relaxation; deleted 1 folder; autosave failed"
+        == "Removed 1 relaxation; autosave failed; deleted 1 folder"
     )
 
 

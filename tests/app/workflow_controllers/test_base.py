@@ -1149,12 +1149,12 @@ class _SavingRemovalController(_RemovalController):
 @pytest.mark.parametrize(
     ("saved", "shown"),
     [
-        (False, ["Removed 1 point", "Removed 1 point; deleted 1 folder; autosave failed"]),
+        (False, ["Removed 1 point; autosave failed"]),
         (None, ["Removed 1 point"]),
     ],
     ids=["save-fails", "save-works"],
 )
-def test_a_removal_whose_save_fails_says_so_after_its_status(
+def test_a_removal_whose_save_fails_says_so_in_its_status(
     tmp_path: Path, saved: bool | None, shown: list[str]
 ) -> None:
     page, _window, _document, _root, jobs = _removal_page(tmp_path, "a", "b")
@@ -1171,7 +1171,7 @@ def test_a_removal_whose_save_fails_says_so_after_its_status(
 
     page.remove_keys(["a"])
 
-    # The status bar shows the last message: it says the save failed, with the removal's counts.
+    # The removal's status replaces the save's failure message, so it says the save failed.
     assert messages == shown
     assert page.rows == ["b"]
 

@@ -421,7 +421,7 @@ def test_muon_relaxation_row_removal_autosaves_persisted_staged_site_revert(
     window.close()
 
 
-def test_a_muon_removal_whose_save_fails_says_so_after_the_removal(
+def test_a_muon_removal_whose_save_fails_says_so_in_its_status(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = main_window
