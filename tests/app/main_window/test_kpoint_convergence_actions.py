@@ -19,8 +19,7 @@ from mufinder.services.convergence_defaults import (
 )
 from mufinder.services.project_service import ProjectService
 from tests.support.convergence_sweeps import run_row, sweep_page
-from tests.support.main_window import select_route
-from tests.support.structures import host_structure
+from tests.support.main_window import project_with_host, select_route
 
 
 def test_kpoint_convergence_configured_registers_snapshot(main_window, tmp_path: Path) -> None:
@@ -487,11 +486,7 @@ def _saved_kpoint_project(
     were never configured.
     """
 
-    service = ProjectService()
-    doc = service.create_project(tmp_path / f"{name}.mufinder", name)
-    host = host_structure(species=("Si",), positions=((0.0, 0.0, 0.0),))
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
+    service, doc, host = project_with_host(tmp_path, name)
     if cutoff is not None:
         service.set_recommended_cutoff(doc, cutoff, method="manual", cell_id=str(host.id))
     doc.ui_state["kpoint_convergence_form"] = {
@@ -568,12 +563,20 @@ _ROW_AT_500_EV = {**_ROW_DEFAULTS, "cut_off_energy": {"value": 500.0, "unit": "e
 
 
 def _open_after(window, tmp_path: Path, previous: str) -> None:
-    """Open, in ``window``, the project ``previous`` names first ("fresh" opens none)."""
+    """Open, in ``window``, the project ``previous`` names ("fresh" opens none).
 
-    if previous == "no cutoff":
-        assert window.open_project(_saved_kpoint_project(tmp_path, "PreviousNoCutoff"))
-    elif previous == "500 eV":
-        assert window.open_project(_saved_kpoint_project(tmp_path, "Previous500", cutoff=500.0))
+    It is saved under ``tmp_path`` the first time and opened from there after.
+    """
+
+    if previous == "fresh":
+        return
+    name, cutoff = {"no cutoff": ("PreviousNoCutoff", None), "500 eV": ("Previous500", 500.0)}[
+        previous
+    ]
+    saved = tmp_path / f"{name}.mufinder"
+    if not saved.exists():
+        saved = _saved_kpoint_project(tmp_path, name, cutoff=cutoff)
+    assert window.open_project(saved)
 
 
 _PREVIOUS = ("fresh", "no cutoff", "500 eV")
@@ -664,11 +667,7 @@ def test_kpoint_rows_a_sweep_saved_without_rows_recovers_follow_the_defaults(
     a grid whose parameters equal the opened project's defaults uses the defaults,
     after a save and a reopen too."""
 
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "FromDefinition.mufinder", "FromDefinition")
-    host = host_structure(species=("Si",), positions=((0.0, 0.0, 0.0),))
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
+    service, doc, host = project_with_host(tmp_path, "FromDefinition")
     if cutoff is not None:
         service.set_recommended_cutoff(doc, cutoff, method="manual", cell_id=str(host.id))
     definition = service.register_convergence_kpoint_definition(
@@ -690,17 +689,49 @@ def test_kpoint_rows_a_sweep_saved_without_rows_recovers_follow_the_defaults(
     _open_after(window, tmp_path, previous)
     assert window.open_project(doc.project_root)
     strip = window._kpoint_convergence_view.project_defaults_strip
-    # As when a cutoff is typed into the page's Project Defaults.
+    # As when a cutoff is typed into the page's Project Defaults, which saves
+    # the project with the page's rows.
     strip.cutoff_energy_change_requested.emit(new_cutoff)
     first = _run_grid(window, (2, 2, 2), monkeypatch)
-    # The rows as the page saved them, reopened.
     strip.cutoff_energy_change_requested.emit(cutoff)
-    window._project_service.save_project(window._document)
+    # The rows as the page saved them, reopened; a third cutoff, so a row
+    # pinned to a cutoff it saw before cannot pass.
     _open_after(window, tmp_path, previous)
     assert window.open_project(doc.project_root)
-    strip.cutoff_energy_change_requested.emit(new_cutoff)
+    strip.cutoff_energy_change_requested.emit(new_cutoff + 100.0)
     reopened = _run_grid(window, (3, 3, 3), monkeypatch)
 
-    for param in (first, reopened):
-        assert f"CUT_OFF_ENERGY : {new_cutoff:g} eV" in param
-        assert "BASIS_PRECISION" not in param
+    assert f"CUT_OFF_ENERGY : {new_cutoff:g} eV" in first
+    assert f"CUT_OFF_ENERGY : {new_cutoff + 100.0:g} eV" in reopened
+    assert "BASIS_PRECISION" not in first + reopened
+
+
+@pytest.mark.parametrize("previous", _PREVIOUS)
+def test_a_kpoint_row_configured_to_equal_its_projects_defaults_stays_configured(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previous: str
+) -> None:
+    """A row configured at 500 eV in a project whose default cutoff is also 500 eV
+    (set after the row was configured) keeps 500 eV when the default changes."""
+
+    window = main_window
+    _open_after(window, tmp_path, previous)
+    assert window.open_project(
+        _saved_kpoint_project(
+            tmp_path,
+            "ConfiguredAsDefault",
+            cutoff=500.0,
+            grids=((2, 2, 2), (3, 3, 3)),
+            configured={(2, 2, 2): _ROW_AT_500_EV},
+        )
+    )
+    # As when the cutoff is changed on the page's Project Defaults strip.
+    window._kpoint_convergence_view.project_defaults_strip.cutoff_energy_change_requested.emit(
+        600.0
+    )
+
+    configured = _run_grid(window, (2, 2, 2), monkeypatch)
+    unconfigured = _run_grid(window, (3, 3, 3), monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 500 eV" in configured
+    assert "CUT_OFF_ENERGY : 600 eV" in unconfigured
+    assert "BASIS_PRECISION" not in configured + unconfigured

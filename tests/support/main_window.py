@@ -38,6 +38,22 @@ def empty_project(tmp_path: Path, name: str = "Alpha") -> Path:
     return ProjectService().create_project(tmp_path / f"{name}.mufinder", name).project_root
 
 
+def project_with_host(
+    tmp_path: Path, name: str
+) -> tuple[ProjectService, ProjectDocument, Structure]:
+    """Create ``<name>.mufinder`` under ``tmp_path`` with a one-atom Si host, not opened.
+
+    The caller adds what its test needs and saves it, for ``MainWindow.open_project``.
+    """
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / f"{name}.mufinder", name)
+    host = host_structure(species=("Si",), positions=((0.0, 0.0, 0.0),))
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    return service, document, host
+
+
 def answer_new_project(
     monkeypatch: pytest.MonkeyPatch,
     name: str,

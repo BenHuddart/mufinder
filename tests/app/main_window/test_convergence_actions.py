@@ -27,7 +27,7 @@ from mufinder.services.project_service import (
 )
 from tests.support.controllers import accept_submission
 from tests.support.convergence_sweeps import run_row, sweep_page
-from tests.support.main_window import open_project_with_host, select_route
+from tests.support.main_window import open_project_with_host, project_with_host, select_route
 from tests.support.structures import host_structure
 
 
@@ -2173,11 +2173,7 @@ def _saved_cutoff_project(
     or with ``legacy`` as an older build stored them (``shared_params``).
     """
 
-    service = ProjectService()
-    doc = service.create_project(tmp_path / f"{name}.mufinder", name)
-    host = host_structure(species=("Si",), positions=((0.0, 0.0, 0.0),))
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
+    service, doc, host = project_with_host(tmp_path, name)
     if xc_functional is not None:
         service.set_recommended_xc_functional(doc, xc_functional)
     form: dict[str, object] = {"name_prefix": "Sweep 1", "cutoff_energies": [300.0]}
