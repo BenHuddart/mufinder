@@ -259,7 +259,21 @@ def test_expand_quantum_phonon_jobs_ignores_num_farms_in_template_layers(
         )
     )
     jobs = expand_quantum_phonon_jobs(
-        jobs=(QuantumPhononJobConfig(source=_source(), num_farms=num_farms),),
+        jobs=(
+            QuantumPhononJobConfig(
+                source=QuantumPhononSource(
+                    label="site1",
+                    structure=structure_to_spec(_relaxed_muon_structure()),
+                    source_site_id=_SITE_ID,
+                    source_relaxation_run_id=_RUN_ID,
+                    source_relaxation_job_id=_JOB_ID,
+                    charge_state="positive_muon",
+                    total_energy_eV=-10.0,
+                    provenance={"num_farms": 7},
+                ),
+                num_farms=num_farms,
+            ),
+        ),
         name_prefix="quantum_phonon",
         **{layer_name: layer},
     )

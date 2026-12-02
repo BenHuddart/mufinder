@@ -228,6 +228,7 @@ def expand_quantum_phonon_jobs(
         )
         provenance["charge_state"] = config.source.charge_state
         provenance.update(config.source.provenance)
+        provenance["num_farms"] = max(1, int(config.num_farms))
 
         resolved.append(
             resolve_job(

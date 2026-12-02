@@ -722,10 +722,12 @@ def test_farm_dialogs_block_stray_num_farms_keyword_row(
         num_farms=3,
         values={"num_farms": 7},
         advanced_names=advanced_names,
+        mixed_names=("num_farms",),
     )
     try:
         assert "num_farms" not in dialog.collect_values()
         assert "num_farms" not in dialog.advanced_names()
+        assert "num_farms" not in dialog.untouched_mixed_names()
         assert dialog.num_farms() == 3
         labels = [label.text() for label in dialog.findChildren(QLabel)]
         assert "Farms" in labels

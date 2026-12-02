@@ -1260,16 +1260,7 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         except StructureBridgeError:
             return None
         _params, _advanced, extras = workflow_row_configuration(definition, key)
-        # ``num_farms`` is dropped alongside ``task`` (already excluded by
-        # ``runtime_configuration``): the farm count comes from the row's
-        # extras below, which also drives the table, output filenames and the
-        # submission rank check. A stray keyword copy in a hand-edited project
-        # would otherwise override the base template and disagree with them.
-        values = {
-            name: value
-            for name, value in self.runtime_configuration(definition, key).items()
-            if name.strip().lower() not in {"task", "num_farms"}
-        }
+        values = self.runtime_configuration(definition, key)
         try:
             overrides = build_workflow_settings_template(values)
         except ValueError:
