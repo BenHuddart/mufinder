@@ -407,9 +407,12 @@ Running the relaxations
    ``write_cell_structure`` settings are locked by MuFinder: the tab always
    writes geometry-optimization jobs, keeps the host cell fixed, writes the
    relaxed ``-out.cell`` file needed for result ingestion, and derives the
-   CASTEP total charge from the row's charge-state tab. Project-default cutoff
-   and k-point settings are inherited unless a row has an explicit compatible
-   override. Supercell rows automatically receive an equivalent-density
+   CASTEP total charge from the row's charge-state tab. Project-default XC
+   functional, cutoff energy and k-point settings are inherited unless a row
+   sets its own value: while the project has no default cutoff, rows without
+   their own basis choice write ``BASIS_PRECISION : FINE`` (including after the
+   project cutoff is cleared), and a row's own ``Basis Precision`` wins over
+   the project default cutoff. Supercell rows automatically receive an equivalent-density
    ``KPOINT_MP_GRID`` suggestion when a project default grid is available.
    Muonium is open-shell, so muonium rows run spin-polarised by default and
    their dialog opens with ``Spin Polarized`` ticked; unticking it turns spin

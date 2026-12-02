@@ -539,9 +539,9 @@
   ],
   "inputs": {
    "files/muon_relaxation/positivemuon/positivemuon_Site_1/positivemuon_Site_1.cell": "%BLOCK LATTICE_CART\nang\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.1 0.2 0.3\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\nFIX_ALL_CELL : TRUE\n",
-   "files/muon_relaxation/positivemuon/positivemuon_Site_1/positivemuon_Site_1.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nGEOM_MAX_ITER : 120\nCHARGE : 1\n",
+   "files/muon_relaxation/positivemuon/positivemuon_Site_1/positivemuon_Site_1.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nBASIS_PRECISION : FINE\nGEOM_MAX_ITER : 120\nCHARGE : 1\n",
    "files/muon_relaxation/positivemuon/positivemuon_Site_2/positivemuon_Site_2.cell": "%BLOCK LATTICE_CART\nang\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.2 0.2 0.3\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\nFIX_ALL_CELL : TRUE\n",
-   "files/muon_relaxation/positivemuon/positivemuon_Site_2/positivemuon_Site_2.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nGEOM_MAX_ITER : 120\nCHARGE : 1\n"
+   "files/muon_relaxation/positivemuon/positivemuon_Site_2/positivemuon_Site_2.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nBASIS_PRECISION : FINE\nGEOM_MAX_ITER : 120\nCHARGE : 1\n"
   },
   "jobs": [
    [
@@ -587,9 +587,9 @@
   ],
   "inputs": {
    "files/muon_relaxation/positivemuon/positivemuon_Site_1/positivemuon_Site_1.cell": "%BLOCK LATTICE_CART\nang\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.1 0.2 0.3\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\nFIX_ALL_CELL : TRUE\n",
-   "files/muon_relaxation/positivemuon/positivemuon_Site_1/positivemuon_Site_1.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nGEOM_MAX_ITER : 120\nCHARGE : 1\n",
+   "files/muon_relaxation/positivemuon/positivemuon_Site_1/positivemuon_Site_1.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nBASIS_PRECISION : FINE\nGEOM_MAX_ITER : 120\nCHARGE : 1\n",
    "files/muon_relaxation/positivemuon/positivemuon_Site_2/positivemuon_Site_2.cell": "%BLOCK LATTICE_CART\nang\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.2 0.2 0.3\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\nFIX_ALL_CELL : TRUE\n",
-   "files/muon_relaxation/positivemuon/positivemuon_Site_2/positivemuon_Site_2.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nGEOM_MAX_ITER : 120\nCHARGE : 1\n"
+   "files/muon_relaxation/positivemuon/positivemuon_Site_2/positivemuon_Site_2.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nBASIS_PRECISION : FINE\nGEOM_MAX_ITER : 120\nCHARGE : 1\n"
   },
   "jobs": [
    [
@@ -622,9 +622,9 @@
   ],
   "inputs": {
    "files/pristine_relaxation/pristine_relax_relax_1/pristine_relax_relax_1.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n\nFIX_ALL_CELL : FALSE\n",
-   "files/pristine_relaxation/pristine_relax_relax_1/pristine_relax_relax_1.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nGEOM_MAX_ITER : 300\n",
+   "files/pristine_relaxation/pristine_relax_relax_1/pristine_relax_relax_1.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nBASIS_PRECISION : FINE\nGEOM_MAX_ITER : 300\n",
    "files/pristine_relaxation/pristine_relax_relax_2/pristine_relax_relax_2.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n\nFIX_ALL_CELL : FALSE\n",
-   "files/pristine_relaxation/pristine_relax_relax_2/pristine_relax_relax_2.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nGEOM_MAX_ITER : 300\n"
+   "files/pristine_relaxation/pristine_relax_relax_2/pristine_relax_relax_2.param": "TASK : GEOMETRYOPTIMIZATION\nWRITE_CELL_STRUCTURE : TRUE\nCONTINUATION : DEFAULT\nBASIS_PRECISION : FINE\nGEOM_MAX_ITER : 300\n"
   },
   "jobs": [
    [

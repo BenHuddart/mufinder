@@ -1281,18 +1281,12 @@ def test_relaxation_widget_does_not_pre_fill_spacing_for_gamma_only(qapp) -> Non
 
 
 def test_relaxation_widget_set_project_defaults_keeps_cutoff_over_basis_precision(qapp) -> None:
-    # cut_off_energy already has a schema default (340 eV) that wins over the
-    # mutually-exclusive basis_precision default at construction time (see
-    # PristineRelaxationWidget._default_shared_params /
-    # _drop_default_conflicts). set_project_defaults() must preserve that
-    # invariant when it overwrites cut_off_energy with the project's
-    # determined value, not reintroduce a conflicting basis_precision -
-    # the sibling KPointConvergenceWidget had exactly this defect because its
-    # basic-visible default set never included cut_off_energy at
-    # construction time.
+    # Without a project default cutoff the page defaults to BASIS_PRECISION FINE.
+    # Setting a project cutoff replaces it with cut_off_energy, and clearing the
+    # cutoff brings BASIS_PRECISION FINE back for unconfigured rows.
     widget = PristineRelaxationWidget()
-    assert "basis_precision" not in widget._default_params
-    assert widget._default_params["cut_off_energy"] == ValueWithUnit(340.0, "eV")
+    assert widget._default_params["basis_precision"] == "FINE"
+    assert "cut_off_energy" not in widget._default_params
 
     widget.set_project_defaults(
         cutoff_energy=800.0,
@@ -1302,6 +1296,15 @@ def test_relaxation_widget_set_project_defaults_keeps_cutoff_over_basis_precisio
 
     assert widget._default_params["cut_off_energy"] == ValueWithUnit(800.0, "eV")
     assert "basis_precision" not in widget._default_params
+
+    widget.set_project_defaults(
+        cutoff_energy=None,
+        kpoint_grid=None,
+        kpoint_reference_lattice=None,
+    )
+
+    assert widget._default_params["basis_precision"] == "FINE"
+    assert "cut_off_energy" not in widget._default_params
 
 
 def test_relaxation_widget_unconfigured_row_builds_valid_config_after_cutoff_set(qapp) -> None:

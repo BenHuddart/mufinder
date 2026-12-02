@@ -462,8 +462,12 @@ def _choose_spacing(dialog) -> None:
     ("case", "edit", "expected"),
     [
         ("nothing-adopted", _set_max_iterations, [("param", "GEOM_MAX_ITER", "Changed")]),
-        # Choosing the cutoff over the basis precision writes the cutoff only.
-        ("nothing-adopted", _choose_cutoff, [("param", "CUT_OFF_ENERGY", "Added")]),
+        # Choosing the cutoff over the basis precision drops BASIS_PRECISION and writes CUT_OFF_ENERGY.
+        (
+            "nothing-adopted",
+            _choose_cutoff,
+            [("param", "BASIS_PRECISION", "Removed"), ("param", "CUT_OFF_ENERGY", "Added")],
+        ),
         (
             "defaults-adopted",
             _choose_spacing,

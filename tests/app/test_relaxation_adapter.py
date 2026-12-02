@@ -496,3 +496,117 @@ def test_expand_pristine_relaxation_jobs_applies_project_xc_functional_unless_ro
         for job in expansion.jobs
     ]
     assert functionals == ["PBE", "LDA"]
+
+
+def test_expand_pristine_relaxation_jobs_defaults_basis_precision_and_honors_row_basis_over_cutoff() -> (
+    None
+):
+    from mufinder.castep_io import write_param
+
+    config = PristineRelaxationConfig(
+        name_prefix="pristine_relax",
+        rows=(
+            PristineRelaxationRow(label="default_row", parameter_values={}),
+            PristineRelaxationRow(
+                label="own_basis", parameter_values={"basis_precision": "PRECISE"}
+            ),
+            PristineRelaxationRow(label="own_cutoff", parameter_values={"cut_off_energy": 450.0}),
+        ),
+    )
+
+    no_cutoff = expand_pristine_relaxation_jobs(
+        host_structure=si_pair_host(),
+        config=config,
+        project_cutoff_energy=None,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+    by_label = {str(job.provenance["label"]): write_param(job.param_file) for job in no_cutoff.jobs}
+    assert "BASIS_PRECISION : FINE" in by_label["default_row"]
+    assert "CUT_OFF_ENERGY" not in by_label["default_row"]
+    assert "BASIS_PRECISION : PRECISE" in by_label["own_basis"]
+    assert "CUT_OFF_ENERGY" not in by_label["own_basis"]
+    assert "CUT_OFF_ENERGY : 450 eV" in by_label["own_cutoff"]
+    assert "BASIS_PRECISION" not in by_label["own_cutoff"]
+
+    with_cutoff = expand_pristine_relaxation_jobs(
+        host_structure=si_pair_host(),
+        config=config,
+        project_cutoff_energy=600.0,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+    by_label_cutoff = {
+        str(job.provenance["label"]): write_param(job.param_file) for job in with_cutoff.jobs
+    }
+    assert "CUT_OFF_ENERGY : 600 eV" in by_label_cutoff["default_row"]
+    assert "BASIS_PRECISION" not in by_label_cutoff["default_row"]
+    assert "BASIS_PRECISION : PRECISE" in by_label_cutoff["own_basis"]
+    assert "CUT_OFF_ENERGY" not in by_label_cutoff["own_basis"]
+    assert "CUT_OFF_ENERGY : 450 eV" in by_label_cutoff["own_cutoff"]
+    assert "BASIS_PRECISION" not in by_label_cutoff["own_cutoff"]
+
+
+@pytest.mark.parametrize("charge_state", ["positive_muon", "muonium"])
+def test_expand_muon_relaxation_jobs_defaults_basis_precision_and_honors_row_basis_over_cutoff(
+    charge_state: str,
+) -> None:
+    from mufinder.castep_io import write_param
+
+    config = MuonRelaxationConfig(
+        rows=(
+            MuonRelaxationRow(
+                site_id=uuid4(),
+                label="default_site",
+                initial_fractional_position=(0.1, 0.2, 0.3),
+                charge_state=charge_state,
+                parameter_values={},
+            ),
+            MuonRelaxationRow(
+                site_id=uuid4(),
+                label="own_basis",
+                initial_fractional_position=(0.2, 0.2, 0.3),
+                charge_state=charge_state,
+                parameter_values={"basis_precision": "PRECISE"},
+            ),
+            MuonRelaxationRow(
+                site_id=uuid4(),
+                label="own_cutoff",
+                initial_fractional_position=(0.3, 0.2, 0.3),
+                charge_state=charge_state,
+                parameter_values={"cut_off_energy": 450.0},
+            ),
+        )
+    )
+
+    no_cutoff = expand_muon_relaxation_jobs(
+        host_structure=si_pair_host(),
+        config=config,
+        project_cutoff_energy=None,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+    by_label = {str(job.provenance["label"]): write_param(job.param_file) for job in no_cutoff.jobs}
+    assert "BASIS_PRECISION : FINE" in by_label["default_site"]
+    assert "CUT_OFF_ENERGY" not in by_label["default_site"]
+    assert "BASIS_PRECISION : PRECISE" in by_label["own_basis"]
+    assert "CUT_OFF_ENERGY" not in by_label["own_basis"]
+    assert "CUT_OFF_ENERGY : 450 eV" in by_label["own_cutoff"]
+    assert "BASIS_PRECISION" not in by_label["own_cutoff"]
+
+    with_cutoff = expand_muon_relaxation_jobs(
+        host_structure=si_pair_host(),
+        config=config,
+        project_cutoff_energy=600.0,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+    by_label_cutoff = {
+        str(job.provenance["label"]): write_param(job.param_file) for job in with_cutoff.jobs
+    }
+    assert "CUT_OFF_ENERGY : 600 eV" in by_label_cutoff["default_site"]
+    assert "BASIS_PRECISION" not in by_label_cutoff["default_site"]
+    assert "BASIS_PRECISION : PRECISE" in by_label_cutoff["own_basis"]
+    assert "CUT_OFF_ENERGY" not in by_label_cutoff["own_basis"]
+    assert "CUT_OFF_ENERGY : 450 eV" in by_label_cutoff["own_cutoff"]
+    assert "BASIS_PRECISION" not in by_label_cutoff["own_cutoff"]

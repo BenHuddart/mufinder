@@ -476,6 +476,13 @@ def test_muon_relaxation_widget_project_cutoff_removes_basis_precision_default(q
     assert "basis_precision" not in effective
     assert widget._build_config_or_warn() is not None
 
+    widget.set_project_defaults(cutoff_energy=None, kpoint_grid=None, kpoint_reference_lattice=None)
+
+    cleared = widget._effective_params_for_row(1)
+    assert cleared["basis_precision"] == "FINE"
+    assert "cut_off_energy" not in cleared
+    assert widget._build_config_or_warn() is not None
+
 
 def test_muon_relaxation_widget_explicit_basis_precision_removes_implicit_cutoff(qapp) -> None:
     site_id = uuid4()

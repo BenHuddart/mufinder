@@ -1624,3 +1624,178 @@ def test_a_pristine_removal_with_an_unlabelled_row_counts_every_row(
     assert view.collect_state()["rows"] == []
     assert window.statusBar().currentMessage() == "Removed 2 relaxations; deleted 1 folder"
     window.close()
+
+
+def _saved_pristine_project(
+    tmp_path: Path,
+    name: str,
+    *,
+    cutoff: float | None = None,
+    rows: tuple[dict[str, object], ...] = ({"label": "relax_1"},),
+) -> Path:
+    """Save a project whose Pristine Relaxation page holds ``rows``."""
+
+    from tests.support.main_window import project_with_host
+
+    service, doc, host = project_with_host(tmp_path, name)
+    if cutoff is not None:
+        service.set_recommended_cutoff(doc, cutoff, method="manual", cell_id=str(host.id))
+    doc.ui_state["pristine_relaxation_form"] = {
+        "name_prefix": "pristine_relax",
+        "rows": [dict(row) for row in rows],
+    }
+    service.save_project(doc)
+    return doc.project_root
+
+
+def _run_pristine_row(window: MainWindow, label: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run the Pristine Relaxation row ``label`` locally and return its ``.param`` text."""
+
+    from tests.support.job_tables import block_modal_dialogs
+    from tests.support.main_window import fake_local_submission
+
+    with monkeypatch.context() as patch:
+        boxes = block_modal_dialogs(patch)
+        submitted = fake_local_submission(window, patch)
+        assert window.show_page("pristine_relaxation")
+        view = window._pristine_relaxation_view
+        assert view.select_rows_for_keys({label})
+        view._run_local_button.click()
+        assert boxes == []
+    ((job,),) = submitted
+    folder = window._job_output_directory(job)
+    assert folder is not None
+    return (folder / f"{window._job_seed_name(job)}.param").read_text(encoding="utf-8")
+
+
+def test_clearing_the_project_cutoff_gives_unconfigured_pristine_rows_basis_precision_again(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    assert window.open_project(
+        _saved_pristine_project(
+            tmp_path,
+            "PristineBasis",
+            rows=(
+                {"label": "with_cutoff"},
+                {"label": "after_clear"},
+                {"label": "own_cutoff", "params": {"cut_off_energy": 450.0}},
+                {"label": "own_basis", "params": {"basis_precision": "PRECISE"}},
+            ),
+        )
+    )
+    strip = window._pristine_relaxation_view.project_defaults_strip
+
+    strip.cutoff_energy_change_requested.emit(500.0)
+    with_cutoff = _run_pristine_row(window, "with_cutoff", monkeypatch)
+    own_basis_with_cutoff = _run_pristine_row(window, "own_basis", monkeypatch)
+
+    strip.cutoff_energy_change_requested.emit(None)
+    assert window._document.project.recommended_cutoff_energy is None
+    cleared = _run_pristine_row(window, "after_clear", monkeypatch)
+    own_cutoff_after_clear = _run_pristine_row(window, "own_cutoff", monkeypatch)
+    own_basis_after_clear = _run_pristine_row(window, "own_basis", monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 500 eV" in with_cutoff
+    assert "BASIS_PRECISION" not in with_cutoff
+    assert "BASIS_PRECISION : PRECISE" in own_basis_with_cutoff
+    assert "CUT_OFF_ENERGY" not in own_basis_with_cutoff
+    assert "BASIS_PRECISION : FINE" in cleared
+    assert "CUT_OFF_ENERGY" not in cleared
+    assert "CUT_OFF_ENERGY : 450 eV" in own_cutoff_after_clear
+    assert "BASIS_PRECISION" not in own_cutoff_after_clear
+    assert "BASIS_PRECISION : PRECISE" in own_basis_after_clear
+    assert "CUT_OFF_ENERGY" not in own_basis_after_clear
+
+
+def test_opening_a_project_without_a_cutoff_gives_pristine_rows_basis_precision_again(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    assert window.open_project(_saved_pristine_project(tmp_path, "WithCutoff", cutoff=500.0))
+    with_cutoff = _run_pristine_row(window, "relax_1", monkeypatch)
+
+    assert window.open_project(
+        _saved_pristine_project(
+            tmp_path,
+            "WithoutCutoff",
+            rows=(
+                {"label": "relax_1"},
+                {"label": "own_cutoff", "params": {"cut_off_energy": 450.0}},
+                {"label": "own_basis", "params": {"basis_precision": "PRECISE"}},
+            ),
+        )
+    )
+    without_cutoff = _run_pristine_row(window, "relax_1", monkeypatch)
+    own_cutoff = _run_pristine_row(window, "own_cutoff", monkeypatch)
+    own_basis = _run_pristine_row(window, "own_basis", monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 500 eV" in with_cutoff
+    assert "BASIS_PRECISION" not in with_cutoff
+    assert "BASIS_PRECISION : FINE" in without_cutoff
+    assert "CUT_OFF_ENERGY" not in without_cutoff
+    assert "CUT_OFF_ENERGY : 450 eV" in own_cutoff
+    assert "BASIS_PRECISION" not in own_cutoff
+    assert "BASIS_PRECISION : PRECISE" in own_basis
+    assert "CUT_OFF_ENERGY" not in own_basis
+
+
+def test_a_pristine_row_that_chose_fine_over_the_project_cutoff_keeps_it(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QDialog, QRadioButton
+
+    from mufinder.app.param_dialog import ParameterDialog
+    from tests.support.qt import click_button
+
+    window = main_window
+    assert window.open_project(_saved_pristine_project(tmp_path, "PristineFine", cutoff=600.0))
+    view = window._pristine_relaxation_view
+    strip = view.project_defaults_strip
+
+    def _choose_fine(dialog: ParameterDialog) -> int:
+        (radio,) = [
+            radio
+            for radio in dialog.findChildren(QRadioButton)
+            if radio.accessibleName() == "Basis Precision"
+        ]
+        radio.click()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _choose_fine)
+    click_button(view._table.cellWidget(0, view._CONFIGURE_COLUMN))
+
+    # Clearing the cutoff and accepting Configure unchanged keeps the explicit FINE choice.
+    strip.cutoff_energy_change_requested.emit(None)
+    monkeypatch.setattr(ParameterDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+    click_button(view._table.cellWidget(0, view._CONFIGURE_COLUMN))
+
+    # Adopting a new project cutoff does not displace the row's own Basis Precision.
+    strip.cutoff_energy_change_requested.emit(700.0)
+    rendered = _run_pristine_row(window, "relax_1", monkeypatch)
+
+    assert "BASIS_PRECISION : FINE" in rendered
+    assert "CUT_OFF_ENERGY" not in rendered
+
+
+def test_a_pristine_row_accepted_at_fine_takes_a_project_cutoff_adopted_later(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    from mufinder.app.param_dialog import ParameterDialog
+    from tests.support.qt import click_button
+
+    window = main_window
+    assert window.open_project(_saved_pristine_project(tmp_path, "PristineDefaultFine"))
+    view = window._pristine_relaxation_view
+    strip = view.project_defaults_strip
+
+    monkeypatch.setattr(ParameterDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+    click_button(view._table.cellWidget(0, view._CONFIGURE_COLUMN))
+
+    strip.cutoff_energy_change_requested.emit(600.0)
+    rendered = _run_pristine_row(window, "relax_1", monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 600 eV" in rendered
+    assert "BASIS_PRECISION" not in rendered

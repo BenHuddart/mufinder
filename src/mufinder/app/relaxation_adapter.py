@@ -13,6 +13,7 @@ from mufinder.app.adapter_common import (
     KpointAdjustment,
     build_input_template,
     claim_unique_name,
+    inherited_project_cutoff,
     is_identity_supercell,
     kpoint_reference_lattice,
     prepare_row,
@@ -182,6 +183,72 @@ def _structure_for_muon_row(host_structure: Structure, row: MuonRelaxationRow) -
     )
 
 
+#: Page default written when a row inherits no project cutoff and sets no basis itself.
+_DEFAULT_BASIS_PRECISION = "FINE"
+
+
+def _build_relaxation_default_templates(
+    base_defaults: Mapping[str, object],
+    *,
+    project_xc_functional: str | None,
+    project_cutoff_energy: float | None,
+    extra_cell: InputTemplate | None = None,
+) -> tuple[InputTemplate | None, InputTemplate, InputTemplate]:
+    """Build the three per-row defaults layers once per expansion.
+
+    Returns ``(with_cutoff, with_basis, without_basis)``: the project cutoff
+    layer (``None`` when the project has no cutoff), the fallback
+    ``BASIS_PRECISION : FINE`` layer, and the bare layer for rows that supply
+    their own ``cut_off_energy`` without an inherited project cutoff.
+    """
+
+    def _template(values: Mapping[str, object], cutoff: float | None) -> InputTemplate:
+        built = _template_from_values(
+            seed_workflow_defaults(
+                values,
+                project_xc_functional=project_xc_functional,
+                project_cutoff_energy=cutoff,
+            )
+        )
+        return built if extra_cell is None else merge_templates(built, extra_cell)
+
+    with_cutoff = (
+        _template(base_defaults, project_cutoff_energy)
+        if project_cutoff_energy is not None
+        else None
+    )
+    with_basis = _template({**base_defaults, "basis_precision": _DEFAULT_BASIS_PRECISION}, None)
+    without_basis = _template(base_defaults, None)
+    return with_cutoff, with_basis, without_basis
+
+
+def _relaxation_defaults_for_row(
+    row_values: Mapping[str, object],
+    *,
+    project_cutoff_energy: float | None,
+    defaults_with_cutoff: InputTemplate | None,
+    defaults_with_basis: InputTemplate,
+    defaults_without_basis: InputTemplate,
+) -> InputTemplate:
+    """Pick the defaults layer for one relaxation row.
+
+    A row inherits the project cutoff unless it sets an either-or partner
+    (``basis_precision``) itself (:func:`inherited_project_cutoff`). Without an
+    inherited cutoff, a row that supplies its own ``cut_off_energy`` gets no
+    ``basis_precision`` default alongside it; every other row gets
+    ``BASIS_PRECISION : FINE`` (overridden when the row sets its own precision).
+    """
+
+    if (
+        defaults_with_cutoff is not None
+        and inherited_project_cutoff(project_cutoff_energy, row_values) is not None
+    ):
+        return defaults_with_cutoff
+    if row_values_has_keyword(row_values, "cut_off_energy"):
+        return defaults_without_basis
+    return defaults_with_basis
+
+
 def expand_pristine_relaxation_jobs(
     *,
     host_structure: Structure,
@@ -196,8 +263,8 @@ def expand_pristine_relaxation_jobs(
     if not config.rows:
         raise ValueError("At least one pristine-relaxation row must be configured.")
 
-    workflow_defaults = _template_from_values(
-        seed_workflow_defaults(
+    defaults_with_cutoff, defaults_with_basis, defaults_without_basis = (
+        _build_relaxation_default_templates(
             {
                 "task": "GEOMETRYOPTIMIZATION",
                 "geom_max_iter": 300,
@@ -210,12 +277,19 @@ def expand_pristine_relaxation_jobs(
     )
     reference_lattice = kpoint_reference_lattice(project_kpoint_reference_lattice, host_structure)
 
-    jobs: list[RelaxationJobConfig] = []
+    expanded_jobs: list[JobSpec] = []
     kpoint_adjustments: list[KpointAdjustment] = []
     seen_labels: set[str] = set()
     for row in config.rows:
         label = require_row_label(row.label, workflow="pristine-relaxation")
         claim_unique_name(label, seen_labels, workflow="pristine-relaxation")
+        workflow_defaults = _relaxation_defaults_for_row(
+            row.parameter_values,
+            project_cutoff_energy=project_cutoff_energy,
+            defaults_with_cutoff=defaults_with_cutoff,
+            defaults_with_basis=defaults_with_basis,
+            defaults_without_basis=defaults_without_basis,
+        )
 
         # WRITE_CELL_STRUCTURE is controlled by the pristine-relaxation workflow
         # and must stay enabled to guarantee -out.cell output files.
@@ -232,31 +306,32 @@ def expand_pristine_relaxation_jobs(
         if prepared.kpoint_adjustment is not None:
             kpoint_adjustments.append(prepared.kpoint_adjustment)
 
-        jobs.append(
-            RelaxationJobConfig(
-                label=label,
-                structure=prepared.structure,
-                fix_all_cell=row.fix_all_cell,
-                kpoint_grid=prepared.kpoint_grid,
-                cell_overrides=prepared.template.cell,
-                param_overrides=prepared.template.param,
-                provenance={
-                    "supercell_matrix": (
-                        [list(line) for line in row.supercell_matrix]
-                        if row.supercell_matrix is not None
-                        else None
-                    )
-                },
+        expanded_jobs.extend(
+            expand_relaxation_jobs(
+                jobs=(
+                    RelaxationJobConfig(
+                        label=label,
+                        structure=prepared.structure,
+                        fix_all_cell=row.fix_all_cell,
+                        kpoint_grid=prepared.kpoint_grid,
+                        cell_overrides=prepared.template.cell,
+                        param_overrides=prepared.template.param,
+                        provenance={
+                            "supercell_matrix": (
+                                [list(line) for line in row.supercell_matrix]
+                                if row.supercell_matrix is not None
+                                else None
+                            )
+                        },
+                    ),
+                ),
+                name_prefix=config.name_prefix,
+                workflow_defaults=workflow_defaults,
+                tags=("pristine_relaxation",),
             )
         )
 
-    expanded = expand_relaxation_jobs(
-        jobs=jobs,
-        name_prefix=config.name_prefix,
-        workflow_defaults=workflow_defaults,
-        tags=("pristine_relaxation",),
-    )
-    return AdapterExpansion(jobs=tuple(expanded), kpoint_adjustments=tuple(kpoint_adjustments))
+    return AdapterExpansion(jobs=tuple(expanded_jobs), kpoint_adjustments=tuple(kpoint_adjustments))
 
 
 def expand_muon_relaxation_jobs(
@@ -274,19 +349,17 @@ def expand_muon_relaxation_jobs(
         raise ValueError("At least one muon-relaxation row must be staged.")
 
     species_mass_block = BlockSection("species_mass", (("H:mu", MUON_MASS_AMU),), unit="AMU")
-    workflow_defaults = merge_templates(
-        _template_from_values(
-            seed_workflow_defaults(
-                {
-                    "task": "GEOMETRYOPTIMIZATION",
-                    "geom_max_iter": 300,
-                    "write_cell_structure": True,
-                },
-                project_xc_functional=project_xc_functional,
-                project_cutoff_energy=project_cutoff_energy,
-            )
-        ),
-        InputTemplate(cell=CellTemplate(extra_blocks=(species_mass_block,))),
+    defaults_with_cutoff, defaults_with_basis, defaults_without_basis = (
+        _build_relaxation_default_templates(
+            {
+                "task": "GEOMETRYOPTIMIZATION",
+                "geom_max_iter": 300,
+                "write_cell_structure": True,
+            },
+            project_xc_functional=project_xc_functional,
+            project_cutoff_energy=project_cutoff_energy,
+            extra_cell=InputTemplate(cell=CellTemplate(extra_blocks=(species_mass_block,))),
+        )
     )
     reference_lattice = kpoint_reference_lattice(project_kpoint_reference_lattice, host_structure)
 
@@ -302,6 +375,13 @@ def expand_muon_relaxation_jobs(
             seen_names,
             workflow="muon-relaxation",
             noun="job seed name",
+        )
+        workflow_defaults = _relaxation_defaults_for_row(
+            row.parameter_values,
+            project_cutoff_energy=project_cutoff_energy,
+            defaults_with_cutoff=defaults_with_cutoff,
+            defaults_with_basis=defaults_with_basis,
+            defaults_without_basis=defaults_without_basis,
         )
 
         prepared = prepare_row(
