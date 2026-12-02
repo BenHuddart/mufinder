@@ -1358,6 +1358,44 @@ def test_a_label_another_row_of_the_tab_has_is_refused_when_typed(
     assert widget._label_at_row(0, table=muonium) == "Site A"
 
 
+def test_a_label_an_existing_job_holds_is_held_in_its_charge_state_only(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A positive-muon job still holds 'Site C'; no row shows it.
+    widget = MuonRelaxationWidget()
+    widget.set_row_remover(StubRowRemover(bound={"positivemuon:Site C"}))
+    widget.add_staged_sites(
+        [{"id": str(uuid4()), "label": "Site A", "fractional_position": [0.1, 0.2, 0.3]}],
+        charge_states=("positive_muon", MUONIUM_CHARGE_STATE),
+    )
+    warnings = record_warnings(monkeypatch)
+    positive = widget._table_for_charge_state("positive_muon")
+    muonium = widget._table_for_charge_state(MUONIUM_CHARGE_STATE)
+
+    positive.item(0, widget._LABEL_COLUMN).setText("Site C")
+    muonium.item(0, widget._LABEL_COLUMN).setText("Site C")
+    widget.add_staged_sites(
+        [{"id": str(uuid4()), "label": "Site C", "fractional_position": [0.4, 0.5, 0.6]}],
+        charge_states=("positive_muon", MUONIUM_CHARGE_STATE),
+    )
+
+    assert warnings == [
+        (
+            "Duplicate label",
+            "An existing job already has the job label 'Site C'. The row keeps its label 'Site A'.",
+        )
+    ]
+    assert [widget._label_at_row(row, table=positive) for row in range(2)] == [
+        "Site A",
+        "Site C 2",
+    ]
+    # The muonium tab's keys are its own: the label is free there.
+    assert [widget._label_at_row(row, table=muonium) for row in range(2)] == [
+        "Site C",
+        "Site C 2",
+    ]
+
+
 def test_a_saved_repeat_of_an_imported_row_is_not_removed_with_it(
     qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
 ) -> None:

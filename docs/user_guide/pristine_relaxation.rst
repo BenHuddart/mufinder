@@ -70,7 +70,10 @@ there is a job, its table has one row per job. Drag the edge of the ``Label`` or
 ``Label``
    The job's name. Each row's label is its own: a label another row already
    has is refused when typed, with a box saying so, and the row keeps its
-   label, with the keyboard focus back on it. ``Add Job`` counts on past any label in use.
+   label, with the keyboard focus back on it. So is a label an existing job
+   still holds although no row shows it, such as the old label of a row
+   renamed after its job failed, stopped or was cancelled: the box says an existing job
+   already has it. ``Add Job`` counts on past any label in use or held.
 ``Supercell``
    ``Unit cell`` or a saved supercell, plus ``Manage Supercells…``. A name too
    long for the column ends in ``…``. The drop-down's tooltip gives the full name

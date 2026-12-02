@@ -319,13 +319,20 @@ class StubRowRemover:
     ``remove`` gets each removal's keys, as ``remove_keys`` would, and
     ``alongside`` records each removal's ``rows_alongside``; the
     confirmation's cancellation count is ``cancelling(keys)`` of the keys whose
-    every row goes (none by default).
+    every row goes (none by default). ``bound`` holds the row keys an existing
+    job holds (none by default).
     """
 
-    def __init__(self, remove=lambda _keys: None, cancelling=lambda _keys: 0) -> None:
+    def __init__(
+        self, remove=lambda _keys: None, cancelling=lambda _keys: 0, bound=frozenset()
+    ) -> None:
         self.remove = remove
         self.cancelling = cancelling
+        self.bound = bound
         self.alongside: list[int] = []
+
+    def binds_job(self, key: str) -> bool:
+        return key in self.bound
 
     def remove_keys(self, keys, rows_alongside: int = 0) -> None:
         self.alongside.append(rows_alongside)

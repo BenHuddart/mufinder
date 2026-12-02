@@ -297,6 +297,24 @@ def open_and_take_focus(window: QWidget) -> QWidget | None:
     return QApplication.focusWidget()
 
 
+def type_into_cell(table: QTableView, row: int, column: int, text: str) -> None:
+    """Open the cell editor of ``(row, column)``, replace its text with ``text`` and press Enter.
+
+    The table's window must be active (:func:`open_and_take_focus`). A box the
+    commit opens must already be answered (:func:`answer_next_message_box`).
+    """
+
+    index = table.model().index(row, column)
+    table.setCurrentIndex(index)
+    table.edit(index)
+    editor = QApplication.focusWidget()
+    assert editor is not None and editor is not table, "the cell editor did not open"
+    QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClicks(editor, text)
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    QApplication.processEvents()
+
+
 def selected_text(widget: QWidget | None) -> str:
     """The text selected in ``widget``, or nothing when it holds no selectable text."""
 

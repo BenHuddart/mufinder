@@ -414,7 +414,9 @@ def require(condition: object, detail: object) -> None:
         raise SceneError(detail)
 
 
-def _put_table_on_show(window: MainWindow, entry: JobTable) -> None:
+def put_table_on_show(window: MainWindow, entry: JobTable) -> None:
+    """Show ``entry``'s page, and its tab when it has one, as a user would reach it."""
+
     require(window.show_page(entry.route), entry.route)
     QApplication.processEvents()
     page = window._main_stack.currentWidget()
@@ -470,7 +472,7 @@ def open_job_table(
         open_and_take_focus(window)
     except AssertionError as error:
         raise SceneError("the window did not become active") from error
-    _put_table_on_show(window, entry)
+    put_table_on_show(window, entry)
     page_table = window._convergence_view._table if entry.is_dashboard else entry.table(window)
     entry.add_rows(window, len(states))
     QApplication.processEvents()

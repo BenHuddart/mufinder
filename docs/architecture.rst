@@ -1579,7 +1579,11 @@ The base owns the table and the shared cells (label, supercell, status,
 Configure, remove), unique labels (a label edit another row of the same table
 already has is refused and the old label put back, with the focus on that cell
 once the box closes (``selection_snapshot.focus_table_cell``), and ``Add Job`` counts on
-past any label in use; a loaded form may hold a repeat, and a removal of one of
+past any label in use; a label whose submission key an existing job still holds is
+refused and skipped the same way, by the row remover's ``binds_job``
+(``LabelledRowController.binds_job``, the lookup a removal makes, across every row
+definition), since a row given that key would take the job's state and its removal the
+job; a loaded form may hold a repeat, and a removal of one of
 its rows without the other, a read-only row counting as left, is refused), row lookup, the selection and the row menu, the delete
 shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
 confirmation (with a row remover, ``set_row_remover``, the page's controller, the

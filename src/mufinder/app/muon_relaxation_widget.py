@@ -266,11 +266,21 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._emit_state()
 
     def _unique_label(self, base_label: str, *, table: QTableWidget) -> str:
+        """Return ``base_label``, or it with the first free suffix (``Site 1 2``).
+
+        A label is free when no row of ``table`` has it and no existing job of
+        that charge state holds it (:meth:`_label_held_by_a_job`).
+        """
+
         existing = {self._label_at_row(row, table=table) for row in range(table.rowCount())}
-        if base_label not in existing:
+
+        def taken(label: str) -> bool:
+            return label in existing or self._label_held_by_a_job(label, table=table)
+
+        if not taken(base_label):
             return base_label
         suffix = 2
-        while f"{base_label} {suffix}" in existing:
+        while taken(f"{base_label} {suffix}"):
             suffix += 1
         return f"{base_label} {suffix}"
 
@@ -317,6 +327,13 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             self._label_at_row(row, table=table),
             self._charge_state_at_row(row, table=table),
         )
+
+    def _key_for_label(self, label: str, *, table: QTableWidget) -> str:
+        charge_state = next(
+            (state for state, shown in self._tables_by_charge_state.items() if shown is table),
+            POSITIVE_MUON_CHARGE_STATE,
+        )
+        return self._runtime_key(label, charge_state)
 
     def _row_display_label(self, row: int, *, table: QTableWidget, label: str | None = None) -> str:
         charge_label = muon_charge_state_label(self._charge_state_at_row(row, table=table))
