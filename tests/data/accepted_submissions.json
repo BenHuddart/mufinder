@@ -776,9 +776,9 @@
   ],
   "inputs": {
    "files/uep/uep_source_01/uep_source_01.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/uep/uep_source_01/uep_source_01.param": "TASK : SINGLEPOINT\nWRITE_FORMATTED_DENSITY : TRUE\n",
+   "files/uep/uep_source_01/uep_source_01.param": "TASK : SINGLEPOINT\nWRITE_FORMATTED_DENSITY : TRUE\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\n",
    "files/uep/uep_source_02/uep_source_02.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/uep/uep_source_02/uep_source_02.param": "TASK : SINGLEPOINT\nWRITE_FORMATTED_DENSITY : TRUE\n"
+   "files/uep/uep_source_02/uep_source_02.param": "TASK : SINGLEPOINT\nWRITE_FORMATTED_DENSITY : TRUE\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\n"
   },
   "jobs": [
    [
@@ -823,9 +823,9 @@
   ],
   "inputs": {
    "files/uep/uep_source_01/uep_source_01.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/uep/uep_source_01/uep_source_01.param": "TASK : SINGLEPOINT\nWRITE_FORMATTED_DENSITY : TRUE\n",
+   "files/uep/uep_source_01/uep_source_01.param": "TASK : SINGLEPOINT\nWRITE_FORMATTED_DENSITY : TRUE\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\n",
    "files/uep/uep_source_02/uep_source_02.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/uep/uep_source_02/uep_source_02.param": "TASK : SINGLEPOINT\nWRITE_FORMATTED_DENSITY : TRUE\n"
+   "files/uep/uep_source_02/uep_source_02.param": "TASK : SINGLEPOINT\nWRITE_FORMATTED_DENSITY : TRUE\nBASIS_PRECISION : FINE\nELEC_ENERGY_TOL : 1e-06 eV\n"
   },
   "jobs": [
    [

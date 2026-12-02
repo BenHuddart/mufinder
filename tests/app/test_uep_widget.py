@@ -18,10 +18,10 @@ from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.uep_adapter import expand_uep_jobs
 from mufinder.app.uep_types import UepConfig, UepRunState, UepSourceRow
 from mufinder.app.uep_widget import UEPWidget
-from mufinder.castep_io import write_cell
+from mufinder.castep_io import write_cell, write_param
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
-from tests.support.job_tables import answer_parameter_dialogs
+from tests.support.job_tables import answer_parameter_dialogs, parameter_rows
 from tests.support.parameter_dialogs import check_dialog_names_rows, overlaps_at_the_shortest
 from tests.support.qt import click_button, record_warnings, select_table_rows
 from tests.support.row_configure import check_row_configure_targets
@@ -81,6 +81,114 @@ def test_uep_widget_programmatic_defaults_and_source_updates_do_not_emit_form_st
 
     widget.set_project_defaults(cutoff_energy=None, kpoint_grid=None)
     assert "xc_functional" not in widget._default_params
+
+
+def _run_and_render_param(widget: UEPWidget, *, project_cutoff: float | None = None) -> list[str]:
+    """Run every row with Run All Locally and return the first row's ``.param`` lines.
+
+    The project cutoff goes to the adapter, as the controller passes it.
+    """
+
+    configs: list[UepConfig] = []
+    widget.configure_requested.connect(configs.append)
+    widget._run_local_selected_rows()
+    assert len(configs) == 1
+    expansion = expand_uep_jobs(
+        host_structure=si_pair_host(),
+        config=configs[0],
+        project_cutoff_energy=project_cutoff,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+    return write_param(expansion.jobs[0].param_file).splitlines()
+
+
+def _basis_lines(lines: list[str]) -> list[str]:
+    keywords = ("BASIS_PRECISION", "CUT_OFF_ENERGY", "ELEC_ENERGY_TOL")
+    return [line for line in lines if line.startswith(keywords)]
+
+
+def test_an_unconfigured_uep_row_writes_fine_and_the_scf_tolerance(qapp) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+
+    assert _basis_lines(_run_and_render_param(widget)) == [
+        "BASIS_PRECISION : FINE",
+        "ELEC_ENERGY_TOL : 1e-06 eV",
+    ]
+
+
+def test_the_project_cutoff_replaces_fine_on_unconfigured_uep_rows_until_it_is_cleared(
+    qapp,
+) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+
+    widget.set_project_defaults(cutoff_energy=500.0, kpoint_grid=None)
+    assert _basis_lines(_run_and_render_param(widget, project_cutoff=500.0)) == [
+        "CUT_OFF_ENERGY : 500 eV",
+        "ELEC_ENERGY_TOL : 1e-06 eV",
+    ]
+
+    widget.set_project_defaults(cutoff_energy=None, kpoint_grid=None)
+    assert _basis_lines(_run_and_render_param(widget)) == [
+        "BASIS_PRECISION : FINE",
+        "ELEC_ENERGY_TOL : 1e-06 eV",
+    ]
+
+
+def test_a_uep_rows_own_cutoff_or_basis_precision_wins_over_the_page_default(qapp) -> None:
+    widget = UEPWidget()
+    widget.set_form_state(
+        {
+            "name_prefix": "uep",
+            "rows": [
+                {"label": "own_cutoff", "parameter_values": {"cut_off_energy": 450.0}},
+                {"label": "own_basis", "parameter_values": {"basis_precision": "PRECISE"}},
+            ],
+        }
+    )
+
+    # No project cutoff: the row's cutoff, not FINE as well.
+    widget._table.selectRow(0)
+    assert _basis_lines(_run_and_render_param(widget)) == [
+        "CUT_OFF_ENERGY : 450 eV",
+        "ELEC_ENERGY_TOL : 1e-06 eV",
+    ]
+
+    # A project cutoff: the row's basis precision, not the cutoff as well.
+    widget.set_project_defaults(cutoff_energy=500.0, kpoint_grid=None)
+    configs: list[UepConfig] = []
+    widget.configure_requested.connect(configs.append)
+    widget._run_local_selected_rows()
+    values = {row.label: row.parameter_values for row in configs[-1].rows}
+    assert values["own_cutoff"]["cut_off_energy"] == ValueWithUnit(450.0, "eV")
+    assert "basis_precision" not in values["own_cutoff"]
+    assert values["own_basis"]["basis_precision"] == "PRECISE"
+    assert "cut_off_energy" not in values["own_basis"]
+
+
+def test_the_uep_dialog_shows_the_shared_rows_first_with_fine_chosen(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    seen: dict[str, object] = {}
+
+    def _look(dialog: ParameterDialog) -> None:
+        seen["shown"] = parameter_rows(dialog)
+        seen["values"] = dialog.collect_values()
+
+    answer_parameter_dialogs(monkeypatch, on_open=_look, accept=False)
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+    assert seen["shown"][:4] == [
+        "basis_precision",
+        "cut_off_energy",
+        "elec_energy_tol",
+        "kpoint_mp_grid",
+    ]
+    assert seen["values"]["basis_precision"] == "FINE"
+    assert seen["values"]["elec_energy_tol"] == ValueWithUnit(1e-6, "eV")
+    assert "cut_off_energy" not in seen["values"]
 
 
 def test_uep_widget_supercell_dropdown_lists_project_cells(qapp) -> None:

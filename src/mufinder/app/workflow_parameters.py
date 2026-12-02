@@ -205,6 +205,36 @@ def seed_xc_functional_default(
         default_params.pop("xc_functional", None)
 
 
+def seed_cutoff_energy_default(
+    default_params: dict[str, Any],
+    cutoff_energy: float | None,
+    *,
+    page_defaults: Mapping[str, object],
+    specs_by_name: Mapping[str, KeywordSpec],
+) -> None:
+    """Make the project default cutoff a workflow widget's row default.
+
+    ``default_params`` is the widget's shared row-default mapping, updated in
+    place. A cutoff becomes the ``cut_off_energy`` default, in eV, and the
+    defaults mutually exclusive with it (``basis_precision``) go. With no
+    cutoff, the ``cut_off_energy`` default goes and each of those comes back
+    from ``page_defaults`` (the defaults the widget started with), so rows
+    without their own values still write a basis.
+    """
+
+    spec = specs_by_name.get("cut_off_energy")
+    partners = spec.mutually_exclusive_with if spec is not None else ()
+    if cutoff_energy is None:
+        default_params.pop("cut_off_energy", None)
+        for name in partners:
+            if name in page_defaults:
+                default_params[name] = page_defaults[name]
+        return
+    default_params["cut_off_energy"] = ValueWithUnit(float(cutoff_energy), "eV")
+    for name in partners:
+        default_params.pop(name, None)
+
+
 def _append_workflow_stage(values: tuple[str, ...], workflow_stage: str) -> tuple[str, ...]:
     if workflow_stage in values:
         return values

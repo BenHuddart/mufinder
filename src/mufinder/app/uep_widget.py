@@ -28,14 +28,22 @@ from mufinder.app.uep_types import UepConfig, UepSourceRow
 from mufinder.app.workflow_parameters import (
     STRUCTURE_CONTROLLED_CELL_KEYWORDS,
     clone_spec_for_workflow,
+    drop_explicit_conflicts,
     reorder_workflow_parameter_specs,
+    seed_cutoff_energy_default,
     seed_xc_functional_default,
+    workflow_default_params,
 )
 from mufinder.app.workflow_row_widget import RowEntry, RowTableWidget
 from mufinder.app.workflow_table_utils import name_row_control, set_workflow_table_item
 from mufinder.castep_io.gui_metadata import get_gui_keyword_specs_for_files
 from mufinder.castep_io.schema import KeywordSpec
-from mufinder.castep_io.types import ValueWithUnit
+
+
+#: The shared rows whose schema default a row without its own value writes:
+#: ``basis_precision`` (until the project has a default cutoff) and
+#: ``elec_energy_tol``. The cutoff and the k-point grid come from the project.
+_SCHEMA_DEFAULT_NAMES = frozenset({"basis_precision", "elec_energy_tol"})
 
 
 def _normalize_uep_name_prefix(value: object) -> str:
@@ -143,6 +151,10 @@ class UEPWidget(RowTableWidget):
 
     def _initial_default_params(self) -> dict[str, object]:
         return {
+            **workflow_default_params(
+                [spec for spec in self._specs if spec.name in _SCHEMA_DEFAULT_NAMES],
+                workflow_stage="uep",
+            ),
             "task": "SINGLEPOINT",
             "symmetry_generate": True,
             "write_formatted_density": True,
@@ -160,10 +172,12 @@ class UEPWidget(RowTableWidget):
         with self._suspend_state_emission():
             seed_xc_functional_default(self._default_params, xc_functional, schema_default=None)
             self._supercells.set_kpoint_reference(kpoint_grid, kpoint_reference_lattice)
-            if cutoff_energy is not None:
-                self._default_params["cut_off_energy"] = ValueWithUnit(float(cutoff_energy), "eV")
-            else:
-                self._default_params.pop("cut_off_energy", None)
+            seed_cutoff_energy_default(
+                self._default_params,
+                cutoff_energy,
+                page_defaults=self._initial_default_params(),
+                specs_by_name=self._specs_by_name,
+            )
             if kpoint_grid is not None:
                 self._default_params["kpoint_mp_grid"] = tuple(int(value) for value in kpoint_grid)
             else:
@@ -217,6 +231,8 @@ class UEPWidget(RowTableWidget):
         effective = dict(self._default_params)
         row_values = self._row_parameter_values.get(row_id, {})
         effective.update(row_values)
+        # A row's own cutoff or basis precision wins over the other's default.
+        drop_explicit_conflicts(effective, self._specs_by_name, explicit_names=set(row_values))
         if "kpoint_mp_spacing" in row_values:
             effective.pop("kpoint_mp_grid", None)
         elif "kpoint_mp_grid" in row_values:

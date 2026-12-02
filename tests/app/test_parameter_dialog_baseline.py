@@ -89,11 +89,7 @@ NOT_FROM_A_TABLE: dict[str, str] = {
 
 # (clause, workflow) -> "<issue>: <what the dialog does instead>", or the same
 # line without a number where no issue covers it yet.
-KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {
-    ("every_shared_row_shown", "uep"): (
-        "66: shows neither Basis Precision, Cut-off Energy nor SCF Energy Tolerance"
-    ),
-}
+KNOWN_DIVERGENCES: dict[tuple[str, str], str] = {}
 
 CLAUSES = (
     "shared_rows_first",
