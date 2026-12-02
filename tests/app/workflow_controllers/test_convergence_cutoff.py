@@ -1058,7 +1058,8 @@ def test_configure_registers_an_active_definition_without_creating_jobs(tmp_path
     assert document.ui_state[controller.active_key] == str(definition.id)
     assert document.jobs == {}
     assert not (document.project_root / "files" / "convergence_cutoff").exists()
-    assert window.window_refreshes == ["jobs_table", "journal_view"]
+    # The first sweep stored comes on show, so the Job Dashboard follows it.
+    assert window.window_refreshes == ["jobs_table", "job_dashboard", "journal_view"]
     assert statuses == ["Configured 2 cutoff jobs; input files will be generated on submission"]
 
 
@@ -1100,7 +1101,14 @@ def test_configure_reuses_the_definition_with_the_same_configuration(tmp_path: P
     assert document.ui_state[controller.active_key] == str(definition.id)
     assert definition.parameters["job_ids_by_cutoff"] == {"300": str(job.id)}
     assert statuses[-1] == "Using existing cutoff setup with 2 cutoff jobs"
-    assert window.window_refreshes == ["jobs_table", "journal_view"] * 2
+    # Only the first configure changed the sweep on show.
+    assert window.window_refreshes == [
+        "jobs_table",
+        "job_dashboard",
+        "journal_view",
+        "jobs_table",
+        "journal_view",
+    ]
 
 
 def test_configure_updates_the_sweep_in_place_for_a_changed_configuration(

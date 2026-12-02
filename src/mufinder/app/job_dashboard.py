@@ -468,7 +468,9 @@ class JobDashboard(QWidget):
         (see :meth:`_apply_slot_actions`). Slot 1 is ``Check now`` on a job whose
         output may still be on the cluster, else ``Inspect…`` where it applies.
         Slot 2 is Dismiss on an ended job not yet dismissed. A slot with no
-        action is left blank rather than showing a button that does nothing.
+        action is left blank rather than showing a button that does nothing;
+        a greyed-out ``Resubmit…`` is the one button shown that may do nothing,
+        so that its tooltip can say why.
         """
 
         if job.status == JobStatus.ACTIVE:

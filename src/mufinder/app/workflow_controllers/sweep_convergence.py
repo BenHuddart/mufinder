@@ -311,6 +311,10 @@ class SweepConvergenceController(WorkflowJobController):
         self._simulation_cell_fallback: tuple[ProjectDocument, str] | None = None
         # The project whose sweeps the page shows (:meth:`restore_view`).
         self._restored_document: ProjectDocument | None = None
+        # The project and sweep on show when the Job Dashboard was last redrawn
+        # for this page (:meth:`refresh_view`).
+        self._dashboard_document: ProjectDocument | None = None
+        self._dashboard_sweep_id: UUID | None = None
 
     # --- hooks ---
 
@@ -727,6 +731,35 @@ class SweepConvergenceController(WorkflowJobController):
             # The selector shows the cell of the sweep on show, and locks with it.
             self.refresh_simulation_cell()
         self._view.set_runtime_states(self.build_states())
+        self._redraw_dashboard_for_sweep_on_show(document)
+
+    def _redraw_dashboard_for_sweep_on_show(self, document: ProjectDocument) -> None:
+        """Redraw the Job Dashboard when this page shows another sweep.
+
+        The dashboard's ``Resubmit…`` runs a job's row on the sweep on show
+        (:meth:`key_for_job`), so a job of the sweep shown before loses it and
+        one of the sweep now shown gains it. Every way the sweep on show changes
+        (a tab, ``New Sweep…``, ``Remove Sweep``, opening a project) ends here.
+        """
+
+        active = self.active_definition()
+        sweep_id = active.id if active is not None else None
+        if document is self._dashboard_document and sweep_id == self._dashboard_sweep_id:
+            return
+        self._dashboard_document = document
+        self._dashboard_sweep_id = sweep_id
+        self._deps.refresh_job_dashboard()
+
+    def key_for_job(self, job_id: UUID) -> object | None:
+        """Return the key of the row on the sweep on show bound to ``job_id``, or ``None``.
+
+        :meth:`jobs_for_keys` reads the same states, so the base class's second
+        pass, which rebuilds them for every key, could find nothing more. The Job
+        Dashboard asks this of every ended job each time it is redrawn.
+        """
+
+        states = self.build_states()
+        return next((key for key, state in states.items() if state.job_id == job_id), None)
 
     # --- sweep tabs ---
 
@@ -1048,8 +1081,6 @@ class SweepConvergenceController(WorkflowJobController):
             return
         document.ui_state[self.active_key] = str(sweep_id)
         self.refresh_view()
-        # The dashboard's Resubmit… runs a job's row on the sweep on show.
-        self._deps.refresh_job_dashboard()
 
     def reveal_job(self, job_id: UUID) -> None:
         """Show the listed sweep whose row holds ``job_id``, unless the sweep on show has one."""

@@ -946,9 +946,10 @@ default, so there is only ever one question. A row's own ``Continue
 relaxation…`` remains the way to change a relaxation's parameters while seeing
 what changes (see :ref:`continue-relaxation`).
 
-``Resubmit…`` is offered only for a job whose workflow row still holds it: a
-job whose row was removed or reconfigured away, or an imported job, has no row
-to run, so its row has no ``Resubmit…``. With jobs from
+``Resubmit…`` applies only to a job whose workflow row still holds it, on the
+sweep on show for a convergence job: a job whose row was removed or
+reconfigured away, or an imported job, has no row to run, so its row's
+``Resubmit…`` is greyed out, with the reason as its tooltip. With jobs from
 several workflows or targets selected, each workflow and target is submitted
 in turn, and the cluster submission dialog preselects the job's own cluster.
 

@@ -661,7 +661,7 @@ def test_the_dashboards_resubmit_button_follows_the_sweep_on_show(
     _show_tab(page, 0)
     window._refresh_jobs_table()
     button = run_button(window, job_row(window, failed.id))
-    reason = "The selected job is imported or has no workflow row on show."
+    reason = NO_ROW_REASON
     assert (button.text(), button.isEnabled(), button.toolTip()) == ("Resubmit…", True, "")
 
     _show_tab(page, 1)
@@ -673,6 +673,39 @@ def test_the_dashboards_resubmit_button_follows_the_sweep_on_show(
     _show_tab(page, 0)
 
     assert (button.isEnabled(), button.toolTip()) == (True, "")
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_the_dashboards_resubmit_button_follows_a_new_and_a_removed_sweep(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    """New Sweep… and Remove Sweep change the sweep on show without a tab click."""
+
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    failed = jobs[page.finished[0]]
+    set_job_state(failed, "failed")
+    _show_tab(page, 0)
+    window._refresh_jobs_table()
+    button = run_button(window, job_row(window, failed.id))
+    assert button.isEnabled()
+
+    _new_sweep(page, monkeypatch, "Sweep 3")
+
+    assert _tab_names(page)[page.view._sweep_tabs.currentIndex()] == "Sweep 3"
+    assert (button.isEnabled(), button.toolTip()) == (False, NO_ROW_REASON)
+
+    # Sweep 2 goes first, so removing Sweep 3, on show, brings the job's sweep on show.
+    _menu_action(page, 1, "Remove Sweep").trigger()
+    assert (button.isEnabled(), button.toolTip()) == (False, NO_ROW_REASON)
+    _menu_action(page, 1, "Remove Sweep").trigger()
+
+    assert len(_tab_names(page)) == 1
+    assert (button.isEnabled(), button.toolTip()) == (True, "")
+
+
+#: Why the dashboard's Resubmit… does not apply to a job of a sweep not on show.
+NO_ROW_REASON = "The selected job is imported or has no workflow row on show."
 
 
 #: What Run says, and the page's warning line shows, for a sweep whose cell has gone.
