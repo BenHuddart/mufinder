@@ -78,8 +78,8 @@ sibling workflow's implementation. The harness pins duplication (`PINNED_DUPLICA
   `QKeySequence.StandardKey.Delete` and `Qt.Key.Key_Backspace` (macOS delivers Delete as
   Backspace) and has a focused regression test.
 - **Shared parameter order.** Workflow configuration dialogs show `basis_precision`,
-  `cut_off_energy`, `elec_energy_tol`, `kpoint_mp_grid` first, through
-  `app/workflow_parameters.py`; workflow-specific rows follow.
+  `cut_off_energy`, `elec_energy_tol`, `kpoint_mp_grid` first, through `app/workflow_parameters.py`,
+  whose `SHARED_ROW_EXCEPTIONS` gives the reason for any a page leaves out; workflow rows follow.
 - **Plots.** Build figures with `create_plot_canvas`; wrap a plot that shares a dialog in
   `PlotFrame`; never call `subplots_adjust` or disable the layout engine; add every new
   plot dialog to `PLOT_DIALOGS` in `tests/app/test_plot_canvas_layout.py`.

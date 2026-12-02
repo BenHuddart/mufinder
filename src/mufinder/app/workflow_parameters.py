@@ -154,11 +154,13 @@ COMMON_WORKFLOW_PARAMETER_NAMES = (
     "kpoint_mp_spacing",
 )
 
-#: The shared rows a workflow's parameter dialog leaves out, by workflow stage,
-#: each with its reason. Every other workflow dialog shows ``basis_precision``,
-#: ``cut_off_energy``, ``elec_energy_tol`` and ``kpoint_mp_grid``. The record
-#: changes nothing a job writes: it says why the dialog of a row that uses the
-#: page's defaults does not show the row.
+#: The shared rows a workflow's parameter dialog leaves out by design, keyed by
+#: the dialog's workflow stage (``convergence_cutoff``, ``convergence_kpoint``,
+#: ...), each with its reason. Every other workflow dialog shows
+#: ``basis_precision``, ``cut_off_energy``, ``elec_energy_tol`` and
+#: ``kpoint_mp_grid``. The record says why the dialog of a row that uses the
+#: page's defaults, in a project with no default cutoff, does not show the row;
+#: it changes nothing a job writes.
 SHARED_ROW_EXCEPTIONS: dict[str, dict[str, str]] = {
     "convergence_cutoff": {
         "basis_precision": (
@@ -172,9 +174,10 @@ SHARED_ROW_EXCEPTIONS: dict[str, dict[str, str]] = {
     },
     "convergence_kpoint": {
         "cut_off_energy": (
-            "The rows take the project default cutoff, and show it, once one is adopted from "
-            "the cutoff sweep; until then they use Basis Precision, the other half of that "
-            "either-or choice."
+            "The page's basis is the project default cutoff, the cutoff its grids sit "
+            "alongside, and the dialog shows it once the project has one. Without one, the "
+            "dialog offers Basis Precision, the other half of that either-or choice, and "
+            "+ Add Parameter adds a cutoff."
         ),
     },
 }

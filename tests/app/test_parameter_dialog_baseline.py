@@ -34,6 +34,7 @@ from PySide6.QtWidgets import QApplication
 import mufinder.app
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.workflow_parameters import SHARED_ROW_EXCEPTIONS
+from mufinder.castep_io.catalog_overrides import KNOWN_WORKFLOWS
 from tests.support.job_tables import (
     JOB_TABLES,
     READY,
@@ -163,13 +164,27 @@ def test_the_shared_rows_come_first_in_the_shared_order(
 @pytest.mark.parametrize("workflow", cases("every_shared_row_shown"))
 def test_every_shared_row_is_shown(window, tmp_path, monkeypatch, workflow) -> None:
     scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
-    shown = parameter_rows(_open_dialog(scene, monkeypatch))
-    excepted = SHARED_ROW_EXCEPTIONS.get(workflow, {})
+    dialog = _open_dialog(scene, monkeypatch)
+    shown = parameter_rows(dialog)
+    excepted = SHARED_ROW_EXCEPTIONS.get(dialog._workflow_stage, {})
 
     # A recorded exception is left out, so a record that no longer holds fails too.
     assert [name for name in SHARED_ROWS if name not in shown] == [
         name for name in SHARED_ROWS if name in excepted
     ]
+
+
+def test_the_kpoint_dialog_shows_every_shared_row_once_the_project_has_a_cutoff(
+    window, tmp_path, monkeypatch
+) -> None:
+    # The recorded k-point exception holds only while the project has no default cutoff.
+    scene = _scene(window, tmp_path, monkeypatch, "convergence_kpoint", READY)
+    scene.document.project.recommended_cutoff_energy = 500.0
+    window._refresh_convergence_project_defaults()
+
+    shown = parameter_rows(_open_dialog(scene, monkeypatch))
+
+    assert [name for name in SHARED_ROWS if name not in shown] == []
 
 
 @pytest.mark.parametrize("workflow", cases("title_pattern"))
@@ -287,12 +302,11 @@ def test_every_job_table_with_configure_opens_a_registered_dialog() -> None:
     assert configurable == tables
 
 
-def test_every_shared_row_exception_names_a_workflow_a_shared_row_and_a_reason() -> None:
-    for workflow, rows in SHARED_ROW_EXCEPTIONS.items():
-        assert workflow in PARAMETER_DIALOGS, workflow
-        assert ("every_shared_row_shown", workflow) not in KNOWN_DIVERGENCES, workflow
+def test_every_shared_row_exception_names_a_stage_a_shared_row_and_a_reason() -> None:
+    for stage, rows in SHARED_ROW_EXCEPTIONS.items():
+        assert stage in KNOWN_WORKFLOWS, stage
         for name, reason in rows.items():
-            assert name in SHARED_ROWS and reason.strip(), (workflow, name)
+            assert name in SHARED_ROWS and reason.strip(), (stage, name)
 
 
 def test_every_divergence_names_a_workflow_and_a_clause() -> None:
