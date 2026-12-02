@@ -954,10 +954,12 @@ Compatibility ledger
        ``mufinder.services.magnetic_field_sites`` (``uep_site_in_host_cell``) when the
        page restores it
      - A selection saved from a supercell UEP job holds the position in the job cell.
-       It carries the result it was chosen from, so its position is worked out again on
-       restore, as a new option's is, and the next save writes that. A selection without that
-       result keeps its position. Stored field, tensor and relaxation results are not
-       rewritten: they keep the numbers they were calculated with until calculated again.
+       It carries the result it was chosen from, so while its source job and source
+       structure are still in the project its position is worked out again on restore,
+       as a new option's is, and the next save writes that. Once its source job or
+       source structure is gone, or when the selection has no result, it keeps its
+       stored position. Stored field, tensor and relaxation results are not rewritten:
+       they keep the numbers they were calculated with until calculated again.
      - Read-side repair. Keep until a saved-project schema version bump includes a
        migration that rewrites saved selections.
    * - ``batch_selected_row``

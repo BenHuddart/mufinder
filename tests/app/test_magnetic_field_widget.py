@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 import threading
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
@@ -318,6 +318,48 @@ def test_a_saved_uep_selection_without_its_result_keeps_its_position(qapp, tmp_p
 
     assert widget.selected_muon_site().fractional_position == (0.0, 0.5, 0.25)
     widget.close()
+
+
+@pytest.mark.parametrize("remove", ["source_job", "source_structure"])
+def test_saved_relaxed_uep_selection_keeps_position_after_source_removal(
+    qapp, tmp_path, remove
+) -> None:
+    host = cof2_host()
+    relaxed = replace(
+        host, id=uuid4(), lattice_vectors=[[4.8, 0.0, 0.0], [0.0, 4.8, 0.0], [0.0, 0.0, 3.2]]
+    )
+    document = uep_search_document(
+        tmp_path, host, (0.75, 1.0, 0.75), supercell=(2, 1, 1), source=relaxed
+    )
+    (site,) = uep_cluster_muon_site_options(document, host)
+    widget = MagneticFieldWidget()
+    widget.set_document(document)
+    widget._selected_muon_site = site
+    saved_state = widget.collect_state()
+    widget.close()
+
+    if remove == "source_job":
+        job_id = UUID(str(site.properties["source_job_id"]))
+        document.jobs.pop(job_id)
+        for definition in document.calculations.values():
+            definition.parameters.pop("job_ids_by_label", None)
+    else:
+        del document.structures[relaxed.id]
+
+    reopened = MagneticFieldWidget()
+    try:
+        reopened.set_document(document)
+        reopened.set_form_state(saved_state)
+
+        selected = reopened.selected_muon_site()
+        assert selected is not None
+        assert selected.fractional_position == pytest.approx((0.5, 0.0, 0.75))
+        assert selected.cartesian_position == pytest.approx(
+            site_cartesian_position((0.5, 0.0, 0.75), host)
+        )
+        assert "(0.5000, 0.0000, 0.7500)" in reopened._site_summary.text()
+    finally:
+        reopened.close()
 
 
 def test_magnetic_field_widget_restores_a_saved_site_on_an_atom_and_refuses_it(

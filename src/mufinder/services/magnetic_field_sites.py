@@ -34,7 +34,11 @@ from mufinder.services.muon_sites_summary import pinned_sites_by_representative
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_summary import relaxation_analysis_workspaces
 from mufinder.services.uep_results import uep_batch_searches
-from mufinder.services.uep_grouping import uep_search_lattice, uep_result_host_position
+from mufinder.services.uep_grouping import (
+    uep_result_host_position,
+    uep_search_lattice,
+    uep_source_structure_id,
+)
 from mufinder.services.site_generation_service import uep_site_coordinate_warning
 
 #: The source of a relaxation-analysis cluster representative.
@@ -248,9 +252,12 @@ def uep_site_in_host_cell(
 ) -> MagneticMuonSiteOption:
     """Return a saved site with a UEP result's position in the host cell.
 
-    A selection saved from a supercell job holds the job cell's fractional position. A
-    generated site keeps its position and refreshes its coordinate warning from
-    the project. Other selections without a result keep their position.
+    A selection saved from a supercell job holds the job cell's fractional position,
+    which is converted from the source job's lattice while that job and its source
+    structure are still in the project. Once either is gone, the selection keeps its
+    stored host-cell position. A generated site keeps its position and refreshes its
+    coordinate warning from the project. Other selections without a result keep their
+    position.
     """
 
     properties = site.properties or {}
@@ -268,8 +275,14 @@ def uep_site_in_host_cell(
                     },
                 )
         return site
+    job_id = uuid_or_none(properties.get("source_job_id"))
+    if job_id is None or job_id not in document.jobs:
+        return site
+    source_id = uep_source_structure_id(document, job_id)
+    if source_id is None or source_id not in document.structures:
+        return site
     fractional = uep_result_host_position(
-        result, uep_search_lattice(document, host_structure, properties.get("source_job_id"))
+        result, uep_search_lattice(document, host_structure, job_id)
     )
     if fractional is None:
         return site

@@ -23,6 +23,7 @@ from mufinder.services.magnetic_field_sites import (
     site_source_job_ids,
     site_source_label,
     uep_cluster_muon_site_options,
+    uep_site_in_host_cell,
 )
 from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE
 from mufinder.services.muon_sites_summary import (
@@ -536,3 +537,109 @@ def test_a_site_names_the_jobs_its_position_comes_from(tmp_path) -> None:
     assert site_source_job_ids(relaxation_option.properties) == (UUID(representative),)
     assert site_source_job_ids(None) == ()
     assert site_source_job_ids({"source_job_id": "not a uuid", "cluster": "x"}) == ()
+
+
+@pytest.mark.parametrize(
+    ("supercell", "job_position"),
+    [
+        ((1, 1, 1), (0.5, 0.0, 0.75)),
+        ((2, 1, 1), (0.75, 1.0, 0.75)),
+    ],
+)
+def test_saved_uep_site_keeps_its_position_when_source_job_is_removed(
+    tmp_path, supercell, job_position
+) -> None:
+    host = cof2_host()
+    relaxed = replace(
+        host, id=uuid4(), lattice_vectors=[[4.8, 0.0, 0.0], [0.0, 4.8, 0.0], [0.0, 0.0, 3.2]]
+    )
+    document = uep_search_document(
+        tmp_path, host, job_position, supercell=supercell, source=relaxed
+    )
+    (saved,) = uep_cluster_muon_site_options(document, host)
+    assert saved.fractional_position == pytest.approx((0.5, 0.0, 0.75))
+    expected_cartesian = site_cartesian_position((0.5, 0.0, 0.75), host)
+    assert saved.cartesian_position == pytest.approx(expected_cartesian)
+
+    job_id = UUID(str(saved.properties["source_job_id"]))
+    document.jobs.pop(job_id)
+    for definition in document.calculations.values():
+        definition.parameters.pop("job_ids_by_label", None)
+
+    restored = uep_site_in_host_cell(document, host, saved)
+
+    assert restored.fractional_position == pytest.approx((0.5, 0.0, 0.75))
+    assert restored.cartesian_position == pytest.approx(expected_cartesian)
+
+
+def test_saved_uep_site_keeps_its_position_when_relaxed_source_structure_is_removed(
+    tmp_path,
+) -> None:
+    host = cof2_host()
+    relaxed = replace(
+        host, id=uuid4(), lattice_vectors=[[4.8, 0.0, 0.0], [0.0, 4.8, 0.0], [0.0, 0.0, 3.2]]
+    )
+    document = uep_search_document(
+        tmp_path, host, (0.75, 1.0, 0.75), supercell=(2, 1, 1), source=relaxed
+    )
+    (saved,) = uep_cluster_muon_site_options(document, host)
+    expected_cartesian = site_cartesian_position((0.5, 0.0, 0.75), host)
+
+    del document.structures[relaxed.id]
+
+    restored = uep_site_in_host_cell(document, host, saved)
+
+    assert restored.fractional_position == pytest.approx((0.5, 0.0, 0.75))
+    assert restored.cartesian_position == pytest.approx(expected_cartesian)
+
+
+def test_saved_uep_site_still_converts_legacy_supercell_position_while_source_exists(
+    tmp_path,
+) -> None:
+    host = cof2_host()
+    relaxed = replace(
+        host, id=uuid4(), lattice_vectors=[[4.8, 0.0, 0.0], [0.0, 4.8, 0.0], [0.0, 0.0, 3.2]]
+    )
+    document = uep_search_document(
+        tmp_path, host, (0.75, 1.0, 0.75), supercell=(2, 1, 1), source=relaxed
+    )
+    (option,) = uep_cluster_muon_site_options(document, host)
+    legacy = replace(
+        option,
+        fractional_position=(0.75, 1.0, 0.75),
+        cartesian_position=tuple(option.properties["representative"]["optimized_position_ang"]),
+    )
+
+    repaired = uep_site_in_host_cell(document, host, legacy)
+
+    assert repaired.fractional_position == pytest.approx((0.5, 0.0, 0.75))
+    assert repaired.cartesian_position == pytest.approx(
+        site_cartesian_position((0.5, 0.0, 0.75), host)
+    )
+
+
+def test_saved_uep_site_keeps_its_position_when_source_job_id_is_missing_or_unbound(
+    tmp_path,
+) -> None:
+    host = cof2_host()
+    relaxed = replace(
+        host, id=uuid4(), lattice_vectors=[[4.8, 0.0, 0.0], [0.0, 4.8, 0.0], [0.0, 0.0, 3.2]]
+    )
+    document = uep_search_document(
+        tmp_path, host, (0.75, 1.0, 0.75), supercell=(2, 1, 1), source=relaxed
+    )
+    (saved,) = uep_cluster_muon_site_options(document, host)
+    expected_cartesian = site_cartesian_position((0.5, 0.0, 0.75), host)
+
+    without_id = replace(
+        saved, properties={k: v for k, v in saved.properties.items() if k != "source_job_id"}
+    )
+    assert uep_site_in_host_cell(document, host, without_id).fractional_position == pytest.approx(
+        (0.5, 0.0, 0.75)
+    )
+
+    for definition in document.calculations.values():
+        definition.parameters.pop("job_ids_by_label", None)
+    unbound = uep_site_in_host_cell(document, host, saved)
+    assert unbound.fractional_position == pytest.approx((0.5, 0.0, 0.75))
+    assert unbound.cartesian_position == pytest.approx(expected_cartesian)
