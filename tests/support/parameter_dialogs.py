@@ -213,8 +213,19 @@ def hidden_row_controls_at_least_width(dialog: ParameterDialog) -> list[str]:
         for _ in range(2):
             dialog.resize(1, target_height)
             QApplication.processEvents()
-            pump_until(lambda: False, timeout=0.05)
+            pump_until(
+                lambda h=target_height: (
+                    dialog.minimumWidth() > 0
+                    and dialog.width() == dialog.minimumWidth()
+                    and dialog.height() == max(h, dialog.minimumHeight())
+                ),
+                timeout=0.5,
+            )
         size = f"{dialog.width()}x{dialog.height()}"
+        if dialog.width() != dialog.minimumWidth():
+            problems.append(
+                f"at {size}: dialog did not reach its minimum width {dialog.minimumWidth()} px"
+            )
         hbar_max = scroll_area.horizontalScrollBar().maximum()
         if hbar_max > 0:
             problems.append(

@@ -307,6 +307,7 @@ class _IntroLabel(QLabel):
         """Make ``text`` the accessible name and, when it says more, the tooltip."""
 
         self._full = text
+        self._tooltip_text = None
         self.setAccessibleName(text)
         self._refit_tooltip(self._layout_width())
 
@@ -367,10 +368,17 @@ class _IntroLabel(QLabel):
         self._refit(event.size().width())
         super().resizeEvent(event)
 
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().showEvent(event)
+        self._refit(self.width())
+
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().changeEvent(event)
         if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
-            self._refit(self.width())
+            if self.isVisible():
+                self._refit(self.width())
+            else:
+                self._refit_tooltip(self._layout_width())
 
 
 def _tab_stops_in(widget: QWidget) -> list[QWidget]:
@@ -670,6 +678,16 @@ class ParameterDialog(QDialog):
         super().resizeEvent(event)
         self._fit_height()
 
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().showEvent(event)
+        self._fit_height()
+        frame_extra = max(0, self.frameGeometry().width() - self.geometry().width())
+        max_client = (
+            clamped_size(self, self.width() + frame_extra, 1, fraction=1.0).width() - frame_extra
+        )
+        if self.width() > max_client >= self.minimumWidth():
+            self.resize(max_client, self.height())
+
     def event(self, event: QEvent) -> bool:
         handled = super().event(event)
         if event.type() == QEvent.Type.LayoutRequest:
@@ -729,9 +747,21 @@ class ParameterDialog(QDialog):
         )
         root = self.layout()
         root_margins = root.contentsMargins() if root is not None else QMargins()
-        dialog_chrome = root_margins.left() + root_margins.right()
-        capped_dialog = clamped_size(self, needed + dialog_chrome, 1, fraction=1.0).width()
-        return max(0, capped_dialog - dialog_chrome)
+        dialog_margins = self.contentsMargins()
+        dialog_chrome = (
+            root_margins.left()
+            + root_margins.right()
+            + dialog_margins.left()
+            + dialog_margins.right()
+        )
+        frame_extra = (
+            max(0, self.frameGeometry().width() - self.geometry().width())
+            if self.isVisible()
+            else 0
+        )
+        total_chrome = dialog_chrome + frame_extra
+        capped_dialog = clamped_size(self, needed + total_chrome, 1, fraction=1.0).width()
+        return max(0, capped_dialog - total_chrome)
 
     def _sync_scroll_area_minimum_width(self) -> None:
         needed = self._scroll_area_minimum_width()
@@ -751,6 +781,8 @@ class ParameterDialog(QDialog):
         rows, and nothing is drawn over anything else.
         """
 
+        if self._rows_deferred:
+            return
         layout = self.layout()
         if layout is None:
             return
@@ -1255,7 +1287,6 @@ class ParameterDialog(QDialog):
         set_screen_tab_order(self)
         self._table_layout.setRowStretch(row_count, 1)
         self._apply_search_filter()
-        self._sync_scroll_area_minimum_width()
         self._refresh_add_button_state()
         if focused_here and QApplication.focusWidget() is not focused:
             # The rebuild removed the focused control, and Qt passed focus on along

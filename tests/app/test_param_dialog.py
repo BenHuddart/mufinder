@@ -2564,19 +2564,24 @@ def test_neb_dialog_keeps_row_controls_on_show_at_the_least_width(
 
 
 def test_neb_dialog_restores_minimum_width_after_clearing_search(qapp) -> None:
+    from PySide6.QtWidgets import QLineEdit
+    from tests.support.qt import find_control
+
     dialog = _neb_dialog()
     try:
         dialog.show()
         QApplication.processEvents()
         unfiltered_minimum = dialog.minimumWidth()
+        search = find_control(dialog, "Search", QLineEdit)
 
-        dialog._search_input.setText("basis precision")
+        search.setFocus()
+        QTest.keyClicks(search, "basis precision")
         QApplication.processEvents()
         dialog.resize(1, dialog.height())
         QApplication.processEvents()
         assert dialog.width() < unfiltered_minimum
 
-        dialog._search_input.clear()
+        search.clear()
         QApplication.processEvents()
 
         assert dialog.minimumWidth() == unfiltered_minimum
@@ -2601,19 +2606,58 @@ def test_parameter_dialog_minimum_width_stays_within_a_narrow_screen(qapp, monke
         unclamped_width = unclamped.minimumWidth()
     finally:
         unclamped.close()
-    assert unclamped_width > 500
+    narrow_width = max(250, unclamped_width - 80)
+    assert unclamped_width > narrow_width
 
     monkeypatch.setattr(
-        screen_utils_module, "_available_geometry", lambda _w: QRect(0, 0, 500, 600)
+        screen_utils_module, "_available_geometry", lambda _w: QRect(0, 0, narrow_width, 600)
     )
     dialog = _neb_dialog()
     try:
         dialog.show()
         QApplication.processEvents()
 
-        assert dialog.minimumSizeHint().width() <= 500
-        assert dialog.minimumWidth() <= 500
+        assert dialog.minimumSizeHint().width() <= narrow_width
+        assert dialog.minimumWidth() <= narrow_width
         assert dialog.minimumWidth() < unclamped_width
-        assert dialog.width() <= 500
+        assert dialog.width() <= narrow_width
+        assert dialog.frameGeometry().width() <= narrow_width
+    finally:
+        dialog.close()
+
+
+def test_wrapped_label_refits_on_show_after_hidden_font_and_text_changes(qapp) -> None:
+    name = "relaxation_of_the_muon_site_with_a_long_name"
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        intro_text=f"Included rows: {name}",
+    )
+    try:
+        label = dialog.findChild(QLabel, "parameterDialogIntro")
+        assert label is not None
+        font = label.font()
+        if font.pixelSize() > 0:
+            font.setPixelSize(font.pixelSize() * 3)
+        else:
+            font.setPointSizeF(font.pointSizeF() * 3)
+        label.setFont(font)
+        # While hidden, the label must not break text against Qt's un-laid-out width.
+        assert ZERO_WIDTH_SPACE not in label.text()
+
+        dialog.resize(450, 700)
+        dialog.show()
+        QApplication.processEvents()
+        assert ZERO_WIDTH_SPACE in label.text()
+
+        dialog.hide()
+        updated = "Included rows: " + "very_long_hidden_update_" * 6
+        label.setText(updated)
+        assert label.text() == updated
+
+        dialog.show()
+        QApplication.processEvents()
+        assert ZERO_WIDTH_SPACE in label.text()
+        assert label.text().replace(ZERO_WIDTH_SPACE, "") == updated
     finally:
         dialog.close()
