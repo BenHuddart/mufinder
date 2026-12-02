@@ -1476,7 +1476,9 @@ def test_the_parameter_dialog_names_a_blank_muon_row_by_its_place_and_charge(
     widget.close()
 
 
-def test_the_scope_question_names_the_cancel_only_for_the_choice_that_makes_it(qapp) -> None:
+def test_the_scope_question_names_the_cancel_only_for_the_choice_that_makes_it(
+    qapp, confirmed_destructive_actions
+) -> None:
     # Two sites selected, the first queued; the second row's x asks which to remove.
     widget = MuonRelaxationWidget()
     widget.add_staged_sites(
@@ -1504,4 +1506,5 @@ def test_the_scope_question_names_the_cancel_only_for_the_choice_that_makes_it(q
         "With 'All 2 selected rows', 1 job is queued or running and will be cancelled."
     )
     # The row alone goes, with no further question; the queued row stays.
+    assert confirmed_destructive_actions == []
     assert removed == [["positivemuon:Staged Site"]]

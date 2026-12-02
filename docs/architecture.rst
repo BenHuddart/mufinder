@@ -326,7 +326,8 @@ defined by two of these modules, and a pinned count may only fall.
        the supercell column and its k-point suggestions (``SupercellColumn``),
        confirmations with action-named buttons (``confirm_destructive`` for a
        delete, remove, cancel or dismiss; ``confirm_choice`` for a
-       question with other or more answers; no Yes/No buttons), selection feedback
+       question with other or more answers; no Yes/No buttons; the sentence
+       for a removal's cancelled jobs, ``cancelled_jobs_text``), selection feedback
        (``SelectionFeedback``, ``selected_table_rows``), wiring a job table
        into its page (``wire_job_table`` binds the row menu, the selection
        feedback for the page's shared count label and run and remove buttons,
@@ -511,8 +512,7 @@ defined by two of these modules, and a pinned count may only fall.
        ``SelectionSnapshotToolButton``, ``resolve_target_keys``): which rows an
        in-row button acts on when its row is, or is not, part of a multi-row
        selection, and the three-way prompt, which names each choice that does
-       more than the action (a removal's cancelled jobs, through
-       ``cancelled_jobs_text``). ``RowControlsCell`` holds several
+       more than the action (``consequence``). ``RowControlsCell`` holds several
        controls in one cell, and ``RowControlsTable``, a ``TabStopTable``, moves
        Up and Down between rows' controls and passes focus on when a row leaves.
    * - ``mufinder.app.table_keyboard``

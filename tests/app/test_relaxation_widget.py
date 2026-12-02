@@ -844,9 +844,8 @@ def test_the_scope_question_says_which_choice_cancels_a_job(
 ) -> None:
     # Two rows selected, the first with a running job: a row's x asks which to remove.
     widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    running = widget._label_at_row(0)
+    widget.set_form_state({"rows": [{"label": "relax_1"}, {"label": "relax_2"}]})
+    running = "relax_1"
     widget.set_runtime_states({running: RelaxationRunState(status="running")})
     removed: list[list[str]] = []
     widget.set_row_remover(
@@ -869,11 +868,36 @@ def test_the_scope_question_says_which_choice_cancels_a_job(
     assert widget._table.rowCount() == 2
 
 
-def test_the_scope_question_says_nothing_of_cancelling_when_no_choice_cancels(qapp) -> None:
+def test_the_scope_question_names_no_cancel_for_a_choice_that_would_be_refused(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A saved form's repeat: removing one of the two rows alone is refused.
     widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    widget.set_row_remover(StubRowRemover())
+    widget.set_form_state({"rows": [{"label": "relax_1"}, {"label": "relax_1"}]})
+    widget.set_runtime_states({"relax_1": RelaxationRunState(status="running")})
+    widget.set_row_remover(StubRowRemover(cancelling=len))
+    warnings = record_warnings(monkeypatch)
+    open_and_take_focus(widget)
+    select_table_rows(widget._table, (0, 1))
+    seen = answer_next_message_box()
+
+    click_button(widget._table.cellWidget(1, widget._REMOVE_COLUMN))
+    pump_until(lambda: "informative" in seen)
+
+    assert seen["informative"] == (
+        "With 'All 2 selected rows', 1 job is queued or running and will be cancelled."
+    )
+    # Asking warned about nothing; only choosing the refused row would.
+    assert warnings == []
+
+
+def test_the_scope_question_says_nothing_of_cancelling_when_no_choice_cancels(
+    qapp, confirmed_destructive_actions
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state({"rows": [{"label": "relax_1"}, {"label": "relax_2"}]})
+    removed: list[list[str]] = []
+    widget.set_row_remover(StubRowRemover(lambda keys: removed.append(list(keys))))
     open_and_take_focus(widget)
     select_table_rows(widget._table, (0, 1))
     seen = answer_next_message_box(click="All 2 selected rows")
@@ -883,6 +907,9 @@ def test_the_scope_question_says_nothing_of_cancelling_when_no_choice_cancels(qa
 
     assert seen["text"] == "Remove all 2 selected rows?"
     assert seen["informative"] == ""
+    # The question was the confirmation: the rows went with no other asked.
+    assert confirmed_destructive_actions == []
+    assert removed == [["relax_1", "relax_2"]]
 
 
 def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> None:
