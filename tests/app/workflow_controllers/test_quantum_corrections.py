@@ -1105,6 +1105,40 @@ def test_quantum_controller_refresh_view_always_shows_the_farm_count(tmp_path: P
     assert rows[second].num_farms_display == "4"
 
 
+def test_a_saved_farm_count_above_the_most_castep_accepts_reads_as_that_most(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    first, second = list(candidates)
+    store_workflow_row_configuration(definition, second, {"num_farms": 5000})
+    service.save_project(document)
+
+    reopened = service.load_project(document.project_root)
+    view = _FakeQuantumView()
+    controller = QuantumCorrectionsController(
+        make_context(
+            document=reopened,
+            project_service=service,
+            definition_output_directory=lambda _definition: output_root,
+        ),
+        _stub_quantum_deps(),
+        view,
+    )
+    controller.set_show_every_site(True)
+
+    rows = {row.key: row for row in view.sources[-1]}
+    assert rows[second].num_farms_display == "999"
+    request = controller.configure_request([second])
+    assert request is not None and request.num_farms == 999
+    controller.materialize([second])
+    farmed = (output_root / "quantum_siteB" / "quantum_siteB.param").read_text(encoding="utf-8")
+    assert "NUM_FARMS : 999" in farmed
+    # Reading the count changes nothing saved: the stored value stays as it was.
+    reopened_definition = reopened.calculations[definition.id]
+    assert workflow_row_configuration(reopened_definition, second)[2] == {"num_farms": 5000}
+
+
 def test_quantum_controller_submit_cluster_reaches_cluster_backend(tmp_path: Path) -> None:
     service = ProjectService()
     document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)

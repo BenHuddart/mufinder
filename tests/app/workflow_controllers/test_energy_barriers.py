@@ -990,6 +990,13 @@ def test_energy_barriers_controller_materialize_writes_num_farms(tmp_path: Path)
     assert "NUM_FARMS : 3" in _materialized_neb_param(tmp_path, {"num_farms": 3})
 
 
+def test_a_saved_farm_count_above_the_most_castep_accepts_writes_that_most(
+    tmp_path: Path,
+) -> None:
+    # A value the Farms box can no longer hold: CASTEP 26.11 rejects NUM_FARMS above 999.
+    assert "NUM_FARMS : 999" in _materialized_neb_param(tmp_path, {"num_farms": 5000})
+
+
 def test_energy_barriers_controller_materialize_omits_num_farms_when_off(
     tmp_path: Path,
 ) -> None:

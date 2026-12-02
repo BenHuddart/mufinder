@@ -310,7 +310,8 @@ NEB configuration dialog, and defaults to 1 (disabled). It is a per-path
 setting rather than a submission-time one because ``NUM_FARMS`` is written into
 the job's ``.param`` when the job directory is generated, before any runtime is
 chosen. Only NEB supports it: CASTEP resets ``NUM_FARMS`` to 1 for any other
-``TSSEARCH_METHOD``.
+``TSSEARCH_METHOD``. The control goes up to 999, the most CASTEP accepts; a
+project saved with a count above 999 reads it as 999.
 
 Two rules govern the choice, and they differ in severity:
 

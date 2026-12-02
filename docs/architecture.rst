@@ -626,7 +626,10 @@ defined by two of these modules, and a pinned count may only fall.
        ``configuration["row_settings"]`` entries of the source-keyed workflows
        (``workflow_row_configuration``, ``workflow_row_configuration_exists``,
        ``num_farms_from_extras``, ``row_settings_payload``,
-       ``batch_row_payload``, ``store_workflow_row_configuration``). It sits
+       ``batch_row_payload``, ``store_workflow_row_configuration``), with the
+       most farms a row can ask for (``MAX_FARM_COUNT``), which
+       ``num_farms_from_extras`` holds a saved count to and both Farms spin
+       boxes take through ``label_farm_count``. It sits
        in ``app`` because the configuration dataclasses and
        ``restore_structured_value`` do.
    * - ``mufinder.app.workflow_dialogs``

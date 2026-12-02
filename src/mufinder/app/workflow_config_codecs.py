@@ -495,12 +495,22 @@ def workflow_row_configuration_exists(definition: CalculationDefinition | None, 
     return bool(params) or bool(advanced) or any(str(value).strip() for value in extras.values())
 
 
+#: The most CASTEP task farms (``NUM_FARMS``) a row can ask for. CASTEP 26.11
+#: rejects a value above 999 (observed in dry runs; see the ``NUM_FARMS`` entry
+#: of ``docs/castep/keyword_catalog.yaml``). Both Farms spin boxes stop here.
+MAX_FARM_COUNT = 999
+
+
 def num_farms_from_extras(extras: Mapping[str, object]) -> int:
-    """Return a row's CASTEP task-farm count from its extras; at least 1."""
+    """Return a row's CASTEP task-farm count from its extras, from 1 to ``MAX_FARM_COUNT``.
+
+    A saved count outside that range is brought to the nearest end of it, so a
+    count CASTEP would reject is never shown, seeded into a dialog or written.
+    """
 
     raw = extras.get("num_farms", 1)
     try:
-        return max(1, int(raw))
+        return min(MAX_FARM_COUNT, max(1, int(raw)))
     except (TypeError, ValueError):
         return 1
 
