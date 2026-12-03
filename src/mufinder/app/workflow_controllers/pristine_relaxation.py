@@ -423,10 +423,11 @@ class PristineRelaxationController(LabelledRowController):
         anyway).
         """
 
+        stored = self._view.row_values_to_store(label, parameter_values)
         updated = apply_row_parameters_to_form_state(
             self._view.collect_state(),
             row_matches=lambda row: str(row.get("label", "")).strip() == label,
-            parameter_values=parameter_values,
+            parameter_values=parameter_values if stored is None else stored,
             added_advanced=added_advanced,
             parameter_key="params",
         )

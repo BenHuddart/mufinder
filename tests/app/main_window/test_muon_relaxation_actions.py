@@ -1809,3 +1809,210 @@ def test_removing_both_rows_of_a_saved_repeat_removes_its_job_once(
     assert definition.id not in doc.calculations
     assert view.collect_state()["rows"] == []
     assert [site.status for site in sites] == ["generated", "generated"]
+
+
+def _saved_muon_project(
+    tmp_path: Path,
+    name: str,
+    *,
+    cutoff: float | None = None,
+    rows: tuple[dict[str, object], ...] = (
+        {"label": "Site 1", "charge_state": "positive_muon"},
+        {"label": "Site 1", "charge_state": "muonium"},
+    ),
+) -> Path:
+    """Save a project whose Muon Relaxations page holds ``rows``."""
+
+    from tests.support.main_window import project_with_host
+
+    service, doc, host = project_with_host(tmp_path, name)
+    if cutoff is not None:
+        service.set_recommended_cutoff(doc, cutoff, method="manual", cell_id=str(host.id))
+    form_rows: list[dict[str, object]] = []
+    for index, entry in enumerate(rows):
+        site = MuonSite(
+            label=str(entry["label"]),
+            initial_fractional_position=[0.1 + 0.05 * index, 0.2, 0.3],
+            status="staged",
+            source_structure_id=host.id,
+        )
+        doc.sites[site.id] = site
+        form_rows.append(
+            {
+                "site_id": str(site.id),
+                "label": str(entry["label"]),
+                "fractional_position": list(site.initial_fractional_position),
+                "charge_state": str(entry.get("charge_state", "positive_muon")),
+                "parameter_values": dict(entry.get("parameter_values", {})),  # type: ignore[arg-type]
+            }
+        )
+    doc.ui_state["muon_relaxation_form"] = {"rows": form_rows}
+    service.save_project(doc)
+    return doc.project_root
+
+
+def _run_muon_row(
+    window,
+    label: str,
+    charge_state: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> str:
+    """Run one Muon Relaxations row locally and return its ``.param`` text."""
+
+    from mufinder.domain.charge_states import muon_charge_state_prefix
+    from tests.support.main_window import run_workflow_row_param
+
+    return run_workflow_row_param(
+        window,
+        page_key="muon_relaxations",
+        view=window._muon_relaxation_view,
+        row_key=f"{muon_charge_state_prefix(charge_state)}:{label}",
+        monkeypatch=monkeypatch,
+    )
+
+
+@pytest.mark.parametrize("charge_state", ["positive_muon", "muonium"])
+def test_clearing_the_project_cutoff_gives_unconfigured_muon_rows_basis_precision_again(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, charge_state: str
+) -> None:
+    window = main_window
+    assert window.open_project(
+        _saved_muon_project(
+            tmp_path,
+            f"MuonBasis_{charge_state}",
+            rows=(
+                {"label": "with_cutoff", "charge_state": charge_state},
+                {"label": "after_clear", "charge_state": charge_state},
+                {
+                    "label": "own_cutoff",
+                    "charge_state": charge_state,
+                    "parameter_values": {"cut_off_energy": 450.0},
+                },
+                {
+                    "label": "own_basis",
+                    "charge_state": charge_state,
+                    "parameter_values": {"basis_precision": "PRECISE"},
+                },
+            ),
+        )
+    )
+    strip = window._muon_relaxation_view.project_defaults_strip
+
+    strip.cutoff_energy_change_requested.emit(500.0)
+    with_cutoff = _run_muon_row(window, "with_cutoff", charge_state, monkeypatch)
+    own_basis_with_cutoff = _run_muon_row(window, "own_basis", charge_state, monkeypatch)
+
+    strip.cutoff_energy_change_requested.emit(None)
+    assert window._document.project.recommended_cutoff_energy is None
+    cleared = _run_muon_row(window, "after_clear", charge_state, monkeypatch)
+    own_cutoff_after_clear = _run_muon_row(window, "own_cutoff", charge_state, monkeypatch)
+    own_basis_after_clear = _run_muon_row(window, "own_basis", charge_state, monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 500 eV" in with_cutoff
+    assert "BASIS_PRECISION" not in with_cutoff
+    assert "BASIS_PRECISION : PRECISE" in own_basis_with_cutoff
+    assert "CUT_OFF_ENERGY" not in own_basis_with_cutoff
+    assert "BASIS_PRECISION : FINE" in cleared
+    assert "CUT_OFF_ENERGY" not in cleared
+    assert "CUT_OFF_ENERGY : 450 eV" in own_cutoff_after_clear
+    assert "BASIS_PRECISION" not in own_cutoff_after_clear
+    assert "BASIS_PRECISION : PRECISE" in own_basis_after_clear
+    assert "CUT_OFF_ENERGY" not in own_basis_after_clear
+    if charge_state == "muonium":
+        assert "SPIN_POLARIZED : TRUE" in cleared
+        assert "CHARGE : 0" in cleared
+    else:
+        assert "CHARGE : 1" in cleared
+
+
+@pytest.mark.parametrize("charge_state", ["positive_muon", "muonium"])
+def test_opening_a_project_without_a_cutoff_gives_muon_rows_basis_precision_again(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, charge_state: str
+) -> None:
+    window = main_window
+    assert window.open_project(
+        _saved_muon_project(
+            tmp_path,
+            f"MuonWithCutoff_{charge_state}",
+            cutoff=500.0,
+            rows=({"label": "Site 1", "charge_state": charge_state},),
+        )
+    )
+    with_cutoff = _run_muon_row(window, "Site 1", charge_state, monkeypatch)
+
+    assert window.open_project(
+        _saved_muon_project(
+            tmp_path,
+            f"MuonWithoutCutoff_{charge_state}",
+            rows=(
+                {"label": "Site 1", "charge_state": charge_state},
+                {
+                    "label": "own_cutoff",
+                    "charge_state": charge_state,
+                    "parameter_values": {"cut_off_energy": 450.0},
+                },
+                {
+                    "label": "own_basis",
+                    "charge_state": charge_state,
+                    "parameter_values": {"basis_precision": "PRECISE"},
+                },
+            ),
+        )
+    )
+    without_cutoff = _run_muon_row(window, "Site 1", charge_state, monkeypatch)
+    own_cutoff = _run_muon_row(window, "own_cutoff", charge_state, monkeypatch)
+    own_basis = _run_muon_row(window, "own_basis", charge_state, monkeypatch)
+
+    assert "CUT_OFF_ENERGY : 500 eV" in with_cutoff
+    assert "BASIS_PRECISION" not in with_cutoff
+    assert "BASIS_PRECISION : FINE" in without_cutoff
+    assert "CUT_OFF_ENERGY" not in without_cutoff
+    assert "CUT_OFF_ENERGY : 450 eV" in own_cutoff
+    assert "BASIS_PRECISION" not in own_cutoff
+    assert "BASIS_PRECISION : PRECISE" in own_basis
+    assert "CUT_OFF_ENERGY" not in own_basis
+
+
+@pytest.mark.parametrize("charge_state", ["positive_muon", "muonium"])
+def test_a_muon_row_that_chose_fine_over_the_project_cutoff_keeps_it(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, charge_state: str
+) -> None:
+    from PySide6.QtWidgets import QDialog, QRadioButton
+
+    from mufinder.app.param_dialog import ParameterDialog
+    from tests.support.qt import click_button
+
+    window = main_window
+    assert window.open_project(
+        _saved_muon_project(
+            tmp_path,
+            f"MuonFine_{charge_state}",
+            cutoff=600.0,
+            rows=({"label": "Site 1", "charge_state": charge_state},),
+        )
+    )
+    view = window._muon_relaxation_view
+    strip = view.project_defaults_strip
+    table = view._tables_by_charge_state[charge_state]
+
+    def _choose_fine(dialog: ParameterDialog) -> int:
+        (radio,) = [
+            radio
+            for radio in dialog.findChildren(QRadioButton)
+            if radio.accessibleName() == "Basis Precision"
+        ]
+        radio.click()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _choose_fine)
+    click_button(table.cellWidget(0, view._CONFIGURE_COLUMN))
+
+    strip.cutoff_energy_change_requested.emit(None)
+    monkeypatch.setattr(ParameterDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+    click_button(table.cellWidget(0, view._CONFIGURE_COLUMN))
+
+    strip.cutoff_energy_change_requested.emit(700.0)
+    rendered = _run_muon_row(window, "Site 1", charge_state, monkeypatch)
+
+    assert "BASIS_PRECISION : FINE" in rendered
+    assert "CUT_OFF_ENERGY" not in rendered

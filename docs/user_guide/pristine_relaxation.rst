@@ -102,7 +102,10 @@ there is a job, its table has one row per job. Drag the edge of the ``Label`` or
 ``Generate Comparison Table…`` sits beside ``Add Job`` under the table.
 
 Generated jobs take the project default XC functional, cutoff energy and
-k-point grid. For a supercell row MuFinder rescales the grid to keep the
+k-point grid. While the project has no default cutoff, rows without their own
+basis choice write ``BASIS_PRECISION : FINE``; clearing the project default
+cutoff restores ``FINE`` for those rows, and a row's own ``Basis Precision`` or
+``Cutoff Energy`` wins over the project default. For a supercell row MuFinder rescales the grid to keep the
 reciprocal-space sampling density of the reference lattice the grid was
 converged on: each component scales with the change in the matching reciprocal
 axis and always rounds up, so the cell is never undersampled. For example, a

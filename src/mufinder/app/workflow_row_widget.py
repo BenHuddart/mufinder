@@ -89,6 +89,7 @@ from mufinder.app.workflow_parameters import (
     drop_explicit_conflicts,
     geometry_relaxation_parameter_specs,
     sanitize_parameter_mapping,
+    seed_cutoff_energy_default,
     seed_xc_functional_default,
     shared_parameter_values,
     workflow_default_params,
@@ -118,7 +119,6 @@ from mufinder.app.workflow_table_utils import (
 from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
 from mufinder.castep_io.gui_metadata import infer_task, validate_gui_values
 from mufinder.castep_io.schema import KeywordSpec
-from mufinder.castep_io.types import ValueWithUnit
 from mufinder.services.structure_export import NOT_COMPLETED_REASON, RelaxedStructureExport
 
 _LOCKED_LABEL_TOOLTIP = "Job label is locked once this row has been queued for execution."
@@ -1745,21 +1745,24 @@ class RelaxationRowTableWidget(RowTableWidget):
         )
 
     def _initial_default_params(self) -> dict[str, object]:
-        # kpoint_mp_grid and kpoint_mp_spacing are project-default-aware:
-        # _effective_params_for_row injects the row's suggested grid from the
-        # adopted project grid, so the dialog reflects the project default
-        # rather than the bare schema default.
+        # cut_off_energy, kpoint_mp_grid and kpoint_mp_spacing are
+        # project-default-aware: set_project_defaults seeds cut_off_energy
+        # from the project default (falling back to basis_precision: FINE when
+        # none is set), and _effective_params_for_row injects the row's
+        # suggested grid from the adopted project grid, so the dialog reflects
+        # the project defaults rather than bare schema defaults.
         defaults = drop_default_conflicts(
             workflow_default_params(
                 self._specs,
                 workflow_stage=self._WORKFLOW_STAGE,
                 locked_names={"task"},
-                skip_names=("kpoint_mp_grid", "kpoint_mp_spacing"),
+                skip_names=("cut_off_energy", "kpoint_mp_grid", "kpoint_mp_spacing"),
             ),
             self._specs_by_name,
             locked_names={"task"},
         )
         self._schema_xc_functional = defaults.get("xc_functional")
+        self._page_default_params = dict(defaults)
         return defaults
 
     def set_project_defaults(
@@ -1778,10 +1781,12 @@ class RelaxationRowTableWidget(RowTableWidget):
             schema_default=self._schema_xc_functional,
         )
         self._supercells.set_kpoint_reference(kpoint_grid, kpoint_reference_lattice)
-        if cutoff_energy is None:
-            self._default_params.pop("cut_off_energy", None)
-        else:
-            self._default_params["cut_off_energy"] = ValueWithUnit(float(cutoff_energy), "eV")
+        seed_cutoff_energy_default(
+            self._default_params,
+            cutoff_energy,
+            page_defaults=self._page_default_params,
+            specs_by_name=self._specs_by_name,
+        )
         self._default_params = drop_default_conflicts(
             self._default_params, self._specs_by_name, locked_names={"task"}
         )
@@ -1968,10 +1973,20 @@ class RelaxationRowTableWidget(RowTableWidget):
             return sanitize_parameter_mapping(values, self._specs_by_name, keep_unknown=True)
         cleaned = sanitize_parameter_mapping(values, self._specs_by_name)
         implicit = self._implicit_params_for_row(row_id)
+        previous = self._row_parameter_values.get(row_id, {})
+        # Keep an explicit Basis Precision when the row already stored a basis
+        # choice (FINE picked over a project cutoff, a saved completed job, or a
+        # switch from a custom cutoff/PRECISE to FINE), while still leaving an
+        # untouched default row unconfigured so it follows a later project cutoff.
+        previous_has_basis = "basis_precision" in previous or "cut_off_energy" in previous
         return {
             name: value
             for name, value in cleaned.items()
-            if not (name in implicit and value == implicit[name])
+            if not (
+                name in implicit
+                and value == implicit[name]
+                and not (name == "basis_precision" and previous_has_basis)
+            )
         }
 
     def _normalize_all_row_parameter_values(self) -> None:

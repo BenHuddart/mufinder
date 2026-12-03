@@ -457,3 +457,28 @@ def fake_local_submission(
 
     monkeypatch.setattr(window._job_execution, "submit_local_jobs", submit_local_jobs)
     return submitted
+
+
+def run_workflow_row_param(
+    window: MainWindow,
+    *,
+    page_key: str,
+    view: object,
+    row_key: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> str:
+    """Run one row of a row-table page locally and return its rendered ``.param`` text."""
+
+    from tests.support.job_tables import block_modal_dialogs
+
+    with monkeypatch.context() as patch:
+        boxes = block_modal_dialogs(patch)
+        submitted = fake_local_submission(window, patch)
+        assert window.show_page(page_key)
+        assert view.select_rows_for_keys({row_key})  # type: ignore[attr-defined]
+        view._run_local_button.click()  # type: ignore[attr-defined]
+        assert boxes == []
+    ((job,),) = submitted
+    folder = window._job_output_directory(job)
+    assert folder is not None
+    return (folder / f"{window._job_seed_name(job)}.param").read_text(encoding="utf-8")

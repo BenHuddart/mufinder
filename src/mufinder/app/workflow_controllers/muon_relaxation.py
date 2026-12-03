@@ -1160,10 +1160,11 @@ class MuonRelaxationController(LabelledRowController):
             prefix = muon_charge_state_prefix(str(row.get("charge_state", "")))
             return f"{prefix}:{label}" == row_key
 
+        stored = self._view.row_values_to_store(row_key, parameter_values)
         updated = apply_row_parameters_to_form_state(
             self._view.collect_state(),
             row_matches=matches,
-            parameter_values=parameter_values,
+            parameter_values=parameter_values if stored is None else stored,
             added_advanced=added_advanced,
             parameter_key="parameter_values",
         )
