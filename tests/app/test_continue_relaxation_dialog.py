@@ -135,6 +135,7 @@ def _effective_inputs(
     *,
     parameter_values: Mapping[str, object],
     added_advanced: Iterable[str] = (),
+    specs: list[KeywordSpec] | None = None,
 ) -> JobInputTexts | None:
     """Render the row's *fully resolved* inputs (defaults + overrides).
 
@@ -143,7 +144,9 @@ def _effective_inputs(
     """
 
     reference = ParameterDialog(
-        specs=reorder_workflow_parameter_specs(_continue_specs()),
+        specs=reorder_workflow_parameter_specs(
+            list(specs) if specs is not None else _continue_specs()
+        ),
         workflow_stage="pristine_relaxation",
         locked_values=_LOCKED_VALUES,
         values=dict(parameter_values),
@@ -164,9 +167,10 @@ def _make_dialog(**overrides: object) -> ContinueRelaxationDialog:
     )
     added_advanced = overrides.pop("added_advanced", ())
     render = overrides.pop("render_inputs", _render_inputs)
+    specs = overrides.pop("specs", _continue_specs())
 
     kwargs: dict[str, object] = {
-        "specs": _continue_specs(),
+        "specs": specs,
         "workflow_stage": "pristine_relaxation",
         "parameter_values": parameter_values,
         "added_advanced": added_advanced,
@@ -175,6 +179,7 @@ def _make_dialog(**overrides: object) -> ContinueRelaxationDialog:
             render,  # type: ignore[arg-type]
             parameter_values=parameter_values,  # type: ignore[arg-type]
             added_advanced=added_advanced,  # type: ignore[arg-type]
+            specs=specs,  # type: ignore[arg-type]
         ),
         "render_inputs": render,
         "checkpoint_probe": CheckpointProbeResult.found(),
@@ -740,5 +745,50 @@ def test_add_parameter_offers_no_row_already_shown(qapp, monkeypatch) -> None:
 
         assert offered == ["num_dump_cycles"]
         assert set(offered).isdisjoint(shown)
+    finally:
+        dialog.close()
+
+
+def test_diff_tracks_spin_polarized_unspecified_to_true_and_reset(qapp) -> None:
+    specs = [*_continue_specs(), spin_polarized_spec("pristine_relaxation")]
+    dialog = _make_dialog(specs=specs, parameter_values={"basis_precision": "FINE"})
+    try:
+        editor = dialog._rows["spin_polarized"].editor
+        assert editor is not None
+        assert editor.value() is None
+        assert dialog._diff_no_changes_label.isHidden() is False
+
+        editor.set_value(True)
+        assert _diff_rows(dialog) == [(".param", "SPIN_POLARIZED", "Added", "True")]
+
+        dialog._reset_parameter("spin_polarized")
+        assert editor.value() is None
+        assert _diff_rows(dialog) == []
+        assert dialog._diff_no_changes_label.isHidden() is False
+    finally:
+        dialog.close()
+
+
+def test_diff_tracks_spin_polarized_true_to_unspecified_and_reset(qapp) -> None:
+    specs = [*_continue_specs(), spin_polarized_spec("pristine_relaxation")]
+    dialog = _make_dialog(
+        specs=specs,
+        parameter_values={"basis_precision": "FINE", "spin_polarized": True},
+    )
+    try:
+        editor = dialog._rows["spin_polarized"].editor
+        assert editor is not None
+        assert editor.value() is True
+        assert dialog._diff_no_changes_label.isHidden() is False
+
+        editor.set_value(None)
+        assert _diff_rows(dialog) == [(".param", "SPIN_POLARIZED", "Removed", "True")]
+        values, _advanced = dialog.edited_parameters()
+        assert "spin_polarized" not in values
+
+        dialog._reset_parameter("spin_polarized")
+        assert editor.value() is True
+        assert _diff_rows(dialog) == []
+        assert dialog._diff_no_changes_label.isHidden() is False
     finally:
         dialog.close()

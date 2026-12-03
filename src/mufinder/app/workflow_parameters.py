@@ -10,6 +10,7 @@ from mufinder.castep_io.gui_metadata import (
     differing_parameter_names,
     get_gui_keyword_specs_for_files,
     infer_task,
+    is_optional_bool_spec,
     keyword_visible_in_workflow,
     normalize_gui_value,
 )
@@ -288,6 +289,32 @@ def with_parameter_defaults(
         replace(spec, default_value=defaults[spec.name]) if spec.name in defaults else spec
         for spec in specs
     ]
+
+
+def without_unset_optional_bools(
+    values: Mapping[str, object],
+    specs_by_name: Mapping[str, KeywordSpec] | None = None,
+) -> dict[str, object]:
+    """Return ``values`` without ``None`` entries for tri-state optional booleans.
+
+    Stored overrides may record ``None`` for an optional boolean (such as
+    ``spin_polarized``) to suppress an inherited or workflow default. Dialog
+    seeding and mixed-value comparison treat such an entry the same as an
+    absent key (``Unspecified``).
+    """
+
+    result: dict[str, object] = {}
+    for name, value in values.items():
+        if value is None:
+            spec = (
+                specs_by_name.get(name)
+                if specs_by_name is not None
+                else (get_keyword_spec("param", name) or get_keyword_spec("cell", name))
+            )
+            if spec is not None and is_optional_bool_spec(spec):
+                continue
+        result[name] = value
+    return result
 
 
 def spec_is_blocked_by_locked(spec: KeywordSpec, locked_names: Collection[str]) -> bool:

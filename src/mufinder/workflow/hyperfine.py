@@ -145,3 +145,9 @@ def _refuse_controlled_overrides(template: InputTemplate | None) -> None:
                 f"{assignment.name.upper()} is set by the Hyperfine Coupling workflow and "
                 "cannot be overridden."
             )
+    for cleared in template.param.cleared_keywords:
+        if cleared.strip().lower() in HYPERFINE_CONTROLLED_PARAM_KEYWORDS:
+            raise ValueError(
+                f"{cleared.upper()} is set by the Hyperfine Coupling workflow and "
+                "cannot be overridden."
+            )

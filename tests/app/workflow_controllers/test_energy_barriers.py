@@ -1278,12 +1278,14 @@ def test_energy_barriers_controller_configure_request_and_apply(tmp_path: Path) 
     assert request.row_values[0]["tssearch_max_path_points"] == 11
 
     controller.apply_configuration(
-        request.keys, configure_result({"tssearch_max_path_points": 8}), {"num_farms": 4}
+        request.keys,
+        configure_result({"tssearch_max_path_points": 8, "spin_polarized": True}),
+        {"num_farms": 4},
     )
 
     params, _advanced, extras = workflow_row_configuration(definition, "source-key")
     assert extras == {"num_farms": 4}
-    assert params == {"tssearch_max_path_points": 8}
+    assert params == {"tssearch_max_path_points": 8, "spin_polarized": True}
     # An even image count is rounded up for climbing-image NEB.
     assert (
         controller.row_configuration(definition, "source-key")[0]["tssearch_max_path_points"] == 9
@@ -1531,3 +1533,108 @@ def test_neb_dialog_gives_each_path_its_length_as_the_table_does(tmp_path: Path)
     assert lengths == ["2.501 Å", "2.502 Å"]
     assert request is not None
     assert all(f"· {length}" in request.intro_text for length in lengths)
+
+
+def test_neb_explicit_unspecified_overrides_reactant_param_and_omits_spin_polarized(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    from mufinder.app.workflow_config_codecs import workflow_row_configuration
+    from mufinder.app.workflow_dialogs import NudgedElasticBandConfigDialog
+    from mufinder.services.source_candidates import job_seed_name
+
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    reactant_dir = tmp_path / "reactant_run"
+    reactant_dir.mkdir(parents=True, exist_ok=True)
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        job_output_directory=lambda _job: reactant_dir,
+    )
+    (candidate,) = controller.candidates()
+    seed = job_seed_name(candidate.reactant.job, lambda _job: reactant_dir)
+    (reactant_dir / f"{seed}.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nSPIN_POLARIZED : TRUE\n",
+        encoding="utf-8",
+    )
+
+    def _choose_unspecified(dialog: NudgedElasticBandConfigDialog) -> int:
+        editor = dialog._rows["spin_polarized"].editor
+        assert editor is not None
+        assert editor.value() is True
+        editor._combo.setCurrentIndex(0)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NudgedElasticBandConfigDialog, "exec", _choose_unspecified)
+    controller.configure_paths(["source-key"])
+
+    params, _advanced, _extras = workflow_row_configuration(definition, "source-key")
+    assert params["spin_polarized"] is None
+    reopened = controller.configure_request(["source-key"])
+    assert reopened is not None
+    assert "spin_polarized" not in reopened.row_values[0]
+
+    # Reopening the dialog displays Unspecified rather than reverting to True.
+    seen_reopened: list[object] = []
+
+    def _inspect_reopened(dialog: NudgedElasticBandConfigDialog) -> int:
+        editor = dialog._rows["spin_polarized"].editor
+        assert editor is not None
+        seen_reopened.append(editor.value())
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(NudgedElasticBandConfigDialog, "exec", _inspect_reopened)
+    controller.configure_paths(["source-key"])
+    assert seen_reopened == [None]
+
+    (job,) = controller.materialize(["source-key"])
+    (param_path,) = output_root.rglob("*.param")
+    param_text = param_path.read_text(encoding="utf-8")
+    assert "SPIN_POLARIZED" not in param_text
+    assert job.label
+
+
+def test_neb_spin_polarized_reset_prefers_reactant_param_over_structural_spins(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    from mufinder.app.workflow_config_codecs import workflow_row_configuration
+    from mufinder.app.workflow_dialogs import NudgedElasticBandConfigDialog
+    from mufinder.services.source_candidates import job_seed_name
+
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    reactant_dir = tmp_path / "reactant_run"
+    reactant_dir.mkdir(parents=True, exist_ok=True)
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        job_output_directory=lambda _job: reactant_dir,
+    )
+    (candidate,) = controller.candidates()
+    # Confirm the reactant structure carries nonzero spins, yet its .param ran SPIN_POLARIZED : FALSE.
+    assert controller._structure_has_spins(candidate.reactant.structure)
+    seed = job_seed_name(candidate.reactant.job, lambda _job: reactant_dir)
+    (reactant_dir / f"{seed}.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nSPIN_POLARIZED : FALSE\n",
+        encoding="utf-8",
+    )
+
+    request = controller.configure_request(["source-key"])
+    assert request is not None
+    assert request.default_overrides == {"spin_polarized": False}
+
+    def _reset_and_accept(dialog: NudgedElasticBandConfigDialog) -> int:
+        dialog._rows["spin_polarized"].editor.set_value(True)  # type: ignore[union-attr]
+        dialog._reset_parameter("spin_polarized")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NudgedElasticBandConfigDialog, "exec", _reset_and_accept)
+    controller.configure_paths(["source-key"])
+    params, _advanced, _extras = workflow_row_configuration(definition, "source-key")
+    assert params["spin_polarized"] is False

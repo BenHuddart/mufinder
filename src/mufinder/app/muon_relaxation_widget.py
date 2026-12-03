@@ -338,7 +338,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
 
     def _row_default_overrides(self, row_id: int) -> dict[str, object]:
         # relaxation_adapter runs muonium spin-polarised unless the row says
-        # otherwise, so show that rather than the unticked default.
+        # otherwise, so show True rather than Unspecified.
         if self._row_charge_states.get(row_id) == MUONIUM_CHARGE_STATE:
             return {"spin_polarized": True}
         return {}

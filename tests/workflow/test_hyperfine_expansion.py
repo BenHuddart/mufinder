@@ -96,6 +96,19 @@ def test_row_settings_are_layered_but_controlled_keywords_are_refused() -> None:
                 user_overrides=InputTemplate(param=override),
             )
 
+    cleared = ParamTemplate(cleared_keywords=("spin_polarized",))
+    with pytest.raises(ValueError, match="set by the Hyperfine Coupling workflow"):
+        expand_hyperfine_jobs(
+            jobs=[HyperfineJobConfig(source=_source(), param_overrides=cleared)],
+            name_prefix="hyperfine",
+        )
+    with pytest.raises(ValueError, match="set by the Hyperfine Coupling workflow"):
+        expand_hyperfine_jobs(
+            jobs=[HyperfineJobConfig(source=_source())],
+            name_prefix="hyperfine",
+            user_overrides=InputTemplate(param=cleared),
+        )
+
 
 def test_requires_jobs_and_labels() -> None:
     with pytest.raises(ValueError, match="At least one hyperfine job"):

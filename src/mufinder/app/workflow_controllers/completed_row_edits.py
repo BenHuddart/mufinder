@@ -32,8 +32,9 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 
+from mufinder.castep_io.gui_metadata import is_optional_bool_spec
 from mufinder.castep_io.input_diff import JobInputTexts, diff_job_inputs, read_job_inputs
-from mufinder.castep_io.schema import KeywordSpec, canonical_keyword_name
+from mufinder.castep_io.schema import KeywordSpec, canonical_keyword_name, get_keyword_spec
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationDefinition, Job
 from mufinder.workflow.types import JobSpec
@@ -421,6 +422,12 @@ class CompletedRowEditsController(WorkflowJobController):
             "Change parameters",
         )
 
+    def explicit_unset_optional_keywords(self, key: str) -> tuple[str, ...]:
+        """Return optional keywords whose underlying default on row ``key`` needs ``None`` to clear."""
+
+        del key
+        return ()
+
     def _row_payload(
         self,
         definition: CalculationDefinition,
@@ -437,8 +444,9 @@ class CompletedRowEditsController(WorkflowJobController):
         behind an unchanged dialog.
         """
 
-        values = result.values
+        values = dict(result.values)
         job = self.result_job_for_key(definition, key)
+        explicit_unset = set(self.explicit_unset_optional_keywords(key))
         if job is not None and job.status == JobStatus.COMPLETED:
             own = self.runtime_configuration(definition, key)
             values = {
@@ -449,6 +457,15 @@ class CompletedRowEditsController(WorkflowJobController):
                 or name not in result.opening_values
                 or result.opening_values[name] != value
             }
+            for name, value in own.items():
+                if value is None:
+                    continue
+                spec = get_keyword_spec("param", name) or get_keyword_spec("cell", name)
+                if spec is not None and is_optional_bool_spec(spec):
+                    explicit_unset.add(name)
+        for name in explicit_unset:
+            if name not in result.values and name not in result.untouched_mixed:
+                values[name] = None
         payload = row_settings_payload(
             values,
             result.advanced_names,

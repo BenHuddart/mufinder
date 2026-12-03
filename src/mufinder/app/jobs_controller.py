@@ -1957,7 +1957,7 @@ class JobsController(QObject):
         if settings is None:
             return None
         values, advanced = settings
-        rendered = controller.render_row_inputs(key, values, advanced)
+        rendered = controller.render_row_inputs(key, values, advanced, already_stored=True)
         if rendered is None:
             return None
         kept_names = inherited_project_default_names(set(values) | set(advanced))

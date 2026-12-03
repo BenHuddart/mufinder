@@ -959,3 +959,24 @@ def test_full_catalog_keeps_calculate_polarization_and_its_english_spelling(
     assert spec.user_visible is True
     assert spec.aliases == ("calculate_polarisation",)
     assert canonical_keyword_name("param", "calculate_polarisation") == "calculate_polarization"
+
+
+def test_full_catalog_keeps_spin_polarized_as_optional_bool_without_parsed_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    docstring = "Controls whether spin polarisation is treated explicitly.\n\nDefault: FALSE"
+    refresh_from_catalog(
+        tmp_path,
+        monkeypatch,
+        cell={},
+        param={
+            "spin_polarized": catalog_entry("Boolean (Logical)", docstring),
+            "spin_polarised": catalog_entry("Boolean (Logical)", docstring),
+        },
+    )
+
+    spec = _param("spin_polarized")
+    assert spec.widget_hint == "optional_bool"
+    assert spec.default_value is None
+    assert spec.basic_workflows == ()

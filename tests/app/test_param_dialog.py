@@ -342,6 +342,59 @@ def test_parameter_dialog_spin_polarized_mixed_mode_supports_selecting_unspecifi
     assert "spin_polarized" not in dialog.collect_values()
 
 
+def test_parameter_dialog_spin_polarized_preserves_mixed_and_unspecified_across_search(
+    qapp,
+) -> None:
+    from PySide6.QtWidgets import QLineEdit
+
+    from mufinder.app.param_widgets import OptionalBoolParamEditor
+    from tests.support.qt import find_control
+
+    specs = [*_dialog_specs(), spin_polarized_spec()]
+    dialog = ParameterDialog(
+        specs=specs,
+        workflow_stage="convergence_kpoint",
+        mixed_names={"spin_polarized"},
+    )
+    try:
+        search = find_control(dialog, "Search", QLineEdit)
+        search.setText("basis precision")
+        assert "spin_polarized" not in dialog._displayed_names()
+        assert dialog.untouched_mixed_names() == {"spin_polarized"}
+        # Even a row rebuild while filtered preserves Mixed.
+        dialog.set_advanced_names({"basis_precision"})
+        assert dialog.untouched_mixed_names() == {"spin_polarized"}
+
+        search.clear()
+        assert "spin_polarized" in dialog._displayed_names()
+        editor = dialog._rows["spin_polarized"].editor
+        assert isinstance(editor, OptionalBoolParamEditor)
+        assert editor._combo.currentIndex() == -1
+        assert editor._combo.placeholderText() == "Mixed"
+        assert dialog.untouched_mixed_names() == {"spin_polarized"}
+
+        editor._combo.setCurrentIndex(0)
+        assert dialog.untouched_mixed_names() == set()
+        assert "spin_polarized" not in dialog.collect_values()
+
+        search.setText("basis precision")
+        assert "spin_polarized" not in dialog._displayed_names()
+        dialog.set_advanced_names({"basis_precision", "cut_off_energy"})
+        assert dialog.untouched_mixed_names() == set()
+        assert "spin_polarized" not in dialog.collect_values()
+
+        search.clear()
+        assert "spin_polarized" in dialog._displayed_names()
+        editor = dialog._rows["spin_polarized"].editor
+        assert isinstance(editor, OptionalBoolParamEditor)
+        assert editor._combo.currentIndex() == 0
+        assert editor._combo.placeholderText() == ""
+        assert dialog.untouched_mixed_names() == set()
+        assert "spin_polarized" not in dialog.collect_values()
+    finally:
+        dialog.close()
+
+
 def test_parameter_dialog_spin_polarized_read_only_and_locked_modes(qapp) -> None:
     from mufinder.app.param_widgets import OptionalBoolParamEditor
 

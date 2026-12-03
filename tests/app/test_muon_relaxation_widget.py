@@ -1306,6 +1306,93 @@ def test_muonium_reset_restores_true_while_positive_muon_reset_restores_unspecif
     assert _expanded_spin_polarized(widget) is None
 
 
+def test_muonium_row_explicit_unspecified_persists_omits_spin_and_resets_to_true(
+    qapp, monkeypatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    row_id = _staged_muonium_row(widget)
+    # Unconfigured muonium row stays key-free through project-default normalisation.
+    widget._normalize_all_row_parameter_values()
+    assert widget._row_parameter_values.get(row_id, {}) == {}
+    assert _expanded_spin_polarized(widget) is True
+
+    def _choose_unspecified(dialog: ParameterDialog) -> QDialog.DialogCode:
+        editor = dialog._rows["spin_polarized"].editor
+        assert editor.value() is True
+        editor._combo.setCurrentIndex(0)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _choose_unspecified)
+    widget._open_parameter_dialog((row_id,))
+
+    assert widget._row_parameter_values[row_id]["spin_polarized"] is None
+    widget._normalize_all_row_parameter_values()
+    assert widget._row_parameter_values[row_id]["spin_polarized"] is None
+    assert _expanded_spin_polarized(widget) is None
+    # Reopening keeps Unspecified rather than reverting to True.
+    assert _save_dialog(monkeypatch, widget, row_id) is None
+    assert _expanded_spin_polarized(widget) is None
+
+    def _reset_spin(dialog: ParameterDialog) -> QDialog.DialogCode:
+        dialog._reset_parameter("spin_polarized")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _reset_spin)
+    widget._open_parameter_dialog((row_id,))
+    assert _expanded_spin_polarized(widget) is True
+
+
+def test_mixed_positive_and_muonium_batch_set_to_unspecified_omits_spin_on_both(
+    qapp, monkeypatch
+) -> None:
+    from mufinder.app.relaxation_adapter import expand_muon_relaxation_jobs
+    from mufinder.domain.models import Structure
+
+    widget = MuonRelaxationWidget()
+    widget.add_staged_sites(
+        [{"id": str(uuid4()), "label": "Site A", "fractional_position": [0.1, 0.2, 0.3]}],
+        charge_states=(POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE),
+    )
+    positive_row = widget._row_id_at(
+        0, table=widget._tables_by_charge_state[POSITIVE_MUON_CHARGE_STATE]
+    )
+    muonium_row = widget._row_id_at(0, table=widget._tables_by_charge_state[MUONIUM_CHARGE_STATE])
+    assert positive_row is not None and muonium_row is not None
+
+    seen_mixed: list[bool] = []
+
+    def _choose_unspecified(dialog: ParameterDialog) -> QDialog.DialogCode:
+        seen_mixed.append("spin_polarized" in dialog.untouched_mixed_names())
+        editor = dialog._rows["spin_polarized"].editor
+        editor._combo.setCurrentIndex(0)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _choose_unspecified)
+    widget._open_parameter_dialog((positive_row, muonium_row))
+
+    assert seen_mixed == [True]
+    assert "spin_polarized" not in widget._row_parameter_values.get(positive_row, {})
+    assert widget._row_parameter_values[muonium_row]["spin_polarized"] is None
+
+    config = widget._build_config_or_warn()
+    assert config is not None
+    expansion = expand_muon_relaxation_jobs(
+        host_structure=Structure(
+            label="Si",
+            lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+            species=["Si", "Si"],
+            fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
+        ),
+        config=config,
+        project_cutoff_energy=600.0,
+        project_kpoint_grid=(4, 4, 4),
+        project_kpoint_reference_lattice=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+    )
+    assert len(expansion.jobs) == 2
+    for job in expansion.jobs:
+        assert all(keyword.name != "spin_polarized" for keyword in job.param_file.keywords)
+
+
 def test_muon_relaxation_export_action_asks_with_the_charge_qualified_key(
     qapp, monkeypatch
 ) -> None:

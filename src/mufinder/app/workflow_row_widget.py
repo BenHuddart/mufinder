@@ -93,6 +93,7 @@ from mufinder.app.workflow_parameters import (
     seed_xc_functional_default,
     shared_parameter_values,
     with_parameter_defaults,
+    without_unset_optional_bools,
     workflow_default_params,
 )
 from mufinder.app.workflow_table_utils import (
@@ -119,7 +120,7 @@ from mufinder.app.workflow_table_utils import (
     wire_job_table,
 )
 from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
-from mufinder.castep_io.gui_metadata import infer_task, validate_gui_values
+from mufinder.castep_io.gui_metadata import infer_task, is_optional_bool_spec, validate_gui_values
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.services.structure_export import NOT_COMPLETED_REASON, RelaxedStructureExport
 from mufinder.workflow.naming import labels_share_seed_name, normalized_seed_label
@@ -2152,6 +2153,7 @@ class RelaxationRowTableWidget(RowTableWidget):
         values.update(self._row_default_overrides(row_id))
         row_values = self._row_parameter_values.get(row_id, {})
         values.update(row_values)
+        values = without_unset_optional_bools(values, self._specs_by_name)
         drop_explicit_conflicts(values, self._specs_by_name, explicit_names=set(row_values))
         values.update(self._pinned_params())
         if "kpoint_mp_grid" not in values and "kpoint_mp_spacing" not in values:
@@ -2174,7 +2176,13 @@ class RelaxationRowTableWidget(RowTableWidget):
             implicit["kpoint_mp_grid"] = suggested
         return drop_default_conflicts(implicit, self._specs_by_name, locked_names={"task"})
 
-    def _stored_row_values(self, row_id: int, values: Mapping[str, object]) -> dict[str, object]:
+    def _stored_row_values(
+        self,
+        row_id: int,
+        values: Mapping[str, object],
+        *,
+        record_unset_overrides: bool = True,
+    ) -> dict[str, object]:
         """Return ``values`` as the diff from the row's implicit defaults.
 
         A read-only row records a run that already happened, so what it stores
@@ -2185,6 +2193,11 @@ class RelaxationRowTableWidget(RowTableWidget):
         value, stripping would remove it here but not there, the row signature
         would stop matching, and a completed import would render as "ready".
         Coerce, never strip.
+
+        When ``record_unset_overrides`` is true (a complete parameter set from a
+        dialog), an optional boolean listed in :meth:`_row_default_overrides`
+        that is absent from ``values`` is stored as ``None`` so the row keeps
+        ``Unspecified`` instead of reverting to the adapter's default.
         """
 
         if self._row_is_read_only(row_id):
@@ -2197,7 +2210,7 @@ class RelaxationRowTableWidget(RowTableWidget):
         # switch from a custom cutoff/PRECISE to FINE), while still leaving an
         # untouched default row unconfigured so it follows a later project cutoff.
         previous_has_basis = "basis_precision" in previous or "cut_off_energy" in previous
-        return {
+        stored = {
             name: value
             for name, value in cleaned.items()
             if not (
@@ -2206,11 +2219,24 @@ class RelaxationRowTableWidget(RowTableWidget):
                 and not (name == "basis_precision" and previous_has_basis)
             )
         }
+        if record_unset_overrides:
+            for name, override_value in self._row_default_overrides(row_id).items():
+                spec = self._specs_by_name.get(name)
+                if (
+                    spec is not None
+                    and is_optional_bool_spec(spec)
+                    and override_value is not None
+                    and name not in cleaned
+                ):
+                    stored[name] = None
+        return stored
 
     def _normalize_all_row_parameter_values(self) -> None:
         for row_id in tuple(self._row_parameter_values):
             self._row_parameter_values[row_id] = self._stored_row_values(
-                row_id, self._row_parameter_values.get(row_id, {})
+                row_id,
+                self._row_parameter_values.get(row_id, {}),
+                record_unset_overrides=False,
             )
 
 

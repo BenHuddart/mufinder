@@ -43,6 +43,7 @@ from mufinder.castep_io.gui_metadata import (
     gui_flag_is_unset,
     gui_value_is_active,
     infer_task,
+    is_optional_bool_spec,
     keyword_category_label,
     keyword_locked_in_workflow,
     keyword_visible_for_task,
@@ -473,6 +474,7 @@ class ParameterDialog(QDialog):
 
         self._blocked_names = self._compute_blocked_names()
         self._values: dict[str, Any] = {}
+        self._seeded_from_values = False
         self._added_advanced: set[str] = set()
         self._rows: dict[str, _DialogRow] = {}
         self._row_default_values: dict[str, object] = {}
@@ -628,6 +630,7 @@ class ParameterDialog(QDialog):
         ``"kpoint_mp_grid"``).
         """
 
+        self._seeded_from_values = True
         for name, value in values.items():
             if name == "task":
                 if self._task_editor is not None:
@@ -1207,6 +1210,8 @@ class ParameterDialog(QDialog):
                         # runtime metadata changes shape. Keep the dialog usable
                         # by leaving that editor at its current default.
                         pass
+                elif self._seeded_from_values and is_optional_bool_spec(spec):
+                    editor.set_value(None)
                 if self._is_untouched_mixed(name):
                     editor.set_mixed(True)
                 editor.value_changed.connect(lambda param=name: self._on_row_edited(param))

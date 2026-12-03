@@ -1261,10 +1261,10 @@ def test_locked_uep_row_shows_recorded_ran_settings_without_overwriting_draft(
     row_id = widget._row_id_at(0)
     assert row_id is not None
 
-    # Draft edited on an unconfigured structure: 2x2x2, 650 eV, spin_polarized.
+    # Draft edited on an unconfigured structure: 2x2x2, 650 eV, max_scf_cycles.
     widget.set_row_supercell(row_id, ((2, 0, 0), (0, 2, 0), (0, 0, 2)))
     widget._row_parameter_values[row_id] = {"cut_off_energy": ValueWithUnit(650.0, "eV")}
-    widget._row_added_advanced[row_id] = {"spin_polarized"}
+    widget._row_added_advanced[row_id] = {"max_scf_cycles"}
     widget._refresh_all_rows()
 
     # Switch to a structure where source_01 completed on Unit cell with 400 eV.
@@ -1301,7 +1301,7 @@ def test_locked_uep_row_shows_recorded_ran_settings_without_overwriting_draft(
     assert seen[0][0]["cut_off_energy"] == ValueWithUnit(400.0, "eV")
     assert seen[0][0]["elec_energy_tol"] == ValueWithUnit(1e-6, "eV")
     assert seen[0][0]["symmetry_generate"] is True
-    assert "spin_polarized" not in seen[0][1]
+    assert "max_scf_cycles" not in seen[0][1]
 
     # Built config uses recorded settings for the locked row, while persisted draft stays intact.
     config = widget._build_config_or_warn()
@@ -1311,7 +1311,7 @@ def test_locked_uep_row_shows_recorded_ran_settings_without_overwriting_draft(
     saved_draft = widget.collect_state()["rows"][0]
     assert saved_draft["supercell_matrix"] == [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
     assert saved_draft["parameter_values"]["cut_off_energy"] == ValueWithUnit(650.0, "eV")
-    assert saved_draft["added_advanced"] == ["spin_polarized"]
+    assert saved_draft["added_advanced"] == ["max_scf_cycles"]
 
     # Switching back to an unconfigured structure restores the editable draft in the UI.
     widget.set_runtime_states({})
@@ -1320,7 +1320,7 @@ def test_locked_uep_row_shows_recorded_ran_settings_without_overwriting_draft(
     seen.clear()
     click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
     assert seen[0][0]["cut_off_energy"] == ValueWithUnit(650.0, "eV")
-    assert "spin_polarized" in seen[0][1]
+    assert "max_scf_cycles" in seen[0][1]
     widget.close()
 
 

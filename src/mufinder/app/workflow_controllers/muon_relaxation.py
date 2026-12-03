@@ -1303,6 +1303,8 @@ class MuonRelaxationController(LabelledRowController):
         key: object,
         parameter_values: Mapping[str, object],
         added_advanced: Sequence[str],
+        *,
+        already_stored: bool = False,
     ) -> JobInputTexts | None:
         """Render the ``.cell`` and ``.param`` one row would write with ``parameter_values``.
 
@@ -1336,8 +1338,11 @@ class MuonRelaxationController(LabelledRowController):
         if not any(muon_relaxation_row_key(row) == row_key for row in config.rows):
             return None
 
-        stored = self._view.row_values_to_store(row_key, parameter_values)
-        values = dict(parameter_values) if stored is None else stored
+        if already_stored:
+            values = dict(parameter_values)
+        else:
+            stored = self._view.row_values_to_store(row_key, parameter_values)
+            values = dict(parameter_values) if stored is None else stored
         rows = tuple(
             replace(
                 row,
