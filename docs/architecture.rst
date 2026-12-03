@@ -1335,9 +1335,12 @@ defined by two of these modules, and a pinned count may only fall.
        (``uep_analysis_state``, ``store_uep_analysis_state``).
    * - ``mufinder.services.uep_sources``
      - The structures a UEP source job can run on, the active host and then
-       its pristine relaxations (``uep_source_structures``), and the UEP
+       its pristine relaxations (``uep_source_structures``), the UEP
        page's choice among them in its form state
-       (``selected_uep_source_structure``, ``select_uep_source_structure``). A
+       (``selected_uep_source_structure``, ``select_uep_source_structure``) and
+       the active UEP definition for a given source structure
+       (``uep_definition_for_structure``, returning ``None`` when that
+       structure has no UEP definition yet). A
        choice counts only while it names one of those structures; otherwise
        the page uses the active host. Storing the page's form
        (``store_uep_form_state``) never stores a structure the page does not
@@ -2407,13 +2410,22 @@ Controller summary
        returns a site to ``generated``, arrive through ``MuonRelaxationDeps``.
    * - ``UepController``
      - Keyed by row label; rows sync by row signature under the convergence
-       priority order. ``build_result`` contributes the
-       ``density_available`` flag only. It also owns the UEP page's source
-       structure, form state, Configure and row removal, and the analysis
-       windows. The dialog parent, the page's project defaults, the k-point
-       note for the coming submission, the Journal and Generation page
-       refreshes and whether the window is closing arrive through
-       ``UepDeps``.
+       priority order. ``active_definition`` resolves the active UEP definition
+       for ``selected_uep_source_structure`` through
+       ``uep_definition_for_structure`` (``None`` when that structure has no
+       UEP definition yet), ``select_source_structure`` refreshes the page's
+       row states and Generation's UEP cluster rows alongside the source picker
+       and defaults, and ``reveal_job`` switches to the offered source
+       structure holding a job opened from the Job Dashboard. Folder sharing
+       (``folder_sharers`` and new-job folder checks) stays within a source
+       structure's own definitions so running the same row on a second
+       structure never overwrites an earlier structure's outputs, while row
+       removal and rename still span every UEP definition. ``build_result``
+       contributes the ``density_available`` flag only. It also owns the UEP
+       page's source structure, form state, Configure and row removal, and the
+       analysis windows. The dialog parent, the page's project defaults, the
+       k-point note for the coming submission, the Journal and Generation page
+       refreshes and whether the window is closing arrive through ``UepDeps``.
    * - ``QuantumCorrectionsController``
      - One phonon job per source, bound through ``phonon_job_ids_by_label``
        (aliased as ``job_ids_by_label``) plus ``job_seed_names_by_label``;

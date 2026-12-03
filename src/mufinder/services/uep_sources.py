@@ -11,8 +11,13 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from mufinder.domain.models import Structure
-from mufinder.services.project_document import ProjectDocument, active_host_structure
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.models import CalculationDefinition, Structure
+from mufinder.services.project_document import (
+    ProjectDocument,
+    active_host_structure,
+    definitions_for_stage,
+)
 
 _FORM_KEY = "uep_form"
 _SELECTED_KEY = "selected_source_structure_id"
@@ -100,9 +105,45 @@ def store_uep_form_state(document: ProjectDocument, state: dict) -> None:
     document.ui_state[_FORM_KEY] = form
 
 
+def uep_definition_for_structure(
+    document: ProjectDocument,
+    structure_id: UUID,
+    *,
+    active_key: str | None = None,
+) -> CalculationDefinition | None:
+    """Return the active UEP definition for ``structure_id``, or ``None``.
+
+    When ``active_key`` names a ``ui_state`` entry holding the id of a UEP
+    definition whose ``input_structure_ids`` is ``[structure_id]``, that
+    definition wins. Otherwise the newest UEP definition for ``structure_id``
+    is returned, or ``None`` when none exists for that structure yet.
+    """
+
+    if active_key is not None:
+        raw_definition_id = document.ui_state.get(active_key)
+        if isinstance(raw_definition_id, str):
+            try:
+                definition_id = UUID(raw_definition_id)
+            except ValueError:
+                definition_id = None
+            definition = document.calculations.get(definition_id) if definition_id else None
+            if (
+                definition is not None
+                and definition.workflow_stage == WorkflowStage.UEP
+                and definition.input_structure_ids == [structure_id]
+            ):
+                return definition
+
+    for definition in definitions_for_stage(document, WorkflowStage.UEP):
+        if definition.input_structure_ids == [structure_id]:
+            return definition
+    return None
+
+
 __all__ = [
     "select_uep_source_structure",
     "selected_uep_source_structure",
     "store_uep_form_state",
+    "uep_definition_for_structure",
     "uep_source_structures",
 ]

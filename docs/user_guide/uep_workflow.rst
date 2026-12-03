@@ -60,6 +60,10 @@ Open ``UEP`` in the project navigator, then:
    ``Structure`` to run on (the active host by default). The choice is saved
    with the project. If the chosen structure is gone, or is a relaxation of a
    host that is no longer the active host, the page uses the active host.
+   Switching the ``Structure`` shows each row's status, total energy and
+   ``Open wizard`` button for the jobs run on that structure, or ``ready`` when
+   no UEP source job has been configured on it yet; running the same row on
+   another structure creates a separate job in its own output folder.
 2. **Add a source job.** Click ``Add job`` to add a row to ``UEP Source
    Jobs``. Choose its ``Supercell`` (``Unit cell`` or a saved supercell;
    ``Manage supercells…`` in the drop-down opens the
