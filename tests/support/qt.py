@@ -142,7 +142,7 @@ def find_control(parent: QWidget, name: str, kind: type[W]) -> W:
 
     matches: list[W] = []
     for widget in parent.findChildren(kind):
-        text = widget.text().replace("&", "") if isinstance(widget, QAbstractButton) else None
+        text = shown_text(widget.text()) if isinstance(widget, QAbstractButton) else None
         if widget.accessibleName() == name or text == name:
             matches.append(widget)
     for label in parent.findChildren(QLabel):

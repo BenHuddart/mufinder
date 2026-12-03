@@ -32,7 +32,7 @@ UI_CONTROL_PHRASES = (
 def shown_text(text: str) -> str:
     """Return menu or action text as Qt shows it: ``&`` mnemonic markers dropped, ``&&`` as ``&``."""
 
-    return text.replace("&&", "\x00").replace("&", "").replace("\x00", "&")
+    return re.sub(r"&(.)", r"\1", text)
 
 
 def title_case_words(title: str, *, pages: bool = True, controls: bool = False) -> list[str]:

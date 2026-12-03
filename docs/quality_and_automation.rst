@@ -260,7 +260,7 @@ state.
 
 ``tests/app/test_job_table_baseline.py`` runs one contract against every
 registered table, one test per clause: every removal entry point (the row's
-control, Remove Selected, Delete, Backspace, the row menu) asks before anything
+control, Remove selected, Delete, Backspace, the row menu) asks before anything
 changes and declining changes nothing; Cancel, Escape or Enter at the file
 question changes nothing; removing a running job cancels it first and the
 confirmation says so; for several rows every question is asked, in table
@@ -272,7 +272,7 @@ buttons and menu entries are disabled with a reason when no row can run, and a
 selection of only blank rows runs nothing; a blank row's controls are named
 ``row N`` (with charge state on Muon Relaxations) and refresh when rows leave;
 a row's Configure opens that row,
-Configure Selected the selection, and a completed row's dialog is read-only.
+Configure selected the selection, and a completed row's dialog is read-only.
 The page is compared before and after: rows and their values, the selection,
 the count label, the jobs, cancellation requests, the files under ``files/``,
 the stored form and definitions, and whether the project has unsaved changes.

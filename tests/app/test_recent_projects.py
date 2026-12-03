@@ -119,7 +119,7 @@ def test_clear_recent_projects_asks_first_then_empties_the_list(
         {
             "title": "Clear recent projects",
             "text": "Clear 2 recent projects from the list?",
-            "detail": "Open recent and the welcome page will list no projects. "
+            "detail": "'Open recent' and the welcome page will list no projects. "
             "No project or file is deleted.",
             "accept_label": "Clear list",
             "reject_label": "Cancel",

@@ -10,7 +10,7 @@ The contract: the shared rows ``basis_precision``, ``cut_off_energy``,
 ``elec_energy_tol`` and ``kpoint_mp_grid`` come first, in that order, among the
 rows a dialog shows, and every dialog shows all four, apart from the rows
 ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records for its
-workflow stage with the reason, which it leaves out; ``+ Add Parameter`` offers
+workflow stage with the reason, which it leaves out; ``+ Add parameter`` offers
 no parameter that is already a row in the dialog; Configure and Inspect
 titles follow one pattern, in sentence case (``docs/ui_text.rst``); the dialog
 names the rows it applies to; made as short as it goes at each of several

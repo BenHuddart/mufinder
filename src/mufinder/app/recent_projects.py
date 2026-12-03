@@ -121,7 +121,7 @@ class RecentProjectsMenu(QMenu):
             self._dialog_parent(),
             "Clear recent projects",
             f"Clear {plural(count, 'recent project')} from the list?",
-            "Open recent and the welcome page will list no projects. "
+            "'Open recent' and the welcome page will list no projects. "
             "No project or file is deleted.",
             "Clear list",
         ):
