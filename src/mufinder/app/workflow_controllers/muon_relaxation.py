@@ -91,6 +91,7 @@ from mufinder.science.lattice import lattice_frac_to_cart, wrap_fractional
 from mufinder.science.relaxation_analysis import muon_fractional_position_from_cell
 from mufinder.services.relaxation_import import seed_is_usable
 from mufinder.workflow import StructureBridgeError, render_job
+from mufinder.workflow.naming import JobNameTooLongError
 from mufinder.workflow.types import JobSpec
 from mufinder.workflow.muon_site import (
     ACTIVE_MUON_RELAXATION_DEFINITION_KEY,
@@ -1040,6 +1041,8 @@ class MuonRelaxationController(LabelledRowController):
 
         try:
             described = self.describe_rows(keys)
+        except JobNameTooLongError:
+            raise
         except (ValueError, StructureBridgeError):
             return []
         if described is None:

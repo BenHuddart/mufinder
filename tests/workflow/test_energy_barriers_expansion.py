@@ -300,3 +300,36 @@ def test_replace_serialized_sources_for_pair_keeps_the_other_charge_states_paths
     )
 
     assert [source["key"] for source in replaced] == ["r:p:1", "r:mu:p:mu:2"]
+
+
+def test_expand_nudged_elastic_band_jobs_compacts_overlong_endpoint_labels() -> None:
+    from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
+
+    reactant_label = "r" * 65
+    product_label = "p" * 65
+    first_source = NudgedElasticBandSource(
+        label=f"{reactant_label}_to_{product_label}_path1_neb",
+        reactant_structure=_structure_spec(),
+        product_positions_frac=_structure_spec().positions_frac,
+    )
+    second_source = NudgedElasticBandSource(
+        label=f"{reactant_label}_to_{product_label}_path2_neb",
+        reactant_structure=_structure_spec(),
+        product_positions_frac=_structure_spec().positions_frac,
+    )
+
+    first_job, second_job = expand_nudged_elastic_band_jobs(
+        jobs=[
+            NudgedElasticBandJobConfig(source=first_source),
+            NudgedElasticBandJobConfig(source=second_source),
+        ],
+        name_prefix="barrier",
+    )
+
+    assert len(first_job.name) <= MAX_JOB_NAME_LENGTH
+    assert len(second_job.name) <= MAX_JOB_NAME_LENGTH
+    assert first_job.name != second_job.name
+    validate_job_folder_name(first_job.name)
+    validate_job_folder_name(second_job.name)
+    assert first_job.provenance["label"] == first_source.label
+    assert second_job.provenance["label"] == second_source.label

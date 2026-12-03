@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHeaderView,
     QLabel,
+    QLayout,
     QLineEdit,
     QMainWindow,
     QMenu,
@@ -44,6 +45,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.action_errors import (
+    action_label_from_text,
+    guard_action,
+    run_guarded_action,
+)
 from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.adapter_common import coerce_supercell_matrix, supercell_label
 from mufinder.app.relaxation_adapter import suggested_grid_for_row
@@ -138,6 +144,7 @@ def bind_delete_shortcuts(
     slot: Callable[[], None],
     *,
     context: Qt.ShortcutContext = Qt.ShortcutContext.WidgetWithChildrenShortcut,
+    action: str = "removing the selected item",
 ) -> tuple[QShortcut, QShortcut]:
     """Bind a delete/remove ``slot`` to both Delete and Backspace on ``widget``.
 
@@ -151,20 +158,86 @@ def bind_delete_shortcuts(
     well).
     """
 
+    guarded = guard_action(action, slot, parent=widget)
     delete_shortcut = QShortcut(QKeySequence.StandardKey.Delete, widget)
     delete_shortcut.setContext(context)
-    delete_shortcut.activated.connect(slot)
+    delete_shortcut.activated.connect(guarded)
     backspace_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Backspace), widget)
     backspace_shortcut.setContext(context)
-    backspace_shortcut.activated.connect(slot)
+    backspace_shortcut.activated.connect(guarded)
     return delete_shortcut, backspace_shortcut
 
 
+#: Qt's ``QWIDGETSIZE_MAX``, used to clear ``QMessageBox``'s fixed-size lock.
+_UNCONSTRAINED_WIDGET_SIZE = QSize(16_777_215, 16_777_215)
+_RESIZABLE_FILTER_PROPERTY = "mufinderResizableMessageBoxFilter"
+
+
+class _ResizableMessageBoxFilter(QObject):
+    """Undo ``QMessageBox``'s fixed-size lock after ``Show`` and Details toggles."""
+
+    def __init__(self, box: QMessageBox) -> None:
+        super().__init__(box)
+        self._pending = False
+
+    def _unlock_text_edits(self, box: QMessageBox) -> None:
+        for text_edit in box.findChildren(QTextEdit):
+            if (
+                shiboken6.isValid(text_edit)
+                and text_edit.maximumSize() != _UNCONSTRAINED_WIDGET_SIZE
+            ):
+                text_edit.setMaximumSize(_UNCONSTRAINED_WIDGET_SIZE)
+
+    def _schedule_unlock(self, box: QMessageBox) -> None:
+        if not self._pending:
+            self._pending = True
+            QTimer.singleShot(0, self, lambda b=box: self._unlock(b))
+
+    def _unlock(self, box: QMessageBox) -> None:
+        self._pending = False
+        if not (shiboken6.isValid(self) and shiboken6.isValid(box)):
+            return
+        self._unlock_text_edits(box)
+        layout = box.layout()
+        if layout is not None:
+            layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        box.setMaximumSize(_UNCONSTRAINED_WIDGET_SIZE)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
+        if isinstance(watched, QMessageBox):
+            kind = event.type()
+            if kind == QEvent.Type.Show:
+                self._schedule_unlock(watched)
+            elif kind == QEvent.Type.Resize and watched.maximumSize() != _UNCONSTRAINED_WIDGET_SIZE:
+                self._schedule_unlock(watched)
+            elif kind == QEvent.Type.LayoutRequest:
+                self._unlock_text_edits(watched)
+                if watched.maximumSize() == _UNCONSTRAINED_WIDGET_SIZE:
+                    # While already unlocked (e.g. a user resize re-wraps informative
+                    # text), activate the layout directly so QMessageBox::event() does
+                    # not run updateSize() and snap the dialog back to a fixed size.
+                    layout = watched.layout()
+                    if layout is not None:
+                        layout.activate()
+                    return True
+                self._schedule_unlock(watched)
+        return False
+
+
 def make_message_box_resizable(box: QMessageBox) -> QMessageBox:
-    """Allow a QMessageBox with details to be resized by the user."""
+    """Allow a QMessageBox with details to be resized by the user.
+
+    Qt's ``QMessageBox`` re-locks ``minimumSize == maximumSize`` when shown and
+    whenever its Details pane is toggled; the installed filter releases that
+    lock afterwards so the size grip and window edges resize the dialog freely.
+    """
 
     box.setSizeGripEnabled(True)
     box.setWindowFlag(Qt.WindowType.MSWindowsFixedSizeDialogHint, False)
+    if isinstance(box, QMessageBox) and not box.property(_RESIZABLE_FILTER_PROPERTY):
+        event_filter = _ResizableMessageBoxFilter(box)
+        box.installEventFilter(event_filter)
+        box.setProperty(_RESIZABLE_FILTER_PROPERTY, True)
     return box
 
 
@@ -887,8 +960,12 @@ def add_row_menu_action(
             add_row_menu_action(submenu, keys=child_keys, action=child, rows=rows)
     else:
         qt_action = menu.addAction(text)
+        action_name = action_label_from_text(action.text)
+        parent_widget = menu.parentWidget() if hasattr(menu, "parentWidget") else None
         qt_action.triggered.connect(
-            lambda _checked=False, selected=list(keys), trigger=action.trigger: trigger(selected)
+            lambda _checked=False, selected=list(keys), trigger=action.trigger, name=action_name, parent=parent_widget: (
+                run_guarded_action(name, trigger, selected, parent=parent)
+            )
         )
     qt_action.setEnabled(enabled)
     if action.tooltip_for is not None and (tooltip := action.tooltip_for(tooltip_keys)):

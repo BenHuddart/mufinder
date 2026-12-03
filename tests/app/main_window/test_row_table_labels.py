@@ -532,3 +532,146 @@ def test_restored_row_colliding_with_hidden_bound_job_is_refused_before_submissi
             f"The job label '{variant}' uses the same CASTEP seed name as an existing job ('{held}').",
         )
     ]
+
+
+@pytest.mark.parametrize("name", list(ROW_TABLES))
+def test_overlong_row_label_is_refused_when_typed(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    scene = open_job_table(shown_main_window, tmp_path, monkeypatch, JOB_TABLES[name], ("ready",))
+    table, column = scene.table, scene.view._LABEL_COLUMN
+    original = _labels(scene)[0]
+    too_long = "x" * 140
+
+    seen = answer_next_message_box(key=Qt.Key.Key_Return)
+    type_into_cell(table, 0, column, too_long)
+    assert pump_until(lambda: "text" in seen and QApplication.activeModalWidget() is None)
+    assert pump_until(lambda: QApplication.focusWidget() is table, timeout=0.5)
+
+    assert seen["title"] == "Label too long"
+    assert "128-character limit" in str(seen["text"])
+    assert f"The row keeps its label '{original}'." in str(seen["text"])
+    assert _labels(scene) == [original]
+
+
+@pytest.mark.parametrize("name", ["pristine_relaxation", "uep"])
+def test_overlong_job_name_prefix_warns_inline_and_blocks_submission(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    scene = open_job_table(shown_main_window, tmp_path, monkeypatch, JOB_TABLES[name], ("ready",))
+    window, view, table = scene.window, scene.view, scene.table
+    assert view._name_prefix is not None
+    assert view._name_prefix_warning is not None
+    assert view._name_prefix_warning.isHidden()
+
+    # Setting a prefix that makes the combined seed exceed 128 chars shows an inline warning.
+    view._name_prefix.setText("p" * 130)
+    QApplication.processEvents()
+    assert not view._name_prefix_warning.isHidden()
+    assert "128-character limit" in view._name_prefix_warning.text()
+
+    # Clicking Run refuses submission with a clear warning box instead of failing silently.
+    select_table_rows(table, [0])
+    (run_button,) = [
+        button
+        for button in window._main_stack.currentWidget().findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
+    ]
+    before_count = len(scene.submitted)
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        run_button.click()
+        QApplication.processEvents()
+    assert len(scene.submitted) == before_count
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Job name too long"
+    assert "128-character limit" in warnings[0][1]
+
+    # Shortening the prefix clears the warning and allows submission to succeed.
+    view._name_prefix.setText("short_prefix")
+    QApplication.processEvents()
+    assert view._name_prefix_warning.isHidden()
+    run_button.click()
+    QApplication.processEvents()
+    assert len(scene.submitted) == before_count + 1
+
+
+def test_run_selected_ignores_overlong_unselected_row_while_inline_warning_stays_visible(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene = open_job_table(
+        shown_main_window,
+        tmp_path,
+        monkeypatch,
+        JOB_TABLES["pristine_relaxation"],
+        ("ready", "ready"),
+    )
+    window, view, table = scene.window, scene.view, scene.table
+
+    # Simulate an older project with one valid row and one overlong legacy row label.
+    form = window._document.ui_state[_controller(scene).form_state_key]
+    form["rows"][1]["label"] = "x" * 140
+    _reopen(scene, monkeypatch)
+
+    assert view._name_prefix_warning is not None
+    assert not view._name_prefix_warning.isHidden()
+
+    # Selecting only the valid row runs cleanly without being blocked by the unselected row.
+    select_table_rows(table, [0])
+    (run_button,) = [
+        button
+        for button in window._main_stack.currentWidget().findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
+    ]
+    before_count = len(scene.submitted)
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        run_button.click()
+        QApplication.processEvents()
+    assert warnings == []
+    assert len(scene.submitted) == before_count + 1
+
+    # Selecting the overlong row itself still blocks submission with a clear warning.
+    select_table_rows(table, [1])
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        run_button.click()
+        QApplication.processEvents()
+    assert len(scene.submitted) == before_count + 1
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Job name too long"
+
+
+def test_muon_run_ignores_overlong_row_on_other_charge_tab(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene = open_job_table(
+        shown_main_window,
+        tmp_path,
+        monkeypatch,
+        JOB_TABLES["muon_relaxations:positive_muon"],
+        ("ready",),
+    )
+    window, table = scene.window, scene.table
+
+    # Add an overlong legacy row on the muonium tab while staying on the positive muon tab.
+    form = window._document.ui_state[_controller(scene).form_state_key]
+    muonium_row = dict(form["rows"][0])
+    muonium_row["label"] = "m" * 140
+    muonium_row["charge_state"] = "muonium"
+    form["rows"].append(muonium_row)
+    _reopen(scene, monkeypatch)
+
+    select_table_rows(table, [0])
+    (run_button,) = [
+        button
+        for button in window._main_stack.currentWidget().findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
+    ]
+    before_count = len(scene.submitted)
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        run_button.click()
+        QApplication.processEvents()
+    assert warnings == []
+    assert len(scene.submitted) == before_count + 1

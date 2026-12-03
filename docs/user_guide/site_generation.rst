@@ -385,7 +385,10 @@ tab writes under its own charge prefix and folder, but not within one tab: a
 label another row of the tab already has, or an existing job of the tab still
 holds — including punctuation or whitespace variants that normalise to the same
 CASTEP seed name, such as ``Site 2`` beside ``Site_2`` — is refused when typed,
-with a box naming the colliding label, as on Pristine Relaxation. A staged site
+with a box naming the colliding label, as on Pristine Relaxation. Labels whose
+CASTEP seed name (charge prefix plus label) would exceed 128 characters are
+likewise refused when typed so job folders and CASTEP files stay within
+file-system limits. A staged site
 whose label or normalised seed name is in use or held there gets a number after
 it (``Site 1 2``). Renaming a row moves its job with it, as on Pristine
 Relaxation; the same label in the other tab keeps its own job. Selecting a positive-muon row does not also submit the matching muonium

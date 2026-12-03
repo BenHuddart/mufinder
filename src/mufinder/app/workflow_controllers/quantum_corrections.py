@@ -54,6 +54,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
+import os
 from pathlib import Path
 from uuid import UUID
 
@@ -122,6 +123,11 @@ from mufinder.workflow.quantum import (
     QuantumPhononJobConfig,
     QuantumPhononSource,
     expand_quantum_phonon_jobs,
+)
+from mufinder.workflow.naming import (
+    JobNameTooLongError,
+    job_name_length_problem,
+    validate_job_folder_name,
 )
 from mufinder.workflow.types import JobSpec
 
@@ -216,7 +222,7 @@ def _fresh_seed_name(seed_name: str, *, output_root: Path, taken: set[str]) -> s
 
     candidate = f"{seed_name}_phonon"
     index = 2
-    while candidate in taken or (output_root / candidate).exists():
+    while candidate in taken or os.path.lexists(output_root / candidate):
         candidate = f"{seed_name}_phonon_{index}"
         index += 1
     return candidate
@@ -795,6 +801,10 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         if not normalized or normalized == candidate.site.label:
             self.refresh_view()
             return False
+        if (problem := job_name_length_problem("quantum", normalized)) is not None:
+            self._context.show_warning("Label too long", f"{problem} Choose a shorter site label.")
+            self.refresh_view()
+            return False
         candidate.site.label = normalized
         self.refresh_view()
         self._deps.refresh_site_label_views()
@@ -1143,11 +1153,14 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         job uses.
         """
 
-        seed_name = self.seed_name_for_key(definition, key)
-        reserved = self.reserved_names(output_root)
-        if not (output_root / seed_name).exists() and seed_name not in reserved:
-            return seed_name
         stored = definition.parameters.get(_SEED_MAPPING, {}) if definition is not None else {}
+        stored_seed = stored.get(key) if isinstance(stored, dict) else None
+        has_saved_seed = isinstance(stored_seed, str) and bool(stored_seed.strip())
+        seed_name = self.seed_name_for_key(definition, key)
+        validate_job_folder_name(seed_name, allow_suffix_headroom=has_saved_seed)
+        reserved = self.reserved_names(output_root)
+        if not os.path.lexists(output_root / seed_name) and seed_name not in reserved:
+            return seed_name
         taken = {
             str(value)
             for other, value in (stored if isinstance(stored, dict) else {}).items()
@@ -1164,6 +1177,8 @@ class QuantumCorrectionsController(CompletedRowEditsController):
 
         try:
             described = self.describe_rows(keys)
+        except JobNameTooLongError:
+            raise
         except (ValueError, StructureBridgeError):
             return []
         if described is None:

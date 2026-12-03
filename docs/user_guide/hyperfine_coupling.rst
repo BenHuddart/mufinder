@@ -126,7 +126,9 @@ The workflow page
 ``Hyperfine Jobs`` lists the sites pinned to the ``Muon Sites`` summary, or
 every eligible relaxed site when ``Show every relaxed site`` is ticked, with
 the same notice as Quantum Corrections when nothing is pinned. Its columns are
-``Site`` (double-click a relaxed site's label to rename it), ``Charge``
+``Site`` (double-click a relaxed site's label to rename it; the resulting
+CASTEP seed name, ``hyperfine_`` plus the normalised label, is limited to 128
+characters), ``Charge``
 (``positive muon`` or ``muonium``), ``Source Job`` (the muon relaxation the
 row was built from), ``Status`` (``ready`` before the row has a job, then its
 job's status, or ``edited`` for a completed row whose parameters changed since

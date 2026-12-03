@@ -188,7 +188,8 @@ no energy to rank, so it takes no part in ``dE + ZPE``, and no job action reache
    For a pinned row, the summary label: the Wyckoff label and cluster, such as
    ``8c · cluster 1`` (``Cluster 1`` without a Wyckoff label). Otherwise the
    relaxed site's label: double-click to rename it; the new label is also used by
-   Energy Barriers.
+   Energy Barriers. The resulting CASTEP seed name (``quantum_`` plus the
+   normalised label) is limited to 128 characters.
 ``Charge``
    The charge state of the source relaxation: ``positive muon`` or
    ``muonium``.

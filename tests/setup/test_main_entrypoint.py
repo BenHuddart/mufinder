@@ -711,3 +711,30 @@ def test_run_returns_normally_when_every_worker_stopped(monkeypatch):
     _run_with_arguments(monkeypatch, [], _ProjectWindow())
 
     assert ended == []
+
+
+def test_run_installs_and_uninstalls_unexpected_error_hook_around_event_loop(monkeypatch):
+    original_hook = sys.excepthook
+    hook_active_during_exec: list[bool] = []
+
+    class _ObservingApp(_FakeApp):
+        def exec(self):
+            hook_active_during_exec.append(sys.excepthook is not original_hook)
+            return 0
+
+    monkeypatch.setattr(main_module, "QApplication", _ObservingApp)
+    monkeypatch.setattr(main_module, "_main_window_ctor", lambda: _ProjectWindow)
+    monkeypatch.setattr(main_module, "_splash_screen_ctor", lambda: _FakeSplash)
+    monkeypatch.setattr(main_module, "_apply_saved_castep_environment", lambda *_a, **_kw: None)
+    monkeypatch.setattr(main_module, "_app_icon", lambda: "icon")
+    monkeypatch.setattr(main_module, "_install_text_editing_shortcuts", lambda _app: None)
+    monkeypatch.setattr(main_module, "_install_screen_tab_order", lambda _app: None)
+    monkeypatch.setattr(main_module, "_install_gui_garbage_collector", lambda _app: None)
+    monkeypatch.setattr(
+        main_module, "_theme_helpers", lambda: (lambda *_a, **_kw: "light", lambda _s: "system")
+    )
+    monkeypatch.setattr(main_module, "_end_now_if_a_worker_is_stuck", lambda *_a: None)
+
+    assert main_module.run() == 0
+    assert hook_active_during_exec == [True]
+    assert sys.excepthook is original_hook

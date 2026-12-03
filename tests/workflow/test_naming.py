@@ -7,12 +7,18 @@ import pytest
 from mufinder.domain.charge_states import MUON_RELAXATION_CALC_TYPES
 from mufinder.domain.enums import WorkflowStage
 from mufinder.workflow.naming import (
+    MAX_JOB_FOLDER_NAME_LENGTH,
+    MAX_JOB_NAME_LENGTH,
+    JobNameTooLongError,
     cluster_workflow_directory_fragment,
+    compact_job_name,
     job_name,
+    job_name_length_problem,
     labels_share_seed_name,
     normalized_seed_label,
     sanitize_remote_path_component,
     sanitize_remote_path_fragment,
+    validate_job_folder_name,
 )
 from tests.support.jobs import make_job
 
@@ -94,3 +100,62 @@ def test_labels_share_seed_name_matches_job_name(first: str, second: str, collid
         for prefix in prefixes:
             assert (job_name(prefix, first) == job_name(prefix, second)) is collides
         assert (normalized_seed_label(first) == normalized_seed_label(second)) is collides
+
+
+def test_job_name_length_problem_enforces_limit_on_normalised_seed() -> None:
+    prefix = "pristine_relax"
+    max_suffix_len = MAX_JOB_NAME_LENGTH - len(prefix) - 1
+    assert job_name_length_problem(prefix, "a" * max_suffix_len) is None
+
+    problem = job_name_length_problem(prefix, "a" * (max_suffix_len + 1))
+    assert problem is not None
+    assert f"{MAX_JOB_NAME_LENGTH + 1} characters" in problem
+    assert f"{MAX_JOB_NAME_LENGTH}-character limit" in problem
+
+    # Collapsed punctuation does not count toward the normalised seed length.
+    assert job_name_length_problem(prefix, "   " + "a" * max_suffix_len + "   ") is None
+
+
+def test_validate_job_folder_name_checks_base_and_suffix_headroom_limits() -> None:
+    validate_job_folder_name("a" * MAX_JOB_NAME_LENGTH)
+    with pytest.raises(JobNameTooLongError, match=f"{MAX_JOB_NAME_LENGTH}-character limit"):
+        validate_job_folder_name("a" * (MAX_JOB_NAME_LENGTH + 1))
+
+    # A collision-suffixed folder name gets headroom up to MAX_JOB_FOLDER_NAME_LENGTH.
+    validate_job_folder_name("a" * MAX_JOB_FOLDER_NAME_LENGTH, allow_suffix_headroom=True)
+    with pytest.raises(JobNameTooLongError, match=f"{MAX_JOB_FOLDER_NAME_LENGTH}-character limit"):
+        validate_job_folder_name("a" * (MAX_JOB_FOLDER_NAME_LENGTH + 1), allow_suffix_headroom=True)
+
+
+def test_validate_job_folder_name_checks_utf8_byte_length() -> None:
+    # 70 copies of "μ" is 70 characters but 140 UTF-8 bytes (> MAX_JOB_NAME_LENGTH).
+    over_base = "μ" * 70
+    assert len(over_base) <= MAX_JOB_NAME_LENGTH
+    assert len(over_base.encode("utf-8")) > MAX_JOB_NAME_LENGTH
+    with pytest.raises(JobNameTooLongError, match=f"{MAX_JOB_NAME_LENGTH}-character limit"):
+        validate_job_folder_name(over_base)
+
+    # 101 copies of "μ" is 202 UTF-8 bytes (> MAX_JOB_FOLDER_NAME_LENGTH).
+    over_headroom = "μ" * 101
+    assert len(over_headroom) <= MAX_JOB_FOLDER_NAME_LENGTH
+    assert len(over_headroom.encode("utf-8")) > MAX_JOB_FOLDER_NAME_LENGTH
+    with pytest.raises(JobNameTooLongError, match=f"{MAX_JOB_FOLDER_NAME_LENGTH}-character limit"):
+        validate_job_folder_name(over_headroom, allow_suffix_headroom=True)
+
+
+def test_compact_job_name_keeps_short_names_and_deterministically_compacts_overlong_ones() -> None:
+    assert compact_job_name("barrier", "siteA_to_siteB_path1_neb") == job_name(
+        "barrier", "siteA_to_siteB_path1_neb"
+    )
+
+    first = compact_job_name("barrier", f"{'r' * 65}_to_{'p' * 65}_path1_neb")
+    second = compact_job_name("barrier", f"{'r' * 65}_to_{'p' * 65}_path2_neb")
+    assert first == compact_job_name("barrier", f"{'r' * 65}_to_{'p' * 65}_path1_neb")
+    assert len(first) <= MAX_JOB_NAME_LENGTH
+    assert len(second) <= MAX_JOB_NAME_LENGTH
+    assert first != second
+    validate_job_folder_name(first)
+    validate_job_folder_name(second)
+
+    with pytest.raises(ValueError, match="at least 10"):
+        compact_job_name("barrier", "siteA", max_length=9)

@@ -493,6 +493,13 @@ class TestALinkCycle:
         assert reason is not None and "link" in reason
 
 
+def test_overlong_directory_name_does_not_raise_on_disk_or_link_checks(tmp_path: Path) -> None:
+    overlong = tmp_path / "files" / "pristine_relaxation" / ("a" * 300)
+    assert job_directory_link(tmp_path, overlong) is None
+    assert job_directory_link_refusal(tmp_path, overlong) is None
+    assert job_directory_on_disk(tmp_path, overlong) is False
+
+
 class TestAFoldersLabel:
     def test_it_is_relative_to_the_project_and_tells_folders_apart(self, tmp_path: Path) -> None:
         charge = tmp_path / "files" / "muon_relaxation"
@@ -543,3 +550,7 @@ def test_free_job_seed_skips_names_on_disk_and_reserved_names(tmp_path: Path) ->
     assert free_job_seed("seed", tmp_path) == "seed_2"
     assert free_job_seed("seed", tmp_path, reserved={"seed_2"}) == "seed_3"
     assert free_job_seed("other", tmp_path, reserved={"other"}) == "other_2"
+
+
+def test_job_output_files_returns_empty_for_overlong_seed_name(tmp_path: Path) -> None:
+    assert job_output_files(tmp_path, tmp_path, "x" * 300) == []

@@ -60,6 +60,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.action_errors import guard_action, run_guarded_action
 from mufinder.app.export_dialogs import STRUCTURE_FORMATS, JobFilesMenu, export_relaxed_structure
 from mufinder.app.adapter_common import coerce_supercell_matrix
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
@@ -78,6 +79,7 @@ from mufinder.app.theme import (
     style_hint_text,
     style_section_subtitle,
     style_section_title,
+    style_warning_text,
 )
 from mufinder.app.workflow_dialogs import (
     RowParameterRequest,
@@ -123,7 +125,11 @@ from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
 from mufinder.castep_io.gui_metadata import infer_task, is_optional_bool_spec, validate_gui_values
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.services.structure_export import NOT_COMPLETED_REASON, RelaxedStructureExport
-from mufinder.workflow.naming import labels_share_seed_name, normalized_seed_label
+from mufinder.workflow.naming import (
+    job_name_length_problem,
+    labels_share_seed_name,
+    normalized_seed_label,
+)
 
 _LOCKED_LABEL_TOOLTIP = "Job label is locked once this row has been queued for execution."
 
@@ -367,6 +373,12 @@ class RowTableWidget(QWidget):
         self._name_prefix = (
             QLineEdit(self._NAME_PREFIX_DEFAULT) if self._NAME_PREFIX_DEFAULT is not None else None
         )
+        self._name_prefix_warning: QLabel | None = None
+        if self._name_prefix is not None:
+            self._name_prefix_warning = QLabel("")
+            self._name_prefix_warning.setWordWrap(True)
+            style_warning_text(self._name_prefix_warning)
+            self._name_prefix_warning.hide()
         self._add_row_button = QPushButton(self._ADD_ROW_TEXT) if self._ADD_ROW_TEXT else None
         self._batch_configure_button = QPushButton("Configure selected parameters…")
         self._batch_configure_button.setEnabled(False)
@@ -421,6 +433,12 @@ class RowTableWidget(QWidget):
         """
 
         return self.config_for_rows(rows)
+
+    def job_seed_prefix(self, *, table: QTableWidget) -> str:
+        """Return the CASTEP job-name prefix used for rows in ``table``."""
+
+        del table
+        return self._name_prefix_text()
 
     def collect_state(self) -> dict[str, Any]:
         raise NotImplementedError
@@ -672,12 +690,16 @@ class RowTableWidget(QWidget):
             run_layout = QVBoxLayout(run_group)
             run_layout.setContentsMargins(10, 8, 10, 8)
             run_layout.addLayout(run_row)
+            if self._name_prefix_warning is not None:
+                run_layout.addWidget(self._name_prefix_warning)
             layout.addWidget(run_group)
         else:
             # One row cannot hold the selection controls, the job-name prefix
             # and both run buttons at laptop width, so the run row sits under
             # the controls row inside the table group.
             table_layout.addLayout(run_row)
+            if self._name_prefix_warning is not None:
+                table_layout.addWidget(self._name_prefix_warning)
             layout.addWidget(table_group, 1)
 
     def _connect_signals(self) -> None:
@@ -723,13 +745,27 @@ class RowTableWidget(QWidget):
             self._selection_feedbacks.append(wiring.feedback)
 
         if self._add_row_button is not None:
-            self._add_row_button.clicked.connect(lambda: self._add_row())
+            self._add_row_button.clicked.connect(
+                guard_action("adding a job", lambda: self._add_row(), parent=self)
+            )
         if self._name_prefix is not None:
-            self._name_prefix.textChanged.connect(lambda *_: self._emit_state())
-        self._batch_configure_button.clicked.connect(lambda: self._configure_selected_rows())
-        self._remove_selected_button.clicked.connect(lambda: self._delete_selected_rows())
-        self._run_local_button.clicked.connect(lambda: self._run_local_selected_rows())
-        self._run_cluster_button.clicked.connect(lambda: self._run_cluster_selected_rows())
+            self._name_prefix.textChanged.connect(lambda *_: self._on_name_prefix_changed())
+        self._batch_configure_button.clicked.connect(
+            guard_action(
+                "configuring selected rows", lambda: self._configure_selected_rows(), parent=self
+            )
+        )
+        self._remove_selected_button.clicked.connect(
+            guard_action("removing rows", lambda: self._delete_selected_rows(), parent=self)
+        )
+        self._run_local_button.clicked.connect(
+            guard_action("running local jobs", lambda: self._run_local_selected_rows(), parent=self)
+        )
+        self._run_cluster_button.clicked.connect(
+            guard_action(
+                "running cluster jobs", lambda: self._run_cluster_selected_rows(), parent=self
+            )
+        )
 
     # -- Project state pushed in -------------------------------------------------
 
@@ -976,8 +1012,14 @@ class RowTableWidget(QWidget):
                 QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed
             )
             configure_button.clicked.connect(
-                lambda _checked=False, btn=configure_button: self._dispatch_row_action(
-                    btn, row_id, "configure", target
+                lambda _checked=False, btn=configure_button: run_guarded_action(
+                    "configuring row parameters",
+                    self._dispatch_row_action,
+                    btn,
+                    row_id,
+                    "configure",
+                    target,
+                    parent=self,
                 )
             )
             target.setCellWidget(row, self._CONFIGURE_COLUMN, configure_button)
@@ -987,8 +1029,14 @@ class RowTableWidget(QWidget):
             remove_button.setText("x")
             remove_button.setAutoRaise(True)
             remove_button.clicked.connect(
-                lambda _checked=False, btn=remove_button: self._dispatch_row_action(
-                    btn, row_id, "remove", target
+                lambda _checked=False, btn=remove_button: run_guarded_action(
+                    "removing rows",
+                    self._dispatch_row_action,
+                    btn,
+                    row_id,
+                    "remove",
+                    target,
+                    parent=self,
                 )
             )
             target.setCellWidget(row, self._REMOVE_COLUMN, remove_button)
@@ -997,6 +1045,7 @@ class RowTableWidget(QWidget):
         finally:
             target.blockSignals(previous)
         self._refresh_batch_button_state()
+        self._refresh_name_prefix_warning()
         return row
 
     def _add_row(self) -> None:
@@ -1137,6 +1186,7 @@ class RowTableWidget(QWidget):
                 table.blockSignals(previous)
         finally:
             self._rows_by_label_cache = None
+        self._refresh_name_prefix_warning()
 
     def _rows_labelled(self, label: str, *, table: QTableWidget) -> list[int]:
         """Return the rows of ``table`` labelled ``label``, in order."""
@@ -1224,39 +1274,43 @@ class RowTableWidget(QWidget):
         old_label = str(accepted or "")
         title, reason = "Duplicate label", None
         if label:
-            colliding_row = self._colliding_row_label(label, table=table, exclude_row=row)
-            if colliding_row == label:
-                reason = f"Another row already has the job label '{label}'."
-            elif colliding_row is not None:
-                reason = (
-                    f"The label '{label}' uses the same CASTEP seed name as "
-                    f"another row ('{colliding_row}')."
-                )
+            length_problem = job_name_length_problem(self.job_seed_prefix(table=table), label)
+            if length_problem is not None:
+                title, reason = "Label too long", length_problem
             else:
-                moving_from: tuple[str, Any, Sequence[Any]] | None = None
-                if old_label:
-                    config_rows = self._config_rows([row], old_label, table=table)
-                    if config_rows:
-                        others = [
-                            other
-                            for other in self._rows_labelled(old_label, table=table)
-                            if other != row
-                        ]
-                        moving_from = (
-                            self._key_for_label(old_label, table=table),
-                            config_rows[0],
-                            self._config_rows(others, old_label, table=table),
-                        )
-                colliding_bound = self._colliding_bound_label(
-                    label, table=table, moving_from=moving_from
-                )
-                if colliding_bound == label:
-                    reason = f"An existing job already has the job label '{label}'."
-                elif colliding_bound is not None:
+                colliding_row = self._colliding_row_label(label, table=table, exclude_row=row)
+                if colliding_row == label:
+                    reason = f"Another row already has the job label '{label}'."
+                elif colliding_row is not None:
                     reason = (
                         f"The label '{label}' uses the same CASTEP seed name as "
-                        f"an existing job ('{colliding_bound}')."
+                        f"another row ('{colliding_row}')."
                     )
+                else:
+                    moving_from: tuple[str, Any, Sequence[Any]] | None = None
+                    if old_label:
+                        config_rows = self._config_rows([row], old_label, table=table)
+                        if config_rows:
+                            others = [
+                                other
+                                for other in self._rows_labelled(old_label, table=table)
+                                if other != row
+                            ]
+                            moving_from = (
+                                self._key_for_label(old_label, table=table),
+                                config_rows[0],
+                                self._config_rows(others, old_label, table=table),
+                            )
+                    colliding_bound = self._colliding_bound_label(
+                        label, table=table, moving_from=moving_from
+                    )
+                    if colliding_bound == label:
+                        reason = f"An existing job already has the job label '{label}'."
+                    elif colliding_bound is not None:
+                        reason = (
+                            f"The label '{label}' uses the same CASTEP seed name as "
+                            f"an existing job ('{colliding_bound}')."
+                        )
         elif self._row_takes_jobs(row, old_label, table=table):
             # A blank row has no key, so its jobs could follow it nowhere.
             title, reason = "Invalid label", "Job labels must not be empty."
@@ -1729,7 +1783,7 @@ class RowTableWidget(QWidget):
 
     # -- Config and submission ---------------------------------------------------
 
-    def _build_config_or_warn(self) -> object | None:
+    def _build_config_or_warn(self, *, target_keys: Collection[str] | None = None) -> object | None:
         if not any(table.rowCount() for table in self._all_tables()):
             QMessageBox.warning(self, "No jobs", self._NO_ROWS_MESSAGE)
             return None
@@ -1737,6 +1791,7 @@ class RowTableWidget(QWidget):
         rows: list[RowEntry] = []
         seen: set[str] = set()
         seen_seeds: dict[tuple[int, str], tuple[RowEntry, bool]] = {}
+        target_set = set(target_keys) if target_keys is not None else None
         for entry in self._row_entries():
             if not entry.label:
                 QMessageBox.warning(self, "Invalid label", "Job labels must not be empty.")
@@ -1754,6 +1809,33 @@ class RowTableWidget(QWidget):
                 entry_locked = workflow_row_is_locked(
                     self._row_status(entry.row, table=entry.table)
                 )
+                in_target = target_set is None or key in target_set
+                if not entry_locked and in_target:
+                    prefix = self.job_seed_prefix(table=entry.table)
+                    if self._name_prefix is not None:
+                        if (prefix_problem := job_name_length_problem(prefix)) is not None:
+                            QMessageBox.warning(
+                                self,
+                                "Job name too long",
+                                f"{prefix_problem} Shorten the job name prefix before running.",
+                            )
+                            return None
+                    length_problem = job_name_length_problem(prefix, entry.label)
+                    if length_problem is not None:
+                        current_name = self._row_display_label(
+                            entry.row, table=entry.table, quoted=True
+                        )
+                        hint = (
+                            "Shorten the row label or job name prefix before running."
+                            if self._name_prefix is not None
+                            else "Shorten the row label before running."
+                        )
+                        QMessageBox.warning(
+                            self,
+                            "Job name too long",
+                            f"Row {current_name}: {length_problem} {hint}",
+                        )
+                        return None
                 seed_key = (id(entry.table), normalized_seed_label(entry.label))
                 if seed_key in seen_seeds:
                     first, first_locked = seen_seeds[seed_key]
@@ -1817,10 +1899,10 @@ class RowTableWidget(QWidget):
         self._submit_selected_rows(self.submit_cluster_requested)
 
     def _submit_selected_rows(self, signal: Any) -> None:
-        config = self._build_config_or_warn()
+        keys = self._selected_or_all_keys()
+        config = self._build_config_or_warn(target_keys=keys)
         if config is None:
             return
-        keys = self._selected_or_all_keys()
         if not keys:
             QMessageBox.information(self, "No jobs selected", "Select one or more rows first.")
             return
@@ -1829,6 +1911,36 @@ class RowTableWidget(QWidget):
         self._emit_state()
 
     # -- Form state ------------------------------------------------------------
+
+    def _on_name_prefix_changed(self) -> None:
+        self._refresh_name_prefix_warning()
+        self._emit_state()
+
+    def _refresh_name_prefix_warning(self) -> None:
+        if self._name_prefix is None or self._name_prefix_warning is None:
+            return
+        prefix = self.job_seed_prefix(table=self._table)
+        warning = ""
+        if (prefix_problem := job_name_length_problem(prefix)) is not None:
+            warning = f"{prefix_problem} Shorten the job name prefix before running."
+        else:
+            for entry in self._row_entries():
+                if (
+                    not entry.label
+                    or self._row_is_read_only(entry.row_id)
+                    or workflow_row_is_locked(self._row_status(entry.row, table=entry.table))
+                ):
+                    continue
+                if (row_problem := job_name_length_problem(prefix, entry.label)) is not None:
+                    row_name = self._row_display_label(entry.row, table=entry.table, quoted=True)
+                    warning = (
+                        f"Row {row_name}: {row_problem} "
+                        "Shorten the job name prefix or row label before running."
+                    )
+                    break
+        self._name_prefix_warning.setText(warning)
+        self._name_prefix_warning.setAccessibleName(warning)
+        self._name_prefix_warning.setVisible(bool(warning))
 
     def _name_prefix_text(self) -> str:
         if self._name_prefix is None:
@@ -1841,6 +1953,7 @@ class RowTableWidget(QWidget):
         previous = self._name_prefix.blockSignals(True)
         self._name_prefix.setText(text)
         self._name_prefix.blockSignals(previous)
+        self._refresh_name_prefix_warning()
 
     def _supercell_matrix_state(self, row_id: int) -> list[list[int]] | None:
         matrix = self._supercells.matrices.get(row_id)
@@ -2348,15 +2461,30 @@ class SourceTableWidget(QWidget):
     # -- actions -----------------------------------------------------------
 
     def _emit_submit_local(self) -> None:
-        getattr(self, self._SUBMIT_LOCAL_SIGNAL).emit(self._selected_or_all_source_keys())
+        run_guarded_action(
+            "running local jobs",
+            lambda: getattr(self, self._SUBMIT_LOCAL_SIGNAL).emit(
+                self._selected_or_all_source_keys()
+            ),
+            parent=self,
+        )
 
     def _emit_submit_cluster(self) -> None:
-        getattr(self, self._SUBMIT_CLUSTER_SIGNAL).emit(self._selected_or_all_source_keys())
+        run_guarded_action(
+            "running cluster jobs",
+            lambda: getattr(self, self._SUBMIT_CLUSTER_SIGNAL).emit(
+                self._selected_or_all_source_keys()
+            ),
+            parent=self,
+        )
 
     def _emit_batch_configure(self) -> None:
-        keys = self.selected_source_keys()
-        if keys:
-            getattr(self, self._CONFIGURE_SIGNAL).emit(keys)
+        def _configure() -> None:
+            keys = self.selected_source_keys()
+            if keys:
+                getattr(self, self._CONFIGURE_SIGNAL).emit(keys)
+
+        run_guarded_action("configuring selected rows", _configure, parent=self)
 
     def _update_actions(self) -> None:
         selected_rows = self._selected_source_rows()
@@ -2445,7 +2573,11 @@ class SourceTableWidget(QWidget):
 
         def _on_configure_clicked(_checked: bool = False, key: str = row.key) -> None:
             # The row's own Configure opens that row alone, whatever is selected.
-            getattr(self, self._CONFIGURE_SIGNAL).emit([key])
+            run_guarded_action(
+                "configuring row parameters",
+                lambda: getattr(self, self._CONFIGURE_SIGNAL).emit([key]),
+                parent=self,
+            )
 
         button.clicked.connect(_on_configure_clicked)
         table.setCellWidget(row_index, self._SOURCE_CONFIGURE_COLUMN, button)

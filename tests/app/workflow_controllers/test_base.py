@@ -1347,3 +1347,177 @@ def test_without_a_project_the_rows_just_leave_the_page(tmp_path: Path) -> None:
 
     assert page.rows == []
     assert (window.questions, window.reports, page.refreshed) == ([], [], 0)
+
+
+def test_submit_refuses_overlong_planned_job_name_with_clear_warning(tmp_path: Path) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "p.mufinder", "P")
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(document, host)
+    spec = resolve_job(
+        name="x" * 260,
+        base_structure=structure_to_spec(host),
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        patch=JobPatch(label_suffix="row"),
+    )
+    warnings: list[tuple[str, str]] = []
+    backend = RecordingBackend()
+    context = dataclasses.replace(
+        make_context(document=document, project_service=service, local_backend=backend),
+        show_warning=lambda title, text: warnings.append((title, text)),
+    )
+
+    class _OverlongPlanController(_FakeController):
+        planned_calc_type = "fake_calc"
+
+        def describe_rows(self, keys, *, also=()):
+            del keys, also
+            return None, tmp_path / "files" / "pristine_relaxation", [("row", spec, None)]
+
+        def plan_jobs(self, keys):
+            return WorkflowJobController.plan_jobs(self, keys)
+
+    controller = _OverlongPlanController(context, states={"row": FakeRowState("ready")})
+    controller.submit(["row"], target="local")
+
+    assert backend.calls == []
+    assert controller.planned_jobs() == ()
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Job name too long"
+    assert "128-character limit" in warnings[0][1]
+
+
+def test_submit_turns_enametoolong_oserror_into_job_name_warning(tmp_path: Path) -> None:
+    import errno
+
+    warnings: list[tuple[str, str]] = []
+    errors: list[tuple[str, BaseException]] = []
+    context = dataclasses.replace(
+        make_context(),
+        show_warning=lambda title, text: warnings.append((title, text)),
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+    controller = _FakeController(context, states={"row": FakeRowState("ready")})
+
+    def raise_enametoolong(_keys):
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+
+    controller.plan_jobs = raise_enametoolong  # type: ignore[method-assign]
+    controller.submit(["row"], target="local")
+
+    assert errors == []
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Job name too long"
+    assert "file system" in warnings[0][1]
+
+
+def test_submit_and_remove_keys_report_unexpected_errors_and_stay_usable(tmp_path: Path) -> None:
+    errors: list[tuple[str, BaseException]] = []
+    backend = RecordingBackend()
+    job = make_job(label="row")
+    context = dataclasses.replace(
+        make_context(local_backend=backend),
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+    controller = _FakeController(
+        context,
+        states={"row": FakeRowState("ready")},
+        materialized={"row": job},
+    )
+
+    original_plan = controller.plan_jobs
+    failed_once = {"done": False}
+
+    def flaky_plan(keys):
+        if not failed_once["done"]:
+            failed_once["done"] = True
+            raise RuntimeError("unexpected submit boom")
+        return original_plan(keys)
+
+    controller.plan_jobs = flaky_plan  # type: ignore[method-assign]
+    controller.submit(["row"], target="cluster")
+    assert len(errors) == 1
+    assert errors[0][0] == "submitting cluster jobs"
+    assert isinstance(errors[0][1], RuntimeError)
+
+    # Next submission still works cleanly.
+    controller.submit(["row"], target="local")
+    assert len(backend.calls) == 1
+
+    # remove_keys also reports unexpected errors without propagating.
+    page, _window, _document, _root, _jobs = _removal_page(tmp_path, "a")
+    page._context = dataclasses.replace(
+        page._context,
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+    page.removal_items = lambda _keys: (_ for _ in ()).throw(RuntimeError("unexpected remove boom"))  # type: ignore[method-assign]
+    page.remove_keys(["a"])
+    assert errors[-1][0] == "removing rows"
+    assert isinstance(errors[-1][1], RuntimeError)
+
+
+def test_accept_submission_turns_enametoolong_into_job_name_warning_and_rolls_back(
+    tmp_path: Path,
+) -> None:
+    import errno
+
+    warnings: list[tuple[str, str]] = []
+    infos: list[tuple[str, str]] = []
+    job = make_job(label="row")
+    context = dataclasses.replace(
+        make_context(),
+        show_warning=lambda title, text: warnings.append((title, text)),
+        show_info=lambda title, text: infos.append((title, text)),
+    )
+    created_folder = tmp_path / "new_job_folder"
+
+    class _WriteEnametoolongController(_FakeController):
+        def write_jobs(self, keys, *, going=(), run_again_ids=()):
+            del keys, going, run_again_ids
+            created_folder.mkdir()
+            self._made_folders.append(created_folder)
+            raise OSError(errno.ENAMETOOLONG, "File name too long")
+
+    controller = _WriteEnametoolongController(context, states={})
+    accepted = controller.accept_submission(
+        ["row"],
+        None,
+        [job],
+        set(),
+        lambda jobs: (list(jobs), []),
+    )
+
+    assert accepted is None
+    assert not created_folder.exists()
+    assert infos == []
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Job name too long"
+    assert "file system" in warnings[0][1]
+
+
+def test_submit_and_remove_keys_ignore_blocking_call_cancelled(tmp_path: Path) -> None:
+    from mufinder.app.blocking_call import BlockingCallCancelled
+
+    errors: list[tuple[str, BaseException]] = []
+    context = dataclasses.replace(
+        make_context(),
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+    controller = _FakeController(context, states={"row": FakeRowState("ready")})
+    controller.plan_jobs = lambda _keys: (_ for _ in ()).throw(BlockingCallCancelled())  # type: ignore[method-assign]
+    controller.submit(["row"], target="local")
+    assert errors == []
+
+    page, _window, _document, _root, _jobs = _removal_page(tmp_path, "a")
+    page._context = dataclasses.replace(
+        page._context,
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+    page.removal_items = lambda _keys: (_ for _ in ()).throw(BlockingCallCancelled())  # type: ignore[method-assign]
+    page.remove_keys(["a"])
+    assert errors == []

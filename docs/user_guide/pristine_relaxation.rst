@@ -79,7 +79,11 @@ there is a job, its table has one row per job. Drag the edge of the ``Label`` or
    label, and the row keeps its label, with the keyboard focus back on it. So
    is a label an existing job still holds or collides with although no row
    shows it: the box names the existing job's label. ``Add job`` counts on past
-   any label or normalised seed name in use or held.
+   any label or normalised seed name in use or held. The combined CASTEP job
+   name (``Job name prefix`` plus row label) is limited to 128 characters so
+   job folders and CASTEP output files stay within file-system limits; an
+   overlong label is refused when typed and an overlong prefix shows a warning
+   under ``Job name prefix`` and blocks submission until shortened.
 ``Supercell``
    ``Unit cell`` or a saved supercell, plus ``Manage supercells…``. A name too
    long for the column ends in ``…``. The drop-down's tooltip gives the full name

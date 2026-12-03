@@ -25,6 +25,7 @@ import posixpath
 from uuid import UUID
 from dataclasses import dataclass
 
+from mufinder.app.action_errors import run_guarded_action
 from mufinder.app.job_dashboard import ClusterQueueStatus, JobDashboard
 import logging
 from mufinder.domain.models import Result
@@ -175,6 +176,14 @@ from mufinder.workflow.naming import cluster_workflow_directory_fragment
 
 
 _LOG = logging.getLogger(__name__)
+
+_DASHBOARD_ACTION_LABELS: dict[str, str] = {
+    "resubmit": "resubmitting jobs",
+    "check_now": "checking jobs",
+    "cancel": "cancelling jobs",
+    "inspect": "inspecting jobs",
+    "dismiss": "dismissing jobs",
+}
 
 
 def checkpoint_line(probes: Sequence[CheckpointProbeResult]) -> str:
@@ -332,7 +341,12 @@ class JobsController(QObject):
     def handle_dashboard_action(self, kind: str, job_ids: list[UUID]) -> None:
         """Carry out an action the Job Dashboard confirmed (all but ``open``)."""
 
-        self._dashboard_action_handler(kind)(list(job_ids))
+        action = _DASHBOARD_ACTION_LABELS.get(kind, "running the dashboard action")
+        run_guarded_action(
+            action,
+            lambda: self._dashboard_action_handler(kind)(list(job_ids)),
+            parent=self._parent,
+        )
 
     def close_progress_dialogs(self) -> None:
         """Close every geometry progress dialog, as when the project closes."""
@@ -700,6 +714,15 @@ class JobsController(QObject):
     def cancel_and_dismiss(self, cancel_ids: list[UUID], dismiss_ids: list[UUID]) -> None:
         """Cancel and dismiss the jobs Delete or Backspace chose, and report both."""
 
+        run_guarded_action(
+            "cancelling and dismissing jobs",
+            self._cancel_and_dismiss,
+            cancel_ids,
+            dismiss_ids,
+            parent=self._parent,
+        )
+
+    def _cancel_and_dismiss(self, cancel_ids: list[UUID], dismiss_ids: list[UUID]) -> None:
         if self._document is None:
             return
         active_jobs = [
@@ -2382,19 +2405,25 @@ class JobsController(QObject):
         self._deps.persist_document_ui_state(failure_message=autosave_failure_message)
 
     def on_continue_relaxation_requested_from_pristine_relaxation(self, key: object) -> None:
-        self._continue_relaxation_row(
+        run_guarded_action(
+            "continuing relaxation",
+            self._continue_relaxation_row,
             controller=self._deps.pristine_relaxation_controller(),
             view=self._deps.pristine_relaxation_view(),
             key=key,
             autosave_failure_message="Relaxation was continued, but autosave failed.",
+            parent=self._parent,
         )
 
     def on_continue_relaxation_requested_from_muon_relaxation(self, key: object) -> None:
-        self._continue_relaxation_row(
+        run_guarded_action(
+            "continuing relaxation",
+            self._continue_relaxation_row,
             controller=self._deps.muon_relaxation_controller(),
             view=self._deps.muon_relaxation_view(),
             key=key,
             autosave_failure_message="Relaxation was continued, but autosave failed.",
+            parent=self._parent,
         )
 
     def _job_failure_diagnosis(self, job: Job) -> FailureDiagnosis:

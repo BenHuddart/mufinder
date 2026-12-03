@@ -299,6 +299,19 @@ defined by two of these modules, and a pinned count may only fall.
 
    * - Module
      - Owns
+   * - ``mufinder.app.action_errors``
+     - Reporting unexpected exceptions from user-triggered actions
+       (``report_unexpected_action_error``, ``run_guarded_action``,
+       ``guard_action``, ``action_label_from_text``) and the application-level
+       ``sys.excepthook`` fallback (``UnexpectedErrorHook``,
+       ``install_unexpected_error_hook``). Logs the full traceback and shows a
+       resizable warning box naming the action that failed while keeping the
+       application usable, guarded against re-entrancy and off-GUI-thread
+       dialog creation, and ignoring ``BlockingCallCancelled``. Shared row
+       menus, delete shortcuts, workflow-table buttons, workflow controller
+       submissions and removals, and the Job Dashboard dispatch through it;
+       ``mufinder.main`` installs the fallback hook for ``app.exec()`` and
+       uninstalls it when the event loop ends.
    * - ``mufinder.app.eliding_label``
      - The single-line label that elides instead of widening its parent
        (``ElidingLabel``, at the end or, for a path, in the middle), the
@@ -1600,7 +1613,17 @@ label (muon relaxation qualifies it with the charge state, and keeps one table
 per charge state).
 
 The base owns the table and the shared cells (label, supercell, status,
-Configure, remove), unique labels (a label edit another row of the same table
+Configure, remove), job-name length checks (``job_name_length_problem`` in
+``mufinder.workflow.naming`` caps a row's normalised CASTEP seed name — prefix
+plus label — at ``MAX_JOB_NAME_LENGTH`` characters, refusing an overlong label
+when typed, showing an inline warning under ``Job name prefix`` when the prefix
+or any editable row exceeds the limit, and refusing submission before planning
+for the rows being submitted; ``compact_job_name`` deterministically compacts
+overlong generated Energy Barriers NEB folder seeds to ``MAX_JOB_NAME_LENGTH``;
+``WorkflowJobController.plan_new_job`` and ``plan_move`` enforce
+``validate_job_folder_name`` with suffix headroom ``MAX_JOB_FOLDER_NAME_LENGTH``
+and ``WorkflowJobController.submit`` and ``accept_submission`` turn
+``JobNameTooLongError`` or ``ENAMETOOLONG`` into a clear warning), unique labels (a label edit another row of the same table
 already has, or that normalises to the same CASTEP seed name via
 ``mufinder.workflow.naming.labels_share_seed_name``, is refused and the old
 label put back, with the focus on that cell once the box closes

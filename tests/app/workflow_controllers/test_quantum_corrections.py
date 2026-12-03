@@ -2325,6 +2325,24 @@ def test_quantum_controller_renames_a_source_site(tmp_path: Path) -> None:
     assert persisted == ["Quantum Corrections site label was updated, but autosave failed."]
 
 
+def test_quantum_controller_refuses_overlong_site_label(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key, candidate = next(iter(candidates.items()))
+    warnings: list[tuple[str, str]] = []
+    controller = _quantum_document_controller(service, document, output_root)
+    controller._context = replace(
+        controller._context,
+        show_warning=lambda title, text: warnings.append((title, text)),
+    )
+
+    assert controller.rename_source(key, "s" * 130) is False
+    assert candidate.site.label == "siteA"
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Label too long"
+    assert "128-character limit" in warnings[0][1]
+
+
 def test_quantum_controller_resolves_the_phonon_analysis_input(tmp_path: Path) -> None:
     from mufinder.domain.models import Result
 
@@ -3104,3 +3122,115 @@ def test_quantum_batch_reset_restores_each_sources_own_spin_default(
     assert true_inputs is not None and false_inputs is not None
     assert "SPIN_POLARIZED : TRUE" in true_inputs.param
     assert "SPIN_POLARIZED : FALSE" in false_inputs.param
+
+
+def test_quantum_controller_submits_max_length_120_char_site_label_and_fresh_seed(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key = next(iter(candidates))
+    warnings: list[tuple[str, str]] = []
+    local = RecordingBackend()
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        local_backend=local,
+    )
+    controller._context = replace(
+        controller._context,
+        show_warning=lambda title, text: warnings.append((title, text)),
+    )
+
+    label_120 = "s" * 120
+    assert controller.rename_source(key, label_120) is True
+    # Seed is "quantum_" + 120 chars = 128 chars; spec.name is "quantum_phonon_" + 120 = 135 chars.
+    controller.submit([key], target="local")
+    assert warnings == []
+    assert len(local.calls) == 1
+    expected_seed = f"quantum_{label_120}"
+    assert (output_root / expected_seed / f"{expected_seed}.cell").is_file()
+
+    # When that folder already exists on disk for a fresh submission, suffix headroom allows
+    # the "_phonon" seed (135 chars <= 200) cleanly too.
+    second_service = ProjectService()
+    second_doc, _second_def, second_candidates, second_root = _seed_quantum_document(
+        second_service, tmp_path / "fresh_seed"
+    )
+    second_key = next(iter(second_candidates))
+    second_warnings: list[tuple[str, str]] = []
+    second_local = RecordingBackend()
+    second_controller = _quantum_document_controller(
+        second_service,
+        second_doc,
+        second_root,
+        local_backend=second_local,
+    )
+    second_controller._context = replace(
+        second_controller._context,
+        show_warning=lambda title, text: second_warnings.append((title, text)),
+    )
+    assert second_controller.rename_source(second_key, label_120) is True
+    (second_root / expected_seed).mkdir(parents=True)
+    second_controller.submit([second_key], target="local")
+    assert second_warnings == []
+    assert len(second_local.calls) == 1
+    fresh_seed = f"{expected_seed}_phonon"
+    assert (second_root / fresh_seed / f"{fresh_seed}.cell").is_file()
+
+
+def test_quantum_controller_planned_seed_handles_overlong_legacy_seed_without_enametoolong(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key, candidate = next(iter(candidates.items()))
+    document.sites[candidate.site.id].label = "s" * 300
+    warnings: list[tuple[str, str]] = []
+    errors: list[tuple[str, BaseException]] = []
+    local = RecordingBackend()
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        local_backend=local,
+    )
+    controller._context = replace(
+        controller._context,
+        show_warning=lambda title, text: warnings.append((title, text)),
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+
+    controller.submit([key], target="local")
+    assert local.calls == []
+    assert errors == []
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Job name too long"
+    assert "128-character limit" in warnings[0][1]
+
+
+def test_quantum_controller_allows_suffix_headroom_for_saved_legacy_seed(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key = next(iter(candidates))
+    saved_seed = "quantum_" + "s" * 130  # 138 chars: > 128 base limit, <= 200 suffix headroom
+    definition.parameters["job_seed_names_by_label"] = {key: saved_seed}
+
+    warnings: list[tuple[str, str]] = []
+    local = RecordingBackend()
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        local_backend=local,
+    )
+    controller._context = replace(
+        controller._context,
+        show_warning=lambda title, text: warnings.append((title, text)),
+    )
+
+    controller.submit([key], target="local")
+    assert warnings == []
+    assert len(local.calls) == 1
+    assert (output_root / saved_seed / f"{saved_seed}.cell").is_file()

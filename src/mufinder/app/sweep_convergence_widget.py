@@ -70,6 +70,7 @@ from PySide6.QtWidgets import (
 import shiboken6
 
 from mufinder.app import workflow_table_utils
+from mufinder.app.action_errors import guard_action, run_guarded_action
 from mufinder.app.convergence_types import (
     ROWS_FROM_DEFINITION_FIELD,
     SWEEP_FORMS_FIELD,
@@ -872,7 +873,11 @@ class SweepConvergenceWidget(QWidget):
             rename.setToolTip(
                 "A sweep keeps its name once one of its rows has a job, as its jobs are named after it."
             )
-        rename.triggered.connect(lambda _checked=False: self._rename_tab(tab))
+        rename.triggered.connect(
+            guard_action(
+                "renaming a sweep", lambda _checked=False: self._rename_tab(tab), parent=self
+            )
+        )
         remove = menu.addAction("Remove sweep")
         last = len(self._tab_states) <= 1
         remove.setEnabled(not last)
@@ -880,7 +885,11 @@ class SweepConvergenceWidget(QWidget):
             remove.setToolTip(
                 "The last sweep on a page cannot be removed. Remove its rows to empty it."
             )
-        remove.triggered.connect(lambda _checked=False: self._remove_tab(tab))
+        remove.triggered.connect(
+            guard_action(
+                "removing a sweep", lambda _checked=False: self._remove_tab(tab), parent=self
+            )
+        )
         return menu
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
@@ -1078,20 +1087,38 @@ class SweepConvergenceWidget(QWidget):
         layout.addWidget(run_group)
 
     def _connect_signals(self) -> None:
-        self._add_button.clicked.connect(self._on_add_clicked)
-        self._generate_button.clicked.connect(self._open_generator_dialog)
-        self._batch_configure_button.clicked.connect(self._configure_selected)
-        self._remove_selected_button.clicked.connect(self._remove_selected_or_current)
-        self._new_sweep_button.clicked.connect(self._on_new_sweep_clicked)
+        self._add_button.clicked.connect(
+            guard_action("adding a sweep row", self._on_add_clicked, parent=self)
+        )
+        self._generate_button.clicked.connect(
+            guard_action("generating sweep values", self._open_generator_dialog, parent=self)
+        )
+        self._batch_configure_button.clicked.connect(
+            guard_action("configuring selected rows", self._configure_selected, parent=self)
+        )
+        self._remove_selected_button.clicked.connect(
+            guard_action("removing rows", self._remove_selected_or_current, parent=self)
+        )
+        self._new_sweep_button.clicked.connect(
+            guard_action("adding a sweep", self._on_new_sweep_clicked, parent=self)
+        )
         self._sweep_tabs.currentChanged.connect(self._on_tab_changed)
         tab_bar = self._sweep_tabs.tabBar()
         # The menu is opened from the context-menu event, which says whether the
         # keyboard asked for it: then it is the current tab's.
         tab_bar.installEventFilter(self)
 
-        self._examine_button.clicked.connect(self.examine_requested.emit)
-        self._run_local_button.clicked.connect(self._run_local_selected)
-        self._run_cluster_button.clicked.connect(self._run_cluster_selected)
+        self._examine_button.clicked.connect(
+            guard_action(
+                "opening the convergence examiner", self.examine_requested.emit, parent=self
+            )
+        )
+        self._run_local_button.clicked.connect(
+            guard_action("running local jobs", self._run_local_selected, parent=self)
+        )
+        self._run_cluster_button.clicked.connect(
+            guard_action("running cluster jobs", self._run_cluster_selected, parent=self)
+        )
 
         self._simulation_cell_combo.currentIndexChanged.connect(
             self._on_simulation_cell_combo_changed
@@ -1465,7 +1492,9 @@ class SweepConvergenceWidget(QWidget):
         configure_button.propagates_to_selection = False
         self._style_configure_button(configure_button)
         configure_button.clicked.connect(
-            lambda _checked=False, btn=configure_button: self._configure_button_clicked(btn)
+            lambda _checked=False, btn=configure_button: run_guarded_action(
+                "configuring row parameters", self._configure_button_clicked, btn, parent=self
+            )
         )
         self._table.setCellWidget(row, self._CONFIGURE_COLUMN, configure_button)
 
@@ -1474,7 +1503,9 @@ class SweepConvergenceWidget(QWidget):
         remove_button.setAutoRaise(True)
         remove_button.setToolTip(self._REMOVE_ROW_TOOLTIP)
         remove_button.clicked.connect(
-            lambda _checked=False, btn=remove_button: self._remove_button_clicked(btn)
+            lambda _checked=False, btn=remove_button: run_guarded_action(
+                "removing rows", self._remove_button_clicked, btn, parent=self
+            )
         )
         self._table.setCellWidget(row, self._REMOVE_COLUMN, remove_button)
         # Every caller refreshes all rows next, which settles a repeated value.
