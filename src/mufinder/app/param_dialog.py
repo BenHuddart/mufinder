@@ -1480,15 +1480,14 @@ class ParameterDialog(QDialog):
             row.editor.setEnabled(candidate == name)
 
     def _available_advanced_specs(self) -> list[KeywordSpec]:
+        shown = set(self._visible_names())
         specs: list[KeywordSpec] = []
         for name in sorted(self._specs_by_name, key=lambda item: self._order.get(item, 10_000)):
-            if name in self._blocked_names:
+            if name in self._blocked_names or name in shown:
                 continue
             if not self._is_name_editable(name):
                 continue
             if not self._is_advanced_name(name):
-                continue
-            if name in self._added_advanced:
                 continue
             spec = self._specs_by_name[name]
             # Internal keywords stay valid in files but are never offered.
