@@ -419,8 +419,10 @@ Running the relaxations
    the project default cutoff. Supercell rows automatically receive an equivalent-density
    ``KPOINT_MP_GRID`` suggestion when a project default grid is available.
    Muonium is open-shell, so muonium rows run spin-polarised by default and
-   their dialog opens with ``Spin Polarized`` ticked; unticking it turns spin
-   polarisation off for that row. Positive-muon rows default to unticked.
+   their dialog opens with ``Spin Polarized`` set to ``True``; setting it to
+   ``False`` turns spin polarisation off for that row. Positive-muon rows
+   default to ``Unspecified`` (omitted from the ``.param`` file so CASTEP's
+   default applies).
 3. **Run the rows.** Submit them locally or on a cluster with the run buttons
    (:doc:`/getting_started/running_jobs`). A running relaxation shows its
    geometry-optimisation progress.

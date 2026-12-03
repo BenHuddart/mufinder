@@ -2764,3 +2764,39 @@ def test_quantum_configure_dialog_names_the_sources_it_opens_for(
     assert several.intro_full_text == several.intro_text
     assert opened[0].accessible_name == several.intro_full_text
     assert opened[0].tooltip == ""
+
+
+def test_quantum_configure_spin_polarized_reset_follows_charge_state_default(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    from mufinder.app.workflow_dialogs import QuantumCorrectionsConfigDialog
+    from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, muon_relaxation_calc_type
+
+    service = ProjectService()
+    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    controller = _quantum_document_controller(service, document, output_root)
+    positive_key, muonium_key = candidates
+    muonium_candidate = controller.candidate_by_key(muonium_key)
+    assert muonium_candidate is not None
+    muonium_candidate.job.calc_type = muon_relaxation_calc_type(MUONIUM_CHARGE_STATE)
+
+    pos_request = controller.configure_request([positive_key])
+    mu_request = controller.configure_request([muonium_key])
+    assert pos_request is not None and mu_request is not None
+    assert pos_request.default_overrides == {}
+    assert mu_request.default_overrides == {"spin_polarized": True}
+
+    def _reset_and_accept(dialog: QuantumCorrectionsConfigDialog) -> int:
+        dialog._rows["spin_polarized"].editor.set_value(False)  # type: ignore[union-attr]
+        dialog._reset_parameter("spin_polarized")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(QuantumCorrectionsConfigDialog, "exec", _reset_and_accept)
+
+    pos_result = controller.run_configure_dialog(pos_request)
+    mu_result = controller.run_configure_dialog(mu_request)
+    assert pos_result is not None and mu_result is not None
+    assert "spin_polarized" not in pos_result.values
+    assert mu_result.values["spin_polarized"] is True

@@ -474,7 +474,7 @@ def test_convergence_widget_uses_cutoff_standard_defaults(qapp) -> None:
     assert widget._default_params["elec_energy_tol"].value == 1e-6
     assert widget._default_params["max_scf_cycles"] == 100
     assert widget._default_params["metals_method"] == "DM"
-    assert widget._default_params["spin_polarized"] is False
+    assert "spin_polarized" not in widget._default_params
     assert widget._default_params["symmetry_generate"] is True
     assert "continuation" not in widget._default_params
 
@@ -2797,3 +2797,78 @@ def test_kpoint_parameter_dialog_names_the_grids_in_table_order(
         f"Included grids: {', '.join(shown[:3])} and\u00a01\u00a0more"
     ]
     widget.close()
+
+
+def test_cutoff_unconfigured_row_omits_spin_polarized_and_explicit_false_writes_it(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.convergence_adapter import expand_convergence_jobs
+    from mufinder.castep_io import write_param
+    from mufinder.workflow import structure_to_spec
+    from tests.support.structures import host_structure
+
+    structure = structure_to_spec(host_structure())
+    widget = CutoffConvergenceWidget()
+    widget._add_row(300.0)
+
+    # Accepting Configure… untouched keeps the row unconfigured and omits SPIN_POLARIZED.
+    monkeypatch.setattr(ParameterDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+    widget._open_parameter_dialog((300.0,))
+    assert not widget._is_customized(300.0)
+
+    config = widget.build_config()
+    assert config is not None
+    (job,) = expand_convergence_jobs(structure=structure, config=config).jobs
+    assert "SPIN_POLARIZED" not in write_param(job.param_file)
+
+    # Explicitly selecting False marks the row configured and emits SPIN_POLARIZED : FALSE.
+    def _set_false(dialog: ParameterDialog) -> int:
+        dialog._rows["spin_polarized"].editor.set_value(False)  # type: ignore[union-attr]
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _set_false)
+    widget._open_parameter_dialog((300.0,))
+    assert widget._is_customized(300.0)
+    assert widget._effective_params_for_key(300.0)["spin_polarized"] is False
+
+    config_false = widget.build_config()
+    assert config_false is not None
+    (job_false,) = expand_convergence_jobs(structure=structure, config=config_false).jobs
+    assert "SPIN_POLARIZED : FALSE" in write_param(job_false.param_file)
+
+    # Resetting Spin Polarized back to Unspecified returns the row to unconfigured.
+    def _reset_spin(dialog: ParameterDialog) -> int:
+        dialog._reset_parameter("spin_polarized")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _reset_spin)
+    widget._open_parameter_dialog((300.0,))
+    assert not widget._is_customized(300.0)
+    assert "spin_polarized" not in widget._effective_params_for_key(300.0)
+
+
+def test_cutoff_saved_project_with_explicit_spin_polarized_roundtrips(qapp) -> None:
+    widget = CutoffConvergenceWidget()
+    state = {
+        "name_prefix": "conv",
+        "range": {"start": 300.0, "stop": 500.0, "step": 100.0},
+        "cutoff_energies": [300.0, 400.0],
+        "cutoff_parameter_rows": [
+            {
+                "cutoff": 300.0,
+                "params": {"task": "SINGLEPOINT", "spin_polarized": False},
+                "added_advanced": [],
+            },
+            {
+                "cutoff": 400.0,
+                "params": {"task": "SINGLEPOINT", "spin_polarized": True},
+                "added_advanced": [],
+            },
+        ],
+    }
+
+    widget.set_form_state(state)
+
+    assert widget._effective_params_for_key(300.0)["spin_polarized"] is False
+    assert widget._effective_params_for_key(400.0)["spin_polarized"] is True
+    assert widget.collect_state()["cutoff_parameter_rows"] == state["cutoff_parameter_rows"]

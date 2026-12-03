@@ -92,6 +92,7 @@ from mufinder.app.workflow_parameters import (
     seed_cutoff_energy_default,
     seed_xc_functional_default,
     shared_parameter_values,
+    with_parameter_defaults,
     workflow_default_params,
 )
 from mufinder.app.workflow_table_utils import (
@@ -1684,11 +1685,17 @@ class RowTableWidget(QWidget):
         line = included_rows_text(self._DIALOG_ROW_NOUN, names, every=every)
         return "\n".join(part for part in (line, self._DIALOG_INTRO) if part)
 
+    def _dialog_default_overrides(self, row_ids: tuple[int, ...]) -> dict[str, object]:
+        """Return spec default overrides shared by every row in ``row_ids``."""
+
+        del row_ids
+        return {}
+
     def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
         names = self._dialog_row_names(row_ids)
         result = run_row_parameter_dialog(
             RowParameterRequest(
-                specs=self._specs,
+                specs=with_parameter_defaults(self._specs, self._dialog_default_overrides(row_ids)),
                 workflow_stage=self._WORKFLOW_STAGE,
                 subject=self._DIALOG_SUBJECT,
                 values=self._common_params_for_rows(row_ids),
@@ -2117,6 +2124,9 @@ class RelaxationRowTableWidget(RowTableWidget):
 
         del row_id
         return {}
+
+    def _dialog_default_overrides(self, row_ids: tuple[int, ...]) -> dict[str, object]:
+        return shared_parameter_values(self._row_default_overrides(row_id) for row_id in row_ids)
 
     def _effective_params_for_row(self, row_id: int) -> dict[str, object]:
         if self._row_is_read_only(row_id):

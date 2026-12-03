@@ -105,6 +105,7 @@ from mufinder.services.source_candidates import (
 )
 from mufinder.services.tabular_export import export_provenance
 from mufinder.domain.charge_states import muon_charge_state_label
+from mufinder.domain.magnetic_properties import has_nonzero_spins
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
     band_distances_ang,
@@ -166,6 +167,7 @@ from mufinder.app.workflow_dialogs import (
 from mufinder.app.workflow_parameters import (
     build_workflow_parameter_surface,
     merge_species_options,
+    with_parameter_defaults,
     workflow_basic_parameter_names,
 )
 from mufinder.app.workflow_submission import (
@@ -841,7 +843,7 @@ class EnergyBarriersController(WorkflowJobController):
         result = run_source_configure_dialog(
             partial(
                 NudgedElasticBandConfigDialog,
-                specs=self.parameter_specs(),
+                specs=with_parameter_defaults(self.parameter_specs(), request.default_overrides),
                 num_farms=request.num_farms,
                 intro_text=request.intro_text,
                 read_only=request.read_only,
@@ -874,6 +876,11 @@ class EnergyBarriersController(WorkflowJobController):
             else spec
             for spec in specs
         ]
+
+    def _structure_has_spins(self, structure: Structure | None) -> bool:
+        return structure is not None and has_nonzero_spins(
+            self._context.project_service.structure_atomic_spins(structure)
+        )
 
     def _project_parameter_values(
         self, *, target_lattice: list[list[float]] | None = None
@@ -941,6 +948,10 @@ class EnergyBarriersController(WorkflowJobController):
                 if source_defaults_cache is not None:
                     source_defaults_cache[reactant_job_id] = reactant_defaults
             values.update(reactant_defaults)
+            if "spin_polarized" not in values and self._structure_has_spins(
+                candidate.reactant.structure
+            ):
+                values["spin_polarized"] = True
         values.setdefault("tssearch_max_path_points", _DEFAULT_IMAGES)
         values.update(params)
         try:
@@ -1008,6 +1019,12 @@ class EnergyBarriersController(WorkflowJobController):
             _hop_heading(document, candidate, hop_names.get(candidate.key))
             for candidate in candidates
         ]
+        default_overrides: dict[str, object] = (
+            {"spin_polarized": True}
+            if reactant_structures
+            and all(self._structure_has_spins(structure) for structure in reactant_structures)
+            else {}
+        )
         return SourceConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
@@ -1022,6 +1039,7 @@ class EnergyBarriersController(WorkflowJobController):
                 else 1
             ),
             species_options=merge_species_options(reactant_structures),
+            default_overrides=default_overrides,
         )
 
     def apply_configuration(

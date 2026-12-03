@@ -514,7 +514,7 @@ Rows that have not been configured use these defaults:
      - project default, else ``LDA``
      - project default, else ``LDA``
    * - ``Spin Polarized``
-     - off
+     - not written
      - not written
    * - ``Max SCF Cycles``
      - 100
@@ -554,7 +554,6 @@ and the other parameters from the table above. A default cutoff-sweep
    TASK : SINGLEPOINT
    XC_FUNCTIONAL : LDA
    CUT_OFF_ENERGY : 300 eV
-   SPIN_POLARIZED : FALSE
    ELEC_ENERGY_TOL : 1e-06 eV
    MAX_SCF_CYCLES : 100
    CALCULATE_STRESS : FALSE

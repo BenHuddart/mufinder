@@ -1193,12 +1193,16 @@ def test_a_grid_as_a_tuple_and_as_a_list_is_the_same_value() -> None:
 
 
 def test_a_row_leaving_a_keyword_out_runs_with_its_default_and_agrees_with_one_setting_it() -> None:
-    # SPIN_POLARIZED is a flag, off by default: left out, a row runs with it off.
-    off = [_CUTOFF_ROW, {**_CUTOFF_ROW, "spin_polarized": False}]
-    on = [_CUTOFF_ROW, {**_CUTOFF_ROW, "spin_polarized": True}]
+    # CALCULATE_STRESS is a flag, off by default: left out, a row runs with it off.
+    off = [_CUTOFF_ROW, {**_CUTOFF_ROW, "calculate_stress": False}]
+    on = [_CUTOFF_ROW, {**_CUTOFF_ROW, "calculate_stress": True}]
 
     assert differing_sweep_parameters(off, swept="cut_off_energy") == ()
-    assert differing_sweep_parameters(on, swept="cut_off_energy") == ("SPIN_POLARIZED",)
+    assert differing_sweep_parameters(on, swept="cut_off_energy") == ("CALCULATE_STRESS",)
+    # SPIN_POLARIZED is tri-state with no GUI default: explicit False differs from omitted.
+    assert differing_sweep_parameters(
+        [_CUTOFF_ROW, {**_CUTOFF_ROW, "spin_polarized": False}], swept="cut_off_energy"
+    ) == ("SPIN_POLARIZED",)
 
 
 def test_a_keyword_with_no_known_default_differs_when_one_row_leaves_it_out() -> None:

@@ -236,6 +236,7 @@ class SourceConfigureRequest:
     num_farms: int
     species_options: tuple[str, ...]
     intro_full_text: str | None = field(default=None, kw_only=True)
+    default_overrides: Mapping[str, object] = field(default_factory=dict, kw_only=True)
 
 
 @dataclass(frozen=True)

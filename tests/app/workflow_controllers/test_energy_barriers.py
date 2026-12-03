@@ -1182,6 +1182,61 @@ def test_neb_keyword_differing_between_paths_is_shown_as_mixed(qapp, tmp_path: P
     dialog.close()
 
 
+def test_neb_configure_spin_polarized_reset_follows_path_spin_default(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.workflow_parameters import with_parameter_defaults
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    controller = _neb_controller(service, document, output_root)
+
+    def _reset_and_accept(dialog: NudgedElasticBandConfigDialog) -> int:
+        dialog._rows["spin_polarized"].editor.set_value(False)  # type: ignore[union-attr]
+        dialog._reset_parameter("spin_polarized")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NudgedElasticBandConfigDialog, "exec", _reset_and_accept)
+
+    # Seeded reactant structure has nonzero atomic spins: defaults to True and resets to True.
+    spin_request = controller.configure_request(["source-key"])
+    assert spin_request is not None
+    assert spin_request.default_overrides == {"spin_polarized": True}
+    assert spin_request.row_values[0]["spin_polarized"] is True
+
+    spin_result = run_source_configure_dialog(
+        partial(
+            NudgedElasticBandConfigDialog,
+            specs=with_parameter_defaults(
+                controller.parameter_specs(), spin_request.default_overrides
+            ),
+        ),
+        spin_request,
+    )
+    assert spin_result is not None
+    assert spin_result.values["spin_polarized"] is True
+
+    # Clearing the reactant's atomic spins makes it a spinless path: defaults and resets to Unspecified.
+    reactant_structure = document.structures[UUID(source["reactant_structure_id"])]
+    reactant_structure.properties["atomic_spins"] = [0.0] * len(reactant_structure.species)
+    spinless_request = controller.configure_request(["source-key"])
+    assert spinless_request is not None
+    assert spinless_request.default_overrides == {}
+    assert "spin_polarized" not in spinless_request.row_values[0]
+
+    spinless_result = run_source_configure_dialog(
+        partial(
+            NudgedElasticBandConfigDialog,
+            specs=with_parameter_defaults(
+                controller.parameter_specs(), spinless_request.default_overrides
+            ),
+        ),
+        spinless_request,
+    )
+    assert spinless_result is not None
+    assert "spin_polarized" not in spinless_result.values
+
+
 def test_neb_dialog_heading_falls_back_when_the_endpoints_no_longer_resolve(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

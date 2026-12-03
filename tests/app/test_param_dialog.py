@@ -255,28 +255,115 @@ def test_parameter_dialog_set_advanced_names_keeps_active_advanced_values_visibl
     assert values["cut_off_energy"].value == 450.0
 
 
-def test_parameter_dialog_always_shows_spin_polarized_unchecked_by_default(qapp) -> None:
-    specs = [
-        *_dialog_specs(),
-        KeywordSpec(
-            name="spin_polarized",
-            file="param",
-            kind="scalar",
-            value_type="bool",
-            widget_hint="checkbox",
-            advanced_workflows=("convergence_kpoint",),
-            default_value=False,
-        ),
-    ]
+def test_parameter_dialog_always_shows_spin_polarized_unspecified_by_default(qapp) -> None:
+    from mufinder.app.param_widgets import OptionalBoolParamEditor
+
+    specs = [*_dialog_specs(), spin_polarized_spec()]
     dialog = ParameterDialog(
         specs=specs,
         workflow_stage="convergence_kpoint",
     )
 
     assert "spin_polarized" in dialog._rows
-    assert dialog._rows["spin_polarized"].editor is not None
-    assert dialog._rows["spin_polarized"].editor.value() is False
+    editor = dialog._rows["spin_polarized"].editor
+    assert isinstance(editor, OptionalBoolParamEditor)
+    assert editor._combo.currentIndex() == 0
+    assert editor._combo.currentText() == "Unspecified"
+    assert editor.value() is None
+    assert "spin_polarized" not in dialog.collect_values()
+    assert "spin_polarized" not in dialog.advanced_names()
+    remove_buttons = [
+        button
+        for button in dialog.findChildren(QAbstractButton)
+        if button.accessibleName() == "Remove Spin Polarized"
+    ]
+    assert all(not button.isEnabled() and button.isHidden() for button in remove_buttons)
+
+    editor.set_value(True)
+    assert dialog.collect_values()["spin_polarized"] is True
+
+    editor.set_value(False)
     assert dialog.collect_values()["spin_polarized"] is False
+
+    # Resetting returns Spin Polarized to Unspecified and omits it from collected values.
+    dialog._reset_parameter("spin_polarized")
+    assert editor.value() is None
+    assert "spin_polarized" not in dialog.collect_values()
+
+
+def test_parameter_dialog_spin_polarized_reset_uses_workflow_default_when_true(qapp) -> None:
+    spec = replace(spin_polarized_spec("muon_relaxation"), default_value=True)
+    dialog = ParameterDialog(
+        specs=[*_dialog_specs(), spec],
+        workflow_stage="muon_relaxation",
+        values={"spin_polarized": False},
+    )
+
+    editor = dialog._rows["spin_polarized"].editor
+    assert editor is not None
+    assert editor.value() is False
+    assert "spin_polarized" not in dialog.advanced_names()
+
+    dialog._reset_parameter("spin_polarized")
+
+    assert editor.value() is True
+    assert dialog.collect_values()["spin_polarized"] is True
+
+
+def test_parameter_dialog_spin_polarized_mixed_mode_supports_selecting_unspecified(qapp) -> None:
+    from mufinder.app.param_widgets import OptionalBoolParamEditor
+
+    specs = [*_dialog_specs(), spin_polarized_spec()]
+    dialog = ParameterDialog(
+        specs=specs,
+        workflow_stage="convergence_kpoint",
+        mixed_names={"spin_polarized"},
+    )
+
+    editor = dialog._rows["spin_polarized"].editor
+    assert isinstance(editor, OptionalBoolParamEditor)
+    assert editor._combo.currentIndex() == -1
+    assert editor._combo.placeholderText() == "Mixed"
+    assert dialog.untouched_mixed_names() == {"spin_polarized"}
+    assert "spin_polarized" not in dialog.collect_values()
+
+    # Rebuilding rows (e.g. adding an advanced parameter) keeps the Mixed state.
+    dialog.set_advanced_names({"basis_precision"})
+    editor = dialog._rows["spin_polarized"].editor
+    assert isinstance(editor, OptionalBoolParamEditor)
+    assert editor._combo.currentIndex() == -1
+    assert dialog.untouched_mixed_names() == {"spin_polarized"}
+
+    # Actively selecting Unspecified clears Mixed so callers remove spin_polarized from every row.
+    editor._combo.setCurrentIndex(0)
+    assert dialog.untouched_mixed_names() == set()
+    assert dialog._mixed_markers["spin_polarized"].isHidden()
+    assert editor.value() is None
+    assert "spin_polarized" not in dialog.collect_values()
+
+
+def test_parameter_dialog_spin_polarized_read_only_and_locked_modes(qapp) -> None:
+    from mufinder.app.param_widgets import OptionalBoolParamEditor
+
+    specs = [*_dialog_specs(), spin_polarized_spec()]
+    read_only_dialog = ParameterDialog(
+        specs=specs,
+        workflow_stage="convergence_kpoint",
+        values={"spin_polarized": False},
+        read_only=True,
+    )
+    editor = read_only_dialog._rows["spin_polarized"].editor
+    assert isinstance(editor, OptionalBoolParamEditor)
+    assert editor.value() is False
+    assert not editor.isEnabled()
+
+    locked_dialog = ParameterDialog(
+        specs=specs,
+        workflow_stage="convergence_kpoint",
+        locked_values={"spin_polarized": True},
+    )
+    assert locked_dialog._rows["spin_polarized"].locked is True
+    assert locked_dialog._rows["spin_polarized"].editor is None
 
 
 def test_parameter_dialog_roundtrip_values_and_advanced_rows(qapp) -> None:

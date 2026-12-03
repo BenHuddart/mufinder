@@ -1266,6 +1266,46 @@ def test_muonium_row_keeps_an_explicit_spin_polarized_through_normalisation(qapp
     assert widget._row_parameter_values[row_id] == {"spin_polarized": True}
 
 
+def test_muonium_reset_restores_true_while_positive_muon_reset_restores_unspecified(
+    qapp, monkeypatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    muonium_row = _staged_muonium_row(widget)
+    widget._row_parameter_values[muonium_row] = {"spin_polarized": False}
+
+    def _reset_spin(dialog: ParameterDialog) -> QDialog.DialogCode:
+        dialog._reset_parameter("spin_polarized")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _reset_spin)
+    widget._open_parameter_dialog((muonium_row,))
+    assert widget._effective_params_for_row(muonium_row)["spin_polarized"] is True
+    assert _expanded_spin_polarized(widget) is True
+
+    # Positive muon opens Unspecified, stays unconfigured when untouched, and resets to Unspecified.
+    widget = MuonRelaxationWidget()
+    widget.add_staged_sites(
+        [{"id": str(uuid4()), "label": "Mu Site", "fractional_position": [0.1, 0.2, 0.3]}],
+        charge_states=(POSITIVE_MUON_CHARGE_STATE,),
+    )
+    positive_row = widget._row_id_at(
+        0, table=widget._tables_by_charge_state[POSITIVE_MUON_CHARGE_STATE]
+    )
+    assert positive_row is not None
+    assert _save_dialog(monkeypatch, widget, positive_row) is None
+    assert "spin_polarized" not in widget._row_parameter_values.get(positive_row, {})
+    assert _expanded_spin_polarized(widget) is None
+
+    _save_dialog(monkeypatch, widget, positive_row, spin_polarized=False)
+    assert widget._row_parameter_values[positive_row]["spin_polarized"] is False
+    assert _expanded_spin_polarized(widget) is False
+
+    monkeypatch.setattr(ParameterDialog, "exec", _reset_spin)
+    widget._open_parameter_dialog((positive_row,))
+    assert "spin_polarized" not in widget._row_parameter_values.get(positive_row, {})
+    assert _expanded_spin_polarized(widget) is None
+
+
 def test_muon_relaxation_export_action_asks_with_the_charge_qualified_key(
     qapp, monkeypatch
 ) -> None:

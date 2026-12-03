@@ -276,6 +276,20 @@ def clone_spec_for_workflow(
     )
 
 
+def with_parameter_defaults(
+    specs: Iterable[KeywordSpec],
+    defaults: Mapping[str, object],
+) -> list[KeywordSpec]:
+    """Return ``specs`` with each keyword named in ``defaults`` given that default value."""
+
+    if not defaults:
+        return list(specs)
+    return [
+        replace(spec, default_value=defaults[spec.name]) if spec.name in defaults else spec
+        for spec in specs
+    ]
+
+
 def spec_is_blocked_by_locked(spec: KeywordSpec, locked_names: Collection[str]) -> bool:
     """Return whether ``spec`` is mutually exclusive with a locked parameter."""
 

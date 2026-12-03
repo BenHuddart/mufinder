@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from PySide6.QtWidgets import QComboBox, QSpinBox
 
 from mufinder.app.hubbard_u_editor import (
@@ -191,3 +192,64 @@ def test_create_param_editor_ignores_malformed_real_vector_default(qapp) -> None
     editor = create_param_editor(spec)
 
     assert editor.value() == (0.0, 0.0, 0.0)
+
+
+def test_optional_bool_param_editor_supports_unspecified_true_false_and_mixed(qapp) -> None:
+    from mufinder.app.param_widgets import OptionalBoolParamEditor
+
+    spec = KeywordSpec(
+        name="spin_polarized",
+        file="param",
+        kind="scalar",
+        value_type="bool",
+        widget_hint="optional_bool",
+        label="Spin Polarized",
+        default_value=None,
+    )
+
+    editor = create_param_editor(spec)
+
+    assert isinstance(editor, OptionalBoolParamEditor)
+    assert editor._combo.accessibleName() == "Spin Polarized"
+    assert [editor._combo.itemText(i) for i in range(editor._combo.count())] == [
+        "Unspecified",
+        "True",
+        "False",
+    ]
+    assert editor._combo.currentIndex() == 0
+    assert editor._combo.currentText() == "Unspecified"
+    assert editor._combo.placeholderText() == ""
+    assert editor.value() is None
+
+    changes: list[object] = []
+    editor.value_changed.connect(lambda: changes.append(editor.value()))
+
+    editor.set_value(True)
+    assert editor.value() is True
+    editor.set_value(False)
+    assert editor.value() is False
+    editor.set_value(None)
+    assert editor.value() is None
+    editor.set_value("TRUE")
+    assert editor.value() is True
+    editor.set_value("FALSE")
+    assert editor.value() is False
+    editor.set_value("Unspecified")
+    assert editor.value() is None
+    assert changes == [True, False, None, True, False, None]
+
+    with pytest.raises(ValueError):
+        editor.set_value("maybe")
+
+    # Mixed mode clears the selection so the combo shows its "Mixed" placeholder
+    # without emitting a change, and picking Unspecified emits value_changed.
+    changes.clear()
+    editor.set_mixed(True)
+    assert editor._combo.currentIndex() == -1
+    assert editor._combo.placeholderText() == "Mixed"
+    assert editor._combo.count() == 3
+    assert changes == []
+
+    editor._combo.setCurrentIndex(0)
+    assert editor.value() is None
+    assert changes == [None]

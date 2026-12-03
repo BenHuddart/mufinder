@@ -553,10 +553,10 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
             "label": "Spin Polarized",
             "description": "Enable spin-polarized treatment.",
             "category": "electronic",
-            "widget_hint": "checkbox",
-            "basic_workflows": ("convergence_cutoff",),
+            "widget_hint": "optional_bool",
+            "basic_workflows": (),
             "advanced_workflows": ALL_WORKFLOWS,
-            "default_value": False,
+            "default_value": None,
         },
         "calculate_stress": {
             "label": "Calculate Stress",

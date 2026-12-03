@@ -59,6 +59,11 @@ class ParamEditorBase(QWidget):
     def set_value(self, value: object) -> None:
         raise NotImplementedError
 
+    def set_mixed(self, mixed: bool) -> None:
+        """Show or clear an indeterminate mixed state when editing multiple rows."""
+
+        del mixed
+
 
 class EnumParamEditor(ParamEditorBase):
     def __init__(self, spec: KeywordSpec, parent: QWidget | None = None) -> None:
@@ -96,6 +101,80 @@ class BoolParamEditor(ParamEditorBase):
 
     def set_value(self, value: object) -> None:
         self._checkbox.setChecked(bool(value))
+
+
+class OptionalBoolParamEditor(ParamEditorBase):
+    """Three-state combo box for an optional CASTEP boolean keyword.
+
+    Offers ``Unspecified`` (``None`` — omit the keyword and use CASTEP's default),
+    ``True`` and ``False``. When editing multiple rows whose values differ,
+    :meth:`set_mixed` clears the current selection so the combo shows its
+    ``Mixed`` placeholder while keeping only the three real choices in the
+    drop-down; picking ``Unspecified`` therefore emits ``value_changed`` and
+    removes the keyword from every selected row.
+    """
+
+    _CHOICES: tuple[tuple[str, bool | None], ...] = (
+        ("Unspecified", None),
+        ("True", True),
+        ("False", False),
+    )
+
+    def __init__(self, spec: KeywordSpec, parent: QWidget | None = None) -> None:
+        super().__init__(spec, parent)
+        self._combo = QComboBox()
+        for label, data in self._CHOICES:
+            self._combo.addItem(label, data)
+        # Keep index 0 ("Unspecified") selected by default; setPlaceholderText
+        # is only applied while mixed so Qt never leaves a single-row combo on -1.
+        self._combo.setCurrentIndex(0)
+        self._combo.currentIndexChanged.connect(lambda *_: self.value_changed.emit())
+        self._name_controls(self._combo)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._combo)
+
+    def value(self) -> object:
+        return self._combo.currentData()
+
+    def set_value(self, value: object) -> None:
+        if value is None or value == "":
+            target: bool | None = None
+        elif isinstance(value, bool):
+            target = value
+        elif isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"", "unspecified"}:
+                target = None
+            elif normalized == "true":
+                target = True
+            elif normalized == "false":
+                target = False
+            else:
+                raise ValueError(f"{self.spec.name} expects None, True, or False, got {value!r}.")
+        else:
+            raise ValueError(f"{self.spec.name} expects None, True, or False, got {value!r}.")
+
+        for index in range(self._combo.count()):
+            if self._combo.itemData(index) is target:
+                self._combo.setPlaceholderText("")
+                self._combo.setCurrentIndex(index)
+                return
+        raise ValueError(f"{self.spec.name} has no option for {value!r}.")
+
+    def set_mixed(self, mixed: bool) -> None:
+        previous = self._combo.blockSignals(True)
+        try:
+            if mixed:
+                self._combo.setPlaceholderText("Mixed")
+                self._combo.setCurrentIndex(-1)
+            else:
+                self._combo.setPlaceholderText("")
+                if self._combo.currentIndex() < 0:
+                    self._combo.setCurrentIndex(0)
+        finally:
+            self._combo.blockSignals(previous)
 
 
 class IntParamEditor(ParamEditorBase):
@@ -409,6 +488,7 @@ def create_param_editor(
     factories: dict[str, Callable[[KeywordSpec, QWidget | None], ParamEditorBase]] = {
         "dropdown": EnumParamEditor,
         "checkbox": BoolParamEditor,
+        "optional_bool": OptionalBoolParamEditor,
         "flag": BoolParamEditor,
         "spinbox_int": IntParamEditor,
         "spinbox_float": FloatParamEditor,

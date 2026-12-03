@@ -40,11 +40,11 @@ are antiparallel, and the ordered moment is 2.64 μB per Co (Lines 1965).
 
 The spins in the ``Spin (ħ/2)`` column mark the two sublattices (see
 :doc:`/user_guide/host_structure`). A
-calculation with ``Spin Polarized`` ticked in its parameters starts from that
-antiferromagnetic order; the example ticks it for the pristine relaxation, the
-UEP source job and the positive-muon relaxations, and muonium rows are
-spin-polarised by default. The magnitude of the ordered moment enters only the
-magnetic model of the field calculation (see `The local field`_).
+calculation with ``Spin Polarized`` set to ``True`` in its parameters starts
+from that antiferromagnetic order; the example sets it to ``True`` for the
+pristine relaxation, the UEP source job and the positive-muon relaxations, and
+muonium rows are spin-polarised by default. The magnitude of the ordered moment
+enters only the magnetic model of the field calculation (see `The local field`_).
 
 Setting up
 ----------

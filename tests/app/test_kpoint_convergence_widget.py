@@ -652,7 +652,7 @@ def test_kpoint_widget_parameter_dialog_prefers_cutoff_and_shows_spin_polarized(
     assert "spin_polarized" in rows
     assert "symmetry_generate" in rows
     assert observed["cutoff_checked"] is True
-    assert observed["spin_default"] is False
+    assert observed["spin_default"] is None
 
 
 def test_kpoint_widget_parameter_dialog_places_kpoint_below_basis_controls(
@@ -1190,3 +1190,42 @@ def test_kpoint_spacing_dialog_ok_refuses_a_spacing_out_of_range(
 
     assert warnings == ["Type a minimum spacing between 0.001 and 10 Å⁻¹."]
     assert dialog.result() != QDialog.DialogCode.Accepted
+
+
+def test_kpoint_unchanged_configure_ok_keeps_row_unconfigured_and_following_project_cutoff(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = KPointConvergenceWidget()
+    widget._add_row((2, 2, 2))
+    widget.set_cutoff_default(500.0)
+
+    monkeypatch.setattr(ParameterDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+    widget._open_parameter_dialog(((2, 2, 2),))
+
+    # Accepting untouched leaves the row unconfigured (Configure…), omits spin_polarized,
+    # and keeps following later project-default changes.
+    assert not widget._is_customized((2, 2, 2))
+    assert "spin_polarized" not in widget._effective_params_for_key((2, 2, 2))
+    assert widget._table.cellWidget(0, widget._CONFIGURE_COLUMN).text() == "Configure…"
+
+    widget.set_cutoff_default(600.0)
+    assert widget._effective_params_for_key((2, 2, 2))["cut_off_energy"].value == 600.0
+
+    # Setting Spin Polarized to True marks it Configured…; resetting returns it to Configure….
+    def _set_true(dialog: ParameterDialog) -> int:
+        dialog._rows["spin_polarized"].editor.set_value(True)  # type: ignore[union-attr]
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _set_true)
+    widget._open_parameter_dialog(((2, 2, 2),))
+    assert widget._is_customized((2, 2, 2))
+    assert widget._effective_params_for_key((2, 2, 2))["spin_polarized"] is True
+
+    def _reset_spin(dialog: ParameterDialog) -> int:
+        dialog._reset_parameter("spin_polarized")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _reset_spin)
+    widget._open_parameter_dialog(((2, 2, 2),))
+    assert not widget._is_customized((2, 2, 2))
+    assert "spin_polarized" not in widget._effective_params_for_key((2, 2, 2))

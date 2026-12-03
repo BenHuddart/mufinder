@@ -61,6 +61,7 @@ from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
+from mufinder.domain.charge_states import is_muonium
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
@@ -160,6 +161,7 @@ from mufinder.app.workflow_dialogs import (
 from mufinder.app.workflow_parameters import (
     build_workflow_parameter_surface,
     merge_species_options,
+    with_parameter_defaults,
     workflow_basic_parameter_names,
 )
 from mufinder.app.workflow_submission import (
@@ -639,6 +641,11 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             f"\nDisplacements required for the phonon run: {3 * len(candidates[0].structure.species)}"
             + (f"\n\n{locked_reason}" if locked_reason else "")
         )
+        default_overrides: dict[str, object] = (
+            {"spin_polarized": True}
+            if all(is_muonium(charge_state_for_job(candidate.job)) for candidate in candidates)
+            else {}
+        )
         return QuantumConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
@@ -653,6 +660,7 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             read_only=read_only,
             num_farms=_agreed(num_farms_values, default=1),
             species_options=merge_species_options(candidate.structure for candidate in candidates),
+            default_overrides=default_overrides,
             locked_reason=locked_reason,
         )
 
@@ -699,7 +707,7 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         return run_source_configure_dialog(
             partial(
                 QuantumCorrectionsConfigDialog,
-                specs=self.parameter_specs(),
+                specs=with_parameter_defaults(self.parameter_specs(), request.default_overrides),
                 num_farms=request.num_farms,
                 intro_text=request.intro_text,
                 read_only=request.read_only,

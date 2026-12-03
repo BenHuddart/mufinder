@@ -397,6 +397,14 @@ def test_starter_catalog_offers_spin_polarized_but_not_net_spin_in_every_workflo
     spin_override = KEYWORD_OVERRIDES["param"]["spin"]
     assert spin_override["advanced_workflows"] == ALL_WORKFLOWS
     assert not spin_override.get("basic_workflows")
+    # SPIN_POLARIZED is an optional tri-state boolean with no default in any workflow.
+    assert param_specs["spin_polarized"].widget_hint == "optional_bool"
+    assert param_specs["spin_polarized"].default_value is None
+    assert param_specs["spin_polarized"].basic_workflows == ()
+    spin_pol_override = KEYWORD_OVERRIDES["param"]["spin_polarized"]
+    assert spin_pol_override["widget_hint"] == "optional_bool"
+    assert spin_pol_override["default_value"] is None
+    assert spin_pol_override["basic_workflows"] == ()
 
 
 @pytest.mark.parametrize("catalog", ["starter", "loaded"])
