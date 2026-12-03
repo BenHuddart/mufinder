@@ -129,9 +129,10 @@ each of them, and each job's folder is asked about in turn.
 
 The job's batch search goes with it: ``Muon Sites -> Generation`` and
 ``Magnetic Fields`` no longer offer its UEP sites, and its analysis window
-closes if it is open. Sites already generated from the search stay, and so does
-the search's ``UEP minima found`` entry in the :doc:`/user_guide/journal`, which
-records what was found. The status
+closes if it is open. Sites already generated from the search stay, a
+``Magnetic Fields`` form that saved one of its sites keeps its stored host-cell
+position, and the search's ``UEP minima found`` entry in the
+:doc:`/user_guide/journal`, which records what was found, stays as well. The status
 bar counts the rows removed and the folders deleted or moved, and when
 the saved project held the rows MuFinder saves it again straight away.
 

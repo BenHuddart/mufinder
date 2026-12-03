@@ -1253,8 +1253,10 @@ defined by two of these modules, and a pinned count may only fall.
      - The muon sites the Magnetic Fields page offers, by source
        (``muon_site_options``, ``uep_cluster_muon_site_options``,
        ``relaxation_cluster_muon_site_options``, ``MagneticMuonSiteOption``),
-       the site a fresh page starts at (``default_muon_site``), the relaxed
-       structure a site's distortion correction uses
+       the site a fresh page starts at (``default_muon_site``), host-cell
+       restoration and load-time repair of saved UEP selections
+       (``uep_site_in_host_cell``, ``repair_saved_uep_site_selections``), the
+       relaxed structure a site's distortion correction uses
        (``distortion_structure``) and the source names
        (``RELAXATION_SITE_SOURCE``, ``CUSTOM_SITE_SOURCE``,
        ``site_source_label``). It reads the stored UEP searches through
