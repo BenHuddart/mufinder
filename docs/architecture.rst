@@ -1358,9 +1358,10 @@ defined by two of these modules, and a pinned count may only fall.
        before runs were recorded grouped as "Earlier starts" from their
        ``properties``.
    * - ``mufinder.workflow.naming``
-     - Job names (``job_name``) and the remote naming of a cluster
-       submission: the workflow directory fragment and remote path
-       sanitising.
+     - Job names (``job_name``), normalised CASTEP seed-label comparison
+       (``normalized_seed_label``, ``labels_share_seed_name``) and the remote
+       naming of a cluster submission: the workflow directory fragment and
+       remote path sanitising.
    * - ``mufinder.workflow.energy_barriers``
      - Besides NEB expansion, the merge and per-pair replacement of serialized
        diffusion-path sources and the removal of stored placeholder
@@ -1593,22 +1594,27 @@ per charge state).
 
 The base owns the table and the shared cells (label, supercell, status,
 Configure, remove), unique labels (a label edit another row of the same table
-already has is refused and the old label put back, with the focus on that cell
-once the box closes (``selection_snapshot.focus_table_cell``), and ``Add job`` counts on
-past any label in use; a label whose submission key an existing job still holds is
-refused and skipped the same way, by the row remover's ``binds_job``
-(``LabelledRowController.binds_job``, the lookup a removal makes, across every row
-definition), since a row given that key would take the job's state and its removal the
-job; a renamed row takes its jobs to its new key through the remover's ``rename_row``
-(``LabelledRowController.rename_row``, which rebinds the key and relabels the row in
-every row definition that binds it, through
-``definition_mappings.rename_row_in_definition``), and a row whose rename would take
-jobs is not left blank; a loaded form may hold a repeat, and a removal of one of
-its rows without the other, a read-only row counting as left, is refused, while a locked
-row of a repeat may be renamed when renaming it would take none of the jobs (the
-remover's ``row_takes_jobs``: another row of its label has the settings they ran with,
-and keeps the label and the jobs)), row lookup, the selection and the row menu, the delete
-shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
+already has, or that normalises to the same CASTEP seed name via
+``mufinder.workflow.naming.labels_share_seed_name``, is refused and the old
+label put back, with the focus on that cell once the box closes
+(``selection_snapshot.focus_table_cell``), and ``Add job`` counts on past any
+label or normalised seed name in use; a label colliding with a submission key an
+existing job still holds in the same scope is refused and skipped the same way,
+by the row remover's ``colliding_bound_label``
+(``LabelledRowController.colliding_bound_label``, across every row definition,
+per charge-state tab on Muon Relaxations), since a row given that key would take
+the job's state or collide with its seed name; a renamed row takes its jobs to
+its new key through the remover's ``rename_row``
+(``LabelledRowController.rename_row``, which rebinds the key and relabels the
+row in every row definition that binds it, through
+``definition_mappings.rename_row_in_definition``, allowing a row to change its
+own label's punctuation or whitespace when no other bound label collides), and a
+row whose rename would take jobs is not left blank; a loaded form may hold a
+repeat, and a removal of one of its rows without the other, a read-only row
+counting as left, is refused, while a locked row of a repeat may be renamed when
+renaming it would take none of the jobs (the remover's ``row_takes_jobs``:
+another row of its label has the settings they ran with, and keeps the label and
+the jobs)), row lookup, the selection and the row menu, the delete shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
 confirmation (with a row remover, ``set_row_remover``, the page's controller, the
 confirmation's count of jobs to cancel is the remover's ``cancelled_job_count``, and the
 rows stay in the table while the remover runs and only those it drops through ``remove_rows_for_keys`` go, so Cancel
@@ -2686,9 +2692,10 @@ row (as a configuration row under its old label) and the rows that keep the old
 label to ``LabelledRowController.rename_row``, which, in every row definition
 binding the old key to a job, moves the binding (and on Muon the seed name, and
 a bare legacy key naming the same job) to the new key and relabels the
-configuration row (``rename_row_in_definition``; a row left under the new label
-with no job is dropped, and the definition's input sites follow its rows), then
-refreshes the page. Of a definition an older build saved with the key twice, the
+configuration row (``rename_row_in_definition``; any stale unbound row left
+under the new label or colliding with its normalised CASTEP seed name is
+dropped, and the definition's input sites follow its rows), then refreshes the
+page. Of a definition an older build saved with the key twice, the
 row with the renamed row's settings is relabelled, and with neither nothing
 moves there. Muon
 matches a bare legacy key as removal does, and moves it only when its job fits

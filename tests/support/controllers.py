@@ -36,11 +36,13 @@ from pathlib import Path
 from uuid import UUID
 
 from mufinder.castep_io.output_parser import CastepResult
+from mufinder.domain.charge_states import MUON_RELAXATION_JOB_PREFIXES
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import Job
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.project_service import ProjectDocument, ProjectService
+from mufinder.workflow.naming import labels_share_seed_name
 
 from mufinder.app.workflow_controllers.base import WorkflowControllerContext
 from mufinder.app.workflow_config_codecs import serialize_pristine_relaxation_config
@@ -342,6 +344,31 @@ class StubRowRemover:
 
     def binds_job(self, key: str) -> bool:
         return key in self.bound
+
+    def colliding_bound_label(self, key: str, *, ignore_key: str | None = None) -> str | None:
+        prefixes = set(MUON_RELAXATION_JOB_PREFIXES.values())
+
+        def split_key(raw: str) -> tuple[str | None, str]:
+            prefix, sep, rest = raw.partition(":")
+            if sep and prefix in prefixes:
+                return prefix, rest
+            return None, raw
+
+        key_prefix, target = split_key(key)
+        if not target.strip():
+            return None
+        normalized_match: str | None = None
+        for bound_key in self.bound:
+            if ignore_key is not None and bound_key == ignore_key:
+                continue
+            bound_prefix, bound_label = split_key(bound_key)
+            if key_prefix is not None and bound_prefix is not None and key_prefix != bound_prefix:
+                continue
+            if bound_key == key:
+                return bound_label
+            if normalized_match is None and labels_share_seed_name(target, bound_label):
+                normalized_match = bound_label
+        return normalized_match
 
     def row_takes_jobs(self, key: str, row, kept=()) -> bool:
         return self.takes(key, row, list(kept)) if self.takes else key in self.bound

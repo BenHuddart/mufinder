@@ -9,6 +9,8 @@ from mufinder.domain.enums import WorkflowStage
 from mufinder.workflow.naming import (
     cluster_workflow_directory_fragment,
     job_name,
+    labels_share_seed_name,
+    normalized_seed_label,
     sanitize_remote_path_component,
     sanitize_remote_path_fragment,
 )
@@ -63,3 +65,28 @@ def test_cluster_workflow_directory_fragment() -> None:
     assert cluster_workflow_directory_fragment([uep]) == "uep"
     assert cluster_workflow_directory_fragment([positive, uep]) == "mixed_workflows"
     assert cluster_workflow_directory_fragment([uep, pristine]) == "mixed_workflows"
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "collides"),
+    [
+        ("Site_2", "Site 2", True),
+        ("Site_2", "Site/2", True),
+        ("Site_2", "Site  2", True),
+        ("Site_2", "_Site_2_", True),
+        ("Site_2", "Site:2", True),
+        ("***", "///", True),
+        ("Site_2", "Site-2", False),
+        ("Site_2", "Site.2", False),
+        ("Site_2", "site_2", False),
+        ("Site 1", "Site 2", False),
+        ("", "***", False),
+        ("   ", "   ", False),
+    ],
+)
+def test_labels_share_seed_name_matches_job_name(first: str, second: str, collides: bool) -> None:
+    assert labels_share_seed_name(first, second) is collides
+    if first.strip() and second.strip():
+        for prefix in ("positivemuon", "muonium", "pristine_relax", "uep"):
+            assert (job_name(prefix, first) == job_name(prefix, second)) is collides
+        assert (normalized_seed_label(first) == normalized_seed_label(second)) is collides

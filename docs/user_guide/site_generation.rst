@@ -379,12 +379,16 @@ where you configure and run the full CASTEP geometry optimizations, one muon or
 muonium start per row. Rows are organized into ``Positive muon`` and
 ``Muonium`` tabs. The charge state is chosen when jobs are staged rather than
 edited in the table, leaving more table width for labels and supercell names.
-Rows can share a displayed site label when they live in different charge-state
-tabs, but not within one tab: a label another row of the tab already has,
-or an existing job of the tab still holds, is refused when typed, as on
-Pristine Relaxation. A staged site whose label is in use or held there gets a
-number after it (``Site 1 2``). Renaming a row moves its job with it, as on
-Pristine Relaxation; the same label in the other tab keeps its own job. Selecting a positive-muon row does not also submit the matching muonium
+Rows can share a displayed site label (or labels that normalise to the same
+CASTEP seed name) when they live in different charge-state tabs, because each
+tab writes under its own charge prefix and folder, but not within one tab: a
+label another row of the tab already has, or an existing job of the tab still
+holds — including punctuation or whitespace variants that normalise to the same
+CASTEP seed name, such as ``Site 2`` beside ``Site_2`` — is refused when typed,
+with a box naming the colliding label, as on Pristine Relaxation. A staged site
+whose label or normalised seed name is in use or held there gets a number after
+it (``Site 1 2``). Renaming a row moves its job with it, as on Pristine
+Relaxation; the same label in the other tab keeps its own job. Selecting a positive-muon row does not also submit the matching muonium
 row. The navigator's
 ``Host Structure`` row names the project's active host; rows configured on
 another host keep the cell they were configured with.

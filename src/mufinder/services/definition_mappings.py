@@ -446,6 +446,7 @@ def rename_row_in_definition(
     serialize: Callable[[ConfigT], dict[str, object]],
     row_key: Callable[[Any], str],
     relabels: Callable[[Any], bool] | None = None,
+    collides_with_new: Callable[[Any], bool] | None = None,
     mapping_names: Sequence[str] = (LABEL_MAPPING,),
 ) -> bool:
     """Move the row keyed ``old_key`` in ``definition`` to ``new_key``, with its jobs.
@@ -461,16 +462,18 @@ def rename_row_in_definition(
 
     The first configuration row keyed ``old_key`` that ``relabels`` accepts
     (default: the first keyed ``old_key``) takes the label ``new_label``; a
-    definition an older build saved can list a key twice. A row or a binding
-    already under ``new_key`` is dropped first, from every mapping once a
-    binding moves, so the definition never lists the key twice; the caller
-    renames only to a key no job holds, so neither has a job. The
-    configuration is rewritten only when a row changes. Returns whether a row
-    left under ``new_key`` was dropped, which may change the definition's input
-    sites.
+    definition an older build saved can list a key twice. Any other row that
+    ``collides_with_new`` accepts (default: keyed ``new_key``) and any binding
+    already under ``new_key`` are dropped first, from every mapping once a
+    binding moves, so the definition never lists a colliding label or seed name
+    twice; the caller renames only to a key no other job holds, so neither has
+    a job. The configuration is rewritten only when a row changes. Returns
+    whether a row left under ``new_key`` (or colliding with it) was dropped,
+    which may change the definition's input sites.
     """
 
     accepts = relabels or (lambda _row: True)
+    drops = collides_with_new or (lambda candidate: row_key(candidate) == new_key)
     dropped = False
     config: _RowConfig | None = deserialize(definition.parameters.get("configuration", {}))  # type: ignore[assignment]
     target = next(
@@ -485,7 +488,7 @@ def rename_row_in_definition(
         rows = tuple(
             replace(row, label=new_label) if index == target else row
             for index, row in enumerate(config.rows)
-            if row_key(row) != new_key
+            if index == target or not drops(row)
         )
         dropped = len(rows) != len(config.rows)
         definition.parameters["configuration"] = serialize(replace(config, rows=rows))  # type: ignore[type-var]

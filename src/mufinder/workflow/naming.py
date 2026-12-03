@@ -1,11 +1,13 @@
 """Deterministic, filesystem-safe job naming helpers.
 
-:func:`job_name` names a job from a prefix and suffix. The remote helpers name
-the cluster side of a submission: :func:`cluster_workflow_directory_fragment`
-is the working-directory fragment for a batch of jobs (and the key the
-last-used cluster submission settings are stored under), and
-:func:`sanitize_remote_path_component` / :func:`sanitize_remote_path_fragment`
-keep it to remote-safe characters.
+:func:`job_name` names a job from a prefix and suffix, and
+:func:`normalized_seed_label` / :func:`labels_share_seed_name` compare row
+labels by the CASTEP seed suffix :func:`job_name` produces. The remote helpers
+name the cluster side of a submission:
+:func:`cluster_workflow_directory_fragment` is the working-directory fragment
+for a batch of jobs (and the key the last-used cluster submission settings are
+stored under), and :func:`sanitize_remote_path_component` /
+:func:`sanitize_remote_path_fragment` keep it to remote-safe characters.
 """
 
 from __future__ import annotations
@@ -31,6 +33,30 @@ def job_name(prefix: str, suffix: str = "") -> str:
     if not normalized:
         raise ValueError("Job name must contain at least one valid character.")
     return normalized
+
+
+def normalized_seed_label(label: str) -> str:
+    """Return ``label`` normalised as the suffix of :func:`job_name`.
+
+    Characters outside ASCII letters, digits, ``.``, ``_`` and ``-`` become
+    ``_``, runs of ``_`` collapse to one, and leading or trailing ``_`` are
+    stripped. Two non-empty row labels under the same job-name prefix produce
+    the same CASTEP seed name via :func:`job_name` if and only if they share
+    this normalised form.
+    """
+
+    return _sanitize(label)
+
+
+def labels_share_seed_name(first: str, second: str) -> bool:
+    """Return whether two non-empty row labels normalise to the same CASTEP seed name.
+
+    Matches :func:`job_name`'s rule for two labels sharing a prefix: punctuation
+    and whitespace normalise to ``_``, runs collapse and outer ``_`` are
+    stripped, while case is preserved. Blank labels never collide.
+    """
+
+    return bool(first.strip()) and bool(second.strip()) and _sanitize(first) == _sanitize(second)
 
 
 def sanitize_remote_path_component(value: str) -> str:

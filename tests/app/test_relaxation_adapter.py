@@ -461,6 +461,25 @@ def test_expand_muon_relaxation_jobs_rejects_sanitized_seed_name_collisions() ->
         )
 
 
+def test_expand_pristine_relaxation_jobs_rejects_sanitized_seed_name_collisions() -> None:
+    config = PristineRelaxationConfig(
+        name_prefix="pristine_relax",
+        rows=(
+            PristineRelaxationRow(label="A B", parameter_values={}),
+            PristineRelaxationRow(label="A_B", parameter_values={}),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="pristine_relax_A_B"):
+        expand_pristine_relaxation_jobs(
+            host_structure=si_pair_host(),
+            config=config,
+            project_cutoff_energy=None,
+            project_kpoint_grid=None,
+            project_kpoint_reference_lattice=None,
+        )
+
+
 def test_expand_pristine_relaxation_jobs_applies_project_xc_functional_unless_row_sets_one() -> (
     None
 ):

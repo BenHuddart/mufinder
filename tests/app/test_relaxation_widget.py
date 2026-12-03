@@ -2718,3 +2718,47 @@ def test_the_row_line_overlaps_nothing_in_the_shortest_dialog(qapp, monkeypatch)
 
     assert found == [[]]
     widget.close()
+
+
+def test_a_label_colliding_on_normalised_seed_name_is_refused_and_add_job_skips_it(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    warnings = record_warnings(monkeypatch)
+
+    widget._table.item(1, widget._LABEL_COLUMN).setText("relax 1")
+    assert warnings == [
+        (
+            "Duplicate label",
+            "The label 'relax 1' uses the same CASTEP seed name as another row ('relax_1'). "
+            "The row keeps its label 'relax_2'.",
+        )
+    ]
+    assert [widget._label_at_row(row) for row in range(2)] == ["relax_1", "relax_2"]
+
+    # Distinct normalised seed names remain allowed.
+    widget._table.item(1, widget._LABEL_COLUMN).setText("relax 3")
+    assert widget._label_at_row(1) == "relax 3"
+    # Add job skips 'relax_3' because 'relax 3' already claims that seed name.
+    widget._add_row_button.click()
+    assert [widget._label_at_row(row) for row in range(3)] == ["relax_1", "relax 3", "relax_4"]
+
+
+def test_renaming_a_row_to_a_punctuation_variant_of_its_own_bound_label_is_allowed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state({"rows": [{"label": "relax_1"}, {"label": "relax_2"}]})
+    widget.set_runtime_states({"relax_2": RelaxationRunState(status="failed")})
+    remover = StubRowRemover(bound={"relax_2"})
+    widget.set_row_remover(remover)
+    warnings = record_warnings(monkeypatch)
+
+    widget._table.item(1, widget._LABEL_COLUMN).setText("relax 2")
+
+    assert warnings == []
+    assert [widget._label_at_row(row) for row in range(2)] == ["relax_1", "relax 2"]
+    assert [(old, new) for old, new, _row, _kept in remover.renamed] == [("relax_2", "relax 2")]
+    assert remover.bound == {"relax 2"}

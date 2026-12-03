@@ -105,8 +105,9 @@ The page has a ``Source Structure`` group and a ``UEP Source Jobs`` table with
 these columns: ``Label``, ``Supercell``, ``Status``, ``Total Energy (eV)``,
 ``Parameters``, ``Analysis`` and an unlabelled column with an ``x`` button that
 removes the row. A label another row already has, or an existing job on any
-source structure still holds, is refused when typed, and ``Add job`` skips it,
-as on Pristine Relaxation. Renaming a row moves its jobs on every source
+source structure still holds — including labels that normalise to the same
+CASTEP seed name — is refused when typed, and ``Add job`` skips it, as on
+Pristine Relaxation. Renaming a row moves its jobs on every source
 structure with it, so the row keeps them and the old label is free. The analysis window computes the potential grid when it needs
 it; the project does not store one.
 

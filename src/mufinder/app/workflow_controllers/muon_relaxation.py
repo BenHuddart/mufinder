@@ -397,6 +397,21 @@ class MuonRelaxationController(LabelledRowController):
 
         return self.job_for_mapping_value(key, str(raw_job_id)) is not None
 
+    def key_shares_scope(self, key: str, other_key: str) -> bool:
+        """Return whether ``key`` and ``other_key`` belong to the same charge-state tab.
+
+        Positive-muon and muonium jobs write under separate charge-state
+        prefixes and folders, so charge-qualified keys only share a seed space
+        when their prefixes match. A bare legacy key has no prefix and is
+        assigned to a tab by its job's calc type (:meth:`binding_fits`).
+        """
+
+        prefix, sep, _label = key.partition(":")
+        other_prefix, other_sep, _other_label = other_key.partition(":")
+        if sep and other_sep:
+            return prefix == other_prefix
+        return True
+
     def remove_labels_from_definition(
         self, definition: CalculationDefinition, labels: Collection[str]
     ) -> bool:

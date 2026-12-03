@@ -1997,6 +1997,114 @@ def test_renaming_a_row_to_a_label_left_unbound_drops_that_row_and_its_site(
     assert definition.input_site_ids == [sites["A"]]
 
 
+def test_colliding_bound_label_checks_normalised_seeds_within_charge_state_and_legacy_keys(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    pos_job = _muon_job(service, document, "Site_2", "castep_positivemuon_relaxation")
+    legacy_muonium_job = _muon_job(service, document, "Legacy_1", "castep_muonium_relaxation")
+    rows = (
+        MuonRelaxationRow(
+            site_id=uuid4(),
+            label="Site_2",
+            initial_fractional_position=(0.1, 0.2, 0.3),
+            charge_state="positive_muon",
+        ),
+        MuonRelaxationRow(
+            site_id=uuid4(),
+            label="Legacy_1",
+            initial_fractional_position=(0.4, 0.5, 0.6),
+            charge_state="muonium",
+        ),
+    )
+    service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=rows)),
+        output_directory=document.project_root / "files" / "muon_relaxation",
+        job_ids_by_label={
+            "positivemuon:Site_2": str(pos_job.id),
+            # Bare legacy key bound to a muonium job.
+            "Legacy_1": str(legacy_muonium_job.id),
+        },
+    )
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+
+    assert controller.colliding_bound_label("positivemuon:Site 2") == "Site_2"
+    assert controller.colliding_bound_label("positivemuon:Site/2") == "Site_2"
+    assert (
+        controller.colliding_bound_label("positivemuon:Site 2", ignore_key="positivemuon:Site_2")
+        is None
+    )
+    assert controller.colliding_bound_label("muonium:Site 2") is None
+    assert controller.colliding_bound_label("positivemuon:site_2") is None
+    # Bare legacy key blocks only the charge state its job belongs to.
+    assert controller.colliding_bound_label("muonium:Legacy 1") == "Legacy_1"
+    assert controller.colliding_bound_label("positivemuon:Legacy 1") is None
+
+
+def test_renaming_a_row_to_a_seed_variant_drops_stale_unbound_colliding_row_and_blocks_bound(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    sites = {label: uuid4() for label in ("Site_1", "Site_2", "Site_3")}
+    rows = tuple(
+        MuonRelaxationRow(
+            site_id=site_id,
+            label=label,
+            initial_fractional_position=(0.1, 0.2, 0.3),
+            charge_state="positive_muon",
+        )
+        for label, site_id in sites.items()
+    )
+    job_1 = _muon_job(service, document, "Site_1", "castep_positivemuon_relaxation")
+    job_3 = _muon_job(service, document, "Site_3", "castep_positivemuon_relaxation")
+    set_job_state(job_1, "failed")
+    set_job_state(job_3, "failed")
+    definition = service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=rows)),
+        output_directory=document.project_root / "files" / "muon_relaxation",
+        job_ids_by_label={
+            "positivemuon:Site_1": str(job_1.id),
+            "positivemuon:Site_3": str(job_3.id),
+        },
+    )
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+
+    # Renaming onto a punctuation variant of a bound job ('Site_3') moves nothing.
+    controller.rename_row("positivemuon:Site_1", "positivemuon:Site 3", rows[0])
+    assert definition.parameters["job_ids_by_label"]["positivemuon:Site_1"] == str(job_1.id)
+
+    # Renaming onto a punctuation variant of an unbound stale row ('Site_2') drops
+    # that stale row so expansion of the definition stays collision-free.
+    controller.rename_row("positivemuon:Site_1", "positivemuon:Site 2", rows[0])
+    assert definition.parameters["job_ids_by_label"] == {
+        "positivemuon:Site_3": str(job_3.id),
+        "positivemuon:Site 2": str(job_1.id),
+    }
+    assert [row["label"] for row in definition.parameters["configuration"]["rows"]] == [
+        "Site 2",
+        "Site_3",
+    ]
+    assert set(definition.input_site_ids) == {sites["Site_1"], sites["Site_3"]}
+
+
 def test_dashboard_sync_binds_an_unmapped_row_to_its_latest_active_job(tmp_path: Path) -> None:
     from datetime import UTC, datetime
 

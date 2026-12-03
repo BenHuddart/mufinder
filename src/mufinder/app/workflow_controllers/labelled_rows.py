@@ -41,6 +41,7 @@ from uuid import UUID
 from mufinder.domain.models import CalculationDefinition, Job
 from mufinder.services.definition_mappings import LABEL_MAPPING, rename_row_in_definition
 from mufinder.services.job_file_cleanup import JobCleanupItem
+from mufinder.workflow.naming import labels_share_seed_name
 
 from mufinder.app.workflow_config_codecs import stored_row_keys
 from mufinder.app.workflow_controllers.base import WorkflowJobController
@@ -90,6 +91,55 @@ class LabelledRowController(WorkflowJobController):
         """
 
         return bool(self.jobs_for_removed_rows({key}))
+
+    def key_shares_scope(self, key: str, other_key: str) -> bool:
+        """Return whether ``key`` and ``other_key`` share one CASTEP seed-name space.
+
+        Default: every row of the workflow shares one space. Multi-tab pages
+        whose tabs write into separate folders (Muon Relaxations) override this
+        so positive-muon and muonium labels do not block each other.
+        """
+
+        del key, other_key
+        return True
+
+    def colliding_bound_label(self, key: str, *, ignore_key: str | None = None) -> str | None:
+        """Return a bound job's label whose CASTEP seed name collides with ``key``, or ``None``.
+
+        Walks every row definition's job mapping. Only bindings in ``key``'s
+        scope (:meth:`key_shares_scope`) whose job fits ``key``
+        (:meth:`binding_fits`) count. An exact key match (:meth:`row_key_matcher`)
+        wins over a punctuation/whitespace collision
+        (:func:`~mufinder.workflow.naming.labels_share_seed_name`). Bindings
+        matching ``ignore_key`` are skipped so a row being renamed can change
+        its own label's punctuation or whitespace when its jobs move with it.
+        """
+
+        target_label = self.label_for_key(key)
+        if not target_label.strip():
+            return None
+        exact_matches = self.row_key_matcher({key})
+        ignore_matches = (
+            self.row_key_matcher({ignore_key}) if ignore_key else (lambda _candidate: False)
+        )
+        normalized_match: str | None = None
+        for definition in self.row_definitions():
+            mapping = definition.parameters.get(self.mapping_name, {})
+            if not isinstance(mapping, dict):
+                continue
+            for bound_key, raw_job_id in mapping.items():
+                if not isinstance(bound_key, str) or ignore_matches(bound_key):
+                    continue
+                if not self.key_shares_scope(key, bound_key):
+                    continue
+                if not self.binding_fits(key, raw_job_id):
+                    continue
+                bound_label = self.label_for_key(bound_key)
+                if exact_matches(bound_key):
+                    return bound_label
+                if normalized_match is None and labels_share_seed_name(target_label, bound_label):
+                    normalized_match = bound_label
+        return normalized_match
 
     def config_row_key(self, row: Any) -> str:
         """Return the row key of a configuration row: its label."""
@@ -196,8 +246,12 @@ class LabelledRowController(WorkflowJobController):
         kept in memory with the page's form; a save writes both.
         """
 
-        if not new_key or new_key == old_key or self.binds_job(new_key):
+        if not new_key or new_key == old_key:
             return
+        ignore_key = old_key if (not kept and self.row_takes_jobs(old_key, row)) else None
+        if self.colliding_bound_label(new_key, ignore_key=ignore_key) is not None:
+            return
+        new_label = self.label_for_key(new_key)
         moved = False
         for definition in self.row_definitions():
             keys, stored = self._bindings_going_with(definition, old_key, row, kept)
@@ -207,12 +261,19 @@ class LabelledRowController(WorkflowJobController):
                 definition,
                 old_key,
                 new_key,
-                self.label_for_key(new_key),
+                new_label,
                 mapping_keys=keys,
                 deserialize=self.deserialize_config,
                 serialize=self.serialize_config,
                 row_key=self.config_row_key,
                 relabels=None if stored is None else (lambda candidate: candidate == stored),
+                collides_with_new=lambda candidate: (
+                    self.key_shares_scope(new_key, self.config_row_key(candidate))
+                    and (
+                        self.config_row_key(candidate) == new_key
+                        or labels_share_seed_name(new_label, str(candidate.label))
+                    )
+                ),
                 mapping_names=self.row_mapping_names,
             )
             if dropped:

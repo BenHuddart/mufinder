@@ -120,6 +120,7 @@ from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
 from mufinder.castep_io.gui_metadata import infer_task, validate_gui_values
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.services.structure_export import NOT_COMPLETED_REASON, RelaxedStructureExport
+from mufinder.workflow.naming import labels_share_seed_name, normalized_seed_label
 
 _LOCKED_LABEL_TOOLTIP = "Job label is locked once this row has been queued for execution."
 
@@ -159,6 +160,9 @@ class LabelledRowRemover(RowRemover, Protocol):
 
     def binds_job(self, key: str) -> bool:
         """Return whether a definition of the page still binds the row key ``key`` to a job."""
+
+    def colliding_bound_label(self, key: str, *, ignore_key: str | None = None) -> str | None:
+        """Return the label of a bound job colliding with ``key``'s CASTEP seed name, or ``None``."""
 
     def rename_row(self, old_key: str, new_key: str, row: Any, kept: Sequence[Any] = ()) -> None:
         """Move the jobs of a renamed row from ``old_key`` to ``new_key``.
@@ -781,36 +785,69 @@ class RowTableWidget(QWidget):
     def _new_row_label(self, number: int | None = None, *, skip_held: bool = False) -> str:
         """Return the label ``number`` gives; without one, the first the table has no row with.
 
-        The count starts after the table's rows, so Add Job never repeats a
-        label. ``skip_held`` (Add Job) also passes over a label an existing job
-        holds (:meth:`_label_held_by_a_job`); a restored row without a label
-        does not, so it gets back the label its job is bound under.
+        The count starts after the table's rows, so Add job never repeats a
+        label or collides with an existing row's normalised CASTEP seed name.
+        ``skip_held`` (Add job) also passes over a label an existing job holds
+        or collides with (:meth:`_label_is_taken`); a restored row without a
+        label does not, so it gets back the label its job is bound under.
         """
 
         if number is not None:
             return self._ROW_LABEL_TEMPLATE.format(number=int(number))
-        taken = {self._label_at_row(row) for row in range(self._table.rowCount())}
         number = self._table.rowCount() + 1
-        while (label := self._ROW_LABEL_TEMPLATE.format(number=number)) in taken or (
-            skip_held and self._label_held_by_a_job(label, table=self._table)
+        while self._label_is_taken(
+            label := self._ROW_LABEL_TEMPLATE.format(number=number),
+            table=self._table,
+            skip_held=skip_held,
         ):
             number += 1
         return label
 
-    def _label_held_by_a_job(self, label: str, *, table: QTableWidget) -> bool:
-        """Return whether a definition of the page still binds ``label`` in ``table`` to a job.
+    def _colliding_row_label(
+        self, label: str, *, table: QTableWidget, exclude_row: int | None = None
+    ) -> str | None:
+        """Return the label of another row in ``table`` colliding with ``label``, or ``None``.
+
+        Checks exact equality first and then normalised CASTEP seed-name
+        equality (:func:`~mufinder.workflow.naming.labels_share_seed_name`).
+        """
+
+        if not label:
+            return None
+        normalized_match: str | None = None
+        for other in range(table.rowCount()):
+            if other == exclude_row:
+                continue
+            other_label = self._label_at_row(other, table=table)
+            if other_label == label:
+                return other_label
+            if normalized_match is None and labels_share_seed_name(label, other_label):
+                normalized_match = other_label
+        return normalized_match
+
+    def _colliding_bound_label(
+        self, label: str, *, table: QTableWidget, ignore_key: str | None = None
+    ) -> str | None:
+        """Return the label of a bound job in ``table``'s scope colliding with ``label``.
 
         No row need show that job: a project saved by an older build can keep
-        a renamed row's old label bound. A row given the label would take the
-        job's state, and its removal the job, so a new or renamed row never
+        a renamed row's old label bound. A row given a colliding label would
+        share the job's key or CASTEP seed name, so a new or renamed row never
         takes it. The row remover (:meth:`set_row_remover`) knows the
         bindings; without one, no label is held.
         """
 
-        return (
-            bool(label)
-            and self._row_remover is not None
-            and self._row_remover.binds_job(self._key_for_label(label, table=table))
+        if not label or self._row_remover is None:
+            return None
+        return self._row_remover.colliding_bound_label(
+            self._key_for_label(label, table=table), ignore_key=ignore_key
+        )
+
+    def _label_is_taken(self, label: str, *, table: QTableWidget, skip_held: bool = True) -> bool:
+        """Return whether ``label`` collides with a row of ``table`` or (with ``skip_held``) a bound job."""
+
+        return self._colliding_row_label(label, table=table) is not None or (
+            skip_held and self._colliding_bound_label(label, table=table) is not None
         )
 
     # -- Runtime state and locking ---------------------------------------------
@@ -1077,15 +1114,17 @@ class RowTableWidget(QWidget):
         self._emit_state()
 
     def _accept_label_edit(self, item: QTableWidgetItem) -> bool:
-        """Keep a label edit, or refuse a label another row or an existing job has.
+        """Keep a label edit, or refuse a label colliding with another row or an existing job.
 
-        Rows are told apart by label within a table (one table per charge state
-        on Muon Relaxations), so a repeat is refused when it is typed, and so is
-        a label an existing job still holds (:meth:`_label_held_by_a_job`): the
-        row keeps its label and a box says why. So is a blank label for a row
-        whose rename would take jobs, which a blank row could not keep. An edit
-        that stands takes the row's jobs to its new label
-        (:meth:`_move_jobs_with_row`). Returns whether the edit stands.
+        Rows are told apart by label and normalised CASTEP seed name within a
+        table (one table per charge state on Muon Relaxations), so a repeat or
+        seed-name collision is refused when it is typed, and so is a label an
+        existing job still holds or collides with
+        (:meth:`_colliding_bound_label`): the row keeps its label and a box
+        says why. So is a blank label for a row whose rename would take jobs,
+        which a blank row could not keep. An edit that stands takes the row's
+        jobs to its new label (:meth:`_move_jobs_with_row`). Returns whether
+        the edit stands.
         """
 
         table = item.tableWidget()
@@ -1096,15 +1135,32 @@ class RowTableWidget(QWidget):
         row = item.row()
         old_label = str(accepted or "")
         title, reason = "Duplicate label", None
-        if label and any(
-            self._label_at_row(other, table=table) == label
-            for other in range(table.rowCount())
-            if other != row
-        ):
-            reason = f"Another row already has the job label '{label}'."
-        elif self._label_held_by_a_job(label, table=table):
-            reason = f"An existing job already has the job label '{label}'."
-        elif not label and self._row_takes_jobs(row, old_label, table=table):
+        if label:
+            colliding_row = self._colliding_row_label(label, table=table, exclude_row=row)
+            if colliding_row == label:
+                reason = f"Another row already has the job label '{label}'."
+            elif colliding_row is not None:
+                reason = (
+                    f"The label '{label}' uses the same CASTEP seed name as "
+                    f"another row ('{colliding_row}')."
+                )
+            else:
+                ignore_key = (
+                    self._key_for_label(old_label, table=table)
+                    if old_label and self._row_takes_jobs(row, old_label, table=table)
+                    else None
+                )
+                colliding_bound = self._colliding_bound_label(
+                    label, table=table, ignore_key=ignore_key
+                )
+                if colliding_bound == label:
+                    reason = f"An existing job already has the job label '{label}'."
+                elif colliding_bound is not None:
+                    reason = (
+                        f"The label '{label}' uses the same CASTEP seed name as "
+                        f"an existing job ('{colliding_bound}')."
+                    )
+        elif self._row_takes_jobs(row, old_label, table=table):
             # A blank row has no key, so its jobs could follow it nowhere.
             title, reason = "Invalid label", "Job labels must not be empty."
         if reason is not None:
@@ -1328,8 +1384,8 @@ class RowTableWidget(QWidget):
         so a removal cancelled at a question leaves the table untouched.
         ``remove_requested`` is then not emitted. The confirmation says how
         many jobs the removal cancels (``remover.cancelled_job_count``), and
-        a new or renamed row never takes a label whose key ``remover.binds_job``
-        (:meth:`_label_held_by_a_job`).
+        a new or renamed row never takes a label colliding with a key
+        ``remover.colliding_bound_label`` finds (:meth:`_colliding_bound_label`).
         """
 
         self._row_remover = remover
@@ -1557,6 +1613,7 @@ class RowTableWidget(QWidget):
         task = str(self._pinned_params()["task"])
         rows: list[RowEntry] = []
         seen: set[str] = set()
+        seen_seeds: dict[tuple[int, str], RowEntry] = {}
         for entry in self._row_entries():
             if not entry.label:
                 QMessageBox.warning(self, "Invalid label", "Job labels must not be empty.")
@@ -1566,7 +1623,19 @@ class RowTableWidget(QWidget):
                 name = self._row_display_label(entry.row, table=entry.table)
                 QMessageBox.warning(self, "Duplicate label", f"Duplicate job label '{name}'.")
                 return None
+            seed_key = (id(entry.table), normalized_seed_label(entry.label))
+            if seed_key in seen_seeds:
+                first = seen_seeds[seed_key]
+                current_name = self._row_display_label(entry.row, table=entry.table, quoted=True)
+                first_name = self._row_display_label(first.row, table=first.table, quoted=True)
+                QMessageBox.warning(
+                    self,
+                    "Duplicate label",
+                    f"The job label {current_name} uses the same CASTEP seed name as {first_name}.",
+                )
+                return None
             seen.add(key)
+            seen_seeds[seed_key] = entry
             # A read-only row describes a run that already happened and is
             # never submitted, so validating it against today's schema could
             # only block the runnable rows.

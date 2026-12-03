@@ -1338,9 +1338,17 @@ def test_renaming_a_row_to_a_label_a_job_holds_or_a_blank_moves_nothing(tmp_path
 
     controller.rename_row("row_1", "", rows[False])
     controller.rename_row("row_2", "row_1", rows[False])
+    controller.rename_row("row_2", "row 1", rows[False])
 
     assert _bound(document) == before
     assert view.runtime_states == []
+
+    # Renaming a row to a punctuation variant of its own bound label moves its jobs.
+    controller.rename_row("row_1", "row 1", rows[False])
+    assert _bound(document) == [
+        ({"row 1": str(_jobs[False].id)}, ["row 1", "row_2"]),
+        ({"row 1": str(_jobs[True].id)}, ["row 1", "row_2"]),
+    ]
 
 
 def test_renaming_one_row_of_a_saved_repeat_moves_only_the_jobs_it_ran(tmp_path: Path) -> None:
