@@ -269,7 +269,7 @@ def _relaxed_uep_project(tmp_path: Path):
 
 
 def _confirm_and_remove_first_uep_row(window, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Select row 0 on the UEP page and confirm removal through the Remove Selected button."""
+    """Select row 0 on the UEP page and confirm removal through the Remove selected button."""
 
     from PySide6.QtWidgets import QPushButton
 
@@ -288,7 +288,7 @@ def _confirm_and_remove_first_uep_row(window, monkeypatch: pytest.MonkeyPatch) -
     (remove_button,) = [
         button
         for button in window._uep_view.findChildren(QPushButton)
-        if button.text() == "Remove Selected"
+        if button.text() == "Remove selected"
     ]
     click_button(remove_button)
     flush_dashboard(window)
