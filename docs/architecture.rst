@@ -918,7 +918,9 @@ defined by two of these modules, and a pinned count may only fall.
        the same folder or one holding or inside it, for a removal and a submission
        alike. Every workflow controller reaches it as
        ``WorkflowControllerContext.job_file_cleanup``: ``WorkflowJobController.plan_new_job``
-       gives a new job a free name when another job uses its folder, and
+       gives a new job a free name when another job uses or claims its folder
+       (``claimed_folder_names``, including bound jobs whose folder is absent on
+       disk), and
        ``collect_row_writes`` rewrites an existing job only where
        ``job_may_write_folder`` allows, leaving the files alone otherwise. A
        submission refuses a job left that way before anything changes
@@ -1339,8 +1341,9 @@ defined by two of these modules, and a pinned count may only fall.
        page's choice among them in its form state
        (``selected_uep_source_structure``, ``select_uep_source_structure``) and
        the active UEP definition for a given source structure
-       (``uep_definition_for_structure``, returning ``None`` when that
-       structure has no UEP definition yet). A
+       (``uep_definition_for_structure``, delegating to
+       ``project_document.active_definition`` with ``input_structure_id`` and
+       returning ``None`` when that structure has no UEP definition yet). A
        choice counts only while it names one of those structures; otherwise
        the page uses the active host. Storing the page's form
        (``store_uep_form_state``) never stores a structure the page does not
@@ -2414,18 +2417,24 @@ Controller summary
        for ``selected_uep_source_structure`` through
        ``uep_definition_for_structure`` (``None`` when that structure has no
        UEP definition yet), ``select_source_structure`` refreshes the page's
-       row states and Generation's UEP cluster rows alongside the source picker
-       and defaults, and ``reveal_job`` switches to the offered source
-       structure holding a job opened from the Job Dashboard. Folder sharing
-       (``folder_sharers`` and new-job folder checks) stays within a source
-       structure's own definitions so running the same row on a second
-       structure never overwrites an earlier structure's outputs, while row
-       removal and rename still span every UEP definition. ``build_result``
-       contributes the ``density_available`` flag only. It also owns the UEP
-       page's source structure, form state, Configure and row removal, and the
-       analysis windows. The dialog parent, the page's project defaults, the
-       k-point note for the coming submission, the Journal and Generation page
-       refreshes and whether the window is closing arrive through ``UepDeps``.
+       row states, the Job Dashboard and Generation's UEP cluster rows
+       alongside the source picker and defaults, and ``reveal_job`` switches
+       to the offered source structure holding a job opened from the Job
+       Dashboard. ``build_states`` attaches the active definition's recorded
+       supercell, parameters and advanced names to locked ``UepRunState``
+       entries so ``UEPWidget`` displays and inspects what a completed or
+       active job actually ran with without overwriting the shared draft used
+       on other structures. ``folder_sharing_definitions`` narrows folder
+       sharing to definitions on the same source structure so running the same
+       row on a second structure never overwrites an earlier structure's
+       outputs (and ``open_analysis`` refuses a legacy folder shared with
+       another structure's job), while row removal and rename still span every
+       UEP definition. ``build_result`` contributes the ``density_available``
+       flag only. It also owns the UEP page's source structure, form state,
+       Configure and row removal, and the analysis windows. The dialog parent,
+       the page's project defaults, the k-point note for the coming submission,
+       the Journal and Generation page refreshes and whether the window is
+       closing arrive through ``UepDeps``.
    * - ``QuantumCorrectionsController``
      - One phonon job per source, bound through ``phonon_job_ids_by_label``
        (aliased as ``job_ids_by_label``) plus ``job_seed_names_by_label``;
@@ -2599,8 +2608,9 @@ removing a page's rows with their jobs. The convergence sweeps, Pristine
 Relaxation, both Muon Relaxations tabs, UEP and Energy Barriers remove their
 rows through it. The page has confirmed the
 removal, and the confirmation says how many of the rows' jobs are queued or
-running and will be cancelled (``cancelled_job_count``: the queued or running
-jobs of the rows' ``removal_items``). The
+running and will be cancelled (``cancelled_job_count``) and how many submitted
+jobs in total will be removed (``submitted_job_count``), both counted over
+``removal_items`` so jobs hidden on other source structures are disclosed too. The
 procedure's steps, in order:
 
 1. the clean-up items of the rows, in the order given (``removal_items``): one

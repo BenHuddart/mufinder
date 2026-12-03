@@ -773,6 +773,31 @@ class JobFileCleanup:
             resolved_path(directory), self._folders_in_use(), together, self._bound_job_ids()
         )
 
+    def claimed_folder_names(self, parent: Path, *, together: Collection[UUID] = ()) -> set[str]:
+        """Return child folder names under ``parent`` claimed by jobs outside ``together``.
+
+        Uses :meth:`_folders_in_use` whether or not a folder is currently on
+        disk, so planning a new job under ``parent`` avoids every seed name
+        that :meth:`jobs_in_another_jobs_folder` would refuse.
+        """
+
+        parent_resolved = resolved_path(parent)
+        bound = self._bound_job_ids()
+        names: set[str] = set()
+        for other, resolved in self._folders_in_use():
+            if other.id in together:
+                continue
+            if (
+                other.workflow_stage == WorkflowStage.CONVERGENCE_CUTOFF
+                and other.status == JobStatus.DEFINED
+                and other.id not in bound
+                and IMPORTED_JOB_TAG not in (other.tags or ())
+            ):
+                continue
+            if resolved != parent_resolved and resolved.is_relative_to(parent_resolved):
+                names.add(resolved.relative_to(parent_resolved).parts[0])
+        return names
+
     def jobs_in_another_jobs_folder(
         self, jobs: Sequence[Job], *, together: Callable[[Job], Collection[UUID]]
     ) -> list[Job]:

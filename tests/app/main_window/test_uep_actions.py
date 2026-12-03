@@ -676,3 +676,259 @@ def test_running_and_removing_same_uep_row_across_source_structures_in_main_wind
         assert [row["label"] for row in view.collect_state()["rows"]] == ["source_03"]
     finally:
         window.close()
+
+
+def test_editing_row_on_unconfigured_source_keeps_hosts_recorded_settings_on_switch_back(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QComboBox
+
+    from mufinder.castep_io.types import ValueWithUnit
+    from tests.support.job_tables import answer_parameter_dialogs
+    from tests.support.qt import click_button
+
+    doc, host, _relaxed_a, relaxed_b, _host_completed, _host_running, _relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    # Record explicit 400 eV unit-cell settings on the host definition.
+    host_def = next(
+        definition
+        for definition in doc.calculations.values()
+        if definition.input_structure_ids == [host.id]
+    )
+    host_def.parameters["configuration"] = serialize_uep_config(
+        UepConfig(
+            name_prefix="uep",
+            rows=(
+                UepSourceRow(
+                    label="source_02",
+                    supercell_matrix=None,
+                    parameter_values={
+                        "cut_off_energy": ValueWithUnit(400.0, "eV"),
+                        "elec_energy_tol": ValueWithUnit(1e-6, "eV"),
+                        "symmetry_generate": True,
+                    },
+                ),
+                UepSourceRow(label="source_03"),
+            ),
+        )
+    )
+    ProjectService().save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        # Switch to unconfigured relaxed_b and edit source_02's supercell and cutoff.
+        _choose_source_structure(window, relaxed_b, qapp)
+        row_id = view._row_id_at(0)
+        assert row_id is not None
+        view.set_row_supercell(row_id, ((2, 0, 0), (0, 2, 0), (0, 0, 1)))
+        view._row_parameter_values[row_id] = {"cut_off_energy": ValueWithUnit(650.0, "eV")}
+        view._refresh_all_rows()
+
+        # Switch back to host: completed source_02 shows Unit cell and inspects 400 eV.
+        _choose_source_structure(window, host, qapp)
+        combo = view._table.cellWidget(0, view._SUPERCELL_COLUMN)
+        assert isinstance(combo, QComboBox)
+        assert combo.currentText() == "Unit cell"
+        assert combo.isEnabled() is False
+
+        inspected: list[dict[str, object]] = []
+        answer_parameter_dialogs(
+            monkeypatch,
+            on_open=lambda dialog: inspected.append(dialog.collect_values()),
+            accept=False,
+        )
+        click_button(view._table.cellWidget(0, view._CONFIGURE_COLUMN))
+        assert inspected[0]["cut_off_energy"] == ValueWithUnit(400.0, "eV")
+
+        # Switching back to relaxed_b keeps the edited 2x2x1 / 650 eV draft.
+        _choose_source_structure(window, relaxed_b, qapp)
+        assert combo.currentText() == "2x2x1"
+        assert combo.isEnabled() is True
+    finally:
+        window.close()
+
+
+def test_removing_ready_uep_row_discloses_hidden_jobs_on_other_structures(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from PySide6.QtWidgets import QPushButton
+
+    from mufinder.app import workflow_table_utils
+    from tests.support.qt import click_button, select_table_rows
+
+    doc, _host, _relaxed_a, relaxed_b, _host_completed, _host_running, _relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    # Remove local folders so the confirmation prompt is the only warning before deletion.
+    shutil.rmtree(doc.project_root / "files" / "uep")
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        _choose_source_structure(window, relaxed_b, qapp)
+        assert _uep_row_statuses(view) == ["ready", "ready"]
+
+        confirmations: list[dict[str, object]] = []
+        monkeypatch.setattr(
+            workflow_table_utils,
+            "confirm_destructive",
+            lambda _parent, title, text, detail="", *_args, **_kwargs: (
+                confirmations.append({"title": title, "text": text, "detail": detail}) or False
+            ),
+        )
+        (remove_button,) = [
+            button
+            for button in view.findChildren(QPushButton)
+            if button.text() == "Remove selected"
+        ]
+
+        # source_02 displays ready on relaxed_b, but owns 2 submitted jobs (host + relaxed_a).
+        select_table_rows(view._table, [0])
+        click_button(remove_button)
+        assert confirmations[-1]["detail"] == "2 submitted jobs will be removed."
+
+        # source_03 displays ready on relaxed_b, but owns 1 running job on host.
+        select_table_rows(view._table, [1])
+        click_button(remove_button)
+        assert confirmations[-1]["detail"] == "1 job is queued or running and will be cancelled."
+    finally:
+        window.close()
+
+
+def test_switching_uep_source_structure_updates_dashboard_resubmit_button(
+    qapp, main_window, tmp_path: Path
+) -> None:
+    from PySide6.QtWidgets import QPushButton
+
+    doc, host, relaxed_a, _relaxed_b, _host_completed, _host_running, relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+
+        def _resubmit_button_enabled(job_id) -> bool:
+            dashboard = window._job_dashboard
+            table = dashboard.table
+            for row in range(table.rowCount()):
+                if dashboard.row_job_id(table.item(row, 0)) != job_id:
+                    continue
+                cell = table.cellWidget(row, dashboard.ACTION_COLUMN)
+                assert cell is not None
+                (button,) = [
+                    btn for btn in cell.findChildren(QPushButton) if btn.text() == "Resubmit…"
+                ]
+                return button.isEnabled()
+            raise AssertionError(f"Job {job_id} not found in dashboard")
+
+        # Started on relaxed_a: relaxed_failed is resubmittable.
+        assert _resubmit_button_enabled(relaxed_failed.id) is True
+
+        # Switch to host: Dashboard redraws and disables Resubmit… for relaxed_failed.
+        _choose_source_structure(window, host, qapp)
+        assert _resubmit_button_enabled(relaxed_failed.id) is False
+
+        # Switch back to relaxed_a: Resubmit… becomes enabled again.
+        _choose_source_structure(window, relaxed_a, qapp)
+        assert _resubmit_button_enabled(relaxed_failed.id) is True
+    finally:
+        window.close()
+
+
+def test_reopening_stale_active_uep_definition_or_removed_source_resolves_cleanly(
+    qapp, main_window, tmp_path: Path
+) -> None:
+    from uuid import uuid4
+
+    from mufinder.app.main_window import MainWindow
+
+    doc, host, _relaxed_a, relaxed_b, _host_completed, _host_running, _relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    host_def = next(
+        definition
+        for definition in doc.calculations.values()
+        if definition.input_structure_ids == [host.id]
+    )
+    service = ProjectService()
+    # Case A: stale active_uep_definition_id points at host while selected source is relaxed_b.
+    doc.ui_state["active_uep_definition_id"] = str(host_def.id)
+    doc.ui_state["uep_form"]["selected_source_structure_id"] = str(relaxed_b.id)
+    service.save_project(doc)
+
+    reopened = MainWindow()
+    try:
+        assert main_window.open_project(doc.project_root)
+        assert main_window.show_page("uep")
+        qapp.processEvents()
+        assert main_window._uep_view.selected_source_structure_id() == str(relaxed_b.id)
+        assert _uep_row_statuses(main_window._uep_view) == ["ready", "ready"]
+
+        # Case B: selected source structure was removed while active key names relaxed_a.
+        relaxed_def = next(
+            definition
+            for definition in doc.calculations.values()
+            if definition.input_structure_ids != [host.id]
+        )
+        doc.ui_state["active_uep_definition_id"] = str(relaxed_def.id)
+        doc.ui_state["uep_form"]["selected_source_structure_id"] = str(uuid4())
+        service.save_project(doc)
+
+        assert reopened.open_project(doc.project_root)
+        assert reopened.show_page("uep")
+        qapp.processEvents()
+        assert reopened._uep_view.selected_source_structure_id() == str(host.id)
+        assert _uep_row_statuses(reopened._uep_view) == ["completed", "running"]
+    finally:
+        reopened.close()
+        main_window.close()
+
+
+def test_renaming_uep_row_from_unconfigured_structure_rekeys_all_source_definitions(
+    qapp, main_window, tmp_path: Path
+) -> None:
+    doc, host, relaxed_a, relaxed_b, host_completed, _host_running, relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        # Switch to relaxed_b where source_02 is ready/editable, and rename it.
+        _choose_source_structure(window, relaxed_b, qapp)
+        item = view._table.item(0, view._LABEL_COLUMN)
+        assert item is not None
+        item.setText("source_renamed")
+        qapp.processEvents()
+
+        # Both host and relaxed_a definitions moved their bindings to source_renamed.
+        _choose_source_structure(window, host, qapp)
+        assert _uep_row_statuses(view) == ["completed", "running"]
+        assert window._uep_controller.jobs_for_keys(["source_renamed"]) == [
+            window._document.jobs[host_completed.id]
+        ]
+
+        _choose_source_structure(window, relaxed_a, qapp)
+        assert _uep_row_statuses(view) == ["failed", "ready"]
+        assert window._uep_controller.jobs_for_keys(["source_renamed"]) == [
+            window._document.jobs[relaxed_failed.id]
+        ]
+    finally:
+        window.close()

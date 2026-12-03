@@ -321,13 +321,17 @@ def confirm_row_removal(
     cancelling_count: int = 0,
     kept_by_name_count: int = 0,
     kept_for_another_sweep_count: int = 0,
+    count_settled_as_jobs: bool = False,
 ) -> bool:
     """Confirm removing ``count`` rows from a workflow table.
 
     ``submitted_count`` is how many of them already have a job behind them, and
     ``cancelling_count`` how many of those jobs are still queued or running and
     will be cancelled by the removal; both are reported so the prompt says what
-    is at stake rather than just how many rows. ``kept_by_name_count`` is how
+    is at stake rather than just how many rows. When ``count_settled_as_jobs``
+    is true (a row may hold jobs on other source structures that the current
+    table does not show), the non-cancelling jobs are reported as submitted
+    jobs rather than rows. ``kept_by_name_count`` is how
     many distinct jobs the rows found by name alone, which the removal leaves
     in the project (a convergence sweep written before job mappings), and
     ``kept_for_another_sweep_count`` how many distinct jobs another listed
@@ -342,9 +346,12 @@ def confirm_row_removal(
         details.append(cancelled_jobs_text(cancelling_count))
     settled = submitted_count - cancelling_count
     if settled > 0:
-        details.append(
-            f"{plural(settled, *noun)} already {'has' if settled == 1 else 'have'} a submitted job."
-        )
+        if count_settled_as_jobs:
+            details.append(f"{plural(settled, 'submitted job')} will be removed.")
+        else:
+            details.append(
+                f"{plural(settled, *noun)} already {'has' if settled == 1 else 'have'} a submitted job."
+            )
     if kept := kept_jobs_text(
         by_name_count=kept_by_name_count,
         for_another_sweep_count=kept_for_another_sweep_count,
@@ -1746,10 +1753,22 @@ class SupercellColumn:
         )
         return combo
 
-    def populate_combo(self, combo: QComboBox, row_id: int) -> None:
-        """Rebuild ``combo``'s entries and select the row's stored matrix, without signals."""
+    def populate_combo(
+        self,
+        combo: QComboBox,
+        row_id: int,
+        *,
+        matrix_override: SupercellMatrix | None = None,
+        use_override: bool = False,
+    ) -> None:
+        """Rebuild ``combo``'s entries and select the row's stored matrix, without signals.
 
-        current = self.matrices.get(row_id)
+        When ``use_override`` is true, ``matrix_override`` (including ``None`` for
+        the unit cell) is shown instead of ``self.matrices[row_id]`` without
+        mutating the stored draft matrix.
+        """
+
+        current = matrix_override if use_override else self.matrices.get(row_id)
         previous = combo.blockSignals(True)
         combo.clear()
         combo.addItem("Unit cell", ("matrix", None))

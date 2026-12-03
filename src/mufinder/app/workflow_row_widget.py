@@ -154,6 +154,9 @@ class RowRemover(Protocol):
     def cancelled_job_count(self, keys: Sequence[object]) -> int:
         """Return how many queued or running jobs removing the rows of ``keys`` cancels."""
 
+    def submitted_job_count(self, keys: Sequence[object]) -> int:
+        """Return how many submitted jobs removing the rows of ``keys`` deletes."""
+
 
 class LabelledRowRemover(RowRemover, Protocol):
     """A row table's remover, which also knows the row keys its jobs are bound to."""
@@ -188,17 +191,19 @@ def confirm_removal_with_jobs(
     cancelling: int,
     *,
     noun: tuple[str, str] = ("row", "rows"),
+    submitted_jobs: int | None = None,
 ) -> bool:
     """Confirm removing ``count`` rows through a :class:`RowRemover`.
 
     ``statuses`` are the statuses of the rows the removal names (one per
-    key), and ``cancelling`` how many queued or running jobs the remover
-    cancels (``RowRemover.cancelled_job_count``), which a row need not show.
-    The rows whose job has ended count as submitted on top of the jobs
-    being cancelled, and never fewer than the rows showing a job.
+    key), ``cancelling`` is how many queued or running jobs the remover
+    cancels (``RowRemover.cancelled_job_count``), and ``submitted_jobs`` is how
+    many submitted jobs in total the remover deletes across every definition
+    (``RowRemover.submitted_job_count``), including jobs on other source
+    structures that the current table does not display.
     """
 
-    submitted = max(
+    displayed_submitted = max(
         cancelling
         + sum(
             workflow_row_has_submitted_job(status) and status not in ACTIVE_WORKFLOW_ROW_STATUSES
@@ -206,8 +211,22 @@ def confirm_removal_with_jobs(
         ),
         sum(workflow_row_has_submitted_job(status) for status in statuses),
     )
+    if submitted_jobs is None:
+        return confirm_row_removal(
+            parent,
+            count,
+            noun=noun,
+            submitted_count=displayed_submitted,
+            cancelling_count=cancelling,
+        )
+    total_submitted = max(displayed_submitted, submitted_jobs, cancelling)
     return confirm_row_removal(
-        parent, count, noun=noun, submitted_count=submitted, cancelling_count=cancelling
+        parent,
+        count,
+        noun=noun,
+        submitted_count=total_submitted,
+        cancelling_count=cancelling,
+        count_settled_as_jobs=submitted_jobs > displayed_submitted,
     )
 
 
@@ -984,6 +1003,23 @@ class RowTableWidget(QWidget):
         if item is not None:
             item.setForeground(status_brush(status))
 
+    def _display_supercell_matrix(self, row_id: int) -> tuple[bool, SupercellMatrix | None]:
+        """Return ``(use_override, matrix)`` for ``row_id``'s supercell combo."""
+
+        del row_id
+        return False, None
+
+    def _added_advanced_for_row(self, row_id: int) -> set[str]:
+        """Return the advanced parameter names shown for ``row_id``."""
+
+        return set(self._row_added_advanced.get(row_id, set()))
+
+    def _row_uses_recorded_settings(self, row_id: int) -> bool:
+        """Return whether ``row_id`` shows recorded ran-with settings instead of its draft."""
+
+        del row_id
+        return False
+
     def _refresh_row(self, row: int, *, table: QTableWidget | None = None) -> None:
         target = table or self._table
         row_id = self._row_id_at(row, table=target)
@@ -991,7 +1027,13 @@ class RowTableWidget(QWidget):
             return
         supercell_combo = target.cellWidget(row, self._SUPERCELL_COLUMN)
         if isinstance(supercell_combo, QComboBox):
-            self._supercells.populate_combo(supercell_combo, row_id)
+            use_override, matrix_override = self._display_supercell_matrix(row_id)
+            self._supercells.populate_combo(
+                supercell_combo,
+                row_id,
+                matrix_override=matrix_override,
+                use_override=use_override,
+            )
 
         runtime = self._runtime_state_at(row, table=target)
         status = self._runtime_status(runtime)
@@ -1359,11 +1401,13 @@ class RowTableWidget(QWidget):
         # The row remover cancels the rows' queued or running jobs, and
         # counts them, since a row need not show its job.
         rows_by_key = self._first_row_per_key(row_ids)
+        keys = list(rows_by_key)
         return confirm_removal_with_jobs(
             self,
             len(row_ids),
             [self._row_status_for_id(row_id) for row_id in rows_by_key.values()],
-            self._row_remover.cancelled_job_count(list(rows_by_key)),
+            self._row_remover.cancelled_job_count(keys),
+            submitted_jobs=self._row_remover.submitted_job_count(keys),
         )
 
     def _removal_consequence(self, row_ids: Sequence[int]) -> str:
@@ -1561,10 +1605,14 @@ class RowTableWidget(QWidget):
             self._effective_params_for_row(row_id) for row_id in row_ids
         )
         common.update(self._pinned_params())
-        if any(self._row_is_read_only(row_id) for row_id in row_ids):
-            # No pre-fill for a read-only row: the suggested spacing comes from
-            # the project reference, not from what the row's run used, and the
-            # read-only dialog reports only what the run did use.
+        if any(
+            self._row_is_read_only(row_id) or self._row_uses_recorded_settings(row_id)
+            for row_id in row_ids
+        ):
+            # No pre-fill for a read-only row or one displaying recorded
+            # ran-with settings: the suggested spacing comes from the project
+            # reference, not from what the row's run used, and the read-only
+            # dialog reports only what the run did use.
             return common
         # Configure-dialog seeding only: pre-fill the inactive half of the
         # kpoint_mp_grid / kpoint_mp_spacing pair so the editor for whichever
@@ -1612,9 +1660,7 @@ class RowTableWidget(QWidget):
                 subject=self._DIALOG_SUBJECT,
                 values=self._common_params_for_rows(row_ids),
                 row_values={row_id: self._effective_params_for_row(row_id) for row_id in row_ids},
-                row_advanced={
-                    row_id: self._row_added_advanced.get(row_id, set()) for row_id in row_ids
-                },
+                row_advanced={row_id: self._added_advanced_for_row(row_id) for row_id in row_ids},
                 sanitize=lambda values: sanitize_parameter_mapping(values, self._specs_by_name),
                 locked_values=self._dialog_locked_values(row_ids),
                 read_only=self._row_parameters_locked(row_ids),

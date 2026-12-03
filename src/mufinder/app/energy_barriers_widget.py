@@ -1150,6 +1150,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             [self._source_row_status(row) for row in selected_rows],
             remover.cancelled_job_count(keys),
             noun=("path", "paths"),
+            submitted_jobs=remover.submitted_job_count(keys),
         ):
             return
         remover.remove_keys(keys)

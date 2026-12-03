@@ -446,13 +446,16 @@ class WorkflowJobController:
         reserved = self.reserved_names(output_root)
         # A job no row binds (a removed row's job kept since) finds its folder by name.
         kept = self._context.job_file_cleanup.unbound_job_names(spec.workflow_stage)
+        together = self._row_job_ids(
+            {str(key)}, definitions=self.folder_sharing_definitions(definition)
+        )
+        claimed = self._context.job_file_cleanup.claimed_folder_names(
+            output_root, together=together
+        )
+        blocked = reserved | kept | claimed
         name = spec.name if seed is None else seed
-        if seed is None and (
-            name in reserved
-            or name in kept
-            or self._folder_taken(output_root / name, self._row_job_ids({str(key)}))
-        ):
-            name = free_job_seed(spec.name, output_root, reserved | kept)
+        if seed is None and (name in blocked or self._folder_taken(output_root / name, together)):
+            name = free_job_seed(spec.name, output_root, blocked)
         job = self._context.project_service.new_job(
             label=name if label is None else label,
             workflow_stage=spec.workflow_stage,
@@ -918,6 +921,21 @@ class WorkflowJobController:
             document, definition, key, mapping_name=mapping_name, calc_type=calc_type
         )
 
+    def folder_sharing_definitions(
+        self, definition: CalculationDefinition | None
+    ) -> list[CalculationDefinition] | None:
+        """Return the definitions whose row jobs may share a folder with ``definition``.
+
+        ``None`` (the default) falls back to :meth:`jobs_for_removed_rows`.
+        Workflows whose definitions span independent contexts (such as UEP
+        source structures) narrow this to definitions in the same context so
+        folder sharing stays isolated while row removal still spans every
+        definition.
+        """
+
+        del definition
+        return None
+
     def folder_sharers(self, job: Job) -> set[UUID]:
         """Return the jobs that may use ``job``'s folder without it being another job's.
 
@@ -925,32 +943,63 @@ class WorkflowJobController:
         in the same folder), and its :meth:`directory_companions`.
         """
 
-        keys = {
-            str(key)
-            for definition in self.definitions()
-            if isinstance(mapping := definition.parameters.get(self.mapping_name, {}), dict)
-            for key, value in mapping.items()
-            if str(value) == str(job.id)
-        }
+        keys: set[str] = set()
+        owning: list[CalculationDefinition] = []
+        for definition in self.definitions():
+            mapping = definition.parameters.get(self.mapping_name, {})
+            if not isinstance(mapping, dict):
+                continue
+            matched = [str(key) for key, value in mapping.items() if str(value) == str(job.id)]
+            if matched:
+                keys.update(matched)
+                owning.append(definition)
         if (planned := self._planned.get(job.id)) is not None:
             # A planned job is in no mapping yet: its row is known from the plan.
             keys.add(planned.key)
+            if planned.definition is not None:
+                owning.append(planned.definition)
+        scoped: list[CalculationDefinition] | None = None
+        if owning:
+            by_id: dict[UUID, CalculationDefinition] = {}
+            narrowed = False
+            for definition in owning:
+                candidates = self.folder_sharing_definitions(definition)
+                if candidates is None:
+                    continue
+                narrowed = True
+                for candidate in candidates:
+                    by_id[candidate.id] = candidate
+            if narrowed:
+                scoped = list(by_id.values())
         return {
             job.id,
-            *self._row_job_ids(keys),
+            *self._row_job_ids(keys, definitions=scoped),
             *(companion.id for companion in self.directory_companions(job)),
         }
 
-    def _row_job_ids(self, keys: Collection[str]) -> set[UUID]:
-        """Return the native jobs any definition binds to the rows ``keys`` name.
+    def _row_job_ids(
+        self,
+        keys: Collection[str],
+        *,
+        definitions: Iterable[CalculationDefinition] | None = None,
+    ) -> set[UUID]:
+        """Return the native jobs bound to the rows ``keys`` name.
 
-        A job still running counts as another job, since a second run in its folder would
-        overwrite it, and so does an import.
+        When ``definitions`` is ``None`` reads :meth:`jobs_for_removed_rows`;
+        otherwise reads only those definitions through
+        :meth:`_jobs_in_definitions`. A job still running counts as another
+        job, since a second run in its folder would overwrite it, and so does
+        an import.
         """
 
+        jobs = (
+            self.jobs_for_removed_rows(keys)
+            if definitions is None
+            else self._jobs_in_definitions(keys, definitions)
+        )
         return {
             job.id
-            for job in self.jobs_for_removed_rows(keys)
+            for job in jobs
             if IMPORTED_JOB_TAG not in (job.tags or ()) and job.status != JobStatus.ACTIVE
         }
 
@@ -1016,23 +1065,22 @@ class WorkflowJobController:
 
         return self.definitions()
 
-    def jobs_for_removed_rows(self, labels: Collection[str]) -> list[Job]:
-        """Return the jobs the rows ``labels`` name are bound to, in every row definition.
+    def _jobs_in_definitions(
+        self, labels: Collection[str], definitions: Iterable[CalculationDefinition]
+    ) -> list[Job]:
+        """Return the jobs ``labels`` bind in ``definitions``, in order, once per job.
 
-        Walks each of :meth:`row_definitions`' :attr:`mapping_name` mappings for
-        the keys :meth:`row_key_matcher` picks whose binding fits
-        (:meth:`binding_fits`), in definition and mapping order, once per job.
-        These are the jobs whose files and records a row removal cleans up, and
-        the jobs that may share a row's folder.
+        Walks each definition's :attr:`mapping_name` mapping for the keys
+        :meth:`row_key_matcher` picks whose binding fits (:meth:`binding_fits`).
         """
 
         document = self._context.document()
-        if document is None:
+        if document is None or not labels:
             return []
         matchers = [(label, self.row_key_matcher({label})) for label in labels]
         jobs: list[Job] = []
         seen: set[UUID] = set()
-        for definition in self.row_definitions():
+        for definition in definitions:
             mapping = definition.parameters.get(self.mapping_name, {})
             if not isinstance(mapping, dict):
                 continue
@@ -1052,6 +1100,18 @@ class WorkflowJobController:
                 jobs.append(job)
                 seen.add(job.id)
         return jobs
+
+    def jobs_for_removed_rows(self, labels: Collection[str]) -> list[Job]:
+        """Return the jobs the rows ``labels`` name are bound to, in every row definition.
+
+        Walks each of :meth:`row_definitions`' :attr:`mapping_name` mappings for
+        the keys :meth:`row_key_matcher` picks whose binding fits
+        (:meth:`binding_fits`), in definition and mapping order, once per job.
+        These are the jobs whose files and records a row removal cleans up, and
+        the jobs that may share a row's folder.
+        """
+
+        return self._jobs_in_definitions(labels, self.row_definitions())
 
     def remove_labels_from_definition(
         self, definition: CalculationDefinition, labels: Collection[str]
@@ -1108,6 +1168,20 @@ class WorkflowJobController:
 
         return sum(
             job.status == JobStatus.ACTIVE for item in self.removal_items(keys) for job in item.jobs
+        )
+
+    def submitted_job_count(self, keys: Sequence[object]) -> int:
+        """Return how many submitted jobs removing the rows of ``keys`` removes.
+
+        Counts every non-``DEFINED`` job in :meth:`removal_items`, each once,
+        whether or not the table currently displays it (for example UEP jobs on
+        other source structures).
+        """
+
+        return sum(
+            job.status != JobStatus.DEFINED
+            for item in self.removal_items(keys)
+            for job in item.jobs
         )
 
     def row_removal_items(

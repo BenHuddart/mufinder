@@ -332,11 +332,13 @@ class StubRowRemover:
         self,
         remove=lambda _keys: None,
         cancelling=lambda _keys: 0,
+        submitted=None,
         bound=frozenset(),
         takes=None,
     ) -> None:
         self.remove = remove
         self.cancelling = cancelling
+        self.submitted = submitted
         self.bound = set(bound)
         self.takes = takes
         self.alongside: list[int] = []
@@ -393,6 +395,11 @@ class StubRowRemover:
         self.remove(keys)
 
     def cancelled_job_count(self, keys) -> int:
+        return self.cancelling(keys)
+
+    def submitted_job_count(self, keys) -> int:
+        if self.submitted is not None:
+            return self.submitted(keys)
         return self.cancelling(keys)
 
 

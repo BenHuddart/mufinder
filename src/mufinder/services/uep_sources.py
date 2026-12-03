@@ -15,8 +15,8 @@ from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Structure
 from mufinder.services.project_document import (
     ProjectDocument,
+    active_definition,
     active_host_structure,
-    definitions_for_stage,
 )
 
 _FORM_KEY = "uep_form"
@@ -113,31 +113,16 @@ def uep_definition_for_structure(
 ) -> CalculationDefinition | None:
     """Return the active UEP definition for ``structure_id``, or ``None``.
 
-    When ``active_key`` names a ``ui_state`` entry holding the id of a UEP
-    definition whose ``input_structure_ids`` is ``[structure_id]``, that
-    definition wins. Otherwise the newest UEP definition for ``structure_id``
-    is returned, or ``None`` when none exists for that structure yet.
+    Delegates to :func:`~mufinder.services.project_document.active_definition`
+    filtered to ``input_structure_ids == [structure_id]``.
     """
 
-    if active_key is not None:
-        raw_definition_id = document.ui_state.get(active_key)
-        if isinstance(raw_definition_id, str):
-            try:
-                definition_id = UUID(raw_definition_id)
-            except ValueError:
-                definition_id = None
-            definition = document.calculations.get(definition_id) if definition_id else None
-            if (
-                definition is not None
-                and definition.workflow_stage == WorkflowStage.UEP
-                and definition.input_structure_ids == [structure_id]
-            ):
-                return definition
-
-    for definition in definitions_for_stage(document, WorkflowStage.UEP):
-        if definition.input_structure_ids == [structure_id]:
-            return definition
-    return None
+    return active_definition(
+        document,
+        WorkflowStage.UEP,
+        active_key=active_key,
+        input_structure_id=structure_id,
+    )
 
 
 __all__ = [
