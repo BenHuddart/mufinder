@@ -319,7 +319,7 @@ class ComparisonTableWidget(QWidget):
         toggle.setObjectName("sectionToggleButton")
         toggle.setCheckable(True)
         toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        toggle.setText("DFT Parameter Differences")
+        toggle.setText("DFT parameter differences")
         toggle.toggled.connect(self._set_parameter_diff_visibility)
 
         layout.addWidget(toggle)
@@ -356,7 +356,7 @@ class ComparisonTableWidget(QWidget):
 
     def _export_csv(self) -> None:
         path = ask_save_path(
-            self, "Export Comparison CSV", f"{self._table.label or 'comparison'}.csv", (CSV_FORMAT,)
+            self, "Export comparison CSV", f"{self._table.label or 'comparison'}.csv", (CSV_FORMAT,)
         )
         if path is None:
             return

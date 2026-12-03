@@ -22,7 +22,7 @@ def _view_action(window: MainWindow) -> QAction:
     for menu in window.menuBar().findChildren(QMenu):
         if shown_text(menu.title()) == "View":
             for action in menu.actions():
-                if shown_text(action.text()) == "Project Navigator":
+                if shown_text(action.text()) == "Project navigator":
                     return action
     raise AssertionError("No View > Project Navigator")
 
@@ -91,7 +91,7 @@ def test_ctrl_b_is_bound_to_no_other_action(main_window: MainWindow) -> None:
         if ctrl_b in action.shortcuts()
     ]
 
-    assert bound == ["Project Navigator"]
+    assert bound == ["Project navigator"]
 
 
 def test_without_a_project_the_action_is_disabled_and_the_navigator_hidden(

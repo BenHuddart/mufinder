@@ -382,7 +382,7 @@ def test_run_buttons_run_all_rows_when_nothing_is_selected(qapp) -> None:
     widget.submit_local_requested.connect(local.append)
     widget.submit_cluster_requested.connect(cluster.append)
 
-    assert widget._submit_local_button.text() == "Run All Locally"
+    assert widget._submit_local_button.text() == "Run all locally"
     assert widget._submit_local_button.isEnabled()
     widget._submit_local_button.click()
     widget._submit_cluster_button.click()
@@ -390,7 +390,7 @@ def test_run_buttons_run_all_rows_when_nothing_is_selected(qapp) -> None:
     assert cluster == [["site-0", "site-1"]]
 
     widget._sources_table.selectRow(1)
-    assert widget._submit_local_button.text() == "Run Selected Locally"
+    assert widget._submit_local_button.text() == "Run selected locally"
     widget._submit_local_button.click()
     assert local[-1] == ["site-1"]
 
@@ -453,7 +453,7 @@ def test_an_ended_row_menu_runs_and_configures_without_reset(
     menu = open_row_menu(widget._sources_table, row=0)
 
     assert_offers_no_reset(menu)
-    trigger(menu, "Run Local")
+    trigger(menu, "Run local")
     trigger(menu, "Configure…")
     assert submitted == [["site-0"]]
     assert configured == [["site-0"]]
@@ -475,15 +475,15 @@ def test_row_menu_offers_the_shared_core_without_reset_or_remove(
 
     texts = [action.text for action in menu.actions]
     assert [text.split(" (")[0] for text in texts] == [
-        "Run Local",
-        "Run on Cluster",
+        "Run local",
+        "Run on cluster",
         "Cancel",
-        "Inspect Failure",
+        "Inspect failure",
         "Configure…",
-        "Open Containing Folder",
-        "Export Inputs/Outputs…",
+        "Open containing folder",
+        "Export inputs/outputs…",
     ]
-    assert "Run Local (2 of 3)" in texts
+    assert "Run local (2 of 3)" in texts
     menu.action("Cancel (1 of 3)").triggered.emit()
     assert cancelled == [["site-1"]]
     menu.action("Configure…").triggered.emit()
@@ -516,7 +516,7 @@ def test_open_analysis_acts_on_the_one_selected_row_with_a_result(qapp) -> None:
     opened: list[str] = []
     widget.analysis_requested.connect(opened.append)
     button = widget._open_analysis_button
-    assert button.text() == "Open Analysis"
+    assert button.text() == "Open analysis"
     assert button.isEnabled() is False
 
     widget._sources_table.selectRow(1)

@@ -65,7 +65,7 @@ class MagneticFieldDistributionDialog(QDialog):
         self._provenance = provenance
         self._series_error: str | None = None
         label = self._title_label()
-        self.setWindowTitle(f"Field Distribution - {label}")
+        self.setWindowTitle(f"Field distribution - {label}")
         self.resize(760, 520)
 
         palette = current_palette()
@@ -77,7 +77,7 @@ class MagneticFieldDistributionDialog(QDialog):
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
         self._export_button = buttons.addButton(
-            "Export Data…", QDialogButtonBox.ButtonRole.ActionRole
+            "Export data…", QDialogButtonBox.ButtonRole.ActionRole
         )
         self._export_button.clicked.connect(self._export_data)
         buttons.rejected.connect(self.reject)
@@ -197,7 +197,7 @@ class MagneticFieldDistributionDialog(QDialog):
 
     def _export_data(self) -> None:
         path = ask_save_path(
-            self, "Export Field Distribution", "field_distribution.dat", DATA_TEXT_FORMATS
+            self, "Export field distribution", "field_distribution.dat", DATA_TEXT_FORMATS
         )
         if path is None:
             return

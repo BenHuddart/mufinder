@@ -44,7 +44,7 @@ class NewProjectDialog(QDialog):
 
     def __init__(self, start_location: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("New Project")
+        self.setWindowTitle("New project")
         self.setMinimumWidth(_MINIMUM_WIDTH)
 
         self._name_edit = QLineEdit(self)

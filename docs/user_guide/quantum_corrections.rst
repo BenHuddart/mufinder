@@ -48,7 +48,7 @@ Quantum Corrections needs:
   (roughly three displacements per atom with finite displacement), so the page
   lists the distinct sites pinned to the ``Muon Sites`` summary by default:
   cluster the relaxed sites under ``Muon Sites > Analysis``
-  (:doc:`/user_guide/structural_relaxation_analysis`) and choose ``Pin to Summary``. Each
+  (:doc:`/user_guide/structural_relaxation_analysis`) and choose ``Pin to summary``. Each
   pinned site is one row, its cluster's representative relaxation. Tick
   ``Show every relaxed site`` to list every eligible relaxed site instead,
   including relaxed copies of the same site.
@@ -76,9 +76,9 @@ The page shows the flow as three numbered steps above one table of sites.
      ``Farms`` if you want task farming; sites with different farm counts keep
      theirs unless you change it. The settings stay editable until the site's job
      is submitted.
-   - ``Run Selected Locally`` and ``Run Selected on Cluster`` submit the selected
-     sites. With nothing selected the buttons read ``Run All Locally`` /
-     ``Run All on Cluster`` and submit every ready site. The row's ``Status``
+   - ``Run selected locally`` and ``Run selected on cluster`` submit the selected
+     sites. With nothing selected the buttons read ``Run all locally`` /
+     ``Run all on cluster`` and submit every ready site. The row's ``Status``
      then follows the job through the queue. Any execution target will do: the
      job needs no files from an earlier run.
 
@@ -96,7 +96,7 @@ The page shows the flow as three numbered steps above one table of sites.
       The pinned site of :doc:`/user_guide/examples/alpha_n2` with its completed
       phonon job.
 
-   Select a site and click ``Open Analysis`` to inspect its modes and atom-pair
+   Select a site and click ``Open analysis`` to inspect its modes and atom-pair
    coupling (see `Phonon analysis window`_). ``Next: Energy Barriers →`` appears
    once a result exists: compare a site's ZPE with the barriers around it there.
 
@@ -146,7 +146,7 @@ tolerance. ``Configure…`` opens with the row's current parameters:
   one of its parameters with ``Configure…`` first.
 
 A row is ``edited`` when a parameter it stores is written differently from the
-inputs its job ran with, or the run had a parameter from ``Add Parameter`` that
+inputs its job ran with, or the run had a parameter from ``Add parameter`` that
 the row no longer writes. A default that changed since, a keyword an older
 version wrote by itself, or a source relaxation whose files are gone, does not
 make a row ``edited``. When the ``.cell`` or ``.param`` of a completed job is
@@ -181,7 +181,7 @@ again or removed); re-pin the analysis to refresh them.
 Every site has one row. A site without a result shows ``–`` in the result columns.
 A completed result with no eligible site, for example because the relaxation was
 started again or removed, keeps a read-only row after the sites, labelled ``(no eligible
-site)``, with its ``ZPE``, widths and ``w1``. ``Open Analysis`` still opens it. It has
+site)``, with its ``ZPE``, widths and ``w1``. ``Open analysis`` still opens it. It has
 no energy to rank, so it takes no part in ``dE + ZPE``, and no job action reaches it.
 
 ``Site``
@@ -254,12 +254,12 @@ and a row for what the table has no column for:
   therefore a guide to choosing ``Farms``;
 - the source job, the muon relaxation the row was built from;
 - the frequencies of the three muon modes in ascending order. Every Gamma-point
-  mode is listed in the analysis window's ``Phonon Modes`` tab.
+  mode is listed in the analysis window's ``Phonon modes`` tab.
 
 Right-click selected rows to run, cancel, inspect a failure, or configure them;
 a row whose job failed, stopped or was cancelled runs again from the same menu
 or step 2's run buttons. There is no ``Remove``: rows are
-derived from completed relaxations. ``Open Analysis`` in step 3 acts on one
+derived from completed relaxations. ``Open analysis`` in step 3 acts on one
 selected row with a result.
 
 Ranking sites with zero-point energy
@@ -295,7 +295,7 @@ rows ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy Tolerance``, and
 The ``Task`` row is shown locked at ``PHONON``. There is no phonon-method
 choice: every row runs finite displacement (see `CASTEP phonon methods`_).
 Further CASTEP parameters supported for this workflow (for example
-``NONSCF_EIGENVALUE_TOL``) can be added with ``Add Parameter``, which lists
+``NONSCF_EIGENVALUE_TOL``) can be added with ``Add parameter``, which lists
 them by group and searches their names, CASTEP keywords, descriptions and
 groups; ``PHONON_METHOD`` and ``NUM_FARMS`` are not among them.
 
@@ -499,12 +499,12 @@ Each completed phonon job adds a ``Zero-point energy calculated`` entry to the
 Phonon analysis window
 ----------------------
 
-``Open Analysis`` opens a window for the selected site's completed phonon job,
+``Open analysis`` opens a window for the selected site's completed phonon job,
 titled with the site and charge state, such as ``8g · site 1, positive muon``. It
 reparses the stored ``.phonon`` file, so the analysis is tied to the archived
 CASTEP output rather than to table state. If CASTEP used the wrong muon mass, a
-warning banner appears above the tabs. The window has two tabs, ``Phonon Modes``
-and ``Muon Coupling``; it opens on ``Phonon Modes`` and computes ``Muon Coupling``
+warning banner appears above the tabs. The window has two tabs, ``Phonon modes``
+and ``Muon coupling``; it opens on ``Phonon modes`` and computes ``Muon coupling``
 the first time it is shown. Each muon mode's width ``Δx`` is in the page's
 ``Widths (Å)`` column.
 
@@ -515,10 +515,10 @@ the first time it is shown. Each muon mode's width ``Δx`` is in the page's
          3301.1 cm-1 with their participation highlighted, beside the
          supercell with the muon's mode vector.
 
-   The ``Phonon Modes`` tab for the α-N₂ site of :doc:`/user_guide/examples/alpha_n2`,
+   The ``Phonon modes`` tab for the α-N₂ site of :doc:`/user_guide/examples/alpha_n2`,
    with the longitudinal muon mode selected.
 
-``Phonon Modes``
+``Phonon modes``
    Opens with one line, ``Muon ZPE along the principal axes of its well``: the
    muon's zero-point energy along each of the three principal axes of its well, in
    meV, lowest first, each with its axis in the host crystal's axes as Energy
@@ -545,7 +545,7 @@ the first time it is shown. Each muon mode's width ``Δx`` is in the page's
    equilibrium phase; ``Show vectors`` (off by default) overlays the
    full-amplitude mode vectors as fixed reference arrows.
 
-``Muon Coupling``
+``Muon coupling``
    Lists the atoms nearest the muon, closest first: each atom's one-based CASTEP
    index, species, distance from the muon in Å (to the nearest periodic image)
    and ``|c|``. Atoms within 0.001 Å of each other in distance go in index order.
@@ -588,7 +588,7 @@ the first time it is shown. Each muon mode's width ``Δx`` is in the page's
 
       The nearest atoms of the α-N₂ site's muon, with the nearest selected.
 
-The ``?`` button in the ``Muon Coupling`` tab shows the equations used.
+The ``?`` button in the ``Muon coupling`` tab shows the equations used.
 
 Scope and limitations
 ---------------------

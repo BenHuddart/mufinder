@@ -2103,7 +2103,7 @@ class AtomicStructureViewer(QWidget):
         for button in (self._view_x_button, self._view_y_button, self._view_z_button):
             button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             button.setFixedWidth(_compact_text_button_width(button))
-        self._reset_view_button = QPushButton("Reset View")
+        self._reset_view_button = QPushButton("Reset view")
         self._reset_view_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._reset_view_button.setMinimumWidth(self._reset_view_button.sizeHint().width() + 8)
         self._reset_view_button.setToolTip("Reset orientation and zoom to defaults.")

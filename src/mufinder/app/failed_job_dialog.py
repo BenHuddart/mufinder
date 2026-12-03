@@ -38,7 +38,7 @@ JOB_LINES_PER_CAUSE = 8
 LOG_EXCERPT_TEXT = "Log excerpt"
 RESUBMIT_TEXT = "Resubmit…"
 CONTINUE_RELAXATION_TEXT = "Continue relaxation…"
-OPEN_FOLDER_TEXT = "Open Folder"
+OPEN_FOLDER_TEXT = "Open folder"
 
 
 class FailedJobAction(StrEnum):

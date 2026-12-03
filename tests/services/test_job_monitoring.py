@@ -286,7 +286,7 @@ def test_an_unsent_cancel_needs_a_folder_to_check() -> None:
 def test_unretrieved_note_points_to_check_now_and_refresh_queue() -> None:
     note = unretrieved_output_note([_orphaned("a")])
 
-    assert note.endswith("use Check now or Refresh Queue first to keep the result.")
+    assert note.endswith("use Check now or Refresh queue first to keep the result.")
 
 
 def test_unretrieved_note_names_the_action_it_warns_about() -> None:

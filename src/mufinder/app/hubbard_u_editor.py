@@ -191,9 +191,9 @@ class HubbardUDialog(QDialog):
         root.addWidget(self._table, 1)
 
         controls = QHBoxLayout()
-        self._add_button = QPushButton("Add Row", self)
-        self._duplicate_button = QPushButton("Duplicate Selected", self)
-        self._remove_button = QPushButton("Remove Selected", self)
+        self._add_button = QPushButton("Add row", self)
+        self._duplicate_button = QPushButton("Duplicate selected", self)
+        self._remove_button = QPushButton("Remove selected", self)
         self._add_button.clicked.connect(self._add_blank_row)
         self._duplicate_button.clicked.connect(self._duplicate_selected)
         self._remove_button.clicked.connect(self._remove_selected)

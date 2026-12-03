@@ -84,7 +84,7 @@ class KeywordCatalogGuard(QObject):
             title="CASTEP keyword catalog needed",
             text=text,
             informative_text=f"{details}\n\nIt takes a minute or two to set up.",
-            continue_label="Not Now",
+            continue_label="Not now",
             offer_skip=True,
         )
         if skip_in_future:
@@ -110,7 +110,7 @@ class KeywordCatalogGuard(QObject):
                 "MuFinder may be unable to read the results if CASTEP writes a keyword that its limited "
                 "built-in set does not list. Setting the catalog up first takes a minute or two."
             ),
-            continue_label="Submit Anyway",
+            continue_label="Submit anyway",
             offer_skip=False,
         )
         if choice == CHOICE_SETUP:
@@ -139,7 +139,7 @@ class KeywordCatalogGuard(QObject):
         box.setWindowTitle(title)
         box.setText(text)
         box.setInformativeText(informative_text)
-        setup_button = box.addButton("Open CASTEP Setup…", QMessageBox.ButtonRole.AcceptRole)
+        setup_button = box.addButton("Open CASTEP setup…", QMessageBox.ButtonRole.AcceptRole)
         continue_button = box.addButton(continue_label, QMessageBox.ButtonRole.DestructiveRole)
         skip_box: QCheckBox | None = None
         if offer_skip:

@@ -165,9 +165,9 @@ class ConvergenceExaminerDialog(QDialog):
         self._plotted: dict[str, dict[float, float]] = {}
 
         self.setWindowTitle(
-            "Examine Cutoff Convergence"
+            "Examine cutoff convergence"
             if self._sweep_kind == "cutoff"
-            else "Examine K-Point Convergence"
+            else "Examine K-point convergence"
         )
         self.resize(clamped_size(self, 1080, 900))
 
@@ -204,7 +204,7 @@ class ConvergenceExaminerDialog(QDialog):
         self._stress_threshold.setValue(0.1)
         self._stress_threshold.setEnabled(False)
 
-        self._run_button = QPushButton("Analyse Convergence", self)
+        self._run_button = QPushButton("Analyse convergence", self)
         self._results = QTextEdit(self)
         self._results.setReadOnly(True)
         self._differences = QLabel(self)
@@ -228,9 +228,9 @@ class ConvergenceExaminerDialog(QDialog):
             layout_engine.set(w_pad=0.04, h_pad=0.04, hspace=0.08, wspace=0.04)
 
         self._adopt_button = QPushButton(
-            "Set as Project Default Cutoff"
+            "Set as project default cutoff"
             if self._sweep_kind == "cutoff"
-            else "Set as Project Default K-Point Grid",
+            else "Set as project default k-point grid",
             self,
         )
         self._adopt_button.setEnabled(False)
@@ -893,7 +893,7 @@ class ConvergenceExaminerDialog(QDialog):
                         "Earlier analysis",
                         (
                             "set aside: it used an energy method this version no longer offers",
-                            "click Analyse Convergence to judge the sweep again",
+                            "click Analyse convergence to judge the sweep again",
                         ),
                     ),
                 )
@@ -1018,9 +1018,9 @@ class ConvergenceExaminerDialog(QDialog):
 
         self._adopt_button.setEnabled(False)
         self._adopt_button.setText(
-            "Set as Project Default Cutoff"
+            "Set as project default cutoff"
             if self._sweep_kind == "cutoff"
-            else "Set as Project Default K-Point Grid"
+            else "Set as project default k-point grid"
         )
         self._adopt_button.setToolTip("")
         self._arrange_header()
@@ -1036,8 +1036,8 @@ class ConvergenceExaminerDialog(QDialog):
 
     def _adopt_button_text(self) -> str:
         if self._sweep_kind == "cutoff":
-            return f"Set {self._recommended_value:.8g} eV as Project Default Cutoff"
-        return f"Set {self._recommended_point_text()} as Project Default K-Point Grid"
+            return f"Set {self._recommended_value:.8g} eV as project default cutoff"
+        return f"Set {self._recommended_point_text()} as project default k-point grid"
 
     def _analysis_groups(
         self, analysis: ConvergenceAnalysis, stress_threshold: float | None

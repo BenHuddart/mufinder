@@ -80,7 +80,7 @@ def test_magnetic_field_distribution_dialog_marks_an_older_method(qapp, estimate
 
     dialog = MagneticFieldDistributionDialog(result, estimate=estimate, older_method=True)
 
-    assert dialog.windowTitle() == f"Field Distribution - {title}"
+    assert dialog.windowTitle() == f"Field distribution - {title}"
     assert dialog._figure.axes[0].get_title() == title
     assert f"# Older method: {OLDER_METHOD_RESULTS_NOTE}" in _export_text(dialog).splitlines()
     dialog.close()

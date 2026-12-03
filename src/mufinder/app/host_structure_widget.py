@@ -155,9 +155,9 @@ class HostStructureWidget(QWidget):
         self._viewer.selected_atoms_changed.connect(self._on_viewer_atoms_selected)
         self._syncing_selection = False
 
-        self._load_button = QPushButton("Load Structure…")
+        self._load_button = QPushButton("Load structure…")
         self._load_button.clicked.connect(self.load_requested.emit)
-        self._supercell_button = QPushButton("Supercell Editor…")
+        self._supercell_button = QPushButton("Supercell editor…")
         self._supercell_button.setEnabled(False)
         self._supercell_button.clicked.connect(self._on_supercell_preview_requested)
 

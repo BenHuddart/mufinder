@@ -79,7 +79,7 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._generate_comparison_button = QPushButton("Generate Comparison Table…")
+        self._generate_comparison_button = QPushButton("Generate comparison table…")
         self._build_layout(
             title="Pristine Relaxation",
             subtitle=(

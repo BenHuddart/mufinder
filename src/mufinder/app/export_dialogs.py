@@ -270,7 +270,7 @@ def export_relaxed_structure(
         return None
     path = ask_save_path(
         parent,
-        f"Export Relaxed Structure as {fmt.name}",
+        f"Export relaxed structure as {fmt.name}",
         export.default_stem + fmt.suffix,
         (fmt,),
         directory=export.default_directory,
@@ -367,8 +367,8 @@ def export_job_files_to_folder(parent: QWidget, exports: Sequence[JobFilesExport
 
 #: Resolves a workflow table's selected row keys to their jobs' files.
 JobFilesProvider = Callable[[Sequence[object]], Sequence[JobFilesExport]]
-OPEN_CONTAINING_FOLDER_TEXT = "Open Containing Folder"
-EXPORT_JOB_FILES_TEXT = "Export Inputs/Outputs…"
+OPEN_CONTAINING_FOLDER_TEXT = "Open containing folder"
+EXPORT_JOB_FILES_TEXT = "Export inputs/outputs…"
 #: Tooltip when the selected rows have no job yet.
 NO_JOB_REASON = "This row has no job yet; run it first."
 

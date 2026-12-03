@@ -445,7 +445,7 @@ class _ChargeStatePanel(QFrame):
         )
         export_muon_sites_cif(
             self,
-            "Export Muon Sites CIF",
+            "Export muon sites CIF",
             default_name,
             host_structure,
             muon_sites,

@@ -254,7 +254,7 @@ Barriers and the Job Dashboard. Each entry is a small adapter (where the table
 and its count label are, how rows are added, which tab shows it) and names the
 clauses that do not apply to it, with the reason. ``open_job_table`` opens one
 project for every table, puts rows on the chosen table, runs the rows that are
-to have a job through ``Run Selected Locally`` with a recording runner (so each
+to have a job through ``Run selected locally`` with a recording runner (so each
 job has its input folder on disk and nothing runs) and puts each job in its
 state.
 
@@ -281,7 +281,7 @@ the stored form and definitions, and whether the project has unsaved changes.
 parameter dialog (``PARAMETER_DIALOGS``) from its job table and checks that
 the shared rows come first in their order and are all shown, apart from the
 rows ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records
-for that workflow stage with the reason, that ``+ Add Parameter`` offers no
+for that workflow stage with the reason, that ``+ Add parameter`` offers no
 parameter already shown as a row, that Configure and Inspect titles
 follow one pattern, that the dialog names the rows it applies to, that the
 dialog, made as short as it goes at each of several widths from the
@@ -393,7 +393,7 @@ Each entry of an example's ``SCENES`` maps a file name to a ``Scene``:
   directory and returns its root;
 - the navigator route to open (``None`` leaves the Project Home showing);
 - an optional ``setup`` step that drives the window, such as clicking
-  ``Calculate Dipolar Field``;
+  ``Calculate dipolar field``;
 - the grab target: ``Window`` (the whole main window, optionally with the Job
   Dashboard shown), ``Page`` (one page widget, named by its ``MainWindow``
   attribute, or returned by a callable for a page kept per saved item, and
@@ -488,7 +488,7 @@ antiparallel spins on the two Co, ``PBE`` as the project functional and a saved
 
 ``fixture_project`` is the configured-but-unsubmitted project of the setup
 scenes: a cutoff sweep (300 to 800 eV) and a k-point sweep (the grids
-``Generate From Spacing…`` gives down to 0.04 1/Ang), none submitted, and
+``Generate from spacing…`` gives down to 0.04 1/Ang), none submitted, and
 ten candidate muon sites from ``ProjectService.generate_candidate_sites``,
 one 1 Å from each fluorine and six random with a fixed seed. The builders make
 the calls the application makes, including the sweep widgets' own form logic,
@@ -558,14 +558,14 @@ helix worked example (:doc:`/user_guide/examples/mnsi`). Each builder from
 ``mnsi_project`` saves the eight-atom B20 cell, the helix, and a Magnetic Fields
 form with the muon at the 4a site with every equivalent site, no demagnetizing
 field and the contact coupling that reproduces the edges of the published
-prediction. The helix is built by the ``Add Magnetic
-Preset`` dialog itself, driven through the choices the page describes: a
+prediction. The helix is built by the ``Add magnetic
+preset`` dialog itself, driven through the choices the page describes: a
 left-handed helix of 0.385 μB Mn moments along the typed vector
 q = (0.0147, 0.0147, 0.0147), which is stored in the first q-basis row. The scenes show the builder with its
 checklist, the ``Propagation-Vector Basis`` panel alone, the component dialog's
 ``q from`` choice, the preset helper opened on an empty builder,
 the results page and the distribution plot of the four sites, the
-``Calculation Settings`` dialog with the approximant option on, and the finite
+``Calculation settings`` dialog with the approximant option on, and the finite
 fields of the approximant at site II. The distribution is sampled on a grid of
 phases, which is deterministic, so every render gives the same pixels. The
 approximant scene lists 64 fields and takes about a quarter of a minute.
@@ -599,7 +599,7 @@ set's checksums and pins the geometry, the displacements, the zero-point
 energies, mode frequencies, widths and witnesses that the pages report. The
 scenes show the host, the relaxation workspace, the displacements, the Muon
 Sites summary, the configuration dialog, the completed result, and the two
-tabs of the analysis window with the help of ``Muon Coupling``.
+tabs of the analysis window with the help of ``Muon coupling``.
 
 The GdRu₂Si₂ example
 ^^^^^^^^^^^^^^^^^^^^
@@ -885,7 +885,7 @@ stays up for at least ``mufinder.main.MINIMUM_SPLASH_MS`` (0.8 s), so it does
 not flash past on a fast start.
 
 Quantum Corrections' analysis window builds only the tab it opens on
-(``Phonon Modes``) and refreshes its structure viewer once; the other tabs are
+(``Phonon modes``) and refreshes its structure viewer once; the other tabs are
 built the first time they are shown. On the same machine it opens the GdRu₂Si₂
 site 1 phonon fixture (``tests/fixtures/gdru2si2``, 41 atoms) in 0.78 s, idle
 or with four cores busy (median of five opens: construct, show and process
@@ -1027,12 +1027,18 @@ The harness tests currently verify:
   ``QInputDialog`` and ``QColorDialog``; a controller's bound ``show_warning``,
   ``show_info`` and ``confirm_choice``; a ``PlotFrame`` or configure request's
   ``title``; and each app function or class that passes its ``title`` on to one
-  of these, directly or through an attribute it stores it in) is in sentence
-  case: no word after the first starts with a capital and a small letter, apart
-  from proper nouns and the page names :doc:`/ui_text` lists. A title held in a
-  variable or constant, or built by concatenation, is not read.
-  ``PINNED_TITLE_CASE_DIALOG_TITLES`` counts the places each title-case title is
-  set; a count may only fall.
+  of these, directly or through an attribute it stores it in) and every literal
+  menu entry, button and tab label (``addMenu``, ``QMenu`` and subclasses,
+  ``addAction``, ``QAction``, ``RowMenuAction``, ``QPushButton`` /
+  ``QToolButton`` and subclasses, ``addButton``, ``setText`` on button/action
+  receivers, ``confirm_destructive`` / ``confirm_choice`` buttons, ``addTab``,
+  ``insertTab``, ``setTabText``, ``_add_lazy_tab``, ``add_table``, plus
+  module-level and class-body constants and simple ``self.<method>()`` returns
+  passed to them) is in sentence case: no word after the first starts with a
+  capital and a small letter, apart from proper nouns, page and panel names,
+  and menu paths :doc:`/ui_text` lists. Strings built dynamically or passed
+  through loops or untracked variables are not read.
+  ``PINNED_TITLE_CASE_DIALOG_TITLES`` is empty.
 - The private methods that two or more workflow widget modules define match
   a pinned name-to-count table; a count may only fall and no new shared name
   may appear (see :doc:`/architecture`, Shared workflow infrastructure).

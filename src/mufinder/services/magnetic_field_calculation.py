@@ -299,7 +299,7 @@ def run_prepared_magnetic_field_calculation(
         status += (
             f" q is within {approximant.max_deviation_rlu:.2g} r.l.u. of the commensurate "
             f"approximant {approximant.describe()}; turn on commensurate approximants in "
-            "Calculation Settings to list its finite fields."
+            "Calculation settings to list its finite fields."
         )
     return MagneticFieldCalculation(DISTRIBUTION_RESULTS, distributions, status + suffix)
 

@@ -191,7 +191,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._row_imported: set[int] = set()
         self._row_import_batch_ids: dict[int, UUID] = {}
 
-        self._create_analysis_button = QPushButton("Create Analysis Workspace from Selection")
+        self._create_analysis_button = QPushButton("Create analysis workspace from selection")
         self._build_layout(
             title="Structural Relaxations",
             subtitle="Configure and run geometry optimization calculations from staged initial muon positions.",

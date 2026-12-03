@@ -929,9 +929,9 @@ def test_cluster_submission_dialog_refuses_an_empty_username_and_offers_the_prof
     (prompt,) = answered_choices
     assert prompt["title"] == "Missing username"
     assert prompt["text"] == (
-        "The cluster 'SCARF' has no username. Set it in Setup > HPC Clusters before submitting."
+        "The cluster 'SCARF' has no username. Set it in Setup > HPC clusters before submitting."
     )
-    assert prompt["choices"] == [("setup", "Open Setup > HPC Clusters…"), ("cancel", "Cancel")]
+    assert prompt["choices"] == [("setup", "Open Setup > HPC clusters…"), ("cancel", "Cancel")]
     assert (prompt["default"], prompt["escape"]) == ("cancel", "cancel")
     # The stub answers with the default, so the profile stays closed.
     assert opened == []

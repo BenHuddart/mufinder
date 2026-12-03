@@ -2207,7 +2207,7 @@ def test_run_again_asks_when_the_checkpoint_cannot_be_checked_and_warns_of_unret
     ) in question["detail"]
     assert (
         "Its output may still be on alpha and has not been retrieved. Starting again does not "
-        "retrieve it; use Check now or Refresh Queue first to keep the result."
+        "retrieve it; use Check now or Refresh queue first to keep the result."
     ) in question["detail"]
     window.close()
 
@@ -2456,7 +2456,7 @@ def test_no_configured_cluster_offers_hpc_cluster_setup_before_the_question(
 
     (prompt,) = asked
     assert prompt["title"] == "No configured clusters"
-    assert prompt["choices"] == [("setup", "Open Setup > HPC Clusters…"), ("cancel", "Cancel")]
+    assert prompt["choices"] == [("setup", "Open Setup > HPC clusters…"), ("cancel", "Cancel")]
     window.close()
 
 

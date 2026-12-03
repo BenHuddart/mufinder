@@ -44,7 +44,7 @@ to: a finer threshold could only be met by values that print identically. The
 energy minimum only keeps the threshold positive and is not a precision: CASTEP
 prints energies to 13 significant figures, so what can be resolved per atom depends
 on the size of the total energy and the number of atoms. When you click ``Analyse
-Convergence``, a value outside a field's range snaps to the nearest limit, and the
+convergence``, a value outside a field's range snaps to the nearest limit, and the
 field shows the value the analysis used.
 
 The stress default matches the usual ``GEOM_STRESS_TOL``. The stress box can only
@@ -249,7 +249,7 @@ Using a grid as a k-point spacing
 
 For a k-point recommendation the result line also gives the grid's spacing,
 ``(spacing s 1/Ang)``. For a grid that CASTEP's spacing rule can produce on the swept
-cell, which includes every grid from ``Generate From Spacing…``, this is the largest
+cell, which includes every grid from ``Generate from spacing…``, this is the largest
 ``KPOINT_MP_SPACING`` that reproduces the grid, so it can be copied into a ``.cell``
 file. A grid entered by hand may not be one the rule can produce; it still shows a
 spacing, but CASTEP turns that spacing into a different grid. ``1 x 1 x 1`` has no
@@ -264,6 +264,6 @@ Spacing``, MuFinder pre-fills it with the spacing computed from the project defa
 grid, by the same rule as the examiner's recommendation line, so a default that
 spacing cannot reproduce gives a different grid. A grid
 adopted from the examiner is recorded against the cell the sweep ran on, and a grid
-typed into the ``Project Defaults`` dialog against the host unit cell, so the
+typed into the ``Project defaults`` dialog against the host unit cell, so the
 spacing is pre-filled in both cases. No spacing is pre-filled for a ``1 x 1 x 1``
 default.

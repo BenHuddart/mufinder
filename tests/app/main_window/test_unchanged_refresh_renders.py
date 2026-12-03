@@ -339,7 +339,7 @@ def test_an_unchanged_refresh_rebuilds_no_viewer_in_the_magnetic_structure_build
     ("dialog_class", "button_text"),
     [
         (RelaxationClusteringDialog, "Clustering…"),
-        (DisplacementAnalysisDialog, "Analyse Displacements"),
+        (DisplacementAnalysisDialog, "Analyse displacements"),
     ],
     ids=["clustering", "displacements"],
 )

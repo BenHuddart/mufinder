@@ -95,7 +95,7 @@ class ClusterSubmissionDialog(QDialog):
         # The directory the profile gave, so a username typed later can follow it.
         self._automatic_working_directory = ""
 
-        self.setWindowTitle("Run Calculations on a Remote Cluster")
+        self.setWindowTitle("Run calculations on a remote cluster")
         self.resize(620, 480)
 
         layout = QVBoxLayout(self)
@@ -778,7 +778,7 @@ class ClusterSubmissionDialog(QDialog):
         issue = replace(cluster, username=username).missing_username_issue()
         if not issue:
             return False
-        text = f"{issue} Set it in Setup > HPC Clusters before submitting."
+        text = f"{issue} Set it in Setup > HPC clusters before submitting."
         if self._edit_cluster is None:
             QMessageBox.warning(self, "Missing username", text)
             return True
@@ -786,7 +786,7 @@ class ClusterSubmissionDialog(QDialog):
             self,
             "Missing username",
             text,
-            [("setup", "Open Setup > HPC Clusters…"), ("cancel", "Cancel")],
+            [("setup", "Open Setup > HPC clusters…"), ("cancel", "Cancel")],
             default="cancel",
             escape="cancel",
             icon=QMessageBox.Icon.Warning,

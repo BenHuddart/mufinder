@@ -56,7 +56,7 @@ def test_component_dialog_loads_existing_component_for_editing(qapp) -> None:
 
     dialog = MagneticComponentDialog(coo_structure(), component=component, q_vector=(0.0, 0.0, 0.5))
 
-    assert dialog.windowTitle() == "Edit Magnetic Component"
+    assert dialog.windowTitle() == "Edit magnetic component"
     assert dialog._label_edit.text() == "Existing helix"
     assert dialog._kind_combo.currentText() == "Helix"
     assert dialog._species_radio.isChecked()
@@ -85,7 +85,7 @@ def test_component_dialog_starts_without_atom_phases(qapp) -> None:
     dialog = MagneticComponentDialog(coo_structure())
 
     assert dialog._atom_phase_summary.text() == "None"
-    assert dialog._atom_phase_button.text() == "Per-Atom Phases…"
+    assert dialog._atom_phase_button.text() == "Per-atom phases…"
     assert dialog.component((0.0, 0.0, 0.0)).atom_phase_turns == {}
     dialog.close()
 
@@ -201,7 +201,7 @@ def test_atom_phase_dialog_clear_asks_first(qapp, monkeypatch, confirmed) -> Non
 
     dialog._clear_button.click()
 
-    assert asked == ["Clear Per-Atom Phases"]
+    assert asked == ["Clear per-atom phases"]
     assert dialog.atom_phase_turns() == ({} if confirmed else {0: 0.5, 2: 0.25})
     dialog.close()
 

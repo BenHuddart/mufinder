@@ -141,7 +141,7 @@ class SamplePhotoDialog(QDialog):
         self, sample: DemagnetizingSample | None = None, parent: QWidget | None = None
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Plate from Photo")
+        self.setWindowTitle("Plate from photo")
         seed = sample if sample is not None and sample.shape == "image_plate" else None
         photo = seed.photo if seed is not None and seed.photo is not None else PlatePhoto()
         self._grey: np.ndarray | None = None
@@ -208,7 +208,7 @@ class SamplePhotoDialog(QDialog):
         self._box_status.setWordWrap(True)
         style_hint_text(self._box_status)
 
-        title = QLabel("Plate from Photo", self)
+        title = QLabel("Plate from photo", self)
         style_section_title(title)
         subtitle = QLabel(
             "Outline the sample in a photo taken along its normal, then give the size of the "
@@ -258,7 +258,7 @@ class SamplePhotoDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self
         )
         self._use_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self._use_button.setText("Use Outline")
+        self._use_button.setText("Use outline")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
@@ -334,7 +334,7 @@ class SamplePhotoDialog(QDialog):
     def _choose_photo(self) -> None:
         start = str(Path(self._path.text()).parent) if self._path.text() else ""
         path, _selected = QFileDialog.getOpenFileName(
-            self, "Choose Sample Photo", start, PHOTO_FILE_FILTER
+            self, "Choose sample photo", start, PHOTO_FILE_FILTER
         )
         if path:
             self.load_photo(path)

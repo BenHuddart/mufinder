@@ -42,7 +42,7 @@ Create a project and set up CASTEP
 
 1. Start MuFinder (``python -m mufinder.main``, or ``mufinder`` for a source
    install).
-2. Choose ``File > New Project…`` (or click ``Create New Project`` on the welcome
+2. Choose ``File > New project…`` (or click ``Create new project`` on the welcome
    page). Enter a ``Name`` and a ``Location``, which starts at the last location
    you used; ``Browse…`` picks another. The dialog shows the
    ``<location>/<name>.mufinder`` folder it will create, and says why when
@@ -64,7 +64,7 @@ Create a project and set up CASTEP
 4. To run on this computer, fill in ``CASTEP executable`` and ``MPI launcher``
    in the same dialog (``Auto-detect`` searches for ``mpirun``). Each path is
    saved as you finish editing it; click ``Close`` when done.
-5. To run on a cluster instead, open ``Setup > HPC Clusters…``, select the
+5. To run on a cluster instead, open ``Setup > HPC clusters…``, select the
    built-in SCARF or Redwood profile or add your own, and enter your
    ``Username``. The built-in profiles ship without one, and submission refuses
    a cluster that has no username.
@@ -73,7 +73,7 @@ Create a project and set up CASTEP
    :alt: The Remote Cluster Connections dialog with the built-in SCARF profile
          selected on the Connection tab.
 
-   ``Setup > HPC Clusters`` with the built-in SCARF profile selected.
+   ``Setup > HPC clusters`` with the built-in SCARF profile selected.
 
 When the catalog is installed the status bar reads ``CASTEP keywords:``
 followed by the CASTEP version. The details, including what happens without a
@@ -95,7 +95,7 @@ Import the host structure
 -------------------------
 
 1. Select ``Host Structure`` in the project navigator.
-2. Click ``Load Structure…`` and choose your CoF₂ file.
+2. Click ``Load structure…`` and choose your CoF₂ file.
 3. Check the facts card under ``Active host``, the atom table and the 3D
    viewer: formula ``Co2F4``, 6 atoms and space group ``P4₂/mnm (136)``, two
    ``Co`` and four ``F`` atoms in the unit cell.
@@ -121,7 +121,7 @@ Save a supercell
 A muon relaxation needs a cell large enough that the muon does not interact
 with its own periodic images.
 
-1. On the ``Host Structure`` page, click ``Supercell Editor…``.
+1. On the ``Host Structure`` page, click ``Supercell editor…``.
 2. Click ``New``, then ``Suggest…``. The suggestions list diagonal supercells
    with their atom count and minimum image distance, and mark one
    ``(Recommended)``.
@@ -132,7 +132,7 @@ with its own periodic images.
 
       The suggestions for CoF₂: no cell under 200 atoms reaches 10 Å.
 
-3. Highlight a cell and click ``Use This Supercell``. The preview and the
+3. Highlight a cell and click ``Use this supercell``. The preview and the
    facts card above it show the result: the matrix, the atom count, the image
    distance and the cell lengths.
 4. Name it and click ``Save``. It appears in ``Saved Supercells``.
@@ -158,7 +158,7 @@ and k-point grid, so settle them first.
    defaults`` strip click ``Edit…``, choose an ``XC functional`` (the
    screenshots use ``PBE``) and click ``OK``.
 2. Leave ``Single unit cell`` selected in the ``Simulation cell`` drop-down.
-3. Click ``Generate From Range…`` and accept ``Start (eV)``, ``Stop (eV)``
+3. Click ``Generate from range…`` and accept ``Start (eV)``, ``Stop (eV)``
    and ``Step (eV)``, or change them.
 
    .. figure:: ../_generated/screenshots/cutoff_convergence_page.webp
@@ -167,7 +167,7 @@ and k-point grid, so settle them first.
 
       Six cutoffs from 300 to 800 eV, ready to run.
 
-4. Click ``Run All Locally`` or ``Run All on Cluster`` and fill in the
+4. Click ``Run all locally`` or ``Run all on cluster`` and fill in the
    submission dialog. Each row's ``Status`` follows its job, and the ``Job
    Dashboard`` at the bottom of the window lists them too.
 
@@ -177,10 +177,10 @@ and k-point grid, so settle them first.
 
       The local submission dialog for the six cutoff rows.
 
-5. When the rows have completed, click ``Examine Cutoff Convergence``, then
-   ``Analyse Convergence``, then the ``Set <value> eV as Project Default
-   Cutoff`` button.
-6. Select ``K-Point Grid``, click ``Generate From Spacing…`` and accept the
+5. When the rows have completed, click ``Examine cutoff convergence``, then
+   ``Analyse convergence``, then the ``Set <value> eV as project default
+   cutoff`` button.
+6. Select ``K-Point Grid``, click ``Generate from spacing…`` and accept the
    ``Minimum spacing (Å⁻¹)``. The new rows use the cutoff you just adopted.
 
    .. figure:: ../_generated/screenshots/kpoint_convergence_page.webp
@@ -189,8 +189,8 @@ and k-point grid, so settle them first.
 
       The grids generated for CoF₂ down to a spacing of 0.04 Å⁻¹.
 
-7. Run them, then click ``Examine K-Point Convergence``, ``Analyse
-   Convergence`` and ``Set <grid> as Project Default K-Point Grid``.
+7. Run them, then click ``Examine K-point convergence``, ``Analyse
+   convergence`` and ``Set <grid> as project default k-point grid``.
 8. Select ``Convergence Testing`` to check both adopted values and their
    pinned plots.
 
@@ -213,11 +213,11 @@ Optional: relax the pristine host
 Relaxing CoF₂ without a muon shows how well the functional reproduces the
 experimental lattice.
 
-1. Select ``Pristine Relaxation`` and click ``Add Job``.
+1. Select ``Pristine Relaxation`` and click ``Add job``.
 2. Leave the row's ``Supercell`` at ``Unit cell`` and ``Fix cell`` clear, so
    the lattice relaxes as well as the atoms. Tick ``Spin Polarized`` in the
    row's parameters.
-3. Click ``Run All Locally`` or ``Run All on Cluster``.
+3. Click ``Run all locally`` or ``Run all on cluster``.
 4. When the job completes, read the relaxed ``a (Ang)``, ``b (Ang)`` and
    ``c (Ang)``, each with its change against the host.
 
@@ -227,14 +227,14 @@ experimental lattice.
 
       The pristine relaxation of CoF₂, from a synthetic CASTEP output.
 
-5. Click ``Generate Comparison Table…``, leave the completed job ticked under
+5. Click ``Generate comparison table…``, leave the completed job ticked under
    ``Include``, keep or edit the ``Comparison table label`` and click ``OK``.
 
 .. figure:: ../_generated/screenshots/comparison_job_dialog.webp
    :alt: The Generate Comparison Table dialog with one completed CoF2
          pristine relaxation ticked and its relaxed lattice lengths.
 
-   ``Generate Comparison Table`` with the pristine relaxation ticked.
+   ``Generate comparison table`` with the pristine relaxation ticked.
 
 .. figure:: ../_generated/screenshots/comparison_table.webp
    :alt: A comparison table of the CoF2 host against one relaxed cell,
@@ -254,9 +254,9 @@ The ``UEP`` stage estimates where a positive muon sits from one CASTEP
 calculation of the host charge density, much more cheaply than relaxing
 candidates one by one.
 
-1. Select ``UEP`` and click ``Add Job``. Leave ``Supercell`` at ``Unit cell``
+1. Select ``UEP`` and click ``Add job``. Leave ``Supercell`` at ``Unit cell``
    and tick ``Spin Polarized`` in the row's parameters.
-2. Click ``Run All Locally`` or ``Run All on Cluster``.
+2. Click ``Run all locally`` or ``Run all on cluster``.
 
    .. figure:: ../_generated/screenshots/uep_page.webp
       :alt: The UEP page with one completed source job on the CoF2 host and its
@@ -265,9 +265,9 @@ candidates one by one.
       The completed UEP source job on CoF₂. Its charge density is a model
       density, not a CASTEP result.
 
-3. When the job completes, click ``Open Wizard`` in its ``Analysis`` column.
-4. On the ``Batch Search`` tab, accept the values shown and click ``Run
-   Batch Search``. The table fills when the search ends.
+3. When the job completes, click ``Open wizard`` in its ``Analysis`` column.
+4. On the ``Batch search`` tab, accept the values shown and click ``Run
+   batch search``. The table fills when the search ends.
 
    .. figure:: ../_generated/screenshots/uep_batch_search.webp
       :alt: The UEP analysis window's Batch Search tab after twelve random starts,
@@ -289,10 +289,10 @@ per relaxation.
 
 1. Select ``Generation`` under ``Muon Sites``. In ``Generation Setup`` choose
    ``Attach muon to element``, pick ``F`` as the ``Element``, set ``Muons per
-   atom`` to ``1`` and click ``Generate Sites``. Each of the four F gets one
+   atom`` to ``1`` and click ``Generate sites``. Each of the four F gets one
    start 1.0 Å away.
 2. Choose ``Random generation``, select ``Number of initial positions``, enter
-   ``6`` and click ``Generate Sites`` again. The rows are added to the table.
+   ``6`` and click ``Generate sites`` again. The rows are added to the table.
 3. Select all the rows to see them in ``Preview Muon Sites``.
 
    .. figure:: ../_generated/screenshots/site_generation_page.webp
@@ -301,24 +301,24 @@ per relaxation.
 
       Four F-attached and six random starts, all selected.
 
-4. Click ``Create Jobs from Selected``. In ``Choose Charge State`` keep
+4. Click ``Create jobs from selected``. In ``Choose charge state`` keep
    ``Positive muon`` and accept.
 
    .. figure:: ../_generated/screenshots/charge_state_dialog.webp
       :alt: The Choose Charge State dialog for ten selected initial positions,
             with Both charge states chosen.
 
-      ``Choose Charge State`` for the ten starts. The figure has ``Both charge
+      ``Choose charge state`` for the ten starts. The figure has ``Both charge
       states`` chosen, which relaxes every start as muonium too; this tutorial
       follows the positive muon.
 
 5. Select ``Relaxations`` and open the ``Positive muon`` tab. Select every row
    and pick your saved supercell in one row's ``Supercell`` drop-down; when
    asked, apply it to all the selected rows.
-6. Click ``Configure Selected Parameters…`` to check the CASTEP settings and
+6. Click ``Configure selected parameters…`` to check the CASTEP settings and
    tick ``Spin Polarized``. The rows inherit the project defaults, with an
    equivalent-density k-point grid for the supercell.
-7. Click ``Run All Locally`` or ``Run All on Cluster``. The ``Job Dashboard``
+7. Click ``Run all locally`` or ``Run all on cluster``. The ``Job Dashboard``
    shows each running relaxation's geometry-optimisation progress.
 8. When the rows complete, compare the ``Initial`` and ``Final`` positions and
    the ``Total Energy (eV)``.
@@ -330,7 +330,7 @@ per relaxation.
    The ten positive-muon relaxations, from synthetic outputs.
 
 Staged rows and their configuration are written to disk when you choose
-``File > Save Project``, so save the project now. The other generation methods
+``File > Save project``, so save the project now. The other generation methods
 are in :doc:`/user_guide/site_generation`; watching and recovering jobs is
 covered under :ref:`geometry-optimisation-progress` and
 :ref:`job-failure-reasons`.
@@ -342,7 +342,7 @@ Several starts usually relax to the same site. An analysis workspace groups
 the relaxed positions into distinct sites.
 
 1. In the ``Positive muon`` tab of ``Relaxations``, select the completed rows
-   and click ``Create Analysis Workspace from Selection``. Enter a ``Workspace
+   and click ``Create analysis workspace from selection``. Enter a ``Workspace
    name`` and accept. The workspace opens under ``Analysis``.
 
    .. figure:: ../_generated/screenshots/relaxation_analysis_workspace.webp
@@ -352,8 +352,8 @@ the relaxed positions into distinct sites.
       The workspace after clustering: the 4c site and two higher sites.
 
 2. Click ``Clustering…``. Choose ``Connected Components`` as the
-   ``Method``, click ``Scan Tolerances`` and choose a ``Distance tolerance (Å)``
-   on a plateau of the cluster-count curve, then click ``Apply Clustering``.
+   ``Method``, click ``Scan tolerances`` and choose a ``Distance tolerance (Å)``
+   on a plateau of the cluster-count curve, then click ``Apply clustering``.
 
    .. figure:: ../_generated/screenshots/relaxation_clustering_dialog.webp
       :alt: The Clustering dialog with Connected Components at 0.25 A: a graph of
@@ -364,7 +364,7 @@ the relaxed positions into distinct sites.
 
 3. Read the clustered sites, ordered by energy relative to the lowest, each
    with its fitted Wyckoff label.
-4. Click ``Analyse Displacements``, choose the lowest-energy relaxed site as
+4. Click ``Analyse displacements``, choose the lowest-energy relaxed site as
    the ``Muon site`` and the imported host as the ``Comparison host`` to see
    how far the neighbours moved.
 
@@ -374,9 +374,9 @@ the relaxed positions into distinct sites.
 
       The two nearest F move in by about half an ångström around the 4c site.
 
-5. Click ``Pin to Summary``, then select ``Muon Sites`` in the navigator. The
+5. Click ``Pin to summary``, then select ``Muon Sites`` in the navigator. The
    ``Positive muon`` card ranks the distinct sites by relative energy.
-6. Choose ``File > Save Project``: workspaces are kept until the project is
+6. Choose ``File > Save project``: workspaces are kept until the project is
    saved.
 
 .. figure:: ../_generated/screenshots/muon_sites_summary.webp
@@ -398,11 +398,11 @@ Below its Néel temperature of 37.85 K, CoF₂'s ordered Co moments give the
 muon a static dipolar field. Define the order, then calculate the field at the
 pinned site.
 
-1. Select ``Magnetic Fields`` and click ``Edit Magnetic Structure…`` in the
+1. Select ``Magnetic Fields`` and click ``Edit magnetic structure…`` in the
    ``Magnetic Structure`` card.
-2. In the ``Magnetic Structure Builder``, add one collinear component with
+2. In the ``Magnetic structure builder``, add one collinear component with
    q = (0, 0, 0) on the corner Co with moment ``(0, 0, 2.64)`` μB, and one on
-   the body-centre Co with ``(0, 0, -2.64)``, then click ``Use Structure``.
+   the body-centre Co with ``(0, 0, -2.64)``, then click ``Use structure``.
 
    .. figure:: ../_generated/screenshots/cof2_magnetic_structure_builder.webp
       :alt: The Magnetic Structure Builder with two collinear components, Co
@@ -411,7 +411,7 @@ pinned site.
 
       The antiferromagnet as two collinear components.
 
-3. In the ``Muon Site`` card click ``Select Muon Site…``. With ``Structural
+3. In the ``Muon Site`` card click ``Select muon site…``. With ``Structural
    relaxation clustering`` as the ``Source``, the table lists the pinned
    sites. Choose the lowest-energy one, tick ``Correct the local field for
    muon-induced displacements`` and click ``OK``.
@@ -423,7 +423,7 @@ pinned site.
       The pinned 4c site, with the distortion correction ticked.
 
 4. Leave the ``Demagnetizing field`` at ``None``: the antiferromagnet has no
-   net moment. Click ``Calculate Dipolar Field``.
+   net moment. Click ``Calculate dipolar field``.
 
 .. figure:: ../_generated/screenshots/cof2_magnetic_fields_page.webp
    :alt: The Magnetic Fields page for CoF2: a distortion-corrected field of
@@ -440,7 +440,7 @@ and with experiment. These calculations use the optional ``muesr`` and
 ``muLFC`` backends.
 
 For CoF₂ above T_N the field comes from the nuclear dipoles instead: click
-``Nuclear Relaxation…``, choose ``Zero field`` and ``Polycrystal`` and click
+``Nuclear relaxation…``, choose ``Zero field`` and ``Polycrystal`` and click
 ``Calculate`` for the width ``σ (μs⁻¹)``.
 
 .. figure:: ../_generated/screenshots/nuclear_relaxation_dialog.webp

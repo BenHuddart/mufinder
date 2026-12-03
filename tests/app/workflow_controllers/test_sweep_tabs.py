@@ -141,8 +141,8 @@ def test_a_new_project_shows_one_tab_sweep_1(main_window, tmp_path, kind: str) -
     page = sweep_page(main_window, kind)
 
     assert _tab_names(page) == ["Sweep 1"]
-    assert not _menu_action(page, 0, "Remove Sweep").isEnabled()
-    assert "last sweep" in _menu_action(page, 0, "Remove Sweep").toolTip()
+    assert not _menu_action(page, 0, "Remove sweep").isEnabled()
+    assert "last sweep" in _menu_action(page, 0, "Remove sweep").toolTip()
     assert _menu_action(page, 0, "Rename…").isEnabled()
 
 
@@ -359,7 +359,7 @@ def test_remove_sweep_declined_keeps_everything(
 
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _decline)
 
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     assert prompts == [
         ("Remove sweep", "Remove sweep 'sweep'?", "It holds 3 jobs.", "Remove sweep")
@@ -385,7 +385,7 @@ def test_remove_sweep_asks_with_cancel_as_the_default(
 
     monkeypatch.setattr(QMessageBox, "exec", _exec)
 
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     assert boxes == [("Cancel", "Cancel")]
     assert _tab_names(page) == ["sweep", "Sweep 2"]
@@ -420,7 +420,7 @@ def test_remove_sweep_removes_its_jobs_and_files_and_cancels_running_ones(
     )
     first = page.controller.listed_sweeps()[0]
 
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     (prompt,) = confirmed_destructive_actions
     assert prompt["detail"] == (
@@ -452,7 +452,7 @@ def test_cancel_at_a_later_file_question_keeps_the_whole_sweep(
     first = page.controller.listed_sweeps()[0]
     status = window.statusBar().currentMessage()
 
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     # Every question is asked before anything changes: Cancel at the second keeps all.
     assert first.id in window._document.calculations
@@ -475,7 +475,7 @@ def test_remove_sweep_saves_the_project_so_reopening_shows_it_gone(
     first, second = page.controller.listed_sweeps()
     service.save_project(document)
 
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     # Reopened from disk with no save of its own: the removal saved the project.
     reopened = service.load_project(document.project_root)
@@ -500,7 +500,7 @@ def test_removing_an_empty_sweep_saves_the_project(
     service.save_project(document)
     assert empty.id in service.load_project(document.project_root).calculations
 
-    _menu_action(page, 2, "Remove Sweep").trigger()
+    _menu_action(page, 2, "Remove sweep").trigger()
 
     reopened = service.load_project(document.project_root)
     assert empty.id not in reopened.calculations
@@ -526,7 +526,7 @@ def test_a_remove_sweep_whose_save_fails_says_so_in_its_status(
 
     monkeypatch.setattr(window._project_service, "save_project", fail_to_save)
 
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     # The sweep went, but the project on disk still holds it: the status bar says so.
     assert first.id not in window._document.calculations
@@ -703,7 +703,7 @@ def test_the_tab_bar_the_new_sweep_button_and_each_table_are_named(
 
     assert view._sweep_tabs.tabBar().accessibleName() == view._SWEEP_GROUP_TITLE
     assert view._new_sweep_button.accessibleName() or view._new_sweep_button.text() == (
-        "New Sweep…"
+        "New sweep…"
     )
     tables = [view._sweep_tabs.widget(index) for index in range(view._sweep_tabs.count())]
     assert [table.accessibleName() for table in tables] == [f"sweep {noun}", f"Sweep 2 {noun}"]
@@ -774,9 +774,9 @@ def test_the_dashboards_resubmit_button_follows_a_new_and_a_removed_sweep(
     assert (button.isEnabled(), button.toolTip()) == (False, NO_ROW_REASON)
 
     # Sweep 2 goes first, so removing Sweep 3, on show, brings the job's sweep on show.
-    _menu_action(page, 1, "Remove Sweep").trigger()
+    _menu_action(page, 1, "Remove sweep").trigger()
     assert (button.isEnabled(), button.toolTip()) == (False, NO_ROW_REASON)
-    _menu_action(page, 1, "Remove Sweep").trigger()
+    _menu_action(page, 1, "Remove sweep").trigger()
 
     assert len(_tab_names(page)) == 1
     assert (button.isEnabled(), button.toolTip()) == (True, "")
@@ -857,7 +857,7 @@ def _assert_refused(
     assert backend.calls == []
     ((title, text),) = warnings
     assert title == CELL_GONE_TITLE
-    assert CELL_GONE in text and "'New Sweep…'" in text and "current cell" in text
+    assert CELL_GONE in text and "'New sweep…'" in text and "current cell" in text
     assert _tab_names(page) == ["sweep"]
     assert len(window._document.calculations) == calculations
     assert to_jsonable(page.controller.active_definition()) == saved
@@ -892,7 +892,7 @@ def test_the_row_menus_run_refuses_a_sweep_whose_cell_is_gone(
     install_fake_menu(monkeypatch)
 
     menu = open_row_menu(page.view._table, row=0)
-    action = menu.action("Run Local")
+    action = menu.action("Run local")
     assert action is not None and action.enabled
     action.triggered.emit()
 
@@ -1019,7 +1019,7 @@ def test_an_old_form_sweep_whose_cell_is_gone_is_refused_like_any_sweep(
     install_fake_menu(monkeypatch)
     view._table.clearSelection()
     menu = open_row_menu(view._table, row=view._table.rowCount() - 1)
-    trigger(menu, "Run Local")
+    trigger(menu, "Run local")
 
     assert backend.calls == []
     assert [title for title, _text in warnings] == [CELL_GONE_TITLE, CELL_GONE_TITLE]
@@ -1124,7 +1124,7 @@ def test_a_locked_sweep_whose_cell_is_gone_says_so_under_the_selector(
     warning = view._simulation_cell_warning
 
     assert not warning.isHidden()
-    assert CELL_GONE in warning.text() and "'New Sweep…'" in warning.text()
+    assert CELL_GONE in warning.text() and "'New sweep…'" in warning.text()
     combo = view._simulation_cell_combo
     assert not combo.isEnabled()
     assert CELL_GONE in combo.toolTip()
@@ -1229,7 +1229,7 @@ def test_the_selector_is_enabled_until_a_row_of_the_sweep_has_a_job(
     _show_tab(page, 0)
     assert not combo.isEnabled()
     assert "A sweep keeps its simulation cell once one of its rows has a job." in combo.toolTip()
-    assert "New Sweep…" in combo.toolTip()
+    assert "New sweep…" in combo.toolTip()
     assert manage.isEnabled()
     _show_tab(page, 1)
     assert combo.isEnabled()
@@ -1486,7 +1486,7 @@ def test_the_lock_tooltip_names_new_sweep_in_quotes_one_sentence_a_line(
     assert lines == [
         f"Using saved supercell: {asset.label}.",
         "A sweep keeps its simulation cell once one of its rows has a job.",
-        "Use 'New Sweep…' for another cell.",
+        "Use 'New sweep…' for another cell.",
     ]
 
 
@@ -1690,7 +1690,7 @@ def test_a_partial_removal_of_a_hidden_sweep_keeps_its_rows_and_the_shown_ones_s
     )
     hidden = page.view._sweep_tabs.widget(0)
 
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     assert warnings == ["File cleanup failed"]
     status = page.view._STATUS_COLUMN
@@ -1775,7 +1775,7 @@ def test_remove_sweep_removes_a_job_bound_to_a_value_no_longer_listed(
     ]
     window._refresh_jobs_table()
 
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     (prompt,) = confirmed_destructive_actions
     assert prompt["detail"].startswith("It holds 3 jobs.")
@@ -1796,7 +1796,7 @@ def test_remove_sweep_keeps_a_job_another_listed_sweep_shows(
     mapping[page.controller.mapping_key(shared)] = str(jobs[shared].id)
     window._refresh_jobs_table()
 
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     assert first.id not in window._document.calculations
     assert jobs[shared].id in window._document.jobs
@@ -1948,7 +1948,7 @@ def test_the_removal_question_counts_only_running_jobs_it_cancels(
     )
     main_window._refresh_jobs_table()
 
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     (prompt,) = confirmed_destructive_actions
     assert "cancelled" not in prompt["detail"]
@@ -2444,7 +2444,7 @@ def test_a_project_holding_a_failed_job_bound_off_the_page_still_opens(
 
     # Remove Sweep counts and removes it; a second sweep keeps the page.
     _new_sweep(page, monkeypatch, "Sweep 2")
-    _menu_action(page, 0, "Remove Sweep").trigger()
+    _menu_action(page, 0, "Remove sweep").trigger()
 
     assert f"It holds {len(page.finished)} jobs." in confirmed_destructive_actions[-1]["detail"]
     assert definition.id not in window._document.calculations

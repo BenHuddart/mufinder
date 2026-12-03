@@ -39,8 +39,8 @@ Running the workflow
 
 1. **Select the relaxations.** In ``Muon Sites -> Relaxations``, open the
    charge-state tab you want and select completed, converged rows.
-2. **Create the workspace.** Click ``Create Analysis Workspace from
-   Selection``. In ``Create Analysis Workspace``, enter the ``Workspace name``
+2. **Create the workspace.** Click ``Create analysis workspace from
+   selection``. In ``Create analysis workspace``, enter the ``Workspace name``
    (default ``positive muon analysis`` or ``muonium analysis``) and accept.
    Selecting rows from both charge states is refused. The new workspace is
    not grouped yet. The Journal records its creation; if that record cannot
@@ -48,19 +48,19 @@ Running the workflow
    workspace is still created, opened and saved with the project.
 3. **Add more structures if needed.** The workspace opens as a tab in ``Muon
    Sites -> Analysis`` and appears as a node under ``Analysis`` in the project
-   tree. Click ``Add Structure to Analysis`` to add further completed
+   tree. Click ``Add structure to analysis`` to add further completed
    relaxations of the same charge state, ticking ``Add`` for each. The dialog
    reports each relaxation's energy as ``dE vs workspace min (eV)``, so a
    negative value means that adding it would reset the workspace zero. Adding
    relaxations never regroups the workspace (see `Clustering`_).
 4. **Group the sites.** Click ``Clustering…``, choose a ``Method`` and click
-   ``Apply Clustering`` (see `Clustering`_).
-5. **Inspect distortions (optional).** Click ``Analyse Displacements`` (see
+   ``Apply clustering`` (see `Clustering`_).
+5. **Inspect distortions (optional).** Click ``Analyse displacements`` (see
    `Displacement analysis`_).
-6. **Pin the result.** Click ``Pin to Summary`` to copy the distinct sites to
+6. **Pin the result.** Click ``Pin to summary`` to copy the distinct sites to
    the ``Muon Sites`` summary page (see `The Muon Sites summary`_).
 7. **Export (optional).** Click ``Export CIF…`` for the host with every
-   muon position (see `Exporting to CIF`_), or ``Export Relaxed Structures``
+   muon position (see `Exporting to CIF`_), or ``Export relaxed structures``
    for the relaxed supercells themselves (see `Exporting relaxed structures`_).
 
 An analysis made before every relaxation has finished goes stale once the full
@@ -90,11 +90,11 @@ The header of each workspace has:
    ``Positive muon`` or ``Muonium``, fixed when the workspace was created.
 ``Show shifted positions``
    Display option described under `Site ordering`_.
-``Delete Analysis…``
+``Delete analysis…``
    Removes the workspace (see `Deleting a workspace`_).
-``Add Structure to Analysis``, ``Clustering…``, ``Analyse Displacements``, ``Pin to Summary``, ``Export CIF…``
+``Add structure to analysis``, ``Clustering…``, ``Analyse displacements``, ``Pin to summary``, ``Export CIF…``
    The steps above.
-``Export Relaxed Structures``
+``Export relaxed structures``
    A drop-down that saves the relaxed supercells of the selected sites (see `Exporting
    relaxed structures`_). Select site rows in the table with Ctrl or Shift
    click.
@@ -109,7 +109,7 @@ Clustering
 A workspace is grouped only when you apply a grouping. The ``Clustering…``
 button opens the ``Clustering - <workspace>`` dialog, which provides three
 methods, selected with ``Method``; it opens on ``Connected Components`` within
-0.25 Å, the method the MuFinder paper uses. Click ``Apply Clustering`` to store
+0.25 Å, the method the MuFinder paper uses. Click ``Apply clustering`` to store
 the result, with the method and its settings, on the workspace. Closing the
 dialog without applying leaves the workspace as it was.
 
@@ -117,13 +117,13 @@ Relaxations added to a grouped workspace do not regroup it. The earlier sites
 keep their clusters, the new ones are listed without one, and a note above the
 table says the grouping is out of date, for example ``The grouping is out of
 date: it leaves out 2 relaxations added after it was applied. Choose
-'Clustering…' and 'Apply Clustering' to group every relaxation.`` The note
+'Clustering…' and 'Apply clustering' to group every relaxation.`` The note
 stays, across saves, until a grouping is applied again. Meanwhile the clusters'
-relative energies follow the workspace's lowest energy, and ``Pin to Summary``
+relative energies follow the workspace's lowest energy, and ``Pin to summary``
 pins only the grouped sites.
 
 The dialog regroups a quarter of a second after you stop editing its
-controls, so a run of edits regroups once, and ``Apply Clustering`` always
+controls, so a run of edits regroups once, and ``Apply clustering`` always
 applies what the controls show.
 
 .. figure:: ../_generated/screenshots/relaxation_clustering_dialog.webp
@@ -138,7 +138,7 @@ applies what the controls show.
    by a chain of endpoints whose symmetry-aware periodic distance is below the
    ``Distance tolerance (Å)``. The dialog shows the graph of subclusters and a
    plot of number of clusters against tolerance. Each manual tolerance
-   evaluation adds a point to the plot. ``Scan Tolerances`` evaluates a
+   evaluation adds a point to the plot. ``Scan tolerances`` evaluates a
    regular tolerance grid in the background (the button reads ``Scanning…``
    meanwhile) so you can choose a stable plateau in the cluster-count curve
    deliberately.
@@ -151,7 +151,7 @@ applies what the controls show.
    Divides the endpoints into the number of clusters you request in
    ``Clusters k``, but never into more clusters than there are distinct sites:
    when ``k`` is larger, the dialog says how many clusters it used. ``Apply
-   Clustering`` keeps the ``k`` you asked for, so relaxations that join later
+   clustering`` keeps the ``k`` you asked for, so relaxations that join later
    can fill it, and the grouping record states the number used.
 
 The ``Wyckoff tolerance (Å)`` control sets the maximum allowed distance from
@@ -215,7 +215,7 @@ fitted.
 Displacement analysis
 ~~~~~~~~~~~~~~~~~~~~~
 
-``Analyse Displacements`` opens an ``Analyse Displacements - <workspace>``
+``Analyse displacements`` opens an ``Analyse displacements - <workspace>``
 view of how each relaxed muon site distorts the host; clustering is not
 required. Choose one relaxed muon site from the workspace (``Muon site``) and
 a comparison host structure (``Comparison host``). The comparison structure may
@@ -248,8 +248,8 @@ clear of the corner button that opens the plot in its own window.
 Deleting a workspace
 ~~~~~~~~~~~~~~~~~~~~
 
-Click ``Delete Analysis…`` in a workspace's header, or right-click the
-workspace's row in the project navigator and choose ``Delete Analysis…``. MuFinder
+Click ``Delete analysis…`` in a workspace's header, or right-click the
+workspace's row in the project navigator and choose ``Delete analysis…``. MuFinder
 asks for confirmation first, with ``Cancel`` as the default. If the deleted
 workspace was the one showing, the Analysis page stays open.
 
@@ -275,7 +275,7 @@ symmetry-inequivalent candidate stopping sites for each charge state. It has
 one card for ``Positive muon`` and one for ``Muonium``, shown side by side.
 
 To populate a card, open a clustered analysis workspace and click ``Pin to
-Summary``. MuFinder copies the workspace's distinct clustered sites into the
+summary``. MuFinder copies the workspace's distinct clustered sites into the
 card for the matching charge state, ranked by relative energy (lowest first),
 and shows each site's relative energy, representative fractional position, and
 Wyckoff label. A 3D preview renders the host structure with the pinned muon
@@ -341,7 +341,7 @@ analysis or project name, is written with accents and subscripts folded
   and ``Symmetry`` lines, with spglib's symbol as written (``P4_2/mnm``), for
   example ``# Grouping: Connected components within 0.25 Angstrom, Wyckoff
   tolerance 0.25 Angstrom``. It stays disabled until the card is populated.
-- In the UEP analysis window, the ``Batch Search`` tab's ``Export CIF…`` button
+- In the UEP analysis window, the ``Batch search`` tab's ``Export CIF…`` button
   exports one site per group the table lists, at the position it shows (see
   :doc:`/user_guide/uep_workflow`).
 
@@ -378,9 +378,9 @@ Both entry points offer the two formats as separate menu entries, ``CIF
 dialog opens:
 
 - In the ``Pristine Relaxation`` table or the ``Muon Sites -> Relaxations``
-  table, right-click one row and choose ``Export Relaxed Structure`` and then
+  table, right-click one row and choose ``Export relaxed structure`` and then
   a format.
-- In an analysis workspace, click ``Export Relaxed Structures`` and choose a
+- In an analysis workspace, click ``Export relaxed structures`` and choose a
   format from its drop-down. With one site row selected it saves that site.
   With several selected it saves those sites, and with none selected it saves
   every site in the workspace. Several sites are written to a folder you
@@ -409,7 +409,7 @@ names as typed. Both read back with the relaxation's lattice and fractional
 positions, in MuFinder's structure loader or in viewers such as VESTA. A CIF
 reads the muon back as hydrogen.
 
-``Export Relaxed Structure`` is greyed out until the row's job has completed.
+``Export relaxed structure`` is greyed out until the row's job has completed.
 It is also disabled when the job completed without a relaxed structure, for
 example because its ``-out.cell`` was missing or could not be parsed. Hover
 over the disabled action to see which applies.
@@ -506,7 +506,7 @@ the CASTEP ``reuse`` keyword.
 Limitations
 -----------
 
-- ``Analyse Displacements`` cannot use a free-cell pristine relaxation as the
+- ``Analyse displacements`` cannot use a free-cell pristine relaxation as the
   comparison host.
 - A pinned card is tied to the host structure it was built on and is hidden
   when the active host changes.
@@ -567,7 +567,7 @@ Each distance is to the nearest periodic image, found with the cell's metric,
 so it is right in hexagonal and other non-orthogonal cells. Host symmetry is
 detected with spglib at a tolerance of 0.001 Å, and labelled species such as
 ``Co:1`` read as their element. The symmetry-aware distances do not depend on
-the tolerance, so ``Scan Tolerances`` measures them once and reuses them at
+the tolerance, so ``Scan tolerances`` measures them once and reuses them at
 every grid point. Host symmetry operations are cached per host, and each site's
 symmetry-equivalent positions are compared in one vectorised pass.
 

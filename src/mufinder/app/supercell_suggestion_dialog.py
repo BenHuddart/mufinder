@@ -81,7 +81,7 @@ class SupercellSuggestionDialog(QDialog):
 
     def __init__(self, *, suggestion: SupercellSuggestion, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Suggest Supercell")
+        self.setWindowTitle("Suggest supercell")
         self.resize(520, 300)
 
         self._suggestion = suggestion
@@ -116,7 +116,7 @@ class SupercellSuggestionDialog(QDialog):
         )
         ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         if ok_button is not None:
-            ok_button.setText("Use This Supercell")
+            ok_button.setText("Use this supercell")
         buttons.accepted.connect(self._accept_if_valid)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

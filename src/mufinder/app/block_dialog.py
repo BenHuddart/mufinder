@@ -95,8 +95,8 @@ class BlockParameterDialog(QDialog):
         root.addWidget(self._table, 1)
 
         controls = QHBoxLayout()
-        self._add_row_button = QPushButton("Add Row", self)
-        self._remove_row_button = QPushButton("Remove Selected", self)
+        self._add_row_button = QPushButton("Add row", self)
+        self._remove_row_button = QPushButton("Remove selected", self)
         self._add_row_button.clicked.connect(self._add_row)
         self._remove_row_button.clicked.connect(self._remove_selected_rows)
         controls.addWidget(self._add_row_button)

@@ -7,7 +7,7 @@ two jobs: installing the *keyword catalog* that tells MuFinder which keywords
 your CASTEP version understands, which every installation needs, and, only if
 you run calculations on this computer, recording the local CASTEP executable
 and MPI launcher. Cluster runs are configured separately under
-``Setup > HPC Clusters`` (see :doc:`/getting_started/running_jobs`).
+``Setup > HPC clusters`` (see :doc:`/getting_started/running_jobs`).
 
 Before you start
 ----------------
@@ -19,7 +19,7 @@ Before you start
   ``castep.mpi``) need ``mpirun`` to start properly. See `Local executable and
   MPI launcher`_.
 - **For cluster generation, a working cluster profile.** Set it up first in
-  ``Setup > HPC Clusters``; MuFinder may ask for your cluster credentials when
+  ``Setup > HPC clusters``; MuFinder may ask for your cluster credentials when
   you generate.
 
 The dialog
@@ -98,7 +98,7 @@ Generating the catalog
 
 A local run uses the CASTEP executable and MPI launcher set above; it does not
 start while the launcher field holds a path that was not saved. A cluster run
-uses that cluster's own settings from ``Setup > HPC Clusters`` rather than the
+uses that cluster's own settings from ``Setup > HPC clusters`` rather than the
 local paths. Generation always works in a scratch folder first, so a failed or
 partial run never replaces a working catalog. Closing the dialog during a run
 cancels the run first; close it again once the cancellation has finished.
@@ -141,11 +141,11 @@ visible. Without a catalog:
 - Recovering parameters from imported relaxations is less complete (see
   :doc:`/user_guide/relaxation_import`).
 - At startup a prompt, ``CASTEP keyword catalog needed``, offers ``Open CASTEP
-  Setup…`` or ``Not Now``; tick ``Don't show this again`` to dismiss it
+  setup…`` or ``Not now``; tick ``Don't show this again`` to dismiss it
   permanently.
 - Before a local or cluster submission, a ``No CASTEP keyword catalog`` warning
-  offers ``Open CASTEP Setup…``, ``Submit Anyway`` or ``Cancel``. ``Submit
-  Anyway`` silences the warning for the rest of the session.
+  offers ``Open CASTEP setup…``, ``Submit anyway`` or ``Cancel``. ``Submit
+  anyway`` silences the warning for the rest of the session.
 
 Limitations
 -----------

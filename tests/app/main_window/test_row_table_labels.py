@@ -146,7 +146,7 @@ def test_renaming_a_row_moves_its_job_to_the_new_label(
 
     # Removing the renamed row takes its job and folder; the other row stays.
     answer_questions(scene, monkeypatch)
-    remove(scene, [1], "Remove Selected", monkeypatch)
+    remove(scene, [1], "Remove selected", monkeypatch)
     assert _labels(scene) == [old]
     assert job.id not in scene.window._document.jobs
     assert not folder.exists()
@@ -237,7 +237,7 @@ def test_renaming_a_uep_row_moves_its_jobs_on_every_source_structure(
     assert _bindings(scene, other_job.id) == ["renamed"]
     assert old not in _definition_keys(scene)
     answer_questions(scene, monkeypatch)
-    remove(scene, [1], "Remove Selected", monkeypatch)
+    remove(scene, [1], "Remove selected", monkeypatch)
     assert scene.jobs[1].id not in document.jobs and other_job.id not in document.jobs
 
 
@@ -269,7 +269,7 @@ def test_a_label_an_older_build_left_bound_cannot_be_taken(
     assert _labels(scene) == [first, "renamed"]
     assert _bindings(scene, job.id) == held_keys
     answer_questions(scene, monkeypatch)
-    remove(scene, [0], "Remove Selected", monkeypatch)
+    remove(scene, [0], "Remove selected", monkeypatch)
     assert _labels(scene) == ["renamed"]
 
     scene.entry.add_rows(window, 1)
@@ -333,7 +333,7 @@ def test_a_saved_repeat_whose_job_ended_can_rename_the_row_its_job_did_not_run(
 
     # The renamed row goes alone and the job stays with the other row.
     asked = answer_questions(scene, monkeypatch)
-    remove(scene, [1], "Remove Selected", monkeypatch)
+    remove(scene, [1], "Remove selected", monkeypatch)
     assert asked.questions == []
     assert _labels(scene) == [label]
     assert job.id in window._document.jobs

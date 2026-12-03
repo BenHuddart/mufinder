@@ -1104,73 +1104,9 @@ BOUND_TITLE_CALLS: dict[str, int] = {"show_warning": 0, "show_info": 0, "confirm
 BOUND_TITLE_RECEIVERS = frozenset({"_deps", "_context", "deps", "context"})
 
 #: Dialog titles that still break sentence case (``docs/ui_text.rst``), with the
-#: number of places each is set, left for a change together with the menu
-#: entries and buttons that share their words. A count may only fall, and an
-#: entry fixed everywhere must leave the table.
-PINNED_TITLE_CASE_DIALOG_TITLES: dict[str, int] = {
-    "Add / Remove Muons": 1,
-    "Add K-Point Grid": 1,
-    "Add Magnetic Component": 1,
-    "Add Magnetic Preset": 1,
-    "Add Magnetic Texture": 1,
-    "Add Slice Plane": 1,
-    "Add Structure to Analysis": 1,
-    "Advanced Demagnetizing Field": 2,
-    "Analyse Displacements - {}": 1,
-    "CASTEP Setup": 1,
-    "Calculation Settings": 1,
-    "Choose Isosurface Color": 1,
-    "Choose Sample Photo": 1,
-    "Clear Per-Atom Phases": 1,
-    "Cluster Positions": 1,
-    "Component Representation": 1,
-    "Create Analysis Workspace": 1,
-    "Create Muon Relaxation Jobs": 1,
-    "Dipolar Tensor": 5,
-    "Edit Magnetic Component": 1,
-    "Edit Magnetic Texture": 1,
-    "Edit Slice Plane {}": 1,
-    "Energy Barriers Structure Viewer": 1,
-    "Examine Cutoff Convergence": 1,
-    "Examine K-Point Convergence": 1,
-    "Export Comparison CSV": 1,
-    "Export Field Distribution": 1,
-    "Export Journal": 1,
-    "Export Muon Sites CIF": 2,
-    "Export Polarisation": 1,
-    "Export Relaxed Structure as {}": 1,
-    "Export UEP Potential Grid": 1,
-    "Field Distribution": 1,
-    "Field Distribution - {}": 1,
-    "Generate Comparison Table": 1,
-    "Generate Cutoffs From Range": 1,
-    "Generate K-Point Grids": 1,
-    "Geometry Progress - {}": 1,
-    "Import CASTEP Relaxations": 1,
-    "Invalid Muon Site": 2,
-    "Magnetic Structure Builder": 1,
-    "Magnitude Normalization and Pruning": 1,
-    "Moment Magnitude": 1,
-    "New Project": 1,
-    "New Sweep": 1,
-    "Nuclear Relaxation": 5,
-    "Per-Atom Phases": 1,
-    "Plate from Photo": 1,
-    "Project Defaults": 1,
-    "Remote Cluster Connections": 1,
-    "Remove Imported Relaxations": 1,
-    "Rename Sweep": 1,
-    "Run Calculations Locally": 1,
-    "Run Calculations on a Remote Cluster": 1,
-    "Save Magnetic Field Workspace": 1,
-    "Select CASTEP Executable": 1,
-    "Select Muon Site": 2,
-    "Select Structure File": 1,
-    "Slice Plane": 2,
-    "Suggest Supercell": 3,
-    "Supercell Editor": 1,
-    "UEP Analysis - {}": 1,
-}
+#: number of places each is set. Every literal dialog title is now in sentence
+#: case, so this pin table stays empty.
+PINNED_TITLE_CASE_DIALOG_TITLES: dict[str, int] = {}
 
 
 def _literal_title(node: ast.AST) -> list[str]:
@@ -1422,6 +1358,346 @@ def test_dialog_titles_are_in_sentence_case() -> None:
         + "; ".join(f"{title!r} at {', '.join(places)}" for title, places in sorted(grown.items()))
     )
     assert not fallen, f"Fewer title-case titles; lower their pins (0 removes one): {fallen}"
+
+
+#: Receiver-name markers whose ``.setText(...)`` sets a button or menu-action label.
+UI_CONTROL_RECEIVER_WORDS = ("button", "btn", "action", "toggle")
+
+#: Keyword arguments on helper calls that supply a button's label.
+UI_BUTTON_LABEL_KEYWORDS = frozenset(
+    {"action_text", "continue_label", "setup_label", "accept_text", "accept_label", "reject_label"}
+)
+
+
+def _is_control_set_text_receiver(node: ast.AST) -> bool:
+    """Whether ``node`` is a button, menu action or toggle whose ``setText`` labels a control."""
+
+    name = _simple_name(node)
+    if name is not None:
+        lower = name.lower()
+        return any(word in lower for word in UI_CONTROL_RECEIVER_WORDS)
+    if isinstance(node, ast.Call):
+        called = _called_name(node)
+        return called in ("button", "toggleViewAction")
+    return False
+
+
+def _constant_bindings(
+    trees: Sequence[tuple[str, ast.Module]],
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Collect module-level and class-body literal string bindings across ``trees``.
+
+    Returns ``(module_constants, class_attributes)``, each mapping a bare name to
+    every non-empty literal string assigned to it (so subclass overrides of a
+    base-class label such as ``_ADD_BUTTON_TEXT`` are all seen).
+    """
+
+    module_constants: dict[str, list[str]] = {}
+    class_attributes: dict[str, list[str]] = {}
+    for _where, tree in trees:
+        for stmt in tree.body:
+            targets: list[ast.expr] = []
+            value: ast.expr | None = None
+            if isinstance(stmt, ast.Assign):
+                targets = list(stmt.targets)
+                value = stmt.value
+            elif isinstance(stmt, ast.AnnAssign):
+                targets = [stmt.target]
+                value = stmt.value
+            if value is None:
+                continue
+            literals = [text for text in _literal_title(value) if text]
+            if not literals:
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    module_constants.setdefault(target.id, []).extend(literals)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            for stmt in node.body:
+                targets = []
+                value = None
+                if isinstance(stmt, ast.Assign):
+                    targets = list(stmt.targets)
+                    value = stmt.value
+                elif isinstance(stmt, ast.AnnAssign):
+                    targets = [stmt.target]
+                    value = stmt.value
+                if value is None:
+                    continue
+                literals = [text for text in _literal_title(value) if text]
+                if not literals:
+                    continue
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        class_attributes.setdefault(target.id, []).extend(literals)
+    return module_constants, class_attributes
+
+
+def _method_return_literals(cls: ast.ClassDef | None, method_name: str) -> list[str]:
+    """Return every literal string returned directly by ``cls.<method_name>``."""
+
+    if cls is None:
+        return []
+    found: list[str] = []
+    for member in cls.body:
+        if isinstance(member, ast.FunctionDef) and member.name == method_name:
+            for node in ast.walk(member):
+                if isinstance(node, ast.Return) and node.value is not None:
+                    found.extend(_literal_title(node.value))
+    return found
+
+
+def _resolve_control_strings(
+    node: ast.AST | None,
+    *,
+    module_constants: Mapping[str, list[str]],
+    class_attributes: Mapping[str, list[str]],
+    enclosing_class: ast.ClassDef | None,
+) -> list[str]:
+    """Resolve literal strings from ``node``: literals, conditionals, constants or simple methods."""
+
+    if node is None:
+        return []
+    direct = _literal_title(node)
+    if direct:
+        return direct
+    if isinstance(node, ast.Name):
+        return list(module_constants.get(node.id, ()))
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    ):
+        return list(class_attributes.get(node.attr, ()))
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "self"
+    ):
+        return _method_return_literals(enclosing_class, node.func.attr)
+    return []
+
+
+def _ui_control_labels(sources: Sequence[tuple[str, str]]) -> list[tuple[str, str, str]]:
+    """``(where, kind, label)`` for every menu entry, button and tab label in ``sources``."""
+
+    trees = [(where, ast.parse(source)) for where, source in sources]
+    definitions = [entry for _where, tree in trees for entry in _class_definitions(tree)]
+    button_classes = frozenset(_subclasses(definitions, {"QPushButton", "QToolButton"}))
+    menu_classes = frozenset(_subclasses(definitions, {"QMenu"}))
+    action_classes = frozenset(_subclasses(definitions, {"QAction"}))
+    module_constants, class_attributes = _constant_bindings(trees)
+    labels: list[tuple[str, str, str]] = []
+
+    class _Visitor(ast.NodeVisitor):
+        def __init__(self, where: str) -> None:
+            self._where = where
+            self._classes: list[ast.ClassDef] = []
+
+        @property
+        def _enclosing(self) -> ast.ClassDef | None:
+            return self._classes[-1] if self._classes else None
+
+        def _resolve(self, node: ast.AST | None) -> list[str]:
+            return _resolve_control_strings(
+                node,
+                module_constants=module_constants,
+                class_attributes=class_attributes,
+                enclosing_class=self._enclosing,
+            )
+
+        def _record(self, lineno: int, kind: str, node: ast.AST | None) -> None:
+            for text in self._resolve(node):
+                if text:
+                    labels.append((f"{self._where}:{lineno}", kind, text))
+
+        def _first_string_arg(
+            self, call: ast.Call, indices: Sequence[int], keyword: str = "text"
+        ) -> list[str]:
+            for index in indices:
+                if len(call.args) > index and not any(
+                    isinstance(arg, ast.Starred) for arg in call.args[: index + 1]
+                ):
+                    found = self._resolve(call.args[index])
+                    if found:
+                        return found
+            kw_node = next((kw.value for kw in call.keywords if kw.arg == keyword), None)
+            return self._resolve(kw_node)
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            self._classes.append(node)
+            self.generic_visit(node)
+            self._classes.pop()
+
+        def visit_Call(self, node: ast.Call) -> None:
+            name = _called_name(node)
+            line = node.lineno
+            # Menus and menu sub-classes.
+            if name == "addMenu" or name in menu_classes:
+                for text in self._first_string_arg(node, (0,), keyword="title"):
+                    labels.append((f"{self._where}:{line}", "menu", text))
+            elif (
+                name == "__init__"
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Call)
+                and _called_name(node.func.value) == "super"
+                and self._enclosing is not None
+                and self._enclosing.name in menu_classes
+            ):
+                for text in self._first_string_arg(node, (0,), keyword="title"):
+                    labels.append((f"{self._where}:{line}", "menu", text))
+            # Menu actions.
+            elif name == "addAction" or name in action_classes:
+                for text in self._first_string_arg(node, (0, 1)):
+                    labels.append((f"{self._where}:{line}", "menu action", text))
+            elif name == "RowMenuAction":
+                for text in self._first_string_arg(node, (0,)):
+                    labels.append((f"{self._where}:{line}", "menu action", text))
+            # Buttons and their subclasses.
+            elif name in button_classes:
+                for text in self._first_string_arg(node, (0, 1)):
+                    labels.append((f"{self._where}:{line}", "button", text))
+            elif name == "addButton":
+                for text in self._first_string_arg(node, (0,)):
+                    labels.append((f"{self._where}:{line}", "button", text))
+            elif (
+                name == "setText"
+                and isinstance(node.func, ast.Attribute)
+                and _is_control_set_text_receiver(node.func.value)
+                and node.args
+            ):
+                self._record(line, "button", node.args[0])
+            # Tabs.
+            elif name in ("addTab", "insertTab"):
+                # addTab(widget, label) / addTab(widget, icon, label) / QTabBar.addTab(label);
+                # insertTab(index, widget, label) / insertTab(index, widget, icon, label).
+                indices = (2, 1, 0) if name == "addTab" else (3, 2)
+                for text in self._first_string_arg(node, indices, keyword="label"):
+                    labels.append((f"{self._where}:{line}", "tab", text))
+            elif name in ("setTabText", "_add_lazy_tab", "add_table"):
+                kw = "title" if name == "_add_lazy_tab" else "label"
+                for text in self._first_string_arg(node, (1,), keyword=kw):
+                    labels.append((f"{self._where}:{line}", "tab", text))
+            # Confirmation buttons.
+            elif name == "confirm_destructive":
+                if len(node.args) > 4:
+                    self._record(line, "button", node.args[4])
+                if len(node.args) > 5:
+                    self._record(line, "button", node.args[5])
+            elif name == "confirm_choice":
+                choices_node = (
+                    node.args[3]
+                    if len(node.args) > 3
+                    else next((kw.value for kw in node.keywords if kw.arg == "choices"), None)
+                )
+                if isinstance(choices_node, (ast.List, ast.Tuple)):
+                    for item in choices_node.elts:
+                        if isinstance(item, (ast.List, ast.Tuple)) and len(item.elts) >= 2:
+                            self._record(line, "button", item.elts[1])
+            # Button-label keywords on shared helpers (e.g. _OverviewCard, KeywordCatalogGuard).
+            for kw in node.keywords:
+                if kw.arg in UI_BUTTON_LABEL_KEYWORDS:
+                    self._record(line, "button", kw.value)
+            self.generic_visit(node)
+
+    for where, tree in trees:
+        _Visitor(where).visit(tree)
+    return labels
+
+
+def test_ui_control_label_check_reads_menus_buttons_and_tabs() -> None:
+    source = (
+        'ADD_TEXT = "Add Cutoff"\n'
+        "class RecentMenu(QMenu):\n"
+        "    def __init__(self, parent=None):\n"
+        '        super().__init__("Open &Recent", parent)\n'
+        '        self.addAction("&Clear Recent Projects")\n'
+        "class Page(QWidget):\n"
+        '    _EXAMINE_TEXT = "Examine K-Point Convergence"\n'
+        "    def _adopt_text(self):\n"
+        '        return f"Set {self._val} as Project Default"\n'
+        "    def build(self, menu, tabs, buttons):\n"
+        '        menu.addMenu("&File")\n'
+        '        menu.addAction(icon("x"), "Re&move Imported Relaxations…")\n'
+        '        QPushButton("Reset View")\n'
+        "        QPushButton(ADD_TEXT)\n"
+        "        QPushButton(self._EXAMINE_TEXT)\n"
+        '        buttons.addButton("Create Plane", role)\n'
+        '        buttons.button(Ok).setText("Use Structure")\n'
+        "        self._adopt_button.setText(self._adopt_text())\n"
+        '        tabs.addTab(w, "Phonon Modes")\n'
+        '        tabs.setTabText(0, "Batch Search")\n'
+        '        self._add_lazy_tab(tabs, "Muon Coupling", fn)\n'
+        '        confirm_choice(self, "Title", "Text", [("a", "Open Setup > HPC Clusters…")])\n'
+        '        confirm_destructive(self, "Title", "Text", "Detail", "Clear Phases")\n'
+        '        make_card(action_text="Open Cutoff Convergence")\n'
+        '        self._status_label.setText("Not A Button")\n'
+    )
+
+    found = sorted((kind, text) for _where, kind, text in _ui_control_labels([("m", source)]))
+
+    assert found == sorted(
+        [
+            ("menu", "Open &Recent"),
+            ("menu action", "&Clear Recent Projects"),
+            ("menu", "&File"),
+            ("menu action", "Re&move Imported Relaxations…"),
+            ("button", "Reset View"),
+            ("button", "Add Cutoff"),
+            ("button", "Examine K-Point Convergence"),
+            ("button", "Create Plane"),
+            ("button", "Use Structure"),
+            ("button", "Set {} as Project Default"),
+            ("tab", "Phonon Modes"),
+            ("tab", "Batch Search"),
+            ("tab", "Muon Coupling"),
+            ("button", "Open Setup > HPC Clusters…"),
+            ("button", "Clear Phases"),
+            ("button", "Open Cutoff Convergence"),
+        ]
+    )
+    assert title_case_words("Re&move imported relaxations…", controls=True) == []
+    assert title_case_words("Re&move Imported Relaxations…", controls=True) == [
+        "Imported",
+        "Relaxations",
+    ]
+    assert title_case_words("Open Setup > HPC clusters…", controls=True) == []
+    assert title_case_words("Open Setup > HPC Clusters…", controls=True) == ["Clusters"]
+    assert title_case_words("Open CASTEP Setup…", controls=True) == ["Setup"]
+    assert title_case_words("Go to Analysis →", controls=True) == []
+    assert title_case_words("Open in Analysis →", controls=True) == []
+    assert title_case_words("Delete Analysis…", controls=True) == ["Analysis"]
+    assert title_case_words("Open Analysis", controls=True) == ["Analysis"]
+    assert title_case_words("Go to Muon Sites →", controls=True) == []
+    assert title_case_words("Open Journal", controls=True) == []
+    assert title_case_words("Export Journal", controls=True) == ["Journal"]
+    assert title_case_words("Add Fourier term", controls=True) == []
+    assert title_case_words("&Job Dashboard", controls=True) == []
+
+
+def test_menus_buttons_and_tabs_are_in_sentence_case() -> None:
+    """Menu entries, buttons and tabs follow sentence case (``docs/ui_text.rst``)."""
+
+    paths = sorted((SOURCE_ROOT / "app").rglob("*.py"))
+    labels = _ui_control_labels(
+        [(path.relative_to(SOURCE_ROOT).as_posix(), path.read_text("utf-8")) for path in paths]
+    )
+    breaking: dict[tuple[str, str], list[str]] = {}
+    for where, kind, text in labels:
+        if title_case_words(text, controls=True):
+            breaking.setdefault((kind, text), []).append(where)
+
+    assert not breaking, (
+        "Menu, button or tab labels in title case; write them in sentence case "
+        "(docs/ui_text.rst): "
+        + "; ".join(
+            f"{kind} {text!r} at {', '.join(places)}"
+            for (kind, text), places in sorted(breaking.items())
+        )
+    )
 
 
 def test_scroll_areas_come_from_the_shared_helpers() -> None:

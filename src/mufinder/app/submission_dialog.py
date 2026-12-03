@@ -78,7 +78,7 @@ class LocalSubmissionDialog(QDialog):
         self._available_cores = max(1, QThread.idealThreadCount())
         job_count = len(self._job_labels)
 
-        self.setWindowTitle("Run Calculations Locally")
+        self.setWindowTitle("Run calculations locally")
         self.resize(480, 0)
 
         layout = QVBoxLayout(self)

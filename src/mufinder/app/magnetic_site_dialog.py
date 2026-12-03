@@ -73,7 +73,7 @@ class MuonSiteSelectionDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Select Muon Site")
+        self.setWindowTitle("Select muon site")
         self.resize(820, 420)
         self._document = document
         self._host_structure = host_structure
@@ -161,17 +161,17 @@ class MuonSiteSelectionDialog(QDialog):
         try:
             site = self.selected_muon_site()
         except ValueError as exc:
-            QMessageBox.warning(self, "Invalid Muon Site", str(exc))
+            QMessageBox.warning(self, "Invalid muon site", str(exc))
             return
         if site is None:
-            QMessageBox.warning(self, "Select Muon Site", "Select a muon site before continuing.")
+            QMessageBox.warning(self, "Select muon site", "Select a muon site before continuing.")
             return
         if self._host_structure is not None:
             clearance_error = muon_site_clearance_error(
                 self._host_structure, site.fractional_position, label=site.label
             )
             if clearance_error is not None:
-                QMessageBox.warning(self, "Invalid Muon Site", clearance_error)
+                QMessageBox.warning(self, "Invalid muon site", clearance_error)
                 return
         self._accepted_site = site
         super().accept()

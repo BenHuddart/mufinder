@@ -600,7 +600,7 @@ class _AddSlicePlaneDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Add Slice Plane")
+        self.setWindowTitle("Add slice plane")
         self.resize(660, 470)
         self._selected_positions_ang = [
             tuple(float(value) for value in point) for point in selected_positions_ang
@@ -635,7 +635,7 @@ class _AddSlicePlaneDialog(QDialog):
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(14)
 
-        title = QLabel("Define Slice Plane", self)
+        title = QLabel("Define slice plane", self)
         style_section_title(title)
         subtitle = QLabel(
             "Choose a crystallographic plane-construction method. Point + normal is always available, while atom-derived methods unlock as you select atoms in the viewer.",
@@ -734,7 +734,7 @@ class _AddSlicePlaneDialog(QDialog):
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, self)
         self._create_button = buttons.addButton(
-            "Create Plane", QDialogButtonBox.ButtonRole.AcceptRole
+            "Create plane", QDialogButtonBox.ButtonRole.AcceptRole
         )
         self._create_button.clicked.connect(self._accept_plane)
         buttons.rejected.connect(self.reject)
@@ -951,7 +951,7 @@ class _AddSlicePlaneDialog(QDialog):
                     points_v=_SLICE_DEFAULT_POINTS,
                 )
         except UepError as exc:
-            QMessageBox.warning(self, "Slice Plane", str(exc))
+            QMessageBox.warning(self, "Slice plane", str(exc))
             return
         self.accept()
 
@@ -985,7 +985,7 @@ class _EditSlicePlaneDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Edit Slice Plane {plane_number}")
+        self.setWindowTitle(f"Edit slice plane {plane_number}")
         self._result_plane = plane
         self._lattice_vectors = lattice_vectors
         lattice = np.asarray(lattice_vectors, dtype=float)
@@ -1155,7 +1155,7 @@ class _ManageViewerMuonsDialog(QDialog):
         custom_caption.setMinimumWidth(136)
         self._custom_fractional_input = _TripleInput(parent=custom_group)
         self._custom_fractional_input.set_values((0.25, 0.25, 0.25))
-        self._custom_add_button = QPushButton("Add Muon", custom_group)
+        self._custom_add_button = QPushButton("Add muon", custom_group)
         self._custom_add_button.clicked.connect(self._emit_add_custom)
         custom_layout.addWidget(custom_caption)
         custom_layout.addWidget(self._custom_fractional_input, 1)
@@ -1188,7 +1188,7 @@ class _ManageViewerMuonsDialog(QDialog):
         self._include_isosurfaces.setStyleSheet("QCheckBox { background: transparent; }")
         candidate_actions_row.addWidget(self._include_isosurfaces, 0, Qt.AlignmentFlag.AlignLeft)
         candidate_actions_row.addStretch(1)
-        self._add_selected_button = QPushButton("Add Selected Muons", candidate_group)
+        self._add_selected_button = QPushButton("Add selected muons", candidate_group)
         self._add_selected_button.clicked.connect(self._emit_add_candidates)
         candidate_actions_row.addWidget(self._add_selected_button, 0, Qt.AlignmentFlag.AlignRight)
         candidate_layout.addLayout(candidate_actions_row)
@@ -1222,7 +1222,7 @@ class _ManageViewerMuonsDialog(QDialog):
         self._current_table.itemSelectionChanged.connect(self._refresh_actions)
         use_square_top_table_corners(self._current_table)
         current_layout.addWidget(self._current_table, 1)
-        self._remove_selected_button = QPushButton("Remove Selected Muons", current_group)
+        self._remove_selected_button = QPushButton("Remove selected muons", current_group)
         self._remove_selected_button.clicked.connect(self._emit_remove_selected)
         self._current_table_delete_shortcuts = workflow_table_utils.bind_delete_shortcuts(
             self._current_table, self._emit_remove_selected
@@ -1675,7 +1675,7 @@ class UepAnalysisDialog(QDialog):
 
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self.setWindowTitle(f"UEP Analysis - {source_job_label}")
+        self.setWindowTitle(f"UEP analysis - {source_job_label}")
         self.resize(clamped_size(self, 1180, 920))
         self.setMinimumSize(980, 640)
 
@@ -1762,7 +1762,7 @@ class UepAnalysisDialog(QDialog):
         self._tabs.setObjectName("uepAnalysisTabs")
         self._potential_tab = self._build_potential_tab()
         self._batch_tab = self._build_batch_tab()
-        self._tabs.addTab(self._batch_tab, "Batch Search")
+        self._tabs.addTab(self._batch_tab, "Batch search")
         self._tabs.addTab(self._potential_tab, "Potential")
         self._tabs.currentChanged.connect(self._on_analysis_tab_changed)
         self._apply_tab_branding()
@@ -2171,7 +2171,7 @@ class UepAnalysisDialog(QDialog):
         controls_layout.setContentsMargins(0, 0, 0, 0)
         controls_layout.setSpacing(8)
 
-        title = QLabel("Random-Start Batch Search", controls)
+        title = QLabel("Random-start batch search", controls)
         style_section_title(title)
         subtitle = QLabel(
             "Generate initial muon positions and relax them within the unperturbed electrostatic potential. The minima are grouped into sites when the search ends.",
@@ -2242,7 +2242,7 @@ class UepAnalysisDialog(QDialog):
         card_layout.addLayout(search_form)
         self._on_batch_advanced_toggled(False)
 
-        self._batch_run = QPushButton("Run Batch Search", controls_card)
+        self._batch_run = QPushButton("Run batch search", controls_card)
         self._batch_run.clicked.connect(self._run_batch_search)
         self._batch_progress = QProgressBar(controls_card)
         self._batch_progress.setObjectName("uepBatchProgress")
@@ -2385,7 +2385,7 @@ class UepAnalysisDialog(QDialog):
     def _open_viewer_muon_dialog(self) -> None:
         if self._viewer_muon_dialog is None:
             dialog = _ManageViewerMuonsDialog(
-                title="Add / Remove Muons",
+                title="Add / remove muons",
                 subtitle=(
                     "Add muon sites from the batch-search groups or define a custom fractional position in the job's cell."
                 ),
@@ -3672,7 +3672,7 @@ class UepAnalysisDialog(QDialog):
         try:
             state.plane = dialog.edited_plane()
         except UepError as exc:
-            QMessageBox.warning(self, "Slice Plane", str(exc))
+            QMessageBox.warning(self, "Slice plane", str(exc))
             return
         self._clear_earlier_potential_message()
         self._resample_all_slice_planes()
@@ -3979,7 +3979,7 @@ class UepAnalysisDialog(QDialog):
 
     def _choose_isosurface_color(self) -> None:
         selected = QColorDialog.getColor(
-            QColor(self._active_isosurface_layer().color), self, "Choose Isosurface Color"
+            QColor(self._active_isosurface_layer().color), self, "Choose isosurface color"
         )
         if not selected.isValid():
             return
@@ -4187,7 +4187,7 @@ class UepAnalysisDialog(QDialog):
             return
         selected_path = ask_save_path(
             self,
-            "Export UEP Potential Grid",
+            "Export UEP potential grid",
             f"{self._source.den_fmt_path.stem}_potential.xsf",
             (XSF_FORMAT,),
             directory=self._source.den_fmt_path.parent,

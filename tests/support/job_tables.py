@@ -222,7 +222,7 @@ JOB_TABLES: dict[str, JobTable] = {
             route="pristine_relaxation",
             view=_page("_pristine_relaxation_view"),
             table=_private("_pristine_relaxation_view", "_table"),
-            add_rows=_click_add("Add Job"),
+            add_rows=_click_add("Add job"),
             count_label=_private("_pristine_relaxation_view", "_selection_count_label"),
             not_applicable=_ROW_NOT_APPLICABLE,
         ),
@@ -308,7 +308,7 @@ JOB_TABLES: dict[str, JobTable] = {
             add_rows=_add_sweep_rows("_convergence_view", (300.0, 350.0, 400.0, 450.0)),
             remove_text="Dismiss",
             not_applicable={
-                "removal_asks_first:Remove Selected": DASHBOARD_REMOVE,
+                "removal_asks_first:Remove selected": DASHBOARD_REMOVE,
                 "file_question_cancel_changes_nothing": NO_FILE_QUESTION,
                 "every_question_before_any_change": NO_FILE_QUESTION,
                 "running_job_cancelled_before_record_goes": DASHBOARD_RUNNING,
@@ -819,7 +819,7 @@ def answer_questions(
 
 
 #: The ways a user removes rows from a job table.
-REMOVAL_ENTRY_POINTS = ("row control", "Remove Selected", "Delete", "Backspace", "menu")
+REMOVAL_ENTRY_POINTS = ("row control", "Remove selected", "Delete", "Backspace", "menu")
 
 
 def start_removal(
@@ -843,7 +843,7 @@ def start_removal(
         )
         return lambda: click(control)
     select_rows(scene, rows)
-    if via == "Remove Selected":
+    if via == "Remove selected":
         button = page_button(scene, REMOVE_SELECTED_TEXT)
         require(button is not None, f"{entry.name} has no {REMOVE_SELECTED_TEXT}")
         return lambda: click(button)
@@ -882,7 +882,7 @@ def status_message(scene: Scene) -> str:
 # ------------------------------------------------------------------- parameter dialogs
 
 #: The texts of the button that configures the selected rows.
-CONFIGURE_SELECTED_TEXTS = ("Configure Selected Parameters…", "Configure…")
+CONFIGURE_SELECTED_TEXTS = ("Configure selected parameters…", "Configure…")
 
 
 def answer_parameter_dialogs(

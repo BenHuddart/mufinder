@@ -246,9 +246,9 @@ def format_cluster_connection_error(config: ClusterConfig, exc: Exception) -> st
 
     if isinstance(exc, SSHAuthenticationError):
         auth_hint = (
-            "Check the username/password pair in Setup > HPC Clusters."
+            "Check the username/password pair in Setup > HPC clusters."
             if config.auth_method == "password"
-            else "Check the username, SSH key path, and key passphrase in Setup > HPC Clusters."
+            else "Check the username, SSH key path, and key passphrase in Setup > HPC clusters."
         )
         return f"Authentication failed for {config.username}@{config.hostname}.\n\n{exc}\n\n{auth_hint}"
 
@@ -256,7 +256,7 @@ def format_cluster_connection_error(config: ClusterConfig, exc: Exception) -> st
         return (
             f"{exc}\n\n"
             "This usually means the configured host and port are reachable, but that endpoint is not "
-            "answering as an SSH server. Check the cluster hostname and SSH port in Setup > HPC Clusters, "
+            "answering as an SSH server. Check the cluster hostname and SSH port in Setup > HPC clusters, "
             "confirm VPN/network access, and try again in case the login node closed the connection under load."
         )
 

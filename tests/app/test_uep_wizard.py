@@ -355,7 +355,7 @@ def test_the_window_has_two_tabs_one_potential_viewer_and_no_compute_button(qapp
     labels = [dialog._tabs.tabText(index) for index in range(dialog._tabs.count())]
     palette = current_palette()
 
-    assert labels == ["Batch Search", "Potential"]
+    assert labels == ["Batch search", "Potential"]
     assert dialog._tabs.objectName() == "uepAnalysisTabs"
     assert palette.accent in dialog._tabs.styleSheet()
     assert palette.bg_surface in dialog._tabs.styleSheet()

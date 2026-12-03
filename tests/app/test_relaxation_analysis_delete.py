@@ -232,7 +232,7 @@ def test_navigator_context_menu_deletes_an_analysis(
 
         menu = window._project_navigator.context_menu(_analysis_route(window, stale))
         assert menu is not None
-        assert [action.text() for action in menu.actions()] == ["Delete Analysis…"]
+        assert [action.text() for action in menu.actions()] == ["Delete analysis…"]
         menu.actions()[0].trigger()
 
         assert [w["id"] for w in analysis_workspaces(window._document)] == [kept["id"]]
@@ -260,7 +260,7 @@ def test_navigator_context_menu_offers_magnetic_workspace_delete(
             window._magnetic_field_workspace_route("mag-1")
         )
         assert menu is not None
-        assert [action.text() for action in menu.actions()] == ["Delete Workspace…"]
+        assert [action.text() for action in menu.actions()] == ["Delete workspace…"]
         menu.actions()[0].trigger()
 
         assert deleted == ["mag-1"]

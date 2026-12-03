@@ -206,7 +206,7 @@ class MagneticFieldCalculationSettingsDialog(QDialog):
         Contact neighbours and radius pair; without it no warning is shown."""
 
         super().__init__(parent)
-        self.setWindowTitle("Calculation Settings")
+        self.setWindowTitle("Calculation settings")
         self._contact_tie_check = contact_tie_check
         self.resize(460, 360)
 
@@ -518,13 +518,13 @@ class MagneticFieldWidget(QWidget):
             accessible_name="Magnetic Structure Components",
         )
         self._component_summary_table.setVisible(False)
-        self._edit_structure_button = QPushButton("Edit Magnetic Structure…")
+        self._edit_structure_button = QPushButton("Edit magnetic structure…")
         self._edit_structure_button.clicked.connect(self._open_structure_builder)
 
         self._site_summary = QLabel("Muon site: -")
         self._site_summary.setWordWrap(True)
         style_hint_text(self._site_summary)
-        self._select_site_button = QPushButton("Select Muon Site…")
+        self._select_site_button = QPushButton("Select muon site…")
         self._select_site_button.clicked.connect(self._open_muon_site_dialog)
         self._include_equivalent_sites = QCheckBox("Include equivalent sites")
         self._include_equivalent_sites.setToolTip(
@@ -584,18 +584,18 @@ class MagneticFieldWidget(QWidget):
         self._hyperfine_coupling.textChanged.connect(self._on_form_setting_changed)
         self._hyperfine_units.currentIndexChanged.connect(self._on_form_setting_changed)
 
-        self._calculate_button = QPushButton("Calculate Dipolar Field")
+        self._calculate_button = QPushButton("Calculate dipolar field")
         self._calculate_button.clicked.connect(self.calculate_fields)
-        self._dipolar_tensor_button = QPushButton("Dipolar Tensor…")
+        self._dipolar_tensor_button = QPushButton("Dipolar tensor…")
         self._dipolar_tensor_button.clicked.connect(self._open_dipolar_tensor_dialog)
-        self._nuclear_relaxation_button = QPushButton("Nuclear Relaxation…")
+        self._nuclear_relaxation_button = QPushButton("Nuclear relaxation…")
         self._nuclear_relaxation_button.clicked.connect(self._open_nuclear_relaxation_dialog)
         self._calculation_settings_summary = QLabel("")
         self._calculation_settings_summary.setWordWrap(True)
         style_hint_text(self._calculation_settings_summary)
-        self._calculation_settings_button = QPushButton("Calculation Settings…")
+        self._calculation_settings_button = QPushButton("Calculation settings…")
         self._calculation_settings_button.clicked.connect(self._open_calculation_settings_dialog)
-        self._open_distribution_button = QPushButton("Open Distribution Plot")
+        self._open_distribution_button = QPushButton("Open distribution plot")
         self._open_distribution_button.setEnabled(False)
         self._open_distribution_button.clicked.connect(self._open_distribution_plot)
         self._polarisation_button = QPushButton("Polarisation →")
@@ -1289,15 +1289,15 @@ class MagneticFieldWidget(QWidget):
 
     def _open_dipolar_tensor_dialog(self) -> None:
         if self._host_structure is None:
-            QMessageBox.information(self, "Dipolar Tensor", "Load a host structure first.")
+            QMessageBox.information(self, "Dipolar tensor", "Load a host structure first.")
             return
         site = self.selected_muon_site()
         if site is None:
-            QMessageBox.information(self, "Dipolar Tensor", "Select a muon site first.")
+            QMessageBox.information(self, "Dipolar tensor", "Select a muon site first.")
             return
         site_reason = self._muon_site_unavailable_reason()
         if site_reason is not None:
-            QMessageBox.information(self, "Dipolar Tensor", site_reason)
+            QMessageBox.information(self, "Dipolar tensor", site_reason)
             return
         include_equivalent = bool(
             self._dipolar_tensor_selector_state.get(
@@ -1342,22 +1342,22 @@ class MagneticFieldWidget(QWidget):
         return run_blocking_call(
             dialog,
             lambda: run_prepared_dipolar_tensor_calculation(request),
-            title="Dipolar Tensor",
+            title="Dipolar tensor",
             description=f"Calculating the dipolar tensors at {site_count_text(request.site_count)}…",
             cancellable=True,
         )
 
     def _open_nuclear_relaxation_dialog(self) -> None:
         if self._host_structure is None:
-            QMessageBox.information(self, "Nuclear Relaxation", "Load a host structure first.")
+            QMessageBox.information(self, "Nuclear relaxation", "Load a host structure first.")
             return
         site = self.selected_muon_site()
         if site is None:
-            QMessageBox.information(self, "Nuclear Relaxation", "Select a muon site first.")
+            QMessageBox.information(self, "Nuclear relaxation", "Select a muon site first.")
             return
         site_reason = self._muon_site_unavailable_reason()
         if site_reason is not None:
-            QMessageBox.information(self, "Nuclear Relaxation", site_reason)
+            QMessageBox.information(self, "Nuclear relaxation", site_reason)
             return
         distortion_available = distortion_structure(self._document, site) is not None
         dialog = NuclearRelaxationDialog(
@@ -1391,7 +1391,7 @@ class MagneticFieldWidget(QWidget):
         return run_blocking_call(
             dialog,
             lambda: run_prepared_nuclear_relaxation_calculation(request),
-            title="Nuclear Relaxation",
+            title="Nuclear relaxation",
             description="Calculating the nuclear relaxation…",
             cancellable=True,
         )
@@ -2077,7 +2077,7 @@ class MagneticFieldWidget(QWidget):
         results = self._selected_distribution_results()
         if not results:
             QMessageBox.information(
-                self, "Field Distribution", "Select an incommensurate distribution result first."
+                self, "Field distribution", "Select an incommensurate distribution result first."
             )
             return
         site = self._selected_muon_site

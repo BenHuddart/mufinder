@@ -22,7 +22,7 @@ Importing a structure
 ---------------------
 
 1. **Open the panel.** Select ``Host Structure`` in the project navigator.
-2. **Load the file.** Click ``Load Structure…`` and choose the file.
+2. **Load the file.** Click ``Load structure…`` and choose the file.
 3. **Check the result.** The facts card under ``Active host`` (formula, atom
    count, space group and lattice), the atom table and the 3D viewer show the
    structure that was read. The new structure becomes the active host.
@@ -47,7 +47,7 @@ The host-structure panel
    :doc:`/user_guide/examples/cof2` loaded, its two Co carrying
    spins of +3 and −3 ħ/2.
 
-- ``Load Structure…`` imports another structure, and ``Supercell Editor…``
+- ``Load structure…`` imports another structure, and ``Supercell editor…``
   opens the :doc:`/user_guide/supercells`.
 - ``Active host`` switches between the imported and relaxed host structures
   (see `Switching hosts`_). The drop-down is as wide as its longest entry, and
@@ -133,7 +133,7 @@ propagation vector ``k`` is in reciprocal-lattice units, each component between
   (see :doc:`/user_guide/structure_files`).
 
 This page owns the host's spins and propagation vector. Until a magnetic
-structure is accepted in the ``Magnetic Structure Builder``, the
+structure is accepted in the ``Magnetic structure builder``, the
 :doc:`/user_guide/magnetic_fields` page builds its model from them. Once one
 is accepted, that page owns the model: a spin or propagation-vector edit here
 changes only the host's spins and propagation vector, which the spin-polarized

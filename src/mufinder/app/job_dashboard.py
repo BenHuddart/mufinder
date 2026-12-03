@@ -1494,7 +1494,7 @@ class ClusterQueueStatus:
     def __init__(self, parent: QWidget) -> None:
         self.connection_label = QLabel(parent)
         self.queue_checked_label = QLabel("Queue last checked: never", parent)
-        self.refresh_button = QPushButton("Refresh Queue", parent)
+        self.refresh_button = QPushButton("Refresh queue", parent)
 
     def widgets(self) -> tuple[QWidget, ...]:
         """Return the widgets in the order they sit in the status bar."""

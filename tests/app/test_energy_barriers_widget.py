@@ -566,7 +566,7 @@ def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     )
     viewer = widget._preview_viewer
     assert viewer is not None
-    assert widget._popout_viewer_button.text() == "Pop Out Viewer"
+    assert widget._popout_viewer_button.text() == "Pop out viewer"
 
     widget._popout_viewer_button.click()
 
@@ -577,7 +577,7 @@ def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     # window never buries the popped-out viewer.
     assert window.windowFlags() & Qt.WindowType.Tool
     assert widget._preview_splitter.widget(1) is widget._viewer_popout_placeholder
-    assert widget._popout_viewer_button.text() == "Restore Viewer"
+    assert widget._popout_viewer_button.text() == "Restore viewer"
 
     widget._preview_next_button.click()
     assert "0.500 Å" in widget._preview_summary.text()
@@ -593,7 +593,7 @@ def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     assert widget._viewer_popout_window is None
     assert widget._viewer_popout_placeholder is None
     assert widget._preview_splitter.widget(1) is viewer
-    assert widget._popout_viewer_button.text() == "Pop Out Viewer"
+    assert widget._popout_viewer_button.text() == "Pop out viewer"
     widget.close()
 
 
@@ -1160,7 +1160,7 @@ def test_energy_barriers_widget_ended_row_menu_runs_configures_and_removes_witho
 
     assert_offers_no_reset(menu)
     assert widget._sources_table.toolTip().startswith("Right-click selected rows")
-    trigger(menu, "Run Local")
+    trigger(menu, "Run local")
     trigger(menu, "Configure…")
     trigger(menu, "Remove")
     assert submitted == [["path-a", "path-b"]]
@@ -1267,28 +1267,28 @@ def test_energy_barriers_run_all_when_nothing_selected_and_shared_menu(
     widget.submit_neb_local_requested.connect(submitted.append)
     widget.inspect_failed_requested.connect(inspected.append)
 
-    assert widget._remove_sources_button.text() == "Remove Selected"
+    assert widget._remove_sources_button.text() == "Remove selected"
     assert not widget._remove_sources_button.isEnabled()
-    assert widget._submit_neb_local_button.text() == "Run All Locally"
+    assert widget._submit_neb_local_button.text() == "Run all locally"
     widget._submit_neb_local_button.click()
     assert submitted == [["path-a", "path-b"]]
 
     install_fake_menu(monkeypatch)
     widget._sources_table.selectAll()
     assert widget._selection_count_label.text() == "2 selected"
-    assert widget._submit_neb_cluster_button.text() == "Run Selected on Cluster"
+    assert widget._submit_neb_cluster_button.text() == "Run selected on cluster"
     menu = open_row_menu(widget._sources_table)
     assert [action.text for action in menu.actions] == [
-        "Run Local",
-        "Run on Cluster",
+        "Run local",
+        "Run on cluster",
         "Cancel",
-        "Inspect Failure",
+        "Inspect failure",
         "Configure…",
         "Remove",
-        "Open Containing Folder",
-        "Export Inputs/Outputs…",
+        "Open containing folder",
+        "Export inputs/outputs…",
     ]
-    menu.action("Inspect Failure").triggered.emit()
+    menu.action("Inspect failure").triggered.emit()
     assert inspected == [["path-a", "path-b"]]
 
 

@@ -483,7 +483,7 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(
-            "Edit Magnetic Texture" if component is not None else "Add Magnetic Texture"
+            "Edit magnetic texture" if component is not None else "Add magnetic texture"
         )
         self.resize(1040, 680)
         self._structure = structure
@@ -569,7 +569,7 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
         self._custom_table.itemChanged.connect(lambda *_: self._refresh_preview())
         self._configure_custom_table_columns()
         use_square_top_table_corners(self._custom_table)
-        self._add_term_button = QPushButton("Add Fourier Term")
+        self._add_term_button = QPushButton("Add Fourier term")
         self._add_term_button.clicked.connect(self._add_custom_term_row)
 
         self._target_group = QButtonGroup(self)
@@ -614,7 +614,7 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             figsize=(4.0, 3.6), facecolor=palette.bg_surface, minimum_size=(300, 260)
         )
         self._magnitude_frame = PlotFrame(
-            self._magnitude_canvas, title="Moment Magnitude", parent=self
+            self._magnitude_canvas, title="Moment magnitude", parent=self
         )
         self._magnitude_mesh = None
         self._charge_cache: tuple[object, str] | None = None
@@ -641,7 +641,7 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(8)
-        title = QLabel("Add Magnetic Texture", self)
+        title = QLabel("Add magnetic texture", self)
         style_section_title(title)
         subtitle = QLabel(
             "Define a spin texture in propagation-vector coefficient space, preview it, then apply it to atoms.",
@@ -1001,11 +1001,11 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
 
     def _show_magnitude_pruning_info(self) -> None:
         dialog = QDialog(self)
-        dialog.setWindowTitle("Magnitude Normalization and Pruning")
+        dialog.setWindowTitle("Magnitude normalization and pruning")
         dialog.resize(760, 640)
 
         layout = QVBoxLayout(dialog)
-        title = QLabel("Magnitude Normalization and Pruning", dialog)
+        title = QLabel("Magnitude normalization and pruning", dialog)
         style_section_title(title)
         subtitle = QLabel(
             "Advanced Fourier-texture controls for reducing moment-length variation.", dialog

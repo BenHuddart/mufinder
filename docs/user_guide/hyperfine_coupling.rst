@@ -54,11 +54,11 @@ Running the workflow
    it sits before ``Magnetic Fields``. The ``Hyperfine Jobs`` table lists the
    pinned sites with ``Status`` = ``ready``.
 2. **Configure before submitting.** Click a row's ``Configure…`` button, or
-   select several rows and click ``Configure Selected Parameters…``. The
+   select several rows and click ``Configure selected parameters…``. The
    settings start from the source relaxation (see `Configuration dialog`_) and
    are locked only while the row's job is queued or running.
-3. **Submit.** Select the rows and click ``Run Selected Locally`` or
-   ``Run Selected on Cluster``; with nothing selected the buttons submit every
+3. **Submit.** Select the rows and click ``Run selected locally`` or
+   ``Run selected on cluster``; with nothing selected the buttons submit every
    ready row. The row's ``Status`` then follows the job.
 4. **Review the result.** When the job completes and its ``.magres`` file
    parses, a row appears under ``Completed Results`` (see
@@ -103,7 +103,7 @@ results, when the row is changed or runs again. To use the new result, select
 it under ``Completed Results`` and click ``Use in Magnetic Fields`` again.
 
 A row is ``edited`` when a parameter it stores is written differently from the
-inputs its job ran with, or the run had a parameter from ``Add Parameter`` that
+inputs its job ran with, or the run had a parameter from ``Add parameter`` that
 the row no longer writes. A default that changed since, or a source relaxation
 whose files are gone, does not make a row ``edited``. When the ``.cell`` or
 ``.param`` of a completed job is missing, the row cannot be compared with its

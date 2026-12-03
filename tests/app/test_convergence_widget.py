@@ -1214,7 +1214,7 @@ def test_convergence_widget_context_menu_emits_submit_for_ready_rows(
     install_fake_menu(monkeypatch)
 
     menu = open_row_menu(widget._table)
-    action = menu.action("Run Local")
+    action = menu.action("Run local")
     assert action is not None and action.enabled
     action.triggered.emit()
 
@@ -1232,7 +1232,7 @@ def test_convergence_widget_context_menu_submit_enabled_for_not_generated_rows(
     install_fake_menu(monkeypatch)
 
     menu = open_row_menu(widget._table)
-    action = menu.action("Run on Cluster")
+    action = menu.action("Run on cluster")
     assert action is not None and action.enabled
     action.triggered.emit()
 
@@ -1250,7 +1250,7 @@ def test_convergence_widget_context_menu_emits_inspect_for_failed_rows(
     install_fake_menu(monkeypatch)
 
     menu = open_row_menu(widget._table)
-    action = menu.action("Inspect Failure")
+    action = menu.action("Inspect failure")
     assert action is not None and action.enabled
     action.triggered.emit()
 
@@ -1275,7 +1275,7 @@ def test_convergence_widget_ended_row_menu_runs_configures_and_removes_without_r
     menu = open_row_menu(widget._table)
 
     assert_offers_no_reset(menu)
-    trigger(menu, "Run on Cluster")
+    trigger(menu, "Run on cluster")
     trigger(menu, "Configure…")
     trigger(menu, "Remove")
     assert submitted == [[300.0]]
@@ -1578,17 +1578,17 @@ def test_convergence_widget_context_menu_has_the_shared_order(
     menu = open_row_menu(widget._table)
 
     assert [action.text for action in menu.actions] == [
-        "Run Local",
-        "Run on Cluster",
+        "Run local",
+        "Run on cluster",
         "Cancel",
-        "Inspect Failure",
+        "Inspect failure",
         "Configure…",
         "Remove",
-        "Open Containing Folder",
-        "Export Inputs/Outputs…",
+        "Open containing folder",
+        "Export inputs/outputs…",
     ]
     enabled = {action.text for action in menu.actions if action.enabled}
-    assert enabled == {"Run Local", "Run on Cluster", "Configure…", "Remove"}
+    assert enabled == {"Run local", "Run on cluster", "Configure…", "Remove"}
 
 
 def _two_cutoffs_with_different_scf_cycles() -> CutoffConvergenceWidget:
@@ -1954,7 +1954,7 @@ def test_row_and_selection_dialogs_share_one_title(
     configure_selected = next(
         button
         for button in widget.findChildren(QPushButton)
-        if button.text() == "Configure Selected Parameters…"
+        if button.text() == "Configure selected parameters…"
     )
     click_button(table_row_control(table, 0, "Configure"))
     click_button(table_row_control(table, 2, "Configure"))
@@ -2141,7 +2141,7 @@ def _sweep_on_tab(widget_type: type[SweepConvergenceWidget], tab: int) -> SweepC
     return widget
 
 
-_RUN_ENTRIES = ("Run Local", "Run on Cluster")
+_RUN_ENTRIES = ("Run local", "Run on cluster")
 
 
 @pytest.mark.parametrize("tab", (0, 1))
@@ -2209,7 +2209,7 @@ def test_the_row_menus_run_entries_give_both_reasons_for_an_invalid_row_and_a_re
 
     menu = open_row_menu(widget._table, row=1)
 
-    action = menu.action("Run Local")
+    action = menu.action("Run local")
     assert action is not None and not action.enabled
     assert action.tooltip == (
         f"{widget._INVALID_KEYS_MESSAGE[1]} {widget._DUPLICATE_KEYS_MESSAGE[1]}"
@@ -2233,7 +2233,7 @@ def test_the_row_menus_run_entries_are_enabled_on_a_valid_row(
         action = menu.action(text)
         assert action is not None and action.enabled
         assert action.tooltip == ""
-    trigger(menu, "Run Local")
+    trigger(menu, "Run local")
     assert emitted == [[first]]
 
 

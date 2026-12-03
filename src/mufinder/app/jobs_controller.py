@@ -1145,8 +1145,8 @@ class JobsController(QObject):
         return self._ready_or_offer_setup(
             lambda: bool(load_cluster_configs(self._settings)),
             title="No configured clusters",
-            text="Configure at least one cluster in Setup > HPC Clusters before submitting.",
-            setup_label="Open Setup > HPC Clusters…",
+            text="Configure at least one cluster in Setup > HPC clusters before submitting.",
+            setup_label="Open Setup > HPC clusters…",
             open_setup=self._deps.open_cluster_setup_dialog,
         )
 
@@ -2957,7 +2957,7 @@ class JobsController(QObject):
             None,
         )
         if config is None:
-            return target, f"- {target}: cluster is not configured. Set it in Setup > HPC Clusters."
+            return target, f"- {target}: cluster is not configured. Set it in Setup > HPC clusters."
         try:
             self._connect_to_cluster_with_trust(config, credentials=SSHCredentials())
             return config.name, None

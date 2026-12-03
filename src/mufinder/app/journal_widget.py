@@ -543,7 +543,7 @@ class JournalWidget(QWidget):
         fmt = MARKDOWN_FORMAT if format_name == "markdown" else TEXT_FORMAT
         path = ask_save_path(
             self,
-            "Export Journal",
+            "Export journal",
             f"{self._safe_name(self._journal.project_name)}-journal{fmt.suffix}",
             (fmt,),
         )

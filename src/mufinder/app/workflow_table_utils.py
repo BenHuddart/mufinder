@@ -648,17 +648,17 @@ class RowMenuAction:
 
 
 #: Shared menu texts, so every job table names the same action identically.
-RUN_LOCAL_ACTION_TEXT = "Run Local"
-RUN_CLUSTER_ACTION_TEXT = "Run on Cluster"
+RUN_LOCAL_ACTION_TEXT = "Run local"
+RUN_CLUSTER_ACTION_TEXT = "Run on cluster"
 CANCEL_ACTION_TEXT = "Cancel"
 #: The safe answer of a prompt that confirms cancelling jobs. It is not
 #: "Cancel", the action's own word, and holds whether the jobs are queued,
 #: running or anywhere between.
 DONT_CANCEL_TEXT = "Don't cancel"
-INSPECT_FAILURE_ACTION_TEXT = "Inspect Failure"
+INSPECT_FAILURE_ACTION_TEXT = "Inspect failure"
 CONFIGURE_ACTION_TEXT = "Configure…"
 REMOVE_ACTION_TEXT = "Remove"
-EXPORT_RELAXED_STRUCTURE_ACTION_TEXT = "Export Relaxed Structure"
+EXPORT_RELAXED_STRUCTURE_ACTION_TEXT = "Export relaxed structure"
 
 #: The status words of an active job; ``active`` is one whose activity is not known.
 _ACTIVE_ROW_STATUSES = frozenset({"active", "submitting", "queued", "running", "retrieving"})
@@ -1184,11 +1184,11 @@ def selected_table_rows(table: QTableWidget) -> tuple[int, ...]:
 #: the theme draws it with an accent border.
 MULTI_ROW_TARGET_PROPERTY = "multiRowTarget"
 
-RUN_ALL_LOCAL_TEXT = "Run All Locally"
-RUN_SELECTED_LOCAL_TEXT = "Run Selected Locally"
-RUN_ALL_CLUSTER_TEXT = "Run All on Cluster"
-RUN_SELECTED_CLUSTER_TEXT = "Run Selected on Cluster"
-REMOVE_SELECTED_TEXT = "Remove Selected"
+RUN_ALL_LOCAL_TEXT = "Run all locally"
+RUN_SELECTED_LOCAL_TEXT = "Run selected locally"
+RUN_ALL_CLUSTER_TEXT = "Run all on cluster"
+RUN_SELECTED_CLUSTER_TEXT = "Run selected on cluster"
+REMOVE_SELECTED_TEXT = "Remove selected"
 
 
 def selection_count_text(count: int) -> str:
@@ -1651,7 +1651,7 @@ def style_workflow_configure_button(
 
 #: Last entry of every supercell combo; choosing it asks the window to open the
 #: supercell manager instead of changing the row.
-MANAGE_SUPERCELLS_TEXT = "Manage Supercells…"
+MANAGE_SUPERCELLS_TEXT = "Manage supercells…"
 
 
 class SupercellColumn:

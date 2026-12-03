@@ -159,7 +159,7 @@ class AnalysisWorkspacesController:
         default_name = f"{muon_charge_state_label(charge_state)} analysis"
         name, accepted = QInputDialog.getText(
             parent,
-            "Create Analysis Workspace",
+            "Create analysis workspace",
             "Workspace name",
             QLineEdit.EchoMode.Normal,
             default_name,
@@ -271,7 +271,7 @@ class AnalysisWorkspacesController:
             )
             return
         dialog = RelaxationAnalysisJobDialog(
-            title="Add Structure to Analysis",
+            title="Add structure to analysis",
             sources=sources,
             excluded_job_ids=existing_ids,
             reference_job_ids=existing_ids,

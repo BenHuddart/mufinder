@@ -41,7 +41,7 @@ def test_removing_uep_rows_asks_and_cancel_at_the_file_question_keeps_everything
     asked = answer_questions(scene, monkeypatch, files=("cancel",))
     folders = [scene.folder(job) for job in scene.jobs]
 
-    remove(scene, [0, 1], "Remove Selected", monkeypatch)
+    remove(scene, [0, 1], "Remove selected", monkeypatch)
 
     assert "1 job is queued or running and will be cancelled." in str(
         asked.confirmations[0]["detail"]
@@ -65,7 +65,7 @@ def test_removing_uep_rows_cancels_the_running_job_and_removes_both_jobs(
     asked = answer_questions(scene, monkeypatch, files=("archive",))
     folders = [scene.folder(job) for job in scene.jobs]
 
-    remove(scene, [0, 1], "Remove Selected", monkeypatch)
+    remove(scene, [0, 1], "Remove selected", monkeypatch)
 
     assert [question["title"] for question in asked.questions] == [
         "Remove row with files",

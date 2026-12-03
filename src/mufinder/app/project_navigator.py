@@ -740,12 +740,12 @@ class ProjectNavigator(QFrame):
             return None
         menu = QMenu(self.view)
         if (analysis_id := relaxation_analysis_workspace_id_from_route(route)) is not None:
-            action = menu.addAction("Delete Analysis…")
+            action = menu.addAction("Delete analysis…")
             action.triggered.connect(
                 lambda _checked=False, wid=analysis_id: self.delete_analysis_requested.emit(wid)
             )
         elif (magnetic_id := magnetic_field_workspace_id_from_route(route)) is not None:
-            action = menu.addAction("Delete Workspace…")
+            action = menu.addAction("Delete workspace…")
             action.triggered.connect(
                 lambda _checked=False, wid=magnetic_id: (
                     self.delete_magnetic_workspace_requested.emit(wid)

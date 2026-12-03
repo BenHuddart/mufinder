@@ -179,7 +179,7 @@ decision is applied, applies the returned ``Decision``.
 - ``remote_job_id`` and ``remote_directory``: the submission the evidence is
   about. Evidence about another submission returns ``None``.
 - ``on_request``: the user asked for the check (``Check now`` or ``Refresh
-  Queue``), or the check that opens a project is re-reading a local job that
+  queue``), or the check that opens a project is re-reading a local job that
   ended as ``interrupted`` (see :ref:`local-job-check`).
 
 ``Decision`` holds ``status`` and ``activity`` (the job's own when nothing
@@ -333,7 +333,7 @@ Checks are asked for in three ways:
   names, marked ``on_request``. The dashboard offers it only on ended cluster
   jobs whose output may still be on the cluster, and connects to their cluster
   first.
-- *By the status bar's ``Refresh Queue``*, through
+- *By the status bar's ``Refresh queue``*, through
   ``JobExecutionController.refresh_cluster_jobs`` (after reconnecting the
   clusters of ``services.cluster_status.refreshable_cluster_names`` when none
   is connected): ``Check now`` for every job
@@ -344,7 +344,7 @@ Checks are asked for in three ways:
   scheduler, so anything under its ID or in its folder belongs to an earlier
   run.
 
-``Check now`` and ``Refresh Queue`` are queued behind a check already on the
+``Check now`` and ``Refresh queue`` are queued behind a check already on the
 worker, never dropped. A refresh bounds its cost: the scheduler is asked about
 every target with a scheduler job ID in the pass's one queue call and one
 accounting call, but the folder of an ended job whose output was already read
@@ -390,7 +390,7 @@ On the worker, ``ClusterJobRunner.check_jobs``:
   finished is reported twice, first with the scheduler's answer alone so it
   reads ``retrieving`` during the download, then with what its folder held;
 - ends the pass with ``queue_checked`` (``checked_at``, elapsed runtimes, the
-  ids checked, and ``refresh`` for a ``Refresh Queue`` pass). The Job Dashboard takes the elapsed runtimes of the jobs the
+  ids checked, and ``refresh`` for a ``Refresh queue`` pass). The Job Dashboard takes the elapsed runtimes of the jobs the
   pass checked and keeps every other job's from its own last check, so
   ``Check now`` on one job leaves the other running jobs' runtime cells
   counting from the scheduler's time. A running cluster job's runtime cell
@@ -414,7 +414,7 @@ No job changes state; active cluster rows go stale and the status bar reads
 - returns complete output as ``finished`` rather than completing the job: the
   jobs controller records the result through the same completion path as a local
   job;
-- makes an ended job that ``Check now`` or ``Refresh Queue`` finds listed
+- makes an ended job that ``Check now`` or ``Refresh queue`` finds listed
   again, or with complete output, active through ``mark_job_active`` under a
   *fresh* ``CalculationRun``, so the ended run keeps its outcome;
 - stamps the monitor metadata with ``checked_at``, the source
@@ -600,7 +600,7 @@ waits for the worker, and it waits a bounded time at most:
    ``mufinder.main.run`` then writes the settings and ends the process with
    ``os._exit`` instead of Python's clean-up. A connect still opening its TCP
    connection has no transport to close yet, so it ends this way. So does a
-   ``Test Connection`` or pre-flight connection check cancelled, or left by
+   ``Test connection`` or pre-flight connection check cancelled, or left by
    its closed dialog, before its connect returned: nothing interrupts that
    connect, and its thread stays referenced in
    ``mufinder.app.cluster_connection_check`` until it ends
@@ -649,7 +649,7 @@ What an operation the close cut short leaves in the saved project:
     ``error_message`` too, which checks leave alone, and the job awaits a
     check's answer (``cut_off_submission_unanswered``, see
     :ref:`awaiting-answer`), so its row offers ``Check now`` and
-    ``Refresh Queue`` counts its cluster; either reads its folder and
+    ``Refresh queue`` counts its cluster; either reads its folder and
     completes it from complete output.
 
 .. _slurm-memory-requests:
@@ -844,7 +844,7 @@ active, ``JobExecutionController.fail_unrecorded_finish`` ends it with *"The
 job's output was retrieved, but MuFinder could not record the result:
 <error>"*, removes any result the attempt added and clears a run's reference
 to it. The job reads ``failed`` with that message. The calculation itself
-finished, so ``Check now`` or ``Refresh Queue`` can record it again from the
+finished, so ``Check now`` or ``Refresh queue`` can record it again from the
 cluster, and the status tooltip says so (``services.job_monitoring.result_not_recorded``, which reads the
 message's ``RESULT_NOT_RECORDED_PREFIX``); if recording fails again the job
 stays failed with the new error. A job that had already completed keeps its
@@ -863,7 +863,7 @@ cancel, inspect, ``Check now`` and dismiss. It asks and reports through
 dialogs and the status bar, and every change of state goes through
 ``JobExecutionController`` or ``ProjectService``. It also runs the check of
 every active job on project open and every 60 s, and keeps the status bar's
-cluster connection, ``Queue last checked`` and ``Refresh Queue`` current.
+cluster connection, ``Queue last checked`` and ``Refresh queue`` current.
 ``services.cluster_status.cluster_status`` decides them: they show while the
 project has a job a refresh can change (``is_refreshable_cluster_job``: an
 active cluster job, or an ended one for which ``has_unretrieved_cluster_output``
@@ -884,7 +884,7 @@ one changed job is named (*"Cluster job stopped at its walltime limit:
 <label>"*, *"Completed cluster job <label>"*), several are counted by outcome
 (*"Checked 5 cluster jobs: 1 completed, 2 started running"*), ended jobs a
 refresh changed included. An automatic check that changed nothing leaves the
-status bar alone; the pass of a ``Refresh Queue`` press (its snapshot's
+status bar alone; the pass of a ``Refresh queue`` press (its snapshot's
 ``refresh``) that changed nothing reports *"Refreshed queue: checked 3 jobs at
 12:34:56"*. A check that ends before the refresh's own pass does not answer
 the press.
@@ -949,7 +949,7 @@ job with no workflow row on show (removed, or on a sweep not on show) or an
 imported job it is greyed out, with the menu's reason
 (``JobDashboard.resubmit_blocked_reason``) as its tooltip. A convergence page
 redraws the dashboard whenever the jobs its rows on show hold change (another
-sweep shown, ``New Sweep…``, ``Remove Sweep``, a project opened), so the button
+sweep shown, ``New sweep…``, ``Remove sweep``, a project opened), so the button
 follows the sweep on show. Each slot's buttons share the width
 of the widest label the slot can show (``RowSlotButton``, which keeps its space
 when hidden), so the column's width does not change with the jobs' states. The
@@ -980,10 +980,10 @@ actions:
        (``check_now_reason``). It takes
        ``Inspect…``'s slot. ``JobsController`` first connects to each cluster
        ``JobExecutionController.check_now_waits_for_connection`` names, through
-       the connect path ``Refresh Queue`` uses (asking for credentials when the
+       the connect path ``Refresh queue`` uses (asking for credentials when the
        profile needs them), then checks; a cluster it cannot reach is named in a
        warning and its jobs are left as they were. Active jobs and settled ended
-       jobs are not offered it: the automatic checks and ``Refresh Queue`` cover
+       jobs are not offered it: the automatic checks and ``Refresh queue`` cover
        them.
    * - ``Resubmit…``
      - ``ended``, MuFinder's own, and still held by a workflow row
@@ -997,7 +997,7 @@ actions:
      - ``ended`` without a ``dismissed_at`` stamp, confirmed first. When
        ``has_unretrieved_cluster_output`` holds, the confirmation adds
        ``services.job_monitoring.unretrieved_output_note``: the output may still
-       be on the cluster and ``Check now`` or ``Refresh Queue`` retrieves it.
+       be on the cluster and ``Check now`` or ``Refresh queue`` retrieves it.
 
 The table's context menu lists every action above plus ``Open in <stage>``,
 each enabled when it applies to at least one selected job, with the partial
@@ -1031,7 +1031,7 @@ cluster, and say so in their monitor metadata, with no field of their own
   ``SUBMISSION_CUT_OFF_SOURCE`` (``"submission"``).
 
 ``has_unretrieved_cluster_output`` holds for either with a remote folder: its
-row offers ``Check now``, ``Refresh Queue`` stays shown for its cluster, the
+row offers ``Check now``, ``Refresh queue`` stays shown for its cluster, the
 dismiss and run-again confirmations carry ``unretrieved_output_note``, and the
 status tooltip gives ``check_now_reason`` in place of the stamp's source and
 message. Only the scheduler's answer settles the question: a job it lists as
@@ -1101,7 +1101,7 @@ state: nothing is left to cancel.
      - ``ended`` ``cancelled`` in the project only (``mark_cancel_not_sent``),
        with ``Check now`` when it has a remote folder, and ``✕``
      - a check that settles the question as for any such job
-       (:ref:`awaiting-answer`; ``Check now``, ``Refresh Queue``)
+       (:ref:`awaiting-answer`; ``Check now``, ``Refresh queue``)
 
 A check of a waiting removal never reads its folder (its ``CheckTarget`` has
 ``read_output`` off), so a check built after the removal never writes the
@@ -1121,11 +1121,11 @@ removed folder again. For a waiting removal ``apply_evidence`` changes
   folder are gone, so its result has nowhere to go.
 
 ``✕`` is the ordinary dismiss: the job is hidden and stays a waiting removal, and
-``Refresh Queue`` still checks it. A waiting removal saved before its cancellation
+``Refresh queue`` still checks it. A waiting removal saved before its cancellation
 was confirmed (a page that saves as its rows go, or any save meanwhile) opens as an
 ordinary job bound to no row. Its record stays in the project; dismissing it
 hides it, as for any job. Its folder is gone, so one awaiting a check's answer is
-checked at its scheduler only (``Check now``, ``Refresh Queue``), which settles
+checked at its scheduler only (``Check now``, ``Refresh queue``), which settles
 the cancel as for any other job; an active cluster one has no check target and
 keeps its last status until it is cancelled, and a local one is stopped by the
 check that opens the project.
@@ -1139,8 +1139,8 @@ An ended job's recovery does not depend on the dashboard: its row runs it again
 (see :ref:`ended-rows-are-submittable`). Every workflow table's right-click row
 menu comes from ``mufinder.app.workflow_table_utils``:
 
-- ``standard_row_actions`` — the shared core, in one order: ``Run Local``,
-  ``Run on Cluster``, ``Cancel``, ``Inspect Failure``, ``Configure…``,
+- ``standard_row_actions`` — the shared core, in one order: ``Run local``,
+  ``Run on cluster``, ``Cancel``, ``Inspect failure``, ``Configure…``,
   ``Remove``. A table leaves an action out by not supplying its callback (the
   Quantum Corrections and Hyperfine Coupling rows come from completed
   relaxations, so they have no ``Remove``). Run, Cancel and Inspect act on the
@@ -1157,7 +1157,7 @@ menu comes from ``mufinder.app.workflow_table_utils``:
   the page has finished it. The Job Dashboard's ``Resubmit…`` applies the rule
   to the selected jobs' status words.
 - ``RowMenuAction`` — one entry; a table appends its own after the core
-  (``Continue relaxation…`` and ``Export Relaxed Structure`` on the relaxation
+  (``Continue relaxation…`` and ``Export relaxed structure`` on the relaxation
   tables, and the job-folder entries of ``JobFilesMenu``).
 - ``bind_row_context_menu`` / ``open_row_context_menu`` — install and open the
   menu; right-clicking outside the selection retargets it first. Each widget
@@ -1345,7 +1345,7 @@ Dismissing an ended job only hides it from the Job Dashboard. Nothing else
 reads ``dismissed_at``: the workflow row reads the same, and the job stays
 runnable from it. Every change of state clears the stamp (starting again,
 continuation, and an ended job made active again by ``Check now`` or
-``Refresh Queue``), so a job that runs again is always listed. ``Show dismissed`` lists the hidden jobs
+``Refresh queue``), so a job that runs again is always listed. ``Show dismissed`` lists the hidden jobs
 with their usual actions, so a dismissed job whose output is still on the
 cluster can be checked again.
 
@@ -1381,7 +1381,7 @@ deciding a job's state from evidence:
   job ID, listed nowhere with no output) stays active, shows why on its row,
   and can be cancelled in the project.
 - An ended job whose output may still be on the cluster can be checked again
-  with ``Check now``, and ``Refresh Queue`` checks every ended job on its
+  with ``Check now``, and ``Refresh queue`` checks every ended job on its
   cluster; complete output completes it, and a
   job the scheduler lists again is active again.
 

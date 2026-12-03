@@ -209,7 +209,7 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(
-            "Edit Magnetic Component" if component is not None else "Add Magnetic Component"
+            "Edit magnetic component" if component is not None else "Add magnetic component"
         )
         self.resize(clamped_size(self, 760, 820))
         self._structure = structure
@@ -350,7 +350,7 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding
         )
         style_hint_text(self._atom_phase_summary)
-        self._atom_phase_button = QPushButton("Per-Atom Phases…")
+        self._atom_phase_button = QPushButton("Per-atom phases…")
         self._atom_phase_button.setToolTip(
             "Give single atoms an extra phase in turns, added to the component's phase."
         )
@@ -383,7 +383,7 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(14)
 
-        title = QLabel("Add Magnetic Component", self)
+        title = QLabel("Add magnetic component", self)
         style_section_title(title)
         layout.addWidget(title)
 
@@ -671,11 +671,11 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
 
     def _show_component_info(self) -> None:
         dialog = QDialog(self)
-        dialog.setWindowTitle("Component Representation")
+        dialog.setWindowTitle("Component representation")
         dialog.resize(720, 620)
 
         layout = QVBoxLayout(dialog)
-        title = QLabel("Propagation-Vector Representation", dialog)
+        title = QLabel("Propagation-vector representation", dialog)
         style_section_title(title)
         layout.addWidget(title)
 
@@ -1019,7 +1019,7 @@ class AtomPhaseDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Per-Atom Phases")
+        self.setWindowTitle("Per-atom phases")
         self.resize(clamped_size(self, 620, 460))
         self.setStyleSheet(feature_dialog_stylesheet())
         self._atom_indices = tuple(int(index) for index in atom_indices)
@@ -1049,7 +1049,7 @@ class AtomPhaseDialog(QDialog):
 
         if self._atom_indices:
             self._table.setCurrentCell(0, self._PHASE_COLUMN)
-        self._clear_button = QPushButton("Clear Phases")
+        self._clear_button = QPushButton("Clear phases")
         self._clear_button.clicked.connect(self._clear_phases)
         self._build_layout()
 
@@ -1057,7 +1057,7 @@ class AtomPhaseDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(14)
-        title = QLabel("Per-Atom Phases", self)
+        title = QLabel("Per-atom phases", self)
         style_section_title(title)
         layout.addWidget(title)
         intro = QLabel(
@@ -1097,10 +1097,10 @@ class AtomPhaseDialog(QDialog):
     def _clear_phases(self) -> None:
         if not workflow_table_utils.confirm_destructive(
             self,
-            "Clear Per-Atom Phases",
+            "Clear per-atom phases",
             "Clear the phase of every atom in this table?",
             "Nothing changes until you click OK.",
-            "Clear Phases",
+            "Clear phases",
         ):
             return
         for row in range(self._table.rowCount()):
@@ -1145,7 +1145,7 @@ class MagneticPresetDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Add Magnetic Preset")
+        self.setWindowTitle("Add magnetic preset")
         self.resize(clamped_size(self, 640, 560))
         self._structure = structure
         self._model = model if model is not None else MagneticStructureModel()
@@ -1246,7 +1246,7 @@ class MagneticPresetDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(14)
-        title = QLabel("Add Magnetic Preset", self)
+        title = QLabel("Add magnetic preset", self)
         style_section_title(title)
         layout.addWidget(title)
         intro = QLabel(
@@ -1285,7 +1285,7 @@ class MagneticPresetDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Add Component")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Add component")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

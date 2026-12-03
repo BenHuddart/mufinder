@@ -737,7 +737,7 @@ def test_remove_sweep_leaves_the_jobs_a_sweep_knows_by_name(
     monkeypatch.setattr(window._jobs, "cancel_jobs", lambda batch, **_kw: cancelled.extend(batch))
     index = page.controller.listed_sweeps().index(legacy)
     menu = page.view.sweep_tab_menu(index)
-    (remove,) = [action for action in menu.actions() if action.text() == "Remove Sweep"]
+    (remove,) = [action for action in menu.actions() if action.text() == "Remove sweep"]
 
     remove.trigger()
 
@@ -848,7 +848,7 @@ def test_remove_sweep_with_a_job_mapping_removes_a_job_a_legacy_sweep_finds_by_n
     page, jobs, legacy, other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
     index = page.controller.listed_sweeps().index(other)
     menu = page.view.sweep_tab_menu(index)
-    (remove,) = [action for action in menu.actions() if action.text() == "Remove Sweep"]
+    (remove,) = [action for action in menu.actions() if action.text() == "Remove sweep"]
 
     remove.trigger()
 
@@ -1079,7 +1079,7 @@ def test_remove_sweep_says_a_job_another_sweep_shows_stays(
     _answer(monkeypatch, "delete_all")
     index = page.controller.listed_sweeps().index(shown)
     menu = page.view.sweep_tab_menu(index)
-    (remove,) = [action for action in menu.actions() if action.text() == "Remove Sweep"]
+    (remove,) = [action for action in menu.actions() if action.text() == "Remove sweep"]
 
     remove.trigger()
 

@@ -25,7 +25,7 @@ def test_help_menu_follows_view_and_lists_user_guide_then_about(main_window) -> 
     assert titles[-1] == "Help"
     assert titles[titles.index("Help") - 1] == "View"
     assert [shown_text(action.text()) for action in _help_actions(main_window)] == [
-        "User Guide",
+        "User guide",
         "About MuFinder",
     ]
 

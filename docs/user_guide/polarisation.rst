@@ -12,7 +12,7 @@ Before you start
 ----------------
 
 Calculate fields on the Magnetic Fields page, or in a saved workspace, with
-``Calculate Dipolar Field``. Each page and workspace holds one field result: the
+``Calculate dipolar field``. Each page and workspace holds one field result: the
 field at its muon site, or at the site and its symmetry equivalents when
 ``Include equivalent sites`` is on. A commensurate structure gives one field per
 site and per translation with a distinct magnetic phase (see :ref:`What a commensurate
@@ -30,7 +30,7 @@ Simulate the polarisation
    each a weight, for example the relative occupation of two inequivalent sites.
    A result's weight is shared equally among the equivalent sites it holds.
 3. **Set the geometry and sample** (see `Settings`_).
-4. **Click** ``Add Simulation``. The simulation is added to the ``Simulations``
+4. **Click** ``Add simulation``. The simulation is added to the ``Simulations``
    table and drawn: :math:`P(t)` of each site and their weighted average above,
    and the spectrum of the average below, with the frequency along the bottom
    and the field :math:`B = f/(\gamma_\mu/2\pi)` along the top.
@@ -46,9 +46,9 @@ Simulate the polarisation
 
 Selecting a simulation in the table draws it and loads its settings and field
 results into the form. ``Recalculate`` runs the selected simulation again with
-the form's settings and the current fields; ``Add Simulation`` keeps it and adds
+the form's settings and the current fields; ``Add simulation`` keeps it and adds
 another. ``Delete…``, or Delete or Backspace in the table, deletes the
-selected simulation after asking. ``Export Data…`` writes it to a text file
+selected simulation after asking. ``Export data…`` writes it to a text file
 (see `Exported data`_). A long calculation shows a busy dialog that can cancel
 it.
 
@@ -162,7 +162,7 @@ still came from the older fields, and ``Recalculate`` then brings it up to date.
 Exported data
 -------------
 
-``Export Data…`` writes a ``.dat`` or ``.txt`` file of whitespace-separated
+``Export data…`` writes a ``.dat`` or ``.txt`` file of whitespace-separated
 columns. Every header line starts with ``#``. The header gives the project's
 name (never its folder), the jobs the muon sites of the field results come
 from, the time the file was written, then the simulation's name, its field

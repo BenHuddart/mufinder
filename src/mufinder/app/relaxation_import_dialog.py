@@ -278,13 +278,13 @@ class RelaxationImportDialog(QDialog):
 
     def __init__(self, scan: RelaxationFolderScan, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Import CASTEP Relaxations")
+        self.setWindowTitle("Import CASTEP relaxations")
         self.resize(940, 560)
         self._scan = scan
 
         layout = QVBoxLayout(self)
 
-        title = QLabel("Import CASTEP Relaxations")
+        title = QLabel("Import CASTEP relaxations")
         style_section_title(title)
         layout.addWidget(title)
 
@@ -457,7 +457,7 @@ class ImportBatchChooser(QDialog):
 
     def __init__(self, labels: list[str], parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Remove Imported Relaxations")
+        self.setWindowTitle("Remove imported relaxations")
         layout = QFormLayout(self)
         self._combo = QComboBox(self)
         self._combo.addItems(labels)

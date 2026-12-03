@@ -91,7 +91,7 @@ position of Pa-3 (Wyckoff 24d, site symmetry 1).
 
    The site pinned to the summary.
 
-``Analyse Displacements`` shows what the muon does to its neighbours. The two
+``Analyse displacements`` shows what the muon does to its neighbours. The two
 molecules either side turn to point at it and form a near-linear
 [N₂–μ–N₂]⁺ complex along [011], with the nearest nitrogens 1.268 and 1.288 Å
 from the muon (Gomilšek *et al.* give 1.29(1) Å). The bonds of the two complex
@@ -158,7 +158,7 @@ Once the phonon job completes, the site's row holds the harmonic answer.
 The phonon modes
 ----------------
 
-``Open Analysis`` opens the analysis window on the ``Phonon Modes`` tab, with
+``Open analysis`` opens the analysis window on the ``Phonon modes`` tab, with
 the L mode selected. The table ends with the modes that matter here.
 
 .. figure:: ../../_generated/screenshots/n2_phonon_modes.webp
@@ -206,7 +206,7 @@ the complex: the harmonic well holds the muon too tightly there.
 Coupling to the nitrogens
 -------------------------
 
-``Muon Coupling`` lists the muon's (atom 65) twelve nearest atoms with the
+``Muon coupling`` lists the muon's (atom 65) twelve nearest atoms with the
 harmonic correlation ``|c|`` of each, and shows the tensors of the nearest:
 
 .. figure:: ../../_generated/screenshots/n2_muon_coupling.webp
@@ -237,7 +237,7 @@ moving the muon, and gives 0.26 and 0.24 for the same two nitrogens. The
          covariance, the correlation and the w2 witness, and the alpha-N2
          comparison of 0.30 and 0.31 against the paper's 0.26 and 0.30(4).
 
-   The equations behind ``Muon Coupling``.
+   The equations behind ``Muon coupling``.
 
 What the harmonic numbers say
 -----------------------------

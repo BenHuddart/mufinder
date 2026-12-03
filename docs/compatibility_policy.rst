@@ -92,8 +92,8 @@ Compatibility ledger
        sweep pages)
      - ``{"convergence_cutoff": [definition id, ...], "convergence_kpoint":
        [...]}``: each convergence stage's sweeps, in tab order. The sweep pages
-       add a sweep when they register one (a Run, ``New Sweep…``) and drop one
-       ``Remove Sweep`` deletes; an emptied sweep stays listed. A stage whose
+       add a sweep when they register one (a Run, ``New sweep…``) and drop one
+       ``Remove sweep`` deletes; an emptied sweep stays listed. A stage whose
        list is empty while it has a sweep on show lists that sweep. A project saved
        without it, or with a list that no longer names the sweep on show (an
        older build's Run registered a new definition), has it derived when it
@@ -123,7 +123,7 @@ Compatibility ledger
        parameters are written as an ordinary override group with the values its
        job ran with, so the stored configuration says what each job ran with.
        ``name_prefix`` is the sweep's name, shown on its tab and changed only by
-       ``Rename…`` while no row has a job. ``New Sweep…`` stores a sweep at once
+       ``Rename…`` while no row has a job. ``New sweep…`` stores a sweep at once
        with no ``sweep_values``; a cutoff sweep whose last row is removed is
        kept with none, as a k-point sweep always was. An older build reads the
        definition as any other and shows the same rows; it shows an empty sweep
@@ -211,7 +211,7 @@ Compatibility ledger
        the page could warn when another cell was selected. A sweep's cell is now
        its definition's, and the selector is locked once a row has a job. Grids
        stay listed, without a warning, when a sweep with no job moves to
-       another cell or ``New Sweep…`` copies them to a sweep on another cell.
+       another cell or ``New sweep…`` copies them to a sweep on another cell.
        A project saved with them opens as any other: they are not read, and the
        next save of the form state leaves them out. An older build that reads
        a form state without them shows no warning.
@@ -336,7 +336,7 @@ Compatibility ledger
        ``mufinder.services.journal``
      - The action an import batch recorded before it was named
        ``import_castep_relaxations``. Its batch keeps its source-folder name in
-       ``Remove Imported Relaxations`` and its Journal entry. ``site_index`` in
+       ``Remove imported relaxations`` and its Journal entry. ``site_index`` in
        such a record's ``skipped`` entries is read where a newer record has
        ``run``. ``provenance.jsonl`` is append-only, so nothing rewrites them.
      - Project-file shim. Keep while projects holding such records may be opened;
@@ -401,7 +401,7 @@ Compatibility ledger
      - ``entities/generation_runs`` (``mufinder.persistence.project_codec``,
        ``generation_run_from_dict``); ``MuonSite.source_generation_batch_id``;
        ``mufinder.services.generation_runs`` (``generation_run_groups``)
-     - Each ``Generate Sites`` run is saved as a ``GenerationRun`` and its sites
+     - Each ``Generate sites`` run is saved as a ``GenerationRun`` and its sites
        name it in ``source_generation_batch_id``. A project saved before runs
        existed has no ``generation_runs`` directory and loads with none; its
        sites keep ``source_generation_batch_id`` ``null`` and are listed under
@@ -556,7 +556,7 @@ Compatibility ledger
        sums over the atoms with assigned moments. The version each such result reads
        as is written into it before a spin edit rewrites the host's record, before the
        active host changes (switching or loading one), into a pinned workspace's copy,
-       and into tensor rows when the ``Dipolar Tensor`` dialog opens, so the mark does
+       and into tensor rows when the ``Dipolar tensor`` dialog opens, so the mark does
        not change with the spins, the host, the workspace's own model or the selection. A simulation source without it reads the field record named by its
        ``record_id``, or the owner's spin record once that is gone. Additive, so no
        migration.
@@ -771,8 +771,8 @@ Compatibility ledger
        seven tabs before them
      - ``uep_analysis_states`` UI state; read by
        ``UepAnalysisDialog._normalized_visible_tab_index``
-     - The window now has ``Batch Search`` (0) and ``Potential`` (1), and saves that index.
-       A saved 1, 2, 4 or 5 opens ``Potential``, a saved 0, 3 or 6 ``Batch Search``, as does
+     - The window now has ``Batch search`` (0) and ``Potential`` (1), and saves that index.
+       A saved 1, 2, 4 or 5 opens ``Potential``, a saved 0, 3 or 6 ``Batch search``, as does
        anything else.
      - Read-side repair of a view setting. Keep until a saved-project schema version bump
        includes a migration that rewrites saved tabs.
@@ -1484,7 +1484,7 @@ migration; code that imported one switches to the replacement named.
   ignored and needs no migration.
 - ``supercell_editor`` (navigator route and ``--page`` value): the Supercell
   Editor is a dialog opened from the Host Structure page and the workflows'
-  ``Manage Supercells…``. ``--page supercell_editor`` warns of an unknown page
+  ``Manage supercells…``. ``--page supercell_editor`` warns of an unknown page
   and leaves the project home showing. A ``project_home_stage`` that holds the
   value is ignored with the key itself (see below). No alias is kept, since the
   route held no project data.
@@ -1801,7 +1801,7 @@ and only MuFinder's own code and tests used them.
 - ``CellSurveyWidget.set_axis``, ``axis``, ``axis_buttons`` and ``canvas``
   (``mufinder.app.cell_survey_widget``), with the private ``_SurveyCanvas``:
   the survey's ``viewer`` (an ``AtomicStructureViewer``) has its own ``Along``
-  buttons and ``Reset View``. ``set_survey``, ``current_layer``,
+  buttons and ``Reset view``. ``set_survey``, ``current_layer``,
   ``highlight_marker`` and ``highlighted_marker`` stay.
 - ``mufinder.science.cell_projection`` (``cell_projection``,
   ``CellProjection``, ``ProjectedPoint``, ``PROJECTION_AXES`` and
@@ -1964,7 +1964,7 @@ version of the UEP workflow wrote and that nothing writes now. Such a site
 stays in the project: it loads unchanged, the duplicate-site check of site
 generation still reads it, and the project survey and the muon generation
 table still label it as a UEP site. It is left off the ``UEP sites`` source of
-``Select Muon Site`` (``UEP_CLUSTER_SITE_METHODS`` in
+``Select muon site`` (``UEP_CLUSTER_SITE_METHODS`` in
 ``mufinder.services.magnetic_field_sites``), so no shim or schema migration is
 needed; a field calculation for that position uses a custom site, or a site
 generated again with the ``UEP clusters`` method.

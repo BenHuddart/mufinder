@@ -322,7 +322,7 @@ def test_magnetic_structure_builder_host_spin_prompt_names_component_count(
 
     assert confirmed_destructive_actions[-1]["title"] == "Replace magnetic structure"
     assert "Replace the 1 component" in confirmed_destructive_actions[-1]["text"]
-    assert confirmed_destructive_actions[-1]["accept_label"] == "Replace Components"
+    assert confirmed_destructive_actions[-1]["accept_label"] == "Replace components"
     assert dialog._component_table.rowCount() == 2
     dialog.close()
 

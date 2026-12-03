@@ -683,7 +683,7 @@ def test_convergence_examiner_wraps_the_actions_when_the_adopt_text_grows(qapp) 
 
         dialog._run_button.click()
         _settle(qapp)
-        assert dialog._adopt_button.text() == "Set 2 x 2 x 8 as Project Default K-Point Grid"
+        assert dialog._adopt_button.text() == "Set 2 x 2 x 8 as project default k-point grid"
         fields = _bounds_in_dialog(dialog, dialog._stress_threshold)
         assert all(button.top() > fields.bottom() for button in _action_buttons(dialog))
     finally:
@@ -694,7 +694,7 @@ def test_convergence_examiner_close_button_sits_beside_adopt_and_closes(qapp) ->
     dialog = _analysed_dialog(qapp, (1080, 900))
     try:
         assert dialog._close_button.text() == "Close"
-        assert dialog._adopt_button.text() == "Set 400 eV as Project Default Cutoff"
+        assert dialog._adopt_button.text() == "Set 400 eV as project default cutoff"
         adopt = _bounds_in_dialog(dialog, dialog._adopt_button)
         close = _bounds_in_dialog(dialog, dialog._close_button)
         assert close.left() > adopt.right()
@@ -895,7 +895,7 @@ def test_convergence_examiner_discards_an_analysis_saved_by_an_earlier_version(q
     assert "Completed points\n3" in text
     assert (
         "Earlier analysis\nset aside: it used an energy method this version no longer offers"
-        "\n\nclick Analyse Convergence to judge the sweep again"
+        "\n\nclick Analyse convergence to judge the sweep again"
     ) in text
     assert dialog._recommended_value is None
     assert dialog._energy_result is None
@@ -988,7 +988,7 @@ def test_convergence_examiner_kpoint_adopt_needs_the_recommended_grid(qapp) -> N
 
     assert dialog._recommended_value == pytest.approx(27.0)
     assert dialog._adopt_button.isEnabled() is False
-    assert dialog._adopt_button.text() == "Set 27 k-points as Project Default K-Point Grid"
+    assert dialog._adopt_button.text() == "Set 27 k-points as project default k-point grid"
     assert "Run the analysis again" in dialog._adopt_button.toolTip()
     dialog._emit_adopted_default()
     assert adopted == []
@@ -1530,7 +1530,7 @@ def test_convergence_examiner_kpoint_adopt_label_names_the_grid_once(qapp) -> No
     dialog._run_analysis()
 
     text = dialog._adopt_button.text()
-    assert text.startswith("Set ") and text.endswith(" as Project Default K-Point Grid")
+    assert text.startswith("Set ") and text.endswith(" as project default k-point grid")
     assert "Grid:" not in text
     results = dialog._results.toPlainText()
     assert "Grid:" not in results

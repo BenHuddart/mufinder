@@ -898,7 +898,7 @@ Phasing
    already does. The marker is applied by style and tooltip, never by editing the
    label text: the label is read back as the row's identity, so decorating it
    would corrupt the row key.
-6. **Wizard** — *done*. ``File > Import CASTEP Relaxations…`` picks a folder,
+6. **Wizard** — *done*. ``File > Import CASTEP relaxations…`` picks a folder,
    scans it on a worker thread, and opens
    :class:`~mufinder.app.relaxation_import_dialog.RelaxationImportDialog` for review
    before anything is committed.

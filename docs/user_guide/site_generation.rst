@@ -39,15 +39,15 @@ Running the workflow
    ``Method`` in ``Generation Setup``: ``Random generation``, ``Attach muon to
    element``, ``Custom coordinates``, or ``UEP clusters``.
 2. **Set its parameters and generate.** Fill in the method's fields (see
-   `Generation methods`_) and click ``Generate Sites``. The progress bar under
+   `Generation methods`_) and click ``Generate sites``. The progress bar under
    the buttons follows the generation, and the new rows appear in the table.
 3. **Check the rows.** Select rows in the table to overlay their positions on
    the host structure in the ``Preview Muon Sites`` viewer.
-4. **Optionally tidy the rows.** Click ``Cluster Positions…`` to give
+4. **Optionally tidy the rows.** Click ``Cluster positions…`` to give
    symmetry-equivalent starts one common representative, or ``Remove
-   Selected`` to delete rows you do not want (see `Tidying generated rows`_).
-5. **Stage relaxation jobs.** Select rows and click ``Create Jobs from
-   Selected``. In ``Choose Charge State``, pick ``Positive muon`` (the
+   selected`` to delete rows you do not want (see `Tidying generated rows`_).
+5. **Stage relaxation jobs.** Select rows and click ``Create jobs from
+   selected``. In ``Choose charge state``, pick ``Positive muon`` (the
    default), ``Muonium`` or ``Both charge states`` (see `Creating relaxation
    jobs`_).
 6. **Run the relaxations.** Open ``Muon Sites -> Relaxations``, check each
@@ -66,15 +66,15 @@ The Generation page
    selected in the table.
 
 The page has the ``Generation Setup`` group on the left, with the ``Method``
-drop-down and the fields for the chosen method, the buttons ``Generate Sites``,
-``Cluster Positions…``, ``Remove Selected`` and ``Create Jobs from
-Selected``, a progress bar, and the generated-site table. The ``Preview Muon
+drop-down and the fields for the chosen method, the buttons ``Generate sites``,
+``Cluster positions…``, ``Remove selected`` and ``Create jobs from
+selected``, a progress bar, and the generated-site table. The ``Preview Muon
 Sites`` viewer on the right (see :doc:`/user_guide/structure_viewer`) shows the
 host structure with the selected positions overlaid. The table has the columns ``Site``, ``Method``, ``State``
 and the fractional coordinates ``fX``, ``fY`` and ``fZ``. The active host the page
 generates in is named on the navigator's ``Host Structure`` row.
 
-The rows are grouped by the ``Generate Sites`` run that made them, oldest run
+The rows are grouped by the ``Generate sites`` run that made them, oldest run
 first. Each run has a header row that states its parameters in one line, for
 example ``Random, 6 starts, ≥ 1.79 Å apart, ≥ 1.0 Å from atoms, P4₂/mnm (16
 ops)``; its tooltip is the run's full description. Right-click a header row and
@@ -86,8 +86,8 @@ what each site kept.
 
 Within a run the rows are ordered with natural numeric sorting, so ``Random Site 2`` appears
 before ``Random Site 10``. Selected rows can be clustered around an anchor with
-``Cluster Positions…``, staged with ``Create Jobs from Selected``, or removed
-with ``Remove Selected`` or the ``Delete`` key (``Backspace`` on macOS) before
+``Cluster positions…``, staged with ``Create jobs from selected``, or removed
+with ``Remove selected`` or the ``Delete`` key (``Backspace`` on macOS) before
 relaxation jobs are configured; only rows still marked ``generated`` are
 deleted. Press ``Escape`` to clear the selection.
 
@@ -102,11 +102,11 @@ successfully. If fewer sites are generated than requested, the Journal records
 an ``Attention`` entry suggesting more attempts, smaller distance limits, or a
 larger cell.
 
-While a run is in progress, ``Cancel Generation`` appears beside ``Generate
-Sites``. After you confirm, the run stops and adds no sites; the progress bar
+While a run is in progress, ``Cancel generation`` appears beside ``Generate
+sites``. After you confirm, the run stops and adds no sites; the progress bar
 reads ``Generation cancelled``. Closing the window cancels a running
-generation the same way. While a run is in progress, ``Remove Selected`` and
-``Cluster Positions…`` are disabled. Choosing another active host, loading a
+generation the same way. While a run is in progress, ``Remove selected`` and
+``Cluster positions…`` are disabled. Choosing another active host, loading a
 new one, or pressing ``Delete`` or ``Backspace`` to remove sites is refused: a
 ``Generation in progress`` message asks you to wait for the run to finish, or
 cancel it, first.
@@ -149,7 +149,7 @@ the minimum allowed distance between candidate starting positions directly.
 1. Select the ``Muon-muon separation (Å)`` radio button and enter the
    separation.
 2. Set ``Min muon-atom distance (Å)`` and ``Max attempts``.
-3. Click ``Generate Sites``.
+3. Click ``Generate sites``.
 
 MuFinder keeps trying random positions until the attempt limit is reached,
 accepting every position that satisfies:
@@ -180,7 +180,7 @@ budget or to generate a comparable number of positions across several hosts.
 1. Select the ``Number of initial positions`` radio button and enter the
    count.
 2. Set ``Min muon-atom distance (Å)`` and ``Max attempts``.
-3. Click ``Generate Sites``.
+3. Click ``Generate sites``.
 
 MuFinder estimates the muon-muon separation expected to produce that many
 accepted random starts (the estimate is described under `Method`_). While
@@ -220,7 +220,7 @@ associated with a particular species.
    symbols present in the active host structure.
 3. Set ``Muons per atom`` (default 2), ``Muon-element distance (Å)`` (default
    1.0 Å) and ``Min muon-atom distance (Å)`` (default 1.0 Å).
-4. Click ``Generate Sites``.
+4. Click ``Generate sites``.
 
 MuFinder takes one atom of the selected element from each set of
 symmetry-equivalent atoms in the active host (spglib's equivalent atoms), since
@@ -247,7 +247,7 @@ Manual positions
    Cartesian entry switches the fields to ``X (Å)``, ``Y (Å)`` and ``Z (Å)``.
    The viewer previews the current position over the host structure before it
    is committed.
-4. Click ``Generate Sites``. Each click adds one ``Manual Site`` row.
+4. Click ``Generate sites``. Each click adds one ``Manual Site`` row.
 
 MuFinder keeps the position as fractional coordinates in the active host cell,
 with Cartesian coordinates stored for display and downstream setup.
@@ -262,7 +262,7 @@ running a UEP batch search, whose minima are grouped when it ends (see
 1. Choose ``UEP clusters`` as the ``Method``.
 2. In the table, select the rows to add; the viewer previews their
    positions over the host structure.
-3. Click ``Generate Sites``.
+3. Click ``Generate sites``.
 
 The table lists one row per group of the saved search, with the columns
 ``Source`` (the source job), ``Site``, ``Size``, ``Class`` (the
@@ -289,7 +289,7 @@ Clustering initial positions around an anchor
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 After one or more generated rows exist, selected rows can be normalized with
-``Cluster Positions…``. This action does not create or delete rows. Instead,
+``Cluster positions…``. This action does not create or delete rows. Instead,
 it rewrites the selected rows so that each selected muon is represented by the
 symmetry-equivalent fractional coordinate closest to an anchor you choose.
 
@@ -303,12 +303,12 @@ makes the table use a consistent representative of each symmetry orbit before
 jobs are staged.
 
 1. Select one or more rows in the generated-site table.
-2. Click ``Cluster Positions…``.
-3. In the ``Cluster Positions`` dialog, choose ``Manual anchor`` and enter the
+2. Click ``Cluster positions…``.
+3. In the ``Cluster positions`` dialog, choose ``Manual anchor`` and enter the
    fractional anchor (``fX``, ``fY``, ``fZ``), or choose one of the selected
    muon rows from the ``Anchor`` drop-down to use its current fractional
    position as the anchor.
-4. Confirm with the dialog's ``Cluster Positions`` button.
+4. Confirm with the dialog's ``Cluster positions`` button.
 
 For each selected row, MuFinder asks spglib for the symmetry operations of the
 active host structure, applies those operations to the row's current fractional
@@ -325,7 +325,7 @@ positions are physically equivalent but appear in different parts of the unit
 cell, or when you want to compare subsequent relaxations without first
 disentangling equivalent-image choices in the output structures.
 
-``Cluster Positions…`` is only a coordinate-representation cleanup. It does
+``Cluster positions…`` is only a coordinate-representation cleanup. It does
 not cluster relaxed endpoints, merge generated rows, decide which final sites
 are physically distinct, or replace post-relaxation analysis. If symmetry
 detection is unavailable for the host structure, MuFinder falls back to the
@@ -334,8 +334,8 @@ input position as the only representative, so the row may remain unchanged.
 Creating relaxation jobs
 ------------------------
 
-Rows in the generated-site table can be selected and staged with ``Create Jobs
-from Selected``. The ``Choose Charge State`` dialog asks which charge state to
+Rows in the generated-site table can be selected and staged with ``Create jobs
+from selected``. The ``Choose charge state`` dialog asks which charge state to
 create: ``Positive muon`` (the default), ``Muonium``, or ``Both charge
 states``. Staging creates fixed-cell geometry-optimization rows in the matching
 charge-state tab under ``Muon Sites -> Relaxations`` and changes the
@@ -352,7 +352,7 @@ read from its row in the ``Relaxations`` page.
    :alt: The Choose Charge State dialog for ten selected initial positions,
          with Both charge states chosen.
 
-   ``Choose Charge State`` for the ten CoF₂ starts, which the example stages
+   ``Choose charge state`` for the ten CoF₂ starts, which the example stages
    in both charge states.
 
 MuFinder writes CASTEP ``charge`` as ``+1`` for positive muon and ``0`` for
@@ -402,8 +402,8 @@ Running the relaxations
 1. **Open the tab for the charge state** you staged, ``Positive muon`` or
    ``Muonium``.
 2. **Check the parameters.** Click ``Configure…`` in a row's ``Parameters``
-   column for one row, or select rows and click ``Configure Selected
-   Parameters…`` for several. The ``task``, ``charge``, ``fix_all_cell``, and
+   column for one row, or select rows and click ``Configure selected
+   parameters…`` for several. The ``task``, ``charge``, ``fix_all_cell``, and
    ``write_cell_structure`` settings are locked by MuFinder: the tab always
    writes geometry-optimization jobs, keeps the host cell fixed, writes the
    relaxed ``-out.cell`` file needed for result ingestion, and derives the
@@ -425,8 +425,8 @@ Running the relaxations
    coordinates under ``Final`` and the energy under ``Total Energy (eV)``.
    Final coordinates are folded back into the single host unit cell when the
    CASTEP job was run in a supercell.
-5. **Analyse the relaxed sites.** Select rows and click ``Create Analysis
-   Workspace from Selection`` to compare them (see
+5. **Analyse the relaxed sites.** Select rows and click ``Create analysis
+   workspace from selection`` to compare them (see
    :doc:`/user_guide/structural_relaxation_analysis`).
 
 Removing rows
@@ -436,7 +436,7 @@ Rows are removed as on the Pristine Relaxation page, with the same questions
 about each job's files (see :ref:`relaxation-row-removal`). A removed row's
 site goes back to ``generated`` on the ``Generation`` page once no row in
 either charge-state tab lists it. Imported rows are removed with ``File >
-Remove Imported Relaxations…`` instead (see :doc:`/user_guide/relaxation_import`).
+Remove imported relaxations…`` instead (see :doc:`/user_guide/relaxation_import`).
 
 What MuFinder writes
 ~~~~~~~~~~~~~~~~~~~~
@@ -452,16 +452,16 @@ charge-state directory.
 Saving
 ~~~~~~
 
-Generating sites, ``Cluster Positions…``, removing generated sites and staging
+Generating sites, ``Cluster positions…``, removing generated sites and staging
 them as relaxation rows save the project straight away, as does creating the
 job records and input files when you submit. Saving a relaxation configuration
-updates the project in memory; it is written by ``Save Project``, the next
+updates the project in memory; it is written by ``Save project``, the next
 autosave or closing the window.
 
 What MuFinder records about a generation run
 --------------------------------------------
 
-Every click of ``Generate Sites`` records a generation run with the project, so
+Every click of ``Generate sites`` records a generation run with the project, so
 the starts can be quoted and reproduced. The run holds:
 
 - **The method and every input.** Random: the muon-muon separation used (and,
@@ -482,7 +482,7 @@ the starts can be quoted and reproduced. The run holds:
   the smallest separation between two starts, the attempts used and, in count
   mode, how many times the separation was reduced to fit.
 - **The source structure** and when the run was made, and any ``Cluster
-  Positions…`` steps applied to its starts afterwards (the anchor and the
+  positions…`` steps applied to its starts afterwards (the anchor and the
   starts' positions before the move).
 
 ``Copy description`` on a run's header row turns the record into a sentence.
@@ -582,7 +582,7 @@ Limitations
 - The Generation page has no seed field. To reproduce a random run, read its
   seed from the Journal or the run's description; generating again with that
   seed and the same inputs gives the same starts.
-- ``Cluster Positions…`` only changes which symmetry-equivalent coordinate a
+- ``Cluster positions…`` only changes which symmetry-equivalent coordinate a
   row uses; it does not merge rows or judge which final sites are distinct.
 - Host symmetry is detected with spglib at a tolerance of 0.001 Å, loose enough
   for coordinates written to four decimals, as in most CIF files. Labelled

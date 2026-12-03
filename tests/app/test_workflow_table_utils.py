@@ -86,8 +86,8 @@ def test_name_row_control_names_the_row_and_skips_missing_parts(button) -> None:
     name_row_control(button, "Remove", "", row=1)
     assert button.accessibleName() == "Remove row 2"
 
-    name_row_control(button, "Open Wizard for", "   ", row=0)
-    assert button.accessibleName() == "Open Wizard for row 1"
+    name_row_control(button, "Open wizard for", "   ", row=0)
+    assert button.accessibleName() == "Open wizard for row 1"
 
     name_row_control(None, "Remove", "mu1", row=0)
 
@@ -665,10 +665,10 @@ def test_standard_row_menu_has_one_order_and_no_reset(qapp, monkeypatch) -> None
     menu = open_row_menu(table)
 
     assert [action.text for action in menu.actions] == [
-        "Run Local",
-        "Run on Cluster",
+        "Run local",
+        "Run on cluster",
         "Cancel",
-        "Inspect Failure",
+        "Inspect failure",
         "Configure…",
         "Remove",
     ]
@@ -682,8 +682,8 @@ def test_standard_row_menu_omits_actions_a_table_does_not_have(qapp, monkeypatch
     menu = open_row_menu(table)
 
     assert [action.text for action in menu.actions] == [
-        "Run Local",
-        "Run on Cluster",
+        "Run local",
+        "Run on cluster",
         "Cancel",
         "Configure…",
     ]
@@ -692,15 +692,15 @@ def test_standard_row_menu_omits_actions_a_table_does_not_have(qapp, monkeypatch
 @pytest.mark.parametrize(
     ("statuses", "enabled"),
     [
-        (["ready", "not generated"], {"Run Local", "Run on Cluster", "Configure…", "Remove"}),
+        (["ready", "not generated"], {"Run local", "Run on cluster", "Configure…", "Remove"}),
         (["running", "queued"], {"Cancel", "Configure…", "Remove"}),
         # A row whose job ended runs again from the row.
         (
             ["failed", "stopped"],
-            {"Run Local", "Run on Cluster", "Inspect Failure", "Configure…", "Remove"},
+            {"Run local", "Run on cluster", "Inspect failure", "Configure…", "Remove"},
         ),
         (["completed", "completed"], {"Configure…", "Remove"}),
-        (["cancelled", "cancelled"], {"Run Local", "Run on Cluster", "Configure…", "Remove"}),
+        (["cancelled", "cancelled"], {"Run local", "Run on cluster", "Configure…", "Remove"}),
     ],
 )
 def test_standard_row_menu_enables_actions_from_row_status(
@@ -739,16 +739,16 @@ def test_a_run_blocked_reason_disables_both_run_entries_for_the_rows_run_would_a
     table.selectAll()
     menu = open_row_menu(table)
     assert [(a.text, a.enabled, a.tooltip) for a in menu.actions] == [
-        ("Run Local (2 of 3)", True, ""),
-        ("Run on Cluster (2 of 3)", True, ""),
+        ("Run local (2 of 3)", True, ""),
+        ("Run on cluster (2 of 3)", True, ""),
     ]
     assert [0, 2] in asked
 
     table.clearSelection()
     menu = open_row_menu(table, row=2)
     assert [(a.text, a.enabled, a.tooltip) for a in menu.actions] == [
-        ("Run Local", False, "Not this one."),
-        ("Run on Cluster", False, "Not this one."),
+        ("Run local", False, "Not this one."),
+        ("Run on cluster", False, "Not this one."),
     ]
 
 
@@ -775,8 +775,8 @@ def test_disabled_run_entries_say_why_no_selected_row_can_run(
     menu = open_row_menu(table)
 
     assert [(a.text, a.enabled, a.tooltip) for a in menu.actions[:2]] == [
-        ("Run Local", False, reason),
-        ("Run on Cluster", False, reason),
+        ("Run local", False, reason),
+        ("Run on cluster", False, reason),
     ]
     assert menu.tooltips_visible
 
@@ -793,17 +793,17 @@ def test_standard_row_menu_offers_actions_for_the_eligible_rows_of_a_mixed_selec
     menu = open_row_menu(table)
 
     assert [action.text for action in menu.actions] == [
-        "Run Local (2 of 4)",
-        "Run on Cluster (2 of 4)",
+        "Run local (2 of 4)",
+        "Run on cluster (2 of 4)",
         "Cancel (2 of 4)",
-        "Inspect Failure (1 of 4)",
+        "Inspect failure (1 of 4)",
         "Configure…",
         "Remove",
     ]
     assert all(action.enabled for action in menu.actions)
 
     menu.action("Cancel (2 of 4)").triggered.emit()
-    menu.action("Inspect Failure (1 of 4)").triggered.emit()
+    menu.action("Inspect failure (1 of 4)").triggered.emit()
     menu.action("Configure…").triggered.emit()
 
     assert calls == [
@@ -898,16 +898,16 @@ def test_selection_feedback_tracks_count_hint_run_labels_and_buttons(qapp) -> No
 
     assert widgets["count"].text() == ""
     assert widgets["hint"].isHidden()
-    assert widgets["local"].text() == "Run All Locally"
-    assert widgets["cluster"].text() == "Run All on Cluster"
+    assert widgets["local"].text() == "Run all locally"
+    assert widgets["cluster"].text() == "Run all on cluster"
     assert widgets["local"].isEnabled()
     assert not widgets["remove"].isEnabled()
 
     select_table_rows(table, [1])
     assert widgets["count"].text() == "1 selected"
     assert widgets["hint"].isHidden()
-    assert widgets["local"].text() == "Run Selected Locally"
-    assert widgets["cluster"].text() == "Run Selected on Cluster"
+    assert widgets["local"].text() == "Run selected locally"
+    assert widgets["cluster"].text() == "Run selected on cluster"
     assert widgets["remove"].isEnabled()
 
     select_table_rows(table, [0, 2])
@@ -949,21 +949,21 @@ def test_run_buttons_are_disabled_with_the_reason_while_no_row_they_act_on_can_r
 
     # Run All: the failed row runs again.
     assert _run_buttons(widgets) == [
-        ("Run All Locally", True, ""),
-        ("Run All on Cluster", True, ""),
+        ("Run all locally", True, ""),
+        ("Run all on cluster", True, ""),
     ]
 
     select_table_rows(table, [0])
     assert _run_buttons(widgets) == [
-        ("Run Selected Locally", False, "The selected row is completed."),
-        ("Run Selected on Cluster", False, "The selected row is completed."),
+        ("Run selected locally", False, "The selected row is completed."),
+        ("Run selected on cluster", False, "The selected row is completed."),
     ]
 
     select_table_rows(table, [0, 1])
     reason = "Every selected row is running or completed."
     assert _run_buttons(widgets) == [
-        ("Run Selected Locally", False, reason),
-        ("Run Selected on Cluster", False, reason),
+        ("Run selected locally", False, reason),
+        ("Run selected on cluster", False, reason),
     ]
 
     select_table_rows(table, [1, 2])
@@ -975,13 +975,13 @@ def test_run_buttons_are_disabled_with_the_reason_while_no_row_they_act_on_can_r
     assert _run_buttons(widgets)[0][1] is True
     QApplication.processEvents()
     assert _run_buttons(widgets)[0] == (
-        "Run Selected Locally",
+        "Run selected locally",
         False,
         "Every selected row is queued or running.",
     )
     table.clearSelection()
     assert _run_buttons(widgets)[0] == (
-        "Run All Locally",
+        "Run all locally",
         False,
         "Every row is queued, running or completed.",
     )
@@ -998,11 +998,11 @@ def test_run_buttons_ask_the_pages_own_rule_about_the_rows_that_can_run(qapp) ->
         qapp, ["ready", "running", "ready"], run_blocked_reason=reason
     )
     assert asked[-1] == [0, 2]
-    assert _run_buttons(widgets)[0] == ("Run All Locally", True, "")
+    assert _run_buttons(widgets)[0] == ("Run all locally", True, "")
 
     select_table_rows(table, [0, 1])
     assert asked[-1] == [0]
-    assert _run_buttons(widgets)[0] == ("Run Selected Locally", False, "Not these.")
+    assert _run_buttons(widgets)[0] == ("Run selected locally", False, "Not these.")
 
 
 def test_run_buttons_need_a_status_for_each_row(qapp) -> None:
@@ -1165,13 +1165,13 @@ def test_wire_job_table_gives_the_table_its_menu_and_the_shared_controls(page, m
     page.wire(table)
     install_fake_menu(monkeypatch)
 
-    assert page.local.text() == "Run All Locally"
+    assert page.local.text() == "Run all locally"
     assert not page.remove.isEnabled()
 
     select_table_rows(table, [0, 2])
     assert page.count.text() == "2 selected"
-    assert page.local.text() == "Run Selected Locally"
-    assert page.cluster.text() == "Run Selected on Cluster"
+    assert page.local.text() == "Run selected locally"
+    assert page.cluster.text() == "Run selected on cluster"
     assert page.remove.isEnabled()
     assert page.refreshes and set(page.refreshes) == {table}
 

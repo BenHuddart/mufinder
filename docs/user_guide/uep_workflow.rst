@@ -60,13 +60,13 @@ Open ``UEP`` in the project navigator, then:
    ``Structure`` to run on (the active host by default). The choice is saved
    with the project. If the chosen structure is gone, or is a relaxation of a
    host that is no longer the active host, the page uses the active host.
-2. **Add a source job.** Click ``Add Job`` to add a row to ``UEP Source
+2. **Add a source job.** Click ``Add job`` to add a row to ``UEP Source
    Jobs``. Choose its ``Supercell`` (``Unit cell`` or a saved supercell;
-   ``Manage Supercells…`` in the drop-down opens the
+   ``Manage supercells…`` in the drop-down opens the
    :doc:`/user_guide/supercells`).
 3. **Check the parameters.** Click ``Configure…`` in the row's ``Parameters``
    column to adjust the CASTEP settings, or select several rows and click
-   ``Configure Selected Parameters…``. The shared parameter dialog lists
+   ``Configure selected parameters…``. The shared parameter dialog lists
    ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy Tolerance`` and
    ``K-Point MP Grid`` first. A row writes the project default cutoff, or
    ``BASIS_PRECISION : FINE`` while the project has none, and
@@ -76,14 +76,14 @@ Open ``UEP`` in the project navigator, then:
    project default cutoff changes; a row left at ``FINE`` takes a project
    cutoff adopted later. ``Generate Symmetry`` is on by default;
    unchecking it leaves ``SYMMETRY_GENERATE`` out of that row's ``.cell`` file.
-4. **Run the job.** Click ``Run All Locally`` or ``Run All on Cluster`` (the
+4. **Run the job.** Click ``Run all locally`` or ``Run all on cluster`` (the
    ``Run Selected ...`` variants appear when rows are selected) and track the
    job through the ``Job Dashboard``.
 5. **Open the analysis window.** When the row is ``completed``, click ``Open
-   Wizard`` in its ``Analysis`` column. The window ``UEP Analysis - <job
+   wizard`` in its ``Analysis`` column. The window ``UEP analysis - <job
    label>`` opens with three tabs (see `The analysis window`_).
-6. **Run a batch search.** On the ``Batch Search`` tab, set the number of starts
-   and the two distances and click ``Run Batch Search``. MuFinder generates random
+6. **Run a batch search.** On the ``Batch search`` tab, set the number of starts
+   and the two distances and click ``Run batch search``. MuFinder generates random
    starting positions, relaxes each on the potential, computes the harmonic
    zero-point energy of every minimum and groups the minima. The table lists the
    sites as soon as the search ends (see `How sites are grouped`_).
@@ -105,7 +105,7 @@ The page has a ``Source Structure`` group and a ``UEP Source Jobs`` table with
 these columns: ``Label``, ``Supercell``, ``Status``, ``Total Energy (eV)``,
 ``Parameters``, ``Analysis`` and an unlabelled column with an ``x`` button that
 removes the row. A label another row already has, or an existing job on any
-source structure still holds, is refused when typed, and ``Add Job`` skips it,
+source structure still holds, is refused when typed, and ``Add job`` skips it,
 as on Pristine Relaxation. Renaming a row moves its jobs on every source
 structure with it, so the row keeps them and the old label is free. The analysis window computes the potential grid when it needs
 it; the project does not store one.
@@ -114,7 +114,7 @@ Removing rows
 ~~~~~~~~~~~~~
 
 Remove a row with its ``x`` button, the row menu's ``Remove``, ``Remove
-Selected`` or the ``Delete`` key (``Backspace`` on macOS). Removing a row
+selected`` or the ``Delete`` key (``Backspace`` on macOS). Removing a row
 removes its source job from the project, as on Pristine Relaxation (see
 :ref:`relaxation-row-removal`). The confirmation says when a job is still queued
 or running and will be cancelled. When the job's folder holds files, the removal
@@ -138,8 +138,8 @@ the saved project held the rows MuFinder saves it again straight away.
 The analysis window
 -------------------
 
-Completed UEP source jobs open ``UEP Analysis - <job label>`` with two tabs,
-``Batch Search`` and ``Potential``, under one ``Gaussian width factor`` that both use.
+Completed UEP source jobs open ``UEP analysis - <job label>`` with two tabs,
+``Batch search`` and ``Potential``, under one ``Gaussian width factor`` that both use.
 
 .. figure:: ../_generated/screenshots/uep_batch_search.webp
    :alt: The Batch Search tab of the UEP analysis window after twelve random
@@ -170,19 +170,19 @@ boxes never replace these warnings.
 
 The window offers:
 
-- random-start batch searches on the ``Batch Search`` tab. The controls are
+- random-start batch searches on the ``Batch search`` tab. The controls are
   ``Random starts`` (default 12), ``Min muon-muon distance (Å)`` (default 0.8) and
   ``Min muon-atom distance (Å)`` (default 1.0). ``Advanced`` shows ``Max attempts``
   (default 5000), ``Force tolerance (eV/Å)`` (default 1e-5), the gradient norm at
   which a start counts as converged, and ``Optimizer max steps`` (default 300).
   ``Advanced`` is open when a saved window holds other values for these, and a
-  saved window keeps its values. ``Run Batch Search`` relaxes the starts, with one progress bar, and fills the
+  saved window keeps its values. ``Run batch search`` relaxes the starts, with one progress bar, and fills the
   table when they finish. Over sites already listed it asks first, and ``Cancel``, the
   default, keeps them. The ``Search Log`` gives the starts requested and generated,
   the settings the search ran with, including the ``Gaussian width factor``, how many
   starts ended on minima and on other stationary points, how many failed to converge,
   and the sites found;
-- a table on the ``Batch Search`` tab of the groups of the latest search, one
+- a table on the ``Batch search`` tab of the groups of the latest search, one
   ``Site`` row per site with its ``Start`` rows, its members, under it, and one ``Grouping
   tolerance (Å)`` under the table that regroups them as you type;
 - ``Export CIF…`` beside ``Grouping tolerance (Å)``, available while the table lists a
@@ -215,7 +215,7 @@ work to stop and waits for it to end before the window goes.
 
 Every level on the tab reads in eV above the lowest point of the grid. The potential's own
 zero is its cell average, because the G = 0 term is dropped, so only differences between
-its values mean anything. The energies in the ``Batch Search`` table and the exported file
+its values mean anything. The energies in the ``Batch search`` table and the exported file
 stay on that scale. The tab's controls, in order, are:
 
 - ``Isosurface level``: a slider from 0 to the 95th percentile of the grid, which leaves out
@@ -236,7 +236,7 @@ stay on that scale. The tab's controls, in order, are:
 - ``Add / remove muon``: muon markers from the batch-search groups or from custom fractional
   coordinates, with a surface at a muon's total energy if asked for.
 
-``−``, ``Remove`` and ``Remove Selected Muons`` ask first, with ``Cancel`` as the default.
+``−``, ``Remove`` and ``Remove selected muons`` ask first, with ``Cancel`` as the default.
 ``Delete`` and ``Backspace`` do the same in the list of planes and in the table of muons.
 
 How sites are grouped
@@ -272,12 +272,12 @@ Every row's ``fX``, ``fY`` and ``fZ`` are in the cell of the structure the sourc
 was configured on, the coordinates ``Muon Sites -> Generation`` receives, so in a job
 on a supercell they are in the input structure's cell and not the supercell's. The
 viewer still draws each muon where it sits in the job's cell, and a custom muon you
-type in ``Add / Remove Muons`` is in the job's cell, as that dialog says.
+type in ``Add / remove muons`` is in the job's cell, as that dialog says.
 
 Grouping, ordering and the choice of representative all use the classical energy,
 so the zero-point energy changes none of them, and a lower ``Total energy`` further
 down the table is a real difference between the sites. ``Generation`` takes the
-representative's ``ZPE`` and ``Total energy``. In ``Add / Remove Muons`` a ``Site`` row
+representative's ``ZPE`` and ``Total energy``. In ``Add / remove muons`` a ``Site`` row
 is a heading with no values, and each ``Start`` row and the muon made from it carry
 that start's own. A search saved
 without zero-point energies shows those two columns blank, and the ``Search Log``
@@ -322,13 +322,13 @@ site number and size, stationary classification, classical energy ``E (eV)``, an
 fractional coordinates.
 
 A row's position is the position of the group's representative in the asymmetric
-unit, as the ``Batch Search`` table shows it (see `How sites are grouped`_). It is
+unit, as the ``Batch search`` table shows it (see `How sites are grouped`_). It is
 not a mean position of the group. Individual non-representative members remain
 in the stored UEP search but are intentionally hidden from this version
 of the generation table to keep the relaxation-start list compact.
 
 Selecting rows in the generation tab previews the corresponding muon positions
-over the host structure. Clicking ``Generate Sites`` then records the selected
+over the host structure. Clicking ``Generate sites`` then records the selected
 UEP rows as normal generated muon sites for the full structural-relaxation
 workflow, labelled ``UEP Site <n>``. MuFinder keeps the source job, site number,
 representative member
@@ -336,7 +336,7 @@ index, grouping settings, energies, and classification with each created site,
 and protects against adding the same UEP site twice.
 
 Before staging the generated sites for CASTEP relaxation, you can use
-``Cluster Positions…`` in the ``Generation`` tab to rewrite selected
+``Cluster positions…`` in the ``Generation`` tab to rewrite selected
 generated rows to the symmetry-equivalent representatives closest to a chosen
 fractional anchor. This is useful when several generated starts correspond to
 the same physical UEP site but sit in different symmetry-equivalent parts of
@@ -349,7 +349,7 @@ Saving
 ------
 
 Search results are saved with the project when the search finishes; the
-window's layout and view are saved with ``Save Project``.
+window's layout and view are saved with ``Save project``.
 
 When the method is trustworthy
 ------------------------------

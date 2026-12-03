@@ -1046,7 +1046,7 @@ def contact_shell_mean(
         raise MagneticFieldError(
             f"the contact shell reaches {reach:.2f} Å from the muon but the relaxed supercell only holds "
             f"every ion within {reach_limit:.2f} Å; use a larger relaxed supercell, or {remedy} in "
-            "Calculation Settings"
+            "Calculation settings"
         )
     return _weighted_shell_mean(distances[shell], np.asarray(coefficients)[shell])
 

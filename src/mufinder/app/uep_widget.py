@@ -264,7 +264,7 @@ class UEPWidget(RowTableWidget):
 
     def create_row_cells(self, table: QTableWidget, row: int, row_id: int) -> None:
         set_workflow_table_item(table, row, self._TOTAL_ENERGY_COLUMN, "")
-        wizard_button = SelectionSnapshotPushButton("Open Wizard", table)
+        wizard_button = SelectionSnapshotPushButton("Open wizard", table)
         wizard_button.selection_snapshot_key = row_id
         # The wizard runs on one row at a time, so it is never a multi-row target.
         wizard_button.propagates_to_selection = False
@@ -286,7 +286,7 @@ class UEPWidget(RowTableWidget):
         del row_id, locked
         name_row_control(
             table.cellWidget(row, self._WIZARD_COLUMN),
-            "Open Wizard for",
+            "Open wizard for",
             self._row_display_label(row, table=table),
         )
         self._set_float_item(

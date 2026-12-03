@@ -3588,7 +3588,7 @@ def test_magnetic_field_widget_suggests_an_available_approximant(
     )
     assert "within 6.7e-05 r.l.u. of the commensurate approximant q = (1/3, 0, 0)" in status
     assert status.endswith(
-        "turn on commensurate approximants in Calculation Settings to list its finite fields."
+        "turn on commensurate approximants in Calculation settings to list its finite fields."
     )
     widget.close()
 

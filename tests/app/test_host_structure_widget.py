@@ -896,7 +896,7 @@ def test_host_controls_are_named_or_labelled(qapp) -> None:
     labels = {label.buddy(): label.text() for label in widget.findChildren(QLabel)}
 
     assert labels[widget._active_host_combo] == "Active host"
-    assert widget._load_button.text() == "Load Structure…"
+    assert widget._load_button.text() == "Load structure…"
     assert widget._atom_table.accessibleName() == "Atoms"
     assert [
         edit.accessibleName()

@@ -156,7 +156,7 @@ CELL_UNAVAILABLE_TITLE = "Simulation cell not available"
 CELL_UNAVAILABLE_REASON = "simulation cell is not available on this host structure."
 #: The box's and the page's warning line's text, after "its" or "This sweep's".
 CELL_UNAVAILABLE_TEXT = (
-    f"{CELL_UNAVAILABLE_REASON} 'New Sweep…' starts a sweep on the current cell."
+    f"{CELL_UNAVAILABLE_REASON} 'New sweep…' starts a sweep on the current cell."
 )
 
 

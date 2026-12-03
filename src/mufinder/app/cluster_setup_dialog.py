@@ -123,7 +123,7 @@ class ClusterSetupDialog(QDialog):
         self._builtin_template = ""
         self._builtin_templates: dict[str, str] = {}
 
-        self.setWindowTitle("Remote Cluster Connections")
+        self.setWindowTitle("Remote cluster connections")
         self.resize(1000, 580)
 
         layout = QVBoxLayout(self)
@@ -141,7 +141,7 @@ class ClusterSetupDialog(QDialog):
         body.addWidget(self._tabs, 1)
 
         bottom_row = QHBoxLayout()
-        self._test_button = QPushButton("Test Connection", self)
+        self._test_button = QPushButton("Test connection", self)
         self._test_button.setToolTip("Connect to the selected cluster with the settings shown.")
         bottom_row.addWidget(self._test_button)
         bottom_row.addStretch(1)
@@ -445,8 +445,8 @@ class ClusterSetupDialog(QDialog):
         tab_layout.addWidget(self._queue_table, 1)
 
         queue_buttons = QHBoxLayout()
-        self._add_queue_button = QPushButton("Add Queue", tab)
-        self._remove_queue_button = QPushButton("Remove Queue", tab)
+        self._add_queue_button = QPushButton("Add queue", tab)
+        self._remove_queue_button = QPushButton("Remove queue", tab)
         self._remove_queue_button.setToolTip("Remove the selected queue (Delete).")
         queue_buttons.addWidget(self._add_queue_button)
         queue_buttons.addWidget(self._remove_queue_button)
