@@ -339,3 +339,196 @@ def test_a_saved_repeat_whose_job_ended_can_rename_the_row_its_job_did_not_run(
     assert job.id in window._document.jobs
     assert folder is not None and folder.exists()
     assert _bindings(scene, job.id) == keys
+
+
+@pytest.mark.parametrize("name", list(ROW_TABLES))
+def test_a_punctuation_variant_of_a_bound_label_is_refused_and_own_variant_moves_job(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    scene = open_job_table(
+        shown_main_window, tmp_path, monkeypatch, JOB_TABLES[name], ("ready", "failed")
+    )
+    window, table, column = scene.window, scene.table, scene.view._LABEL_COLUMN
+    job = scene.jobs[1]
+    assert job is not None
+    first, held = _labels(scene)
+    # Build a punctuation/whitespace variant guaranteed to differ from ``held``
+    # while normalising to the same CASTEP seed name.
+    variant = held.replace("_", " ") if "_" in held else held.replace(" ", "_")
+    assert variant != held
+    held_keys = _bindings(scene, job.id)
+    assert len(held_keys) == 1
+
+    # Renaming the row with its own job to a punctuation variant moves its binding.
+    _rename(scene, 1, variant, monkeypatch)
+    assert _labels(scene)[1] == variant
+    assert _statuses(scene)[1] == "failed"
+    variant_key = held_keys[0].replace(held, variant)
+    assert set(_bindings(scene, job.id)) == {variant_key}
+
+    # Now leave ``variant`` bound in the definition with no row showing it (as an older build could).
+    form = window._document.ui_state[_controller(scene).form_state_key]
+    (saved_row,) = [
+        row
+        for row in form["rows"]
+        if row.get("label") == variant
+        and row.get("charge_state", POSITIVE_MUON_CHARGE_STATE) == POSITIVE_MUON_CHARGE_STATE
+    ]
+    saved_row["label"] = "renamed"
+    _reopen(scene, monkeypatch)
+    assert _labels(scene) == [first, "renamed"]
+    assert set(_bindings(scene, job.id)) == {variant_key}
+
+    # Typing ``held`` (which normalises to the same seed name as bound ``variant``) is refused.
+    seen = answer_next_message_box(key=Qt.Key.Key_Return)
+    type_into_cell(table, 0, column, held)
+    assert pump_until(lambda: "text" in seen and QApplication.activeModalWidget() is None)
+    pump_until(lambda: QApplication.focusWidget() is table, timeout=0.5)
+
+    assert seen["text"] == (
+        f"The label '{held}' uses the same CASTEP seed name as an existing job ('{variant}'). "
+        f"The row keeps its label '{first}'."
+    )
+    assert _labels(scene) == [first, "renamed"]
+    assert set(_bindings(scene, job.id)) == {variant_key}
+
+
+def test_muon_relaxation_seed_collision_is_scoped_to_each_charge_state_tab(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene = open_job_table(
+        shown_main_window,
+        tmp_path,
+        monkeypatch,
+        JOB_TABLES["muon_relaxations:positive_muon"],
+        ("ready", "ready"),
+    )
+    window = scene.window
+    positive_table = scene.table
+    column = scene.view._LABEL_COLUMN
+    assert _labels(scene) == ["Site 1", "Site 2"]
+
+    # Row 0 cannot take 'Site_2', which normalises to the same seed name as row 1 ('Site 2').
+    seen = answer_next_message_box(key=Qt.Key.Key_Return)
+    type_into_cell(positive_table, 0, column, "Site_2")
+    assert pump_until(lambda: "text" in seen and QApplication.activeModalWidget() is None)
+    assert pump_until(lambda: QApplication.focusWidget() is positive_table, timeout=0.5)
+    assert seen["text"] == (
+        "The label 'Site_2' uses the same CASTEP seed name as another row ('Site 2'). "
+        "The row keeps its label 'Site 1'."
+    )
+    assert _labels(scene) == ["Site 1", "Site 2"]
+
+    # Give Positive muon row 0 a new label and verify its variant is allowed on the Muonium tab.
+    _rename(scene, 0, "Alpha_1", monkeypatch)
+    muonium = JOB_TABLES["muon_relaxations:muonium"]
+    put_table_on_show(window, muonium)
+    muonium_table = muonium.table(window)
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        type_into_cell(muonium_table, 0, column, "Alpha 1")
+    assert warnings == []
+    assert muonium_table.item(0, column).text() == "Alpha 1"
+
+
+@pytest.mark.parametrize("name", ["pristine_relaxation", "muon_relaxations:positive_muon", "uep"])
+def test_legacy_completed_colliding_rows_do_not_block_running_an_unrelated_row(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    scene = open_job_table(
+        shown_main_window,
+        tmp_path,
+        monkeypatch,
+        JOB_TABLES[name],
+        ("completed", "completed", "ready"),
+    )
+    window, table = scene.window, scene.table
+    first, second, third = _labels(scene)
+    variant = first.replace("_", " ") if "_" in first else first.replace(" ", "_")
+    assert variant != first
+
+    # Re-key the second completed row to a punctuation variant of the first,
+    # mirroring a project saved before seed-name collisions were refused.
+    controller = _controller(scene)
+    is_muon = name == "muon_relaxations:positive_muon"
+    prefix = "positivemuon:" if is_muon else ""
+
+    def matches_second(row: dict) -> bool:
+        return row.get("label") == second and (
+            not is_muon or row.get("charge_state") == "positive_muon"
+        )
+
+    form = window._document.ui_state[controller.form_state_key]
+    for row in form["rows"]:
+        if matches_second(row):
+            row["label"] = variant
+    for definition in controller.definitions():
+        config = definition.parameters.get("configuration", {})
+        for row in config.get("rows", []):
+            if matches_second(row):
+                row["label"] = variant
+        mapping = definition.parameters.get("job_ids_by_label", {})
+        old_key = f"{prefix}{second}"
+        new_key = f"{prefix}{variant}"
+        if old_key in mapping:
+            mapping[new_key] = mapping.pop(old_key)
+    _reopen(scene, monkeypatch)
+    assert _labels(scene) == [first, variant, third]
+    assert _statuses(scene)[:2] == ["completed", "completed"]
+
+    select_table_rows(table, [2])
+    (run,) = [
+        button
+        for button in window._main_stack.currentWidget().findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
+    ]
+    before_count = len(scene.submitted)
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        run.click()
+        QApplication.processEvents()
+    assert warnings == []
+    assert len(scene.submitted) == before_count + 1
+
+
+def test_restored_row_colliding_with_hidden_bound_job_is_refused_before_submission(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene = open_job_table(
+        shown_main_window,
+        tmp_path,
+        monkeypatch,
+        JOB_TABLES["pristine_relaxation"],
+        ("ready", "failed"),
+    )
+    window, table = scene.window, scene.table
+    _first, held = _labels(scene)
+    variant = held.replace("_", " ")
+    assert variant != held
+
+    # Older project: the definition binds ``held`` to a job while the saved
+    # form shows an unlocked row with its punctuation variant ``variant``.
+    form = window._document.ui_state[_controller(scene).form_state_key]
+    form["rows"] = [
+        {**row, "label": variant} if row.get("label") == held else row for row in form["rows"]
+    ]
+    _reopen(scene, monkeypatch)
+
+    select_table_rows(table, [1])
+    (run,) = [
+        button
+        for button in window._main_stack.currentWidget().findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
+    ]
+    before_count = len(scene.submitted)
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        run.click()
+        QApplication.processEvents()
+    assert len(scene.submitted) == before_count
+    assert warnings == [
+        (
+            "Duplicate label",
+            f"The job label '{variant}' uses the same CASTEP seed name as an existing job ('{held}').",
+        )
+    ]

@@ -435,6 +435,23 @@ def remove_labels_from_definition(
     return remove_definition_if_no_rows(document, definition, active_key)
 
 
+def moving_mapping_keys(
+    mapping: Mapping[object, object], old_key: str, mapping_keys: Collection[str]
+) -> set[str]:
+    """Return the keys in ``mapping`` that move when ``old_key`` is renamed.
+
+    ``old_key`` (else the first of ``mapping_keys`` present in ``mapping``)
+    moves, along with every other key in ``mapping_keys`` that names the same
+    job; an alias naming a different job stays where it is.
+    """
+
+    held = [key for key in mapping_keys if key in mapping]
+    if not held:
+        return set()
+    own = old_key if old_key in held else held[0]
+    return {own, *(key for key in held if mapping[key] == mapping[own])}
+
+
 def rename_row_in_definition(
     definition: CalculationDefinition,
     old_key: str,
@@ -446,6 +463,7 @@ def rename_row_in_definition(
     serialize: Callable[[ConfigT], dict[str, object]],
     row_key: Callable[[Any], str],
     relabels: Callable[[Any], bool] | None = None,
+    collides_with_new: Callable[[Any], bool] | None = None,
     mapping_names: Sequence[str] = (LABEL_MAPPING,),
 ) -> bool:
     """Move the row keyed ``old_key`` in ``definition`` to ``new_key``, with its jobs.
@@ -461,16 +479,18 @@ def rename_row_in_definition(
 
     The first configuration row keyed ``old_key`` that ``relabels`` accepts
     (default: the first keyed ``old_key``) takes the label ``new_label``; a
-    definition an older build saved can list a key twice. A row or a binding
-    already under ``new_key`` is dropped first, from every mapping once a
-    binding moves, so the definition never lists the key twice; the caller
-    renames only to a key no job holds, so neither has a job. The
-    configuration is rewritten only when a row changes. Returns whether a row
-    left under ``new_key`` was dropped, which may change the definition's input
-    sites.
+    definition an older build saved can list a key twice. Any other row that
+    ``collides_with_new`` accepts (default: keyed ``new_key``) and any binding
+    already under ``new_key`` are dropped first, from every mapping once a
+    binding moves, so the definition never lists a colliding label or seed name
+    twice; the caller renames only to a key no other job holds, so neither has
+    a job. The configuration is rewritten only when a row changes. Returns
+    whether a row left under ``new_key`` (or colliding with it) was dropped,
+    which may change the definition's input sites.
     """
 
     accepts = relabels or (lambda _row: True)
+    drops = collides_with_new or (lambda candidate: row_key(candidate) == new_key)
     dropped = False
     config: _RowConfig | None = deserialize(definition.parameters.get("configuration", {}))  # type: ignore[assignment]
     target = next(
@@ -485,17 +505,15 @@ def rename_row_in_definition(
         rows = tuple(
             replace(row, label=new_label) if index == target else row
             for index, row in enumerate(config.rows)
-            if row_key(row) != new_key
+            if index == target or not drops(row)
         )
         dropped = len(rows) != len(config.rows)
         definition.parameters["configuration"] = serialize(replace(config, rows=rows))  # type: ignore[type-var]
 
     jobs = definition.parameters.get(mapping_names[0], {})
-    held = [key for key in mapping_keys if isinstance(jobs, dict) and key in jobs]
-    if not held:
+    moving = moving_mapping_keys(jobs, old_key, mapping_keys) if isinstance(jobs, dict) else set()
+    if not moving:
         return dropped
-    own = old_key if old_key in held else held[0]
-    moving = {own, *(key for key in held if jobs[key] == jobs[own])}
     for mapping_name in mapping_names:
         mapping = definition.parameters.get(mapping_name, {})
         if not isinstance(mapping, dict):
@@ -728,6 +746,7 @@ __all__ = [
     "convergence_mapping_job_priority",
     "definition_workflow_context_matches",
     "ensure_job_mapping",
+    "moving_mapping_keys",
     "relaxation_mapping_job_priority",
     "remove_cutoff_from_definition",
     "remove_definition_if_no_rows",

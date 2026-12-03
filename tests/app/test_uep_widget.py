@@ -1200,3 +1200,52 @@ def test_the_row_line_overlaps_nothing_in_the_shortest_dialog(qapp, monkeypatch)
 
     assert found == [[]]
     widget.close()
+
+
+def test_uep_refuses_labels_colliding_on_normalised_seed_name_and_add_job_skips_them(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    widget._add_row()
+    warnings = record_warnings(monkeypatch)
+
+    widget._table.item(1, widget._LABEL_COLUMN).setText("source 01")
+    assert warnings == [
+        (
+            "Duplicate label",
+            "The label 'source 01' uses the same CASTEP seed name as another row ('source_01'). "
+            "The row keeps its label 'source_02'.",
+        )
+    ]
+    assert [widget._label_at_row(row) for row in range(2)] == ["source_01", "source_02"]
+
+    widget._table.item(1, widget._LABEL_COLUMN).setText("source 03")
+    widget._add_row()
+    assert [widget._label_at_row(row) for row in range(3)] == [
+        "source_01",
+        "source 03",
+        "source_04",
+    ]
+
+
+def test_uep_build_config_allows_two_completed_legacy_colliding_rows(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.uep_types import UepRunState
+
+    widget = UEPWidget()
+    widget.set_form_state(
+        {"rows": [{"label": "source_01"}, {"label": "source 01"}, {"label": "source_03"}]}
+    )
+    widget.set_runtime_states(
+        {
+            "source_01": UepRunState(status="completed"),
+            "source 01": UepRunState(status="completed"),
+            "source_03": UepRunState(status="ready"),
+        }
+    )
+    warnings = record_warnings(monkeypatch)
+
+    assert widget._build_config_or_warn() is not None
+    assert warnings == []

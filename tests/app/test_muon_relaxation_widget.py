@@ -1654,3 +1654,192 @@ def test_the_scope_question_counts_no_cancel_for_an_imported_row_the_removal_lea
     assert seen["text"] == "Remove all 2 selected rows?"
     assert seen["informative"] == ""
     assert removed == []
+
+
+def test_a_label_that_normalises_to_another_rows_seed_name_is_refused(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": label,
+                    "fractional_position": [0.1 * number, 0.2, 0.3],
+                    "charge_state": charge_state,
+                }
+                for number, (label, charge_state) in enumerate(
+                    [
+                        ("Site_2", "positive_muon"),
+                        ("Site 1", "positive_muon"),
+                        ("Site 1", MUONIUM_CHARGE_STATE),
+                    ]
+                )
+            ]
+        }
+    )
+    warnings = record_warnings(monkeypatch)
+    positive = widget._table_for_charge_state("positive_muon")
+    muonium = widget._table_for_charge_state(MUONIUM_CHARGE_STATE)
+
+    # Punctuation and whitespace variants on the same tab collide with 'Site_2'.
+    positive.item(1, widget._LABEL_COLUMN).setText("Site 2")
+    positive.item(1, widget._LABEL_COLUMN).setText("Site/2")
+    # Distinct normalised seed names remain allowed on the same tab.
+    positive.item(1, widget._LABEL_COLUMN).setText("Site-2")
+    assert widget._label_at_row(1, table=positive) == "Site-2"
+    positive.item(1, widget._LABEL_COLUMN).setText("site_2")
+    assert widget._label_at_row(1, table=positive) == "site_2"
+    # The other charge-state tab has its own seed prefix and directory.
+    muonium.item(0, widget._LABEL_COLUMN).setText("Site 2")
+
+    assert warnings == [
+        (
+            "Duplicate label",
+            "The label 'Site 2' uses the same CASTEP seed name as another row ('Site_2'). "
+            "The row keeps its label 'Site 1'.",
+        ),
+        (
+            "Duplicate label",
+            "The label 'Site/2' uses the same CASTEP seed name as another row ('Site_2'). "
+            "The row keeps its label 'Site 1'.",
+        ),
+    ]
+    assert [widget._label_at_row(row, table=positive) for row in range(2)] == [
+        "Site_2",
+        "site_2",
+    ]
+    assert widget._label_at_row(0, table=muonium) == "Site 2"
+
+
+def test_staging_sites_avoids_normalised_seed_name_collisions_on_the_same_tab(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    widget.set_row_remover(StubRowRemover(bound={"positivemuon:Site_3"}))
+    widget.add_staged_sites(
+        [{"id": str(uuid4()), "label": "Site_2", "fractional_position": [0.1, 0.2, 0.3]}],
+        charge_states=("positive_muon",),
+    )
+
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": "Site 2", "fractional_position": [0.2, 0.2, 0.3]},
+            {"id": str(uuid4()), "label": "Site 3", "fractional_position": [0.3, 0.2, 0.3]},
+        ],
+        charge_states=("positive_muon", MUONIUM_CHARGE_STATE),
+    )
+
+    positive = widget._table_for_charge_state("positive_muon")
+    muonium = widget._table_for_charge_state(MUONIUM_CHARGE_STATE)
+    assert [widget._label_at_row(row, table=positive) for row in range(positive.rowCount())] == [
+        "Site_2",
+        "Site 2 2",
+        "Site 3 2",
+    ]
+    # Muonium has its own seed space, so neither 'Site 2' nor 'Site 3' collides there.
+    assert [widget._label_at_row(row, table=muonium) for row in range(muonium.rowCount())] == [
+        "Site 2",
+        "Site 3",
+    ]
+
+
+def test_a_punctuation_variant_of_a_bound_label_is_refused_in_its_charge_state_only(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    widget.set_row_remover(StubRowRemover(bound={"positivemuon:Site_2"}))
+    widget.add_staged_sites(
+        [{"id": str(uuid4()), "label": "Site 1", "fractional_position": [0.1, 0.2, 0.3]}],
+        charge_states=("positive_muon", MUONIUM_CHARGE_STATE),
+    )
+    warnings = record_warnings(monkeypatch)
+    positive = widget._table_for_charge_state("positive_muon")
+    muonium = widget._table_for_charge_state(MUONIUM_CHARGE_STATE)
+
+    positive.item(0, widget._LABEL_COLUMN).setText("Site 2")
+    muonium.item(0, widget._LABEL_COLUMN).setText("Site 2")
+
+    assert warnings == [
+        (
+            "Duplicate label",
+            "The label 'Site 2' uses the same CASTEP seed name as an existing job ('Site_2'). "
+            "The row keeps its label 'Site 1'.",
+        )
+    ]
+    assert widget._label_at_row(0, table=positive) == "Site 1"
+    assert widget._label_at_row(0, table=muonium) == "Site 2"
+
+
+def test_build_config_refuses_saved_rows_with_colliding_seed_names_on_the_same_tab(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Site_2",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                },
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Site 2",
+                    "fractional_position": [0.4, 0.5, 0.6],
+                    "charge_state": "positive_muon",
+                },
+            ]
+        }
+    )
+    warnings = record_warnings(monkeypatch)
+
+    assert widget._build_config_or_warn() is None
+    assert warnings == [
+        (
+            "Duplicate label",
+            "The job label 'Site 2' (positive muon) uses the same CASTEP seed name as "
+            "'Site_2' (positive muon).",
+        )
+    ]
+
+
+def test_build_config_allows_read_only_imported_rows_with_colliding_normalised_seeds(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Imported mu (2)",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                    "imported": True,
+                },
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Imported mu_2",
+                    "fractional_position": [0.2, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                    "imported": True,
+                },
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Site 1",
+                    "fractional_position": [0.4, 0.5, 0.6],
+                    "charge_state": "positive_muon",
+                },
+            ]
+        }
+    )
+    warnings = record_warnings(monkeypatch)
+
+    config = widget._build_config_or_warn()
+
+    assert config is not None
+    assert warnings == []
+    assert [row.label for row in config.rows] == ["Imported mu (2)", "Imported mu_2", "Site 1"]

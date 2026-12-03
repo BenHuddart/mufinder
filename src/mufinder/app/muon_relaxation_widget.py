@@ -268,19 +268,15 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
     def _unique_label(self, base_label: str, *, table: QTableWidget) -> str:
         """Return ``base_label``, or it with the first free suffix (``Site 1 2``).
 
-        A label is free when no row of ``table`` has it and no existing job of
-        that charge state holds it (:meth:`_label_held_by_a_job`).
+        A label is free when no row of ``table`` and no existing job of that
+        charge state has it or shares its normalised CASTEP seed name
+        (:meth:`_label_is_taken`).
         """
 
-        existing = {self._label_at_row(row, table=table) for row in range(table.rowCount())}
-
-        def taken(label: str) -> bool:
-            return label in existing or self._label_held_by_a_job(label, table=table)
-
-        if not taken(base_label):
+        if not self._label_is_taken(base_label, table=table, skip_held=True):
             return base_label
         suffix = 2
-        while taken(f"{base_label} {suffix}"):
+        while self._label_is_taken(f"{base_label} {suffix}", table=table, skip_held=True):
             suffix += 1
         return f"{base_label} {suffix}"
 

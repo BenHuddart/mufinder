@@ -73,11 +73,13 @@ there is a job, its table has one row per job. Drag the edge of the ``Label`` or
    showing the job, removing the row removes the job, and the old label is
    free for another row. The job keeps its own name and folder. A row with a
    job cannot be left without a label: a blank label is refused with a box
-   that says so. Each row's label is its own: a label another row already has
-   is refused when typed, with a box saying so, and the row keeps its label,
-   with the keyboard focus back on it. So is a label an existing job still
-   holds although no row shows it: the box says an existing job already has
-   it. ``Add job`` counts on past any label in use or held.
+   that says so. Each row's label is its own: a label another row already has,
+   or one that normalises to the same CASTEP seed name (such as ``relax 1``
+   beside ``relax_1``), is refused when typed, with a box naming the colliding
+   label, and the row keeps its label, with the keyboard focus back on it. So
+   is a label an existing job still holds or collides with although no row
+   shows it: the box names the existing job's label. ``Add job`` counts on past
+   any label or normalised seed name in use or held.
 ``Supercell``
    ``Unit cell`` or a saved supercell, plus ``Manage supercells…``. A name too
    long for the column ends in ``…``. The drop-down's tooltip gives the full name

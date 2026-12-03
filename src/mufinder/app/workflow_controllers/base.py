@@ -996,6 +996,17 @@ class WorkflowJobController:
 
         return lambda key: str(key) in labels
 
+    def binding_fits(self, key: str, raw_job_id: object) -> bool:
+        """Return whether a binding of row key ``key`` to ``raw_job_id`` belongs to that row.
+
+        Default: ``True`` (every key picked by :meth:`row_key_matcher` fits).
+        Workflows whose legacy bare keys match more than one scope (Muon
+        Relaxations) override this to check the bound job's charge state.
+        """
+
+        del key, raw_job_id
+        return True
+
     def row_definitions(self) -> list[CalculationDefinition]:
         """Return the definitions whose jobs for a row are that row's own jobs.
 
@@ -1009,15 +1020,16 @@ class WorkflowJobController:
         """Return the jobs the rows ``labels`` name are bound to, in every row definition.
 
         Walks each of :meth:`row_definitions`' :attr:`mapping_name` mappings for
-        the keys :meth:`row_key_matcher` picks, in definition and mapping order,
-        once per job. These are the jobs whose files and records a row removal
-        cleans up, and the jobs that may share a row's folder.
+        the keys :meth:`row_key_matcher` picks whose binding fits
+        (:meth:`binding_fits`), in definition and mapping order, once per job.
+        These are the jobs whose files and records a row removal cleans up, and
+        the jobs that may share a row's folder.
         """
 
         document = self._context.document()
         if document is None:
             return []
-        key_matches = self.row_key_matcher(labels)
+        matchers = [(label, self.row_key_matcher({label})) for label in labels]
         jobs: list[Job] = []
         seen: set[UUID] = set()
         for definition in self.row_definitions():
@@ -1025,7 +1037,10 @@ class WorkflowJobController:
             if not isinstance(mapping, dict):
                 continue
             for key, raw_job_id in mapping.items():
-                if not key_matches(key):
+                if not any(
+                    matches(key) and self.binding_fits(label, raw_job_id)
+                    for label, matches in matchers
+                ):
                     continue
                 try:
                     job_id = UUID(str(raw_job_id))
