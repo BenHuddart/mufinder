@@ -181,11 +181,13 @@ def answer_next_message_box(
         timer.stop()
         default = box.defaultButton()
         escape = box.escapeButton()
+        seen["title"] = box.windowTitle()
         seen["buttons"] = [button.text() for button in box.buttons()]
         seen["default"] = default.text() if default is not None else None
         seen["escape"] = escape.text() if escape is not None else None
         seen["text"] = box.text()
         seen["informative"] = box.informativeText()
+        seen["detailed_text"] = box.detailedText()
         seen["parent"] = box.parentWidget()
         for button in box.buttons():
             if click is not None and button.text() == click:

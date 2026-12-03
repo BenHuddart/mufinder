@@ -54,6 +54,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
+import os
 from pathlib import Path
 from uuid import UUID
 
@@ -123,6 +124,7 @@ from mufinder.workflow.quantum import (
     QuantumPhononSource,
     expand_quantum_phonon_jobs,
 )
+from mufinder.workflow.naming import JobNameTooLongError, job_name_length_problem
 from mufinder.workflow.types import JobSpec
 
 from mufinder.app.adapter_common import build_workflow_settings_template
@@ -216,7 +218,7 @@ def _fresh_seed_name(seed_name: str, *, output_root: Path, taken: set[str]) -> s
 
     candidate = f"{seed_name}_phonon"
     index = 2
-    while candidate in taken or (output_root / candidate).exists():
+    while candidate in taken or os.path.lexists(output_root / candidate):
         candidate = f"{seed_name}_phonon_{index}"
         index += 1
     return candidate
@@ -795,6 +797,10 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         if not normalized or normalized == candidate.site.label:
             self.refresh_view()
             return False
+        if (problem := job_name_length_problem("quantum", normalized)) is not None:
+            self._context.show_warning("Label too long", f"{problem} Choose a shorter site label.")
+            self.refresh_view()
+            return False
         candidate.site.label = normalized
         self.refresh_view()
         self._deps.refresh_site_label_views()
@@ -1164,6 +1170,8 @@ class QuantumCorrectionsController(CompletedRowEditsController):
 
         try:
             described = self.describe_rows(keys)
+        except JobNameTooLongError:
+            raise
         except (ValueError, StructureBridgeError):
             return []
         if described is None:

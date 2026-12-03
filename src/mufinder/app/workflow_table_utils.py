@@ -44,6 +44,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.action_errors import (
+    action_label_from_text,
+    guard_action,
+    run_guarded_action,
+)
 from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.adapter_common import coerce_supercell_matrix, supercell_label
 from mufinder.app.relaxation_adapter import suggested_grid_for_row
@@ -138,6 +143,7 @@ def bind_delete_shortcuts(
     slot: Callable[[], None],
     *,
     context: Qt.ShortcutContext = Qt.ShortcutContext.WidgetWithChildrenShortcut,
+    action: str = "removing the selected item",
 ) -> tuple[QShortcut, QShortcut]:
     """Bind a delete/remove ``slot`` to both Delete and Backspace on ``widget``.
 
@@ -151,12 +157,13 @@ def bind_delete_shortcuts(
     well).
     """
 
+    guarded = guard_action(action, slot, parent=widget)
     delete_shortcut = QShortcut(QKeySequence.StandardKey.Delete, widget)
     delete_shortcut.setContext(context)
-    delete_shortcut.activated.connect(slot)
+    delete_shortcut.activated.connect(guarded)
     backspace_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Backspace), widget)
     backspace_shortcut.setContext(context)
-    backspace_shortcut.activated.connect(slot)
+    backspace_shortcut.activated.connect(guarded)
     return delete_shortcut, backspace_shortcut
 
 
@@ -887,8 +894,12 @@ def add_row_menu_action(
             add_row_menu_action(submenu, keys=child_keys, action=child, rows=rows)
     else:
         qt_action = menu.addAction(text)
+        action_name = action_label_from_text(action.text)
+        parent_widget = menu.parentWidget() if hasattr(menu, "parentWidget") else None
         qt_action.triggered.connect(
-            lambda _checked=False, selected=list(keys), trigger=action.trigger: trigger(selected)
+            lambda _checked=False, selected=list(keys), trigger=action.trigger, name=action_name, parent=parent_widget: (
+                run_guarded_action(name, trigger, selected, parent=parent)
+            )
         )
     qt_action.setEnabled(enabled)
     if action.tooltip_for is not None and (tooltip := action.tooltip_for(tooltip_keys)):

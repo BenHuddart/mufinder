@@ -114,7 +114,10 @@ these columns: ``Label``, ``Supercell``, ``Status``, ``Total Energy (eV)``,
 removes the row. A label another row already has, or an existing job on any
 source structure still holds — including labels that normalise to the same
 CASTEP seed name — is refused when typed, and ``Add job`` skips it, as on
-Pristine Relaxation. Renaming a row moves its jobs on every source
+Pristine Relaxation. The combined CASTEP job name (``Job name prefix`` plus row
+label) is limited to 128 characters; an overlong label is refused when typed
+and an overlong prefix warns inline and blocks submission until shortened.
+Renaming a row moves its jobs on every source
 structure with it, so the row keeps them and the old label is free. The analysis window computes the potential grid when it needs
 it; the project does not store one.
 

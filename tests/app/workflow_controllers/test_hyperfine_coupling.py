@@ -891,3 +891,23 @@ def test_the_configure_dialogs_row_line_overlaps_nothing_when_shortest(
     controller.run_configure_dialog(request)
 
     assert found == [[]]
+
+
+def test_hyperfine_controller_refuses_overlong_site_label(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    candidate = controller.candidate_by_key(key)
+    assert candidate is not None
+    original = candidate.site.label
+    warnings: list[tuple[str, str]] = []
+    controller._context = replace(
+        controller._context,
+        show_warning=lambda title, text: warnings.append((title, text)),
+    )
+
+    assert controller.rename_source(key, "h" * 130) is False
+    assert document.sites[candidate.site.id].label == original
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Label too long"
+    assert "128-character limit" in warnings[0][1]

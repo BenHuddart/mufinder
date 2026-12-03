@@ -532,3 +532,65 @@ def test_restored_row_colliding_with_hidden_bound_job_is_refused_before_submissi
             f"The job label '{variant}' uses the same CASTEP seed name as an existing job ('{held}').",
         )
     ]
+
+
+@pytest.mark.parametrize("name", list(ROW_TABLES))
+def test_overlong_row_label_is_refused_when_typed(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    scene = open_job_table(shown_main_window, tmp_path, monkeypatch, JOB_TABLES[name], ("ready",))
+    table, column = scene.table, scene.view._LABEL_COLUMN
+    original = _labels(scene)[0]
+    too_long = "x" * 140
+
+    seen = answer_next_message_box(key=Qt.Key.Key_Return)
+    type_into_cell(table, 0, column, too_long)
+    assert pump_until(lambda: "text" in seen and QApplication.activeModalWidget() is None)
+    assert pump_until(lambda: QApplication.focusWidget() is table, timeout=0.5)
+
+    assert seen["title"] == "Label too long"
+    assert "128-character limit" in str(seen["text"])
+    assert f"The row keeps its label '{original}'." in str(seen["text"])
+    assert _labels(scene) == [original]
+
+
+@pytest.mark.parametrize("name", ["pristine_relaxation", "uep"])
+def test_overlong_job_name_prefix_warns_inline_and_blocks_submission(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    scene = open_job_table(shown_main_window, tmp_path, monkeypatch, JOB_TABLES[name], ("ready",))
+    window, view, table = scene.window, scene.view, scene.table
+    assert view._name_prefix is not None
+    assert view._name_prefix_warning is not None
+    assert view._name_prefix_warning.isHidden()
+
+    # Setting a prefix that makes the combined seed exceed 128 chars shows an inline warning.
+    view._name_prefix.setText("p" * 130)
+    QApplication.processEvents()
+    assert not view._name_prefix_warning.isHidden()
+    assert "128-character limit" in view._name_prefix_warning.text()
+
+    # Clicking Run refuses submission with a clear warning box instead of failing silently.
+    select_table_rows(table, [0])
+    (run_button,) = [
+        button
+        for button in window._main_stack.currentWidget().findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
+    ]
+    before_count = len(scene.submitted)
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        run_button.click()
+        QApplication.processEvents()
+    assert len(scene.submitted) == before_count
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Job name too long"
+    assert "128-character limit" in warnings[0][1]
+
+    # Shortening the prefix clears the warning and allows submission to succeed.
+    view._name_prefix.setText("short_prefix")
+    QApplication.processEvents()
+    assert view._name_prefix_warning.isHidden()
+    run_button.click()
+    QApplication.processEvents()
+    assert len(scene.submitted) == before_count + 1

@@ -417,6 +417,10 @@ class UEPWidget(RowTableWidget):
     def ownership_config_for_rows(self, rows: Sequence[RowEntry]) -> UepConfig:
         return self._build_uep_config(rows, use_recorded=False)
 
+    def job_seed_prefix(self, *, table: QTableWidget) -> str:
+        del table
+        return _normalize_uep_name_prefix(self._name_prefix.text())
+
     def collect_state(self) -> dict[str, Any]:
         return {
             "name_prefix": _normalize_uep_name_prefix(self._name_prefix.text()),

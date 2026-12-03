@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+import errno
 from functools import partial
 from datetime import UTC, datetime
 import os
@@ -84,6 +85,7 @@ from mufinder.workflow import (
     undo_job_writes,
     write_job_directories,
 )
+from mufinder.workflow.naming import JobNameTooLongError, validate_job_folder_name
 from mufinder.workflow.types import JobSpec
 
 from mufinder.app.workflow_submission import (
@@ -96,6 +98,14 @@ from mufinder.app.workflow_submission import (
     WorkflowSubmissionPlan,
     workflow_row_state_is_ready,
 )
+
+
+def _default_report_action_error(action: str, exc: BaseException) -> None:
+    """Report an unexpected controller-action error through the shared app helper."""
+
+    from mufinder.app.action_errors import report_unexpected_action_error
+
+    report_unexpected_action_error(action, exc)
 
 
 @dataclass(frozen=True)
@@ -161,6 +171,8 @@ class WorkflowControllerContext:
     cancel_jobs: Callable[[list[Job]], None]
     prompt_job_file_disposition: Callable[..., str | None]
     report_cleanup_outcome: Callable[[str, JobCleanupOutcome], None]
+    #: Reports an unexpected exception raised during a workflow controller action.
+    report_action_error: Callable[[str, BaseException], None] = _default_report_action_error
 
     # RULE: workflow-specific dependencies NEVER enter this shared context, but
     # genuinely cross-workflow job/definition readers do, and so do the window
@@ -420,6 +432,7 @@ class WorkflowJobController:
         run in once accepted (a job that follows its source's label).
         """
 
+        validate_job_folder_name(folder.name, allow_suffix_headroom=True)
         self._planned_moves[job.id] = folder
         if self._planned_folder_snapshot is not None:
             self._planned_folder_snapshot.record_claim(job, folder)
@@ -474,6 +487,7 @@ class WorkflowJobController:
         """
 
         if seed is None:
+            validate_job_folder_name(spec.name)
             reserved = self.reserved_names(output_root)
             snapshot = self._folder_ownership_snapshot()
             # A job no row binds (a removed row's job kept since) finds its folder by name.
@@ -489,8 +503,11 @@ class WorkflowJobController:
                 and snapshot.folder_used_by_another_job(output_root / name, together=together)
             ):
                 name = free_job_seed(spec.name, output_root, blocked)
+            validate_job_folder_name(name, allow_suffix_headroom=name != spec.name)
         else:
+            validate_job_folder_name(spec.name)
             name = seed
+            validate_job_folder_name(name, allow_suffix_headroom=True)
         job = self._context.project_service.new_job(
             label=name if label is None else label,
             workflow_stage=spec.workflow_stage,
@@ -586,6 +603,8 @@ class WorkflowJobController:
 
         try:
             described = self.describe_rows(keys)
+        except JobNameTooLongError:
+            raise
         except (ValueError, StructureBridgeError):
             return []
         if described is None:
@@ -1047,7 +1066,9 @@ class WorkflowJobController:
         A folder not on disk holds nothing to overwrite, and most rows have none yet.
         """
 
-        return directory.exists() and self._context.job_file_cleanup.folder_used_by_another_job(
+        return os.path.lexists(
+            directory
+        ) and self._context.job_file_cleanup.folder_used_by_another_job(
             directory, together=together
         )
 
@@ -1309,46 +1330,51 @@ class WorkflowJobController:
 
         if not keys:
             return
-        items = self.removal_items(_distinct(keys))
-        if self._context.document() is None:
-            self.drop_removed_rows(items)
-            return
-        counts = _key_counts(keys)
-        self._removal_save_failed = False
+        try:
+            items = self.removal_items(_distinct(keys))
+            if self._context.document() is None:
+                self.drop_removed_rows(items)
+                return
+            counts = _key_counts(keys)
+            self._removal_save_failed = False
 
-        def table_rows(row: JobCleanupItem) -> int:
-            # On the row pages an item's key is its key as given; elsewhere one row each.
-            try:
-                return counts.get(row.key, 1)
-            except TypeError:
-                return 1
+            def table_rows(row: JobCleanupItem) -> int:
+                # On the row pages an item's key is its key as given; elsewhere one row each.
+                try:
+                    return counts.get(row.key, 1)
+                except TypeError:
+                    return 1
 
-        outcome = self.clean_up_removed_rows(
-            items, rows_alongside=rows_alongside, table_rows=table_rows
-        )
-        if outcome.cancelled:
-            return
-        # A row with an item that failed stays, with what is left of its jobs.
-        groups = _row_groups(items)
-        row_of = {id(item): index for index, group in enumerate(groups) for item in group}
-        failed = {row_of[id(failure.item)] for failure in outcome.failures}
-        removed = [item for item in outcome.cleaned if row_of[id(item)] not in failed]
-        went = {row_of[id(item)] for item in removed}
-        # Some of a row's jobs may have gone though the row stays: still reported.
-        status = (
-            self.removal_status(
-                removed, sum(table_rows(groups[row][0]) for row in went) + rows_alongside
+            outcome = self.clean_up_removed_rows(
+                items, rows_alongside=rows_alongside, table_rows=table_rows
             )
-            if removed
-            else f"Removed no {self.removed_entry_noun[1]}"
-        )
-        if removed:
-            self.drop_removed_rows(removed)
-        # Even when every row stayed: a job may have been cancelled.
-        self._context.refresh_jobs_table()
-        self.refresh_view()
-        if outcome.cleaned:
-            self._context.report_cleanup_outcome(self.with_removal_save_failure(status), outcome)
+            if outcome.cancelled:
+                return
+            # A row with an item that failed stays, with what is left of its jobs.
+            groups = _row_groups(items)
+            row_of = {id(item): index for index, group in enumerate(groups) for item in group}
+            failed = {row_of[id(failure.item)] for failure in outcome.failures}
+            removed = [item for item in outcome.cleaned if row_of[id(item)] not in failed]
+            went = {row_of[id(item)] for item in removed}
+            # Some of a row's jobs may have gone though the row stays: still reported.
+            status = (
+                self.removal_status(
+                    removed, sum(table_rows(groups[row][0]) for row in went) + rows_alongside
+                )
+                if removed
+                else f"Removed no {self.removed_entry_noun[1]}"
+            )
+            if removed:
+                self.drop_removed_rows(removed)
+            # Even when every row stayed: a job may have been cancelled.
+            self._context.refresh_jobs_table()
+            self.refresh_view()
+            if outcome.cleaned:
+                self._context.report_cleanup_outcome(
+                    self.with_removal_save_failure(status), outcome
+                )
+        except Exception as exc:
+            self._context.report_action_error("removing rows", exc)
 
     def clean_up_removed_rows(
         self,
@@ -1639,12 +1665,25 @@ class WorkflowJobController:
         cluster; ``None`` leaves the last-used one.
         """
 
+        action = "submitting local jobs" if target == "local" else "submitting cluster jobs"
         keys = list(values)
-        if not self.pre_submit_check(keys):
-            return
-
         try:
+            if not self.pre_submit_check(keys):
+                return
             self._submit(keys, target=target, default_cluster_name=default_cluster_name)
+        except JobNameTooLongError as exc:
+            self._context.show_warning("Job name too long", str(exc))
+        except OSError as exc:
+            if exc.errno == errno.ENAMETOOLONG:
+                self._context.show_warning(
+                    "Job name too long",
+                    "A job folder or CASTEP file name is too long for the file system. "
+                    "Shorten the row label or job name prefix and try again.",
+                )
+            else:
+                self._context.report_action_error(action, exc)
+        except Exception as exc:
+            self._context.report_action_error(action, exc)
         finally:
             self.clear_planned()
 

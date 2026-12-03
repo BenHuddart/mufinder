@@ -1,6 +1,9 @@
 """Deterministic, filesystem-safe job naming helpers.
 
-:func:`job_name` names a job from a prefix and suffix, and
+:func:`job_name` names a job from a prefix and suffix,
+:func:`job_name_length_problem` / :func:`validate_job_folder_name` guard
+against names that would exceed file-system filename limits (leaving room for
+CASTEP output suffixes and collision suffixes), and
 :func:`normalized_seed_label` / :func:`labels_share_seed_name` compare row
 labels by the CASTEP seed suffix :func:`job_name` produces. The remote helpers
 name the cluster side of a submission:
@@ -18,6 +21,22 @@ import re
 from mufinder.domain.charge_states import MUON_RELAXATION_CALC_TYPES, is_muon_relaxation_calc_type
 from mufinder.domain.models import Job
 
+#: Longest CASTEP seed / job name accepted from user-entered prefixes and labels.
+#: Leaves headroom below the 255-byte single-component file-system limit for
+#: CASTEP suffixes (such as ``_farm001-out.cell`` and ``.castep_bin``), numeric
+#: collision suffixes from ``free_job_seed``, archive suffixes, and Windows
+#: path-length budgets.
+MAX_JOB_NAME_LENGTH = 128
+
+#: Hard ceiling for a suffixed job folder name (for example a 128-character seed
+#: with ``_2`` or ``_phonon_2`` appended), leaving 55 bytes below the 255-byte
+#: file-system component limit for CASTEP's own file suffixes.
+MAX_JOB_FOLDER_NAME_LENGTH = 200
+
+
+class JobNameTooLongError(ValueError):
+    """Raised when a planned job folder or CASTEP seed name exceeds safe length limits."""
+
 
 def _sanitize(token: str) -> str:
     sanitized = re.sub(r"[^A-Za-z0-9._-]", "_", token)
@@ -33,6 +52,48 @@ def job_name(prefix: str, suffix: str = "") -> str:
     if not normalized:
         raise ValueError("Job name must contain at least one valid character.")
     return normalized
+
+
+def job_name_length_problem(
+    prefix: str,
+    suffix: str = "",
+    *,
+    max_length: int = MAX_JOB_NAME_LENGTH,
+) -> str | None:
+    """Return why the CASTEP job name for ``prefix`` and ``suffix`` is too long, or ``None``.
+
+    Measures the normalised seed name :func:`job_name` produces, so collapsed
+    punctuation and trimmed outer underscores are judged as CASTEP will see
+    them.
+    """
+
+    raw = f"{prefix}_{suffix}" if suffix else prefix
+    normalized = _sanitize(raw)
+    if len(normalized) <= max_length:
+        return None
+    return (
+        f"The CASTEP job name would be {len(normalized)} characters long, "
+        f"above the {max_length}-character limit."
+    )
+
+
+def validate_job_folder_name(name: str, *, allow_suffix_headroom: bool = False) -> None:
+    """Raise :class:`JobNameTooLongError` when ``name`` exceeds the allowed job folder length.
+
+    ``allow_suffix_headroom`` raises the limit from :data:`MAX_JOB_NAME_LENGTH`
+    to :data:`MAX_JOB_FOLDER_NAME_LENGTH` for a name that already passed user
+    entry and gained a collision suffix (such as ``_2``).
+    """
+
+    limit = MAX_JOB_FOLDER_NAME_LENGTH if allow_suffix_headroom else MAX_JOB_NAME_LENGTH
+    if len(name) <= limit:
+        return
+    preview = f"{name[:40]}…" if len(name) > 40 else name
+    raise JobNameTooLongError(
+        f"The job folder name '{preview}' is {len(name)} characters long, above the "
+        f"{limit}-character limit. Shorten the row label or job name prefix so its "
+        "folder and CASTEP files stay within file-system limits."
+    )
 
 
 def normalized_seed_label(label: str) -> str:

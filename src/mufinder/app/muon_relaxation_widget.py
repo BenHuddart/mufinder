@@ -327,6 +327,15 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         )
         return self._runtime_key(label, charge_state)
 
+    def job_seed_prefix(self, *, table: QTableWidget) -> str:
+        """Return the charge-state seed prefix for ``table``."""
+
+        charge_state = next(
+            (state for state, shown in self._tables_by_charge_state.items() if shown is table),
+            POSITIVE_MUON_CHARGE_STATE,
+        )
+        return "muonium" if charge_state == MUONIUM_CHARGE_STATE else "positivemuon"
+
     def _row_display_label(self, row: int, *, table: QTableWidget, quoted: bool = False) -> str:
         charge_label = muon_charge_state_label(self._charge_state_at_row(row, table=table))
         return f"{super()._row_display_label(row, table=table, quoted=quoted)} ({charge_label})"

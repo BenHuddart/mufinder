@@ -7,12 +7,17 @@ import pytest
 from mufinder.domain.charge_states import MUON_RELAXATION_CALC_TYPES
 from mufinder.domain.enums import WorkflowStage
 from mufinder.workflow.naming import (
+    MAX_JOB_FOLDER_NAME_LENGTH,
+    MAX_JOB_NAME_LENGTH,
+    JobNameTooLongError,
     cluster_workflow_directory_fragment,
     job_name,
+    job_name_length_problem,
     labels_share_seed_name,
     normalized_seed_label,
     sanitize_remote_path_component,
     sanitize_remote_path_fragment,
+    validate_job_folder_name,
 )
 from tests.support.jobs import make_job
 
@@ -94,3 +99,28 @@ def test_labels_share_seed_name_matches_job_name(first: str, second: str, collid
         for prefix in prefixes:
             assert (job_name(prefix, first) == job_name(prefix, second)) is collides
         assert (normalized_seed_label(first) == normalized_seed_label(second)) is collides
+
+
+def test_job_name_length_problem_enforces_limit_on_normalised_seed() -> None:
+    prefix = "pristine_relax"
+    max_suffix_len = MAX_JOB_NAME_LENGTH - len(prefix) - 1
+    assert job_name_length_problem(prefix, "a" * max_suffix_len) is None
+
+    problem = job_name_length_problem(prefix, "a" * (max_suffix_len + 1))
+    assert problem is not None
+    assert f"{MAX_JOB_NAME_LENGTH + 1} characters" in problem
+    assert f"{MAX_JOB_NAME_LENGTH}-character limit" in problem
+
+    # Collapsed punctuation does not count toward the normalised seed length.
+    assert job_name_length_problem(prefix, "   " + "a" * max_suffix_len + "   ") is None
+
+
+def test_validate_job_folder_name_checks_base_and_suffix_headroom_limits() -> None:
+    validate_job_folder_name("a" * MAX_JOB_NAME_LENGTH)
+    with pytest.raises(JobNameTooLongError, match=f"{MAX_JOB_NAME_LENGTH}-character limit"):
+        validate_job_folder_name("a" * (MAX_JOB_NAME_LENGTH + 1))
+
+    # A collision-suffixed folder name gets headroom up to MAX_JOB_FOLDER_NAME_LENGTH.
+    validate_job_folder_name("a" * MAX_JOB_FOLDER_NAME_LENGTH, allow_suffix_headroom=True)
+    with pytest.raises(JobNameTooLongError, match=f"{MAX_JOB_FOLDER_NAME_LENGTH}-character limit"):
+        validate_job_folder_name("a" * (MAX_JOB_FOLDER_NAME_LENGTH + 1), allow_suffix_headroom=True)

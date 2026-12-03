@@ -79,6 +79,7 @@ from mufinder.workflow.hyperfine import (
     HyperfineJobConfig,
     expand_hyperfine_jobs,
 )
+from mufinder.workflow.naming import job_name_length_problem
 from mufinder.workflow.quantum import QuantumPhononSource
 from mufinder.workflow.types import JobSpec
 
@@ -417,6 +418,10 @@ class HyperfineCouplingController(CompletedRowEditsController):
             return False
         normalized = str(label).strip()
         if not normalized or normalized == candidate.site.label:
+            self.refresh_view()
+            return False
+        if (problem := job_name_length_problem("hyperfine", normalized)) is not None:
+            self._context.show_warning("Label too long", f"{problem} Choose a shorter site label.")
             self.refresh_view()
             return False
         candidate.site.label = normalized

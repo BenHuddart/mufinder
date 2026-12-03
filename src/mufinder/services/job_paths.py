@@ -13,6 +13,7 @@ Layering: this lives in ``mufinder.services`` and imports ``domain`` and
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
+import errno
 import os
 from pathlib import Path
 import posixpath
@@ -105,6 +106,33 @@ def _key_for_job(mapping: Mapping[object, object], job: Job) -> str:
     return next((str(key) for key, value in mapping.items() if str(value) == str(job.id)), "")
 
 
+def _path_exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+
+
+def _path_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+
+
+def _path_is_symlink(path: Path) -> bool:
+    try:
+        return path.is_symlink()
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+
+
 def _muon_relaxation_job_directory(base: Path, params: Mapping[str, object], job: Job) -> Path:
     job_ids_by_label = params.get("job_ids_by_label", {})
     matching_key = _key_for_job(job_ids_by_label, job) if isinstance(job_ids_by_label, dict) else ""
@@ -121,7 +149,7 @@ def _muon_relaxation_job_directory(base: Path, params: Mapping[str, object], job
             # The folder that was written, if one has exactly this name: the trimmed
             # name is a different folder, possibly another job's. Otherwise trimmed,
             # as a saved seed with stray spaces has always been read.
-            exact = (base / prefix / raw_seed).is_dir()
+            exact = _path_is_dir(base / prefix / raw_seed)
             seed_name = raw_seed if exact else raw_seed.strip()
     if seed_name == job.label:
         remote_seed = remote_directory_seed_name(job)
@@ -130,7 +158,7 @@ def _muon_relaxation_job_directory(base: Path, params: Mapping[str, object], job
     if seed_name == job.label:
         inferred_seed = job_name(prefix, job.label)
         inferred_path = base / prefix / inferred_seed
-        if inferred_path.exists() and inferred_path.is_dir():
+        if _path_exists(inferred_path) and _path_is_dir(inferred_path):
             seed_name = inferred_seed
     return base / prefix / seed_name
 
@@ -210,7 +238,7 @@ def job_output_directory(
         if base is None:
             continue
         candidate = base / job.label
-        if candidate.exists() and candidate.is_dir():
+        if _path_exists(candidate) and _path_is_dir(candidate):
             return candidate
 
     fallback_candidates = (
@@ -219,7 +247,7 @@ def job_output_directory(
         document.project_root / "files" / job.label,
     )
     for fallback in fallback_candidates:
-        if fallback.exists() and fallback.is_dir():
+        if _path_exists(fallback) and _path_is_dir(fallback):
             return fallback
     return None
 
@@ -248,7 +276,7 @@ def job_directory_link(project_root: Path, directory: Path) -> Path | None:
             current = root
             for part in directory.relative_to(root).parts:
                 current = current / part
-                if current.is_symlink():
+                if _path_is_symlink(current):
                     return current
             return None
     if not resolved_path(directory).is_relative_to(files_root):
@@ -256,7 +284,7 @@ def job_directory_link(project_root: Path, directory: Path) -> Path | None:
     for path in (directory, *directory.parents):
         if resolved_path(path) == files_root:
             return None
-        if path.is_symlink():
+        if _path_is_symlink(path):
             return path
     return None
 
@@ -268,7 +296,7 @@ def job_directory_on_disk(project_root: Path, directory: Path) -> bool:
     exists, and both have to be refused rather than read as nothing being there.
     """
 
-    return directory.exists() or job_directory_link(project_root, directory) is not None
+    return _path_exists(directory) or job_directory_link(project_root, directory) is not None
 
 
 def job_directory_link_refusal(project_root: Path, directory: Path) -> str | None:
@@ -278,7 +306,7 @@ def job_directory_link_refusal(project_root: Path, directory: Path) -> str | Non
     whatever it points at, and deleting one neither removes nor refuses.
     """
 
-    if directory.is_symlink():
+    if _path_is_symlink(directory):
         return f"its folder is a link to somewhere else ({directory.name!r})"
     if (link := job_directory_link(project_root, directory)) is not None:
         return f"its folder is reached through a link ({link.name!r})"

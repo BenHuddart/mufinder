@@ -2325,6 +2325,24 @@ def test_quantum_controller_renames_a_source_site(tmp_path: Path) -> None:
     assert persisted == ["Quantum Corrections site label was updated, but autosave failed."]
 
 
+def test_quantum_controller_refuses_overlong_site_label(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key, candidate = next(iter(candidates.items()))
+    warnings: list[tuple[str, str]] = []
+    controller = _quantum_document_controller(service, document, output_root)
+    controller._context = replace(
+        controller._context,
+        show_warning=lambda title, text: warnings.append((title, text)),
+    )
+
+    assert controller.rename_source(key, "s" * 130) is False
+    assert candidate.site.label == "siteA"
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Label too long"
+    assert "128-character limit" in warnings[0][1]
+
+
 def test_quantum_controller_resolves_the_phonon_analysis_input(tmp_path: Path) -> None:
     from mufinder.domain.models import Result
 

@@ -493,6 +493,13 @@ class TestALinkCycle:
         assert reason is not None and "link" in reason
 
 
+def test_overlong_directory_name_does_not_raise_on_disk_or_link_checks(tmp_path: Path) -> None:
+    overlong = tmp_path / "files" / "pristine_relaxation" / ("a" * 300)
+    assert job_directory_link(tmp_path, overlong) is None
+    assert job_directory_link_refusal(tmp_path, overlong) is None
+    assert job_directory_on_disk(tmp_path, overlong) is False
+
+
 class TestAFoldersLabel:
     def test_it_is_relative_to_the_project_and_tells_folders_apart(self, tmp_path: Path) -> None:
         charge = tmp_path / "files" / "muon_relaxation"

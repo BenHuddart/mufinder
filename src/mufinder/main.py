@@ -55,6 +55,12 @@ def _install_gui_garbage_collector(app: QApplication) -> None:
     install_gui_garbage_collector(app)
 
 
+def _install_unexpected_error_hook(app: QApplication) -> object:
+    from mufinder.app.action_errors import install_unexpected_error_hook
+
+    return install_unexpected_error_hook(app)
+
+
 def _app_icon():
     from mufinder.branding import app_icon
 
@@ -292,7 +298,13 @@ def run() -> int:
     splash.finish(window)
     _open_project_on_start(window, options.project, options.page)
     _prompt_for_keyword_catalog(window)
-    code = app.exec()
+    error_hook = _install_unexpected_error_hook(app)
+    try:
+        code = app.exec()
+    finally:
+        uninstall = getattr(error_hook, "uninstall", None)
+        if callable(uninstall):
+            uninstall()
     _end_now_if_a_worker_is_stuck(settings, code)
     return code
 
