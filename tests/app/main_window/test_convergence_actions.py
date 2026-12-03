@@ -2129,19 +2129,17 @@ def test_remove_cutoff_shows_why_its_folder_was_refused(
 
     from mufinder.services.job_file_cleanup import (
         JobCleanupFailure,
-        JobCleanupItem,
         JobCleanupOutcome,
     )
 
     service = ProjectService()
     doc = service.create_project(tmp_path / "project", "p")
     window._document = doc
-    item = JobCleanupItem(label="300", key=(300.0, None))
     monkeypatch.setattr(
         window._job_file_cleanup,
         "execute",
-        lambda *args, **kwargs: JobCleanupOutcome(
-            failures=(JobCleanupFailure(item, refusal="- 300: its folder is a link"),)
+        lambda items, *args, **kwargs: JobCleanupOutcome(
+            failures=(JobCleanupFailure(items[0], refusal="- 300: its folder is a link"),)
         ),
     )
     warnings: list[str] = []

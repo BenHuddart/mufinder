@@ -182,17 +182,20 @@ class _ResizableMessageBoxFilter(QObject):
 
     def _unlock_text_edits(self, box: QMessageBox) -> None:
         for text_edit in box.findChildren(QTextEdit):
-            if text_edit.maximumSize() != _UNCONSTRAINED_WIDGET_SIZE:
+            if (
+                shiboken6.isValid(text_edit)
+                and text_edit.maximumSize() != _UNCONSTRAINED_WIDGET_SIZE
+            ):
                 text_edit.setMaximumSize(_UNCONSTRAINED_WIDGET_SIZE)
 
     def _schedule_unlock(self, box: QMessageBox) -> None:
         if not self._pending:
             self._pending = True
-            QTimer.singleShot(0, box, lambda b=box: self._unlock(b))
+            QTimer.singleShot(0, self, lambda b=box: self._unlock(b))
 
     def _unlock(self, box: QMessageBox) -> None:
         self._pending = False
-        if not shiboken6.isValid(box):
+        if not (shiboken6.isValid(self) and shiboken6.isValid(box)):
             return
         self._unlock_text_edits(box)
         layout = box.layout()
@@ -231,7 +234,7 @@ def make_message_box_resizable(box: QMessageBox) -> QMessageBox:
 
     box.setSizeGripEnabled(True)
     box.setWindowFlag(Qt.WindowType.MSWindowsFixedSizeDialogHint, False)
-    if not box.property(_RESIZABLE_FILTER_PROPERTY):
+    if isinstance(box, QMessageBox) and not box.property(_RESIZABLE_FILTER_PROPERTY):
         event_filter = _ResizableMessageBoxFilter(box)
         box.installEventFilter(event_filter)
         box.setProperty(_RESIZABLE_FILTER_PROPERTY, True)
