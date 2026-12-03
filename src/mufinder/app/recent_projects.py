@@ -82,7 +82,7 @@ class RecentProjectsMenu(QMenu):
     open_requested = Signal(str)
 
     def __init__(self, recent_projects: RecentProjects, parent: QWidget | None = None) -> None:
-        super().__init__("Open &Recent", parent)
+        super().__init__("Open &recent", parent)
         self._recent_projects = recent_projects
         recent_projects.changed.connect(self.refresh)
         self.refresh()
@@ -108,7 +108,7 @@ class RecentProjectsMenu(QMenu):
             )
 
         self.addSeparator()
-        clear_action = self.addAction("&Clear Recent Projects")
+        clear_action = self.addAction("&Clear recent projects")
         clear_action.triggered.connect(self._confirm_clear)
 
     def _confirm_clear(self) -> None:
@@ -121,7 +121,7 @@ class RecentProjectsMenu(QMenu):
             self._dialog_parent(),
             "Clear recent projects",
             f"Clear {plural(count, 'recent project')} from the list?",
-            "Open Recent and the welcome page will list no projects. "
+            "'Open recent' and the welcome page will list no projects. "
             "No project or file is deleted.",
             "Clear list",
         ):

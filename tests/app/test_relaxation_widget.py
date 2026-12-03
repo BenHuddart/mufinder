@@ -95,7 +95,7 @@ def test_relaxation_widget_supercell_dropdown_lists_project_cells(qapp) -> None:
     labels = [combo.itemText(index) for index in range(combo.count())]
     assert labels[0] == "Unit cell"
     assert "convergence_cutoff 2x2x1" in labels
-    assert labels[-1] == "Manage Supercells…"
+    assert labels[-1] == "Manage supercells…"
 
 
 def test_relaxation_widget_queued_row_locks_controls_and_parameters(qapp) -> None:
@@ -1719,7 +1719,7 @@ def test_relaxation_batch_configure_button_tracks_selection(qapp) -> None:
     widget._add_row()
     widget._add_row()
 
-    assert widget._batch_configure_button.text() == "Configure Selected Parameters…"
+    assert widget._batch_configure_button.text() == "Configure selected parameters…"
     # Nothing selected on construction → disabled.
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is False
@@ -1818,7 +1818,7 @@ def test_relaxation_widget_ended_row_menu_runs_configures_continues_and_removes_
     menu = open_row_menu(widget._table, row=0)
 
     assert_offers_no_reset(menu)
-    trigger(menu, "Run on Cluster")
+    trigger(menu, "Run on cluster")
     trigger(menu, "Configure…")
     trigger(menu, "Continue relaxation…")
     trigger(menu, "Remove")
@@ -2238,16 +2238,16 @@ def test_relaxation_row_menu_has_shared_core_then_continue_and_export(qapp, monk
     menu = open_row_menu(widget._table)
 
     assert [action.text for action in menu.actions] == [
-        "Run Local",
-        "Run on Cluster",
+        "Run local",
+        "Run on cluster",
         "Cancel",
-        "Inspect Failure",
+        "Inspect failure",
         "Configure…",
         "Remove",
         "Continue relaxation…",
-        "Export Relaxed Structure",
-        "Open Containing Folder",
-        "Export Inputs/Outputs…",
+        "Export relaxed structure",
+        "Open containing folder",
+        "Export inputs/outputs…",
     ]
     assert menu.separators_before == [6, 8]
 
@@ -2269,7 +2269,7 @@ def test_relaxation_row_menu_cancel_and_inspect_emit_row_labels(qapp, monkeypatc
 
     widget.set_runtime_states({label: RelaxationRunState(status="failed") for label in labels})
     menu = open_row_menu(widget._table)
-    menu.action("Inspect Failure").triggered.emit()
+    menu.action("Inspect failure").triggered.emit()
 
     assert cancelled == [labels]
     assert inspected == [labels]
@@ -2282,13 +2282,13 @@ def test_relaxation_run_buttons_and_remove_selected_follow_the_selection(
     widget._add_row()
     widget._add_row()
 
-    assert widget._run_local_button.text() == "Run All Locally"
-    assert widget._run_cluster_button.text() == "Run All on Cluster"
+    assert widget._run_local_button.text() == "Run all locally"
+    assert widget._run_cluster_button.text() == "Run all on cluster"
     assert widget._selection_count_label.text() == ""
     assert not widget._remove_selected_button.isEnabled()
 
     select_table_rows(widget._table, (0, 1))
-    assert widget._run_local_button.text() == "Run Selected Locally"
+    assert widget._run_local_button.text() == "Run selected locally"
     assert widget._selection_count_label.text() == "2 selected"
     prop = workflow_table_utils.MULTI_ROW_TARGET_PROPERTY
     assert bool(widget._table.cellWidget(0, widget._SUPERCELL_COLUMN).property(prop)) is True
@@ -2323,10 +2323,10 @@ def test_relaxation_row_menu_acts_on_the_eligible_rows_of_a_mixed_selection(
     menu = open_row_menu(widget._table)
 
     assert [action.text for action in menu.actions][:5] == [
-        "Run Local (2 of 3)",
-        "Run on Cluster (2 of 3)",
+        "Run local (2 of 3)",
+        "Run on cluster (2 of 3)",
         "Cancel (1 of 3)",
-        "Inspect Failure (1 of 3)",
+        "Inspect failure (1 of 3)",
         "Configure…",
     ]
     menu.action("Cancel (1 of 3)").triggered.emit()

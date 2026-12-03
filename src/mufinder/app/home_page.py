@@ -166,7 +166,7 @@ class HomePage(QWidget):
             "New Project",
             "Start a fresh MuFinder workspace with guided defaults.",
         )
-        new_button = QPushButton("Create New Project", new_card)
+        new_button = QPushButton("Create new project", new_card)
         new_button.setIcon(icon("new_project"))
         new_button.clicked.connect(lambda _checked=False: self.new_requested.emit())
         new_layout.addWidget(new_button)
@@ -176,7 +176,7 @@ class HomePage(QWidget):
             "Open Project",
             "Continue from an existing .mufinder folder.",
         )
-        open_button = QPushButton("Open Existing Project", open_card)
+        open_button = QPushButton("Open existing project", open_card)
         open_button.setIcon(icon("open_project"))
         open_button.clicked.connect(lambda _checked=False: self.open_requested.emit())
         open_layout.addWidget(open_button)

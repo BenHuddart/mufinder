@@ -45,7 +45,7 @@ class ComparisonJobDialog(QDialog):
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Generate Comparison Table")
+        self.setWindowTitle("Generate comparison table")
         self.resize(980, 460)
 
         self._jobs = list(jobs)

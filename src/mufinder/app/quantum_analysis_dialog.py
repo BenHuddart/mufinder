@@ -212,8 +212,8 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         tabs = QTabWidget()
         tabs.setObjectName("quantumAnalysisTabs")
         self._unbuilt_tabs: dict[QWidget, Callable[[QWidget], None]] = {}
-        tabs.addTab(self._phonon_modes_tab(), "Phonon Modes")
-        self._add_lazy_tab(tabs, "Muon Coupling", self._build_correlation_tab)
+        tabs.addTab(self._phonon_modes_tab(), "Phonon modes")
+        self._add_lazy_tab(tabs, "Muon coupling", self._build_correlation_tab)
         tabs.currentChanged.connect(lambda index: self._build_tab_if_needed(tabs.widget(index)))
         layout.addWidget(tabs, 1)
 

@@ -137,7 +137,7 @@ relax_1``, ``muonium relaxation Random Site 1``, ``phonon calculation for
 convergence point, is named by its job name. A phonon calculation names its
 site as described under `Site names`_. Where it ran is ``this
 computer`` or the cluster's name, and a generation method is named as the
-``Generate Sites`` method picker names it.
+``Generate sites`` method picker names it.
 
 Findings
 ~~~~~~~~
@@ -255,7 +255,7 @@ reconstructing what happened during a project, including:
   atoms, P4₂/mnm (16 ops), seed 418273.``), an ``Attention`` entry when fewer
   sites were generated than requested, and one when the host's symmetry could
   not be detected so generation treated it as having none; UEP promotion
-- ``Cluster Positions…`` (the anchor and the starts moved), staging generated
+- ``Cluster positions…`` (the anchor and the starts moved), staging generated
   sites for relaxation, and removing generated sites
 - creating a relaxation analysis workspace
 - findings: UEP minima, grouped sites, magnetic fields, polarisation simulations,

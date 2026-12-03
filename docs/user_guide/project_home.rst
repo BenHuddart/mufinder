@@ -18,7 +18,7 @@ which are complete.
 Before you start
 ----------------
 
-Open or create a project (``File > New Project…`` or ``File > Open Project…``).
+Open or create a project (``File > New project…`` or ``File > Open project…``).
 The home needs nothing else: it reads the project's current state, so it is
 useful on an empty project and on a finished one.
 
@@ -34,7 +34,7 @@ Using the project home
    survey of the cell; double-click it, or press Return or Enter, to open the
    Muon Sites summary.
 3. **Look at the cell.** Turn the survey's 3D view with the mouse, or use the
-   ``a``, ``b`` and ``c`` buttons beside ``Along:`` and ``Reset View`` (see
+   ``a``, ``b`` and ``c`` buttons beside ``Along:`` and ``Reset view`` (see
    `Survey of the cell`_).
 4. **Read the rest.** ``Other results`` sums up the later workflows and
    ``Recent activity`` lists the newest Journal entries. ``Open Journal``, at
@@ -103,7 +103,7 @@ It is the structure viewer of the Host Structure page in a compact form: drag
 with the right mouse button to rotate and with the middle button to pan, and
 use the wheel to zoom. ``Cell``, ``Bonds`` and ``Spins`` show or hide the cell
 edges, the bonds and the spin arrows; ``a``, ``b`` and ``c`` beside ``Along:``
-look along a lattice vector; ``Reset View`` returns to the default view. The
+look along a lattice vector; ``Reset view`` returns to the default view. The
 axes in the lower left follow the view. The caption under the view names what
 the spheres are.
 

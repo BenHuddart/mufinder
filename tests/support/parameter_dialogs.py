@@ -271,7 +271,7 @@ def add_parameter_offers(dialog: ParameterDialog, monkeypatch: pytest.MonkeyPatc
     Returns an empty list when ``+ Add Parameter`` is disabled.
     """
 
-    buttons = [b for b in dialog.findChildren(QPushButton) if b.text() == "+ Add Parameter"]
+    buttons = [b for b in dialog.findChildren(QPushButton) if b.text() == "+ Add parameter"]
     assert len(buttons) == 1, f"expected one + Add Parameter button, found {len(buttons)}"
     button = buttons[0]
 

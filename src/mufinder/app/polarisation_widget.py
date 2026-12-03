@@ -196,7 +196,7 @@ class PolarisationWidget(QWidget):
             self._simulations_table, self._remove_selected_simulation
         )
 
-        self._add_button = QPushButton("Add Simulation", self)
+        self._add_button = QPushButton("Add simulation", self)
         self._add_button.setToolTip("Simulate the selected field results with these settings.")
         self._add_button.clicked.connect(self._add_simulation)
         self._recalculate_button = QPushButton("Recalculate", self)
@@ -206,7 +206,7 @@ class PolarisationWidget(QWidget):
         self._recalculate_button.clicked.connect(self._recalculate_simulation)
         self._remove_button = QPushButton("Delete…", self)
         self._remove_button.clicked.connect(self._remove_selected_simulation)
-        self._export_button = QPushButton("Export Data…", self)
+        self._export_button = QPushButton("Export data…", self)
         self._export_button.clicked.connect(self._export_data)
 
         self._status = QLabel("", self)
@@ -1131,7 +1131,7 @@ class PolarisationWidget(QWidget):
             return
         path = ask_save_path(
             self,
-            "Export Polarisation",
+            "Export polarisation",
             f"{_safe_name(record.title)}.dat",
             DATA_TEXT_FORMATS,
         )

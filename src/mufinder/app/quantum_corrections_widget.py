@@ -162,7 +162,7 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
 
         results_step = steps.add_step("Results")
         self._results_status_label = results_step.status
-        self._open_analysis_button = QPushButton("Open Analysis")
+        self._open_analysis_button = QPushButton("Open analysis")
         self._open_analysis_button.setToolTip("Open the modes and coupling of the selected site.")
         self._open_analysis_button.clicked.connect(self._emit_open_analysis)
         self._next_button = QPushButton("Next: Energy Barriers →")

@@ -103,7 +103,7 @@ class NuclearRelaxationDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Nuclear Relaxation")
+        self.setWindowTitle("Nuclear relaxation")
         self.resize(720, 600)
         self._muon_site = muon_site
         self._distortion_available = bool(distortion_available)
@@ -197,7 +197,7 @@ class NuclearRelaxationDialog(QDialog):
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        title = QLabel("Nuclear Relaxation", self)
+        title = QLabel("Nuclear relaxation", self)
         style_section_title(title)
         layout.addWidget(title)
 
@@ -404,7 +404,7 @@ class DipolarTensorDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Dipolar Tensor")
+        self.setWindowTitle("Dipolar tensor")
         # Rows from a moved spin record keep the status of the selection saved with them,
         # whatever the selection is when the dialog closes.
         results_state = tensor_rows_with_host_moment_versions(
@@ -502,7 +502,7 @@ class DipolarTensorDialog(QDialog):
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        title = QLabel("Dipolar Tensor")
+        title = QLabel("Dipolar tensor")
         style_section_title(title)
         layout.addWidget(title)
 

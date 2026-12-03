@@ -365,7 +365,7 @@ Beyond the dipolar sum, the field calculation includes:
   includes the continuum term along ``q`` (see `The Continuum Outside the
   Sphere`_);
 - the contact hyperfine term, when a ``Hyperfine coupling`` is entered, from
-  the moments of the contact shell set in ``Calculation Settings`` (see
+  the moments of the contact shell set in ``Calculation settings`` (see
   `The Contact Term`_ and :ref:`Choose the contact shell
   <magnetic-fields-contact-shell>`);
 - the demagnetizing field for commensurate finite-field calculations and
@@ -500,7 +500,7 @@ MuFinder keeps the backend's rule, so its fields agree with ``muesr``, and
 warns instead. Ions within :data:`~mufinder.science.magnetic_fields.CONTACT_SHELL_TIE_TOLERANCE_ANG`
 (10\ :sup:`-3` Å) of the shell's last place count as tied. When the shell keeps
 only some of them and their moments differ at some phase of the order, ``Calculation
-Settings`` and the result name the tied ions and the ``nnn`` that includes them
+settings`` and the result name the tied ions and the ``nnn`` that includes them
 all. Tied ions with equal moments need no warning: any choice among them gives
 the same field, as in a ferromagnet, or at MnSi's site I, whose three nearest
 Mn share one phase of the helix.
@@ -568,7 +568,7 @@ Worked Examples
 
 The ferromagnet is bcc iron and the helix is MnSi. The antiferromagnet uses one
 magnetic ion of 1 μB in a simple cubic cell with ``a = 3 Å``. All use the
-default ``Calculation Settings`` (``100 x 100 x 100`` cells, Lorentz sphere
+default ``Calculation settings`` (``100 x 100 x 100`` cells, Lorentz sphere
 chosen by ``muesr``) except iron, which uses ``80 x 80 x 80`` cells, and MnSi,
 whose contact shell is its three tied nearest Mn (``Contact neighbours (nnn)``
 3). Positions
@@ -665,7 +665,7 @@ while site I is unchanged.
          at 0.088 T and three equal continua from 0.090 T to 0.207 T, peaking at
          both ends, with their sum.
 
-   ``Open Distribution Plot`` for the four 4a sites of the MnSi helix. The
+   ``Open distribution plot`` for the four 4a sites of the MnSi helix. The
    singleton is site I; the other three curves coincide.
 
 Commensurate approximant

@@ -540,7 +540,7 @@ class _ViewerPopoutWindow(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Tool)
-        self.setWindowTitle("Energy Barriers Structure Viewer")
+        self.setWindowTitle("Energy barriers structure viewer")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(page_margins())
         layout.setSpacing(form_spacing())
@@ -695,7 +695,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         )
         row.addWidget(self._max_path_length_input)
         row.addWidget(QLabel("Å", self))
-        self._generate_paths_button = QPushButton("Generate Paths", self)
+        self._generate_paths_button = QPushButton("Generate paths", self)
         self._generate_paths_button.clicked.connect(self._emit_generate_paths)
         row.addWidget(self._generate_paths_button)
         return row
@@ -779,7 +779,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._export_profile_button.setAccessibleName("Export reaction profile")
         self._export_profile_button.clicked.connect(self._export_profile)
         header.addWidget(self._export_profile_button)
-        self._popout_viewer_button = QPushButton("Pop Out Viewer", group)
+        self._popout_viewer_button = QPushButton("Pop out viewer", group)
         self._popout_viewer_button.setToolTip(
             "Open the structure viewer in its own resizable window. It stays linked to this page."
         )
@@ -1226,7 +1226,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer = self._ensure_preview_viewer()
         window = _ViewerPopoutWindow(self)
         placeholder = QLabel(
-            "The structure viewer is open in its own window.\nClose that window or click Restore Viewer to dock it back here."
+            "The structure viewer is open in its own window.\nClose that window or click Restore viewer to dock it back here."
         )
         placeholder.setWordWrap(True)
         placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1240,7 +1240,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         window.resize(960, 720)
         window.show()
         self._viewer_popout_window = window
-        self._popout_viewer_button.setText("Restore Viewer")
+        self._popout_viewer_button.setText("Restore viewer")
         self._sync_popout_stepper()
 
     def _restore_viewer_from_popout(self) -> None:
@@ -1258,7 +1258,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             self._preview_splitter.replaceWidget(1, viewer)
             placeholder.deleteLater()
             viewer.show()
-        self._popout_viewer_button.setText("Pop Out Viewer")
+        self._popout_viewer_button.setText("Pop out viewer")
         self._popout_viewer_button.setEnabled(viewer is not None and viewer.has_structure())
         window.deleteLater()
 

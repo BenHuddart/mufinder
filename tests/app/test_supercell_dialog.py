@@ -157,7 +157,7 @@ def test_supercell_editor_opens_on_no_cell_when_the_seed_names_none(qapp, tmp_pa
     assert dialog._name_edit.text() == ""
     assert dialog.matrix() == [[4, 0, 0], [0, 4, 0], [0, 0, 1]]
     assert not dialog._save_button.isEnabled()
-    assert "Save As" in dialog._save_button.toolTip()
+    assert "Save as" in dialog._save_button.toolTip()
     assert dialog._save_as_button.isEnabled()
     assert not dialog._delete_button.isEnabled()
     dialog.close()
@@ -840,7 +840,7 @@ def test_suggest_and_the_facts_card_give_a_sheared_host_the_same_image_distance(
         row = self._table.selectedItems()[0].row()
         shown["scaling"] = self._table.item(row, self._SCALING_COLUMN).text()
         shown["distance"] = self._table.item(row, self._DISTANCE_COLUMN).text()
-        use = next(b for b in self.findChildren(QPushButton) if b.text() == "Use This Supercell")
+        use = next(b for b in self.findChildren(QPushButton) if b.text() == "Use this supercell")
         use.click()
         if self.chosen_scaling() is None:
             return QDialog.DialogCode.Rejected

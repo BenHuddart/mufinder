@@ -808,9 +808,9 @@ class RelaxationClusteringDialog(StructureViewerDialog):
         self._wyckoff_tolerance_input = DecimalLineEdit(self)
         self._wyckoff_tolerance_input.setRange(0.0, 99.0)
         self._wyckoff_tolerance_input.setDecimals(4)
-        self._scan_button = QPushButton("Scan Tolerances", self)
+        self._scan_button = QPushButton("Scan tolerances", self)
         self._scan_button.setObjectName("relaxationToleranceScanButton")
-        self._apply_button = QPushButton("Apply Clustering", self)
+        self._apply_button = QPushButton("Apply clustering", self)
 
         self._build_ui()
         self._restore_controls()
@@ -1043,7 +1043,7 @@ class RelaxationClusteringDialog(StructureViewerDialog):
         if self._closed:
             return
         self._scan_button.setEnabled(True)
-        self._scan_button.setText("Scan Tolerances")
+        self._scan_button.setText("Scan tolerances")
         if isinstance(outcome, str):
             QMessageBox.warning(self, "Tolerance scan failed", outcome)
             return
@@ -1544,7 +1544,7 @@ class DisplacementAnalysisDialog(StructureViewerDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Analyse Displacements - {workspace_name}")
+        self.setWindowTitle(f"Analyse displacements - {workspace_name}")
         self.resize(clamped_size(self, 1180, 780))
         self.setMinimumSize(920, 620)
         self._sites = normalize_site_energies(sites)
@@ -2101,7 +2101,7 @@ class RelaxationAnalysisWidget(QWidget):
 
         default_stem = _workspace_name(workspace).strip().lower().replace(" ", "_") or "analysis"
         export_muon_sites_cif(
-            self, "Export Muon Sites CIF", f"{default_stem}_muon_sites.cif", host, muon_sites
+            self, "Export muon sites CIF", f"{default_stem}_muon_sites.cif", host, muon_sites
         )
 
     def _export_relaxed_structures(self, workspace_id: str, fmt: ExportFormat) -> None:
@@ -2170,7 +2170,7 @@ class RelaxationAnalysisWidget(QWidget):
             )
         )
         charge = QLabel(_charge_state_label(_workspace_charge_state(workspace)), header)
-        add_button = QPushButton("Add Structure to Analysis", header)
+        add_button = QPushButton("Add structure to analysis", header)
         add_button.clicked.connect(
             lambda _checked=False, wid=_workspace_id(workspace): self.add_sites_requested.emit(wid)
         )
@@ -2182,11 +2182,11 @@ class RelaxationAnalysisWidget(QWidget):
         cluster_button.clicked.connect(
             lambda _checked=False, wid=_workspace_id(workspace): self._open_clustering(wid)
         )
-        displacement_button = QPushButton("Analyse Displacements", header)
+        displacement_button = QPushButton("Analyse displacements", header)
         displacement_button.clicked.connect(
             lambda _checked=False, wid=_workspace_id(workspace): self._open_displacements(wid)
         )
-        pin_button = QPushButton("Pin to Summary", header)
+        pin_button = QPushButton("Pin to summary", header)
         pin_button.setToolTip(
             "Pin this workspace's distinct muon sites to the Muon Sites summary page."
         )
@@ -2203,7 +2203,7 @@ class RelaxationAnalysisWidget(QWidget):
         export_cif_button.clicked.connect(
             lambda _checked=False, wid=_workspace_id(workspace): self._export_workspace_cif(wid)
         )
-        export_relaxed_button = QPushButton("Export Relaxed Structures", header)
+        export_relaxed_button = QPushButton("Export relaxed structures", header)
         export_relaxed_button.setObjectName("analysisExportRelaxedButton")
         export_relaxed_button.setToolTip(
             "Export relaxed supercells (host and muon) as CIF or CASTEP .cell: the "
@@ -2216,7 +2216,7 @@ class RelaxationAnalysisWidget(QWidget):
             lambda fmt, wid=_workspace_id(workspace): self._export_relaxed_structures(wid, fmt),
         )
         export_relaxed_button.setMenu(export_relaxed_menu)
-        delete_button = QPushButton("Delete Analysis…", header)
+        delete_button = QPushButton("Delete analysis…", header)
         delete_button.setObjectName("analysisWorkspaceDeleteButton")
         delete_button.setToolTip(
             "Delete this analysis workspace and its clustering. The structural "
@@ -2440,7 +2440,7 @@ class RelaxationAnalysisWidget(QWidget):
         count = ungrouped_site_count(workspace.get("clustering"), labels)
         note.setText(
             f"The grouping is out of date: it leaves out {plural(count, 'relaxation')} added "
-            "after it was applied. Choose 'Clustering…' and 'Apply Clustering' to group "
+            "after it was applied. Choose 'Clustering…' and 'Apply clustering' to group "
             "every relaxation."
             if count
             else ""

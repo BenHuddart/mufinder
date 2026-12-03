@@ -921,7 +921,7 @@ def magnetic_builder_checklist(
                 "ready",
                 ready_title,
                 CHECKLIST_DONE,
-                "Ready: Use Structure stores it for field calculations.",
+                "Ready: Use structure stores it for field calculations.",
             )
         )
     elif any(item.state == CHECKLIST_PROBLEM for item in items):

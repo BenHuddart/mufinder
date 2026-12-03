@@ -161,7 +161,7 @@ For a separable muon–nuclear state the numerator vanishes and
 :math:`w_{2,i} = 0`, so a negative value implies entanglement; when the nucleus
 displacement is fixed by the muon's (the strongly-bound limit),
 :math:`|c_i| = 1`. Gomilšek *et al.* evaluate the averages by path-integral
-molecular dynamics. MuFinder's ``Muon Coupling`` tab gives the harmonic
+molecular dynamics. MuFinder's ``Muon coupling`` tab gives the harmonic
 estimate: at zero temperature the displacement covariance of atoms :math:`a`
 and :math:`b` summed over every stable Γ-point mode (:math:`\omega_n > 0`) is
 
@@ -309,7 +309,7 @@ Start at the first rung and move down while its conditions fail:
 
 1. **The harmonic numbers are enough** when :math:`w_1` is close to zero, no
    host mode carries an appreciable share of the muon's participation (the
-   selected modes stand apart from the host modes in the ``Phonon Modes`` tab),
+   selected modes stand apart from the host modes in the ``Phonon modes`` tab),
    and the well is close to harmonic (:math:`a \approx 1`, which needs a line
    scan made outside MuFinder). The muon then moves on its own, and the
    reported ZPE and widths are the weakly-bound answer.
@@ -403,7 +403,7 @@ The site's row
    The highest Γ-point modes: the three muon modes, highlighted, above the
    N₂ stretches.
 
-``Phonon Modes``
+``Phonon modes``
    The three highlighted modes are the muon modes, and the stiffest modes of
    the supercell, so the participation and highest-frequency rules agree. The
    L mode is hybridised with the intramolecular stretch of the complex: L
@@ -420,7 +420,7 @@ The site's row
 
    The muon's nearest atoms.
 
-``Muon Coupling``
+``Muon coupling``
    The two nearest nitrogens head the list with ``|c|`` = 0.31 and 0.30 (``w2``
    is −0.31 and −0.30): a harmonic correlation
    :math:`|c| \approx 30\,\%`. The paper's harmonic estimate, about 26 %,
@@ -434,7 +434,7 @@ The site's row
       :alt: The Muon coupling tensors help dialog with the covariance,
             correlation and w2 equations.
 
-      The help of the ``Muon Coupling`` tab.
+      The help of the ``Muon coupling`` tab.
 
 The paper's results
 ~~~~~~~~~~~~~~~~~~~

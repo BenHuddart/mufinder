@@ -121,7 +121,7 @@ class SupercellEditorDialog(StructureViewerDialog):
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Supercell Editor")
+        self.setWindowTitle("Supercell editor")
         self.resize(1180, 760)
 
         self._document = document
@@ -136,7 +136,7 @@ class SupercellEditorDialog(StructureViewerDialog):
         self._remembered_general_matrix: list[list[int]] | None = None
         self._updating_table = False
 
-        self._title = QLabel("Supercell Editor")
+        self._title = QLabel("Supercell editor")
         style_section_title(self._title)
         host = host_entry(document, source_structure.id)
         host_label = host.label if host is not None else source_structure.label
@@ -210,10 +210,10 @@ class SupercellEditorDialog(StructureViewerDialog):
 
         self._new_button = QPushButton("New")
         self._save_button = QPushButton("Save")
-        self._save_as_button = QPushButton("Save As")
+        self._save_as_button = QPushButton("Save as")
         self._delete_button = QPushButton("Delete")
         self._suggest_button = QPushButton("Suggest…")
-        self._use_button = QPushButton("Use Selected")
+        self._use_button = QPushButton("Use selected")
         self._close_button = QPushButton("Close")
 
         self._new_button.clicked.connect(self._new_asset)
@@ -628,7 +628,7 @@ class SupercellEditorDialog(StructureViewerDialog):
         )
         self._save_button.setEnabled(has_asset)
         if not has_asset:
-            save_tooltip = "Select a saved supercell to update it, or use 'Save As' to add one."
+            save_tooltip = "Select a saved supercell to update it, or use 'Save as' to add one."
         elif frozen:
             save_tooltip = (
                 "Creates a new copy when the selected supercell is already used by configured"
@@ -777,7 +777,7 @@ class SupercellEditorDialog(StructureViewerDialog):
             detail=(
                 f"{plural(len(others), 'workflow has', 'workflows have')} this supercell selected"
                 " and will use the new matrix for calculations configured from now on."
-                " 'Save As' keeps it and adds a new supercell instead."
+                " 'Save as' keeps it and adds a new supercell instead."
             ),
             accept_label="Change supercell",
         )
@@ -828,11 +828,11 @@ class SupercellEditorDialog(StructureViewerDialog):
                 lambda: suggest_supercell(
                     source.lattice_vectors, primitive_atom_count=len(source.species)
                 ),
-                title="Suggest Supercell",
+                title="Suggest supercell",
                 description="Searching for supercells…",
             )
         except SupercellSuggestionError as exc:
-            QMessageBox.warning(self, "Suggest Supercell", str(exc))
+            QMessageBox.warning(self, "Suggest supercell", str(exc))
             return
         dialog = SupercellSuggestionDialog(suggestion=suggestion, parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:

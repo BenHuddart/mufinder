@@ -76,8 +76,8 @@ def test_the_menu_lists_each_project_then_clear(qapp) -> None:
 
     menu = RecentProjectsMenu(recent)
 
-    assert shown_text(menu.title()) == "Open Recent"
-    assert _menu_texts(menu) == ["/p/a", "/p/b", "Clear Recent Projects"]
+    assert shown_text(menu.title()) == "Open recent"
+    assert _menu_texts(menu) == ["/p/a", "/p/b", "Clear recent projects"]
 
 
 def test_the_menu_says_when_there_are_none(qapp) -> None:
@@ -102,7 +102,7 @@ def test_the_menu_follows_the_list_and_asks_to_open_an_entry(qapp) -> None:
 
 def _clear_action(menu: RecentProjectsMenu):
     return next(
-        action for action in menu.actions() if shown_text(action.text()) == "Clear Recent Projects"
+        action for action in menu.actions() if shown_text(action.text()) == "Clear recent projects"
     )
 
 
@@ -119,7 +119,7 @@ def test_clear_recent_projects_asks_first_then_empties_the_list(
         {
             "title": "Clear recent projects",
             "text": "Clear 2 recent projects from the list?",
-            "detail": "Open Recent and the welcome page will list no projects. "
+            "detail": "'Open recent' and the welcome page will list no projects. "
             "No project or file is deleted.",
             "accept_label": "Clear list",
             "reject_label": "Cancel",
@@ -149,7 +149,7 @@ def test_declining_the_question_keeps_the_list(qapp, monkeypatch) -> None:
     _clear_action(menu).trigger()
 
     assert recent.paths() == ["/p/a", "/p/b"]
-    assert _menu_texts(menu) == ["/p/a", "/p/b", "Clear Recent Projects"]
+    assert _menu_texts(menu) == ["/p/a", "/p/b", "Clear recent projects"]
 
 
 def test_the_question_defaults_to_cancel_and_escape_keeps_the_list(qapp, monkeypatch) -> None:
@@ -175,5 +175,5 @@ def test_clear_is_not_offered_when_the_list_is_empty(
 ) -> None:
     menu = RecentProjectsMenu(RecentProjects(_settings()))
 
-    assert "Clear Recent Projects" not in [shown_text(action.text()) for action in menu.actions()]
+    assert "Clear recent projects" not in [shown_text(action.text()) for action in menu.actions()]
     assert confirmed_destructive_actions == []

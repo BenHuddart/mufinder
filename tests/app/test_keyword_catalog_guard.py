@@ -196,7 +196,7 @@ def test_submission_warning_allows_submitting_anyway_once_per_session(
     assert harness.guard.confirm_submission() is True
 
     assert len(harness.prompts) == 1
-    assert harness.prompts[0]["continue_label"] == "Submit Anyway"
+    assert harness.prompts[0]["continue_label"] == "Submit anyway"
     assert harness.prompts[0]["offer_skip"] is False
     assert "may be unable to read the results" in harness.prompts[0]["informative_text"]
 
@@ -232,9 +232,9 @@ def test_submission_proceeds_only_if_setup_installed_a_catalog(
 @pytest.mark.parametrize(
     ("button_text", "offer_skip", "tick_skip", "expected"),
     [
-        ("Open CASTEP Setup…", True, False, (CHOICE_SETUP, False)),
-        ("Not Now", True, True, (CHOICE_CONTINUE, True)),
-        ("Submit Anyway", False, False, (CHOICE_CONTINUE, False)),
+        ("Open CASTEP setup…", True, False, (CHOICE_SETUP, False)),
+        ("Not now", True, True, (CHOICE_CONTINUE, True)),
+        ("Submit anyway", False, False, (CHOICE_CONTINUE, False)),
         ("Cancel", False, False, (CHOICE_CANCEL, False)),
     ],
 )
@@ -267,7 +267,7 @@ def test_show_choice_maps_buttons_to_choices(
         title="No CASTEP keyword catalog",
         text="text",
         informative_text="more",
-        continue_label="Not Now" if offer_skip else "Submit Anyway",
+        continue_label="Not now" if offer_skip else "Submit anyway",
         offer_skip=offer_skip,
     )
 

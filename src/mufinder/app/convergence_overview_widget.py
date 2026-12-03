@@ -35,7 +35,7 @@ from mufinder.science.kpoint_grids import format_kpoint_grid, kpoint_count
 from mufinder.services.convergence_defaults import overview_snapshot_sweep_name
 
 
-_PINNED_PLOT_TITLES = {"cutoff": "Cut-off convergence", "kpoint": "k-point convergence"}
+_PINNED_PLOT_TITLES = {"cutoff": "Cutoff convergence", "kpoint": "K-point convergence"}
 #: A sweep name longer than about this many average characters is cut short on
 #: its card, as on its tab; the row's tooltip gives the whole name.
 _SWEEP_NAME_CHARS = 24

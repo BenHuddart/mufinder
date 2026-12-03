@@ -57,9 +57,9 @@ def open_window(window: MainWindow, tmp_path: Path) -> MainWindow:
 @pytest.mark.parametrize(
     ("text", "key"),
     [
-        ("New Project…", QKeySequence.StandardKey.New),
-        ("Open Project…", QKeySequence.StandardKey.Open),
-        ("Save Project", QKeySequence.StandardKey.Save),
+        ("New project…", QKeySequence.StandardKey.New),
+        ("Open project…", QKeySequence.StandardKey.Open),
+        ("Save project", QKeySequence.StandardKey.Save),
     ],
 )
 def test_file_actions_have_the_platform_shortcut(
@@ -115,9 +115,9 @@ def test_quit_is_exit_on_windows(qapp: QApplication, monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize(
     ("menu", "text"),
     [
-        ("File", "Save Project"),
-        ("File", "Import CASTEP Relaxations…"),
-        ("File", "Remove Imported Relaxations…"),
+        ("File", "Save project"),
+        ("File", "Import CASTEP relaxations…"),
+        ("File", "Remove imported relaxations…"),
         ("View", "Job Dashboard"),
     ],
 )

@@ -379,8 +379,8 @@ defined by two of these modules, and a pinned count may only fall.
        ``export_relaxed_structures_to_folder`` for one file per structure in a
        chosen folder) and the host-with-muon-sites CIF flow every muon-site
        CIF export uses (``export_muon_sites_cif``). The job-folder row-menu entries every workflow table
-       shows (``JobFilesMenu``: ``Open Containing Folder`` through
-       ``open_containing_folder`` and ``Export Inputs/Outputs…`` through
+       shows (``JobFilesMenu``: ``Open containing folder`` through
+       ``open_containing_folder`` and ``Export inputs/outputs…`` through
        ``export_job_files_to_folder``), fed by the controller's
        ``job_files_exports``.
    * - ``mufinder.app.file_dialogs``
@@ -391,7 +391,7 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.recent_projects``
      - The recently opened projects in the application settings, newest first
        (``RecentProjects``, which emits ``changed``), and the File menu's
-       ``Open Recent`` submenu built from them (``RecentProjectsMenu``).
+       ``Open recent`` submenu built from them (``RecentProjectsMenu``).
    * - ``mufinder.app.home_page``
      - The page shown when no workflow page is (``HomePage``): the welcome
        page's cards and its five newest recent projects with no project open,
@@ -433,7 +433,7 @@ defined by two of these modules, and a pinned count may only fall.
        the handle to, saved when the window closes. A window too narrow for the
        saved width squeezes the navigator without changing what is saved. It
        is the one place that decides whether the navigator shows: with a project
-       open (``set_project_open``) and ``View > Project Navigator``
+       open (``set_project_open``) and ``View > Project navigator``
        (``toggle_action``, Ctrl+B) checked, the choice saved under its own
        ``QSettings`` key as the user makes it. Hiding the navigator while it has
        focus moves focus to the page; showing it focuses its list. The main
@@ -791,8 +791,8 @@ defined by two of these modules, and a pinned count may only fall.
        took (``close_analysis_dialogs_for``). The project state changes are in
        ``mufinder.services.uep_sources`` and ``mufinder.services.uep_results``.
    * - ``mufinder.app.workflow_controllers.imported_relaxations``
-     - ``File > Import CASTEP Relaxations…`` and ``File > Remove Imported
-       Relaxations…`` (``ImportedRelaxationsController``): the folder scan on a
+     - ``File > Import CASTEP relaxations…`` and ``File > Remove imported
+       relaxations…`` (``ImportedRelaxationsController``): the folder scan on a
        worker thread, the review, the commit and the removal of one import
        batch, and attaching imported rows to the muon-relaxation definition
        through the Muon Relaxation page. The commit copies the files through
@@ -1132,7 +1132,7 @@ defined by two of these modules, and a pinned count may only fall.
        summary has no panel for (``pin_analysis_workspace``).
    * - ``mufinder.services.analysis_grouping``
      - The grouping a relaxation analysis workspace stores: the ``clustering``
-       mapping ``Apply Clustering`` writes, with its grouping record
+       mapping ``Apply clustering`` writes, with its grouping record
        (``grouped_clustering_state``); keeping that grouping, without
        regrouping, when relaxations join (``extend_grouping_with_new_sites``);
        and whether it is out of date (``ungrouped_site_count``).
@@ -1492,7 +1492,7 @@ defined by two of these modules, and a pinned count may only fall.
        labels with their numbers compared as numbers (``site_2`` before
        ``site_10``), and ``execution_target_text`` names where a job runs
        (``this computer``, or the cluster's name). The name of each muon
-       generation method, which the ``Generate Sites`` picker and the Journal
+       generation method, which the ``Generate sites`` picker and the Journal
        both show, is ``GENERATION_METHOD_LABELS`` in
        ``mufinder.domain.models``.
 
@@ -1531,7 +1531,7 @@ controllers treat every workflow alike:
   relaxation, UEP) delegates it to one ``SupercellColumn``. The column holds the
   project supercell options, each row's matrix and the project k-point
   reference; it builds every row's combo (``Unit cell``, the project options,
-  the row's own matrix when it is not an option, ``Manage Supercells…``),
+  the row's own matrix when it is not an option, ``Manage supercells…``),
   applies a choice to the targeted rows through the shared targeting rule, and
   derives the row's suggested k-point grid, the grid's equivalent spacing for
   the parameter dialog, and the grid-adjustment message. The widget supplies
@@ -1555,8 +1555,8 @@ controllers treat every workflow alike:
   shared sanitiser (``sanitize_parameter_mapping``); the shared rows come first (see Workflow parameter surface
   policy).
 - **Layout.** A header row with the title, subtitle and project-defaults strip;
-  a controls row (``Add…``, a count label, ``Remove Selected``,
-  ``Configure Selected Parameters…``); and a run row with the job-name prefix
+  a controls row (``Add…``, a count label, ``Remove selected``,
+  ``Configure selected parameters…``); and a run row with the job-name prefix
   and the two run buttons.
 - **Accessible names.** Every control a page shows has a name a screen reader
   can announce: its own text, a ``QLabel`` buddy (``setBuddy`` where a visible
@@ -1592,7 +1592,7 @@ per charge state).
 The base owns the table and the shared cells (label, supercell, status,
 Configure, remove), unique labels (a label edit another row of the same table
 already has is refused and the old label put back, with the focus on that cell
-once the box closes (``selection_snapshot.focus_table_cell``), and ``Add Job`` counts on
+once the box closes (``selection_snapshot.focus_table_cell``), and ``Add job`` counts on
 past any label in use; a label whose submission key an existing job still holds is
 refused and skipped the same way, by the row remover's ``binds_job``
 (``LabelledRowController.binds_job``, the lookup a removal makes, across every row
@@ -2299,7 +2299,7 @@ Controller summary
        ``select_simulation_cell_in_editor`` dep, the window's one editor entry,
        and uses the cell the editor returns with; for a locked sweep it passes
        no ``on_selected``, so the editor opens to manage saved supercells only.
-       ``add_sweep`` stores a ``New Sweep…`` on the cell its dialog chose.
+       ``add_sweep`` stores a ``New sweep…`` on the cell its dialog chose.
        ``restore_view`` moves a jobless sweep on show to the cell
        ``pending_sweep_cell`` returns (see the compatibility ledger).
 
@@ -2710,7 +2710,7 @@ deletes a definition whose ``rows`` list is empty and clears the workflow's
 definitions' ids.
 
 Energy Barriers supplies the hooks for its paths, which are rows of a source
-table with no remove control of their own: ``Remove Selected``, the row menu's
+table with no remove control of their own: ``Remove selected``, the row menu's
 ``Remove`` and the ``Delete`` / ``Backspace`` shortcuts confirm through
 ``confirm_removal_with_jobs`` and pass the selected keys, in table order, to
 the controller (``EnergyBarriersWidget.set_row_remover``). A path's items are
@@ -2741,7 +2741,7 @@ a whole sweep's rows through ``clean_up_removed_rows``), the window handle the
 procedure is given and the confirmations of the row table, the sweep table
 and the Energy Barriers path table (``ROW_REMOVAL_HOMES``). The
 other callers that stay are named with their reasons in
-``ROW_REMOVAL_EXCEPTIONS``: ``File > Remove Imported Relaxations``, which
+``ROW_REMOVAL_EXCEPTIONS``: ``File > Remove imported relaxations``, which
 removes a whole import batch after one confirmation of its own, and the
 magnetic structure builder, whose components have no jobs. The Job
 Dashboard's ``Dismiss`` keeps a job's records, so it needs no entry.
@@ -2787,9 +2787,9 @@ cutoff, and checks that it leaves out exactly the rows recorded for its stage:
 
 - the cutoff sweep leaves out ``basis_precision``, the other half of the
   ``cut_off_energy`` choice it sweeps, and ``kpoint_mp_grid``, which a cutoff
-  job does not write unless one is added with ``+ Add Parameter``;
+  job does not write unless one is added with ``+ Add parameter``;
 - the k-point sweep leaves out ``cut_off_energy`` while the project has no
-  default cutoff, and offers ``basis_precision`` instead; ``+ Add Parameter``
+  default cutoff, and offers ``basis_precision`` instead; ``+ Add parameter``
   adds a cutoff to a row. Once the project has a default cutoff the dialog
   shows all four, with the cutoff chosen.
 
@@ -2911,14 +2911,14 @@ opened through ``mufinder.app.workflow_dialogs``):
 - The parameters a dialog offers depend on the job type and are read from the
   CASTEP keyword metadata (:doc:`/castep_keyword_catalog`).
 - Parameters are split into basic and advanced ones, and advanced parameters
-  are disclosed on demand; ``+ Add Parameter`` offers only editable advanced
+  are disclosed on demand; ``+ Add parameter`` offers only editable advanced
   parameters that do not already have a row in the dialog (including
   always-visible and locked rows).
 - Each parameter kind has its own typed widget: drop-downs, checkboxes,
   numeric controls, triplets and unit-aware float inputs.
 - Each parameter has a help dialog sourced from the keyword metadata.
 - Each parameter row's ``Reset`` and ``Info`` buttons, and the remove button
-  of a parameter added with ``+ Add Parameter``, are named for screen readers
+  of a parameter added with ``+ Add parameter``, are named for screen readers
   after the row's keyword as the row shows it: ``Reset Cutoff Energy``,
   ``Info on Cutoff Energy``, and ``Remove`` with the keyword for an added
   parameter.
@@ -2962,7 +2962,7 @@ keeps its own note instead, and wraps its checkpoint status and reused-directory
 summary the same way so a long path component never widens the dialog past the
 screen, with the full escaped directory path wrapped in the summary's tooltip.
 
-Configuring several rows at once (``Configure Selected Parameters…`` or
+Configuring several rows at once (``Configure selected parameters…`` or
 ``Configure…`` in the row menu) opens one parameter dialog for all of them:
 
 - A parameter the rows agree on is shown with that value. A parameter on which
@@ -3041,7 +3041,7 @@ Saving is split between autosave and manual save:
   autosaved, so active work is not lost if MuFinder
   rebuilds the project view.
 - Analysis-session state stays in memory until the user chooses ``Save
-  Project`` or an autosave writes the document. ``ProjectService.unsaved_changes``
+  project`` or an autosave writes the document. ``ProjectService.unsaved_changes``
   compares it with what the last save left, or what the window left once it had
   finished showing the opened project (``settle_ui_state``): pages tidy some saved
   forms as they fill, which is no change of the user's, and loading brings saved UEP
@@ -3063,7 +3063,7 @@ Saving is split between autosave and manual save:
   has settled, and it holds no potential grid, mesh or slice sample: those are
   computed again when the window shows them.
 
-``Save Project`` is therefore the action that commits the current analysis
+``Save project`` is therefore the action that commits the current analysis
 layout and visualization choices for the next session, while autosave
 protects durable project and job state.
 

@@ -123,7 +123,7 @@ class GeometryProgressDialog(QDialog):
         self, job_label: str, progress: GeometryProgress | None, parent: QWidget | None = None
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Geometry Progress - {job_label}")
+        self.setWindowTitle(f"Geometry progress - {job_label}")
         self.resize(clamped_size(self, 820, 640))
 
         self._heading = QLabel(self)

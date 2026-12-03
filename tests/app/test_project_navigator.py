@@ -380,8 +380,8 @@ def test_workspace_rows_offer_their_deletion_and_other_rows_have_no_menu(
 
     analysis_menu = navigator.context_menu(relaxation_analysis_workspace_route("ana1"))
     magnetic_menu = navigator.context_menu(magnetic_field_workspace_route("mag1"))
-    assert [action.text() for action in analysis_menu.actions()] == ["Delete Analysis…"]
-    assert [action.text() for action in magnetic_menu.actions()] == ["Delete Workspace…"]
+    assert [action.text() for action in analysis_menu.actions()] == ["Delete analysis…"]
+    assert [action.text() for action in magnetic_menu.actions()] == ["Delete workspace…"]
     analysis_menu.actions()[0].trigger()
     magnetic_menu.actions()[0].trigger()
 

@@ -85,11 +85,11 @@ def test_every_menu_bar_title_has_its_own_mnemonic(window: MainWindow) -> None:
 def test_every_menu_entry_has_a_mnemonic_unique_in_its_menu(window: MainWindow) -> None:
     menus = _menus(window)
 
-    assert set(menus) == {"File", "Open Recent", "Setup", "View", "Appearance", "Help"}
+    assert set(menus) == {"File", "Open recent", "Setup", "View", "Appearance", "Help"}
     for menu in menus.values():
         _assert_unique_mnemonics(_entries(menu))
-    assert [shown_text(action.text()) for action in _entries(menus["Open Recent"])] == [
-        "Clear Recent Projects"
+    assert [shown_text(action.text()) for action in _entries(menus["Open recent"])] == [
+        "Clear recent projects"
     ]
 
 
@@ -110,7 +110,7 @@ def test_a_recent_project_path_has_no_mnemonic_and_shows_its_ampersand(
 ) -> None:
     paths = [
         action
-        for action in _menus(window)["Open Recent"].actions()
+        for action in _menus(window)["Open recent"].actions()
         if shown_text(action.text()) in RECENT_PATHS
     ]
 

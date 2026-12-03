@@ -45,7 +45,7 @@ class MuonChargeStateDialog(QDialog):
     def __init__(self, *, site_count: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("muonChargeStateDialog")
-        self.setWindowTitle("Create Muon Relaxation Jobs")
+        self.setWindowTitle("Create muon relaxation jobs")
         self.resize(480, 280)
 
         self._button_group = QButtonGroup(self)
@@ -65,7 +65,7 @@ class MuonChargeStateDialog(QDialog):
         layout.setContentsMargins(18, 18, 18, 14)
         layout.setSpacing(10)
 
-        title = QLabel("Choose Charge State", self)
+        title = QLabel("Choose charge state", self)
         style_section_title(title)
         layout.addWidget(title)
 
@@ -92,7 +92,7 @@ class MuonChargeStateDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             self,
         )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Create Jobs")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Create jobs")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

@@ -237,7 +237,7 @@ def test_muon_charge_state_dialog_defaults_and_returns_both_states(qapp) -> None
     dialog = MuonChargeStateDialog(site_count=2)
 
     assert dialog.objectName() == "muonChargeStateDialog"
-    assert dialog.windowTitle() == "Create Muon Relaxation Jobs"
+    assert dialog.windowTitle() == "Create muon relaxation jobs"
     assert dialog.selected_charge_states() == ("positive_muon",)
 
     dialog._both.setChecked(True)

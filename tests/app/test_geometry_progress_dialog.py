@@ -67,7 +67,7 @@ def test_progress_dialog_tabulates_the_latest_step_and_plots_each_criterion(qapp
 
         dialog.set_progress(progress)
 
-        assert dialog.windowTitle() == "Geometry Progress - Si_site_1"
+        assert dialog.windowTitle() == "Geometry progress - Si_site_1"
         assert [dialog._table.item(row, 0).text() for row in range(4)] == [
             "dE/ion",
             "|F|max",

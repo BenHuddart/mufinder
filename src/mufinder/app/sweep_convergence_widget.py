@@ -157,7 +157,7 @@ _CELL_COMBO_CHARS = 32
 #: sentence a line as the page's other long tooltips are.
 _CELL_LOCKED_TOOLTIP = (
     "A sweep keeps its simulation cell once one of its rows has a job.\n"
-    "Use 'New Sweep…' for another cell."
+    "Use 'New sweep…' for another cell."
 )
 
 
@@ -538,7 +538,7 @@ class SweepConvergenceWidget(QWidget):
         self.job_files_menu = JobFilesMenu()
         self._add_button = QPushButton(self._ADD_BUTTON_TEXT)
         self._generate_button = QPushButton(self._GENERATE_BUTTON_TEXT)
-        self._batch_configure_button = QPushButton("Configure Selected Parameters…")
+        self._batch_configure_button = QPushButton("Configure selected parameters…")
         self._batch_configure_button.setEnabled(False)
         self._remove_selected_button = QPushButton(REMOVE_SELECTED_TEXT)
         self._selection_count_label = QLabel("")
@@ -549,7 +549,7 @@ class SweepConvergenceWidget(QWidget):
         # Selected ...") from the selection.
         self._run_local_button = QPushButton()
         self._run_cluster_button = QPushButton()
-        self._new_sweep_button = QPushButton("New Sweep…")
+        self._new_sweep_button = QPushButton("New sweep…")
         self._new_sweep_button.setToolTip(
             "Add a sweep to this page, empty or with the values of the sweep on show."
         )
@@ -579,7 +579,7 @@ class SweepConvergenceWidget(QWidget):
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self._simulation_cell_combo.setMinimumContentsLength(self._SIMULATION_CELL_COMBO_CHARS)
-        self._simulation_cell_create_button = QPushButton("Manage Supercells…")
+        self._simulation_cell_create_button = QPushButton("Manage supercells…")
         # Under the row, only while a saved supercell has fallen back to the unit cell.
         self._simulation_cell_warning = QLabel("")
         self._simulation_cell_warning.setWordWrap(True)
@@ -873,7 +873,7 @@ class SweepConvergenceWidget(QWidget):
                 "A sweep keeps its name once one of its rows has a job, as its jobs are named after it."
             )
         rename.triggered.connect(lambda _checked=False: self._rename_tab(tab))
-        remove = menu.addAction("Remove Sweep")
+        remove = menu.addAction("Remove sweep")
         last = len(self._tab_states) <= 1
         remove.setEnabled(not last)
         if last:
@@ -906,7 +906,7 @@ class SweepConvergenceWidget(QWidget):
         if tab not in self._tab_states or not tab.renamable:
             return
         dialog = SweepNameDialog(
-            title="Rename Sweep",
+            title="Rename sweep",
             name=tab.name,
             taken=[other.name for other in self._tab_states if other is not tab],
             accept_text="Rename",
@@ -960,7 +960,7 @@ class SweepConvergenceWidget(QWidget):
             (combo.itemText(index), combo.itemData(index) or None) for index in range(combo.count())
         ]
         dialog = SweepNameDialog(
-            title="New Sweep",
+            title="New sweep",
             name=next_sweep_name(names),
             taken=names,
             accept_text="Add sweep",

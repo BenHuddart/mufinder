@@ -113,7 +113,7 @@ class CastepSetupDialog(QDialog):
         self._text_field_min_height = 34
         self._changes_saved = False
 
-        self.setWindowTitle("CASTEP Setup")
+        self.setWindowTitle("CASTEP setup")
 
         root = QVBoxLayout(self)
 
@@ -124,7 +124,7 @@ class CastepSetupDialog(QDialog):
         local_note = QLabel(
             "Only needed to run calculations on this computer, or to generate the keyword catalog from "
             "'This computer'. Cluster jobs and cluster keyword generation never use these paths: each "
-            "cluster's own CASTEP executable is set in Setup > HPC Clusters."
+            "cluster's own CASTEP executable is set in Setup > HPC clusters."
         )
         local_note.setWordWrap(True)
         local_note.setObjectName("localCastepNote")
@@ -363,7 +363,7 @@ class CastepSetupDialog(QDialog):
             how = "as a short scheduler job"
             timing = "Takes a few minutes, plus any time in the queue."
         self._generate_target_hint.setText(
-            f"Runs CASTEP on {config.name} {how}, using that cluster's settings from Setup > HPC Clusters. "
+            f"Runs CASTEP on {config.name} {how}, using that cluster's settings from Setup > HPC clusters. "
             f"The paths above are not used. {timing}"
         )
 
@@ -425,7 +425,7 @@ class CastepSetupDialog(QDialog):
         start_dir = self._start_dir(self._executable_edit.text())
         path, _selected_filter = QFileDialog.getOpenFileName(
             self,
-            "Select CASTEP Executable",
+            "Select CASTEP executable",
             start_dir,
             "All Files (*)",
         )

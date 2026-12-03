@@ -337,16 +337,16 @@ def show_muon_modes(analysis: QWidget) -> None:
 
 
 def show_muon_coupling(analysis: QWidget) -> None:
-    """Open ``Muon Coupling``, which lists the muon's nearest atoms with the nearest selected."""
+    """Open ``Muon coupling``, which lists the muon's nearest atoms with the nearest selected."""
 
-    _show_tab(analysis, "Muon Coupling")
+    _show_tab(analysis, "Muon coupling")
 
 
 def open_coupling_help(window: MainWindow) -> None:
-    """Open the analysis window and click the ``?`` of ``Muon Coupling``."""
+    """Open the analysis window and click the ``?`` of ``Muon coupling``."""
 
     analysis = open_analysis(window)
-    _show_tab(analysis, "Muon Coupling")
+    _show_tab(analysis, "Muon coupling")
     analysis._show_correlation_help()
 
 

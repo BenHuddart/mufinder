@@ -209,7 +209,7 @@ class ProjectDefaultsDialog(QDialog):
 
     def __init__(self, summary: ProjectDefaultsSummary, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Project Defaults")
+        self.setWindowTitle("Project defaults")
         self._summary = summary
 
         self._xc_combo = QComboBox()

@@ -43,7 +43,7 @@ chirality fixes the sense of the helix.
 Amato *et al.* (2014) find the positive muon at another 4a position, with
 x = 0.532, so at (0.532, 0.532, 0.532). It is not the result of a CASTEP
 relaxation here, so it is entered as a custom fractional position in ``Select
-Muon Site``. With ``Include equivalent sites`` ticked the calculation lists the
+muon site``. With ``Include equivalent sites`` ticked the calculation lists the
 four positions of that orbit. For a helix they are not alike: one of them lies on
 the propagation axis, along [111], and the other three are equivalent to each
 other. They are called site I and sites II, III and IV below.
@@ -103,7 +103,7 @@ the phase of the helix at the muon.
 That is why the field is a distribution. The phase of the helix at a given muon
 is set by where the muon stopped relative to the origin of the helix, and since
 the helix is incommensurate every phase occurs somewhere in the crystal, with
-equal weight. ``Calculate Dipolar Field`` therefore samples the phase on a grid
+equal weight. ``Calculate dipolar field`` therefore samples the phase on a grid
 and lists one row per site, showing the mean ``|B|`` of the distribution.
 
 .. figure:: ../../_generated/screenshots/mnsi_magnetic_fields_page.webp
@@ -129,7 +129,7 @@ near them.
          three coinciding curves from 0.090 T to 0.207 T that rise sharply at
          both ends, with their sum.
 
-   ``Open Distribution Plot`` with the four rows selected. The line at 88 mT is
+   ``Open distribution plot`` with the four rows selected. The line at 88 mT is
    site I, which lies below the continuum's lower edge at 90 mT. The three
    continua coincide, and their sum has the two horns at 90 mT and 207 mT.
 
@@ -250,7 +250,7 @@ helix sense and the geometry fix: a circle at site I, so an isolated line, and
 an ellipse at sites II to IV, so a two-horned continuum.
 
 The contact shell is the three nearest Mn, which tie 1.760 Å from the muon, so
-the example sets ``Contact neighbours (nnn)`` to 3 in ``Calculation Settings``,
+the example sets ``Contact neighbours (nnn)`` to 3 in ``Calculation settings``,
 as the literature sums three. At MuFinder's default of two, the shell would
 split the tied set: at sites II to IV, where the three moments differ, the
 lattice sum would keep an arbitrary two of them, and the page warns of that

@@ -363,7 +363,7 @@ class DemagnetizingFieldAdvancedDialog(StructureViewerDialog):
         lattice_vectors: Sequence[Sequence[float]] | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Advanced Demagnetizing Field")
+        self.setWindowTitle("Advanced demagnetizing field")
         self.resize(860, 560)
         self._preview: _DemagnetizingPyVistaCanvas | QLabel
         # The tensor follows every edit at once; the 3D preview redraws once edits pause.
@@ -467,7 +467,7 @@ class DemagnetizingFieldAdvancedDialog(StructureViewerDialog):
             self._preview.setMinimumSize(360, 280)
             style_hint_text(self._preview)
 
-        title = QLabel("Advanced Demagnetizing Field", self)
+        title = QLabel("Advanced demagnetizing field", self)
         style_section_title(title)
         subtitle = QLabel(
             "Choose a sample shape, inspect the demagnetizing tensor, and preview the geometry used for the field correction.",
@@ -510,7 +510,7 @@ class DemagnetizingFieldAdvancedDialog(StructureViewerDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self
         )
         self._use_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self._use_button.setText("Use Shape")
+        self._use_button.setText("Use shape")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
@@ -733,7 +733,7 @@ class DemagnetizingFieldAdvancedDialog(StructureViewerDialog):
                     run_blocking_call(
                         self,
                         lambda: fourier_demagnetizing_result(shape, should_cancel=stop.is_set),
-                        title="Advanced Demagnetizing Field",
+                        title="Advanced demagnetizing field",
                         description="Calculating the demagnetizing tensor…",
                         cancellable=True,
                         cancel_event=stop,

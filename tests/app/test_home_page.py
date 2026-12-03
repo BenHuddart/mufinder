@@ -78,8 +78,8 @@ def test_the_cards_ask_for_a_new_or_an_existing_project(page: HomePage) -> None:
     page.new_requested.connect(lambda: asked.append("new"))
     page.open_requested.connect(lambda: asked.append("open"))
 
-    _button(page, "Create New Project").click()
-    _button(page, "Open Existing Project").click()
+    _button(page, "Create new project").click()
+    _button(page, "Open existing project").click()
 
     assert asked == ["new", "open"]
 

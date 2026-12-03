@@ -177,7 +177,7 @@ def test_relaxations_that_join_a_grouped_workspace_leave_its_grouping_out_of_dat
     assert not note.isHidden()
     assert note.text() == (
         "The grouping is out of date: it leaves out 1 relaxation added after it was "
-        "applied. Choose 'Clustering…' and 'Apply Clustering' to group every relaxation."
+        "applied. Choose 'Clustering…' and 'Apply clustering' to group every relaxation."
     )
 
     # The out-of-date grouping survives a save and reload.

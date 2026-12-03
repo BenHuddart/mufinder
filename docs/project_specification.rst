@@ -259,7 +259,7 @@ Job tables and the dashboard
   moves the selection to that row and then acts on it alone. Inherently
   single-row controls never prompt. A row's Configure button is one of them:
   it opens that row alone whatever is selected, and the selection is
-  configured together from ``Configure Selected Parameters…`` or the row menu.
+  configured together from ``Configure selected parameters…`` or the row menu.
 - Every action that removes, cancels, dismisses or deletes is confirmed
   before it takes effect, from every entry point, with the safe choice as the
   default. An action covering several operations at once (Delete on a mixed
@@ -396,7 +396,7 @@ Pristine relaxation
   successful. Parsed relaxed lattices expose ``a``, ``b`` and ``c`` in the
   workflow table, each with its change against the host, and in the result
   payload.
-- A ``Generate Comparison Table`` feature compares one or more completed DFT
+- A ``Generate comparison table`` feature compares one or more completed DFT
   relaxations against the active experimental host structure as a persisted
   subtab with editable title, a one-line tooltip on each metric, a link to the
   metric descriptions in the user guide and CSV export
@@ -577,11 +577,11 @@ Quantum corrections
 - Parsed results persist the selected muon-dominated modes, per-mode and total
   zero-point energy, witness metrics, output files and source relaxation
   provenance. The page lists each site once, with its result and its energy
-  corrected by the muon ZPE, ``dE + ZPE``. ``Open Analysis`` on a selected site
+  corrected by the muon ZPE, ``dE + ZPE``. ``Open analysis`` on a selected site
   opens an interactive window with a
-  ``Phonon Modes`` tab (all Gamma-point modes, the muon-dominated subset
+  ``Phonon modes`` tab (all Gamma-point modes, the muon-dominated subset
   highlighted, one selected mode synchronized to a muonated-structure viewer
-  with amplitude-controlled playback) and a ``Muon Coupling`` tab
+  with amplitude-controlled playback) and a ``Muon coupling`` tab
   (the muon's nearest atoms with distance and ``|c| = -w2``, sortable by any
   column, covariance and correlation tensors for the selected atom, and any
   other pair on request).

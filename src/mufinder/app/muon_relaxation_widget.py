@@ -191,7 +191,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._row_imported: set[int] = set()
         self._row_import_batch_ids: dict[int, UUID] = {}
 
-        self._create_analysis_button = QPushButton("Create Analysis Workspace from Selection")
+        self._create_analysis_button = QPushButton("Create analysis workspace from selection")
         self._build_layout(
             title="Structural Relaxations",
             subtitle="Configure and run geometry optimization calculations from staged initial muon positions.",
@@ -390,7 +390,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 "Imported rows are read-only",
                 f"{plural(len(protected), 'imported row was', 'imported rows were')} not removed. Imported "
                 "relaxations own the only copy of their results, so they are "
-                "removed through the Remove Imported Relaxations action instead.",
+                "removed through 'Remove imported relaxations…' in the File menu instead.",
             )
         return tuple(row_id for row_id in row_ids if row_id not in protected)
 

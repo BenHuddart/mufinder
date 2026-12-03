@@ -1068,7 +1068,7 @@ def test_relaxation_analysis_export_relaxed_saves_the_one_selected_site(qapp, mo
     try:
         _site_items(widget)[1].setSelected(True)
         button = widget.findChild(QPushButton, "analysisExportRelaxedButton")
-        assert button is not None and button.text() == "Export Relaxed Structures"
+        assert button is not None and button.text() == "Export relaxed structures"
         entries = {action.text(): action for action in button.menu().actions()}
         assert list(entries) == ["CIF (.cif)…", "CASTEP cell (.cell)…"]
 
@@ -1693,7 +1693,7 @@ def test_clustering_dialog_scans_tolerances_on_a_worker(qapp) -> None:
 
         assert dialog._scan_thread is None
         assert dialog._scan_button.isEnabled()
-        assert dialog._scan_button.text() == "Scan Tolerances"
+        assert dialog._scan_button.text() == "Scan tolerances"
         assert len(dialog._tolerance_scan) >= 51
     finally:
         dialog.close()
@@ -1834,7 +1834,7 @@ def test_tab_reaches_the_graph_pop_out_before_scan_tolerances_once_connected_is_
 
         names = [describe(press_key(QtKeys.Key.Key_Tab)) for _ in range(60)]
         graph_pop_out = names.index("QToolButton('Open Connected components in a separate window')")
-        scan_index = names.index("QPushButton('Scan Tolerances')")
+        scan_index = names.index("QPushButton('Scan tolerances')")
 
         assert graph_pop_out < scan_index
         assert (

@@ -291,7 +291,7 @@ def test_the_status_message_uses_the_word_of_the_button_chosen(
 def test_focus_is_on_the_table_after_a_removal(window, tmp_path, monkeypatch, name) -> None:
     scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
     answer_questions(scene, monkeypatch, files=("delete",))
-    via = "row control" if page_button(scene, REMOVE_SELECTED_TEXT) is None else "Remove Selected"
+    via = "row control" if page_button(scene, REMOVE_SELECTED_TEXT) is None else "Remove selected"
     rows = scene.table.rowCount()
 
     remove(scene, [0], via, monkeypatch)

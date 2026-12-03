@@ -95,7 +95,7 @@ def test_main_window_recent_projects_tracks_latest_first(
     ]
     assert str(second.project_root) in menu_actions
     assert str(first.project_root) in menu_actions
-    assert "Clear Recent Projects" in menu_actions
+    assert "Clear recent projects" in menu_actions
     window.close()
 
 

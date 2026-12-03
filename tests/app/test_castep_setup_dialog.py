@@ -1182,7 +1182,7 @@ def test_castep_setup_dialog_says_which_settings_each_target_uses(qapp) -> None:
     note = dialog.findChild(QLabel, "localCastepNote").text()
     assert "Only needed to run calculations on this computer" in note
     assert "Cluster jobs and cluster keyword generation never use these paths" in note
-    assert "Setup > HPC Clusters" in note
+    assert "Setup > HPC clusters" in note
     assert dialog._executable_edit.parent().title() == "CASTEP on this computer (optional)"
 
     # On this computer there is no scheduler/login-node choice to make.

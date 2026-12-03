@@ -1,7 +1,7 @@
 Supercell Editor
 ================
 
-The ``Supercell Editor`` builds, previews and saves reusable supercells of the
+The ``Supercell editor`` builds, previews and saves reusable supercells of the
 host structure. A saved supercell is a generated structure snapshot derived
 from a source structure, usually the active host structure. Workflow tabs can
 then reuse that saved cell instead of asking you to recreate the same matrix in
@@ -19,8 +19,8 @@ builds supercells from the active host.
 Running the workflow
 --------------------
 
-1. **Open the editor.** Click ``Supercell Editor…`` on the ``Host Structure``
-   page, or choose ``Manage Supercells…`` from a workflow's simulation-cell
+1. **Open the editor.** Click ``Supercell editor…`` on the ``Host Structure``
+   page, or choose ``Manage supercells…`` from a workflow's simulation-cell
    selector or row ``Supercell`` drop-down.
 2. **Start a new cell.** Click ``New`` under the saved supercells to start from
    the unit-cell matrix.
@@ -51,12 +51,12 @@ Running the workflow
    propagated spin arrows. Both update on each edit of a scaling or matrix box.
    Opening the editor, selecting a saved cell, clicking ``New`` and applying a
    suggestion set the whole matrix at once and build the preview once.
-5. **Name and save.** Give the supercell a clear name and click ``Save As`` to
+5. **Name and save.** Give the supercell a clear name and click ``Save as`` to
    add it to the saved supercells. ``Save`` is for a saved cell you have
    selected: it updates that cell, and it is disabled when no cell is selected.
 6. **Use it.** Pick it from the simulation-cell selector or the row
    ``Supercell`` drop-down of the workflow that should use it. If you opened
-   the editor from a workflow, click ``Use Selected`` instead (see below).
+   the editor from a workflow, click ``Use selected`` instead (see below).
 
 The editor
 ----------
@@ -95,7 +95,7 @@ not count them; the tooltip says so.
 
 ``New`` and ``Delete``, under the table, act on the list: ``New`` starts a
 cell and ``Delete`` deletes the selected one, as do the Delete and Backspace
-keys while the table has the focus. ``Save``, ``Save As`` and ``Suggest…``, in
+keys while the table has the focus. ``Save``, ``Save as`` and ``Suggest…``, in
 the ``Supercell`` box, act on the cell being edited. Messages about what was
 done (``Saved 'CoF2 2x2x2' with 48 atoms``, ``Deleted 'CoF2 3x3x3'``) and
 a matrix that cannot be generated appear in the status line at the bottom left,
@@ -112,7 +112,7 @@ An automatic name such as ``2x2x2 supercell`` follows the matrix as you change
 it; a name you typed stays as it is.
 
 When the editor is opened from a workflow row or simulation-cell selector, a
-``Use Selected`` button is shown; it returns the highlighted saved supercell to
+``Use selected`` button is shown; it returns the highlighted saved supercell to
 that workflow. It is disabled when no cell is selected and when the matrix has
 been changed and not saved. The workflow selector refreshes immediately after
 the editor closes.
@@ -153,7 +153,7 @@ lattice translation, however sheared the host cell is, and matches the
 editor's ``Image distance``. A tick after the distance marks a cell that
 reaches 10 Å.
 The dialog marks as ``(Recommended)``, and highlights, the cheapest cell that
-reaches 10 Å while staying under 200 atoms. ``Use This Supercell`` loads the
+reaches 10 Å while staying under 200 atoms. ``Use this supercell`` loads the
 highlighted matrix into the editor; it is not saved until you choose ``Save``.
 
 A warning under the table says when that recommendation is not possible:
@@ -204,7 +204,7 @@ Selecting a saved supercell loads its name and matrix into the editor. Rename
 it by changing the name and choosing ``Save``. Change the matrix and choose
 ``Save`` to regenerate the saved structure. If another workflow has the cell
 selected, MuFinder first asks, naming those workflows; ``Cancel`` keeps the saved
-cell and your edits, and ``Save As`` adds a new cell instead. A cell that no other
+cell and your edits, and ``Save as`` adds a new cell instead. A cell that no other
 workflow has selected is saved without asking.
 
 If a saved supercell is already frozen into a configured calculation, MuFinder
@@ -232,15 +232,15 @@ selection that calculation inputs read.
 
 - The cutoff and k-point convergence pages have a ``Simulation cell`` row: a
   drop-down with ``Single unit cell`` and the saved supercells of the active
-  host, and ``Manage Supercells…`` to open the editor. The cell is the sweep
+  host, and ``Manage supercells…`` to open the editor. The cell is the sweep
   on show's: once a row of that sweep has a job the drop-down is disabled and
-  the editor opens without ``Use Selected``. Choosing ``Single unit cell``
+  the editor opens without ``Use selected``. Choosing ``Single unit cell``
   returns to the host unit cell without deleting any saved supercell. A
   selected supercell that stops being available falls back to the unit cell,
   with a warning line under the row (see :doc:`/user_guide/convergence_testing`).
 - The pristine-relaxation, muon-relaxation and UEP tables have a per-row
   ``Supercell`` drop-down with ``Unit cell``, the saved supercells and
-  ``Manage Supercells…``.
+  ``Manage supercells…``.
 - Saved supercells are project-wide and visible to every workflow for the same
   active host. Workflows that pick the same saved cell share it, so the library
   keeps one entry per cell, whichever workflow or page it was saved from. Saving

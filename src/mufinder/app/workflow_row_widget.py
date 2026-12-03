@@ -275,7 +275,7 @@ class RowTableWidget(QWidget):
     _CONFIGURE_NOUN = "row"
     _ROW_LABEL_TEMPLATE = "row_{number}"
     _NAME_PREFIX_DEFAULT: str | None = None
-    _ADD_ROW_TEXT: str | None = "Add Job"
+    _ADD_ROW_TEXT: str | None = "Add job"
     _NO_ROWS_MESSAGE = "Add one or more rows first."
     _EMPTY_ROWS_TEXT: str | None = None
     _TABLE_TOOLTIP = "Right-click selected rows to run, cancel, inspect, configure, or remove them."
@@ -327,7 +327,7 @@ class RowTableWidget(QWidget):
             QLineEdit(self._NAME_PREFIX_DEFAULT) if self._NAME_PREFIX_DEFAULT is not None else None
         )
         self._add_row_button = QPushButton(self._ADD_ROW_TEXT) if self._ADD_ROW_TEXT else None
-        self._batch_configure_button = QPushButton("Configure Selected Parameters…")
+        self._batch_configure_button = QPushButton("Configure selected parameters…")
         self._batch_configure_button.setEnabled(False)
         self._remove_selected_button = QPushButton(REMOVE_SELECTED_TEXT)
         self._selection_count_label = QLabel("")

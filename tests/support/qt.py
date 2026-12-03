@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-import re
 import time
 from typing import TypeVar
 
@@ -20,6 +19,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tests.support.ui_text import shown_text as shown_text
+
 W = TypeVar("W", bound=QWidget)
 
 
@@ -33,12 +34,6 @@ def record_warnings(monkeypatch) -> list[tuple[str, str]]:
         lambda _parent, title, text, *_args, **_kwargs: warnings.append((title, text)),
     )
     return warnings
-
-
-def shown_text(text: str) -> str:
-    """Return menu or action text as Qt shows it: ``&`` mnemonic markers dropped, ``&&`` as ``&``."""
-
-    return re.sub(r"&(.)", r"\1", text)
 
 
 def release_keyboard_modifiers() -> None:
@@ -147,7 +142,7 @@ def find_control(parent: QWidget, name: str, kind: type[W]) -> W:
 
     matches: list[W] = []
     for widget in parent.findChildren(kind):
-        text = widget.text().replace("&", "") if isinstance(widget, QAbstractButton) else None
+        text = shown_text(widget.text()) if isinstance(widget, QAbstractButton) else None
         if widget.accessibleName() == name or text == name:
             matches.append(widget)
     for label in parent.findChildren(QLabel):

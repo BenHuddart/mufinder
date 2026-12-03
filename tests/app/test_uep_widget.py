@@ -267,7 +267,7 @@ def test_uep_widget_supercell_dropdown_lists_project_cells(qapp) -> None:
     labels = [combo.itemText(index) for index in range(combo.count())]
     assert labels[0] == "Unit cell"
     assert "pristine_relaxation 2x2x1" in labels
-    assert labels[-1] == "Manage Supercells…"
+    assert labels[-1] == "Manage supercells…"
 
 
 def test_uep_widget_supercell_combo_shows_a_restored_custom_matrix(qapp) -> None:
@@ -286,7 +286,7 @@ def test_uep_widget_supercell_combo_shows_a_restored_custom_matrix(qapp) -> None
         "Unit cell",
         "2x2x1",
         "Custom 3x3",
-        "Manage Supercells…",
+        "Manage supercells…",
     ]
     assert combo.currentText() == "Custom 3x3"
     assert widget.row_supercell_matrix(row_id) == ((1, 1, 0), (0, 1, 0), (0, 0, 2))
@@ -303,7 +303,7 @@ def test_uep_widget_manage_supercells_entry_requests_the_manager(qapp) -> None:
     widget.form_state_changed.connect(states.append)
 
     combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
-    combo.setCurrentIndex(combo.findText("Manage Supercells…"))
+    combo.setCurrentIndex(combo.findText("Manage supercells…"))
 
     assert requested == [row_id]
     assert widget.row_supercell_matrix(row_id) is None
@@ -707,7 +707,7 @@ def test_uep_batch_configure_button_tracks_selection(qapp) -> None:
     widget._add_row()
     widget._add_row()
 
-    assert widget._batch_configure_button.text() == "Configure Selected Parameters…"
+    assert widget._batch_configure_button.text() == "Configure selected parameters…"
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is False
 
@@ -850,7 +850,7 @@ def test_uep_widget_ended_row_menu_runs_configures_and_removes_without_reset(
     menu = open_row_menu(widget._table, row=0)
 
     assert_offers_no_reset(menu)
-    trigger(menu, "Run Local")
+    trigger(menu, "Run local")
     trigger(menu, "Configure…")
     trigger(menu, "Remove")
     assert [list(payload) for payload in submitted] == [[label]]
@@ -948,7 +948,7 @@ def test_uep_wizard_and_configure_buttons_are_not_marked_as_multi_row_targets(qa
     assert bool(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN).property(prop)) is False
     assert bool(widget._table.cellWidget(0, widget._WIZARD_COLUMN).property(prop)) is False
     assert widget._selection_count_label.text() == "2 selected"
-    assert widget._run_cluster_button.text() == "Run Selected on Cluster"
+    assert widget._run_cluster_button.text() == "Run selected on cluster"
 
 
 def test_uep_row_menu_uses_the_shared_core(qapp, monkeypatch) -> None:
@@ -961,14 +961,14 @@ def test_uep_row_menu_uses_the_shared_core(qapp, monkeypatch) -> None:
     menu = open_row_menu(widget._table)
 
     assert [action.text for action in menu.actions] == [
-        "Run Local",
-        "Run on Cluster",
+        "Run local",
+        "Run on cluster",
         "Cancel",
-        "Inspect Failure",
+        "Inspect failure",
         "Configure…",
         "Remove",
-        "Open Containing Folder",
-        "Export Inputs/Outputs…",
+        "Open containing folder",
+        "Export inputs/outputs…",
     ]
 
 
@@ -1161,7 +1161,7 @@ def test_uep_blank_row_controls_are_named_row_n_and_refresh_on_removal(qapp) -> 
         "Configure row 2"
     )
     assert widget._table.cellWidget(1, widget._WIZARD_COLUMN).accessibleName() == (
-        "Open Wizard for row 2"
+        "Open wizard for row 2"
     )
     assert widget._table.cellWidget(1, widget._REMOVE_COLUMN).accessibleName() == "Remove row 2"
 
@@ -1174,7 +1174,7 @@ def test_uep_blank_row_controls_are_named_row_n_and_refresh_on_removal(qapp) -> 
         "Configure row 1"
     )
     assert widget._table.cellWidget(0, widget._WIZARD_COLUMN).accessibleName() == (
-        "Open Wizard for row 1"
+        "Open wizard for row 1"
     )
     assert widget._table.cellWidget(0, widget._REMOVE_COLUMN).accessibleName() == "Remove row 1"
 

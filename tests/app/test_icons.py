@@ -191,7 +191,7 @@ def test_home_icon_and_file_menu_follow_appearance_switch(main_window, light_the
         return {shown_text(action.text()): action for action in menu.actions()}
 
     menu_bar_actions = main_window.menuBar().actions()
-    new_project = submenu_actions(menu_bar_actions, "File")["New Project…"]
+    new_project = submenu_actions(menu_bar_actions, "File")["New project…"]
     view_actions = submenu_actions(menu_bar_actions, "View")
     appearance = submenu_actions(list(view_actions.values()), "Appearance")
     home_icon = icon("project_home")

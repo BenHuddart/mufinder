@@ -16,7 +16,7 @@ from tests.support.row_menu import install_fake_menu
 def test_widget_state_roundtrip_and_table_render(qapp) -> None:
     widget = MuonGenerationWidget()
     assert widget._header_label.text() == "Initial Muon Position Generation"
-    assert widget._generate_btn.text() == "Generate Sites"
+    assert widget._generate_btn.text() == "Generate sites"
 
     state = {
         "method": "near_element",
@@ -83,7 +83,7 @@ def test_widget_state_roundtrip_and_table_render(qapp) -> None:
 
 def test_widget_delete_selected_candidates_emits_site_ids(qapp) -> None:
     widget = MuonGenerationWidget()
-    assert widget._create_jobs_btn.text() == "Create Jobs from Selected"
+    assert widget._create_jobs_btn.text() == "Create jobs from selected"
     assert not widget._create_jobs_btn.isEnabled()
     widget.set_sites(
         [
@@ -212,7 +212,7 @@ def test_cluster_positions_dialog_can_use_selected_muon_as_anchor(qapp) -> None:
     dialog._anchor_source.setCurrentIndex(1)
 
     assert dialog.anchor_fractional() == [0.1, 0.2, 0.3]
-    assert dialog.windowTitle() == "Cluster Positions"
+    assert dialog.windowTitle() == "Cluster positions"
     assert dialog.objectName() == "clusterPositionsDialog"
     assert dialog.findChild(QWidget, "clusterPositionsCard") is not None
     subtitle = dialog.findChildren(QLabel)[1]

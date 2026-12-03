@@ -38,7 +38,7 @@ at (½, ½, ½) of the conventional cubic cell. It is a ferromagnet with a momen
    The bcc Fe cell, with a spin of 2.2 ħ/2 on each atom marking the
    ferromagnetic order.
 
-The same 2.2 μB sets the magnetic model. ``Edit Magnetic Structure…`` holds one
+The same 2.2 μB sets the magnetic model. ``Edit magnetic structure…`` holds one
 collinear component, ``q = (0, 0, 0)``, applied to all atoms with the moment
 ``[0, 0, 2.2]``; the ``Magnetic Structure`` card on the page lists it.
 
@@ -50,7 +50,7 @@ octahedral site (½, 0, 0), Wyckoff position 6b, sits between two Fe along an
 axis and has six equivalent positions in the conventional cell. The tetrahedral
 site (½, ¼, 0), position 12d, is surrounded by four Fe and has twelve. Neither
 is a result of a CASTEP relaxation here, so each is entered as a custom
-fractional position in ``Select Muon Site``.
+fractional position in ``Select muon site``.
 
 .. figure:: ../../_generated/screenshots/fe_select_muon_site.webp
    :alt: The Select Muon Site dialog with the custom fractional position source

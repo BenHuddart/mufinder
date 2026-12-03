@@ -2566,7 +2566,7 @@ def test_main_window_missing_username_opens_the_cluster_profile(
     setup_action = next(
         action
         for action in window.findChildren(QAction)
-        if shown_text(action.text()) == "HPC Clusters…"
+        if shown_text(action.text()) == "HPC clusters…"
     )
     setup_action.trigger()
     assert opened == ["SCARF", None]

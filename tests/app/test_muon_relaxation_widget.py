@@ -817,7 +817,7 @@ def test_muon_relaxation_batch_configure_button_tracks_selection(qapp) -> None:
     widget = MuonRelaxationWidget()
     _stage_muon_rows(widget, 2)
 
-    assert widget._batch_configure_button.text() == "Configure Selected Parameters…"
+    assert widget._batch_configure_button.text() == "Configure selected parameters…"
     widget._refresh_batch_button_state()
     assert widget._batch_configure_button.isEnabled() is False
 
@@ -961,11 +961,11 @@ def test_muon_relaxation_widget_ended_row_menu_runs_configures_and_removes_witho
     menu = open_row_menu(widget._table, row=0)
 
     assert_offers_no_reset(menu)
-    trigger(menu, "Run Local")
+    trigger(menu, "Run local")
     trigger(menu, "Configure…")
     trigger(menu, "Continue relaxation…")
     if status != "cancelled":
-        trigger(menu, "Inspect Failure")
+        trigger(menu, "Inspect failure")
         # The payload is the runtime submission key, not the bare label, so
         # MuonRelaxationController.jobs_for_keys can resolve the right job.
         assert inspected == [["positivemuon:Ended Site"]]
@@ -1003,7 +1003,7 @@ def test_muon_relaxation_widget_context_menu_targets_the_clicked_charge_state_ta
 
     menu = open_row_menu(muonium_table, row=0)
     assert_offers_no_reset(menu)
-    trigger(menu, "Inspect Failure")
+    trigger(menu, "Inspect failure")
 
     assert payloads == [["muonium:Mu Site"]]
 
@@ -1145,10 +1145,10 @@ def test_muon_relaxation_row_menu_cancel_emits_submission_keys(
 
     menu = open_row_menu(widget._table)
     assert [action.text for action in menu.actions][:4] == [
-        "Run Local",
-        "Run on Cluster",
+        "Run local",
+        "Run on cluster",
         "Cancel",
-        "Inspect Failure",
+        "Inspect failure",
     ]
     menu.action("Cancel").triggered.emit()
 
@@ -1163,7 +1163,7 @@ def test_muon_relaxation_shared_controls_follow_the_table_on_show(qapp) -> None:
     _stage_muon_rows(widget, 2)
     select_table_rows(widget._active_table(), (0, 1))
     assert widget._selection_count_label.text() == "2 selected"
-    assert widget._run_local_button.text() == "Run Selected Locally"
+    assert widget._run_local_button.text() == "Run selected locally"
 
     other_index = next(
         index
@@ -1173,7 +1173,7 @@ def test_muon_relaxation_shared_controls_follow_the_table_on_show(qapp) -> None:
     widget._charge_tabs.setCurrentIndex(other_index)
 
     assert widget._selection_count_label.text() == ""
-    assert widget._run_local_button.text() == "Run All Locally"
+    assert widget._run_local_button.text() == "Run all locally"
     assert not widget._remove_selected_button.isEnabled()
 
 

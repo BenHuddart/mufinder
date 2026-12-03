@@ -576,7 +576,7 @@ class ParameterDialog(QDialog):
         self._workflow_rows = self._build_workflow_rows()
 
         controls_row = QHBoxLayout()
-        self._add_advanced_button = QPushButton("+ Add Parameter", self)
+        self._add_advanced_button = QPushButton("+ Add parameter", self)
         self._add_advanced_button.clicked.connect(self._open_add_advanced_dialog)
         controls_row.addWidget(self._add_advanced_button)
         controls_row.addStretch(1)

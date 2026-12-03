@@ -105,11 +105,11 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         self._updating = False
         self._preview_atom_indices = np.empty((0,), dtype=int)
 
-        self.setWindowTitle("Magnetic Structure Builder")
+        self.setWindowTitle("Magnetic structure builder")
         self.resize(clamped_size(self, 1180, 760))
         self.setMinimumSize(920, 620)
 
-        self._title = QLabel("Magnetic Structure Builder")
+        self._title = QLabel("Magnetic structure builder")
         style_section_title(self._title)
 
         self._preview_status = QLabel("Preview: -")
@@ -168,9 +168,9 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         self._duplicate_button.clicked.connect(self._duplicate_selected_components)
         self._remove_button = QPushButton("Remove")
         self._remove_button.clicked.connect(self._remove_selected_components)
-        self._move_up_button = QPushButton("Move Up")
+        self._move_up_button = QPushButton("Move up")
         self._move_up_button.clicked.connect(lambda: self._move_selected_components(-1))
-        self._move_down_button = QPushButton("Move Down")
+        self._move_down_button = QPushButton("Move down")
         self._move_down_button.clicked.connect(lambda: self._move_selected_components(1))
 
         self._repeat_a = self._repeat_spinbox("a")
@@ -248,7 +248,7 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Close
         )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Use Structure")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Use structure")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -748,7 +748,7 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
             f"Replace the {plural(count, 'component', 'components')} "
             "in the builder with components built from the host spins?",
             "The current components are discarded.",
-            "Replace Components",
+            "Replace components",
         ):
             return
         model = magnetic_model_from_host_spins(self._host_structure)

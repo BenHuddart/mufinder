@@ -57,7 +57,7 @@ Keywords kept out of Add Parameter
 
 Every keyword spec carries ``user_visible``. A keyword with ``user_visible``
 set to ``False`` stays in the schema: parsers read it, validators check it and
-writers render it, but the parameter dialog's ``Add Parameter`` picker never
+writers render it, but the parameter dialog's ``Add parameter`` picker never
 offers it. A value already stored for it still shows as a row, so it can be
 inspected and removed.
 
@@ -209,7 +209,7 @@ run ``bash -n`` over every script MuFinder can render.
 Each cluster chooses where the loop runs. The choice is offered beside the
 generation target in ``Setup > CASTEP`` (shown once a cluster is selected, and
 remembered for that cluster) and as ``Generate keywords using`` in
-``Setup > HPC Clusters``; both edit the same per-cluster setting:
+``Setup > HPC clusters``; both edit the same per-cluster setting:
 
 - **Scheduler job** (the default, listed as ``Scheduler job (recommended)``)
   uploads one shell script, submits it, and reads back the dump it wrote. It is the safe choice where running CASTEP on a
@@ -289,7 +289,7 @@ partition or a memory request.
 - On the login node the template's setup commands are run as well, and the
   launcher is not used.
 
-The ``Keyword shell init (optional)`` setting in ``Setup > HPC Clusters`` is
+The ``Keyword shell init (optional)`` setting in ``Setup > HPC clusters`` is
 therefore rarely needed: it adds commands to those read
 from the template, and replaces the inferred setup on the login node. A cluster
 with no usable template (the file is missing, or no run line was found) gets a
@@ -372,7 +372,7 @@ Running without a catalog is allowed, never blocked, but it is made visible by
   ``⚠ CASTEP keywords: limited built-in set``. Clicking it opens CASTEP setup.
   It also flags a configured catalog that was skipped.
 - At startup, with no catalog, a prompt explains what is missing and offers
-  ``Open CASTEP Setup…``. Ticking ``Don't show this again`` dismisses it
+  ``Open CASTEP setup…``. Ticking ``Don't show this again`` dismisses it
   permanently.
 - Before a local or cluster submission, with no catalog, a warning offers to
   open CASTEP setup, submit anyway, or cancel. Choosing to submit anyway

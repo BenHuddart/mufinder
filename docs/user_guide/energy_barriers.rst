@@ -51,13 +51,13 @@ Running the workflow
 2. **Cap the path length (optional).** Set ``Max length`` to limit the hop
    length for this generation pass, in Å. Leave it blank, shown as ``Auto``, to
    use MuFinder's automatic cutoff.
-3. **Generate the paths.** Click ``Generate Paths`` to enumerate
+3. **Generate the paths.** Click ``Generate paths`` to enumerate
    symmetry-distinct muon paths for that ordered pair only, including
    symmetry-equivalent hops of the same relaxed site when the same endpoint is
    selected twice. Each path becomes a row of the ``Paths`` table.
 4. **Look at a hop (optional).** Select a row: ``Selected path`` below the table
    shows the hop.
-5. **Remove paths you do not need.** Use ``Remove Selected``, the row menu's
+5. **Remove paths you do not need.** Use ``Remove selected``, the row menu's
    ``Remove`` entry, or the ``Delete`` / ``Backspace`` shortcuts. Removing a
    path removes its NEB job from the project, and the confirmation says when a
    job is still queued or running and will be cancelled; such a job stays on
@@ -82,8 +82,8 @@ Running the workflow
    place of the first path removed.
 6. **Configure the NEB jobs.** Select the paths and click ``Configure…`` (see
    `Configuration UI`_).
-7. **Run them.** Click ``Run All Locally`` or ``Run All on Cluster``; the
-   buttons read ``Run Selected ...`` when rows are selected. MuFinder builds
+7. **Run them.** Click ``Run all locally`` or ``Run all on cluster``; the
+   buttons read ``Run selected ...`` when rows are selected. MuFinder builds
    and submits the NEB jobs (see :doc:`/getting_started/running_jobs`).
 8. **Read the results.** When a job completes, its barriers fill its row, and
    selecting the row shows its band (see `Outputs and interpretation`_).
@@ -104,7 +104,7 @@ The Energy Barriers page
 The whole workflow is on one page, from top to bottom:
 
 ``Endpoints``
-  The initial and final relaxed sites, ``Max length`` and ``Generate Paths``.
+  The initial and final relaxed sites, ``Max length`` and ``Generate paths``.
 
 ``Paths``
   One row per hop, with its status and, once it has run, its barriers. The table
@@ -185,7 +185,7 @@ the relaxed site only by such an operation stops with a message saying so.
 Without spins, or with non-collinear moments, paths use the crystal
 symmetry.
 
-Below ``Generate Paths`` the page states which symmetry the paths from the
+Below ``Generate paths`` the page states which symmetry the paths from the
 selected initial endpoint use: "Paths use the crystal symmetry." or "Paths
 use the magnetic order's symmetry, which is lower than the crystal symmetry."
 
@@ -212,8 +212,8 @@ The ``Paths`` table has these columns:
 - ``Forward``, ``Reverse`` and ``ΔE``, see `Outputs and interpretation`_. They
   read ``–`` until the band has finished.
 
-Right-clicking selected rows offers the shared row actions (``Run Local``, ``Run on
-Cluster``, ``Cancel``, ``Inspect Failure``, ``Configure…``, ``Remove``) and ``Open Containing Folder`` for a row with a job, which holds the
+Right-clicking selected rows offers the shared row actions (``Run local``, ``Run on
+cluster``, ``Cancel``, ``Inspect failure``, ``Configure…``, ``Remove``) and ``Open containing folder`` for a row with a job, which holds the
 CASTEP files; the ``.ts`` trajectory path is the tooltip of a finished row.
 
 Generated path rows remain in the table after the endpoint selectors change, so
@@ -269,7 +269,7 @@ The exchange-correlation functional and the spin treatment follow, and then the
 rows the workflow locks: ``TS Search Method`` (``NEB``) and ``Climbing image``
 (``TRUE``), with ``TASK`` above the table.
 
-The other NEB controls are behind the searchable ``Add Parameter`` flow, as is
+The other NEB controls are behind the searchable ``Add parameter`` flow, as is
 the rest of the CASTEP surface: ``Spring constant (eV/Å²)``, ``Tangent``,
 ``NEB method``, ``Max iterations`` and ``Normed``. CASTEP uses its own default
 for any of them that is not added, and a value set on a path stays in that
@@ -406,11 +406,11 @@ Bohr and Hartree/Bohr); the parser converts every image to eV, Å and eV/Å on r
 so the viewer shows each image's cell and atoms at the same scale as every other
 structure in the project.
 
-``Pop Out Viewer`` moves the structure viewer into its own resizable window while it
+``Pop out viewer`` moves the structure viewer into its own resizable window while it
 stays linked to the page, which is useful for larger supercells on small screens.
 The window floats above the main window and, for a band, carries its own image
 stepper, so the band can be scrubbed either from the page or from the popped-out viewer without hiding
-it. Closing the window (or clicking ``Restore Viewer``) docks it back.
+it. Closing the window (or clicking ``Restore viewer``) docks it back.
 
 Because the workflow is anchored to a user-selected ordered endpoint pair, the
 reported barrier is a barrier for that specific hop definition. It should not be
@@ -427,7 +427,7 @@ Each completed NEB job adds an ``Energy barrier calculated`` entry to the
 Exporting the profile
 ---------------------
 
-``Export profile…``, beside ``Pop Out Viewer`` in the heading of ``Selected path``,
+``Export profile…``, beside ``Pop out viewer`` in the heading of ``Selected path``,
 saves the reaction profile of the band shown as whitespace-separated ``.dat`` text or
 as ``.csv``. It is available only while a finished band is shown. The suggested file
 name comes from the hop (``8g_site_1_16m_site_2_profile.dat``). The file has one row

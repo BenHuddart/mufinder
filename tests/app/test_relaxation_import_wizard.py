@@ -277,12 +277,12 @@ class TestWording:
     def test_the_dialog_names_runs_by_path_under_the_folder(self, qapp, tmp_path: Path) -> None:
         dialog = RelaxationImportDialog(_scan(build_folder(tmp_path, sites=(1,))))
 
-        assert dialog.windowTitle() == "Import CASTEP Relaxations"
+        assert dialog.windowTitle() == "Import CASTEP relaxations"
         assert dialog._table.horizontalHeaderItem(dialog._RUN_COLUMN).text() == "Run"
         assert dialog._table.item(0, dialog._RUN_COLUMN).text() == "results/Host_1"
 
     def test_the_file_menu_offers_the_import(self, window: MainWindow) -> None:
-        assert shown_text(window._import_relaxations_action.text()) == "Import CASTEP Relaxations…"
+        assert shown_text(window._import_relaxations_action.text()) == "Import CASTEP relaxations…"
 
     def test_a_folder_with_no_castep_output_says_so(
         self,

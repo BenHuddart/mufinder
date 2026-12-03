@@ -68,8 +68,8 @@ def _show_tab(dialog: QuantumPhononAnalysisDialog, title: str) -> QTabWidget:
 
 
 def _show_every_tab(dialog: QuantumPhononAnalysisDialog) -> None:
-    _show_tab(dialog, "Muon Coupling")
-    _show_tab(dialog, "Phonon Modes")
+    _show_tab(dialog, "Muon coupling")
+    _show_tab(dialog, "Phonon modes")
 
 
 def test_the_analysis_window_has_the_phonon_modes_and_muon_coupling_tabs(
@@ -79,8 +79,8 @@ def test_the_analysis_window_has_the_phonon_modes_and_muon_coupling_tabs(
     tabs = dialog.findChild(QTabWidget, "quantumAnalysisTabs")
 
     assert [tabs.tabText(index) for index in range(tabs.count())] == [
-        "Phonon Modes",
-        "Muon Coupling",
+        "Phonon modes",
+        "Muon coupling",
     ]
 
     dialog.close()
@@ -106,14 +106,14 @@ def test_opening_the_analysis_window_builds_only_the_shown_tab(
     assert pair_matrices == []
     assert tabs.widget(1).findChildren(QWidget) == []
 
-    _show_tab(dialog, "Muon Coupling")
+    _show_tab(dialog, "Muon coupling")
     assert len(pair_matrices) == 1
     assert dialog._neighbour_table.rowCount() == 1
 
     # Coming back to a tab shows what was built; nothing is built twice.
     neighbour_table = dialog._neighbour_table
-    _show_tab(dialog, "Phonon Modes")
-    _show_tab(dialog, "Muon Coupling")
+    _show_tab(dialog, "Phonon modes")
+    _show_tab(dialog, "Muon coupling")
     assert dialog._neighbour_table is neighbour_table
     assert len(pair_matrices) == 1
 
@@ -129,17 +129,17 @@ def test_a_tab_that_fails_to_compute_says_so_and_leaves_the_window_working(
     monkeypatch.setattr(quantum_analysis_dialog_module, "covariance_matrix", failing_covariance)
     dialog = _open_dialog(tmp_path)
 
-    tabs = _show_tab(dialog, "Muon Coupling")
+    tabs = _show_tab(dialog, "Muon coupling")
 
     page = tabs.widget(1)
     messages = [label.text() for label in page.findChildren(QLabel)]
     assert messages == ["Could not compute this tab: the pair has no covariance"]
     # The Phonon Modes tab still follows its table after the failure.
-    _show_tab(dialog, "Phonon Modes")
+    _show_tab(dialog, "Phonon modes")
     dialog._phonon_mode_table.selectRow(0)
     assert dialog._selected_phonon_mode_row() == 0
     assert dialog._current_phonon_mode_row == 0
-    _show_tab(dialog, "Muon Coupling")
+    _show_tab(dialog, "Muon coupling")
     assert [label.text() for label in page.findChildren(QLabel)] == messages
 
     dialog.close()
@@ -208,7 +208,7 @@ def _open_alpha_n2_coupling() -> QuantumPhononAnalysisDialog:
     dialog = QuantumPhononAnalysisDialog(
         phonon_path=str(ALPHA_N2_PHONON), site_label="alpha-N2 site"
     )
-    _show_tab(dialog, "Muon Coupling")
+    _show_tab(dialog, "Muon coupling")
     return dialog
 
 
@@ -340,7 +340,7 @@ def test_changing_atoms_shown_lengthens_the_list_and_keeps_the_selection(qapp) -
 
 def _open_shown_coupling(phonon_path: Path) -> QuantumPhononAnalysisDialog:
     dialog = QuantumPhononAnalysisDialog(phonon_path=str(phonon_path), site_label="site")
-    _show_tab(dialog, "Muon Coupling")
+    _show_tab(dialog, "Muon coupling")
     dialog.resize(1180, 560)
     dialog.show()
     QApplication.processEvents()
@@ -541,7 +541,7 @@ def test_changing_atoms_shown_keeps_the_sort(qapp) -> None:
 
 def test_a_cell_with_few_atoms_lists_them_all(qapp, tmp_path: Path) -> None:
     dialog = _open_dialog(tmp_path)
-    _show_tab(dialog, "Muon Coupling")
+    _show_tab(dialog, "Muon coupling")
 
     assert dialog._nearest_count_spin.value() == 1
     assert dialog._nearest_count_spin.maximum() == 1

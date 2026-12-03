@@ -223,7 +223,7 @@ def test_page_without_field_results_points_to_magnetic_fields(qapp, tmp_path) ->
     assert _table(page, "Field Results").rowCount() == 0
     assert _note(page, "No field results yet")
     assert _button(page, "Go to Magnetic Fields →").isVisibleTo(page)
-    assert not _button(page, "Add Simulation").isEnabled()
+    assert not _button(page, "Add simulation").isEnabled()
     _button(page, "Go to Magnetic Fields →").click()
     assert requested == [True]
     page.close()
@@ -303,7 +303,7 @@ def test_adding_a_simulation_stores_shows_and_plots_it(page, document) -> None:
     _edit(page, "Name").setText("ZF pair")
     _rate(page, "λz").setValue(0.1)
 
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     (record,) = polarisation_simulations(document)
     assert record.title == "ZF pair"
@@ -333,14 +333,14 @@ def test_adding_a_simulation_stores_shows_and_plots_it(page, document) -> None:
         series.total,
     ]
     assert spectrum_axis.lines
-    assert _button(page, "Recalculate").isEnabled() and _button(page, "Export Data…").isEnabled()
+    assert _button(page, "Recalculate").isEnabled() and _button(page, "Export data…").isEnabled()
 
 
 def test_a_failed_simulation_reports_why_and_stores_nothing(page, document) -> None:
     _choose(page, "Geometry", "longitudinal")
     _vector(page, "Add Applied Field (T)").set_value((0.0, 0.0, 0.0))
 
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     failure = _note(page, "Simulation failed:")
     assert failure is not None and "applied field" in failure
@@ -350,7 +350,7 @@ def test_a_failed_simulation_reports_why_and_stores_nothing(page, document) -> N
 def test_invalid_settings_are_reported_before_running(page, document) -> None:
     _vector(page, "Initial Polarisation").set_value((0.0, 0.0, 0.0))
 
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     assert _note(page, "Invalid settings:")
     assert polarisation_simulations(document) == []
@@ -358,12 +358,12 @@ def test_invalid_settings_are_reported_before_running(page, document) -> None:
 
 def test_selecting_a_simulation_loads_its_settings_and_sources(page) -> None:
     _edit(page, "Name").setText("first")
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
     first = page.selected_simulation_id()
     _set_checked(page, {"ws-lf"})
     _choose(page, "Geometry", "transverse")
     _edit(page, "Name").setText("second")
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     _select(page, "first")
 
@@ -375,7 +375,7 @@ def test_selecting_a_simulation_loads_its_settings_and_sources(page) -> None:
 
 def test_recalculate_replaces_the_selected_simulation(page, document) -> None:
     _choose(page, "Sample", True)
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
     simulation_id = page.selected_simulation_id()
 
     _rate(page, "Collision Rate ν").setValue(2.0)
@@ -389,7 +389,7 @@ def test_recalculate_replaces_the_selected_simulation(page, document) -> None:
 
 
 def test_recalculated_fields_mark_a_simulation_stale(page, document) -> None:
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, field_result((0.0, 0.0, 0.02)))
     page.refresh()
@@ -407,7 +407,7 @@ def test_a_simulation_whose_fields_were_removed_says_it_cannot_be_recalculated(
 ) -> None:
     _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, field_result((0.0, 0.0, 0.01)), version=None)
     page.refresh()
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     remove_magnetic_field_results(document, MAGNETIC_FIELD_PAGE_OWNER)
     page.refresh()
@@ -421,13 +421,13 @@ def test_a_simulation_whose_fields_were_removed_says_it_cannot_be_recalculated(
     target = tmp_path / "removed.dat"
     monkeypatch.setattr(module, "ask_save_path", lambda *_args, **_kwargs: target)
     monkeypatch.setattr(module, "report_export_saved", lambda *_args: None)
-    _button(page, "Export Data…").click()
+    _button(page, "Export data…").click()
     assert f"# Older method: {older}" in target.read_text(encoding="utf-8")
 
 
 def test_a_stale_note_names_recalculated_and_removed_fields_apart(page, document) -> None:
     _set_checked(page, {MAGNETIC_FIELD_PAGE_OWNER, "ws-uep"})
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, field_result((0.0, 0.0, 0.02)))
     remove_magnetic_field_results(document, "ws-uep")
@@ -449,7 +449,7 @@ def test_a_long_status_leaves_the_simulation_name_readable(page, document) -> No
         version=None,
     )
     page.refresh()
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
     _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, field_result((0.0, 0.0, 0.02)))
     page.refresh()
     table = _table(page, "Simulations")
@@ -470,7 +470,7 @@ def test_a_simulation_of_fields_from_an_older_method_says_so_until_they_are_upda
     older = "This simulation used fields of Magnetic Fields calculated with an older method."
     _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, field_result((0.0, 0.0, 0.01)), version=None)
     page.refresh()
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     assert _table(page, "Simulations").item(0, 4).text() == "Current, older method"
     assert (_note(page, older) or "").endswith(
@@ -480,7 +480,7 @@ def test_a_simulation_of_fields_from_an_older_method_says_so_until_they_are_upda
     target = tmp_path / "older.dat"
     monkeypatch.setattr(module, "ask_save_path", lambda *_args, **_kwargs: target)
     monkeypatch.setattr(module, "report_export_saved", lambda *_args: None)
-    _button(page, "Export Data…").click()
+    _button(page, "Export data…").click()
     assert f"# Older method: {older}" in target.read_text(encoding="utf-8")
 
     # The fields are recalculated: the traces are still old, so the page and export say so.
@@ -488,7 +488,7 @@ def test_a_simulation_of_fields_from_an_older_method_says_so_until_they_are_upda
     page.refresh()
     assert _table(page, "Simulations").item(0, 4).text() == "Stale, older method"
     assert (_note(page, older) or "").endswith("Recalculate it to update.")
-    _button(page, "Export Data…").click()
+    _button(page, "Export data…").click()
     assert f"# Older method: {older} Recalculate it to update." in target.read_text(
         encoding="utf-8"
     )
@@ -500,8 +500,8 @@ def test_a_simulation_of_fields_from_an_older_method_says_so_until_they_are_upda
 def test_remove_asks_first_and_binds_delete_and_backspace(
     page, document, monkeypatch, confirmed_destructive_actions
 ) -> None:
-    _button(page, "Add Simulation").click()
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
+    _button(page, "Add simulation").click()
     shortcuts = _table(page, "Simulations").findChildren(QShortcut)
     keys = {shortcut.key() for shortcut in shortcuts}
     assert keys == {
@@ -535,7 +535,7 @@ def test_form_state_round_trips_settings_sources_and_selection(page, document) -
     find_control(page, "Sphere points", QSpinBox).setValue(120)
     _edit(page, "Apodisation σ").setText("3")
     _edit(page, "Name").setText("LF powder")
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
     state = page.collect_state()
 
     restored = PolarisationWidget()
@@ -584,13 +584,13 @@ def test_export_writes_the_traces_and_spectrum(page, document, tmp_path, monkeyp
     _choose(page, "Sample", True)
     _rate(page, "Collision Rate ν").setValue(0.5)
     _edit(page, "Name").setText("ZF pair")
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
     target = tmp_path / "out.dat"
     monkeypatch.setattr(module, "ask_save_path", lambda *_args, **_kwargs: target)
     saved: list[Path] = []
     monkeypatch.setattr(module, "report_export_saved", lambda _parent, path: saved.append(path))
 
-    _button(page, "Export Data…").click()
+    _button(page, "Export data…").click()
 
     text = target.read_text(encoding="utf-8")
     assert saved == [target]
@@ -641,7 +641,7 @@ def test_export_writes_the_traces_and_spectrum(page, document, tmp_path, monkeyp
 
 
 def test_an_export_into_a_missing_folder_creates_it_and_saves(page, tmp_path, monkeypatch) -> None:
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
     target = tmp_path / "new" / "deeper" / "out.dat"
     monkeypatch.setattr(
         "mufinder.app.export_dialogs.QFileDialog.getSaveFileName",
@@ -654,7 +654,7 @@ def test_an_export_into_a_missing_folder_creates_it_and_saves(page, tmp_path, mo
             lambda _parent, title, text: shown.append((title, text)),
         )
 
-    _button(page, "Export Data…").click()
+    _button(page, "Export data…").click()
 
     assert shown == [("Export complete", f"Saved to:\n{target}")]
     assert target.read_text(encoding="utf-8").startswith("# MuFinder polarisation export")
@@ -665,7 +665,7 @@ def test_a_stale_source_names_no_jobs_in_the_export(page, document, tmp_path, mo
     document.ui_state["magnetic_field_form"] = {
         "selected_muon_site": {"properties": {"source_job_id": str(relaxation.id)}}
     }
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
     # Recalculated fields may be at another site, so the simulation no longer names its job.
     _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, field_result((0.0, 0.0, 0.02)))
     page.refresh()
@@ -673,7 +673,7 @@ def test_a_stale_source_names_no_jobs_in_the_export(page, document, tmp_path, mo
     monkeypatch.setattr(module, "ask_save_path", lambda *_args, **_kwargs: target)
     monkeypatch.setattr(module, "report_export_saved", lambda *_args: None)
 
-    _button(page, "Export Data…").click()
+    _button(page, "Export data…").click()
 
     assert "# Source jobs: none" in target.read_text(encoding="utf-8").splitlines()
 
@@ -689,7 +689,7 @@ def test_greyed_out_directions_do_not_block_a_field_geometry(page, document) -> 
     _vector(page, "Initial Polarisation").set_value((0.0, 0.0, 0.0))
     _choose(page, "Geometry", "longitudinal")
 
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     assert len(polarisation_simulations(document)) == 1
     _choose(page, "Geometry", "zero_field")
@@ -712,13 +712,13 @@ def test_an_invalid_box_keeps_the_last_valid_settings_in_the_form(page) -> None:
 def test_unnamed_simulations_take_the_first_unused_number(page, document) -> None:
     for _ in range(3):
         _edit(page, "Name").setText("")
-        _button(page, "Add Simulation").click()
+        _button(page, "Add simulation").click()
     first = next(r for r in polarisation_simulations(document) if r.title == "Simulation 1")
     _select(page, first.title)
     _button(page, "Delete…").click()
 
     _edit(page, "Name").setText("")
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     titles = sorted(record.title for record in polarisation_simulations(document))
     assert titles == ["Simulation 1", "Simulation 2", "Simulation 3"]
@@ -759,8 +759,8 @@ def _count_draws(page: PolarisationWidget, monkeypatch) -> list[bool]:
 
 
 def test_the_table_lists_simulations_without_decoding_their_traces(page, monkeypatch) -> None:
-    _button(page, "Add Simulation").click()
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
+    _button(page, "Add simulation").click()
     decoded = _count_decodes(monkeypatch)
 
     page.refresh()
@@ -772,7 +772,7 @@ def test_the_table_lists_simulations_without_decoding_their_traces(page, monkeyp
 def test_showing_the_page_twice_decodes_and_draws_the_record_once(
     qapp, page, document, monkeypatch
 ) -> None:
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
     state = page.collect_state()
     shown = PolarisationWidget()
     decoded = _count_decodes(monkeypatch)
@@ -794,7 +794,7 @@ def test_a_changed_record_or_theme_is_decoded_and_drawn_again(page, document, mo
     from mufinder.app import theme
 
     _choose(page, "Sample", True)
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
     decoded = _count_decodes(monkeypatch)
     drawn = _count_draws(page, monkeypatch)
 
@@ -820,7 +820,7 @@ def test_cancel_leaves_the_project_alone_while_the_worker_runs(page, document, m
         raise BlockingCallCancelled("cancelled")
 
     monkeypatch.setattr(module, "run_blocking_call", _cancelled)
-    _button(page, "Add Simulation").click()
+    _button(page, "Add simulation").click()
 
     assert _note(page, "Simulation cancelled.")
     assert document.results == before

@@ -34,7 +34,7 @@ The controls sit above the view:
   vector (their accessible names are ``Look Along a``, ``Look Along b`` and
   ``Look Along c``). In a non-orthogonal cell they follow the lattice vectors,
   not the Cartesian axes.
-- ``Reset View`` returns to the default oblique orientation and zoom.
+- ``Reset view`` returns to the default oblique orientation and zoom.
 
 A hint line under the controls lists the mouse actions:
 

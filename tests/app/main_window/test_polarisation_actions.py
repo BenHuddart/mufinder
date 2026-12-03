@@ -103,7 +103,7 @@ def test_a_simulation_is_saved_marks_the_stage_and_its_form_reloads(qapp, tmp_pa
     find_control(page, "Points", QSpinBox).setValue(201)
     find_control(page, "Name", QLineEdit).setText("ZF")
 
-    find_control(page, "Add Simulation", QPushButton).click()
+    find_control(page, "Add simulation", QPushButton).click()
 
     assert COMPLETION_CHECKS["polarisation"](document)
     reloaded = service.load_project(document.project_root)

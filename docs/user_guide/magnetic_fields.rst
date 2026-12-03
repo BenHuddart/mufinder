@@ -17,7 +17,7 @@ Before you start
   sites you choose from (see `Choose the muon site`_).
 - The calculations need the optional ``muesr`` and ``muLFC`` backends (see
   `Dependency handling`_).
-- ``Calculate Dipolar Field`` stays disabled until the magnetic structure has
+- ``Calculate dipolar field`` stays disabled until the magnetic structure has
   at least one enabled component and a muon site is chosen.
 
 Calculate a field
@@ -35,19 +35,19 @@ Calculate a field
 
 A typical pass through the page is:
 
-1. In the ``Magnetic Structure`` card, click ``Edit Magnetic Structure…`` to
-   open the ``Magnetic Structure Builder`` and define the magnetic model (see
+1. In the ``Magnetic Structure`` card, click ``Edit magnetic structure…`` to
+   open the ``Magnetic structure builder`` and define the magnetic model (see
    `Define the magnetic structure`_). Optionally enter a ``Hyperfine
    coupling`` in ``Å⁻³``, ``T/μB``, or ``MHz/μB`` for the contact term, or
    compute it on the :doc:`/user_guide/hyperfine_coupling` page and hand it
    over from there.
-2. In the ``Muon Site`` card, click ``Select Muon Site…`` (see `Choose the
+2. In the ``Muon Site`` card, click ``Select muon site…`` (see `Choose the
    muon site`_). Tick ``Include equivalent sites`` to calculate all
    symmetry-equivalent positions of that site.
 3. In the ``Calculation`` card, choose a ``Demagnetizing field`` shape (see
-   `Set the demagnetizing field`_) and review ``Calculation Settings…`` (see
+   `Set the demagnetizing field`_) and review ``Calculation settings…`` (see
    `Set the calculation parameters`_).
-4. Click ``Calculate Dipolar Field``. Results appear in the table below
+4. Click ``Calculate dipolar field``. Results appear in the table below
    (``Site``, ``Bx (T)``, ``By (T)``, ``Bz (T)``, ``|B| (T)``, ``Result``).
    While it runs, the status line names the number of sites, and a
    calculation that takes more than a moment shows a busy dialog whose
@@ -64,8 +64,8 @@ A typical pass through the page is:
      commensurate result lists <magnetic-fields-translations>`).
    - An incommensurate result row lists the mean and RMS magnitude of each
      field term over the sampled phases, with its convergence checks: select
-     the row to see them under the table. Click ``Open Distribution Plot`` to
-     view the field-magnitude histogram. ``Export Data…`` in that window
+     the row to see them under the table. Click ``Open distribution plot`` to
+     view the field-magnitude histogram. ``Export data…`` in that window
      saves it as a ``.dat`` or ``.txt`` file; a name typed without one of
      those extensions gets the extension of the chosen file type. The file
      is whitespace-separated columns under a header whose lines all start
@@ -84,7 +84,7 @@ A typical pass through the page is:
      root of the sample count) over the range of the samples, so a
      distribution of a single field value shows as a narrow spike. When
      those samples include a field that is not finite, the plot says
-     ``Distribution unavailable`` with the reason, and ``Export Data…`` is
+     ``Distribution unavailable`` with the reason, and ``Export data…`` is
      unavailable.
 
    .. figure:: ../_generated/screenshots/mnsi_distribution_breakdown.webp
@@ -98,14 +98,14 @@ A typical pass through the page is:
       site II. Every term averages to zero over the phase of the helix; the
       RMS column shows that the contact term is the largest.
 
-6. Optionally run ``Dipolar Tensor…`` or ``Nuclear Relaxation…`` from the
+6. Optionally run ``Dipolar tensor…`` or ``Nuclear relaxation…`` from the
    same ``Calculation`` card (see `Calculate a dipolar tensor`_ and `Calculate
    nuclear relaxation`_).
 7. To see the signal these fields give, click ``Polarisation →``. It opens the
    :doc:`polarisation` page with this page's field result ticked, to simulate
    the muon polarisation and its spectrum.
 
-``Calculate Dipolar Field`` sends the selected magnetic structure and muon site
+``Calculate dipolar field`` sends the selected magnetic structure and muon site
 to the magnetic-field calculation helpers. Commensurate magnetic structures,
 those whose wavevectors have a period of 12 or less and give at most 512 sets of
 phases, produce finite vector field results. Incommensurate structures, including a
@@ -123,7 +123,7 @@ Define the magnetic structure
 MuFinder stores a magnetic structure as a set of components, each a Fourier
 term with a propagation vector, that apply to chosen atoms (the formalism is on
 :doc:`/user_guide/magnetic_fields_theory`). You build the model in the
-``Magnetic Structure Builder``, then accept it with ``Use Structure``.
+``Magnetic structure builder``, then accept it with ``Use structure``.
 
 Until a model is accepted, the page starts from the host's own magnetic data:
 the spins and propagation vector set on :doc:`/user_guide/host_structure`,
@@ -196,7 +196,7 @@ Build components in the builder
    about q = (0.0147, 0.0147, 0.0147), previewed over ``2 x 2 x 2`` cells. Its
    checklist is complete, and the structure type is ``incommensurate``.
 
-The ``Magnetic Structure Builder`` owns the component table, atom selection, a
+The ``Magnetic structure builder`` owns the component table, atom selection, a
 checklist and the live structure viewer, whose control row holds the ``Preview
 cells`` boxes. The component table lists ``Enabled``, ``Component``, ``Type``,
 ``Apply to``, ``q`` and ``Moment`` for each component, top to bottom in the
@@ -207,7 +207,7 @@ q = 0 term shows the vector alone.
 
 To build a structure:
 
-1. Click ``Edit Magnetic Structure…`` on the page.
+1. Click ``Edit magnetic structure…`` on the page.
 2. Add components from the ``Add`` menu:
 
    - ``Single moment or modulation…`` creates a new propagation-vector component
@@ -243,7 +243,7 @@ To build a structure:
      ``(copy)`` label suffix; the copies are selected afterwards.
    - ``Remove`` deletes the selected components after a confirmation whose
      default answer keeps them; ``Delete`` and ``Backspace`` do the same.
-   - ``Move Up`` and ``Move Down`` move the selected components one row,
+   - ``Move up`` and ``Move down`` move the selected components one row,
      keeping their relative order and stopping at either end of the table.
      Order changes only how the builder lists components; the summed moments
      and fields do not depend on it.
@@ -262,10 +262,10 @@ To build a structure:
    - The ``Preview cells`` boxes ``a``, ``b`` and ``c`` in the viewer's control
      row evaluate the magnetic moments outside the unit cell so longer-wavelength propagation vectors can be
      inspected. Pressing ``Enter`` in a repeat box applies the value and keeps
-     the builder open; Enter never presses ``Use Structure``.
+     the builder open; Enter never presses ``Use structure``.
 
 5. Work through the checklist (see `Follow the builder checklist`_), then click
-   ``Use Structure``.
+   ``Use structure``.
 
 Follow the builder checklist
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -376,7 +376,7 @@ vector, when:
 - another row already holds the same vector.
 
 An unused row accepts any vector. The edited basis is saved with the model when
-the builder's ``Use Structure`` button is pressed.
+the builder's ``Use structure`` button is pressed.
 
 .. _magnetic-fields-per-atom-phases:
 
@@ -390,11 +390,11 @@ position, so a sublattice phase needs one component rather than one per atom.
 Half a turn reverses an atom's moment in a q = 0 component.
 
 The ``Per-atom phases`` row of the add-component dialog shows the phases set on
-the atoms the component applies to, or ``None``. ``Per-Atom Phases…`` opens a
+the atoms the component applies to, or ``None``. ``Per-atom phases…`` opens a
 table of those atoms: number, species, fractional position and an editable
 ``Extra phase (turns)`` cell, blank for 0. A phase must lie between -10 and 10
 turns; any other entry is refused with a warning that names the atom when
-``OK`` is clicked. ``Clear Phases`` blanks every cell after a confirmation.
+``OK`` is clicked. ``Clear phases`` blanks every cell after a confirmation.
 ``Cancel`` leaves the phases as they were.
 
 The table lists only the atoms the current ``Apply Component To`` choice
@@ -413,7 +413,7 @@ Use the preset helper
 ~~~~~~~~~~~~~~~~~~~~~
 
 ``Helix, cycloid or SDW from a preset…`` in the ``Add`` menu opens the ``Add
-Magnetic Preset`` dialog, which builds one
+magnetic preset`` dialog, which builds one
 ordinary component from crystal-axis choices; the component can be edited like
 any other afterwards. In the dialog, set:
 
@@ -466,7 +466,7 @@ Add a multi-q texture
 ~~~~~~~~~~~~~~~~~~~~~
 
 To add a skyrmion lattice or another multi-q texture, choose ``Multi-q
-texture…`` in the builder's ``Add`` menu. The ``Add Magnetic Texture`` dialog starts from an abstract spin
+texture…`` in the builder's ``Add`` menu. The ``Add magnetic texture`` dialog starts from an abstract spin
 texture before applying it to selected atoms:
 
 1. Enter a ``Label`` and the ``Amplitude`` in the ``Texture`` group.
@@ -474,7 +474,7 @@ texture before applying it to selected atoms:
    ``Custom Fourier texture``), set the ``Propagation Basis`` and, for a
    skyrmion, the ``Skyrmion Parameters`` (for example Bloch or Neel). A custom
    texture takes its terms from the ``Custom Fourier Terms`` table, where
-   ``Add Fourier Term`` adds a row.
+   ``Add Fourier term`` adds a row.
 3. Optionally normalise and prune the texture (see `Normalise a texture`_).
 4. Choose what the texture applies to in ``Apply Texture To`` (``All atoms``,
    ``Element``, ``Equivalent site`` or ``Current selection``). An equivalent
@@ -619,8 +619,8 @@ Choose the muon site
 --------------------
 
 The ``Muon Site`` card shows a compact summary of the selected muon site. To
-choose or edit it, click ``Select Muon Site…``, pick a ``Source`` in the
-``Select Muon Site`` dialog and choose a row in the ``Site`` table (columns
+choose or edit it, click ``Select muon site…``, pick a ``Source`` in the
+``Select muon site`` dialog and choose a row in the ``Site`` table (columns
 ``Site``, ``Source``, ``Cluster``, ``fx``, ``fy``, ``fz``), then click ``OK``.
 The selected site is normalized into one internal option containing a label,
 source, fractional coordinate, optional Cartesian coordinate, and optional
@@ -655,7 +655,7 @@ distorted-structure reference. The available sources are:
          clusters of CoF2, the 4c positive-muon cluster selected and the
          displacement correction ticked.
 
-   Pinned CoF₂ sites in ``Select Muon Site``, with the distortion correction
+   Pinned CoF₂ sites in ``Select muon site``, with the distortion correction
    available for the selected representative.
 
 For a host with no relaxation or UEP results, as in a literature example,
@@ -683,8 +683,8 @@ finite and the table stays empty.
 Until a site is chosen, the page uses the lowest-energy pinned site (positive
 muon first), else the first structural-relaxation cluster, else the first UEP
 cluster. A project with none of these has no site: the ``Muon Site`` card
-reads ``Choose a muon site.``, and ``Calculate Dipolar Field``,
-``Dipolar Tensor…`` and ``Nuclear Relaxation…`` stay disabled, their
+reads ``Choose a muon site.``, and ``Calculate dipolar field``,
+``Dipolar tensor…`` and ``Nuclear relaxation…`` stay disabled, their
 tooltips saying a site is needed. With no site chosen, the dialog
 opens on ``Structural relaxation clustering`` when that source lists a site
 (a pinned site, or any cluster with ``Show every relaxed site`` ticked), and on
@@ -702,7 +702,7 @@ summary on the page repeats it. Fields computed at a UEP site are marked as
 estimates wherever they are shown: the ``Result`` column reads, for example,
 ``field, unrelaxed estimate``, the results status line says the site is
 unrelaxed, the distribution plot title ends in ``(unrelaxed estimate)``, its
-``Export Data…`` file carries an ``# Estimate:`` header line, and the
+``Export data…`` file carries an ``# Estimate:`` header line, and the
 project survey's local-field markers read ``≈`` before the magnitude.
 Dipolar tensors and nuclear relaxation computed at a UEP site are marked the
 same way in their dialogs: the results show a note that they were computed at
@@ -720,9 +720,9 @@ structure. When that structure is available, the dialog enables the ``Correct
 the dipolar field for muon-induced displacements`` option; it is disabled and
 cleared for every other site. The choice is stored with the selected site, the
 site summary on the page notes it, and saved workspaces restore it. When it is
-ticked, ``Calculate Dipolar Field`` applies the correction described in
+ticked, ``Calculate dipolar field`` applies the correction described in
 :ref:`Apply muon-induced distortion corrections
-<magnetic-fields-distortion-corrections>`. The ``Nuclear Relaxation…`` dialog
+<magnetic-fields-distortion-corrections>`. The ``Nuclear relaxation…`` dialog
 has its own distortion option for the same relaxed structure (see `Calculate
 nuclear relaxation`_).
 
@@ -731,8 +731,8 @@ nuclear relaxation`_).
 Set the calculation parameters
 ------------------------------
 
-Click ``Calculation Settings…`` in the ``Calculation`` card to open the
-``Calculation Settings`` dialog. Under ``Numerical Parameters`` it sets:
+Click ``Calculation settings…`` in the ``Calculation`` card to open the
+``Calculation settings`` dialog. Under ``Numerical Parameters`` it sets:
 
 - ``Cells along`` ``a``, ``b``, and ``c``: the number of unit-cell repeats
   included in the ``muesr`` lattice summation, defaulting to
@@ -793,7 +793,7 @@ coupling and shell it used.
    Its contact shell is the three Mn that tie nearest the muon; the default of
    2 neighbours would split them, and the dialog would warn under the values.
 
-With the option on and an approximant found, ``Calculate Dipolar Field`` lists
+With the option on and an approximant found, ``Calculate dipolar field`` lists
 the finite fields of the approximant, one row per translation of its magnetic
 supercell with a distinct phase and labelled with that translation, each with
 the full term breakdown of a commensurate result.
@@ -831,7 +831,7 @@ Take whole sets of equidistant ions. When the shell's last places split ions
 that tie within 10\ :sup:`-3` Å of each other and whose moments are not all equal, the
 lattice sum keeps an arbitrary subset of them, which changes with ``Cells
 along``, and the contact field changes with it. MuFinder warns of such a shell
-in ``Calculation Settings`` and, after a calculation, under the term breakdown
+in ``Calculation settings`` and, after a calculation, under the term breakdown
 of each result row it affects, for example::
 
    Contact shell: Contact neighbours (nnn) = 2 keeps 2 of the 4 magnetic ions
@@ -868,9 +868,9 @@ configured through the ``Advanced…`` button, for shape-specific tensors:
    ``c`` axis as the plate normal.
 
 ``Advanced shape``
-   ``Advanced…`` opens the ``Advanced Demagnetizing Field`` window. Choose a
+   ``Advanced…`` opens the ``Advanced demagnetizing field`` window. Choose a
    ``Shape`` and its ``Parameters``, set the ``Orientation`` (see
-   `Orient the sample`_), then click ``Use Shape``. The advanced shapes are
+   `Orient the sample`_), then click ``Use shape``. The advanced shapes are
    ellipsoids (``Semi-axis a``, ``Semi-axis b``, ``Semi-axis c``), finite
    rectangular prisms (``Length a``, ``Length b``, ``Length c``) and a
    ``Plate from photo``, a plate whose outline is traced from a photograph
@@ -917,10 +917,10 @@ Real crystals are rarely ellipsoids or prisms. A plate-like crystal is often
 photographed, and its size and thickness measured, so MuFinder can take its
 outline from the photo:
 
-1. In the ``Advanced Demagnetizing Field`` window, choose ``Plate from photo``
+1. In the ``Advanced demagnetizing field`` window, choose ``Plate from photo``
    as the ``Shape`` and click ``From photo…``. The button reads ``Edit
    outline…`` once the plate has an outline.
-2. In the ``Plate from Photo`` window, click ``Choose…`` and pick a photo of
+2. In the ``Plate from photo`` window, click ``Choose…`` and pick a photo of
    the sample taken along its normal, on a plain background. PNG, JPEG, TIFF
    and BMP files are read; a photo larger than 1024 pixels is scaled down
    first.
@@ -939,14 +939,14 @@ outline from the photo:
    so again after the width changes.
    The line under the fields warns when the outline is fewer than 8 voxels
    across, and says when the plate cannot be calculated, in which case ``Use
-   Outline`` stays disabled (see `How the Fourier method works`_).
-6. Click ``Use Outline``, then ``Use Shape``.
+   outline`` stays disabled (see `How the Fourier method works`_).
+6. Click ``Use outline``, then ``Use shape``.
 
 The photo's ``x`` axis is the sample ``a`` axis, its ``y`` axis, up the photo,
 the ``b`` axis, and the plate normal the ``c`` axis, so ``Orientation`` places
 the plate in the crystal as for any shape: set ``Normal (h k l)`` to the face
 of the plate. An outline that is empty or covers the whole photo is reported
-under the fields, and ``Use Outline`` stays disabled until the threshold or
+under the fields, and ``Use outline`` stays disabled until the threshold or
 ``Invert`` finds the sample.
 
 .. figure:: ../_generated/screenshots/fe_plate_photo_outline.webp
@@ -983,7 +983,7 @@ Orient the sample
 A real crystal is cut or grown with a face on some :math:`(hkl)` plane and an
 edge along some :math:`[uvw]` direction, so the principal axes of its shape are
 not, in general, the Cartesian axes of the host lattice. The ``Orientation``
-group of the ``Advanced Demagnetizing Field`` window sets them:
+group of the ``Advanced demagnetizing field`` window sets them:
 
 ``Aligned with crystal axes``
    The sample axes ``a``, ``b`` and ``c`` lie along Cartesian ``x``, ``y``
@@ -1008,7 +1008,7 @@ When ``[u v w]`` is not perpendicular to the normal, MuFinder keeps the normal
 exactly and uses the component of ``[u v w]`` in the plane as the ``a`` axis;
 the hint under the fields reports the angle between the two directions. A
 direction parallel to the normal, a zero index triplet or a blank index is
-reported there instead, and ``Use Shape`` stays disabled until it is fixed.
+reported there instead, and ``Use shape`` stays disabled until it is fixed.
 Orienting by crystal directions needs a host structure. Without one the
 ``Orientation`` group cannot be changed: a new sample stays aligned, and a sample
 already oriented by crystal directions keeps them.
@@ -1309,9 +1309,9 @@ correct for it:
 1. Choose a site from ``Structural relaxation clustering`` whose representative
    relaxed structure is available (see `Correct for the relaxed structure`_).
 2. Tick ``Correct the local field for muon-induced displacements`` in the
-   ``Select Muon Site`` dialog.
+   ``Select muon site`` dialog.
 3. Optionally tick ``Include equivalent sites`` on the page.
-4. Click ``Calculate Dipolar Field``. Corrected rows read ``field
+4. Click ``Calculate dipolar field``. Corrected rows read ``field
    (distortion-corrected)`` in the ``Result`` column, and the vector total
    includes the correction. The ``Distortion correction`` term appears in the
    breakdown beside the other field terms.
@@ -1418,7 +1418,7 @@ receive different corrections.
 Calculate a dipolar tensor
 --------------------------
 
-The ``Dipolar Tensor…`` action opens a compact tensor workflow without adding
+The ``Dipolar tensor…`` action opens a compact tensor workflow without adding
 more controls to the main Magnetic Fields tab. A dipolar tensor calculation
 requires a muon position and a set of magnetic-ion positions; it does not require
 a particular magnetic structure or moment direction. MuFinder therefore reuses
@@ -1426,7 +1426,7 @@ the selected muon site from the Magnetic Fields page and lets you choose which
 host atoms should be treated as magnetic ions.
 
 1. Select a muon site on the page (see `Choose the muon site`_).
-2. Click ``Dipolar Tensor…``.
+2. Click ``Dipolar tensor…``.
 3. In the ``Magnetic Ions`` group choose the magnetic ions: ``Atoms with
    assigned moments``, ``All atoms``, ``Element``, ``Equivalent site`` or
    ``Atom indices`` (counted from 1 in the host's atom order, like the
@@ -1471,7 +1471,7 @@ sharing the same host structure and muon-site selection.
 Calculate nuclear relaxation
 ----------------------------
 
-The ``Nuclear Relaxation…`` action estimates static nuclear dipolar
+The ``Nuclear relaxation…`` action estimates static nuclear dipolar
 linewidths for the selected muon site. It is available whenever a host
 structure and muon site are selected, and does not require an electronic
 magnetic model. MuFinder sums the second moment of the nuclear dipolar field
@@ -1479,7 +1479,7 @@ at the muon (J. H. Van Vleck, Phys. Rev. **74**, 1168 (1948), DOI:
 ``10.1103/PhysRev.74.1168``) over the natural-abundance isotopes of each
 element, from bundled isotope data.
 
-1. Select a muon site on the page, then click ``Nuclear Relaxation…``.
+1. Select a muon site on the page, then click ``Nuclear relaxation…``.
 2. In the ``Mode`` group choose the ``Field regime`` (``Zero field`` or
    ``Transverse field``) and the ``Sample`` (``Polycrystal`` or ``Single
    crystal``). The four supported modes are zero-field single crystal,
@@ -1599,7 +1599,7 @@ To keep a magnetic structure and its settings for later:
 2. Find the workspace in the project navigator, listed under ``Magnetic Fields``.
 3. To rename it, edit its page title.
 4. To delete it, use the delete button on its own page, or right-click its
-   navigator row and choose ``Delete Workspace…``.
+   navigator row and choose ``Delete workspace…``.
 
 The latest field, dipolar-tensor and nuclear-relaxation results of the Magnetic
 Fields page and of each saved workspace are saved with the project and restored
@@ -1629,8 +1629,8 @@ A correction to a calculation can change what the same inputs give, so every
 result records the version of the method that calculated it. A stored result
 from an older version, or with no version recorded, shows one line: ``Calculated
 with an older method. Calculate to update.`` The line appears beside the results
-status on the Magnetic Fields page and in the results of the ``Dipolar Tensor``
-and ``Nuclear Relaxation`` dialogs.
+status on the Magnetic Fields page and in the results of the ``Dipolar tensor``
+and ``Nuclear relaxation`` dialogs.
 
 The line means the numbers shown may differ from what the same inputs give now.
 A correction marks only the results it touches. The tensor of a ``Plate from
@@ -1672,7 +1672,7 @@ The calculation's ``Calculate`` button replaces them with new numbers and clears
 the line. Each of the three results has its own line and its own ``Calculate``.
 
 The mark follows older field values wherever they go. The distribution plot
-title ends in ``(older method)``, its ``Export Data…`` file carries an ``# Older
+title ends in ``(older method)``, its ``Export data…`` file carries an ``# Older
 method:`` header line, and the project survey's local-field marker ends in
 ``(older)``, for example ``≈1.06 T (older)``. A simulation that used older fields
 says so on the Polarisation page and in its export until it is run again, even

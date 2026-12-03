@@ -388,12 +388,12 @@ def unretrieved_output_note(
     if (len(jobs) if prompt_job_count is None else prompt_job_count) == 1:
         return (
             f"Its output may still be on {where} and has not been retrieved. {action} "
-            "does not retrieve it; use Check now or Refresh Queue first to keep the result."
+            "does not retrieve it; use Check now or Refresh queue first to keep the result."
         )
     count = len(unretrieved)
     return (
         f"The output of {count} of these jobs may still be on {where} and has not been "
-        f"retrieved. {action} does not retrieve it; use Check now or Refresh Queue first "
+        f"retrieved. {action} does not retrieve it; use Check now or Refresh queue first "
         "to keep "
         f"the {'result' if count == 1 else 'results'}."
     )

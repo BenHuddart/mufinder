@@ -51,7 +51,7 @@ Using the importer
 1. **Load the host.** Open the project and make sure it has an active host
    structure that matches the calculations (see
    :doc:`/user_guide/host_structure`).
-2. **Choose the folder.** Choose ``File > Import CASTEP Relaxations…`` and, in
+2. **Choose the folder.** Choose ``File > Import CASTEP relaxations…`` and, in
    the folder dialog ``Select a folder containing CASTEP relaxations``, select
    the folder. MuFinder scans it on a background thread and reports progress in
    the status bar. The scan belongs to the project and host it started with: if
@@ -62,7 +62,7 @@ Using the importer
    file, and imports nothing; while it stops, a
    ``Stopping the folder scan…`` dialog shows. If you cancel the close instead,
    the scan carries on and its review opens once it ends.
-3. **Review the runs.** In the ``Import CASTEP Relaxations`` dialog (see `The
+3. **Review the runs.** In the ``Import CASTEP relaxations`` dialog (see `The
    import dialog`_), check which runs are ticked. ``Select converged`` and
    ``Select none`` adjust the ticks.
 4. **Import.** Click the import button, which counts the ticked runs
@@ -196,8 +196,8 @@ one, so that initial-versus-relaxed comparisons stay truthful.
 Removing an import
 ------------------
 
-1. Choose ``File > Remove Imported Relaxations…``.
-2. In the ``Remove Imported Relaxations`` dialog, pick the ``Import batch`` to
+1. Choose ``File > Remove imported relaxations…``.
+2. In the ``Remove imported relaxations`` dialog, pick the ``Import batch`` to
    remove and click ``Remove…``. Each batch is named by its source folder and when
    it was imported, with the number of relaxations removing it would remove, or
    ``nothing to remove``.

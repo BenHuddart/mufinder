@@ -19,8 +19,10 @@ Capitalisation
 - A dialog title names what the dialog works on, not the page, so its words
   are lower case after the first: ``Configure relaxation parameters``,
   ``Inspect NEB parameters``, ``Configure quantum corrections parameters``.
-  ``K-point`` keeps its capital K in a title (``Configure K-point
-  parameters``); in running text it is ``k-point``.
+  ``K-point`` keeps its capital K in a title and in a button that shares a
+  dialog title's words (``Configure K-point parameters``, ``Examine K-point
+  convergence``); in running text and sentence-form buttons it is ``k-point``
+  (``Set as project default k-point grid``).
 
 Punctuation
 -----------
@@ -37,7 +39,7 @@ Punctuation
 - **Tooltips and message text** are full sentences that end in a period. A
   tooltip that only names a value (a column header, ``Relaxed site: Mu-3``)
   stays a label.
-- **Menu paths** are written ``Setup > CASTEP`` and ``Setup > HPC Clusters``,
+- **Menu paths** are written ``Setup > CASTEP`` and ``Setup > HPC clusters``,
   with ``>`` between the levels. A change from one value to another is written
   with ``→`` (``2 terms → 4 terms``), never ``->``.
 - **Names** of projects, structures, workspaces and other things the user
@@ -86,7 +88,7 @@ Menus
 -----
 
 - Every menu-bar title and every entry or submenu in its menus has a mnemonic,
-  the letter after ``&`` (``&File``, ``Re&move Imported Relaxations…``). The
+  the letter after ``&`` (``&File``, ``Re&move imported relaxations…``). The
   letter is unique among the menu-bar titles and within each menu; take the
   first letter unless another entry has it. ``E&xit`` on Windows keeps that
   platform's usual letter.
@@ -103,7 +105,7 @@ Units and terms
 - Units are ``Å``, ``Å⁻¹`` and ``eV``, with a space between the number and the
   unit (``0.05 Å⁻¹``, ``500 eV``).
 - Terms are spelled one way: ``k-point``, ``cutoff``, ``supercell`` and
-  ``cluster`` (the menu is ``Setup > HPC Clusters``).
+  ``cluster`` (the menu is ``Setup > HPC clusters``).
 
 What not to show
 ----------------
@@ -121,10 +123,12 @@ How it is checked
 on ``(s)`` after a word, on three dots and on ``->``. It also reads every
 literal dialog title under ``src/mufinder/app`` (window titles, message boxes,
 Qt's file, input and colour dialogs, and the app's helpers that pass a
-``title`` on to them) and fails on a word after the first that starts with a
-capital and a small letter, apart from proper nouns and the three page names
-above; title-case titles are pinned in ``PINNED_TITLE_CASE_DIALOG_TITLES``
-with the number of places each is set, and a count only falls.
+``title`` on to them) and every literal menu entry, button and tab label
+(menus, actions, push and tool buttons, confirmation buttons and tabs,
+including module-level and class-body constants passed to them) and fails on a
+word after the first that starts with a capital and a small letter, apart from
+proper nouns, page and panel names and menu paths. ``PINNED_TITLE_CASE_DIALOG_TITLES``
+is empty.
 ``tests/app/test_parameter_dialog_baseline.py`` checks the parameter dialogs'
 titles, which are put together from parts, with no page-name exception. The
 other rules are kept in review; :doc:`/quality_and_automation` lists the

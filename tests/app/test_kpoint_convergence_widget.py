@@ -825,8 +825,8 @@ def test_kpoint_widget_run_with_nothing_selected_runs_every_row(qapp) -> None:
     widget.submit_local_requested.connect(local.append)
     widget.submit_cluster_requested.connect(cluster.append)
 
-    assert widget._run_local_button.text() == "Run All Locally"
-    assert widget._run_cluster_button.text() == "Run All on Cluster"
+    assert widget._run_local_button.text() == "Run all locally"
+    assert widget._run_cluster_button.text() == "Run all on cluster"
     widget._run_local_selected()
     widget._run_cluster_selected()
 
@@ -834,8 +834,8 @@ def test_kpoint_widget_run_with_nothing_selected_runs_every_row(qapp) -> None:
     assert cluster == [[(2, 2, 2), (3, 3, 3)]]
 
     widget._table.selectRow(1)
-    assert widget._run_local_button.text() == "Run Selected Locally"
-    assert widget._run_cluster_button.text() == "Run Selected on Cluster"
+    assert widget._run_local_button.text() == "Run selected locally"
+    assert widget._run_cluster_button.text() == "Run selected on cluster"
     widget._run_local_selected()
     assert local[-1] == [(3, 3, 3)]
 
@@ -892,7 +892,7 @@ def test_kpoint_widget_ended_row_menu_runs_configures_and_removes_without_reset(
     menu = open_row_menu(widget._table, row=0)
 
     assert_offers_no_reset(menu)
-    trigger(menu, "Run Local")
+    trigger(menu, "Run local")
     trigger(menu, "Configure…")
     trigger(menu, "Remove")
     assert submitted == [[(2, 2, 2)]]

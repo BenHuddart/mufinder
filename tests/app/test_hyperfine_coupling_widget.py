@@ -140,7 +140,7 @@ def test_an_ended_row_menu_runs_and_configures_without_reset(qapp, monkeypatch, 
     assert_offers_no_reset(menu)
     # Rows come from completed relaxations, so there is no Remove.
     assert "Remove" not in menu.texts()
-    trigger(menu, "Run on Cluster")
+    trigger(menu, "Run on cluster")
     trigger(menu, "Configure…")
     assert submitted == [["a"]]
     assert configured == [["a"]]

@@ -1690,7 +1690,7 @@ def test_dismissing_a_job_with_unretrieved_output_says_so(main_window, tmp_path,
             "Dismiss job 'o0' from the dashboard?",
             "The job stays in the project. Show it again with Show dismissed.\n\n"
             "Its output may still be on SCARF and has not been retrieved. Dismissing "
-            "does not retrieve it; use Check now or Refresh Queue first to keep the result.",
+            "does not retrieve it; use Check now or Refresh queue first to keep the result.",
             "Dismiss job",
         )
     ]
@@ -1985,7 +1985,7 @@ def test_dashboard_check_now_that_cannot_connect_says_why_and_checks_nothing(
         (
             "Check now failed",
             "Some clusters could not be connected to:\n- SCARF: cluster is not configured. "
-            "Set it in Setup > HPC Clusters.",
+            "Set it in Setup > HPC clusters.",
         )
     ]
     assert infos == []

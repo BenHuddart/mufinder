@@ -1162,11 +1162,11 @@ class MainWindow(QMainWindow):
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
 
-        new_action = file_menu.addAction(icon("new_project"), "&New Project…")
+        new_action = file_menu.addAction(icon("new_project"), "&New project…")
         new_action.setShortcuts(QKeySequence.StandardKey.New)
         new_action.triggered.connect(self._new_project)
 
-        open_action = file_menu.addAction(icon("open_project"), "&Open Project…")
+        open_action = file_menu.addAction(icon("open_project"), "&Open project…")
         open_action.setShortcuts(QKeySequence.StandardKey.Open)
         open_action.triggered.connect(self._open_project)
 
@@ -1174,18 +1174,18 @@ class MainWindow(QMainWindow):
         self._recent_projects_menu.open_requested.connect(self._open_recent_project)
         file_menu.addMenu(self._recent_projects_menu)
 
-        self._save_project_action = file_menu.addAction(icon("save_project"), "&Save Project")
+        self._save_project_action = file_menu.addAction(icon("save_project"), "&Save project")
         self._save_project_action.setShortcuts(QKeySequence.StandardKey.Save)
         self._save_project_action.triggered.connect(self._save_project)
 
         file_menu.addSeparator()
 
-        self._import_relaxations_action = file_menu.addAction("&Import CASTEP Relaxations…")
+        self._import_relaxations_action = file_menu.addAction("&Import CASTEP relaxations…")
         self._import_relaxations_action.triggered.connect(
             self._imported_relaxations_controller.import_relaxations
         )
 
-        self._remove_imported_action = file_menu.addAction("Re&move Imported Relaxations…")
+        self._remove_imported_action = file_menu.addAction("Re&move imported relaxations…")
         self._remove_imported_action.triggered.connect(
             self._imported_relaxations_controller.remove_imported_relaxations
         )
@@ -1201,7 +1201,7 @@ class MainWindow(QMainWindow):
         setup_menu = self.menuBar().addMenu("&Setup")
         castep_action = setup_menu.addAction(icon("settings"), "&CASTEP…")
         castep_action.triggered.connect(self._open_castep_setup_dialog)
-        cluster_action = setup_menu.addAction(icon("cluster"), "&HPC Clusters…")
+        cluster_action = setup_menu.addAction(icon("cluster"), "&HPC clusters…")
         cluster_action.triggered.connect(lambda: self._open_cluster_setup_dialog())
 
         view_menu = self.menuBar().addMenu("&View")
@@ -1239,7 +1239,7 @@ class MainWindow(QMainWindow):
             system_action.setChecked(True)
 
         help_menu = self.menuBar().addMenu("&Help")
-        user_guide_action = help_menu.addAction("&User Guide")
+        user_guide_action = help_menu.addAction("&User guide")
         user_guide_action.triggered.connect(self._open_user_guide)
         about_action = help_menu.addAction(f"&About {PRODUCT_NAME}")
         about_action.triggered.connect(self._show_about_dialog)
@@ -2466,7 +2466,7 @@ class MainWindow(QMainWindow):
             return
 
         file_path, _selected_filter = self._file_dialogs.get_open_file_name(
-            title="Select Structure File",
+            title="Select structure file",
             file_filter="Structure Files (*.cif *.CIF *.mcif *.MCIF *.cell *.CELL);;All Files (*)",
             context="load_structure",
         )
@@ -2517,7 +2517,7 @@ class MainWindow(QMainWindow):
         label = muon_charge_state_label(charge_state)
         return (
             f"No {label} analysis is pinned yet. Use 'Go to Analysis' to cluster the "
-            f"relaxed {label} sites, then choose 'Pin to Summary' to bring the distinct "
+            f"relaxed {label} sites, then choose 'Pin to summary' to bring the distinct "
             "sites here."
         )
 
@@ -3687,7 +3687,7 @@ class MainWindow(QMainWindow):
         )
         title, accepted = QInputDialog.getText(
             self,
-            "Save Magnetic Field Workspace",
+            "Save magnetic field workspace",
             "Workspace name:",
             QLineEdit.EchoMode.Normal,
             default_title,

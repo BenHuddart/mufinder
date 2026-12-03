@@ -62,7 +62,7 @@ keeps the muon's periodic images 10 Å apart (see :doc:`/user_guide/supercells`)
    The saved ``CoF2 2x2x2`` supercell.
 
 The cutoff sweep runs from 300 to 800 eV and the k-point sweep over the grids
-``Generate From Spacing…`` gives for this cell down to 0.04 1/Å; the project
+``Generate from spacing…`` gives for this cell down to 0.04 1/Å; the project
 adopts 600 eV and a 4 × 4 × 6 grid (see
 :doc:`/user_guide/convergence_testing`). The sweep data on the overview are
 illustrative.
@@ -90,7 +90,7 @@ on every build; the Generation page does not expose the seed.
 
    The ten starts.
 
-``Create Jobs from Selected`` asks for the charge state of the relaxations;
+``Create jobs from selected`` asks for the charge state of the relaxations;
 ``Both charge states`` stages every start in both tabs, so each start is
 relaxed once as a positive muon and once as muonium.
 
@@ -170,7 +170,7 @@ The energies above the lowest site, 0.34 and 0.82 eV, are the MuFinder paper's.
 
    The positive-muon workspace, clustered.
 
-``Analyse Displacements`` shows the F–μ–F distortion directly: the two
+``Analyse displacements`` shows the F–μ–F distortion directly: the two
 fluorines 1.70 Å from the 4c site move in by half an ångström, the two Co
 2.35 Å away move out, and in the synthetic relaxation nothing further away
 moves.
@@ -320,7 +320,7 @@ zero-field polycrystal width is σ = 1.49 μs⁻¹ (see
 Hopping between 4c sites
 ------------------------
 
-``Generate Paths`` with the 4c site as both endpoints lists the
+``Generate paths`` with the 4c site as both endpoints lists the
 symmetry-distinct hops between neighbouring 4c sites (see
 :doc:`/user_guide/energy_barriers`). The NEB band of a hop, and how its barrier
 compares with the muon's zero-point energy, are followed through with real

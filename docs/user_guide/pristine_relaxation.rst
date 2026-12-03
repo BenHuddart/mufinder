@@ -27,29 +27,29 @@ Running the workflow
 --------------------
 
 1. **Open the page.** Select ``Pristine Relaxation`` in the navigator.
-2. **Add a row.** Click ``Add Job``. Each row is one relaxation job, labelled
+2. **Add a row.** Click ``Add job``. Each row is one relaxation job, labelled
    ``relax_1``, ``relax_2`` and so on.
 3. **Choose the cell.** In the row's ``Supercell`` drop-down, pick ``Unit
-   cell`` or a saved supercell, or choose ``Manage Supercells…`` to open the
+   cell`` or a saved supercell, or choose ``Manage supercells…`` to open the
    :doc:`/user_guide/supercells`.
 4. **Decide whether the cell may change.** The ``Fix cell`` checkbox is clear
    by default, so the lattice relaxes as well as the atoms. Tick it to relax the
    atomic positions in the starting cell, which a relaxation needs if it is to be
    the comparison host in :ref:`displacement-analysis`.
 5. **Check the parameters.** Click the row's ``Configure…`` button, or select
-   rows and click ``Configure Selected Parameters…``. The shared parameter
+   rows and click ``Configure selected parameters…``. The shared parameter
    dialog lists ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy
    Tolerance`` and ``K-Point MP Grid`` first.
 6. **Run the jobs.** Set the ``Job name prefix`` (``pristine_relax`` by
-   default) and click ``Run All Locally`` or ``Run All on Cluster``. With rows
-   selected the buttons read ``Run Selected Locally`` / ``Run Selected on
-   Cluster``. Follow the jobs in the ``Status`` column and in the job
+   default) and click ``Run all locally`` or ``Run all on cluster``. With rows
+   selected the buttons read ``Run selected locally`` / ``Run selected on
+   cluster``. Follow the jobs in the ``Status`` column and in the job
    dashboard (see :doc:`/getting_started/running_jobs`).
 7. **Read the relaxed lattice.** When a job completes, its ``a (Ang)``,
    ``b (Ang)`` and ``c (Ang)`` cells show each relaxed length and its change
    against the host, for example ``4.7091 (+0.30 %)``. A job whose CASTEP output
    reports incomplete geometry convergence is marked failed.
-8. **Compare with experiment.** Click ``Generate Comparison Table…`` (see
+8. **Compare with experiment.** Click ``Generate comparison table…`` (see
    `The comparison table`_), or use a completed fixed-cell relaxation as the
    comparison host in :ref:`displacement-analysis`.
 
@@ -77,9 +77,9 @@ there is a job, its table has one row per job. Drag the edge of the ``Label`` or
    is refused when typed, with a box saying so, and the row keeps its label,
    with the keyboard focus back on it. So is a label an existing job still
    holds although no row shows it: the box says an existing job already has
-   it. ``Add Job`` counts on past any label in use or held.
+   it. ``Add job`` counts on past any label in use or held.
 ``Supercell``
-   ``Unit cell`` or a saved supercell, plus ``Manage Supercells…``. A name too
+   ``Unit cell`` or a saved supercell, plus ``Manage supercells…``. A name too
    long for the column ends in ``…``. The drop-down's tooltip gives the full name
    and, when the row's cell changes the project k-point grid, the grid the project
    default gives the row.
@@ -99,7 +99,7 @@ there is a job, its table has one row per job. Drag the edge of the ``Label`` or
    ``Configure…``, which opens the shared CASTEP parameter dialog for the
    row.
 
-``Generate Comparison Table…`` sits beside ``Add Job`` under the table.
+``Generate comparison table…`` sits beside ``Add job`` under the table.
 
 Generated jobs take the project default XC functional, cutoff energy and
 k-point grid. While the project has no default cutoff, rows without their own
@@ -119,7 +119,7 @@ out for that row, and the choice is saved with the project.
 
 A job that ran out of steps, or whose parameters you want to change, can carry on
 from its checkpoint instead of starting over (see :ref:`continue-relaxation`). A
-completed job's relaxed cell can be saved as a file with ``Export Relaxed Structure``
+completed job's relaxed cell can be saved as a file with ``Export relaxed structure``
 in its row menu (see :ref:`export-relaxed-structures`).
 
 .. _relaxation-row-removal:
@@ -128,7 +128,7 @@ Removing rows
 ~~~~~~~~~~~~~
 
 Remove a row with its ``x`` button, the row menu's ``Remove``, ``Remove
-Selected`` or the ``Delete`` key (``Backspace`` on macOS). Removing a row
+selected`` or the ``Delete`` key (``Backspace`` on macOS). Removing a row
 removes its job from the project, and the confirmation says when a job is
 still queued or running and will be cancelled; such a job stays on the Job
 Dashboard until its cancellation is confirmed (see :ref:`removed-row-jobs`). With several rows selected, a
@@ -204,8 +204,8 @@ The table needs a loaded host structure and at least one completed pristine
 relaxation; MuFinder reports which of the two is missing when you click the
 button.
 
-1. **Start the comparison.** Click ``Generate Comparison Table…``.
-2. **Choose the relaxations.** The ``Generate Comparison Table`` dialog lists
+1. **Start the comparison.** Click ``Generate comparison table…``.
+2. **Choose the relaxations.** The ``Generate comparison table`` dialog lists
    the completed pristine-relaxation jobs with ``Include`` ticked for each; clear
    any you want to leave out. Each row shows the job's ``Label``, ``Supercell``,
    ``Status``, ``Total Energy (eV)``, and relaxed ``a (Ang)``, ``b (Ang)`` and
@@ -217,7 +217,7 @@ button.
       :alt: The Generate Comparison Table dialog with one completed CoF2
             pristine relaxation ticked and its relaxed lattice lengths.
 
-      ``Generate Comparison Table`` with the CoF₂ pristine relaxation ticked.
+      ``Generate comparison table`` with the CoF₂ pristine relaxation ticked.
 4. **Read the table.** MuFinder opens the new table, listed under ``Pristine
    Relaxation`` in the project navigator. It is saved with the project.
 5. **Rename or delete it.** The title at the top of an existing table stays
@@ -261,7 +261,7 @@ problems found while comparing, such as a failed supercell detection or a partia
 atom matching, and notes each supercell column, for example ``DFT (CoF2 2x2x2): 2
 × 2 × 2 supercell; its lattice parameters are shown per host cell.``
 
-The collapsible ``DFT Parameter Differences`` section lists only those CASTEP
+The collapsible ``DFT parameter differences`` section lists only those CASTEP
 input parameters that differ across the table's DFT columns. A selected job
 whose relaxed structure has been removed from the project gets no column and
 is left out of this comparison.
@@ -300,7 +300,7 @@ the space group, the parameter differences between jobs, or a CSV file.
 Limitations
 -----------
 
-- ``Analyse Displacements`` cannot use a free-cell pristine relaxation as the
+- ``Analyse displacements`` cannot use a free-cell pristine relaxation as the
   comparison host.
 - Space-group comparison depends on ``spglib`` and on the symmetry tolerance.
 - Large supercells increase the cost of the element-resolved Hungarian

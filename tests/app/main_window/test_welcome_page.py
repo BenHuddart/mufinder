@@ -401,7 +401,7 @@ def test_the_only_missing_recent_entry_passes_focus_to_create_new_project(
 
     focused = QApplication.focusWidget()
     assert isinstance(focused, QPushButton)
-    assert focused.text() == "Create New Project"
+    assert focused.text() == "Create new project"
 
 
 @pytest.mark.parametrize("focused_row", [1, 2])
@@ -546,7 +546,7 @@ def test_welcome_window_minimum_is_the_page_minimum_alone(window: MainWindow) ->
 def _trigger_clear_recent_projects(window: MainWindow) -> None:
     menu = window._recent_projects_menu
     next(
-        action for action in menu.actions() if shown_text(action.text()) == "Clear Recent Projects"
+        action for action in menu.actions() if shown_text(action.text()) == "Clear recent projects"
     ).trigger()
     QApplication.processEvents()
 
@@ -596,7 +596,7 @@ def test_declining_to_clear_recent_projects_keeps_both_lists(
     assert seen["default"] == "Cancel"
     assert "missing" not in seen
     assert window._recent_projects.paths() == paths
-    assert _open_recent_texts(window) == [*paths, "Clear Recent Projects"]
+    assert _open_recent_texts(window) == [*paths, "Clear recent projects"]
     assert _welcome_recent_rows(window) == paths
 
 

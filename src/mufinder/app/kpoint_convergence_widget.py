@@ -62,7 +62,7 @@ class KPointSpacingDialog(QDialog):
         listed: Iterable[KPointGrid] = (),
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Generate K-Point Grids")
+        self.setWindowTitle("Generate K-point grids")
 
         defaults = defaults or {}
         spacing = float(defaults.get("spacing", _DEFAULT_KPOINT_SPACING))
@@ -144,7 +144,7 @@ class KPointGridDialog(QDialog):
 
     def __init__(self, grid: KPointGrid = _FIRST_GRID, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Add K-Point Grid")
+        self.setWindowTitle("Add K-point grid")
 
         validator = QIntValidator(*KPOINT_GRID_AXIS_RANGE, self)
 
@@ -216,9 +216,9 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
     _SWEEP_GROUP_TITLE = "K-Point Grid Sweeps"
     _TABLE_NOUN = "K-Point Grids"
     _KEY_COLUMN_LABEL = "K-Point Grid"
-    _ADD_BUTTON_TEXT = "Add Grid"
-    _GENERATE_BUTTON_TEXT = "Generate From Spacing…"
-    _EXAMINE_BUTTON_TEXT = "Examine K-Point Convergence"
+    _ADD_BUTTON_TEXT = "Add grid"
+    _GENERATE_BUTTON_TEXT = "Generate from spacing…"
+    _EXAMINE_BUTTON_TEXT = "Examine K-point convergence"
     _EXAMINE_READY_TOOLTIP = "Analyse completed k-point energy and force trends."
     _EXAMINE_WAITING_TOOLTIP = (
         "Need at least two completed grids with both total energy and max-force results."

@@ -23,9 +23,9 @@ To submit jobs from a workflow page:
 1. Configure the rows in the job table.
 2. Optionally select the rows to run. Highlighted rows are what is affected.
 3. Click the run button below the table. With nothing selected the buttons read
-   ``Run All Locally`` and ``Run All on Cluster`` and every row is submitted;
+   ``Run all locally`` and ``Run all on cluster`` and every row is submitted;
    rows that are not ready are skipped. With rows selected they read ``Run
-   Selected Locally`` and ``Run Selected on Cluster``. A row is ready when it
+   selected locally`` and ``Run selected on cluster``. A row is ready when it
    has not run yet (it reads ``ready``), or its job ``failed``, ``stopped`` or
    was ``cancelled``, whether or not you dismissed it from the Job Dashboard.
    Running a row whose job ended may first ask, once for all of them, whether
@@ -39,19 +39,19 @@ To submit jobs from a workflow page:
    `Cluster submission`_) and click ``OK``.
 
 The same actions are in a row's right-click menu, which opens the same menu in
-every workflow table, in this order: ``Run Local``, ``Run on Cluster``,
-``Cancel``, ``Inspect Failure``, ``Configure…``, ``Remove``, then any
+every workflow table, in this order: ``Run local``, ``Run on cluster``,
+``Cancel``, ``Inspect failure``, ``Configure…``, ``Remove``, then any
 table-specific entries below a separator (``Continue relaxation…`` and
-``Export Relaxed Structure`` in the relaxation tables), and last, below another
-separator, ``Open Containing Folder`` and ``Export Inputs/Outputs…``. Quantum
+``Export relaxed structure`` in the relaxation tables), and last, below another
+separator, ``Open containing folder`` and ``Export inputs/outputs…``. Quantum
 Corrections and Hyperfine Coupling have no ``Remove``. Right-clicking a row
 outside the selection selects it first (see :ref:`workflow-row-menu`). With
 focus on the table, the Menu key or Shift+F10 opens the same menu for the
 current row (with focus on a row's button, for that row), selecting it first
 when it is outside the selection. A row
-whose job ended is run again with ``Run Local`` or ``Run on Cluster``, edited
+whose job ended is run again with ``Run local`` or ``Run on cluster``, edited
 with ``Configure…`` and removed with ``Remove``, as any other row.
-``Run Local`` and ``Run on Cluster`` follow the run buttons' rule for the
+``Run local`` and ``Run on cluster`` follow the run buttons' rule for the
 selected rows: disabled, with the same reason as their tooltip, when none of
 them can run. The Job Dashboard's ``Resubmit…`` says why in the same way when
 no selected job can run again, and so does a dashboard row's ``Resubmit…``
@@ -60,11 +60,11 @@ button for its job.
 The last two entries reach a job's files on disk, whatever its status, and
 work for completed jobs, which the Job Dashboard does not list:
 
-``Open Containing Folder``
+``Open containing folder``
    Opens the selected row's job folder in the file manager. It needs exactly
    one selected row whose job folder exists on this computer; a cluster job's
    folder appears once its outputs are retrieved.
-``Export Inputs/Outputs…``
+``Export inputs/outputs…``
    Asks for a folder and copies the CASTEP input and output files of every
    selected row's job into it, one sub-folder per job named after its seed
    (``_2``, ``_3``… are added when two jobs share a seed). The files copied
@@ -80,9 +80,9 @@ work for completed jobs, which the Job Dashboard does not list:
 When an entry does not apply, it is greyed out and its tooltip says why: the
 row has no job yet, or its job has no local folder or no CASTEP files.
 
-The button row below each table also offers ``Configure Selected
-Parameters…`` and ``Remove Selected``. Quantum Corrections has no ``Remove
-Selected`` because its rows are derived from completed relaxations.
+The button row below each table also offers ``Configure selected
+parameters…`` and ``Remove selected``. Quantum Corrections has no ``Remove
+selected`` because its rows are derived from completed relaxations.
 
 Local submission
 ~~~~~~~~~~~~~~~~
@@ -94,8 +94,8 @@ Local submission
    The local submission dialog for the six-row cutoff sweep of the CoF₂
    example (:doc:`/user_guide/examples/cof2`).
 
-``Run All Locally`` and ``Run Selected Locally`` open ``Run Calculations
-Locally``. Before the first local run, choose the CASTEP executable and the
+``Run all locally`` and ``Run selected locally`` open ``Run calculations
+locally``. Before the first local run, choose the CASTEP executable and the
 ``mpirun`` launcher in ``Setup > CASTEP``: ``CASTEP executable`` and ``MPI
 launcher``, each with ``Browse…``, the latter also with ``Auto-detect``. Each
 path is saved as soon as you finish editing it (see
@@ -132,8 +132,8 @@ dashboard and the workflow tables is colour-coded.
 Cluster submission
 ~~~~~~~~~~~~~~~~~~
 
-``Run All on Cluster`` and ``Run Selected on Cluster`` open ``Run Calculations
-on a Remote Cluster``. It chooses the cluster and overrides its runtime
+``Run all on cluster`` and ``Run selected on cluster`` open ``Run calculations
+on a remote cluster``. It chooses the cluster and overrides its runtime
 settings for this submission.
 
 1. Pick the ``Remote cluster``.
@@ -237,12 +237,12 @@ affected.
 - Controls that propagate: the ``Supercell`` drop-down, the ``Fix cell``
   checkbox, the per-row remove button, and every Job Dashboard row button
   (``Cancel``, ``Resubmit…``, ``Inspect…``, ``Check now`` and ``✕``).
-- A row's ``Configure…`` button and ``Open Wizard`` in the UEP table always act
+- A row's ``Configure…`` button and ``Open wizard`` in the UEP table always act
   on their own row and never prompt, whatever is selected. On a selected row
   they leave the selection as it is; on a row outside the selection that row
   becomes the selection, as for any row control. To configure the selected
   rows together, click
-  ``Configure Selected Parameters…`` or choose ``Configure…`` from the row menu.
+  ``Configure selected parameters…`` or choose ``Configure…`` from the row menu.
 
 What a click will affect is shown before the click, without changing any text
 inside the rows, so tables stay usable on a small laptop screen:
@@ -450,7 +450,7 @@ Each row has these columns:
    be queued or running, and MuFinder never ends it on its own. A job
    MuFinder lost track of is checked again every minute and completes as soon
    as its output appears. A job with no scheduler job ID is looked at only
-   when you press ``Refresh Queue``, which completes it when the output in its
+   when you press ``Refresh queue``, which completes it when the output in its
    folder is complete. ``Cancel`` ends either in the project.
 
 ``Where``
@@ -591,7 +591,7 @@ for the current row.
    project only: the cluster is not contacted, and the status bar says so.
    Such a job may still be queued or running on the cluster, so its row keeps
    ``Check now``, its status tooltip says the cluster was not told, and
-   ``Refresh Queue`` stays in the status bar. Once a check gets an answer the
+   ``Refresh queue`` stays in the status bar. Once a check gets an answer the
    question is settled: a job the scheduler still lists returns to ``queued``
    or ``running``, where ``Cancel`` reaches the scheduler, and a job it no
    longer lists stays cancelled without ``Check now``. A job with no
@@ -612,14 +612,14 @@ for the current row.
    submission was cut off when MuFinder closed, which may still be running
    there. The status tooltip says why the row offers it. MuFinder asks the scheduler about the job and, when
    the scheduler no longer runs it, fetches its output. When the job's cluster
-   is not connected, it connects first, as ``Refresh Queue`` does, asking for
+   is not connected, it connects first, as ``Refresh queue`` does, asking for
    your password if the cluster profile needs one; a cluster it cannot reach
    is named in a warning and the job is left as it was. The row changes when
    the answer arrives: a calculation that finished on the cluster is completed
    from the retrieved output, so its result is used without running it again,
    and a job the scheduler lists again returns to ``queued`` or ``running``. A
    check that finds nothing new leaves the job as it was. Active jobs are
-   checked every minute, and ``Refresh Queue`` in the status bar checks every
+   checked every minute, and ``Refresh queue`` in the status bar checks every
    job on the cluster at once (see `Monitoring and retrieval`_).
 
 ``Resubmit…``
@@ -638,8 +638,8 @@ for the current row.
    row still reads ``failed``, ``stopped`` or ``cancelled``, and ``Show
    dismissed`` lists it again. The confirmation says when the job's output may
    still be on the cluster: dismissing does not retrieve it, so use ``Check
-   now`` or ``Refresh Queue`` first to keep the result. A job that runs again,
-   from its row, ``Resubmit…`` or a ``Check now`` or ``Refresh Queue`` that
+   now`` or ``Refresh queue`` first to keep the result. A job that runs again,
+   from its row, ``Resubmit…`` or a ``Check now`` or ``Refresh queue`` that
    finds it, is listed again.
 
 ``Open in <stage>``
@@ -780,7 +780,7 @@ To see more detail:
    ion or the cell tests fewer) with each value against its tolerance and, after
    a continuation, which restart the figures belong to.
 2. Click the row's ``Inspect…``. The progress dialog
-   (``Geometry Progress - <label>``) shows the same table and a plot of each
+   (``Geometry progress - <label>``) shows the same table and a plot of each
    criterion over the iterations against its tolerance.
 3. Leave the dialog open. It updates as new steps arrive, and its ``Refresh``
    button reads the output at once.
@@ -811,7 +811,7 @@ no recognised cause, shows the first line of the recorded message instead
 (``failed · SCF did not converge``). Hovering the cell shows a one-sentence
 explanation followed by the recorded failure message.
 
-To read the diagnosis, click the row's ``Inspect…`` (``Inspect Failure`` in a
+To read the diagnosis, click the row's ``Inspect…`` (``Inspect failure`` in a
 workflow table's right-click menu). The ``Failed job`` dialog
 opens with a headline saying why the job did not finish:
 
@@ -836,14 +836,14 @@ The dialog's buttons act on the job directly:
 - ``Continue relaxation…`` (a pristine or muon relaxation whose row can be
   continued) opens the row's ``Continue relaxation…`` dialog, to change its
   parameters before resuming.
-- ``Open Folder`` (when the output folder exists) shows the folder in the file
+- ``Open folder`` (when the output folder exists) shows the folder in the file
   manager and keeps the dialog open.
 - ``Close`` does nothing further.
 
 With several jobs selected, the dialog is ``Failed jobs``: each headline is
 followed by one line per job that has it, ``Log excerpt`` holds each job's
 notes and excerpts under its name, and ``Resubmit…`` runs all their rows again. ``Continue relaxation…`` and
-``Open Folder`` act on one job, so they are offered only when one job is
+``Open folder`` act on one job, so they are offered only when one job is
 selected.
 
 The cause is recorded when the job fails or stops, from the failure message and
@@ -875,7 +875,7 @@ first, are:
    * - ``lost track``
      - MuFinder was closed while a local job ran, or a local job's process
        ended without reporting. A cluster job with this cause may have finished
-       on the cluster; ``Check now`` or ``Refresh Queue`` fetches its output.
+       on the cluster; ``Check now`` or ``Refresh queue`` fetches its output.
    * - ``submit``
      - The local runner or the scheduler rejected the submission.
 
@@ -905,7 +905,7 @@ Running a job again: continue or start again
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A failed, stopped or cancelled job runs again from its workflow row: the row's
-``Run`` (or ``Run All``), or the dashboard's ``Resubmit…``, which runs the same
+``Run`` (or ``Run all``), or the dashboard's ``Resubmit…``, which runs the same
 row. The job's inputs are rebuilt from the row's current settings, so a row
 whose job ended can be edited first, in its table or its ``Configure…``
 dialog, and the edit takes effect on this run; a continued relaxation keeps the
@@ -916,7 +916,7 @@ Before that, ``Resubmit…`` checks what the submission needs. Local jobs need a
 CASTEP executable: without one, ``CASTEP executable missing`` offers ``Open
 Setup > CASTEP…``, and the resubmission goes on once an executable is set
 there. Cluster jobs need a configured cluster: without one, ``No configured
-clusters`` offers ``Open Setup > HPC Clusters…`` in the same way. Cancelling
+clusters`` offers ``Open Setup > HPC clusters…`` in the same way. Cancelling
 either leaves those jobs out and resubmits the rest. The keyword-catalog
 warning (see :doc:`/castep_keyword_catalog`) also comes first; cancelling it
 resubmits nothing. The same prompts guard every local and cluster submission.
@@ -968,7 +968,7 @@ retrieved (it could not be fetched or its result recorded, MuFinder lost
 track of it, or it was cancelled without the cluster being told). Starting
 again does not retrieve it, so MuFinder asks first, with ``Cancel`` as the
 default: ``Start again`` goes ahead; ``Cancel`` keeps the job so you can use
-``Check now`` or ``Refresh Queue`` first. When the continue-or-start-again
+``Check now`` or ``Refresh queue`` first. When the continue-or-start-again
 question is asked anyway, the same warning is in it and ``Cancel`` is its
 default, so there is only ever one question. A row's own ``Continue
 relaxation…`` remains the way to change a relaxation's parameters while seeing
@@ -1007,9 +1007,9 @@ Cluster profiles and connections
    :alt: The Remote Cluster Connections dialog with the built-in SCARF profile
          selected on the Connection tab.
 
-   ``Setup > HPC Clusters`` with the built-in SCARF profile selected.
+   ``Setup > HPC clusters`` with the built-in SCARF profile selected.
 
-To add or edit a cluster, choose ``Setup > HPC Clusters…``. Profiles are
+To add or edit a cluster, choose ``Setup > HPC clusters…``. Profiles are
 stored globally, including built-in SCARF and Redwood presets.
 
 1. Select a cluster in ``Saved clusters``, or click ``Add`` for a new one.
@@ -1018,7 +1018,7 @@ stored globally, including built-in SCARF and Redwood presets.
    differ by more than letter case.
 2. Fill in the three tabs: ``Connection``, ``Scheduler`` and ``Queues``. Edits
    are kept per cluster while you switch between clusters.
-3. Click ``Test Connection`` to check the settings.
+3. Click ``Test connection`` to check the settings.
 4. Click ``OK`` to save all clusters together.
 
 - A profile sets the ``Host name``, ``Username``, ``Queue system``, ``Default
@@ -1031,7 +1031,7 @@ stored globally, including built-in SCARF and Redwood presets.
   ``Username`` field asks for yours (``your SCARF username``). A profile can be
   saved without one, but submission refuses a cluster that has no username, or
   no jump host username when it uses a jump host, and its message offers
-  ``Open Setup > HPC Clusters…``, which opens that profile. A username typed in
+  ``Open Setup > HPC clusters…``, which opens that profile. A username typed in
   the submission dialog applies to that run.
 - ``{username}`` in ``Default remote working directory`` stands for the
   username, so the SCARF profile's ``/work4/isis/{username}`` becomes
@@ -1069,7 +1069,7 @@ stored globally, including built-in SCARF and Redwood presets.
 - The Redwood preset records its compute nodes (19 that run up to 32 processes
   and 28 that run up to 64) for :ref:`addqueue-node-placement`; a saved Redwood
   profile on that host without the setting receives it. The node list is not edited in
-  ``Setup > HPC Clusters``. ``Cores per node`` stays the pre-filled total, not a
+  ``Setup > HPC clusters``. ``Cores per node`` stays the pre-filled total, not a
   limit.
 
 Passwords and the system keyring
@@ -1107,7 +1107,7 @@ Host keys and connection checks
   bastion trust records are stored separately from Glamdring trust records. A
   host key that differs from the trusted one stops the connection and shows the
   stored and presented fingerprints.
-- Connection checks (``Test Connection`` and the pre-flight check before
+- Connection checks (``Test connection`` and the pre-flight check before
   cluster keyword generation) run behind a cancellable progress dialog, so an
   unreachable or slow host never freezes the window. Unknown-host-key prompts
   appear in front of you and the check retries automatically once the key is
@@ -1127,8 +1127,8 @@ Cluster queues
 A cluster with several queues is one profile, not one profile per queue. On the
 ``Queues`` tab:
 
-1. Click ``Add Queue`` and type a ``Name``. Select a queue and click ``Remove
-   Queue`` (or press Delete or Backspace) to delete it; MuFinder asks first.
+1. Click ``Add queue`` and type a ``Name``. Select a queue and click ``Remove
+   queue`` (or press Delete or Backspace) to delete it; MuFinder asks first.
 2. Optionally override the profile's values for that queue in the cells
    ``Default walltime``, ``Max walltime``, ``Cores per node``, memory
    (``Memory per CPU (GB)`` for SLURM, ``Memory per core (GB)`` for
@@ -1163,7 +1163,7 @@ Monitoring and retrieval
   recorded, or MuFinder lost track of them, or cluster jobs cancelled in the
   project only (dismissed ones included), the status bar shows the connection
   state, when the queue was last checked (``Queue last checked``) and a
-  ``Refresh Queue`` button. With no project, or with only local jobs, completed
+  ``Refresh queue`` button. With no project, or with only local jobs, completed
   jobs and jobs whose output has already been read, these three are hidden.
 - The connection state names the cluster. ``Not connected to SCARF`` in grey is
   the ordinary idle state, for example after reopening a project.
@@ -1171,7 +1171,7 @@ Monitoring and retrieval
   a connection dropped while jobs on that cluster are active: their status is
   not being updated until you reconnect. A cluster with only failed or stopped
   jobs never reads as lost; it reads ``Not connected``.
-- ``Refresh Queue`` checks the queue now. When no connection is open to a cluster
+- ``Refresh queue`` checks the queue now. When no connection is open to a cluster
   with such jobs, active or with output left to fetch, it reconnects first. It does what ``Check now`` does for every
   job on the connected cluster: the active ones, including any with no scheduler
   job ID, and the failed, stopped and cancelled ones, dismissed or not. A job

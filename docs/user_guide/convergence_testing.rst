@@ -34,7 +34,7 @@ Convergence Testing needs:
   or on a supercell saved from it.
 - **A supercell, if you want one.** By default the sweeps run on the host unit
   cell. To converge on a supercell instead, save it in the
-  :doc:`/user_guide/supercells` first (or from the ``Manage Supercells…`` button on the
+  :doc:`/user_guide/supercells` first (or from the ``Manage supercells…`` button on the
   sweep page). See `Limitations`_ before choosing a supercell.
 - **A decision about the XC functional.** A converged cutoff or grid is only
   meaningful for the functional it was converged with. New sweep rows take the
@@ -56,47 +56,47 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
    cell`` drop-down, leave ``Single unit cell`` selected or choose a saved
    supercell. The cell is the sweep's and is fixed once one of its rows has a
    job.
-2. **List the cutoffs.** Click ``Generate From Range…`` and set
+2. **List the cutoffs.** Click ``Generate from range…`` and set
    ``Start (eV)``, ``Stop (eV)``, and ``Step (eV)`` (300, 1400, and 100 eV by
-   default), or click ``Add Cutoff`` to add rows one at a time. The rows are
+   default), or click ``Add cutoff`` to add rows one at a time. The rows are
    kept in order of cutoff. Double-click a value to edit it.
-3. **Check the parameters.** Select the rows and click ``Configure Selected
-   Parameters…``, or click one row's ``Configure…`` button. The defaults
+3. **Check the parameters.** Select the rows and click ``Configure selected
+   parameters…``, or click one row's ``Configure…`` button. The defaults
    are listed in `Parameter dialogs`_. Tick ``Calculate Stress`` if you want
    stress to count towards convergence. The cutoff sweep writes no k-point
    setting by default (see `What MuFinder writes`_); add ``K-Point MP Grid``
-   with ``+ Add Parameter`` if you want to control the sampling.
-4. **Run the sweep.** Click ``Run All Locally`` or ``Run All on Cluster``. With
-   rows selected the buttons read ``Run Selected Locally`` / ``Run Selected on
-   Cluster`` and submit only those rows. The ``Status`` column then follows
+   with ``+ Add parameter`` if you want to control the sampling.
+4. **Run the sweep.** Click ``Run all locally`` or ``Run all on cluster``. With
+   rows selected the buttons read ``Run selected locally`` / ``Run selected on
+   cluster`` and submit only those rows. The ``Status`` column then follows
    each job, and ``Total Energy (eV)`` and ``Max |Force| (eV/Ang)`` fill in as
    jobs complete.
 5. **Examine the results.** When at least two rows have completed with both an
-   energy and a force, click ``Examine Cutoff Convergence``. Set the
-   thresholds and click ``Analyse Convergence`` (see `Examining the
+   energy and a force, click ``Examine cutoff convergence``. Set the
+   thresholds and click ``Analyse convergence`` (see `Examining the
    results`_).
 6. **Adopt the cutoff.** Read the ``Energy``, ``Force`` and ``Sweep length``
-   rows (see :doc:`/user_guide/convergence_criteria`), then click ``Set <value> eV as Project Default Cutoff``. The cutoff
+   rows (see :doc:`/user_guide/convergence_criteria`), then click ``Set <value> eV as project default cutoff``. The cutoff
    appears on the ``Project defaults`` strip and its plot is pinned on the
    overview page.
 7. **Open the k-point sweep.** Select ``K-Point Grid`` in the navigator and
    pick the same simulation cell as the cutoff sweep.
-8. **List the grids.** Click ``Generate From Spacing…`` and set ``Minimum
+8. **List the grids.** Click ``Generate from spacing…`` and set ``Minimum
    spacing (Å⁻¹)`` (``0.04`` by default) to generate every distinct grid
    CASTEP produces between ``1 x 1 x 1`` and that spacing (see `Generating
-   k-point grids`_), or click ``Add Grid`` to enter grids by hand.
+   k-point grids`_), or click ``Add grid`` to enter grids by hand.
 9. **Check the parameters and run.** As in steps 3 and 4. The rows now use the
    adopted cutoff.
-10. **Examine and adopt the grid.** Click ``Examine K-Point Convergence``, then
-    ``Analyse Convergence``, then ``Set <grid> as Project Default K-Point
-    Grid``.
+10. **Examine and adopt the grid.** Click ``Examine K-point convergence``, then
+    ``Analyse convergence``, then ``Set <grid> as project default k-point
+    grid``.
 11. **Check the overview.** Select ``Convergence Testing``: both cards show
     the adopted value, the functional, and the criteria, with the pinned
     plots.
 
 If you change the XC functional later, run both sweeps again with the new
 functional (see `Stale defaults`_). Rows that have already run keep the
-functional they ran with, so add a new sweep with ``New Sweep…`` (see
+functional they ran with, so add a new sweep with ``New sweep…`` (see
 `Several sweeps on a page`_), which copies the values, and run that.
 
 The overview page
@@ -120,7 +120,7 @@ sweep page and lists:
 - ``Functional`` — the functional the value was converged with, or ``Not
   recorded``;
 - ``Criteria`` — the thresholds used, or ``Set manually`` for a value typed
-  into the ``Project Defaults`` dialog.
+  into the ``Project defaults`` dialog.
 
 Below the summary, each card shows a read-only copy of the examiner plot as it
 was when the value was adopted, drawn more compactly: the same panels relative to
@@ -150,11 +150,11 @@ The sweep pages
 
 ``Project defaults`` strip
    The current ``XC``, ``Cutoff`` and ``K-points`` defaults. Hover a value for
-   how it was established, or click ``Edit…`` to open the ``Project Defaults``
+   how it was established, or click ``Edit…`` to open the ``Project defaults``
    dialog (see `Adopting a result as a project default`_).
 ``Simulation cell``
    A drop-down of the cell the sweep on show runs on (``Single unit cell`` plus
-   every supercell saved for the active host) and ``Manage Supercells…`` to
+   every supercell saved for the active host) and ``Manage supercells…`` to
    open the :doc:`/user_guide/supercells`. The cell belongs to the sweep: the
    drop-down follows the tab on show. Hover it for the full name of the cell.
    Until a row of the sweep has a job, choosing another cell moves the sweep to
@@ -162,9 +162,9 @@ The sweep pages
    or without jobs, is in use: the editor does not delete it, and saves a
    changed matrix as a new copy (see :doc:`/user_guide/supercells`). Once one has (a job just defined counts), the
    drop-down is disabled for that sweep and its tooltip says why: to run on
-   another cell, add a sweep with ``New Sweep…``. ``Manage Supercells…`` then
+   another cell, add a sweep with ``New sweep…``. ``Manage supercells…`` then
    still opens the editor to save, rename or delete supercells, without
-   ``Use Selected``.
+   ``Use selected``.
 
    If a sweep's cell stops being available, after the active host changes or
    when its saved supercell no longer resolves, the drop-down reads ``Single
@@ -173,15 +173,15 @@ The sweep pages
    that supercell was not available. A sweep whose rows have
    jobs (a sweep saved before job mappings included, when its rows find jobs by
    name) keeps its cell: the warning line reads "This sweep's simulation cell is
-   not available on this host structure. 'New Sweep…' starts a sweep on the
+   not available on this host structure. 'New sweep…' starts a sweep on the
    current cell.", and every way of running it (the run buttons, the row menu's
-   ``Run Local`` / ``Run on Cluster`` and the Job Dashboard's ``Resubmit…``)
+   ``Run local`` / ``Run on cluster`` and the Job Dashboard's ``Resubmit…``)
    refuses with a box that says the same. Nothing is stored or submitted. To
-   run its values on the current cell, use ``New Sweep…``, which copies them;
+   run its values on the current cell, use ``New sweep…``, which copies them;
    the sweep keeps its jobs and results, and runs again if its host comes back.
 Sweep tabs (``Cutoff Sweeps`` / ``K-Point Grid Sweeps``)
    One tab per sweep, named after it (a long name is cut short on the tab and
-   its tooltip gives it whole), with ``New Sweep…`` at the right of the
+   its tooltip gives it whole), with ``New sweep…`` at the right of the
    tab bar (see `Several sweeps on a page`_). A page starts with one sweep,
    ``Sweep 1``. Each tab holds the sweep's table, and the row controls, the
    selection count, ``Examine`` and the run buttons act on the tab on show.
@@ -192,17 +192,17 @@ Sweep table
    ``Cutoff Energy (eV)`` / ``K-Point Grid``
       The swept value. Double-click to edit it while the row has no job
       (see below). A cutoff is a number from 1 to 10000 eV, the range
-      ``Generate From Range…`` allows, to twelve significant figures, the
+      ``Generate from range…`` allows, to twelve significant figures, the
       figures its CASTEP input and job name write: a cutoff typed with more is
       the cutoff the column shows on reopening, and the row runs, keeps its
       parameters and is saved as that cutoff. A grid is written as
       ``4 x 4 x 4``; any three whole numbers from 1 to 9999 separated by
-      non-digits are accepted, the range ``Add Grid`` allows. Any other value
+      non-digits are accepted, the range ``Add grid`` allows. Any other value
       (text, ``nan``, a cutoff of ``0`` or ``-50``, a grid of ``10000 1 1``) is
       invalid: its row reads ``not generated``, goes last when rows are put in
       order, cannot be run, and its ``Configure…`` says to change the value
-      first. ``Add Cutoff`` says so instead of adding a cutoff above the range,
-      and ``Add Grid`` suggests no axis above it.
+      first. ``Add cutoff`` says so instead of adding a cutoff above the range,
+      and ``Add grid`` suggests no axis above it.
 
       Editing a value keeps the row's parameters: the row has the same
       parameters under its new value and still reads ``Configured…``. A value
@@ -228,9 +228,9 @@ Sweep table
    (unlabelled)
       An ``x`` button that removes the row.
 Row controls
-   ``Add Cutoff`` / ``Add Grid``, ``Generate From Range…`` / ``Generate From
-   Spacing…``, ``Remove Selected``, ``Configure Selected Parameters…``,
-   and ``Examine Cutoff Convergence`` / ``Examine K-Point Convergence``.
+   ``Add cutoff`` / ``Add grid``, ``Generate from range…`` / ``Generate from
+   spacing…``, ``Remove selected``, ``Configure selected parameters…``,
+   and ``Examine cutoff convergence`` / ``Examine K-point convergence``.
    Right-click selected rows to run, cancel, inspect a failure, configure, or
    remove them. ``Delete`` (``Backspace`` on macOS)
    removes the selected rows.
@@ -263,10 +263,10 @@ corrected; removing it removes that row only, never the other row's job or
 files, and its ``Configure…`` says to change the value first. Removing the row
 that shows the job removes it from the sweep as below, and the other becomes
 an ordinary ``ready`` row.
-``Configure Selected Parameters…`` and the right-click ``Configure…`` open the
+``Configure selected parameters…`` and the right-click ``Configure…`` open the
 selected rows that hold a valid value of their own and leave out repeats and
 invalid values; when the selection holds nothing else, they say why instead.
-The run buttons and the right-click ``Run Local`` and ``Run on Cluster`` are
+The run buttons and the right-click ``Run local`` and ``Run on cluster`` are
 unavailable when every row they would run is blank, invalid or a repeat, and
 their tooltip says why. With a valid row among them they act as the run
 buttons do: a selection of a valid and a blank row runs the valid row.
@@ -281,19 +281,19 @@ with it, as described under row removal below) and add a value in range.
 
 A sweep can be extended after it has run. Adding, generating or editing values,
 or removing rows, leaves every row whose value has already run with its status,
-energy and force; a value that has not run reads ``ready``. ``Examine Cutoff
-Convergence`` / ``Examine K-Point Convergence`` stays available while two or
+energy and force; a value that has not run reads ``ready``. ``Examine cutoff
+convergence`` / ``Examine K-point convergence`` stays available while two or
 more rows have completed with both an energy and a force, and examines those
-rows. ``Run All Locally`` or ``Run All on Cluster`` then submits the new rows and
+rows. ``Run all locally`` or ``Run all on cluster`` then submits the new rows and
 leaves the completed ones as they are.
 
 A row that is queued, running or completed keeps the parameters its job ran
 with. Changing the project functional, the project cutoff the k-point sweep
-uses, or the shared parameters with ``Configure Selected Parameters…`` never
+uses, or the shared parameters with ``Configure selected parameters…`` never
 sends it back to ``ready``: its result stays, its read-only dialog shows what
 it ran with, and the run buttons submit only the rows that have not run, or
 whose job failed, stopped or was cancelled. To run a whole sweep again with new
-settings, add a sweep with ``New Sweep…``, which copies the values and the rows'
+settings, add a sweep with ``New sweep…``, which copies the values and the rows'
 own parameters, and run it.
 
 Every sweep's rows, and which tab is on show, are restored when the project is
@@ -359,7 +359,7 @@ another functional, with spin polarisation or on a supercell. Each is a tab of
 its own, with its own cell, rows, jobs and results; a finished sweep stays on
 the page whatever you start next.
 
-``New Sweep…``
+``New sweep…``
    Asks for a name, ``Sweep 2`` (the next number) to start with, the
    ``Simulation cell`` the new sweep runs on (the sweep on show's to start with;
    ``Single unit cell`` or any saved supercell of the active host), and whether
@@ -367,7 +367,7 @@ the page whatever you start next.
    or ``Start empty``. Results and jobs are never copied: a copied row reads
    ``ready``. Rows with their own parameters keep them, whichever cell is
    chosen; the others take the page's current defaults. Change what differs
-   with ``Configure Selected Parameters…`` on the new sweep's rows, then run
+   with ``Configure selected parameters…`` on the new sweep's rows, then run
    it. The new sweep is shown, and the ``Simulation cell`` drop-down with it.
 Names
    A sweep's name names its jobs, so it needs a letter from A to Z or a digit,
@@ -379,7 +379,7 @@ Names
 Right-click a tab
    ``Rename…`` renames the sweep while none of its rows has a job; once one has
    (a job just defined counts), the sweep keeps its name, since its jobs are
-   named after it. ``Remove Sweep`` removes the sweep with its jobs: it asks
+   named after it. ``Remove sweep`` removes the sweep with its jobs: it asks
    first, with ``Cancel`` as the default, says how many jobs the sweep holds and
    how many are queued or running and will be cancelled, then asks what to do
    with each job's files as a row removal does, every question before anything
@@ -392,7 +392,7 @@ Right-click a tab
    cannot be removed, only emptied by removing its rows. ``Delete`` and
    ``Backspace`` never remove a sweep.
 
-The Job Dashboard's ``Open in Stage`` shows the tab of the sweep that holds the
+The Job Dashboard's ``Open in stage`` shows the tab of the sweep that holds the
 job. Its ``Resubmit…`` is offered for a job of the sweep on show. ``Examine``
 opens on the sweep on show; the page keeps the analysis of one sweep, so
 examining another starts afresh.
@@ -404,10 +404,10 @@ Adding cutoffs
    :alt: The Generate Cutoffs From Range dialog over the CoF2 cutoff sweep,
          saying it adds 6 cutoffs and 6 are already listed.
 
-   ``Generate Cutoffs From Range`` over the six cutoffs of the CoF₂ example.
+   ``Generate cutoffs from range`` over the six cutoffs of the CoF₂ example.
 
-``Add Cutoff`` adds 300 eV to an empty table, otherwise the highest cutoff
-plus 20 eV. ``Generate From Range…`` opens ``Generate Cutoffs From Range``,
+``Add cutoff`` adds 300 eV to an empty table, otherwise the highest cutoff
+plus 20 eV. ``Generate from range…`` opens ``Generate cutoffs from range``,
 which adds every value from ``Start (eV)`` to ``Stop (eV)`` inclusive in steps
 of ``Step (eV)`` that is not listed yet. A line under the fields says how many
 cutoffs that adds and how many of the range's values are already listed, and
@@ -417,10 +417,10 @@ A generator never changes the rows already listed: their values, parameters
 and results stay as they are. To start a sweep again, select its rows and
 remove them (see `The sweep pages`_), then generate.
 
-After ``Add Cutoff`` or a generator that adds a value, the rows are put in order of cutoff, from
+After ``Add cutoff`` or a generator that adds a value, the rows are put in order of cutoff, from
 lowest to highest, so a value below the listed ones goes to the top. A row
-whose value you edit in place stays where it is until the next ``Add Cutoff``
-or ``Generate From Range…``. A row whose value is not a number goes to the
+whose value you edit in place stays where it is until the next ``Add cutoff``
+or ``Generate from range…``. A row whose value is not a number goes to the
 bottom.
 
 Generating k-point grids
@@ -432,12 +432,12 @@ Generating k-point grids
 
    Grids generated for CoF₂ with a minimum spacing of 0.04 Å⁻¹.
 
-``Add Grid`` opens ``Add K-Point Grid``, pre-filled with the next grid up: one
+``Add grid`` opens ``Add K-point grid``, pre-filled with the next grid up: one
 more k-point along each axis than the largest listed grid (``1 x 1 x 1`` when
 no row holds a valid grid), stepping past any grid already listed. Edit the values for
-an anisotropic step; ``Generate From Spacing…`` follows the cell's own spacing.
+an anisotropic step; ``Generate from spacing…`` follows the cell's own spacing.
 
-``Generate From Spacing…`` opens ``Generate K-Point Grids``. MuFinder walks
+``Generate from spacing…`` opens ``Generate K-point grids``. MuFinder walks
 CASTEP's own spacing-to-grid rule, ``n_i = floor(|b_i| / (2 pi s)) + 1``, from
 large spacings down to ``Minimum spacing (Å⁻¹)``, using the reciprocal
 lattice of the selected simulation cell, and adds every distinct grid it passes
@@ -453,19 +453,19 @@ is and how many are already listed, following the spacing as you type.
          minimum spacing of 0.03 Å⁻¹, saying how many grids it adds and how
          many are already listed.
 
-   ``Generate K-Point Grids`` at 0.03 Å⁻¹ over the grids listed for 0.04.
+   ``Generate K-point grids`` at 0.03 Å⁻¹ over the grids listed for 0.04.
 
 As with cutoffs, a generator leaves the listed rows as they are, and after
-``Add Grid`` or a generator the rows are put in order: by the number of
+``Add grid`` or a generator the rows are put in order: by the number of
 k-points (the product of the three integers), then by the grid itself, so
 ``2 x 1 x 1`` comes before ``1 x 1 x 3``. An edited row stays where it is until
-the next ``Add Grid`` or ``Generate From Spacing…``.
+the next ``Add grid`` or ``Generate from spacing…``.
 
-``Generate From Spacing…`` generates for the cell of the sweep on show. If you
+``Generate from spacing…`` generates for the cell of the sweep on show. If you
 move a sweep that has no jobs to another cell, its listed grids stay listed as
 they are; remove them and generate again to list the grids of the new cell.
 
-The count line in ``Generate K-Point Grids`` follows the spacing as typed. A
+The count line in ``Generate K-point grids`` follows the spacing as typed. A
 spacing outside 0.001 to 10 Å⁻¹, or one so fine that a grid would have more
 than 1000 k-points along an axis, shows a note instead of a count.
 
@@ -487,7 +487,7 @@ The row dialog follows the shared workflow layout, with the swept keyword
 shown as ``Variable (set by sweep)``. Its first line names the rows it is for
 (``Included cutoffs: 500 eV``, ``Included grids: 4 x 4 x 4``); for more than
 three it names the first three and counts the rest, and its tooltip names them
-all. ``+ Add Parameter`` adds any other
+all. ``+ Add parameter`` adds any other
 catalogued keyword. When several rows are configured together, a parameter
 whose value differs between them is marked ``mixed`` and, if left alone, keeps
 each row's own value.
@@ -569,10 +569,10 @@ Examining the results
          NEXTRA_BANDS, and the energy and force panels below.
 
    The cutoff examiner of the CoF₂ example (:doc:`/user_guide/examples/cof2`) after
-   ``Analyse Convergence``; the sweep's two coarsest cutoffs ran with their own SCF
+   ``Analyse convergence``; the sweep's two coarsest cutoffs ran with their own SCF
    settings. The sweep is illustrative data.
 
-``Examine Cutoff Convergence`` and ``Examine K-Point Convergence`` open the
+``Examine cutoff convergence`` and ``Examine K-point convergence`` open the
 examiner dialog. It uses only rows with ``completed`` status, and opens with a
 summary of how many completed points have energy, force, and stress values and
 how many atoms are used for per-atom normalization.
@@ -580,7 +580,7 @@ how many atoms are used for per-atom normalization.
 ``Convergence Criteria``
    One row with the energy threshold, the force threshold, and an optional
    stress threshold.
-``Analyse Convergence``
+``Analyse convergence``
    Runs the analysis on every completed point that has both an energy and a
    force (at least two are needed), writes the results, and redraws the plot.
 ``Close``
@@ -624,15 +624,15 @@ The thresholds, results, and plot are saved with the project, so reopening
 the examiner shows the last analysis. A saved analysis that did not use this
 criterion is not shown: the examiner keeps its
 thresholds and plotted points and opens at the summary with an ``Earlier
-analysis`` row saying it was set aside, so click ``Analyse Convergence`` to
+analysis`` row saying it was set aside, so click ``Analyse convergence`` to
 judge the sweep again.
 
 Adopting a result as a project default
 --------------------------------------
 
 After a successful analysis the adopt button names the value, for example
-``Set 500 eV as Project Default Cutoff`` or ``Set 4 x 4 x 4 as Project
-Default K-Point Grid``. Clicking it:
+``Set 500 eV as project default cutoff`` or ``Set 4 x 4 x 4 as project
+default k-point grid``. Clicking it:
 
 - sets the project default cutoff or grid, and records the thresholds, the
   simulation cell, and the XC functional the completed rows were run
@@ -656,7 +656,7 @@ The parameter dialogs of those workflows can also use the grid as a ``K-Point MP
 Spacing``; see
 :doc:`/user_guide/convergence_criteria`.
 
-The ``Project Defaults`` dialog (``Edit…`` on the strip) shows, for the cutoff
+The ``Project defaults`` dialog (``Edit…`` on the strip) shows, for the cutoff
 and the grid, the criteria and converged-with functional, and lets you
 change any of the three defaults by hand. The cutoff is entered in eV and the
 grid as three positive integers (``4 4 4`` or ``4x4x4``); invalid input is
@@ -674,7 +674,7 @@ Stale defaults
 Converged values are kept when the project functional changes. If the cutoff
 or grid was converged with a functional other than the current project
 functional, the strip shows it in warning colour with that functional in
-brackets, for example ``700 eV (PBE)``, and the ``Project Defaults`` dialog
+brackets, for example ``700 eV (PBE)``, and the ``Project defaults`` dialog
 says *Converged with PBE, but the project functional is LDA. Re-run the
 convergence test to confirm this value.* Re-run the sweep with the new
 functional and adopt the new result. Values set manually, and values whose
