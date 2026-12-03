@@ -37,8 +37,10 @@ def _without_leading(text: str, lead: str) -> str:
     return text[position:].strip()
 
 
-def _default_text(value: object) -> str:
+def _default_text(value: object, *, widget_hint: str | None = None) -> str:
     if isinstance(value, bool):
+        if widget_hint == "optional_bool":
+            return "True" if value else "False"
         return "On" if value else "Off"
     if isinstance(value, (tuple, list)):
         return " ".join(str(item) for item in value)
@@ -66,7 +68,7 @@ def parameter_help_summary(spec: KeywordSpec) -> list[str]:
     if spec.unit:
         lines.append(f"Unit: {spec.unit}")
     if spec.default_value is not None:
-        lines.append(f"Default: {_default_text(spec.default_value)}")
+        lines.append(f"Default: {_default_text(spec.default_value, widget_hint=spec.widget_hint)}")
     exclusive = exclusive_sentence(exclusive_partner_labels(spec))
     if exclusive:
         lines.append(exclusive)

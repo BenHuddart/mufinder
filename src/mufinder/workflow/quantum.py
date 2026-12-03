@@ -330,9 +330,13 @@ def _without_num_farms(template: ParamTemplate | None) -> ParamTemplate | None:
     )
     if len(keywords) == len(template.keywords):
         return template
-    if not keywords and not template.extra_blocks:
+    if not keywords and not template.extra_blocks and not template.cleared_keywords:
         return None
-    return ParamTemplate(keywords=keywords, extra_blocks=template.extra_blocks)
+    return ParamTemplate(
+        keywords=keywords,
+        extra_blocks=template.extra_blocks,
+        cleared_keywords=template.cleared_keywords,
+    )
 
 
 def _without_num_farms_in_input(template: InputTemplate | None) -> InputTemplate | None:

@@ -139,6 +139,7 @@ class RowParameterRequest(Generic[RowKeyT]):
     intro_text: str | None = None
     intro_full_text: str | None = None
     species_options: Sequence[str] = ()
+    row_default_overrides: Mapping[RowKeyT, Mapping[str, object]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -155,6 +156,11 @@ class RowParameterResult(Generic[RowKeyT]):
     advanced_names: frozenset[str]
     row_values: dict[RowKeyT, dict[str, object]]
     row_advanced: dict[RowKeyT, set[str]]
+
+
+def _dialog_reset_names(dialog: object) -> frozenset[str]:
+    reset_names = getattr(dialog, "reset_names", None)
+    return frozenset(reset_names()) if callable(reset_names) else frozenset()
 
 
 def run_row_parameter_dialog(
@@ -197,17 +203,33 @@ def run_row_parameter_dialog(
         values = request.sanitize(dialog.collect_values())
         advanced = frozenset(dialog.advanced_names())
         untouched = dialog.untouched_mixed_names()
+        reset = _dialog_reset_names(dialog)
     finally:
         # The dialog is a child of ``parent``; without this every open would
         # stay alive under it, editors and all.
         dialog.deleteLater()
+
+    overridden_default_names = (
+        {name for overrides in request.row_default_overrides.values() for name in overrides}
+        if reset
+        else set()
+    )
+    resolved_row_values: dict[RowKeyT, dict[str, object]] = {}
+    for key, row_values in request.row_values.items():
+        merged = merge_batch_values(values, row_values, untouched)
+        if reset & overridden_default_names:
+            row_defaults = request.row_default_overrides.get(key, {})
+            for name in reset & overridden_default_names:
+                if name in row_defaults and row_defaults[name] is not None:
+                    merged[name] = row_defaults[name]
+                else:
+                    merged.pop(name, None)
+        resolved_row_values[key] = merged
+
     return RowParameterResult(
         values=values,
         advanced_names=advanced,
-        row_values={
-            key: merge_batch_values(values, row_values, untouched)
-            for key, row_values in request.row_values.items()
-        },
+        row_values=resolved_row_values,
         row_advanced={
             key: merge_batch_advanced(advanced, request.row_advanced.get(key, ()), untouched)
             for key in request.row_values
@@ -236,6 +258,7 @@ class SourceConfigureRequest:
     num_farms: int
     species_options: tuple[str, ...]
     intro_full_text: str | None = field(default=None, kw_only=True)
+    default_overrides: Mapping[str, object] = field(default_factory=dict, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -255,6 +278,7 @@ class SourceConfigureResult:
     untouched_mixed: frozenset[str]
     extras: dict[str, object] = field(default_factory=dict)
     opening_values: dict[str, object] = field(default_factory=dict)
+    reset_names: frozenset[str] = frozenset()
 
 
 def run_source_configure_dialog(
@@ -293,6 +317,7 @@ def run_source_configure_dialog(
             untouched_mixed=frozenset(dialog.untouched_mixed_names()),
             extras={} if extras is None else dict(extras(dialog)),
             opening_values=opening_values,
+            reset_names=_dialog_reset_names(dialog),
         )
     finally:
         # The dialog is a child of the window; without this every open would

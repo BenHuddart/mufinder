@@ -2095,12 +2095,12 @@ def test_the_examiner_lists_the_parameters_the_finished_rows_ran_with_differentl
 def test_a_row_that_sets_a_keyword_to_its_default_does_not_differ_from_rows_that_leave_it_out(
     main_window, tmp_path, monkeypatch, kind: str
 ) -> None:
-    # As a row's Configure… accepted unchanged stores it: spin polarisation off, the
-    # keyword's default. The K-Point page's defaults leave the keyword out.
+    # CALCULATE_STRESS is a flag off by default: setting it to False agrees with
+    # rows that leave it out.
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, kind)
     first, second, _third = page.finished
-    finish_sweep(main_window, page, row_parameters={first: {"spin_polarized": False}})
+    finish_sweep(main_window, page, row_parameters={first: {"calculate_stress": False}})
 
     dialog = _examine(page, monkeypatch)
 

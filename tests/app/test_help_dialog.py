@@ -216,3 +216,33 @@ def test_info_drops_a_description_that_castep_wrapped_over_two_lines(qapp) -> No
 
     assert _details(dialog) == "Modifiable: never"
     dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("widget_hint", "default_value", "expected"),
+    [
+        ("optional_bool", True, "Default: True"),
+        ("optional_bool", False, "Default: False"),
+        ("checkbox", True, "Default: On"),
+        ("checkbox", False, "Default: Off"),
+    ],
+)
+def test_info_formats_optional_bool_default_to_match_combo_items(
+    qapp, widget_hint: str, default_value: bool, expected: str
+) -> None:
+    spec = KeywordSpec(
+        name="spin_polarized",
+        file="param",
+        kind="scalar",
+        value_type="bool",
+        label="Spin Polarized",
+        description="Controls spin polarisation.",
+        widget_hint=widget_hint,
+        default_value=default_value,
+    )
+
+    dialog = ParameterHelpDialog(spec)
+    try:
+        assert expected in _summary(dialog)
+    finally:
+        dialog.close()

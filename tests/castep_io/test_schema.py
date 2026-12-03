@@ -397,6 +397,14 @@ def test_starter_catalog_offers_spin_polarized_but_not_net_spin_in_every_workflo
     spin_override = KEYWORD_OVERRIDES["param"]["spin"]
     assert spin_override["advanced_workflows"] == ALL_WORKFLOWS
     assert not spin_override.get("basic_workflows")
+    # SPIN_POLARIZED is an optional tri-state boolean with no default in any workflow.
+    assert param_specs["spin_polarized"].widget_hint == "optional_bool"
+    assert param_specs["spin_polarized"].default_value is None
+    assert param_specs["spin_polarized"].basic_workflows == ()
+    spin_pol_override = KEYWORD_OVERRIDES["param"]["spin_polarized"]
+    assert spin_pol_override["widget_hint"] == "optional_bool"
+    assert spin_pol_override["default_value"] is None
+    assert spin_pol_override["basic_workflows"] == ()
 
 
 @pytest.mark.parametrize("catalog", ["starter", "loaded"])
@@ -951,3 +959,24 @@ def test_full_catalog_keeps_calculate_polarization_and_its_english_spelling(
     assert spec.user_visible is True
     assert spec.aliases == ("calculate_polarisation",)
     assert canonical_keyword_name("param", "calculate_polarisation") == "calculate_polarization"
+
+
+def test_full_catalog_keeps_spin_polarized_as_optional_bool_without_parsed_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    docstring = "Controls whether spin polarisation is treated explicitly.\n\nDefault: FALSE"
+    refresh_from_catalog(
+        tmp_path,
+        monkeypatch,
+        cell={},
+        param={
+            "spin_polarized": catalog_entry("Boolean (Logical)", docstring),
+            "spin_polarised": catalog_entry("Boolean (Logical)", docstring),
+        },
+    )
+
+    spec = _param("spin_polarized")
+    assert spec.widget_hint == "optional_bool"
+    assert spec.default_value is None
+    assert spec.basic_workflows == ()

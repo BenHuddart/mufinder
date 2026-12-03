@@ -1831,7 +1831,11 @@ class SweepConvergenceWidget(QWidget):
             if as_saved
             else self._is_default_parameter_set(normalized)
         )
-        if uses_defaults and not advanced_names:
+        # Advanced keywords already supplied by the page's defaults (such as
+        # cut_off_energy on K-Point once a project cutoff is adopted) do not
+        # make an untouched row configured.
+        extra_advanced = advanced_names - set(self._default_params)
+        if uses_defaults and not extra_advanced:
             self._parameter_values.pop(key, None)
             self._added_advanced.pop(key, None)
             return

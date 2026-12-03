@@ -607,7 +607,8 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.workflow_parameters``
      - Parameter specs per workflow stage
        (``build_workflow_parameter_surface``,
-       ``geometry_relaxation_parameter_specs``, ``clone_spec_for_workflow``),
+       ``geometry_relaxation_parameter_specs``, ``clone_spec_for_workflow``,
+       ``with_parameter_defaults``, ``without_unset_optional_bools``),
        the shared-row ordering, schema and project defaults
        (``workflow_default_params``, ``drop_default_conflicts``,
        ``drop_explicit_conflicts``, ``seed_xc_functional_default``,
@@ -2961,7 +2962,18 @@ opened through ``mufinder.app.workflow_dialogs``):
   parameters that do not already have a row in the dialog (including
   always-visible and locked rows).
 - Each parameter kind has its own typed widget: drop-downs, checkboxes,
-  numeric controls, triplets and unit-aware float inputs.
+  tri-state optional booleans (``OptionalBoolParamEditor``: ``Unspecified`` to
+  omit the keyword and leave it to CASTEP's default, ``True``, or ``False``,
+  showing a ``Mixed`` placeholder when rows edited together differ), numeric
+  controls, triplets and unit-aware float inputs.
+- Always-visible advanced rows such as ``Spin Polarized`` are never added to
+  ``added_advanced`` and carry no remove button; ``Reset`` restores each row to
+  the workflow's effective default for the targeted rows (the inherited source
+  relaxation setting on Quantum Corrections and Energy Barriers, falling back to
+  ``True`` for muonium or spin-bearing rows, and ``Unspecified`` otherwise).
+  Choosing ``Unspecified`` on a row with an underlying inherited or workflow
+  default stores ``None`` for that row and clears the keyword via
+  ``ParamTemplate.cleared_keywords`` so the rendered ``.param`` omits it.
 - Each parameter has a help dialog sourced from the keyword metadata.
 - Each parameter row's ``Reset`` and ``Info`` buttons, and the remove button
   of a parameter added with ``+ Add parameter``, are named for screen readers

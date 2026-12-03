@@ -19,7 +19,11 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from mufinder.app.relaxation_types import SupercellMatrix
-from mufinder.castep_io.gui_metadata import make_block_section, make_keyword_assignment
+from mufinder.castep_io.gui_metadata import (
+    is_optional_bool_spec,
+    make_block_section,
+    make_keyword_assignment,
+)
 from mufinder.castep_io.input_diff import with_exclusive_partners
 from mufinder.castep_io.schema import canonical_keyword_name, get_keyword_spec
 from mufinder.castep_io.types import (
@@ -198,6 +202,7 @@ def build_input_template(
     cell_blocks: list[BlockSection] = []
     param_keywords: list[KeywordAssignment] = []
     param_blocks: list[BlockSection] = []
+    cleared_param_keywords: list[str] = []
 
     species_pot = None
     kpoint_mp_grid = None
@@ -272,6 +277,10 @@ def build_input_template(
                 kpoints_list = kpoints_list_reset
                 continue
 
+        if spec.file == "param" and raw_value is None and is_optional_bool_spec(spec):
+            cleared_param_keywords.append(canonical_name)
+            continue
+
         assignment = make_keyword_assignment(spec, raw_value)
         if assignment is None:
             continue
@@ -310,8 +319,12 @@ def build_input_template(
         )
 
     param_template = (
-        ParamTemplate(keywords=tuple(param_keywords), extra_blocks=tuple(param_blocks))
-        if param_keywords or param_blocks
+        ParamTemplate(
+            keywords=tuple(param_keywords),
+            extra_blocks=tuple(param_blocks),
+            cleared_keywords=tuple(dict.fromkeys(cleared_param_keywords)),
+        )
+        if param_keywords or param_blocks or cleared_param_keywords
         else None
     )
     return InputTemplate(cell=cell_template, param=param_template)

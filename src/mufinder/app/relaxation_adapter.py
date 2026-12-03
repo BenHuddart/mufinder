@@ -418,6 +418,7 @@ def expand_muon_relaxation_jobs(
         param_overrides = ParamTemplate(
             keywords=(tuple(param.keywords) if param is not None else ()) + tuple(forced_keywords),
             extra_blocks=tuple(param.extra_blocks) if param is not None else (),
+            cleared_keywords=tuple(param.cleared_keywords) if param is not None else (),
         )
 
         row_jobs = expand_relaxation_jobs(

@@ -105,6 +105,7 @@ from mufinder.services.source_candidates import (
 )
 from mufinder.services.tabular_export import export_provenance
 from mufinder.domain.charge_states import muon_charge_state_label
+from mufinder.domain.magnetic_properties import has_nonzero_spins
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
     band_distances_ang,
@@ -166,6 +167,9 @@ from mufinder.app.workflow_dialogs import (
 from mufinder.app.workflow_parameters import (
     build_workflow_parameter_surface,
     merge_species_options,
+    shared_parameter_values,
+    with_parameter_defaults,
+    without_unset_optional_bools,
     workflow_basic_parameter_names,
 )
 from mufinder.app.workflow_submission import (
@@ -841,7 +845,7 @@ class EnergyBarriersController(WorkflowJobController):
         result = run_source_configure_dialog(
             partial(
                 NudgedElasticBandConfigDialog,
-                specs=self.parameter_specs(),
+                specs=with_parameter_defaults(self.parameter_specs(), request.default_overrides),
                 num_farms=request.num_farms,
                 intro_text=request.intro_text,
                 read_only=request.read_only,
@@ -875,6 +879,63 @@ class EnergyBarriersController(WorkflowJobController):
             for spec in specs
         ]
 
+    def _structure_has_spins(self, structure: Structure | None) -> bool:
+        return structure is not None and has_nonzero_spins(
+            self._context.project_service.structure_atomic_spins(structure)
+        )
+
+    def _reactant_job_for_source(
+        self,
+        candidate: EnergyBarrierSourceCandidate | None,
+        source: Mapping[str, object] | None = None,
+    ) -> Job | None:
+        if candidate is not None:
+            return candidate.reactant.job
+        if source is None or (document := self._context.document()) is None:
+            return None
+        reactant_job_id = uuid_from_source(source, "reactant_job_id")
+        if reactant_job_id is not None:
+            job = document.jobs.get(reactant_job_id)
+            if job is not None:
+                return job
+        reactant_run_id = uuid_from_source(source, "reactant_run_id")
+        if reactant_run_id is not None:
+            run = document.runs.get(reactant_run_id)
+            if run is not None:
+                return document.jobs.get(run.job_id)
+        return None
+
+    def _reactant_defaults_for_candidate(
+        self,
+        candidate: EnergyBarrierSourceCandidate | None,
+        source_defaults_cache: dict[UUID, dict[str, object]] | None = None,
+        *,
+        source: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
+        reactant_job = self._reactant_job_for_source(candidate, source)
+        if reactant_job is None:
+            return {}
+        reactant_job_id = reactant_job.id
+        if source_defaults_cache is not None and reactant_job_id in source_defaults_cache:
+            return source_defaults_cache[reactant_job_id]
+        reactant_defaults = source_relaxation_parameter_values(
+            reactant_job, self._context.job_output_directory
+        )
+        if source_defaults_cache is not None:
+            source_defaults_cache[reactant_job_id] = reactant_defaults
+        return reactant_defaults
+
+    def _row_spin_default(
+        self,
+        reactant_defaults: Mapping[str, object],
+        reactant_structure: Structure | None,
+    ) -> bool | None:
+        if "spin_polarized" in reactant_defaults:
+            return bool(reactant_defaults["spin_polarized"])
+        if self._structure_has_spins(reactant_structure):
+            return True
+        return None
+
     def _project_parameter_values(
         self, *, target_lattice: list[list[float]] | None = None
     ) -> dict[str, object]:
@@ -897,6 +958,8 @@ class EnergyBarriersController(WorkflowJobController):
         target_lattice: list[list[float]] | None = None,
         source_candidate: EnergyBarrierSourceCandidate | None = None,
         source_defaults_cache: dict[UUID, dict[str, object]] | None = None,
+        reactant_structure: Structure | None = None,
+        source: Mapping[str, object] | None = None,
     ) -> tuple[dict[str, object], tuple[str, ...], dict[str, object]]:
         """Return a path's effective ``(parameter values, advanced names, extras)``.
 
@@ -914,8 +977,9 @@ class EnergyBarriersController(WorkflowJobController):
         even count as it is.
 
         A caller looping over many paths may pass the resolved
-        ``source_candidate`` and a shared ``source_defaults_cache`` to avoid
-        rebuilding the path list and re-reading an endpoint's files per path.
+        ``source_candidate``, ``reactant_structure``, ``source`` and a shared
+        ``source_defaults_cache`` to avoid rebuilding the path list and
+        re-reading an endpoint's files per path.
         """
 
         params, advanced, extras = workflow_row_configuration(definition, key)
@@ -930,17 +994,32 @@ class EnergyBarriersController(WorkflowJobController):
             if source_candidate is not None
             else next((candidate for candidate in self.candidates() if candidate.key == key), None)
         )
-        if candidate is not None:
-            reactant_job_id = candidate.reactant.job.id
-            if source_defaults_cache is not None and reactant_job_id in source_defaults_cache:
-                reactant_defaults = source_defaults_cache[reactant_job_id]
-            else:
-                reactant_defaults = source_relaxation_parameter_values(
-                    candidate.reactant.job, self._context.job_output_directory
-                )
-                if source_defaults_cache is not None:
-                    source_defaults_cache[reactant_job_id] = reactant_defaults
-            values.update(reactant_defaults)
+        effective_source = source
+        if candidate is None and effective_source is None:
+            neb_candidate = next(
+                (item for item in self.neb_candidates() if item.key == key),
+                None,
+            )
+            if neb_candidate is not None:
+                effective_source = neb_candidate.source
+        reactant_defaults = self._reactant_defaults_for_candidate(
+            candidate, source_defaults_cache, source=effective_source
+        )
+        values.update(reactant_defaults)
+        effective_reactant = (
+            candidate.reactant.structure if candidate is not None else reactant_structure
+        )
+        if (
+            effective_reactant is None
+            and effective_source is not None
+            and (document := self._context.document()) is not None
+        ):
+            effective_reactant = document.structures.get(
+                uuid_from_source(effective_source, "reactant_structure_id")
+            )
+        spin_default = self._row_spin_default(reactant_defaults, effective_reactant)
+        if "spin_polarized" not in values and spin_default is not None:
+            values["spin_polarized"] = spin_default
         values.setdefault("tssearch_max_path_points", _DEFAULT_IMAGES)
         values.update(params)
         try:
@@ -970,6 +1049,7 @@ class EnergyBarriersController(WorkflowJobController):
         source_candidates = {candidate.key: candidate for candidate in self.candidates()}
         source_defaults_cache: dict[UUID, dict[str, object]] = {}
         values_by_key: list[dict[str, object]] = []
+        row_default_overrides: list[dict[str, object]] = []
         advanced_names: set[str] = set()
         reactant_structures: list[Structure | None] = []
         num_farms_values: list[int] = []
@@ -978,16 +1058,26 @@ class EnergyBarriersController(WorkflowJobController):
                 uuid_from_source(candidate.source, "reactant_structure_id")
             )
             reactant_structures.append(reactant_structure)
+            source_candidate = source_candidates.get(candidate.key)
             values, row_advanced_names, extras = self.row_configuration(
                 definition,
                 candidate.key,
                 target_lattice=reactant_structure.lattice_vectors
                 if reactant_structure is not None
                 else None,
-                source_candidate=source_candidates.get(candidate.key),
+                source_candidate=source_candidate,
                 source_defaults_cache=source_defaults_cache,
+                reactant_structure=reactant_structure,
+                source=candidate.source,
             )
-            values_by_key.append(values)
+            values_by_key.append(without_unset_optional_bools(values))
+            reactant_defaults = self._reactant_defaults_for_candidate(
+                source_candidate, source_defaults_cache, source=candidate.source
+            )
+            spin_default = self._row_spin_default(reactant_defaults, reactant_structure)
+            row_default_overrides.append(
+                {"spin_polarized": spin_default} if spin_default is not None else {}
+            )
             advanced_names.update(row_advanced_names)
             num_farms_values.append(num_farms_from_extras(extras))
         states = self.build_states()
@@ -1008,6 +1098,7 @@ class EnergyBarriersController(WorkflowJobController):
             _hop_heading(document, candidate, hop_names.get(candidate.key))
             for candidate in candidates
         ]
+        default_overrides = shared_parameter_values(row_default_overrides)
         return SourceConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
@@ -1022,6 +1113,7 @@ class EnergyBarriersController(WorkflowJobController):
                 else 1
             ),
             species_options=merge_species_options(reactant_structures),
+            default_overrides=default_overrides,
         )
 
     def apply_configuration(
@@ -1036,11 +1128,51 @@ class EnergyBarriersController(WorkflowJobController):
         left alone keeps each path's own stored value.
         """
 
-        payload = row_settings_payload(result.values, result.advanced_names, extras)
         definition = self.ensure_definition(keys)
         if definition is None:
             return
+        document = self._context.document()
+        spin_reset = "spin_polarized" in result.reset_names
+        check_spin_unset = (
+            not spin_reset
+            and "spin_polarized" not in result.values
+            and "spin_polarized" not in result.untouched_mixed
+        )
+        need_candidates = spin_reset or check_spin_unset
+        neb_candidates = (
+            {candidate.key: candidate for candidate in self.neb_candidates()}
+            if need_candidates
+            else {}
+        )
+        source_candidates = (
+            {candidate.key: candidate for candidate in self.candidates()} if need_candidates else {}
+        )
+        source_defaults_cache: dict[UUID, dict[str, object]] = {}
         for key in keys:
+            row_values = dict(result.values)
+            if need_candidates and document is not None:
+                neb_candidate = neb_candidates.get(key)
+                reactant_structure = (
+                    document.structures.get(
+                        uuid_from_source(neb_candidate.source, "reactant_structure_id")
+                    )
+                    if neb_candidate is not None
+                    else None
+                )
+                reactant_defaults = self._reactant_defaults_for_candidate(
+                    source_candidates.get(key),
+                    source_defaults_cache,
+                    source=neb_candidate.source if neb_candidate is not None else None,
+                )
+                spin_default = self._row_spin_default(reactant_defaults, reactant_structure)
+                if spin_reset:
+                    if spin_default is not None:
+                        row_values["spin_polarized"] = spin_default
+                    else:
+                        row_values.pop("spin_polarized", None)
+                elif check_spin_unset and spin_default is not None:
+                    row_values["spin_polarized"] = None
+            payload = row_settings_payload(row_values, result.advanced_names, extras)
             store_workflow_row_configuration(
                 definition, key, batch_row_payload(definition, key, payload, result.untouched_mixed)
             )
@@ -1251,6 +1383,8 @@ class EnergyBarriersController(WorkflowJobController):
                 target_lattice=reactant_structure.lattice_vectors,
                 source_candidate=source_candidates_by_key.get(key),
                 source_defaults_cache=source_defaults_cache,
+                reactant_structure=reactant_structure,
+                source=candidate.source,
             )
             # ``num_farms`` is dropped alongside the workflow-locked ``task``: the
             # farm count comes from the row's extras (below), which is also what

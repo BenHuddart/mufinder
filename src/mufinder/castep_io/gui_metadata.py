@@ -207,8 +207,17 @@ def get_gui_keyword_specs_for_files(
     return specs
 
 
+def is_optional_bool_spec(spec: KeywordSpec) -> bool:
+    """Return whether ``spec`` is a tri-state optional boolean (Unspecified / True / False)."""
+
+    return spec.widget_hint == "optional_bool"
+
+
 def normalize_gui_value(spec: KeywordSpec, value: object) -> object:
     """Normalize a GUI value to the structured CASTEP runtime value shape."""
+
+    if value is None and is_optional_bool_spec(spec):
+        return None
 
     if spec.kind == "block":
         if isinstance(value, BlockSection):
@@ -268,6 +277,9 @@ def make_keyword_assignment(spec: KeywordSpec, value: object) -> KeywordAssignme
 
     if spec.kind == "flag":
         return KeywordAssignment(name=canonical_name, value=None) if bool(value) else None
+
+    if value is None and is_optional_bool_spec(spec):
+        return None
 
     normalized_value = normalize_gui_value(spec, value)
     return KeywordAssignment(name=canonical_name, value=normalized_value)
@@ -379,6 +391,8 @@ def validate_gui_values(
             active_names.add(name)
 
         if spec.kind == "flag" and not bool(raw_value):
+            continue
+        if raw_value is None and is_optional_bool_spec(spec):
             continue
 
         try:

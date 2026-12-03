@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Literal
 
 from .cell_parser import GEOMETRY_BLOCKS
@@ -308,6 +309,89 @@ def _overlay_text(base: str, new: str, names: frozenset[str], file: InputFileKin
     return f"{text}\n" if text and (base.endswith("\n") or not base) else text
 
 
+_POSITION_BLOCK_NAMES = frozenset({"positions_frac", "positions_abs"})
+_SPIN_TOKEN_RE = re.compile(
+    r"\s+SPIN\s*[:=](?:\s*[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][-+]?\d+)?)?",
+    re.IGNORECASE,
+)
+
+
+def _split_inline_comment(line: str) -> tuple[str, str, str]:
+    """Return ``(code, gap_before_comment, comment)`` for one CASTEP line."""
+
+    comment_index = -1
+    for marker in ("#", "!"):
+        index = line.find(marker)
+        if index != -1 and (comment_index == -1 or index < comment_index):
+            comment_index = index
+    if comment_index == -1:
+        return line.rstrip(), "", ""
+    prefix = line[:comment_index]
+    code = prefix.rstrip()
+    gap = prefix[len(code) :]
+    return code, gap, line[comment_index:]
+
+
+def _is_atom_position_line(line: str) -> bool:
+    code, _gap, _comment = _split_inline_comment(line)
+    tokens = code.split()
+    return len(tokens) >= 4 and not tokens[0].startswith("%")
+
+
+def _extract_spin_token(line: str) -> str | None:
+    code, _gap, _comment = _split_inline_comment(line)
+    match = _SPIN_TOKEN_RE.search(code)
+    return match.group(0).strip() if match is not None else None
+
+
+def _replace_spin_token(line: str, new_token: str | None) -> str:
+    code, gap, comment = _split_inline_comment(line)
+    cleaned = _SPIN_TOKEN_RE.sub("", code).rstrip()
+    if new_token is not None:
+        cleaned = f"{cleaned} {new_token}"
+    return f"{cleaned}{gap}{comment}"
+
+
+def _overlay_position_spins(base_cell: str, new_cell: str) -> str:
+    """Update per-atom ``SPIN=`` tokens in ``base_cell`` from ``new_cell``.
+
+    Atomic coordinates, species, comments and unrelated tokens stay as written
+    in ``base_cell``; only ``SPIN=`` tokens on matching position-block atom
+    rows are added, changed or removed.
+    """
+
+    new_spins: dict[str, list[str | None]] = {}
+    for name, entry_lines in _input_entries(new_cell, "cell"):
+        if name not in _POSITION_BLOCK_NAMES or len(entry_lines) < 2:
+            continue
+        new_spins[name] = [
+            _extract_spin_token(line) for line in entry_lines[1:-1] if _is_atom_position_line(line)
+        ]
+    if not new_spins:
+        return base_cell
+
+    lines: list[str] = []
+    for name, entry_lines in _input_entries(base_cell, "cell"):
+        target_spins = new_spins.get(name) if name is not None else None
+        if target_spins is None or len(entry_lines) < 2:
+            lines.extend(entry_lines)
+            continue
+        atom_positions = [
+            index
+            for index in range(1, len(entry_lines) - 1)
+            if _is_atom_position_line(entry_lines[index])
+        ]
+        if len(atom_positions) != len(target_spins):
+            lines.extend(entry_lines)
+            continue
+        updated = list(entry_lines)
+        for line_index, spin_token in zip(atom_positions, target_spins, strict=True):
+            updated[line_index] = _replace_spin_token(updated[line_index], spin_token)
+        lines.extend(updated)
+    text = "\n".join(lines)
+    return f"{text}\n" if text and (base_cell.endswith("\n") or not base_cell) else text
+
+
 def overlay_job_inputs(
     base: JobInputTexts, new: JobInputTexts, names: Collection[str]
 ) -> JobInputTexts:
@@ -317,13 +401,18 @@ def overlay_job_inputs(
     block replaces the one in ``base`` where it stands, is appended when ``base``
     lacks it, and is dropped when ``new`` lacks it. A name carries its exclusive
     partners with it (:func:`with_exclusive_partners`), so the result never
-    holds both members of an either-or pair. ``names`` are keyword names in any
-    case, of either file.
+    holds both members of an either-or pair. When ``spin_polarized`` is taken,
+    per-atom ``SPIN=`` tokens in ``POSITIONS_FRAC`` / ``POSITIONS_ABS`` are
+    updated from ``new`` without changing the atomic coordinates in ``base``.
+    ``names`` are keyword names in any case, of either file.
     """
 
     taken = with_exclusive_partners(names)
+    cell = _overlay_text(base.cell, new.cell, taken, "cell")
+    if "spin_polarized" in taken:
+        cell = _overlay_position_spins(cell, new.cell)
     return JobInputTexts(
-        cell=_overlay_text(base.cell, new.cell, taken, "cell"),
+        cell=cell,
         param=_overlay_text(base.param, new.param, taken, "param"),
     )
 

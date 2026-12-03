@@ -112,8 +112,8 @@ Import the host structure
 
 The imported structure becomes the active host, which every later stage works
 on. The spins are the starting order of every calculation that runs
-spin-polarised: tick ``Spin Polarized`` in a row's parameters for CoF₂. See
-:doc:`/user_guide/host_structure`.
+spin-polarised: set ``Spin Polarized`` to ``True`` in a row's parameters for
+CoF₂. See :doc:`/user_guide/host_structure`.
 
 Save a supercell
 ----------------
@@ -215,8 +215,8 @@ experimental lattice.
 
 1. Select ``Pristine Relaxation`` and click ``Add job``.
 2. Leave the row's ``Supercell`` at ``Unit cell`` and ``Fix cell`` clear, so
-   the lattice relaxes as well as the atoms. Tick ``Spin Polarized`` in the
-   row's parameters.
+   the lattice relaxes as well as the atoms. Set ``Spin Polarized`` to ``True``
+   in the row's parameters.
 3. Click ``Run all locally`` or ``Run all on cluster``.
 4. When the job completes, read the relaxed ``a (Ang)``, ``b (Ang)`` and
    ``c (Ang)``, each with its change against the host.
@@ -255,7 +255,7 @@ calculation of the host charge density, much more cheaply than relaxing
 candidates one by one.
 
 1. Select ``UEP`` and click ``Add job``. Leave ``Supercell`` at ``Unit cell``
-   and tick ``Spin Polarized`` in the row's parameters.
+   and set ``Spin Polarized`` to ``True`` in the row's parameters.
 2. Click ``Run all locally`` or ``Run all on cluster``.
 
    .. figure:: ../_generated/screenshots/uep_page.webp
@@ -316,8 +316,8 @@ per relaxation.
    and pick your saved supercell in one row's ``Supercell`` drop-down; when
    asked, apply it to all the selected rows.
 6. Click ``Configure selected parameters…`` to check the CASTEP settings and
-   tick ``Spin Polarized``. The rows inherit the project defaults, with an
-   equivalent-density k-point grid for the supercell.
+   set ``Spin Polarized`` to ``True``. The rows inherit the project defaults,
+   with an equivalent-density k-point grid for the supercell.
 7. Click ``Run all locally`` or ``Run all on cluster``. The ``Job Dashboard``
    shows each running relaxation's geometry-optimisation progress.
 8. When the rows complete, compare the ``Initial`` and ``Final`` positions and

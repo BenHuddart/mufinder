@@ -579,12 +579,11 @@ keywords:
     mutually_exclusive_with: [SPIN_POLARISED]
     requires: []
     example: SPIN_POLARIZED : TRUE
-    notes: American spelling.
+    notes: American spelling. Left Unspecified in MuFinder, the keyword is omitted so CASTEP's default applies.
     gui:
       label: Spin Polarized
       category: electronic
-      widget_hint: checkbox
-      default_value: false
+      widget_hint: optional_bool
       advanced_workflows: [convergence_cutoff, convergence_kpoint, pristine_relaxation, uep, muon_generation, muon_relaxation, site_analysis, magnetic_field, quantum_corrections, energy_barriers]
 
   - name: SPIN_POLARISED

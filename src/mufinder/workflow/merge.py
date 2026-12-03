@@ -73,6 +73,7 @@ def merge_templates(*layers: InputTemplate | None) -> InputTemplate:
     has_param_layer = False
     keywords: tuple[KeywordAssignment, ...] = ()
     extra_param_blocks: tuple[Any, ...] = ()
+    cleared_param_keywords: set[str] = set()
 
     for layer in layers:
         if layer is None:
@@ -124,6 +125,17 @@ def merge_templates(*layers: InputTemplate | None) -> InputTemplate:
         if layer.param is not None:
             has_param_layer = True
             param = layer.param
+            if param.cleared_keywords:
+                cleared = {canonical_keyword_name("param", name) for name in param.cleared_keywords}
+                keywords = tuple(
+                    assignment
+                    for assignment in keywords
+                    if canonical_keyword_name("param", assignment.name) not in cleared
+                )
+                cleared_param_keywords.update(cleared)
+            if param.keywords:
+                for assignment in param.keywords:
+                    cleared_param_keywords.discard(canonical_keyword_name("param", assignment.name))
             keywords = _merge_assignments("param", keywords, param.keywords)
             extra_param_blocks = _merge_blocks("param", extra_param_blocks, param.extra_blocks)
 
@@ -149,6 +161,7 @@ def merge_templates(*layers: InputTemplate | None) -> InputTemplate:
         merged_param = ParamTemplate(
             keywords=keywords,
             extra_blocks=extra_param_blocks,
+            cleared_keywords=tuple(sorted(cleared_param_keywords)),
         )
 
     return InputTemplate(cell=merged_cell, param=merged_param)

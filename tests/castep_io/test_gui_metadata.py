@@ -321,7 +321,10 @@ def test_rows_differ_in_values_set_differently_or_by_some_rows_only_less_those_l
 
 
 def test_a_keyword_left_out_runs_with_its_metadata_default() -> None:
-    # A flag off by default reads as unchecked; an unknown keyword has no default.
-    assert keyword_default_gui_value("spin_polarized") is False
-    assert keyword_default_gui_value("SPIN_POLARIZED") is False
+    # A flag off by default reads as unchecked; an optional bool with no default
+    # and an unknown keyword both return None.
+    assert keyword_default_gui_value("calculate_stress") is False
+    assert keyword_default_gui_value("CALCULATE_STRESS") is False
+    assert keyword_default_gui_value("spin_polarized") is None
+    assert keyword_default_gui_value("SPIN_POLARIZED") is None
     assert keyword_default_gui_value("not_a_castep_keyword") is None

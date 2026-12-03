@@ -43,6 +43,7 @@ from mufinder.castep_io.gui_metadata import (
     gui_flag_is_unset,
     gui_value_is_active,
     infer_task,
+    is_optional_bool_spec,
     keyword_category_label,
     keyword_locked_in_workflow,
     keyword_visible_for_task,
@@ -473,6 +474,7 @@ class ParameterDialog(QDialog):
 
         self._blocked_names = self._compute_blocked_names()
         self._values: dict[str, Any] = {}
+        self._seeded_from_values = False
         self._added_advanced: set[str] = set()
         self._rows: dict[str, _DialogRow] = {}
         self._row_default_values: dict[str, object] = {}
@@ -491,6 +493,7 @@ class ParameterDialog(QDialog):
         # marker labels are kept so they can be hidden as soon as one is edited.
         self._mixed_names: set[str] = set()
         self._mixed_markers: dict[str, QLabel] = {}
+        self._reset_names: set[str] = set()
 
         root = QVBoxLayout(self)
 
@@ -628,6 +631,8 @@ class ParameterDialog(QDialog):
         ``"kpoint_mp_grid"``).
         """
 
+        self._seeded_from_values = True
+        self._reset_names.clear()
         for name, value in values.items():
             if name == "task":
                 if self._task_editor is not None:
@@ -637,7 +642,7 @@ class ParameterDialog(QDialog):
             if name not in self._specs_by_name or name in self._extra_blocked_names:
                 continue
             self._values[name] = value
-            if self._is_advanced_name(name):
+            if self._is_advanced_name(name) and name not in _ALWAYS_VISIBLE_ADVANCED_NAMES:
                 self._added_advanced.add(name)
 
         # Recompute exclusive defaults from newly provided values.
@@ -812,6 +817,16 @@ class ParameterDialog(QDialog):
             if name not in self._extra_blocked_names and self._is_untouched_mixed(name)
         }
 
+    def reset_names(self) -> frozenset[str]:
+        """Return parameters the user explicitly reset and has not edited since.
+
+        When one dialog edits several rows whose per-row defaults differ,
+        callers resolve each reset parameter back to each row's own default
+        rather than copying the dialog's fallback value to every row.
+        """
+
+        return frozenset(self._reset_names)
+
     def _exclusive_partners(self, name: str) -> set[str]:
         """Return the parameters that cannot be set together with ``name``."""
 
@@ -840,7 +855,12 @@ class ParameterDialog(QDialog):
 
         if not self._is_untouched_mixed(name):
             return
-        self._mixed_names -= {name, *self._exclusive_partners(name)}
+        cleared = {name, *self._exclusive_partners(name)}
+        self._mixed_names -= cleared
+        for cleared_name in cleared:
+            row = self._rows.get(cleared_name)
+            if row is not None and row.editor is not None:
+                row.editor.set_mixed(False)
         self._refresh_mixed_markers()
 
     def _refresh_mixed_markers(self) -> None:
@@ -885,12 +905,14 @@ class ParameterDialog(QDialog):
             for name in names
             if name in self._specs_by_name
             and self._is_advanced_name(name)
+            and name not in _ALWAYS_VISIBLE_ADVANCED_NAMES
             and name not in self._blocked_names
         }
         for name, value in self._values.items():
             if (
                 name in self._specs_by_name
                 and self._is_advanced_name(name)
+                and name not in _ALWAYS_VISIBLE_ADVANCED_NAMES
                 and name not in self._blocked_names
                 and (
                     gui_value_is_active(self._specs_by_name[name], value)
@@ -1200,6 +1222,10 @@ class ParameterDialog(QDialog):
                         # runtime metadata changes shape. Keep the dialog usable
                         # by leaving that editor at its current default.
                         pass
+                elif self._seeded_from_values and is_optional_bool_spec(spec):
+                    editor.set_value(None)
+                if self._is_untouched_mixed(name):
+                    editor.set_mixed(True)
                 editor.value_changed.connect(lambda param=name: self._on_row_edited(param))
                 if self._in_inactive_exclusive_choice(name):
                     editor.setEnabled(False)
@@ -1347,9 +1373,9 @@ class ParameterDialog(QDialog):
         if row is None or row.editor is None:
             return
 
-        default_value = self._row_default_values.get(name)
-        if default_value is None:
+        if name not in self._row_default_values:
             return
+        default_value = self._row_default_values[name]
 
         try:
             row.editor.set_value(default_value)
@@ -1363,6 +1389,7 @@ class ParameterDialog(QDialog):
         # not collected, so resetting it chooses nothing, and treating it as a
         # choice would write the pair's active member to every row.
         if not self._in_inactive_exclusive_choice(name):
+            self._reset_names.add(name)
             self._mark_edited(name)
 
     def _build_exclusive_groups(self, visible_names: list[str]) -> None:
@@ -1455,11 +1482,12 @@ class ParameterDialog(QDialog):
 
     def _capture_editor_values(self) -> None:
         for name, row in self._rows.items():
-            if row.editor is None:
+            if row.editor is None or self._is_untouched_mixed(name):
                 continue
             self._values[name] = row.editor.value()
 
     def _on_row_edited(self, name: str) -> None:
+        self._reset_names.discard(name)
         self._mark_edited(name)
         self._on_editor_changed()
 

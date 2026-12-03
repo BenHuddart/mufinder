@@ -61,6 +61,7 @@ from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
+from mufinder.domain.charge_states import is_muonium
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
@@ -160,6 +161,9 @@ from mufinder.app.workflow_dialogs import (
 from mufinder.app.workflow_parameters import (
     build_workflow_parameter_surface,
     merge_species_options,
+    shared_parameter_values,
+    with_parameter_defaults,
+    without_unset_optional_bools,
     workflow_basic_parameter_names,
 )
 from mufinder.app.workflow_submission import (
@@ -482,6 +486,22 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             for spec in specs
         ]
 
+    def _row_spin_default(self, candidate: QuantumSourceCandidate | None) -> bool | None:
+        if candidate is None:
+            return None
+        inherited = source_relaxation_parameter_values(
+            candidate.job, self._context.job_output_directory
+        )
+        if "spin_polarized" in inherited:
+            return bool(inherited["spin_polarized"])
+        if is_muonium(charge_state_for_job(candidate.job)):
+            return True
+        return None
+
+    def row_default_overrides(self, key: str) -> dict[str, object]:
+        spin_default = self._row_spin_default(self.candidate_by_key(key))
+        return {"spin_polarized": spin_default} if spin_default is not None else {}
+
     def runtime_configuration(
         self, definition: CalculationDefinition | None, key: str
     ) -> dict[str, object]:
@@ -495,12 +515,21 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         """
 
         candidate = self.candidate_by_key(key)
+        inherited = (
+            source_relaxation_parameter_values(candidate.job, self._context.job_output_directory)
+            if candidate is not None
+            else {}
+        )
+        if (
+            candidate is not None
+            and "spin_polarized" not in inherited
+            and is_muonium(charge_state_for_job(candidate.job))
+        ):
+            inherited = {**inherited, "spin_polarized": True}
         return source_row_parameter_values(
             definition,
             key,
-            source_relaxation_parameter_values(candidate.job, self._context.job_output_directory)
-            if candidate is not None
-            else {},
+            inherited,
             dropped=_EXCLUDED_KEYWORD_NAMES,
             defaults={"elec_energy_tol": _DEFAULT_ELEC_ENERGY_TOL},
         )
@@ -602,13 +631,20 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         definition = self.active_definition()
         states = self.build_states()
         values_by_key: list[dict[str, object]] = []
+        row_default_overrides: list[dict[str, object]] = []
         advanced_names: set[str] = set()
         num_farms_values: list[int] = []
         for candidate in candidates:
             _params, row_advanced_names, extras = workflow_row_configuration(
                 definition, candidate.key
             )
-            values_by_key.append(self.runtime_configuration(definition, candidate.key))
+            values_by_key.append(
+                without_unset_optional_bools(self.runtime_configuration(definition, candidate.key))
+            )
+            spin_default = self._row_spin_default(candidate)
+            row_default_overrides.append(
+                {"spin_polarized": spin_default} if spin_default is not None else {}
+            )
             advanced_names.update(
                 name
                 for name in row_advanced_names
@@ -639,6 +675,7 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             f"\nDisplacements required for the phonon run: {3 * len(candidates[0].structure.species)}"
             + (f"\n\n{locked_reason}" if locked_reason else "")
         )
+        default_overrides = shared_parameter_values(row_default_overrides)
         return QuantumConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
@@ -653,6 +690,7 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             read_only=read_only,
             num_farms=_agreed(num_farms_values, default=1),
             species_options=merge_species_options(candidate.structure for candidate in candidates),
+            default_overrides=default_overrides,
             locked_reason=locked_reason,
         )
 
@@ -699,7 +737,7 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         return run_source_configure_dialog(
             partial(
                 QuantumCorrectionsConfigDialog,
-                specs=self.parameter_specs(),
+                specs=with_parameter_defaults(self.parameter_specs(), request.default_overrides),
                 num_farms=request.num_farms,
                 intro_text=request.intro_text,
                 read_only=request.read_only,

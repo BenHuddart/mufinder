@@ -712,8 +712,8 @@ def source_relaxation_parameter_values(
             parsed_cell.atomic_spins if parsed_cell is not None else None,
         )
     elif charge_state_for_job(job) == MUONIUM_CHARGE_STATE:
-        # The value also seeds the always-shown Spin Polarized checkbox, which
-        # would otherwise save an unticked box over the workflow's own default.
+        # Seed Spin Polarized to True so the dialog reflects the workflow's
+        # open-shell default when the source .param is unavailable.
         values["spin_polarized"] = True
     return values
 

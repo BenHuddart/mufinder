@@ -318,12 +318,12 @@ def test_run_row_parameter_dialog_seeds_advanced_names_from_every_row(qapp, monk
     run_row_parameter_dialog(
         _row_request(
             {1: {"xc_functional": "PBE"}, 2: {"xc_functional": "PBE"}},
-            row_advanced={1: {"max_scf_cycles"}, 2: {"spin_polarized"}},
+            row_advanced={1: {"max_scf_cycles"}, 2: {"metals_method"}},
         )
     )
 
     (dialog,) = opened
-    assert {"max_scf_cycles", "spin_polarized"} <= set(dialog.advanced_names())
+    assert {"max_scf_cycles", "metals_method"} <= set(dialog.advanced_names())
 
 
 def test_run_row_parameter_dialog_prefers_spacing_when_every_row_uses_it(qapp, monkeypatch) -> None:
@@ -341,6 +341,44 @@ def test_run_row_parameter_dialog_prefers_spacing_when_every_row_uses_it(qapp, m
 
     assert "kpoint_mp_spacing" in collected[0]
     assert "kpoint_mp_grid" not in collected[0]
+
+
+def test_run_row_parameter_dialog_handles_mixed_spin_polarized_with_unspecified(
+    qapp, monkeypatch
+) -> None:
+    rows = {
+        1: {"xc_functional": "PBE"},
+        2: {"xc_functional": "PBE", "spin_polarized": True},
+        3: {"xc_functional": "PBE", "spin_polarized": False},
+    }
+
+    # Leaving Spin Polarized untouched keeps each row's own state (absent / True / False).
+    _capture_exec(monkeypatch, QDialog.DialogCode.Accepted)
+    untouched = run_row_parameter_dialog(_row_request(rows, values={"xc_functional": "PBE"}))
+    assert untouched is not None
+    assert "spin_polarized" not in untouched.row_values[1]
+    assert untouched.row_values[2]["spin_polarized"] is True
+    assert untouched.row_values[3]["spin_polarized"] is False
+
+    # Actively selecting Unspecified clears spin_polarized from every selected row.
+    _capture_exec(
+        monkeypatch,
+        QDialog.DialogCode.Accepted,
+        lambda dialog: dialog._rows["spin_polarized"].editor._combo.setCurrentIndex(0),
+    )
+    cleared = run_row_parameter_dialog(_row_request(rows, values={"xc_functional": "PBE"}))
+    assert cleared is not None
+    assert all("spin_polarized" not in values for values in cleared.row_values.values())
+
+    # Actively selecting False writes False to every selected row.
+    _capture_exec(
+        monkeypatch,
+        QDialog.DialogCode.Accepted,
+        lambda dialog: dialog._rows["spin_polarized"].editor.set_value(False),
+    )
+    forced_false = run_row_parameter_dialog(_row_request(rows, values={"xc_functional": "PBE"}))
+    assert forced_false is not None
+    assert all(values["spin_polarized"] is False for values in forced_false.row_values.values())
 
 
 @pytest.mark.parametrize("exec_result", [QDialog.DialogCode.Accepted, QDialog.DialogCode.Rejected])

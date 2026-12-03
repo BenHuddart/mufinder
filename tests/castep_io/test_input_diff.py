@@ -226,3 +226,49 @@ def test_write_job_inputs_writes_what_read_job_inputs_reads(tmp_path: Path) -> N
     write_job_inputs(tmp_path, "relax", inputs)
 
     assert read_job_inputs(tmp_path, "relax") == inputs
+
+
+def test_overlay_updates_position_spin_tokens_without_changing_base_coordinates() -> None:
+    base_cell = (
+        "%BLOCK POSITIONS_FRAC\n"
+        "  Si 0.001 0.002 0.003\n"
+        "  H:mu 0.123 0.234 0.345 SPIN=1  # muon\n"
+        "%ENDBLOCK POSITIONS_FRAC\n"
+    )
+    rendered_without_spin = (
+        "%BLOCK POSITIONS_FRAC\n"
+        "  Si 0.000 0.000 0.000\n"
+        "  H:mu 0.100 0.200 0.300\n"
+        "%ENDBLOCK POSITIONS_FRAC\n"
+    )
+    rendered_with_spin = (
+        "%BLOCK POSITIONS_FRAC\n"
+        "  Si 0.000 0.000 0.000\n"
+        "  H:mu 0.100 0.200 0.300 SPIN=1\n"
+        "%ENDBLOCK POSITIONS_FRAC\n"
+    )
+    base = JobInputTexts(cell=base_cell, param=_PARAM + "SPIN_POLARIZED : TRUE\n")
+
+    # Removing spin_polarized strips SPIN=1 while preserving base's coordinates and comment.
+    cleared = overlay_job_inputs(
+        base, JobInputTexts(cell=rendered_without_spin, param=_PARAM), ("spin_polarized",)
+    )
+    assert "SPIN_POLARIZED" not in cleared.param
+    assert "SPIN=" not in cleared.cell
+    assert "  Si 0.001 0.002 0.003" in cleared.cell
+    assert "  H:mu 0.123 0.234 0.345  # muon" in cleared.cell
+
+    # Re-enabling spin_polarized restores SPIN=1 while still preserving base's coordinates.
+    re_enabled = overlay_job_inputs(
+        cleared,
+        JobInputTexts(cell=rendered_with_spin, param=_PARAM + "SPIN_POLARIZED : TRUE\n"),
+        ("spin_polarized",),
+    )
+    assert "SPIN_POLARIZED : TRUE" in re_enabled.param
+    assert "  H:mu 0.123 0.234 0.345 SPIN=1  # muon" in re_enabled.cell
+
+    # Editing an unrelated keyword never touches position SPIN= tokens.
+    unrelated = overlay_job_inputs(
+        base, JobInputTexts(cell=rendered_without_spin, param=_PARAM), ("cut_off_energy",)
+    )
+    assert "SPIN=1" in unrelated.cell

@@ -622,7 +622,7 @@ def _override_kind_details(
         return ("block", "block", "Block")
     if widget_hint == "flag":
         return ("flag", "bool", "Defined")
-    if widget_hint == "checkbox":
+    if widget_hint in {"checkbox", "optional_bool"}:
         return ("scalar", "bool", "Boolean (Logical)")
     if widget_hint == "int_triplet":
         return ("scalar", "int_triplet", "Integer Vector")

@@ -66,10 +66,14 @@ class ParamTemplate:
     """Partial param settings for one precedence layer.
 
     None fields are transparent and do not override lower-precedence layers.
+    ``cleared_keywords`` names canonical param keywords explicitly removed by
+    this layer (for example an optional boolean set to ``Unspecified`` over a
+    lower layer's default).
     """
 
     keywords: tuple[KeywordAssignment, ...] = ()
     extra_blocks: tuple[BlockSection, ...] = ()
+    cleared_keywords: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

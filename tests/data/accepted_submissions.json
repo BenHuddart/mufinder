@@ -136,9 +136,9 @@
   ],
   "inputs": {
    "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 300 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n",
+   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 300 eV\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n",
    "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 360 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n"
+   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 360 eV\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n"
   },
   "jobs": [
    [
@@ -183,9 +183,9 @@
   ],
   "inputs": {
    "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 300 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n",
+   "files/convergence_cutoff/Sweep_1_ecut_300/Sweep_1_ecut_300.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 300 eV\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n",
    "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0.5 0.5\n%ENDBLOCK POSITIONS_FRAC\n\nSYMMETRY_GENERATE\n",
-   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 360 eV\nSPIN_POLARIZED : FALSE\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n"
+   "files/convergence_cutoff/Sweep_1_ecut_360/Sweep_1_ecut_360.param": "TASK : SINGLEPOINT\nXC_FUNCTIONAL : LDA\nCUT_OFF_ENERGY : 360 eV\nELEC_ENERGY_TOL : 1e-06 eV\nMAX_SCF_CYCLES : 100\nCALCULATE_STRESS : FALSE\nMETALS_METHOD : DM\n"
   },
   "jobs": [
    [

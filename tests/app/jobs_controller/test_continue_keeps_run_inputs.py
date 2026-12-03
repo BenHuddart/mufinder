@@ -672,3 +672,32 @@ def test_row_settings_reads_the_rows_own_values(qapp, tmp_path: Path) -> None:
     )
     assert {row.charge_state for row in config.rows} == {"positive_muon", "muonium"}
     ran.window.close()
+
+
+def test_continuing_muonium_with_spin_polarized_unspecified_removes_keyword(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = _run_rows(tmp_path, "muon")["muonium:Site 1"]
+    before = ran.inputs()
+    assert "SPIN_POLARIZED : TRUE" in before.param
+    assert "SPIN=1" in before.cell
+
+    def _choose_unspecified(dialog) -> None:
+        editor = dialog._rows["spin_polarized"].editor
+        assert editor.value() is True
+        editor._combo.setCurrentIndex(0)
+
+    seen = _continue_through_dialog(monkeypatch, ran, _choose_unspecified)
+
+    assert seen["table"] == [(".param", "SPIN_POLARIZED", "Removed", "TRUE")]
+    assert seen["submitted"] == [[ran.job]]
+    after = ran.inputs()
+    assert "SPIN_POLARIZED" not in after.param
+    assert "SPIN=" not in after.cell
+    before_muon = next(line for line in before.cell.splitlines() if "H:mu" in line)
+    after_muon = next(line for line in after.cell.splitlines() if "H:mu" in line)
+    assert after_muon.split()[:4] == before_muon.split()[:4]
+    assert _changes(before, after) == [("param", "SPIN_POLARIZED", "Removed")]
+    stored_values, _advanced = ran.stored()
+    assert stored_values["spin_polarized"] is None
+    ran.window.close()

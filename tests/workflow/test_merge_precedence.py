@@ -261,6 +261,35 @@ def test_spin_polarized_false_drops_template_atomic_spins() -> None:
     assert job.cell_file.atomic_spins is None
 
 
+def test_cleared_param_keyword_removes_lower_layer_and_can_be_reset_above() -> None:
+    cleared = resolve_job(
+        name="j",
+        base_structure=_structure(),
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        workflow_defaults=InputTemplate(
+            param=ParamTemplate(keywords=(KeywordAssignment("spin_polarized", True),))
+        ),
+        user_overrides=InputTemplate(param=ParamTemplate(cleared_keywords=("spin_polarized",))),
+    )
+    assert all(item.name.lower() != "spin_polarized" for item in cleared.param_file.keywords)
+    assert cleared.cell_file.atomic_spins is None
+
+    re_enabled = resolve_job(
+        name="j",
+        base_structure=_structure(),
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        workflow_defaults=InputTemplate(
+            param=ParamTemplate(keywords=(KeywordAssignment("spin_polarized", True),))
+        ),
+        structure_defaults=InputTemplate(param=ParamTemplate(cleared_keywords=("spin_polarized",))),
+        user_overrides=InputTemplate(
+            param=ParamTemplate(keywords=(KeywordAssignment("spin_polarized", True),))
+        ),
+    )
+    assert _param_value(re_enabled, "spin_polarized") is True
+    assert re_enabled.cell_file.atomic_spins == (2.0, -2.0)
+
+
 def test_patch_structure_replaces_base_structure_lattice_and_positions() -> None:
     replacement = StructureSpec(
         lattice_cart=LatticeCart(

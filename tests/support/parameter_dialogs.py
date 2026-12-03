@@ -304,9 +304,9 @@ def spin_polarized_spec(workflow: str = "convergence_kpoint") -> KeywordSpec:
         file="param",
         kind="scalar",
         value_type="bool",
-        widget_hint="checkbox",
+        widget_hint="optional_bool",
         label="Spin Polarized",
         category="electronic",
         advanced_workflows=(workflow,),
-        default_value=False,
+        default_value=None,
     )
