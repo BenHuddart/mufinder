@@ -433,7 +433,7 @@ def test_expand_muon_relaxation_jobs_writes_species_mass_block() -> None:
     assert "H:mu 0.1134289257" in rendered_cell
 
 
-def test_expand_muon_relaxation_jobs_rejects_sanitized_seed_name_collisions() -> None:
+def test_expand_muon_relaxation_jobs_rejects_duplicate_charge_qualified_labels() -> None:
     config = MuonRelaxationConfig(
         rows=(
             MuonRelaxationRow(
@@ -444,14 +444,14 @@ def test_expand_muon_relaxation_jobs_rejects_sanitized_seed_name_collisions() ->
             ),
             MuonRelaxationRow(
                 site_id=uuid4(),
-                label="A_B",
+                label="A B",
                 initial_fractional_position=(0.4, 0.5, 0.6),
                 charge_state="positive_muon",
             ),
         )
     )
 
-    with pytest.raises(ValueError, match="positivemuon_A_B"):
+    with pytest.raises(ValueError, match="positivemuon:A B"):
         expand_muon_relaxation_jobs(
             host_structure=si_pair_host(),
             config=config,
@@ -459,6 +459,44 @@ def test_expand_muon_relaxation_jobs_rejects_sanitized_seed_name_collisions() ->
             project_kpoint_grid=None,
             project_kpoint_reference_lattice=None,
         )
+
+
+def test_expand_muon_relaxation_jobs_keeps_legacy_distinct_labels_expandable() -> None:
+    # Older projects may hold completed muon rows whose distinct labels
+    # normalise to the same seed; expansion keeps them readable so an unrelated
+    # ready row can still be configured and run.
+    config = MuonRelaxationConfig(
+        rows=(
+            MuonRelaxationRow(
+                site_id=uuid4(),
+                label="Site 1",
+                initial_fractional_position=(0.1, 0.2, 0.3),
+                charge_state="positive_muon",
+            ),
+            MuonRelaxationRow(
+                site_id=uuid4(),
+                label="Site_1",
+                initial_fractional_position=(0.2, 0.3, 0.4),
+                charge_state="positive_muon",
+            ),
+            MuonRelaxationRow(
+                site_id=uuid4(),
+                label="Site 3",
+                initial_fractional_position=(0.4, 0.5, 0.6),
+                charge_state="positive_muon",
+            ),
+        )
+    )
+
+    expansion = expand_muon_relaxation_jobs(
+        host_structure=si_pair_host(),
+        config=config,
+        project_cutoff_energy=None,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+
+    assert [spec.provenance["label"] for spec in expansion.jobs] == ["Site 1", "Site_1", "Site 3"]
 
 
 def test_expand_muon_relaxation_jobs_skips_imported_rows_with_colliding_seeds() -> None:

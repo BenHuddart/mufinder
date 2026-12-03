@@ -431,7 +431,7 @@ def test_muon_relaxation_seed_collision_is_scoped_to_each_charge_state_tab(
     assert muonium_table.item(0, column).text() == "Alpha 1"
 
 
-@pytest.mark.parametrize("name", ["pristine_relaxation", "uep"])
+@pytest.mark.parametrize("name", ["pristine_relaxation", "muon_relaxations:positive_muon", "uep"])
 def test_legacy_completed_colliding_rows_do_not_block_running_an_unrelated_row(
     shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -444,24 +444,34 @@ def test_legacy_completed_colliding_rows_do_not_block_running_an_unrelated_row(
     )
     window, table = scene.window, scene.table
     first, second, third = _labels(scene)
-    variant = first.replace("_", " ")
+    variant = first.replace("_", " ") if "_" in first else first.replace(" ", "_")
     assert variant != first
 
     # Re-key the second completed row to a punctuation variant of the first,
     # mirroring a project saved before seed-name collisions were refused.
     controller = _controller(scene)
+    is_muon = name == "muon_relaxations:positive_muon"
+    prefix = "positivemuon:" if is_muon else ""
+
+    def matches_second(row: dict) -> bool:
+        return row.get("label") == second and (
+            not is_muon or row.get("charge_state") == "positive_muon"
+        )
+
     form = window._document.ui_state[controller.form_state_key]
     for row in form["rows"]:
-        if row.get("label") == second:
+        if matches_second(row):
             row["label"] = variant
     for definition in controller.definitions():
         config = definition.parameters.get("configuration", {})
         for row in config.get("rows", []):
-            if row.get("label") == second:
+            if matches_second(row):
                 row["label"] = variant
         mapping = definition.parameters.get("job_ids_by_label", {})
-        if second in mapping:
-            mapping[variant] = mapping.pop(second)
+        old_key = f"{prefix}{second}"
+        new_key = f"{prefix}{variant}"
+        if old_key in mapping:
+            mapping[new_key] = mapping.pop(old_key)
     _reopen(scene, monkeypatch)
     assert _labels(scene) == [first, variant, third]
     assert _statuses(scene)[:2] == ["completed", "completed"]

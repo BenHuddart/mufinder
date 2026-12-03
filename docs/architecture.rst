@@ -2663,13 +2663,16 @@ first, and one item with no jobs for a row without a job.
 ``mufinder.app.workflow_controllers.labelled_rows.LabelledRowController``
 supplies these hooks for a page whose rows are labels on a row table (Pristine
 Relaxation, Muon Relaxations and UEP). A row's items (``row_removal_items``) are one per job its key binds
-in any of the workflow's definitions (``jobs_for_removed_rows``), with moved
+in any of the workflow's definitions (``jobs_for_removed_rows``, checking
+``binding_fits`` so a bare legacy key on Muon Relaxations only collects a job
+of the removed row's charge state), with moved
 files kept under the binding definition's output folder
 (``removal_archive_root``). The table's confirmation counts the queued or
 running jobs those items cancel (``cancelled_job_count``), whether or not a row
 shows them, through ``confirm_removal_with_jobs``
 (``mufinder.app.workflow_row_widget``). Its rows leave through ``drop_labelled_rows``: the
-definitions (``remove_rows``), the form saved in ``ui_state`` under
+definitions (``remove_rows``, keeping a bare legacy muon binding whose live job
+belongs to the other charge state), the form saved in ``ui_state`` under
 ``form_state_key`` (``remove_labels_from_form_state``) and the table
 (``RowTableWidget.remove_rows_for_keys``). The project is then saved when the
 saved copy held the rows (``removal_touches_saved_project``: a removed row had

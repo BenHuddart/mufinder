@@ -77,7 +77,6 @@ from mufinder.science.kpoint_grids import (
     supercell_lattice_vectors,
 )
 from mufinder.science.supercell import build_supercell_structure
-from mufinder.workflow.naming import job_name
 from mufinder.domain.constants import MUON_MASS_AMU
 from mufinder.workflow.merge import merge_templates
 from mufinder.workflow.relaxation import RelaxationJobConfig, expand_relaxation_jobs
@@ -371,7 +370,7 @@ def expand_muon_relaxation_jobs(
 
     kpoint_adjustments: list[KpointAdjustment] = []
     expanded_jobs: list[JobSpec] = []
-    seen_names: set[str] = set()
+    seen_keys: set[str] = set()
     for row in config.rows:
         # Imported rows describe calculations already run outside MuFinder; they
         # are read-only and never expanded into new CASTEP inputs.
@@ -381,10 +380,9 @@ def expand_muon_relaxation_jobs(
         charge_state = _charge_state_key(row.charge_state)
         charge_prefix = muon_charge_state_prefix(charge_state)
         claim_unique_name(
-            job_name(charge_prefix, label),
-            seen_names,
+            f"{charge_prefix}:{label}",
+            seen_keys,
             workflow="muon-relaxation",
-            noun="job seed name",
         )
         workflow_defaults = _relaxation_defaults_for_row(
             row.parameter_values,

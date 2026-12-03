@@ -441,13 +441,33 @@ class MuonRelaxationController(LabelledRowController):
         """Drop the rows ``labels`` name, and their job and seed-name bindings.
 
         A row goes when its qualified key is in ``labels`` or its label is a
-        bare entry of ``labels``; mapping keys go by :meth:`row_key_matcher`.
+        bare entry of ``labels``. Mapping keys go by :meth:`row_key_matcher`,
+        except a bare legacy key matched only by a charge-qualified label is
+        kept when it still binds a live job of the other charge state
+        (:meth:`binding_fits`).
         """
 
         document = self._context.document()
         if document is None:
             return False
-        unqualified_labels = {label for label in labels if ":" not in label}
+        label_set = set(labels)
+        unqualified_labels = {label for label in label_set if _split_muon_key(label)[0] is None}
+        matchers = [(label, self.row_key_matcher({label})) for label in label_set]
+        raw_job_mapping = definition.parameters.get(LABEL_MAPPING, {})
+        job_mapping = dict(raw_job_mapping) if isinstance(raw_job_mapping, dict) else {}
+
+        def key_matches(key: str) -> bool:
+            if not any(matches(key) for _label, matches in matchers):
+                return False
+            if key in label_set or _split_muon_key(key)[0] is not None:
+                return True
+            raw_job_id = job_mapping.get(key)
+            if raw_job_id is None or self._bound_job(raw_job_id) is None:
+                return True
+            return any(
+                matches(key) and self.binding_fits(label, raw_job_id) for label, matches in matchers
+            )
+
         return remove_labels_from_definition(
             document,
             definition,
@@ -456,9 +476,9 @@ class MuonRelaxationController(LabelledRowController):
             serialize=serialize_muon_relaxation_config,
             active_key=self.active_key,
             row_matches=lambda row: (
-                muon_relaxation_row_key(row) in labels or row.label in unqualified_labels
+                muon_relaxation_row_key(row) in label_set or row.label in unqualified_labels
             ),
-            key_matches=self.row_key_matcher(labels),
+            key_matches=key_matches,
             mapping_names=(LABEL_MAPPING, SEED_NAME_MAPPING),
         )
 
