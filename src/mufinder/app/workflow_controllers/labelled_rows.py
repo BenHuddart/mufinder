@@ -82,38 +82,6 @@ class LabelledRowController(WorkflowJobController):
 
         return key
 
-    def jobs_for_removed_rows(self, labels: Collection[str]) -> list[Job]:
-        """Return the jobs the rows ``labels`` name are bound to, in every row definition.
-
-        Extends :meth:`WorkflowJobController.jobs_for_removed_rows` by checking
-        :meth:`binding_fits` for each matching label, so a bare legacy key on
-        Muon Relaxations is collected only when its job fits the removed row's
-        charge state.
-        """
-
-        document = self._context.document()
-        if document is None:
-            return []
-        matchers = [(label, self.row_key_matcher({label})) for label in labels]
-        jobs: list[Job] = []
-        seen: set[UUID] = set()
-        for definition in self.row_definitions():
-            mapping = definition.parameters.get(self.mapping_name, {})
-            if not isinstance(mapping, dict):
-                continue
-            for key, raw_job_id in mapping.items():
-                if not any(
-                    matches(key) and self.binding_fits(label, raw_job_id)
-                    for label, matches in matchers
-                ):
-                    continue
-                job = self._bound_job(raw_job_id)
-                if job is None or job.id in seen:
-                    continue
-                jobs.append(job)
-                seen.add(job.id)
-        return jobs
-
     def binds_job(self, key: str) -> bool:
         """Return whether a row definition still binds the row key ``key`` to a job.
 

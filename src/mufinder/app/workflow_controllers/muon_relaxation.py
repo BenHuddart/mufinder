@@ -414,11 +414,17 @@ class MuonRelaxationController(LabelledRowController):
     def binding_fits(self, key: str, raw_job_id: object) -> bool:
         """Return whether ``raw_job_id`` names a job of ``key``'s charge state.
 
-        A bare legacy key matches a row in either tab; its job is the row's only
-        when it was run in that row's charge state (:meth:`job_for_mapping_value`).
+        A charge-qualified ``key`` (recognised by :func:`_split_muon_key`)
+        requires a job of that charge state's calc type
+        (:meth:`job_for_mapping_value`); a bare legacy key (including one
+        containing ``:``) fits any live muon-relaxation job.
         """
 
-        return self.job_for_mapping_value(key, str(raw_job_id)) is not None
+        prefix, _label = _split_muon_key(key)
+        if prefix is not None:
+            return self.job_for_mapping_value(key, str(raw_job_id)) is not None
+        job = self._bound_job(raw_job_id)
+        return job is not None and is_muon_relaxation_calc_type(job.calc_type)
 
     def key_shares_scope(self, key: str, other_key: str) -> bool:
         """Return whether ``key`` and ``other_key`` belong to the same charge-state tab.

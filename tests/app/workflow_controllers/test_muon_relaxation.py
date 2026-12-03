@@ -2309,3 +2309,38 @@ def test_removing_muonium_row_does_not_collect_or_clear_bare_legacy_positive_muo
 
     assert pos_job.id not in document.jobs
     assert definition.id not in document.calculations
+
+
+def test_folder_sharers_includes_historical_jobs_bound_under_colon_bearing_bare_legacy_key(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="Site:2",
+        initial_fractional_position=(0.1, 0.2, 0.3),
+        charge_state="positive_muon",
+    )
+    earlier = _muon_job(service, document, "Site:2", "castep_positivemuon_relaxation")
+    later = _muon_job(service, document, "Site:2", "castep_positivemuon_relaxation")
+    set_job_state(earlier, JobStatus.COMPLETED)
+    set_job_state(later, JobStatus.COMPLETED)
+    for job in (earlier, later):
+        service.register_muon_relaxation_definition(
+            document,
+            input_structure_id=host.id,
+            parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
+            output_directory=document.project_root / "files" / "muon_relaxation",
+            job_ids_by_label={"Site:2": str(job.id)},
+        )
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+
+    assert controller.binding_fits("Site:2", str(earlier.id))
+    assert controller.folder_sharers(later) == {earlier.id, later.id}
