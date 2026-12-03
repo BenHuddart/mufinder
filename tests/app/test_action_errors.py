@@ -64,6 +64,8 @@ def test_run_guarded_action_reports_error_logs_traceback_and_recovers(
     assert title == "Unexpected error"
     assert summary == "An unexpected error occurred while testing an action."
     assert "MuFinder remains usable" in informative
+    assert "Open Details to inspect the error." in informative
+    assert "written to the log" not in informative
     assert "RuntimeError: kaboom" in details
     assert "Traceback (most recent call last):" in details
     assert any(
@@ -338,3 +340,104 @@ def test_dashboard_action_unexpected_error_shows_message_and_keeps_dashboard_usa
 
     assert shown == [("Unexpected error", "An unexpected error occurred while checking jobs.")]
     assert any("checking jobs" in record.getMessage() for record in caplog.records)
+
+
+def test_unexpected_error_hook_worker_thread_does_not_attribute_gui_action_and_preserves_tb(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "mufinder.app.cluster_ui_utils.show_detailed_warning",
+        lambda _parent, title, message, **_kwargs: shown.append((title, message)),
+    )
+
+    try:
+        raise RuntimeError("captured traceback")
+    except RuntimeError as captured:
+        synthetic_tb = captured.__traceback__
+
+    exc_without_tb = RuntimeError("detached exception")
+    assert exc_without_tb.__traceback__ is None
+
+    hook = action_errors.install_unexpected_error_hook(qapp)
+    try:
+        with caplog.at_level(logging.ERROR):
+
+            def run_off_thread_hook() -> None:
+                thread = threading.Thread(
+                    target=lambda: hook._handle(RuntimeError, exc_without_tb, synthetic_tb)
+                )
+                thread.start()
+                thread.join(timeout=5.0)
+                assert not thread.is_alive()
+
+            action_errors.run_guarded_action("editing a row", run_off_thread_hook)
+    finally:
+        hook.uninstall()
+
+    assert shown == []
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert "editing a row" not in record.getMessage()
+    assert record.exc_info is not None
+    assert record.exc_info[2] is synthetic_tb
+
+
+def test_guard_action_trims_signal_args_for_zero_arg_callback_and_uninstall_is_idempotent(
+    qapp: QApplication,
+) -> None:
+    button = QPushButton("Run")
+    calls: list[str] = []
+
+    def zero_arg_handler() -> None:
+        calls.append("ran")
+
+    button.clicked.connect(action_errors.guard_action("clicking Run", zero_arg_handler))
+    button.click()
+    QApplication.processEvents()
+    assert calls == ["ran"]
+
+    hook = action_errors.install_unexpected_error_hook(qapp)
+    hook.uninstall()
+    # Calling uninstall a second time after disconnecting aboutToQuit is a safe no-op.
+    hook.uninstall()
+
+
+def test_detailed_warning_dialog_remains_resizable_after_opening_details(
+    qapp: QApplication,
+) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    box = QMessageBox()
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle("Unexpected error")
+    box.setText("An unexpected error occurred.")
+    box.setInformativeText(action_errors.UNEXPECTED_ERROR_GUIDANCE)
+    box.setDetailedText("Traceback (most recent call last):\n" + "line\n" * 20)
+    box.setStandardButtons(QMessageBox.StandardButton.Ok)
+    workflow_table_utils.make_message_box_resizable(box)
+
+    try:
+        box.show()
+        assert pump_until(lambda: box.maximumWidth() > box.minimumWidth())
+
+        details_button = next(
+            button for button in box.findChildren(QPushButton) if "detail" in button.text().lower()
+        )
+        details_button.click()
+        assert pump_until(
+            lambda: (
+                box.maximumWidth() > box.minimumWidth()
+                and box.maximumHeight() > box.minimumHeight()
+            )
+        )
+
+        before_width, before_height = box.width(), box.height()
+        box.resize(before_width + 120, before_height + 100)
+        QApplication.processEvents()
+        assert box.width() >= before_width + 100
+        assert box.height() >= before_height + 80
+    finally:
+        box.close()

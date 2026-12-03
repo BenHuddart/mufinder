@@ -19,7 +19,7 @@ from mufinder.domain.magnetic_properties import has_nonzero_spins
 
 from ._common import require_jobs
 from .merge import compose_patch, resolve_job
-from .naming import job_name
+from .naming import compact_job_name
 from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate, StructureSpec
 
 
@@ -229,7 +229,7 @@ def expand_nudged_elastic_band_jobs(
         )
         resolved.append(
             resolve_job(
-                name=job_name(name_prefix, label),
+                name=compact_job_name(name_prefix, label),
                 base_structure=config.source.reactant_structure,
                 workflow_stage=WorkflowStage.ENERGY_BARRIERS,
                 global_defaults=global_defaults,

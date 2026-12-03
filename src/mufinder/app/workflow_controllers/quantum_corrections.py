@@ -124,7 +124,11 @@ from mufinder.workflow.quantum import (
     QuantumPhononSource,
     expand_quantum_phonon_jobs,
 )
-from mufinder.workflow.naming import JobNameTooLongError, job_name_length_problem
+from mufinder.workflow.naming import (
+    JobNameTooLongError,
+    job_name_length_problem,
+    validate_job_folder_name,
+)
 from mufinder.workflow.types import JobSpec
 
 from mufinder.app.adapter_common import build_workflow_settings_template
@@ -1150,8 +1154,9 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         """
 
         seed_name = self.seed_name_for_key(definition, key)
+        validate_job_folder_name(seed_name)
         reserved = self.reserved_names(output_root)
-        if not (output_root / seed_name).exists() and seed_name not in reserved:
+        if not os.path.lexists(output_root / seed_name) and seed_name not in reserved:
             return seed_name
         stored = definition.parameters.get(_SEED_MAPPING, {}) if definition is not None else {}
         taken = {

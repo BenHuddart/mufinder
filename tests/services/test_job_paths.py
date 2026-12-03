@@ -550,3 +550,7 @@ def test_free_job_seed_skips_names_on_disk_and_reserved_names(tmp_path: Path) ->
     assert free_job_seed("seed", tmp_path) == "seed_2"
     assert free_job_seed("seed", tmp_path, reserved={"seed_2"}) == "seed_3"
     assert free_job_seed("other", tmp_path, reserved={"other"}) == "other_2"
+
+
+def test_job_output_files_returns_empty_for_overlong_seed_name(tmp_path: Path) -> None:
+    assert job_output_files(tmp_path, tmp_path, "x" * 300) == []

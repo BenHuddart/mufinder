@@ -88,6 +88,7 @@ from mufinder.workflow import (
 from mufinder.workflow.naming import JobNameTooLongError, validate_job_folder_name
 from mufinder.workflow.types import JobSpec
 
+from mufinder.app.blocking_call import BlockingCallCancelled
 from mufinder.app.workflow_submission import (
     WorkflowSubmissionCoordinator,
     CONFIGURABLE_WORKFLOW_ROW_STATUSES,
@@ -97,6 +98,11 @@ from mufinder.app.workflow_submission import (
     RunAgainPlan,
     WorkflowSubmissionPlan,
     workflow_row_state_is_ready,
+)
+
+_ENAMETOOLONG_WARNING = (
+    "A job folder or CASTEP file name is too long for the file system. "
+    "Shorten the row label or job name prefix and try again."
 )
 
 
@@ -505,7 +511,6 @@ class WorkflowJobController:
                 name = free_job_seed(spec.name, output_root, blocked)
             validate_job_folder_name(name, allow_suffix_headroom=name != spec.name)
         else:
-            validate_job_folder_name(spec.name)
             name = seed
             validate_job_folder_name(name, allow_suffix_headroom=True)
         job = self._context.project_service.new_job(
@@ -887,10 +892,15 @@ class WorkflowJobController:
             # A step after the inputs were written failed: they go too.
             undo_job_writes(self._previous_inputs, self._made_folders)
             self._forget_writes()
-            self._context.show_info(
-                "Jobs not started",
-                f"The jobs' input files could not be written, so nothing was submitted: {exc}",
-            )
+            if isinstance(exc, JobNameTooLongError):
+                self._context.show_warning("Job name too long", str(exc))
+            elif isinstance(exc, OSError) and exc.errno == errno.ENAMETOOLONG:
+                self._context.show_warning("Job name too long", _ENAMETOOLONG_WARNING)
+            else:
+                self._context.show_info(
+                    "Jobs not started",
+                    f"The jobs' input files could not be written, so nothing was submitted: {exc}",
+                )
             return None
         restarting = [job for job in jobs if job.id in start_again_ids]
         cleaned, errors = clear_outputs(restarting) if restarting else ([], [])
@@ -1373,6 +1383,8 @@ class WorkflowJobController:
                 self._context.report_cleanup_outcome(
                     self.with_removal_save_failure(status), outcome
                 )
+        except BlockingCallCancelled:
+            return
         except Exception as exc:
             self._context.report_action_error("removing rows", exc)
 
@@ -1671,15 +1683,13 @@ class WorkflowJobController:
             if not self.pre_submit_check(keys):
                 return
             self._submit(keys, target=target, default_cluster_name=default_cluster_name)
+        except BlockingCallCancelled:
+            return
         except JobNameTooLongError as exc:
             self._context.show_warning("Job name too long", str(exc))
         except OSError as exc:
             if exc.errno == errno.ENAMETOOLONG:
-                self._context.show_warning(
-                    "Job name too long",
-                    "A job folder or CASTEP file name is too long for the file system. "
-                    "Shorten the row label or job name prefix and try again.",
-                )
+                self._context.show_warning("Job name too long", _ENAMETOOLONG_WARNING)
             else:
                 self._context.report_action_error(action, exc)
         except Exception as exc:

@@ -1783,23 +1783,15 @@ class RowTableWidget(QWidget):
 
     # -- Config and submission ---------------------------------------------------
 
-    def _build_config_or_warn(self) -> object | None:
+    def _build_config_or_warn(self, *, target_keys: Collection[str] | None = None) -> object | None:
         if not any(table.rowCount() for table in self._all_tables()):
             QMessageBox.warning(self, "No jobs", self._NO_ROWS_MESSAGE)
             return None
-        if self._name_prefix is not None:
-            prefix = self.job_seed_prefix(table=self._table)
-            if (prefix_problem := job_name_length_problem(prefix)) is not None:
-                QMessageBox.warning(
-                    self,
-                    "Job name too long",
-                    f"{prefix_problem} Shorten the job name prefix before running.",
-                )
-                return None
         task = str(self._pinned_params()["task"])
         rows: list[RowEntry] = []
         seen: set[str] = set()
         seen_seeds: dict[tuple[int, str], tuple[RowEntry, bool]] = {}
+        target_set = set(target_keys) if target_keys is not None else None
         for entry in self._row_entries():
             if not entry.label:
                 QMessageBox.warning(self, "Invalid label", "Job labels must not be empty.")
@@ -1817,10 +1809,18 @@ class RowTableWidget(QWidget):
                 entry_locked = workflow_row_is_locked(
                     self._row_status(entry.row, table=entry.table)
                 )
-                if not entry_locked:
-                    length_problem = job_name_length_problem(
-                        self.job_seed_prefix(table=entry.table), entry.label
-                    )
+                in_target = target_set is None or key in target_set
+                if not entry_locked and in_target:
+                    prefix = self.job_seed_prefix(table=entry.table)
+                    if self._name_prefix is not None:
+                        if (prefix_problem := job_name_length_problem(prefix)) is not None:
+                            QMessageBox.warning(
+                                self,
+                                "Job name too long",
+                                f"{prefix_problem} Shorten the job name prefix before running.",
+                            )
+                            return None
+                    length_problem = job_name_length_problem(prefix, entry.label)
                     if length_problem is not None:
                         current_name = self._row_display_label(
                             entry.row, table=entry.table, quoted=True
@@ -1899,10 +1899,10 @@ class RowTableWidget(QWidget):
         self._submit_selected_rows(self.submit_cluster_requested)
 
     def _submit_selected_rows(self, signal: Any) -> None:
-        config = self._build_config_or_warn()
+        keys = self._selected_or_all_keys()
+        config = self._build_config_or_warn(target_keys=keys)
         if config is None:
             return
-        keys = self._selected_or_all_keys()
         if not keys:
             QMessageBox.information(self, "No jobs selected", "Select one or more rows first.")
             return

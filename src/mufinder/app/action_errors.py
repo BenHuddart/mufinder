@@ -23,6 +23,7 @@ application usable:
 from __future__ import annotations
 
 from collections.abc import Callable
+import inspect
 import logging
 import re
 import sys
@@ -51,8 +52,7 @@ _PARTIAL_COUNT_RE = re.compile(r"\s+\(\d+ of \d+\)$")
 UNEXPECTED_ERROR_TITLE = "Unexpected error"
 #: Informative guidance shown under the action summary.
 UNEXPECTED_ERROR_GUIDANCE = (
-    "The action did not complete, and MuFinder remains usable. "
-    "Open Details to inspect the error; the full traceback has also been written to the log."
+    "The action did not complete, and MuFinder remains usable. Open Details to inspect the error."
 )
 
 
@@ -105,6 +105,7 @@ def report_unexpected_action_error(
     *,
     parent: QWidget | Callable[[], QWidget | None] | None = None,
     logger: logging.Logger | None = None,
+    exc_tb: TracebackType | None = None,
 ) -> None:
     """Log ``exc`` with its traceback and show a warning dialog naming ``action``.
 
@@ -121,7 +122,8 @@ def report_unexpected_action_error(
 
     log = logger or _LOG
     label = (action or "").strip()
-    exc_info = (type(exc), exc, exc.__traceback__)
+    tb = exc_tb if exc_tb is not None else exc.__traceback__
+    exc_info = (type(exc), exc, tb)
     if label:
         log.error("Unexpected error while %s.", label, exc_info=exc_info)
     else:
@@ -141,7 +143,7 @@ def report_unexpected_action_error(
             if label
             else "An unexpected error occurred."
         )
-        details = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)).strip()
+        details = "".join(traceback.format_exception(type(exc), exc, tb)).strip()
         from mufinder.app.cluster_ui_utils import show_detailed_warning
 
         show_detailed_warning(
@@ -180,16 +182,43 @@ def run_guarded_action(
         _action_stack.pop()
 
 
+def _max_positional_args(callback: Callable[..., Any]) -> int | None:
+    """Return how many positional arguments ``callback`` accepts, or ``None`` if unbounded."""
+
+    try:
+        signature = inspect.signature(callback)
+    except (TypeError, ValueError):
+        return None
+    count = 0
+    for parameter in signature.parameters.values():
+        if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
+            return None
+        if parameter.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            count += 1
+    return count
+
+
 def guard_action(
     action: str,
     callback: Callable[..., Any],
     *,
     parent: QWidget | Callable[[], QWidget | None] | None = None,
 ) -> Callable[..., Any]:
-    """Return a slot wrapper that runs ``callback`` through :func:`run_guarded_action`."""
+    """Return a slot wrapper that runs ``callback`` through :func:`run_guarded_action`.
+
+    Trims excess positional arguments when ``callback`` accepts fewer (for
+    example Qt's ``clicked(bool)`` signal connected to a zero-argument slot),
+    matching Qt's own slot-binding rule.
+    """
+
+    max_positional = _max_positional_args(callback)
 
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        return run_guarded_action(action, callback, *args, parent=parent, **kwargs)
+        trimmed = args if max_positional is None else args[:max_positional]
+        return run_guarded_action(action, callback, *trimmed, parent=parent, **kwargs)
 
     return wrapped
 
@@ -203,6 +232,7 @@ class UnexpectedErrorHook:
         self._hook_fn: (
             Callable[[type[BaseException], BaseException, TracebackType | None], None] | None
         ) = None
+        self._about_to_quit: Any = None
         self._installed = False
 
     def install(self) -> None:
@@ -218,6 +248,12 @@ class UnexpectedErrorHook:
     def uninstall(self) -> None:
         """Restore the previous ``sys.excepthook`` when this hook is active."""
 
+        about_to_quit, self._about_to_quit = self._about_to_quit, None
+        if about_to_quit is not None and hasattr(about_to_quit, "disconnect"):
+            try:
+                about_to_quit.disconnect(self.uninstall)
+            except (RuntimeError, TypeError):
+                pass
         if not self._installed:
             return
         if sys.excepthook is self._hook_fn:
@@ -238,7 +274,8 @@ class UnexpectedErrorHook:
             return
         app = QApplication.instance()
         on_gui_thread = app is not None and QThread.currentThread() is app.thread()
-        report_unexpected_action_error(active_action(), exc_value)
+        action = active_action() if on_gui_thread else None
+        report_unexpected_action_error(action, exc_value, exc_tb=exc_tb)
         if not on_gui_thread:
             self._previous(exc_type, exc_value, exc_tb)
 
@@ -255,6 +292,7 @@ def install_unexpected_error_hook(app: object) -> UnexpectedErrorHook:
     about_to_quit = getattr(app, "aboutToQuit", None)
     if about_to_quit is not None and hasattr(about_to_quit, "connect"):
         about_to_quit.connect(hook.uninstall)
+        hook._about_to_quit = about_to_quit
     return hook
 
 

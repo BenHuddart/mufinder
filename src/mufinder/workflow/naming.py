@@ -16,6 +16,7 @@ stored under), and :func:`sanitize_remote_path_component` /
 from __future__ import annotations
 
 from collections.abc import Sequence
+import hashlib
 import re
 
 from mufinder.domain.charge_states import MUON_RELAXATION_CALC_TYPES, is_muon_relaxation_calc_type
@@ -54,6 +55,31 @@ def job_name(prefix: str, suffix: str = "") -> str:
     return normalized
 
 
+def compact_job_name(
+    prefix: str,
+    suffix: str = "",
+    *,
+    max_length: int = MAX_JOB_NAME_LENGTH,
+) -> str:
+    """Return :func:`job_name`, compacting with a short digest if it exceeds ``max_length``.
+
+    Used for machine-composed job names (such as NEB paths combining two
+    endpoint site labels) where valid user labels can legitimately combine past
+    :data:`MAX_JOB_NAME_LENGTH`. Short names are returned unchanged; longer
+    ones keep a readable truncated head plus an 8-character SHA-256 hex digest
+    of the full normalised name so distinct pairs stay unique and within
+    ``max_length``.
+    """
+
+    full = job_name(prefix, suffix)
+    if len(full) <= max_length:
+        return full
+    digest = hashlib.sha256(full.encode("utf-8")).hexdigest()[:8]
+    head_limit = max(1, max_length - len(digest) - 1)
+    head = full[:head_limit].rstrip("_") or full[:head_limit]
+    return f"{head}_{digest}"
+
+
 def job_name_length_problem(
     prefix: str,
     suffix: str = "",
@@ -82,15 +108,18 @@ def validate_job_folder_name(name: str, *, allow_suffix_headroom: bool = False) 
 
     ``allow_suffix_headroom`` raises the limit from :data:`MAX_JOB_NAME_LENGTH`
     to :data:`MAX_JOB_FOLDER_NAME_LENGTH` for a name that already passed user
-    entry and gained a collision suffix (such as ``_2``).
+    entry and gained a collision suffix (such as ``_2``). Both character and
+    UTF-8 byte lengths are checked so non-ASCII saved seeds cannot exceed
+    file-system byte limits.
     """
 
     limit = MAX_JOB_FOLDER_NAME_LENGTH if allow_suffix_headroom else MAX_JOB_NAME_LENGTH
-    if len(name) <= limit:
+    effective_length = max(len(name), len(name.encode("utf-8")))
+    if effective_length <= limit:
         return
     preview = f"{name[:40]}…" if len(name) > 40 else name
     raise JobNameTooLongError(
-        f"The job folder name '{preview}' is {len(name)} characters long, above the "
+        f"The job folder name '{preview}' is {effective_length} characters long, above the "
         f"{limit}-character limit. Shorten the row label or job name prefix so its "
         "folder and CASTEP files stay within file-system limits."
     )

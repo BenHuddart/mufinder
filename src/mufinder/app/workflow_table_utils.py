@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHeaderView,
     QLabel,
+    QLayout,
     QLineEdit,
     QMainWindow,
     QMenu,
@@ -167,11 +168,73 @@ def bind_delete_shortcuts(
     return delete_shortcut, backspace_shortcut
 
 
+#: Qt's ``QWIDGETSIZE_MAX``, used to clear ``QMessageBox``'s fixed-size lock.
+_UNCONSTRAINED_WIDGET_SIZE = QSize(16_777_215, 16_777_215)
+_RESIZABLE_FILTER_PROPERTY = "mufinderResizableMessageBoxFilter"
+
+
+class _ResizableMessageBoxFilter(QObject):
+    """Undo ``QMessageBox``'s fixed-size lock after ``Show`` and Details toggles."""
+
+    def __init__(self, box: QMessageBox) -> None:
+        super().__init__(box)
+        self._pending = False
+
+    def _unlock_text_edits(self, box: QMessageBox) -> None:
+        for text_edit in box.findChildren(QTextEdit):
+            if text_edit.maximumSize() != _UNCONSTRAINED_WIDGET_SIZE:
+                text_edit.setMaximumSize(_UNCONSTRAINED_WIDGET_SIZE)
+
+    def _schedule_unlock(self, box: QMessageBox) -> None:
+        if not self._pending:
+            self._pending = True
+            QTimer.singleShot(0, box, lambda b=box: self._unlock(b))
+
+    def _unlock(self, box: QMessageBox) -> None:
+        self._pending = False
+        if not shiboken6.isValid(box):
+            return
+        self._unlock_text_edits(box)
+        layout = box.layout()
+        if layout is not None:
+            layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        box.setMaximumSize(_UNCONSTRAINED_WIDGET_SIZE)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
+        if isinstance(watched, QMessageBox):
+            kind = event.type()
+            if kind == QEvent.Type.Show:
+                self._schedule_unlock(watched)
+            elif kind == QEvent.Type.Resize and watched.maximumSize() != _UNCONSTRAINED_WIDGET_SIZE:
+                self._schedule_unlock(watched)
+            elif kind == QEvent.Type.LayoutRequest:
+                self._unlock_text_edits(watched)
+                if watched.maximumSize() == _UNCONSTRAINED_WIDGET_SIZE:
+                    # While already unlocked (e.g. a user resize re-wraps informative
+                    # text), activate the layout directly so QMessageBox::event() does
+                    # not run updateSize() and snap the dialog back to a fixed size.
+                    layout = watched.layout()
+                    if layout is not None:
+                        layout.activate()
+                    return True
+                self._schedule_unlock(watched)
+        return False
+
+
 def make_message_box_resizable(box: QMessageBox) -> QMessageBox:
-    """Allow a QMessageBox with details to be resized by the user."""
+    """Allow a QMessageBox with details to be resized by the user.
+
+    Qt's ``QMessageBox`` re-locks ``minimumSize == maximumSize`` when shown and
+    whenever its Details pane is toggled; the installed filter releases that
+    lock afterwards so the size grip and window edges resize the dialog freely.
+    """
 
     box.setSizeGripEnabled(True)
     box.setWindowFlag(Qt.WindowType.MSWindowsFixedSizeDialogHint, False)
+    if not box.property(_RESIZABLE_FILTER_PROPERTY):
+        event_filter = _ResizableMessageBoxFilter(box)
+        box.installEventFilter(event_filter)
+        box.setProperty(_RESIZABLE_FILTER_PROPERTY, True)
     return box
 
 

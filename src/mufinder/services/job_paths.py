@@ -441,7 +441,7 @@ def job_output_files(project_root: Path, output_dir: Path | None, seed_name: str
     files: list[str] = []
     for suffix in _OUTPUT_FILE_SUFFIXES:
         path = output_dir / f"{seed_name}{suffix}"
-        if not path.exists():
+        if not _path_exists(path):
             continue
         try:
             files.append(str(path.relative_to(project_root)))

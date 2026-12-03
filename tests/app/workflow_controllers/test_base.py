@@ -1459,3 +1459,65 @@ def test_submit_and_remove_keys_report_unexpected_errors_and_stay_usable(tmp_pat
     page.remove_keys(["a"])
     assert errors[-1][0] == "removing rows"
     assert isinstance(errors[-1][1], RuntimeError)
+
+
+def test_accept_submission_turns_enametoolong_into_job_name_warning_and_rolls_back(
+    tmp_path: Path,
+) -> None:
+    import errno
+
+    warnings: list[tuple[str, str]] = []
+    infos: list[tuple[str, str]] = []
+    job = make_job(label="row")
+    context = dataclasses.replace(
+        make_context(),
+        show_warning=lambda title, text: warnings.append((title, text)),
+        show_info=lambda title, text: infos.append((title, text)),
+    )
+    created_folder = tmp_path / "new_job_folder"
+
+    class _WriteEnametoolongController(_FakeController):
+        def write_jobs(self, keys, *, going=(), run_again_ids=()):
+            del keys, going, run_again_ids
+            created_folder.mkdir()
+            self._made_folders.append(created_folder)
+            raise OSError(errno.ENAMETOOLONG, "File name too long")
+
+    controller = _WriteEnametoolongController(context, states={})
+    accepted = controller.accept_submission(
+        ["row"],
+        None,
+        [job],
+        set(),
+        lambda jobs: (list(jobs), []),
+    )
+
+    assert accepted is None
+    assert not created_folder.exists()
+    assert infos == []
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Job name too long"
+    assert "file system" in warnings[0][1]
+
+
+def test_submit_and_remove_keys_ignore_blocking_call_cancelled(tmp_path: Path) -> None:
+    from mufinder.app.blocking_call import BlockingCallCancelled
+
+    errors: list[tuple[str, BaseException]] = []
+    context = dataclasses.replace(
+        make_context(),
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+    controller = _FakeController(context, states={"row": FakeRowState("ready")})
+    controller.plan_jobs = lambda _keys: (_ for _ in ()).throw(BlockingCallCancelled())  # type: ignore[method-assign]
+    controller.submit(["row"], target="local")
+    assert errors == []
+
+    page, _window, _document, _root, _jobs = _removal_page(tmp_path, "a")
+    page._context = dataclasses.replace(
+        page._context,
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+    page.removal_items = lambda _keys: (_ for _ in ()).throw(BlockingCallCancelled())  # type: ignore[method-assign]
+    page.remove_keys(["a"])
+    assert errors == []

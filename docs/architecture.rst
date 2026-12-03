@@ -1617,11 +1617,13 @@ Configure, remove), job-name length checks (``job_name_length_problem`` in
 ``mufinder.workflow.naming`` caps a row's normalised CASTEP seed name — prefix
 plus label — at ``MAX_JOB_NAME_LENGTH`` characters, refusing an overlong label
 when typed, showing an inline warning under ``Job name prefix`` when the prefix
-or any editable row exceeds the limit, and refusing submission before planning;
+or any editable row exceeds the limit, and refusing submission before planning
+for the rows being submitted; ``compact_job_name`` deterministically compacts
+overlong generated Energy Barriers NEB folder seeds to ``MAX_JOB_NAME_LENGTH``;
 ``WorkflowJobController.plan_new_job`` and ``plan_move`` enforce
 ``validate_job_folder_name`` with suffix headroom ``MAX_JOB_FOLDER_NAME_LENGTH``
-and ``WorkflowJobController.submit`` turns ``JobNameTooLongError`` or
-``ENAMETOOLONG`` into a clear warning), unique labels (a label edit another row of the same table
+and ``WorkflowJobController.submit`` and ``accept_submission`` turn
+``JobNameTooLongError`` or ``ENAMETOOLONG`` into a clear warning), unique labels (a label edit another row of the same table
 already has, or that normalises to the same CASTEP seed name via
 ``mufinder.workflow.naming.labels_share_seed_name``, is refused and the old
 label put back, with the focus on that cell once the box closes
