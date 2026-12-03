@@ -1412,10 +1412,18 @@ def test_uep_refresh_and_config_for_rows_do_not_scan_table_per_row(qapp, monkeyp
 
     monkeypatch.setattr(widget, "_row_location_for_id", _counted)
 
+    widget.set_row_remover(
+        StubRowRemover(
+            submitted=lambda keys: sum(1 for key in keys if key in {"source_01", "source_02"})
+        )
+    )
     widget._refresh_all_rows()
     config = widget.config_for_rows(widget._row_entries())
+    row_ids = tuple(entry.row_id for entry in widget._row_entries())
+    consequence = widget._removal_consequence(row_ids)
 
     assert scans == 0
     assert len(config.rows) == 20
     assert config.rows[0].parameter_values["cut_off_energy"] == ValueWithUnit(400.0, "eV")
+    assert consequence == "2 submitted jobs will be removed."
     widget.close()

@@ -1427,10 +1427,14 @@ class RowTableWidget(QWidget):
         # counts them, since a row need not show its job.
         rows_by_key = self._first_row_per_key(row_ids)
         keys = list(rows_by_key)
+        statuses = [
+            self._runtime_status(self._runtime_state_at(entry.row, table=entry.table))
+            for entry in rows_by_key.values()
+        ]
         return confirm_removal_with_jobs(
             self,
             len(row_ids),
-            [self._row_status_for_id(row_id) for row_id in rows_by_key.values()],
+            statuses,
             self._row_remover.cancelled_job_count(keys),
             submitted_jobs=self._row_remover.submitted_job_count(keys),
         )
@@ -1451,7 +1455,10 @@ class RowTableWidget(QWidget):
         keys = list(rows_by_key)
         cancelling = self._row_remover.cancelled_job_count(keys)
         submitted_jobs = self._row_remover.submitted_job_count(keys)
-        statuses = [self._row_status_for_id(row_id) for row_id in rows_by_key.values()]
+        statuses = [
+            self._runtime_status(self._runtime_state_at(entry.row, table=entry.table))
+            for entry in rows_by_key.values()
+        ]
         displayed_submitted = _displayed_submitted_count(statuses, cancelling)
         parts = [cancelled_jobs_text(cancelling)]
         if submitted_jobs > displayed_submitted:
@@ -1488,22 +1495,22 @@ class RowTableWidget(QWidget):
 
         self._row_remover = remover
 
-    def _first_row_per_key(self, row_ids: Sequence[int]) -> dict[str, int]:
-        """Return each labelled key of ``row_ids``, with the first of them that has it."""
+    def _first_row_per_key(self, row_ids: Sequence[int]) -> dict[str, RowEntry]:
+        """Return each labelled key of ``row_ids``, with the first row entry that has it."""
 
         # One pass over the tables, not one per row: the scope question asks this
         # of every selected row before it opens.
         locations: dict[int, RowEntry] = {}
         for entry in self._row_entries():
             locations.setdefault(entry.row_id, entry)
-        first_by_key: dict[str, int] = {}
+        first_by_key: dict[str, RowEntry] = {}
         for row_id in row_ids:
             location = locations.get(int(row_id))
             if location is None:
                 continue
             key = self._labelled_key_at_row(location.row, table=location.table)
             if key is not None:
-                first_by_key.setdefault(key, row_id)
+                first_by_key.setdefault(key, location)
         return first_by_key
 
     def _splits_a_repeated_label(self, row_ids: Sequence[int], *, warn: bool = True) -> bool:
@@ -1523,9 +1530,9 @@ class RowTableWidget(QWidget):
             and (key := self._labelled_key_at_row(entry.row, table=entry.table)) is not None
         }
         split = [
-            self._label_at_row(location[1], table=location[0])
-            for key, row_id in self._first_row_per_key(sorted(going)).items()
-            if key in kept and (location := self._row_location_for_id(row_id)) is not None
+            entry.label
+            for key, entry in self._first_row_per_key(sorted(going)).items()
+            if key in kept
         ]
         if split and warn:
             QMessageBox.warning(

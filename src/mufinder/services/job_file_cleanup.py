@@ -222,9 +222,9 @@ class JobCleanupOutcome:
 class FolderOwnershipSnapshot:
     """Snapshot of job folder claims taken once for a batch submission."""
 
-    _folders_in_use: tuple[tuple[Job, Path], ...]
+    _folders_in_use: list[tuple[Job, Path]]
     _bound: frozenset[UUID]
-    _children_by_parent: dict[Path, dict[str, frozenset[UUID]]] = field(default_factory=dict)
+    _children_by_parent: dict[Path, dict[str, set[UUID]]] = field(default_factory=dict)
 
     @property
     def bound(self) -> frozenset[UUID]:
@@ -232,7 +232,7 @@ class FolderOwnershipSnapshot:
 
         return self._bound
 
-    def _child_owners(self, parent: Path) -> dict[str, frozenset[UUID]]:
+    def _child_owners(self, parent: Path) -> dict[str, set[UUID]]:
         parent_resolved = resolved_path(parent)
         cached = self._children_by_parent.get(parent_resolved)
         if cached is not None:
@@ -249,9 +249,22 @@ class FolderOwnershipSnapshot:
             if resolved != parent_resolved and resolved.is_relative_to(parent_resolved):
                 child = resolved.relative_to(parent_resolved).parts[0]
                 owners.setdefault(child, set()).add(other.id)
-        frozen = {name: frozenset(ids) for name, ids in owners.items()}
-        self._children_by_parent[parent_resolved] = frozen
-        return frozen
+        self._children_by_parent[parent_resolved] = owners
+        return owners
+
+    def record_claim(self, job: Job, directory: Path) -> None:
+        """Record a job planned during the current submission in this snapshot.
+
+        Resolving ``directory`` catches symlink aliases whose target folder a
+        later row in the same batch would otherwise claim under its real name.
+        """
+
+        resolved = resolved_path(directory)
+        self._folders_in_use.append((job, resolved))
+        for parent_resolved, owners in self._children_by_parent.items():
+            if resolved != parent_resolved and resolved.is_relative_to(parent_resolved):
+                child = resolved.relative_to(parent_resolved).parts[0]
+                owners.setdefault(child, set()).add(job.id)
 
     def claimed_names(self, parent: Path, *, together: Collection[UUID] = ()) -> set[str]:
         """Return child folder names under ``parent`` claimed by jobs outside ``together``."""
@@ -831,7 +844,7 @@ class JobFileCleanup:
         """Capture every job's resolved folder and bound IDs once for batch planning."""
 
         return FolderOwnershipSnapshot(
-            tuple(self._folders_in_use()),
+            list(self._folders_in_use()),
             frozenset(self._bound_job_ids()),
         )
 

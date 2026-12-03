@@ -32,6 +32,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import UTC, datetime
+import os
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -420,6 +421,8 @@ class WorkflowJobController:
         """
 
         self._planned_moves[job.id] = folder
+        if self._planned_folder_snapshot is not None:
+            self._planned_folder_snapshot.record_claim(job, folder)
 
     def planned_folder(self, job_id: UUID) -> Path | None:
         """Return the folder an existing job moves to in the submission in progress, if any."""
@@ -482,7 +485,7 @@ class WorkflowJobController:
             blocked = reserved | kept | claimed
             name = spec.name
             if name in blocked or (
-                (output_root / name).exists()
+                os.path.lexists(output_root / name)
                 and snapshot.folder_used_by_another_job(output_root / name, together=together)
             ):
                 name = free_job_seed(spec.name, output_root, blocked)
@@ -493,13 +496,16 @@ class WorkflowJobController:
             workflow_stage=spec.workflow_stage,
             calc_type=calc_type,
         )
+        folder = output_root / name
         self._planned[job.id] = PlannedJob(
             job=job,
             key=str(key),
-            folder=output_root / name,
+            folder=folder,
             spec=replace(spec, name=name),
             definition=definition,
         )
+        if self._planned_folder_snapshot is not None:
+            self._planned_folder_snapshot.record_claim(job, folder)
         return job
 
     def adopt_planned(self, planned: PlannedJob) -> Job:

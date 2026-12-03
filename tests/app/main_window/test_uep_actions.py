@@ -1022,6 +1022,101 @@ def test_duplicate_label_uep_ownership_uses_draft_settings_not_recorded_override
         window.close()
 
 
+def test_legacy_duplicate_uep_definition_leaves_repeat_editable_and_repairable(
+    qapp, main_window, tmp_path: Path
+) -> None:
+    from PySide6.QtCore import Qt
+
+    from mufinder.castep_io.types import ValueWithUnit
+    from tests.support.controllers import muon_host_document
+
+    service = ProjectService()
+    doc, host = muon_host_document(service, tmp_path)
+    root = doc.project_root / "files" / "uep"
+
+    # Legacy definition itself lists source_01 twice with different settings and one completed job.
+    host_completed = service.add_job(
+        doc,
+        label="uep_source_01",
+        workflow_stage=WorkflowStage.UEP,
+        calc_type="castep_uep_source",
+    )
+    set_job_state(host_completed, JobStatus.COMPLETED)
+    common = {
+        "elec_energy_tol": ValueWithUnit(1e-6, "eV"),
+        "symmetry_generate": True,
+        "task": "SINGLEPOINT",
+        "write_formatted_density": True,
+    }
+    service.register_uep_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(
+            UepConfig(
+                name_prefix="uep",
+                rows=(
+                    UepSourceRow(
+                        label="source_01",
+                        parameter_values={**common, "cut_off_energy": ValueWithUnit(400.0, "eV")},
+                    ),
+                    UepSourceRow(
+                        label="source_01",
+                        parameter_values={**common, "cut_off_energy": ValueWithUnit(650.0, "eV")},
+                    ),
+                ),
+            )
+        ),
+        output_directory=root,
+        job_ids_by_label={"source_01": str(host_completed.id)},
+    )
+    doc.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "rows": [
+            {
+                "label": "source_01",
+                "supercell_matrix": None,
+                "parameter_values": {"cut_off_energy": {"value": 400.0, "unit": "eV"}},
+                "added_advanced": [],
+            },
+            {
+                "label": "source_01",
+                "supercell_matrix": None,
+                "parameter_values": {"cut_off_energy": {"value": 650.0, "unit": "eV"}},
+                "added_advanced": [],
+            },
+        ],
+        "selected_source_structure_id": str(host.id),
+    }
+    service.save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        first_item = view._table.item(0, view._LABEL_COLUMN)
+        second_item = view._table.item(1, view._LABEL_COLUMN)
+        assert first_item is not None and second_item is not None
+        assert bool(second_item.flags() & Qt.ItemFlag.ItemIsEditable)
+
+        # Repairing the duplicate by renaming the second row keeps the job on source_01
+        # and locks the surviving owner once the label is unique.
+        second_item.setText("source_02")
+        qapp.processEvents()
+
+        assert _uep_row_statuses(view) == ["completed", "ready"]
+        assert not (view._table.item(0, view._LABEL_COLUMN).flags() & Qt.ItemFlag.ItemIsEditable)
+        assert bool(view._table.item(1, view._LABEL_COLUMN).flags() & Qt.ItemFlag.ItemIsEditable)
+        assert window._uep_controller.jobs_for_keys(["source_01"]) == [
+            window._document.jobs[host_completed.id]
+        ]
+        assert window._uep_controller.jobs_for_keys(["source_02"]) == []
+    finally:
+        window.close()
+
+
 def test_uep_scope_remove_prompt_discloses_hidden_jobs_across_source_structures(
     qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
