@@ -39,7 +39,11 @@ from typing import Any, ClassVar, Protocol
 from uuid import UUID
 
 from mufinder.domain.models import CalculationDefinition, Job
-from mufinder.services.definition_mappings import LABEL_MAPPING, rename_row_in_definition
+from mufinder.services.definition_mappings import (
+    LABEL_MAPPING,
+    moving_mapping_keys,
+    rename_row_in_definition,
+)
 from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.workflow.naming import labels_share_seed_name
 
@@ -103,40 +107,80 @@ class LabelledRowController(WorkflowJobController):
         del key, other_key
         return True
 
-    def colliding_bound_label(self, key: str, *, ignore_key: str | None = None) -> str | None:
-        """Return a bound job's label whose CASTEP seed name collides with ``key``, or ``None``.
+    def _moving_bindings(
+        self, old_key: str, row: Any, kept: Sequence[Any] = ()
+    ) -> set[tuple[UUID, str]]:
+        """Return the ``(definition.id, bound_key)`` bindings that move when ``row`` renames off ``old_key``."""
 
-        Walks every row definition's job mapping. Only bindings in ``key``'s
-        scope (:meth:`key_shares_scope`) whose job fits ``key``
-        (:meth:`binding_fits`) count. An exact key match (:meth:`row_key_matcher`)
-        wins over a punctuation/whitespace collision
-        (:func:`~mufinder.workflow.naming.labels_share_seed_name`). Bindings
-        matching ``ignore_key`` are skipped so a row being renamed can change
-        its own label's punctuation or whitespace when its jobs move with it.
+        moving: set[tuple[UUID, str]] = set()
+        for definition in self.row_definitions():
+            keys, _stored = self._bindings_going_with(definition, old_key, row, kept)
+            if not keys:
+                continue
+            mapping = definition.parameters.get(self.mapping_name, {})
+            if isinstance(mapping, dict):
+                for bound_key in moving_mapping_keys(mapping, old_key, keys):
+                    moving.add((definition.id, bound_key))
+        return moving
+
+    def colliding_bound_label(
+        self,
+        key: str,
+        *,
+        ignore_key: str | None = None,
+        moving_from: tuple[str, Any, Sequence[Any]] | None = None,
+    ) -> str | None:
+        """Return a bound job's label whose key or CASTEP seed name collides with ``key``, or ``None``.
+
+        Walks every row definition's job mapping. An exact key match
+        (:meth:`row_key_matcher`) against any live job always blocks, matching
+        :meth:`binds_job` and :meth:`jobs_for_removed_rows` (so a bare legacy
+        binding can never be silently claimed or removed from another charge
+        state). A punctuation/whitespace seed-name collision
+        (:func:`~mufinder.workflow.naming.labels_share_seed_name`) blocks when
+        the binding shares ``key``'s scope (:meth:`key_shares_scope`) and its
+        job fits ``key`` (:meth:`binding_fits`).
+
+        When ``moving_from`` is given as ``(old_key, row, kept)``, only the
+        specific ``(definition.id, bound_key)`` bindings that actually move
+        with that rename (:meth:`_moving_bindings`) are exempt; otherwise
+        ``ignore_key`` skips bindings matching that key.
         """
 
         target_label = self.label_for_key(key)
         if not target_label.strip():
             return None
         exact_matches = self.row_key_matcher({key})
-        ignore_matches = (
-            self.row_key_matcher({ignore_key}) if ignore_key else (lambda _candidate: False)
-        )
+        if moving_from is not None:
+            old_key, row, kept = moving_from
+            ignored_bindings = self._moving_bindings(old_key, row, kept)
+            ignore_matches = lambda _candidate: False  # noqa: E731
+        else:
+            ignored_bindings = set()
+            ignore_matches = (
+                self.row_key_matcher({ignore_key}) if ignore_key else (lambda _candidate: False)
+            )
         normalized_match: str | None = None
         for definition in self.row_definitions():
             mapping = definition.parameters.get(self.mapping_name, {})
             if not isinstance(mapping, dict):
                 continue
             for bound_key, raw_job_id in mapping.items():
-                if not isinstance(bound_key, str) or ignore_matches(bound_key):
+                if (
+                    not isinstance(bound_key, str)
+                    or ignore_matches(bound_key)
+                    or (definition.id, bound_key) in ignored_bindings
+                ):
+                    continue
+                if exact_matches(bound_key):
+                    if self._bound_job(raw_job_id) is not None:
+                        return self.label_for_key(bound_key)
                     continue
                 if not self.key_shares_scope(key, bound_key):
                     continue
                 if not self.binding_fits(key, raw_job_id):
                     continue
                 bound_label = self.label_for_key(bound_key)
-                if exact_matches(bound_key):
-                    return bound_label
                 if normalized_match is None and labels_share_seed_name(target_label, bound_label):
                     normalized_match = bound_label
         return normalized_match
@@ -240,18 +284,18 @@ class LabelledRowController(WorkflowJobController):
         and ``kept`` the rows that still have that label: a saved form may
         repeat a label. Then each definition's job stays with the label unless
         only ``row`` has the settings it ran with
-        (:meth:`_bindings_going_with`). Nothing moves to a blank key or to one
-        a job holds already (:meth:`binds_job`), which the row table refuses
-        anyway. The page's rows are refreshed when a job moved. The change is
-        kept in memory with the page's form; a save writes both.
+        (:meth:`_bindings_going_with`). Nothing moves to a blank key or label,
+        or to a key whose label or normalised CASTEP seed name collides with
+        another bound job (:meth:`colliding_bound_label`), which the row table
+        refuses anyway. The page's rows are refreshed when a job moved. The
+        change is kept in memory with the page's form; a save writes both.
         """
 
-        if not new_key or new_key == old_key:
-            return
-        ignore_key = old_key if (not kept and self.row_takes_jobs(old_key, row)) else None
-        if self.colliding_bound_label(new_key, ignore_key=ignore_key) is not None:
-            return
         new_label = self.label_for_key(new_key)
+        if not new_key or not new_label.strip() or new_key == old_key:
+            return
+        if self.colliding_bound_label(new_key, moving_from=(old_key, row, kept)) is not None:
+            return
         moved = False
         for definition in self.row_definitions():
             keys, stored = self._bindings_going_with(definition, old_key, row, kept)

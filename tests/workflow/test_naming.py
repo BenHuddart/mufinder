@@ -71,6 +71,7 @@ def test_cluster_workflow_directory_fragment() -> None:
     ("first", "second", "collides"),
     [
         ("Site_2", "Site 2", True),
+        (" Site_2 ", "Site_2", True),
         ("Site_2", "Site/2", True),
         ("Site_2", "Site  2", True),
         ("Site_2", "_Site_2_", True),
@@ -87,6 +88,9 @@ def test_cluster_workflow_directory_fragment() -> None:
 def test_labels_share_seed_name_matches_job_name(first: str, second: str, collides: bool) -> None:
     assert labels_share_seed_name(first, second) is collides
     if first.strip() and second.strip():
-        for prefix in ("positivemuon", "muonium", "pristine_relax", "uep"):
+        prefixes = ("positivemuon", "muonium", "pristine_relax", "uep")
+        if normalized_seed_label(first) and normalized_seed_label(second):
+            prefixes = ("", *prefixes)
+        for prefix in prefixes:
             assert (job_name(prefix, first) == job_name(prefix, second)) is collides
         assert (normalized_seed_label(first) == normalized_seed_label(second)) is collides

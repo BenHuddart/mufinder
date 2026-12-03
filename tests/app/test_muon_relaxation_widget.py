@@ -1804,3 +1804,42 @@ def test_build_config_refuses_saved_rows_with_colliding_seed_names_on_the_same_t
             "'Site_2' (positive muon).",
         )
     ]
+
+
+def test_build_config_allows_read_only_imported_rows_with_colliding_normalised_seeds(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Imported mu (2)",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                    "imported": True,
+                },
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Imported mu_2",
+                    "fractional_position": [0.2, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                    "imported": True,
+                },
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Site 1",
+                    "fractional_position": [0.4, 0.5, 0.6],
+                    "charge_state": "positive_muon",
+                },
+            ]
+        }
+    )
+    warnings = record_warnings(monkeypatch)
+
+    config = widget._build_config_or_warn()
+
+    assert config is not None
+    assert warnings == []
+    assert [row.label for row in config.rows] == ["Imported mu (2)", "Imported mu_2", "Site 1"]

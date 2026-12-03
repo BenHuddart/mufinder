@@ -1351,6 +1351,50 @@ def test_renaming_a_row_to_a_label_a_job_holds_or_a_blank_moves_nothing(tmp_path
     ]
 
 
+def test_renaming_to_own_seed_variant_refuses_when_another_definition_keeps_the_old_key(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import PristineRelaxationConfig, PristineRelaxationRow
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    job_a = _pristine_job(service, document, "pristine_relax_row_1_a")
+    job_b = _pristine_job(service, document, "pristine_relax_row_1_b")
+    set_job_state(job_a, "failed")
+    set_job_state(job_b, "failed")
+    row_free = PristineRelaxationRow(label="row_1", fix_all_cell=False)
+    row_fixed = PristineRelaxationRow(label="row_1", fix_all_cell=True)
+    # Definition A binds row_1 (matching row_free); Definition B lists row_1
+    # twice with fix_all_cell=True so renaming row_free does NOT move Definition B.
+    service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(PristineRelaxationConfig(rows=(row_free,))),
+        output_directory=document.project_root / "files" / "pristine_relaxation",
+        job_ids_by_label={"row_1": str(job_a.id)},
+    )
+    service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(rows=(row_fixed, row_fixed))
+        ),
+        output_directory=document.project_root / "files" / "pristine_relaxation",
+        job_ids_by_label={"row_1": str(job_b.id)},
+    )
+    view = FakeRelaxationView()
+    controller = PristineRelaxationController(
+        make_context(document=document, project_service=service),
+        view,
+    )
+    before = _bound(document)
+
+    assert controller.colliding_bound_label("row 1", moving_from=("row_1", row_free, ())) == "row_1"
+    controller.rename_row("row_1", "row 1", row_free)
+    assert _bound(document) == before
+    assert view.runtime_states == []
+
+
 def test_renaming_one_row_of_a_saved_repeat_moves_only_the_jobs_it_ran(tmp_path: Path) -> None:
     # The saved form repeats row_1: one row unconstrained, one with a fixed cell.
     controller, document, jobs, rows, _view = _renaming_page(tmp_path)

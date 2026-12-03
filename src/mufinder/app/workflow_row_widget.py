@@ -161,8 +161,14 @@ class LabelledRowRemover(RowRemover, Protocol):
     def binds_job(self, key: str) -> bool:
         """Return whether a definition of the page still binds the row key ``key`` to a job."""
 
-    def colliding_bound_label(self, key: str, *, ignore_key: str | None = None) -> str | None:
-        """Return the label of a bound job colliding with ``key``'s CASTEP seed name, or ``None``."""
+    def colliding_bound_label(
+        self,
+        key: str,
+        *,
+        ignore_key: str | None = None,
+        moving_from: tuple[str, Any, Sequence[Any]] | None = None,
+    ) -> str | None:
+        """Return the label of a bound job colliding with ``key``'s key or CASTEP seed name, or ``None``."""
 
     def rename_row(self, old_key: str, new_key: str, row: Any, kept: Sequence[Any] = ()) -> None:
         """Move the jobs of a renamed row from ``old_key`` to ``new_key``.
@@ -787,19 +793,25 @@ class RowTableWidget(QWidget):
 
         The count starts after the table's rows, so Add job never repeats a
         label or collides with an existing row's normalised CASTEP seed name.
-        ``skip_held`` (Add job) also passes over a label an existing job holds
-        or collides with (:meth:`_label_is_taken`); a restored row without a
-        label does not, so it gets back the label its job is bound under.
+        ``skip_held`` (Add job) checks normalised seed-name collisions against
+        the table and existing jobs (:meth:`_label_is_taken`); a restored row
+        without a label (``skip_held=False``) only avoids exact repeats in the
+        table, so it gets back the exact label its job is bound under.
         """
 
         if number is not None:
             return self._ROW_LABEL_TEMPLATE.format(number=int(number))
         number = self._table.rowCount() + 1
-        while self._label_is_taken(
-            label := self._ROW_LABEL_TEMPLATE.format(number=number),
-            table=self._table,
-            skip_held=skip_held,
-        ):
+        if skip_held:
+            while self._label_is_taken(
+                label := self._ROW_LABEL_TEMPLATE.format(number=number),
+                table=self._table,
+                skip_held=True,
+            ):
+                number += 1
+            return label
+        taken = {self._label_at_row(row) for row in range(self._table.rowCount())}
+        while (label := self._ROW_LABEL_TEMPLATE.format(number=number)) in taken:
             number += 1
         return label
 
@@ -826,7 +838,12 @@ class RowTableWidget(QWidget):
         return normalized_match
 
     def _colliding_bound_label(
-        self, label: str, *, table: QTableWidget, ignore_key: str | None = None
+        self,
+        label: str,
+        *,
+        table: QTableWidget,
+        ignore_key: str | None = None,
+        moving_from: tuple[str, Any, Sequence[Any]] | None = None,
     ) -> str | None:
         """Return the label of a bound job in ``table``'s scope colliding with ``label``.
 
@@ -840,7 +857,9 @@ class RowTableWidget(QWidget):
         if not label or self._row_remover is None:
             return None
         return self._row_remover.colliding_bound_label(
-            self._key_for_label(label, table=table), ignore_key=ignore_key
+            self._key_for_label(label, table=table),
+            ignore_key=ignore_key,
+            moving_from=moving_from,
         )
 
     def _label_is_taken(self, label: str, *, table: QTableWidget, skip_held: bool = True) -> bool:
@@ -1145,13 +1164,22 @@ class RowTableWidget(QWidget):
                     f"another row ('{colliding_row}')."
                 )
             else:
-                ignore_key = (
-                    self._key_for_label(old_label, table=table)
-                    if old_label and self._row_takes_jobs(row, old_label, table=table)
-                    else None
-                )
+                moving_from: tuple[str, Any, Sequence[Any]] | None = None
+                if old_label:
+                    config_rows = self._config_rows([row], old_label, table=table)
+                    if config_rows:
+                        others = [
+                            other
+                            for other in self._rows_labelled(old_label, table=table)
+                            if other != row
+                        ]
+                        moving_from = (
+                            self._key_for_label(old_label, table=table),
+                            config_rows[0],
+                            self._config_rows(others, old_label, table=table),
+                        )
                 colliding_bound = self._colliding_bound_label(
-                    label, table=table, ignore_key=ignore_key
+                    label, table=table, moving_from=moving_from
                 )
                 if colliding_bound == label:
                     reason = f"An existing job already has the job label '{label}'."
@@ -1613,7 +1641,7 @@ class RowTableWidget(QWidget):
         task = str(self._pinned_params()["task"])
         rows: list[RowEntry] = []
         seen: set[str] = set()
-        seen_seeds: dict[tuple[int, str], RowEntry] = {}
+        seen_seeds: dict[tuple[int, str], tuple[RowEntry, bool]] = {}
         for entry in self._row_entries():
             if not entry.label:
                 QMessageBox.warning(self, "Invalid label", "Job labels must not be empty.")
@@ -1623,23 +1651,35 @@ class RowTableWidget(QWidget):
                 name = self._row_display_label(entry.row, table=entry.table)
                 QMessageBox.warning(self, "Duplicate label", f"Duplicate job label '{name}'.")
                 return None
-            seed_key = (id(entry.table), normalized_seed_label(entry.label))
-            if seed_key in seen_seeds:
-                first = seen_seeds[seed_key]
-                current_name = self._row_display_label(entry.row, table=entry.table, quoted=True)
-                first_name = self._row_display_label(first.row, table=first.table, quoted=True)
-                QMessageBox.warning(
-                    self,
-                    "Duplicate label",
-                    f"The job label {current_name} uses the same CASTEP seed name as {first_name}.",
-                )
-                return None
             seen.add(key)
-            seen_seeds[seed_key] = entry
             # A read-only row describes a run that already happened and is
-            # never submitted, so validating it against today's schema could
-            # only block the runnable rows.
+            # never submitted, so validating it against today's schema or seed
+            # rules could only block the runnable rows.
             if not self._row_is_read_only(entry.row_id):
+                entry_locked = workflow_row_is_locked(
+                    self._row_status(entry.row, table=entry.table)
+                )
+                seed_key = (id(entry.table), normalized_seed_label(entry.label))
+                if seed_key in seen_seeds:
+                    first, first_locked = seen_seeds[seed_key]
+                    # Two locked (completed or active) legacy rows cannot be
+                    # edited in place and are not submitted as new runs; allow
+                    # them to coexist so unrelated valid rows can still run.
+                    if not (first_locked and entry_locked):
+                        current_name = self._row_display_label(
+                            entry.row, table=entry.table, quoted=True
+                        )
+                        first_name = self._row_display_label(
+                            first.row, table=first.table, quoted=True
+                        )
+                        QMessageBox.warning(
+                            self,
+                            "Duplicate label",
+                            f"The job label {current_name} uses the same CASTEP seed name as {first_name}.",
+                        )
+                        return None
+                else:
+                    seen_seeds[seed_key] = (entry, entry_locked)
                 values = self._effective_params_for_row(entry.row_id)
                 try:
                     errors = validate_gui_values(values, self._specs_by_name, task=task)
@@ -1653,6 +1693,26 @@ class RowTableWidget(QWidget):
                     )
                     return None
             rows.append(entry)
+        # Refuse an unlocked row whose restored label collides with a hidden
+        # bound job in a definition (no visible row shows that label).
+        for entry in rows:
+            if self._row_is_read_only(entry.row_id) or workflow_row_is_locked(
+                self._row_status(entry.row, table=entry.table)
+            ):
+                continue
+            own_key = self._key_for_label(entry.label, table=entry.table)
+            colliding_bound = self._colliding_bound_label(
+                entry.label, table=entry.table, ignore_key=own_key
+            )
+            if colliding_bound is not None:
+                current_name = self._row_display_label(entry.row, table=entry.table, quoted=True)
+                QMessageBox.warning(
+                    self,
+                    "Duplicate label",
+                    f"The job label {current_name} uses the same CASTEP seed name as "
+                    f"an existing job ('{colliding_bound}').",
+                )
+                return None
         return self.config_for_rows(tuple(rows))
 
     def _run_local_selected_rows(self) -> None:

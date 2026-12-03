@@ -435,6 +435,23 @@ def remove_labels_from_definition(
     return remove_definition_if_no_rows(document, definition, active_key)
 
 
+def moving_mapping_keys(
+    mapping: Mapping[object, object], old_key: str, mapping_keys: Collection[str]
+) -> set[str]:
+    """Return the keys in ``mapping`` that move when ``old_key`` is renamed.
+
+    ``old_key`` (else the first of ``mapping_keys`` present in ``mapping``)
+    moves, along with every other key in ``mapping_keys`` that names the same
+    job; an alias naming a different job stays where it is.
+    """
+
+    held = [key for key in mapping_keys if key in mapping]
+    if not held:
+        return set()
+    own = old_key if old_key in held else held[0]
+    return {own, *(key for key in held if mapping[key] == mapping[own])}
+
+
 def rename_row_in_definition(
     definition: CalculationDefinition,
     old_key: str,
@@ -494,11 +511,9 @@ def rename_row_in_definition(
         definition.parameters["configuration"] = serialize(replace(config, rows=rows))  # type: ignore[type-var]
 
     jobs = definition.parameters.get(mapping_names[0], {})
-    held = [key for key in mapping_keys if isinstance(jobs, dict) and key in jobs]
-    if not held:
+    moving = moving_mapping_keys(jobs, old_key, mapping_keys) if isinstance(jobs, dict) else set()
+    if not moving:
         return dropped
-    own = old_key if old_key in held else held[0]
-    moving = {own, *(key for key in held if jobs[key] == jobs[own])}
     for mapping_name in mapping_names:
         mapping = definition.parameters.get(mapping_name, {})
         if not isinstance(mapping, dict):
@@ -731,6 +746,7 @@ __all__ = [
     "convergence_mapping_job_priority",
     "definition_workflow_context_matches",
     "ensure_job_mapping",
+    "moving_mapping_keys",
     "relaxation_mapping_job_priority",
     "remove_cutoff_from_definition",
     "remove_definition_if_no_rows",

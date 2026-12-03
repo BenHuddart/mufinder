@@ -166,20 +166,22 @@ def test_expand_uep_jobs_applies_project_xc_functional_unless_row_sets_one() -> 
     assert functionals == ["PBE", "LDA"]
 
 
-def test_expand_uep_jobs_rejects_sanitized_seed_name_collisions() -> None:
+def test_expand_uep_jobs_keeps_legacy_distinct_labels_expandable() -> None:
     config = UepConfig(
         name_prefix="uep",
         rows=(
             UepSourceRow(label="A B", parameter_values={}),
             UepSourceRow(label="A_B", parameter_values={}),
+            UepSourceRow(label="C", parameter_values={}),
         ),
     )
 
-    with pytest.raises(ValueError, match="uep_A_B"):
-        expand_uep_jobs(
-            host_structure=si_pair_host(),
-            config=config,
-            project_cutoff_energy=None,
-            project_kpoint_grid=None,
-            project_kpoint_reference_lattice=None,
-        )
+    expansion = expand_uep_jobs(
+        host_structure=si_pair_host(),
+        config=config,
+        project_cutoff_energy=None,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+
+    assert [job.provenance["label"] for job in expansion.jobs] == ["A B", "A_B", "C"]

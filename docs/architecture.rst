@@ -1602,26 +1602,32 @@ label or normalised seed name in use; a label colliding with a submission key an
 existing job still holds in the same scope is refused and skipped the same way,
 by the row remover's ``colliding_bound_label``
 (``LabelledRowController.colliding_bound_label``, across every row definition,
-per charge-state tab on Muon Relaxations), since a row given that key would take
+per charge-state tab on Muon Relaxations, while still refusing exact reuse of a
+bare legacy binding across charge states), since a row given that key would take
 the job's state or collide with its seed name; a renamed row takes its jobs to
 its new key through the remover's ``rename_row``
 (``LabelledRowController.rename_row``, which rebinds the key and relabels the
 row in every row definition that binds it, through
-``definition_mappings.rename_row_in_definition``, allowing a row to change its
-own label's punctuation or whitespace when no other bound label collides), and a
-row whose rename would take jobs is not left blank; a loaded form may hold a
-repeat, and a removal of one of its rows without the other, a read-only row
-counting as left, is refused, while a locked row of a repeat may be renamed when
-renaming it would take none of the jobs (the remover's ``row_takes_jobs``:
-another row of its label has the settings they ran with, and keeps the label and
-the jobs)), row lookup, the selection and the row menu, the delete shortcuts, per-row remove targeting (a row's Configure opens that row alone), removal with its
-confirmation (with a row remover, ``set_row_remover``, the page's controller, the
-confirmation's count of jobs to cancel is the remover's ``cancelled_job_count``, and the
-rows stay in the table while the remover runs and only those it drops through ``remove_rows_for_keys`` go, so Cancel
-at a file question leaves the table exactly as it was, rows never configured included;
-without one, ``remove_requested`` announces the rows and they go), the parameter dialog, runtime refresh and the locked-row rule,
-config validation (empty and duplicate labels, then each row's parameters)
-and submission, the form-state plumbing (``_restoring_form`` clears the rows,
+``definition_mappings.rename_row_in_definition``, exempting only the specific
+bindings that move with that rename so a row can change its own label's
+punctuation or whitespace when no other bound label collides), and a row whose
+rename would take jobs is not left blank; a loaded form may hold a repeat, and
+a removal of one of its rows without the other, a read-only row counting as
+left, is refused, while a locked row of a repeat may be renamed when renaming
+it would take none of the jobs (the remover's ``row_takes_jobs``: another row
+of its label has the settings they ran with, and keeps the label and the
+jobs)), row lookup, the selection and the row menu, the delete shortcuts,
+per-row remove targeting (a row's Configure opens that row alone), removal with
+its confirmation (with a row remover, ``set_row_remover``, the page's
+controller, the confirmation's count of jobs to cancel is the remover's
+``cancelled_job_count``, and the rows stay in the table while the remover runs
+and only those it drops through ``remove_rows_for_keys`` go, so Cancel at a
+file question leaves the table exactly as it was, rows never configured
+included; without one, ``remove_requested`` announces the rows and they go),
+the parameter dialog, runtime refresh and the locked-row rule, config
+validation (empty and duplicate labels, normalised seed-name collisions on
+non-read-only rows where at least one row is unlocked or collides with a hidden
+bound job, then each row's parameters) and submission, the form-state plumbing (``_restoring_form`` clears the rows,
 re-normalises them afterwards and emits the restored state once) and the page
 layout. ``RelaxationRowTableWidget`` adds the geometry-relaxation parameter
 surface, project-default seeding, row values stored as the diff from the

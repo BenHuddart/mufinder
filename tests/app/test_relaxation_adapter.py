@@ -461,23 +461,65 @@ def test_expand_muon_relaxation_jobs_rejects_sanitized_seed_name_collisions() ->
         )
 
 
-def test_expand_pristine_relaxation_jobs_rejects_sanitized_seed_name_collisions() -> None:
+def test_expand_muon_relaxation_jobs_skips_imported_rows_with_colliding_seeds() -> None:
+    config = MuonRelaxationConfig(
+        rows=(
+            MuonRelaxationRow(
+                site_id=uuid4(),
+                label="Imported mu (2)",
+                initial_fractional_position=(0.1, 0.2, 0.3),
+                charge_state="positive_muon",
+                imported=True,
+            ),
+            MuonRelaxationRow(
+                site_id=uuid4(),
+                label="Imported mu_2",
+                initial_fractional_position=(0.2, 0.2, 0.3),
+                charge_state="positive_muon",
+                imported=True,
+            ),
+            MuonRelaxationRow(
+                site_id=uuid4(),
+                label="Site 1",
+                initial_fractional_position=(0.4, 0.5, 0.6),
+                charge_state="positive_muon",
+            ),
+        )
+    )
+
+    expansion = expand_muon_relaxation_jobs(
+        host_structure=si_pair_host(),
+        config=config,
+        project_cutoff_energy=None,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+
+    assert [job.name for job in expansion.jobs] == ["positivemuon_Site_1"]
+
+
+def test_expand_pristine_relaxation_jobs_keeps_legacy_distinct_labels_expandable() -> None:
+    # Older projects may hold completed pristine rows whose distinct labels
+    # normalise to the same seed; expansion keeps them readable so unrelated
+    # rows and Continue relaxation still work.
     config = PristineRelaxationConfig(
         name_prefix="pristine_relax",
         rows=(
             PristineRelaxationRow(label="A B", parameter_values={}),
             PristineRelaxationRow(label="A_B", parameter_values={}),
+            PristineRelaxationRow(label="C", parameter_values={}),
         ),
     )
 
-    with pytest.raises(ValueError, match="pristine_relax_A_B"):
-        expand_pristine_relaxation_jobs(
-            host_structure=si_pair_host(),
-            config=config,
-            project_cutoff_energy=None,
-            project_kpoint_grid=None,
-            project_kpoint_reference_lattice=None,
-        )
+    expansion = expand_pristine_relaxation_jobs(
+        host_structure=si_pair_host(),
+        config=config,
+        project_cutoff_energy=None,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+
+    assert [job.provenance["label"] for job in expansion.jobs] == ["A B", "A_B", "C"]
 
 
 def test_expand_pristine_relaxation_jobs_applies_project_xc_functional_unless_row_sets_one() -> (

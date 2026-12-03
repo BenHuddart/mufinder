@@ -429,3 +429,96 @@ def test_muon_relaxation_seed_collision_is_scoped_to_each_charge_state_tab(
         type_into_cell(muonium_table, 0, column, "Alpha 1")
     assert warnings == []
     assert muonium_table.item(0, column).text() == "Alpha 1"
+
+
+@pytest.mark.parametrize("name", ["pristine_relaxation", "uep"])
+def test_legacy_completed_colliding_rows_do_not_block_running_an_unrelated_row(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    scene = open_job_table(
+        shown_main_window,
+        tmp_path,
+        monkeypatch,
+        JOB_TABLES[name],
+        ("completed", "completed", "ready"),
+    )
+    window, table = scene.window, scene.table
+    first, second, third = _labels(scene)
+    variant = first.replace("_", " ")
+    assert variant != first
+
+    # Re-key the second completed row to a punctuation variant of the first,
+    # mirroring a project saved before seed-name collisions were refused.
+    controller = _controller(scene)
+    form = window._document.ui_state[controller.form_state_key]
+    for row in form["rows"]:
+        if row.get("label") == second:
+            row["label"] = variant
+    for definition in controller.definitions():
+        config = definition.parameters.get("configuration", {})
+        for row in config.get("rows", []):
+            if row.get("label") == second:
+                row["label"] = variant
+        mapping = definition.parameters.get("job_ids_by_label", {})
+        if second in mapping:
+            mapping[variant] = mapping.pop(second)
+    _reopen(scene, monkeypatch)
+    assert _labels(scene) == [first, variant, third]
+    assert _statuses(scene)[:2] == ["completed", "completed"]
+
+    select_table_rows(table, [2])
+    (run,) = [
+        button
+        for button in window._main_stack.currentWidget().findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
+    ]
+    before_count = len(scene.submitted)
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        run.click()
+        QApplication.processEvents()
+    assert warnings == []
+    assert len(scene.submitted) == before_count + 1
+
+
+def test_restored_row_colliding_with_hidden_bound_job_is_refused_before_submission(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene = open_job_table(
+        shown_main_window,
+        tmp_path,
+        monkeypatch,
+        JOB_TABLES["pristine_relaxation"],
+        ("ready", "failed"),
+    )
+    window, table = scene.window, scene.table
+    _first, held = _labels(scene)
+    variant = held.replace("_", " ")
+    assert variant != held
+
+    # Older project: the definition binds ``held`` to a job while the saved
+    # form shows an unlocked row with its punctuation variant ``variant``.
+    form = window._document.ui_state[_controller(scene).form_state_key]
+    form["rows"] = [
+        {**row, "label": variant} if row.get("label") == held else row for row in form["rows"]
+    ]
+    _reopen(scene, monkeypatch)
+
+    select_table_rows(table, [1])
+    (run,) = [
+        button
+        for button in window._main_stack.currentWidget().findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
+    ]
+    before_count = len(scene.submitted)
+    with monkeypatch.context() as patch:
+        warnings = record_warnings(patch)
+        run.click()
+        QApplication.processEvents()
+    assert len(scene.submitted) == before_count
+    assert warnings == [
+        (
+            "Duplicate label",
+            f"The job label '{variant}' uses the same CASTEP seed name as an existing job ('{held}').",
+        )
+    ]

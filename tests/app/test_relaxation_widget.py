@@ -2762,3 +2762,74 @@ def test_renaming_a_row_to_a_punctuation_variant_of_its_own_bound_label_is_allow
     assert [widget._label_at_row(row) for row in range(2)] == ["relax_1", "relax 2"]
     assert [(old, new) for old, new, _row, _kept in remover.renamed] == [("relax_2", "relax 2")]
     assert remover.bound == {"relax 2"}
+
+
+def test_restoring_an_unlabeled_row_preserves_its_exact_bound_key_beside_a_seed_variant(
+    qapp,
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_row_remover(StubRowRemover(bound={"relax_2"}))
+
+    widget.set_form_state({"rows": [{"label": "relax 2"}, {"label": None}]})
+
+    assert [row["label"] for row in widget.collect_state()["rows"]] == ["relax 2", "relax_2"]
+
+
+def test_build_config_allows_two_locked_legacy_colliding_rows_but_refuses_unlocked_collisions(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state(
+        {"rows": [{"label": "relax_1"}, {"label": "relax 1"}, {"label": "relax_3"}]}
+    )
+    widget.set_runtime_states(
+        {
+            "relax_1": RelaxationRunState(status="completed"),
+            "relax 1": RelaxationRunState(status="completed"),
+            "relax_3": RelaxationRunState(status="ready"),
+        }
+    )
+    widget.set_row_remover(StubRowRemover(bound={"relax_1", "relax 1"}))
+    warnings = record_warnings(monkeypatch)
+
+    # Both colliding rows are completed/locked, so unrelated ready rows can still run.
+    assert widget._build_config_or_warn() is not None
+    assert warnings == []
+
+    # Once either colliding row is unlocked/editable, submission refuses it.
+    widget.set_runtime_states(
+        {
+            "relax_1": RelaxationRunState(status="completed"),
+            "relax 1": RelaxationRunState(status="failed"),
+            "relax_3": RelaxationRunState(status="ready"),
+        }
+    )
+    assert widget._build_config_or_warn() is None
+    assert warnings == [
+        (
+            "Duplicate label",
+            "The job label 'relax 1' uses the same CASTEP seed name as 'relax_1'.",
+        )
+    ]
+
+
+def test_build_config_refuses_an_unlocked_row_colliding_with_a_hidden_bound_job(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state({"rows": [{"label": "relax 1"}]})
+    widget.set_row_remover(StubRowRemover(bound={"relax_1"}))
+    warnings = record_warnings(monkeypatch)
+
+    assert widget._build_config_or_warn() is None
+    assert warnings == [
+        (
+            "Duplicate label",
+            "The job label 'relax 1' uses the same CASTEP seed name as an existing job ('relax_1').",
+        )
+    ]
+
+    # A row whose own exact key is bound can still be submitted/retried.
+    widget.set_form_state({"rows": [{"label": "relax_1"}]})
+    widget.set_runtime_states({"relax_1": RelaxationRunState(status="failed")})
+    assert widget._build_config_or_warn() is not None

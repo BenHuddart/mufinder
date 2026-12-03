@@ -57,18 +57,11 @@ def expand_uep_jobs(
     reference_lattice = kpoint_reference_lattice(project_kpoint_reference_lattice, host_structure)
 
     seen_labels: set[str] = set()
-    seen_names: set[str] = set()
     kpoint_adjustments: list[KpointAdjustment] = []
     jobs: list[JobSpec] = []
     for row in config.rows:
         label = require_row_label(row.label, workflow="UEP source")
         claim_unique_name(label, seen_labels, workflow="UEP source")
-        claim_unique_name(
-            job_name(config.name_prefix, label),
-            seen_names,
-            workflow="UEP source",
-            noun="job seed name",
-        )
         workflow_defaults = defaults_by_cutoff[
             inherited_project_cutoff(project_cutoff_energy, row.parameter_values)
         ]

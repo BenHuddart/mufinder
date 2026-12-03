@@ -2045,9 +2045,107 @@ def test_colliding_bound_label_checks_normalised_seeds_within_charge_state_and_l
     )
     assert controller.colliding_bound_label("muonium:Site 2") is None
     assert controller.colliding_bound_label("positivemuon:site_2") is None
-    # Bare legacy key blocks only the charge state its job belongs to.
+    # Bare legacy key: exact reuse is blocked across charge states because
+    # job_for_label and row removal still match the bare key, while normalised
+    # variants only collide in the legacy job's own charge state.
+    assert controller.colliding_bound_label("positivemuon:Legacy_1") == "Legacy_1"
+    assert controller.colliding_bound_label("muonium:Legacy_1") == "Legacy_1"
     assert controller.colliding_bound_label("muonium:Legacy 1") == "Legacy_1"
     assert controller.colliding_bound_label("positivemuon:Legacy 1") is None
+
+
+def test_colon_bearing_bare_legacy_key_and_empty_qualified_key(tmp_path: Path) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    pos_job = _muon_job(service, document, "Site:2", "castep_positivemuon_relaxation")
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="Site:2",
+        initial_fractional_position=(0.1, 0.2, 0.3),
+        charge_state="positive_muon",
+    )
+    definition = service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
+        output_directory=document.project_root / "files" / "muon_relaxation",
+        job_ids_by_label={"Site:2": str(pos_job.id)},
+    )
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+
+    assert controller.label_for_key("Site:2") == "Site:2"
+    assert controller.label_for_key("positivemuon:Site:2") == "Site:2"
+    assert controller.label_for_key("positivemuon:") == ""
+    assert controller.colliding_bound_label("positivemuon:Site 2") == "Site:2"
+    assert controller.colliding_bound_label("muonium:Site:2") == "Site:2"
+    assert controller.colliding_bound_label("muonium:Site 2") is None
+
+    # A qualified key with an empty label moves nothing.
+    controller.rename_row("positivemuon:Site:2", "positivemuon:", row)
+    assert definition.parameters["job_ids_by_label"] == {"Site:2": str(pos_job.id)}
+
+
+def test_renaming_to_own_seed_variant_refuses_when_alias_binds_a_different_job(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="Site_2",
+        initial_fractional_position=(0.1, 0.2, 0.3),
+        charge_state="positive_muon",
+    )
+    job_a = _muon_job(service, document, "Site_2", "castep_positivemuon_relaxation")
+    job_b = _muon_job(service, document, "Site_2_other", "castep_positivemuon_relaxation")
+    definition = service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
+        output_directory=document.project_root / "files" / "muon_relaxation",
+        job_ids_by_label={
+            "positivemuon:Site_2": str(job_a.id),
+            "Site_2": str(job_b.id),
+        },
+    )
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+
+    # Bare "Site_2" points to a different job and would stay behind, so renaming
+    # "positivemuon:Site_2" -> "positivemuon:Site 2" is refused.
+    assert (
+        controller.colliding_bound_label(
+            "positivemuon:Site 2", moving_from=("positivemuon:Site_2", row, ())
+        )
+        == "Site_2"
+    )
+    controller.rename_row("positivemuon:Site_2", "positivemuon:Site 2", row)
+    assert definition.parameters["job_ids_by_label"] == {
+        "positivemuon:Site_2": str(job_a.id),
+        "Site_2": str(job_b.id),
+    }
+
+    # When both bindings point to the same job, both move together and the rename succeeds.
+    definition.parameters["job_ids_by_label"]["Site_2"] = str(job_a.id)
+    assert (
+        controller.colliding_bound_label(
+            "positivemuon:Site 2", moving_from=("positivemuon:Site_2", row, ())
+        )
+        is None
+    )
+    controller.rename_row("positivemuon:Site_2", "positivemuon:Site 2", row)
+    assert definition.parameters["job_ids_by_label"] == {"positivemuon:Site 2": str(job_a.id)}
 
 
 def test_renaming_a_row_to_a_seed_variant_drops_stale_unbound_colliding_row_and_blocks_bound(

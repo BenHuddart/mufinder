@@ -140,6 +140,23 @@ from mufinder.app.workflow_submission import effective_row_status, workflow_row_
 #: The definition mapping that holds each row's job seed name.
 SEED_NAME_MAPPING = "job_seed_names_by_label"
 
+#: Recognised charge-state prefixes in ``"{prefix}:{label}"`` row keys.
+_MUON_KEY_PREFIXES = frozenset(MUON_RELAXATION_JOB_PREFIXES.values())
+
+
+def _split_muon_key(key: str) -> tuple[str | None, str]:
+    """Split a muon row key into ``(charge_prefix, label)``, or ``(None, key)`` for a bare key.
+
+    Only recognised charge-state prefixes split the key, so a bare legacy label
+    containing ``:`` (such as ``"Site:2"``) stays intact and
+    ``"positivemuon:"`` yields an empty label ``""``.
+    """
+
+    prefix, sep, label = key.partition(":")
+    if sep and prefix in _MUON_KEY_PREFIXES:
+        return prefix, label
+    return None, key
+
 
 def _without_imported_rows(config: MuonRelaxationConfig) -> MuonRelaxationConfig:
     """Return ``config`` with imported rows dropped.
@@ -364,16 +381,22 @@ class MuonRelaxationController(LabelledRowController):
         and ``labels`` holds a charge-qualified key for it.
         """
 
-        unqualified_labels = {label for label in labels if ":" not in label}
-        full_key_labels = {label.partition(":")[2] for label in labels if ":" in label}
+        unqualified_labels = {label for label in labels if _split_muon_key(label)[0] is None}
+        full_key_labels = {
+            rest
+            for label in labels
+            for prefix, rest in (_split_muon_key(label),)
+            if prefix is not None
+        }
 
         def matches(key: object) -> bool:
             if not isinstance(key, str):
                 return False
+            prefix, rest = _split_muon_key(key)
             return (
                 key in labels
-                or (":" in key and key.partition(":")[2] in unqualified_labels)
-                or (":" not in key and key in full_key_labels)
+                or (prefix is not None and rest in unqualified_labels)
+                or (prefix is None and rest in full_key_labels)
             )
 
         return matches
@@ -384,9 +407,9 @@ class MuonRelaxationController(LabelledRowController):
         return muon_relaxation_row_key(row)
 
     def label_for_key(self, key: str) -> str:
-        """Return the label of a charge-qualified row key: the part after its prefix."""
+        """Return the label of a charge-qualified row key, or ``key`` for a bare legacy key."""
 
-        return key.partition(":")[2] or key
+        return _split_muon_key(key)[1]
 
     def binding_fits(self, key: str, raw_job_id: object) -> bool:
         """Return whether ``raw_job_id`` names a job of ``key``'s charge state.
@@ -402,13 +425,13 @@ class MuonRelaxationController(LabelledRowController):
 
         Positive-muon and muonium jobs write under separate charge-state
         prefixes and folders, so charge-qualified keys only share a seed space
-        when their prefixes match. A bare legacy key has no prefix and is
-        assigned to a tab by its job's calc type (:meth:`binding_fits`).
+        when their prefixes match. A bare legacy key has no recognised prefix
+        and is assigned to a tab by its job's calc type (:meth:`binding_fits`).
         """
 
-        prefix, sep, _label = key.partition(":")
-        other_prefix, other_sep, _other_label = other_key.partition(":")
-        if sep and other_sep:
+        prefix, _label = _split_muon_key(key)
+        other_prefix, _other_label = _split_muon_key(other_key)
+        if prefix is not None and other_prefix is not None:
             return prefix == other_prefix
         return True
 

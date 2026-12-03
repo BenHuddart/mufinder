@@ -1227,3 +1227,25 @@ def test_uep_refuses_labels_colliding_on_normalised_seed_name_and_add_job_skips_
         "source 03",
         "source_04",
     ]
+
+
+def test_uep_build_config_allows_two_completed_legacy_colliding_rows(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.uep_types import UepRunState
+
+    widget = UEPWidget()
+    widget.set_form_state(
+        {"rows": [{"label": "source_01"}, {"label": "source 01"}, {"label": "source_03"}]}
+    )
+    widget.set_runtime_states(
+        {
+            "source_01": UepRunState(status="completed"),
+            "source 01": UepRunState(status="completed"),
+            "source_03": UepRunState(status="ready"),
+        }
+    )
+    warnings = record_warnings(monkeypatch)
+
+    assert widget._build_config_or_warn() is not None
+    assert warnings == []

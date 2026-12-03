@@ -345,7 +345,16 @@ class StubRowRemover:
     def binds_job(self, key: str) -> bool:
         return key in self.bound
 
-    def colliding_bound_label(self, key: str, *, ignore_key: str | None = None) -> str | None:
+    def colliding_bound_label(
+        self,
+        key: str,
+        *,
+        ignore_key: str | None = None,
+        moving_from: tuple[str, object, object] | None = None,
+    ) -> str | None:
+        if moving_from is not None:
+            old_key, row, kept = moving_from
+            ignore_key = old_key if self.row_takes_jobs(old_key, row, kept) else None
         prefixes = set(MUON_RELAXATION_JOB_PREFIXES.values())
 
         def split_key(raw: str) -> tuple[str | None, str]:
@@ -362,10 +371,10 @@ class StubRowRemover:
             if ignore_key is not None and bound_key == ignore_key:
                 continue
             bound_prefix, bound_label = split_key(bound_key)
+            if bound_key == key or (bound_prefix is None and bound_label == target):
+                return bound_label
             if key_prefix is not None and bound_prefix is not None and key_prefix != bound_prefix:
                 continue
-            if bound_key == key:
-                return bound_label
             if normalized_match is None and labels_share_seed_name(target, bound_label):
                 normalized_match = bound_label
         return normalized_match

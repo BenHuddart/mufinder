@@ -280,16 +280,9 @@ def expand_pristine_relaxation_jobs(
     jobs: list[tuple[RelaxationJobConfig, InputTemplate]] = []
     kpoint_adjustments: list[KpointAdjustment] = []
     seen_labels: set[str] = set()
-    seen_names: set[str] = set()
     for row in config.rows:
         label = require_row_label(row.label, workflow="pristine-relaxation")
         claim_unique_name(label, seen_labels, workflow="pristine-relaxation")
-        claim_unique_name(
-            job_name(config.name_prefix, label),
-            seen_names,
-            workflow="pristine-relaxation",
-            noun="job seed name",
-        )
         workflow_defaults = _relaxation_defaults_for_row(
             row.parameter_values,
             project_cutoff_energy=project_cutoff_energy,
@@ -380,6 +373,10 @@ def expand_muon_relaxation_jobs(
     expanded_jobs: list[JobSpec] = []
     seen_names: set[str] = set()
     for row in config.rows:
+        # Imported rows describe calculations already run outside MuFinder; they
+        # are read-only and never expanded into new CASTEP inputs.
+        if row.imported:
+            continue
         label = require_row_label(row.label, workflow="muon-relaxation")
         charge_state = _charge_state_key(row.charge_state)
         charge_prefix = muon_charge_state_prefix(charge_state)
