@@ -1153,12 +1153,14 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         job uses.
         """
 
+        stored = definition.parameters.get(_SEED_MAPPING, {}) if definition is not None else {}
+        stored_seed = stored.get(key) if isinstance(stored, dict) else None
+        has_saved_seed = isinstance(stored_seed, str) and bool(stored_seed.strip())
         seed_name = self.seed_name_for_key(definition, key)
-        validate_job_folder_name(seed_name)
+        validate_job_folder_name(seed_name, allow_suffix_headroom=has_saved_seed)
         reserved = self.reserved_names(output_root)
         if not os.path.lexists(output_root / seed_name) and seed_name not in reserved:
             return seed_name
-        stored = definition.parameters.get(_SEED_MAPPING, {}) if definition is not None else {}
         taken = {
             str(value)
             for other, value in (stored if isinstance(stored, dict) else {}).items()

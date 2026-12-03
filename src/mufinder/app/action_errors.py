@@ -243,6 +243,10 @@ class UnexpectedErrorHook:
         self._previous = sys.excepthook
         self._hook_fn = self._handle
         sys.excepthook = self._hook_fn
+        about_to_quit = getattr(self._app, "aboutToQuit", None)
+        if about_to_quit is not None and hasattr(about_to_quit, "connect"):
+            about_to_quit.connect(self.uninstall)
+            self._about_to_quit = about_to_quit
         self._installed = True
 
     def uninstall(self) -> None:
@@ -289,10 +293,6 @@ def install_unexpected_error_hook(app: object) -> UnexpectedErrorHook:
 
     hook = UnexpectedErrorHook(app)
     hook.install()
-    about_to_quit = getattr(app, "aboutToQuit", None)
-    if about_to_quit is not None and hasattr(about_to_quit, "connect"):
-        about_to_quit.connect(hook.uninstall)
-        hook._about_to_quit = about_to_quit
     return hook
 
 

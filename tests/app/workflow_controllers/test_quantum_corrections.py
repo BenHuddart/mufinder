@@ -3208,3 +3208,29 @@ def test_quantum_controller_planned_seed_handles_overlong_legacy_seed_without_en
     assert len(warnings) == 1
     assert warnings[0][0] == "Job name too long"
     assert "128-character limit" in warnings[0][1]
+
+
+def test_quantum_controller_allows_suffix_headroom_for_saved_legacy_seed(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key = next(iter(candidates))
+    saved_seed = "quantum_" + "s" * 130  # 138 chars: > 128 base limit, <= 200 suffix headroom
+    definition.parameters["job_seed_names_by_label"] = {key: saved_seed}
+
+    warnings: list[tuple[str, str]] = []
+    local = RecordingBackend()
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        local_backend=local,
+    )
+    controller._context = replace(
+        controller._context,
+        show_warning=lambda title, text: warnings.append((title, text)),
+    )
+
+    controller.submit([key], target="local")
+    assert warnings == []
+    assert len(local.calls) == 1
+    assert (output_root / saved_seed / f"{saved_seed}.cell").is_file()

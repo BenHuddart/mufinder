@@ -156,3 +156,6 @@ def test_compact_job_name_keeps_short_names_and_deterministically_compacts_overl
     assert first != second
     validate_job_folder_name(first)
     validate_job_folder_name(second)
+
+    with pytest.raises(ValueError, match="at least 10"):
+        compact_job_name("barrier", "siteA", max_length=9)

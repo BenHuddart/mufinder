@@ -71,11 +71,13 @@ def compact_job_name(
     ``max_length``.
     """
 
+    if max_length < 10:
+        raise ValueError("max_length must be at least 10 to fit a prefix and 8-character digest.")
     full = job_name(prefix, suffix)
     if len(full) <= max_length:
         return full
     digest = hashlib.sha256(full.encode("utf-8")).hexdigest()[:8]
-    head_limit = max(1, max_length - len(digest) - 1)
+    head_limit = max_length - len(digest) - 1
     head = full[:head_limit].rstrip("_") or full[:head_limit]
     return f"{head}_{digest}"
 

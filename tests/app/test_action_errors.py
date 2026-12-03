@@ -388,21 +388,44 @@ def test_unexpected_error_hook_worker_thread_does_not_attribute_gui_action_and_p
 def test_guard_action_trims_signal_args_for_zero_arg_callback_and_uninstall_is_idempotent(
     qapp: QApplication,
 ) -> None:
+    from PySide6.QtCore import QObject, Signal
+
     button = QPushButton("Run")
     calls: list[str] = []
 
     def zero_arg_handler() -> None:
         calls.append("ran")
 
-    button.clicked.connect(action_errors.guard_action("clicking Run", zero_arg_handler))
-    button.click()
-    QApplication.processEvents()
+    wrapped = action_errors.guard_action("clicking Run", zero_arg_handler)
+    # Directly cover trimming an excess positional argument (e.g. QPushButton.clicked(bool)).
+    wrapped(True)
     assert calls == ["ran"]
 
-    hook = action_errors.install_unexpected_error_hook(qapp)
-    hook.uninstall()
-    # Calling uninstall a second time after disconnecting aboutToQuit is a safe no-op.
-    hook.uninstall()
+    button.clicked.connect(wrapped)
+    button.click()
+    QApplication.processEvents()
+    assert calls == ["ran", "ran"]
+
+    class _FakeApp(QObject):
+        aboutToQuit = Signal()
+
+    original_hook = sys.excepthook
+    fake_app = _FakeApp()
+    hook = action_errors.install_unexpected_error_hook(fake_app)
+    try:
+        assert sys.excepthook is not original_hook
+        hook.uninstall()
+        assert sys.excepthook is original_hook
+        # Calling uninstall a second time after disconnecting aboutToQuit is a safe no-op.
+        hook.uninstall()
+
+        # Re-installing reconnects aboutToQuit so quitting restores sys.excepthook.
+        hook.install()
+        assert sys.excepthook is not original_hook
+        fake_app.aboutToQuit.emit()
+        assert sys.excepthook is original_hook
+    finally:
+        hook.uninstall()
 
 
 def test_detailed_warning_dialog_remains_resizable_after_opening_details(
