@@ -2416,9 +2416,12 @@ Controller summary
        priority order. ``active_definition`` resolves the active UEP definition
        for ``selected_uep_source_structure`` through
        ``uep_definition_for_structure`` (``None`` when that structure has no
-       UEP definition yet), ``select_source_structure`` refreshes the page's
-       row states, the Job Dashboard and Generation's UEP cluster rows
-       alongside the source picker and defaults, and ``reveal_job`` switches
+       UEP definition yet), ``active_job_ids`` collects the bound jobs across
+       every source structure's active UEP definition so Generation keeps
+       access to completed UEP searches regardless of the picker selection,
+       ``select_source_structure`` refreshes the page's row states and the Job
+       Dashboard alongside the source picker and defaults, and ``reveal_job``
+       switches
        to the offered source structure holding a job opened from the Job
        Dashboard. ``build_states`` attaches the active definition's recorded
        supercell, parameters and advanced names to locked ``UepRunState``
@@ -2715,7 +2718,7 @@ and ``rows_kept_partly`` first let go of what the jobs that went leave behind
 layout and view go, ``mufinder.services.uep_results.forget_uep_source_jobs``,
 after the window has closed since a closing window hands on its layout), so
 the save that follows holds neither, and then rebuild the Generation page,
-whose UEP rows list the active definition's stored searches. The Journal's
+whose UEP rows list the active UEP definitions' stored searches. The Journal's
 ``UEP minima found`` entry stays: it is a provenance record, and a removal
 changes no provenance.
 

@@ -591,6 +591,7 @@ def test_switching_uep_source_structure_updates_row_states_and_survives_reopen(
         assert reopened_host._uep_controller.active_job_ids() == {
             host_completed.id,
             host_running.id,
+            relaxed_failed.id,
         }
 
         # Switch to relaxed_b (no UEP definition yet): all rows show ready, wizard disabled, Run enabled.

@@ -211,25 +211,48 @@ class UepController(LabelledRowController):
             active_key=self.active_key,
         )
 
-    def active_job_ids(self) -> set[UUID]:
-        """Return the ids of the jobs the active definition's rows are bound to.
+    def _active_definitions_by_structure(self) -> list[CalculationDefinition]:
+        """Return the active UEP definition for each source structure that has one."""
 
-        Syncs the active definition's mappings first.
+        document = self._context.document()
+        if document is None:
+            return []
+        seen_structures: set[UUID] = set()
+        active_defs: list[CalculationDefinition] = []
+        for candidate in self.definitions():
+            structure_id = (
+                candidate.input_structure_ids[0] if candidate.input_structure_ids else None
+            )
+            if structure_id is None or structure_id in seen_structures:
+                continue
+            seen_structures.add(structure_id)
+            resolved = uep_definition_for_structure(
+                document, structure_id, active_key=self.active_key
+            )
+            if resolved is not None:
+                active_defs.append(resolved)
+        return active_defs
+
+    def active_job_ids(self) -> set[UUID]:
+        """Return the ids of the jobs bound in every source structure's active UEP definition.
+
+        Syncs each active definition's mappings first so Generation sees
+        completed UEP searches across all source structures regardless of which
+        structure the UEP page currently selects, while still excluding jobs
+        from superseded definitions or removed rows.
         """
 
-        definition = self.active_definition()
-        if definition is None:
-            return set()
-        self.sync_mappings(definition)
-        mapping = definition.parameters.get("job_ids_by_label", {})
-        if not isinstance(mapping, dict):
-            return set()
         job_ids: set[UUID] = set()
-        for raw_job_id in mapping.values():
-            try:
-                job_ids.add(UUID(str(raw_job_id)))
-            except ValueError:
+        for definition in self._active_definitions_by_structure():
+            self.sync_mappings(definition)
+            mapping = definition.parameters.get("job_ids_by_label", {})
+            if not isinstance(mapping, dict):
                 continue
+            for raw_job_id in mapping.values():
+                try:
+                    job_ids.add(UUID(str(raw_job_id)))
+                except ValueError:
+                    continue
         return job_ids
 
     # --- submission contract ---
@@ -453,7 +476,6 @@ class UepController(LabelledRowController):
         self._deps.refresh_workflow_defaults()
         self.refresh_view()
         self._context.refresh_jobs_table()
-        self._deps.refresh_generation_table()
 
     def reveal_job(self, job_id: UUID) -> None:
         """Select the offered source structure whose active definition holds ``job_id``."""

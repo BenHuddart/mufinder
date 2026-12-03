@@ -993,6 +993,32 @@ def test_active_job_ids_reads_the_active_definitions_bindings(tmp_path: Path) ->
     assert controller.active_job_ids() == {job_id}
 
 
+def test_active_job_ids_spans_all_source_structures_and_excludes_superseded_definitions(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed = _relaxed_source(host, "Relaxed A")
+    service.add_structure(document, relaxed)
+    controller = UepController(make_context(document=document), _stub_uep_deps(), _FakeUepView())
+
+    # Superseded host definition (older) vs active host definition (newer), plus relaxed definition.
+    stale_host_job = uuid4()
+    active_host_job = uuid4()
+    relaxed_job = uuid4()
+    _uep_sync_definition(service, document, host, {"row_1": str(stale_host_job)})
+    _uep_sync_definition(service, document, host, {"row_1": str(active_host_job)})
+    relaxed_def = _uep_sync_definition(service, document, relaxed, {"row_1": str(relaxed_job)})
+    document.ui_state[UepController.active_key] = str(relaxed_def.id)
+
+    # Generation sees both structures' active jobs, never the superseded host job, regardless of selection.
+    assert controller.active_job_ids() == {active_host_job, relaxed_job}
+    controller.select_source_structure(str(relaxed.id))
+    assert controller.active_job_ids() == {active_host_job, relaxed_job}
+    controller.select_source_structure(str(host.id))
+    assert controller.active_job_ids() == {active_host_job, relaxed_job}
+
+
 def _relaxed_source(host: Structure, label: str, *, lattice: float = 4.2) -> Structure:
     return Structure(
         label=label,
@@ -1074,12 +1100,13 @@ def test_switching_source_structure_shows_each_structures_own_row_states(tmp_pat
         view,
     )
 
-    # On relaxed: source_02 is failed and source_03 is ready.
+    # On relaxed: source_02 is failed and source_03 is ready; active_job_ids spans all structures.
+    all_active_jobs = {host_completed.id, host_running.id, relaxed_failed.id}
     assert controller.active_definition() is relaxed_def
     assert controller.build_states()["source_02"].status == "failed"
     assert controller.build_states()["source_03"].status == "ready"
     assert controller.jobs_for_keys(["source_02", "source_03"]) == [relaxed_failed]
-    assert controller.active_job_ids() == {relaxed_failed.id}
+    assert controller.active_job_ids() == all_active_jobs
 
     # Switch back to host: source_02 is completed and source_03 is running.
     controller.select_source_structure(str(host.id))
@@ -1097,17 +1124,18 @@ def test_switching_source_structure_shows_each_structures_own_row_states(tmp_pat
     assert view.runtime_states[-1]["source_03"].status == "running"
     assert view.runtime_states[-1]["source_03"].job_id == host_running.id
     assert controller.jobs_for_keys(["source_02", "source_03"]) == [host_completed, host_running]
-    assert controller.active_job_ids() == {host_completed.id, host_running.id}
-    assert refreshes == ["defaults", "generation"]
+    assert controller.active_job_ids() == all_active_jobs
+    assert refreshes == ["defaults"]
     assert window.window_refreshes == ["jobs_table"]
 
-    # Switch to a relaxed structure with no UEP definition yet: empty states (all rows ready).
+    # Switch to a relaxed structure with no UEP definition yet: empty states (all rows ready),
+    # while Generation still sees active UEP jobs across the other structures.
     controller.select_source_structure(str(relaxed_empty.id))
     assert controller.active_definition() is None
     assert controller.build_states() == {}
     assert view.runtime_states[-1] == {}
     assert controller.jobs_for_keys(["source_02", "source_03"]) == []
-    assert controller.active_job_ids() == set()
+    assert controller.active_job_ids() == all_active_jobs
     assert UepController.active_key not in document.ui_state
 
 
