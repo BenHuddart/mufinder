@@ -29,6 +29,7 @@ from mufinder.app.uep_widget import UEPWidget
 from mufinder.castep_io import write_cell, write_param
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
+from tests.support.controllers import StubRowRemover
 from tests.support.job_tables import answer_parameter_dialogs, parameter_rows
 from tests.support.parameter_dialogs import check_dialog_names_rows, overlaps_at_the_shortest
 from tests.support.qt import click_button, record_warnings, select_table_rows
@@ -1320,4 +1321,101 @@ def test_locked_uep_row_shows_recorded_ran_settings_without_overwriting_draft(
     click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
     assert seen[0][0]["cut_off_energy"] == ValueWithUnit(650.0, "eV")
     assert "spin_polarized" in seen[0][1]
+    widget.close()
+
+
+@pytest.mark.parametrize(
+    ("clicked_row", "submitted_by_key", "cancelling_by_key", "expected_detail"),
+    [
+        (
+            0,
+            {"source_01": 1, "source_02": 0},
+            {"source_01": 0, "source_02": 0},
+            "With 'All 2 selected rows', 1 submitted job will be removed.\n"
+            "With 'This row only', 1 submitted job will be removed.",
+        ),
+        (
+            1,
+            {"source_01": 1, "source_02": 0},
+            {"source_01": 0, "source_02": 0},
+            "With 'All 2 selected rows', 1 submitted job will be removed.",
+        ),
+        (
+            0,
+            {"source_01": 2, "source_02": 1},
+            {"source_01": 1, "source_02": 0},
+            "With 'All 2 selected rows', 1 job is queued or running and will be cancelled. "
+            "2 submitted jobs will be removed.\n"
+            "With 'This row only', 1 job is queued or running and will be cancelled. "
+            "1 submitted job will be removed.",
+        ),
+    ],
+    ids=["clicked-has-hidden-job", "other-has-hidden-job", "cancelling-and-hidden-settled"],
+)
+def test_uep_removal_scope_prompt_discloses_hidden_submitted_jobs(
+    qapp,
+    monkeypatch,
+    clicked_row: int,
+    submitted_by_key: dict[str, int],
+    cancelling_by_key: dict[str, int],
+    expected_detail: str,
+) -> None:
+    widget = UEPWidget()
+    widget.set_form_state({"rows": [{"label": "source_01"}, {"label": "source_02"}]})
+    widget.set_runtime_states({})
+    widget.set_row_remover(
+        StubRowRemover(
+            cancelling=lambda keys: sum(cancelling_by_key.get(str(key), 0) for key in keys),
+            submitted=lambda keys: sum(submitted_by_key.get(str(key), 0) for key in keys),
+        )
+    )
+    details: list[str] = []
+
+    def _ask(*_args, **kwargs):
+        details.append(str(kwargs.get("detail", "")))
+        return SelectionScope.CANCEL
+
+    monkeypatch.setattr(selection_snapshot_module, "ask_selection_scope", _ask)
+
+    select_table_rows(widget._table, (0, 1))
+    remove_button = widget._table.cellWidget(clicked_row, widget._REMOVE_COLUMN)
+    remove_button.selection_snapshot_rows = (0, 1)
+    remove_button.clicked.emit()
+
+    assert details == [expected_detail]
+    assert widget._table.rowCount() == 2
+    widget.close()
+
+
+def test_uep_refresh_and_config_for_rows_do_not_scan_table_per_row(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget.set_form_state({"rows": [{"label": f"source_{index:02d}"} for index in range(1, 21)]})
+    widget.set_runtime_states(
+        {
+            "source_01": UepRunState(
+                status="completed",
+                total_energy=-10.5,
+                density_available=True,
+                ran_supercell_matrix=None,
+                ran_parameters={"cut_off_energy": ValueWithUnit(400.0, "eV")},
+                ran_added_advanced=(),
+            )
+        }
+    )
+    scans = 0
+    original = widget._row_location_for_id
+
+    def _counted(row_id: int):
+        nonlocal scans
+        scans += 1
+        return original(row_id)
+
+    monkeypatch.setattr(widget, "_row_location_for_id", _counted)
+
+    widget._refresh_all_rows()
+    config = widget.config_for_rows(widget._row_entries())
+
+    assert scans == 0
+    assert len(config.rows) == 20
+    assert config.rows[0].parameter_values["cut_off_energy"] == ValueWithUnit(400.0, "eV")
     widget.close()

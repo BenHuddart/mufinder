@@ -894,6 +894,49 @@ def test_a_new_job_takes_the_next_free_name_when_another_job_uses_the_folder(
     assert _planned_folder(controller, _spec("x"), root, "x") == "x_3"
 
 
+def test_plan_new_job_snapshots_folder_ownership_once_per_submission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, _document, root, _jobs = _folder_controller(tmp_path, "x", "x_2")
+    cleanup = controller._context.job_file_cleanup
+    folder_scans = 0
+    unbound_scans = 0
+    orig_folders = cleanup._folders_in_use
+    orig_unbound = cleanup.unbound_job_names
+
+    def _counted_folders():
+        nonlocal folder_scans
+        folder_scans += 1
+        return orig_folders()
+
+    def _counted_unbound(stage, *, bound=None):
+        nonlocal unbound_scans
+        unbound_scans += 1
+        return orig_unbound(stage, bound=bound)
+
+    monkeypatch.setattr(cleanup, "_folders_in_use", _counted_folders)
+    monkeypatch.setattr(cleanup, "unbound_job_names", _counted_unbound)
+
+    # An explicit seed skips folder-ownership and unbound-name scans altogether.
+    explicit = controller.plan_new_job(
+        _spec("x"), root, "explicit", calc_type="uep", definition=None, seed="explicit_seed"
+    )
+    assert controller.planned_job(explicit.id).folder.name == "explicit_seed"
+    assert (folder_scans, unbound_scans) == (0, 0)
+
+    # Planning a batch of new rows scans once and still avoids claimed and earlier planned names.
+    planned_names = [
+        _planned_folder(controller, _spec("x"), root, f"row_{index}") for index in range(5)
+    ]
+    assert planned_names == ["x_3", "x_4", "x_5", "x_6", "x_7"]
+    assert (folder_scans, unbound_scans) == (1, 1)
+
+    # Clearing planned state drops the snapshot so the next submission scans afresh.
+    controller.clear_planned()
+    assert _planned_folder(controller, _spec("x"), root, "next_row") == "x_3"
+    assert (folder_scans, unbound_scans) == (2, 2)
+
+
 def test_a_defined_job_is_rewritten_in_its_own_folder(tmp_path: Path) -> None:
     controller, _document, root, jobs = _folder_controller(tmp_path, "x_2")
     written = controller.collect_row_writes(

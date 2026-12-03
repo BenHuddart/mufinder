@@ -289,6 +289,18 @@ def cancelled_jobs_text(count: int) -> str:
     return f"{plural(count, 'job is', 'jobs are')} queued or running and will be cancelled."
 
 
+def submitted_jobs_text(count: int) -> str:
+    """Say that ``count`` submitted jobs will be removed; ``""`` for none.
+
+    The one wording for settled submitted jobs a removal deletes beyond what
+    the current table shows, in its confirmation and in the scope question.
+    """
+
+    if count <= 0:
+        return ""
+    return f"{plural(count, 'submitted job')} will be removed."
+
+
 def kept_jobs_text(*, by_name_count: int = 0, for_another_sweep_count: int = 0) -> str:
     """Say how many jobs a removal leaves in the project; ``""`` for none.
 
@@ -347,7 +359,7 @@ def confirm_row_removal(
     settled = submitted_count - cancelling_count
     if settled > 0:
         if count_settled_as_jobs:
-            details.append(f"{plural(settled, 'submitted job')} will be removed.")
+            details.append(submitted_jobs_text(settled))
         else:
             details.append(
                 f"{plural(settled, *noun)} already {'has' if settled == 1 else 'have'} a submitted job."

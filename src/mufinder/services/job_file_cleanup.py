@@ -48,7 +48,7 @@ in its folder).
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import contextlib
 import errno
 from functools import partial
@@ -216,6 +216,60 @@ class JobCleanupOutcome:
         """Whether every item of the plan was cleaned."""
 
         return not self.cancelled and not self.failures
+
+
+@dataclass(slots=True)
+class FolderOwnershipSnapshot:
+    """Snapshot of job folder claims taken once for a batch submission."""
+
+    _folders_in_use: tuple[tuple[Job, Path], ...]
+    _bound: frozenset[UUID]
+    _children_by_parent: dict[Path, dict[str, frozenset[UUID]]] = field(default_factory=dict)
+
+    @property
+    def bound(self) -> frozenset[UUID]:
+        """Return the job IDs bound by any definition in this snapshot."""
+
+        return self._bound
+
+    def _child_owners(self, parent: Path) -> dict[str, frozenset[UUID]]:
+        parent_resolved = resolved_path(parent)
+        cached = self._children_by_parent.get(parent_resolved)
+        if cached is not None:
+            return cached
+        owners: dict[str, set[UUID]] = {}
+        for other, resolved in self._folders_in_use:
+            if (
+                other.workflow_stage == WorkflowStage.CONVERGENCE_CUTOFF
+                and other.status == JobStatus.DEFINED
+                and other.id not in self._bound
+                and IMPORTED_JOB_TAG not in (other.tags or ())
+            ):
+                continue
+            if resolved != parent_resolved and resolved.is_relative_to(parent_resolved):
+                child = resolved.relative_to(parent_resolved).parts[0]
+                owners.setdefault(child, set()).add(other.id)
+        frozen = {name: frozenset(ids) for name, ids in owners.items()}
+        self._children_by_parent[parent_resolved] = frozen
+        return frozen
+
+    def claimed_names(self, parent: Path, *, together: Collection[UUID] = ()) -> set[str]:
+        """Return child folder names under ``parent`` claimed by jobs outside ``together``."""
+
+        child_owners = self._child_owners(parent)
+        if not together:
+            return set(child_owners)
+        together_set = together if isinstance(together, (set, frozenset)) else set(together)
+        return {name for name, owners in child_owners.items() if not owners.issubset(together_set)}
+
+    def folder_used_by_another_job(
+        self, directory: Path, *, together: Collection[UUID] = ()
+    ) -> bool:
+        """Return whether a job outside ``together`` uses ``directory`` in this snapshot."""
+
+        return JobFileCleanup._another_job_uses(
+            resolved_path(directory), self._folders_in_use, together, self._bound
+        )
 
 
 class JobFileCleanup:
@@ -773,6 +827,14 @@ class JobFileCleanup:
             resolved_path(directory), self._folders_in_use(), together, self._bound_job_ids()
         )
 
+    def snapshot_folder_ownership(self) -> FolderOwnershipSnapshot:
+        """Capture every job's resolved folder and bound IDs once for batch planning."""
+
+        return FolderOwnershipSnapshot(
+            tuple(self._folders_in_use()),
+            frozenset(self._bound_job_ids()),
+        )
+
     def claimed_folder_names(self, parent: Path, *, together: Collection[UUID] = ()) -> set[str]:
         """Return child folder names under ``parent`` claimed by jobs outside ``together``.
 
@@ -781,22 +843,7 @@ class JobFileCleanup:
         that :meth:`jobs_in_another_jobs_folder` would refuse.
         """
 
-        parent_resolved = resolved_path(parent)
-        bound = self._bound_job_ids()
-        names: set[str] = set()
-        for other, resolved in self._folders_in_use():
-            if other.id in together:
-                continue
-            if (
-                other.workflow_stage == WorkflowStage.CONVERGENCE_CUTOFF
-                and other.status == JobStatus.DEFINED
-                and other.id not in bound
-                and IMPORTED_JOB_TAG not in (other.tags or ())
-            ):
-                continue
-            if resolved != parent_resolved and resolved.is_relative_to(parent_resolved):
-                names.add(resolved.relative_to(parent_resolved).parts[0])
-        return names
+        return self.snapshot_folder_ownership().claimed_names(parent, together=together)
 
     def jobs_in_another_jobs_folder(
         self, jobs: Sequence[Job], *, together: Callable[[Job], Collection[UUID]]
@@ -814,7 +861,9 @@ class JobFileCleanup:
                 refused.append(job)
         return refused
 
-    def unbound_job_names(self, stage: WorkflowStage) -> set[str]:
+    def unbound_job_names(
+        self, stage: WorkflowStage, *, bound: Collection[UUID] | None = None
+    ) -> set[str]:
         """Return the folder names ``stage``'s active or ended jobs no definition binds may use.
 
         Such a job (a removed row's job whose record was kept) finds its folder by
@@ -828,13 +877,13 @@ class JobFileCleanup:
         document = self._document_getter()
         if document is None:
             return set()
-        bound = self._bound_job_ids()
+        bound_ids = self._bound_job_ids() if bound is None else bound
         names: set[str] = set()
         for job in document.jobs.values():
             if (
                 job.workflow_stage != stage
                 or job.status not in {JobStatus.ACTIVE, JobStatus.ENDED}
-                or job.id in bound
+                or job.id in bound_ids
             ):
                 continue
             names.add(job.label)

@@ -2607,7 +2607,8 @@ Row removal
 removing a page's rows with their jobs. The convergence sweeps, Pristine
 Relaxation, both Muon Relaxations tabs, UEP and Energy Barriers remove their
 rows through it. The page has confirmed the
-removal, and the confirmation says how many of the rows' jobs are queued or
+removal, and both the confirmation and the multi-row removal scope prompt say
+how many of the rows' jobs are queued or
 running and will be cancelled (``cancelled_job_count``) and how many submitted
 jobs in total will be removed (``submitted_job_count``), both counted over
 ``removal_items`` so jobs hidden on other source structures are disclosed too. The
@@ -2736,7 +2737,9 @@ and its row keys (``config_row_key``, ``label_for_key``). The jobs keep their
 labels and folders. When a saved form repeats the old label on another row, each
 definition's job stays with that label unless only the renamed row has the
 settings that definition's row ran with (``row_takes_jobs`` asks the same
-question without renaming). The Muon dashboard fallback that binds an active job
+question without renaming; ``ownership_config_for_rows`` supplies each row's
+draft settings so recorded ran-with display overrides never mask duplicate
+labels). The Muon dashboard fallback that binds an active job
 to a row by its job label (``sync_active_dashboard_jobs``) skips a job any of the
 page's definitions binds to another row key, so a row that takes a renamed row's
 old label does not take its job.

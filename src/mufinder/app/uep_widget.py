@@ -35,7 +35,7 @@ from mufinder.app.workflow_parameters import (
     seed_xc_functional_default,
     workflow_default_params,
 )
-from mufinder.app.workflow_row_widget import RowEntry, RowTableWidget
+from mufinder.app.workflow_row_widget import _UNSET_RUNTIME, RowEntry, RowTableWidget
 from mufinder.app.workflow_table_utils import (
     name_row_control,
     set_workflow_table_item,
@@ -244,14 +244,7 @@ class UEPWidget(RowTableWidget):
                 del stored[name]
         return stored
 
-    def _locked_runtime_for_row(self, row_id: int) -> UepRunState | None:
-        """Return ``row_id``'s recorded runtime state when it locks the row."""
-
-        location = self._row_location_for_id(row_id)
-        if location is None:
-            return None
-        table, row = location
-        runtime = self._runtime_state_at(row, table=table)
+    def _locked_runtime(self, runtime: Any) -> UepRunState | None:
         if (
             isinstance(runtime, UepRunState)
             and runtime.ran_parameters is not None
@@ -260,35 +253,44 @@ class UEPWidget(RowTableWidget):
             return runtime
         return None
 
-    def _display_supercell_matrix(self, row_id: int) -> tuple[bool, SupercellMatrix | None]:
-        locked = self._locked_runtime_for_row(row_id)
+    def _locked_runtime_for_row(
+        self, row_id: int, *, runtime: Any = _UNSET_RUNTIME
+    ) -> UepRunState | None:
+        """Return ``row_id``'s recorded runtime state when it locks the row."""
+
+        if runtime is not _UNSET_RUNTIME:
+            return self._locked_runtime(runtime)
+        if not self._runtime_states:
+            return None
+        location = self._row_location_for_id(row_id)
+        if location is None:
+            return None
+        table, row = location
+        return self._locked_runtime(self._runtime_state_at(row, table=table))
+
+    def _display_supercell_matrix(
+        self, row_id: int, *, runtime: Any = _UNSET_RUNTIME
+    ) -> tuple[bool, SupercellMatrix | None]:
+        locked = self._locked_runtime_for_row(row_id, runtime=runtime)
         if locked is not None:
             return True, locked.ran_supercell_matrix
         return False, None
 
-    def _added_advanced_for_row(self, row_id: int) -> set[str]:
-        locked = self._locked_runtime_for_row(row_id)
+    def _added_advanced_for_row(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> set[str]:
+        locked = self._locked_runtime_for_row(row_id, runtime=runtime)
         if locked is not None:
             return set(locked.ran_added_advanced)
         return super()._added_advanced_for_row(row_id)
 
-    def _row_uses_recorded_settings(self, row_id: int) -> bool:
-        return self._locked_runtime_for_row(row_id) is not None
+    def _row_uses_recorded_settings(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> bool:
+        return self._locked_runtime_for_row(row_id, runtime=runtime) is not None
 
-    def _kpoint_tooltip(self, row_id: int) -> str:
-        if self._row_uses_recorded_settings(row_id):
+    def _kpoint_tooltip(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> str:
+        if self._row_uses_recorded_settings(row_id, runtime=runtime):
             return ""
-        return super()._kpoint_tooltip(row_id)
+        return super()._kpoint_tooltip(row_id, runtime=runtime)
 
-    def _effective_params_for_row(self, row_id: int) -> dict[str, object]:
-        # A locked row carrying recorded settings from the active source
-        # structure's definition shows what its job actually ran with, without
-        # mutating the shared draft used on other source structures.
-        locked = self._locked_runtime_for_row(row_id)
-        if locked is not None and locked.ran_parameters is not None:
-            effective = sanitize_parameter_mapping(dict(locked.ran_parameters), self._specs_by_name)
-            effective.update(self._pinned_params())
-            return effective
+    def _draft_params_for_row(self, row_id: int) -> dict[str, object]:
         # The row's effective values reflect what would land in the rendered
         # .cell: only ONE of kpoint_mp_grid / kpoint_mp_spacing, never both.
         # The defaults carry the project grid; a row that chose spacing drops
@@ -310,6 +312,19 @@ class UEPWidget(RowTableWidget):
             effective["kpoint_mp_grid"] = suggested
         effective.update(self._pinned_params())
         return effective
+
+    def _effective_params_for_row(
+        self, row_id: int, *, runtime: Any = _UNSET_RUNTIME
+    ) -> dict[str, object]:
+        # A locked row carrying recorded settings from the active source
+        # structure's definition shows what its job actually ran with, without
+        # mutating the shared draft used on other source structures.
+        locked = self._locked_runtime_for_row(row_id, runtime=runtime)
+        if locked is not None and locked.ran_parameters is not None:
+            effective = sanitize_parameter_mapping(dict(locked.ran_parameters), self._specs_by_name)
+            effective.update(self._pinned_params())
+            return effective
+        return self._draft_params_for_row(row_id)
 
     def create_row_cells(self, table: QTableWidget, row: int, row_id: int) -> None:
         set_workflow_table_item(table, row, self._TOTAL_ENERGY_COLUMN, "")
@@ -366,25 +381,41 @@ class UEPWidget(RowTableWidget):
             table, row = location
             self.wizard_requested.emit(self._label_at_row(row, table=table))
 
-    def config_for_rows(self, rows: Sequence[RowEntry]) -> UepConfig:
+    def _build_uep_config(self, rows: Sequence[RowEntry], *, use_recorded: bool) -> UepConfig:
         config_rows: list[UepSourceRow] = []
         for entry in rows:
-            use_override, matrix_override = self._display_supercell_matrix(entry.row_id)
-            matrix = (
-                matrix_override if use_override else self._supercells.matrices.get(entry.row_id)
-            )
+            if use_recorded:
+                runtime = self._runtime_state_at(entry.row, table=entry.table)
+                use_override, matrix_override = self._display_supercell_matrix(
+                    entry.row_id, runtime=runtime
+                )
+                matrix = (
+                    matrix_override if use_override else self._supercells.matrices.get(entry.row_id)
+                )
+                params = self._effective_params_for_row(entry.row_id, runtime=runtime)
+                added_advanced = self._added_advanced_for_row(entry.row_id, runtime=runtime)
+            else:
+                matrix = self._supercells.matrices.get(entry.row_id)
+                params = self._draft_params_for_row(entry.row_id)
+                added_advanced = set(self._row_added_advanced.get(entry.row_id, set()))
             config_rows.append(
                 UepSourceRow(
                     label=entry.label,
                     supercell_matrix=matrix,
-                    parameter_values=self._effective_params_for_row(entry.row_id),
-                    added_advanced=tuple(sorted(self._added_advanced_for_row(entry.row_id))),
+                    parameter_values=params,
+                    added_advanced=tuple(sorted(added_advanced)),
                 )
             )
         return UepConfig(
             name_prefix=_normalize_uep_name_prefix(self._name_prefix.text()),
             rows=tuple(config_rows),
         )
+
+    def config_for_rows(self, rows: Sequence[RowEntry]) -> UepConfig:
+        return self._build_uep_config(rows, use_recorded=True)
+
+    def ownership_config_for_rows(self, rows: Sequence[RowEntry]) -> UepConfig:
+        return self._build_uep_config(rows, use_recorded=False)
 
     def collect_state(self) -> dict[str, Any]:
         return {

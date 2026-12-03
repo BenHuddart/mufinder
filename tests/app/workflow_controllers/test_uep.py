@@ -1299,6 +1299,91 @@ def test_open_analysis_blocks_legacy_folder_shared_across_source_structures(
     assert all("Another job shares this output folder" in text for _kind, _title, text in shown)
 
 
+def test_open_analysis_allows_completed_same_structure_retry_sharing_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shown = _messages(monkeypatch)
+    opened: list[dict[str, object]] = []
+
+    class _FakeSignal:
+        def connect(self, _slot) -> None:
+            pass
+
+    class _FakeDialog:
+        def __init__(self, **kwargs: object) -> None:
+            opened.append(dict(kwargs))
+            self.state_changed = _FakeSignal()
+            self.search_changed = _FakeSignal()
+            self.destroyed = _FakeSignal()
+            self.shown = False
+
+        def setModal(self, _modal: bool) -> None:
+            pass
+
+        def show(self) -> None:
+            self.shown = True
+
+        def raise_(self) -> None:
+            pass
+
+        def activateWindow(self) -> None:
+            pass
+
+    monkeypatch.setattr(uep_module, "UepAnalysisDialog", _FakeDialog)
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    root = document.project_root / "files" / "uep"
+
+    # Earlier failed run and newer completed retry on the same source structure share one folder.
+    failed_job = _uep_job(service, document, "uep_source_02")
+    completed_job = _uep_job(service, document, "uep_source_02")
+    set_job_state(failed_job, "failed")
+    set_job_state(completed_job, JobStatus.COMPLETED)
+    shared_dir = root / "uep_source_02"
+    shared_dir.mkdir(parents=True)
+    den_fmt = shared_dir / "uep_source_02.den_fmt"
+    castep = shared_dir / "uep_source_02.castep"
+    den_fmt.write_text("host density", encoding="utf-8")
+    castep.write_text("castep", encoding="utf-8")
+
+    service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="source_02"),))),
+        output_directory=root,
+        job_ids_by_label={"source_02": str(failed_job.id)},
+    )
+    service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="source_02"),))),
+        output_directory=root,
+        job_ids_by_label={"source_02": str(completed_job.id)},
+    )
+
+    controller = UepController(
+        make_context(
+            document=document,
+            project_service=service,
+            definition_output_directory=lambda _defn: root,
+            job_output_directory=lambda job: root / job.label,
+        ),
+        _stub_uep_deps(),
+        _FakeUepView(),
+    )
+
+    controller.select_source_structure(str(host.id))
+    controller.open_analysis("source_02")
+
+    assert shown == []
+    assert len(opened) == 1
+    assert opened[0]["source_job_label"] == "uep_source_02"
+    assert opened[0]["source_structure_id"] == host.id
+    assert opened[0]["den_fmt_path"] == den_fmt
+    assert opened[0]["castep_path"] == castep
+    assert completed_job.id in controller.analysis_dialogs
+
+
 def test_plan_new_job_avoids_other_structures_claimed_folders_even_when_missing_on_disk(
     tmp_path: Path,
 ) -> None:

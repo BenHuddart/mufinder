@@ -111,6 +111,7 @@ from mufinder.app.workflow_table_utils import (
     set_workflow_table_item,
     standard_row_actions,
     style_workflow_configure_button,
+    submitted_jobs_text,
     workflow_row_has_submitted_job,
     workflow_row_is_locked,
     workflow_row_status_text,
@@ -139,6 +140,9 @@ class _PaddedCellDelegate(QStyledItemDelegate):
 
 #: The label a row's label cell last held, so a refused edit can put it back.
 _ACCEPTED_LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
+
+#: Sentinel meaning a caller did not pass a row's already-fetched runtime state.
+_UNSET_RUNTIME: Any = object()
 
 
 class RowRemover(Protocol):
@@ -184,6 +188,19 @@ class LabelledRowRemover(RowRemover, Protocol):
         """Return whether renaming ``row`` away from ``key`` would take jobs with it."""
 
 
+def _displayed_submitted_count(statuses: Sequence[str], cancelling: int) -> int:
+    """Return how many submitted jobs the visible row statuses (plus cancellations) already imply."""
+
+    return max(
+        cancelling
+        + sum(
+            workflow_row_has_submitted_job(status) and status not in ACTIVE_WORKFLOW_ROW_STATUSES
+            for status in statuses
+        ),
+        sum(workflow_row_has_submitted_job(status) for status in statuses),
+    )
+
+
 def confirm_removal_with_jobs(
     parent: QWidget,
     count: int,
@@ -203,14 +220,7 @@ def confirm_removal_with_jobs(
     structures that the current table does not display.
     """
 
-    displayed_submitted = max(
-        cancelling
-        + sum(
-            workflow_row_has_submitted_job(status) and status not in ACTIVE_WORKFLOW_ROW_STATUSES
-            for status in statuses
-        ),
-        sum(workflow_row_has_submitted_job(status) for status in statuses),
-    )
+    displayed_submitted = _displayed_submitted_count(statuses, cancelling)
     if submitted_jobs is None:
         return confirm_row_removal(
             parent,
@@ -399,6 +409,16 @@ class RowTableWidget(QWidget):
         """Return the run configuration for ``rows``, already validated."""
 
         raise NotImplementedError
+
+    def ownership_config_for_rows(self, rows: Sequence[RowEntry]) -> object:
+        """Return configuration rows used for duplicate-label ownership and rename checks.
+
+        Defaults to :meth:`config_for_rows`. Workflows that display recorded
+        ran-with settings on locked rows override this to return each row's
+        draft settings so duplicate labels remain distinguishable.
+        """
+
+        return self.config_for_rows(rows)
 
     def collect_state(self) -> dict[str, Any]:
         raise NotImplementedError
@@ -1003,10 +1023,12 @@ class RowTableWidget(QWidget):
         if item is not None:
             item.setForeground(status_brush(status))
 
-    def _display_supercell_matrix(self, row_id: int) -> tuple[bool, SupercellMatrix | None]:
+    def _display_supercell_matrix(
+        self, row_id: int, *, runtime: Any = _UNSET_RUNTIME
+    ) -> tuple[bool, SupercellMatrix | None]:
         """Return ``(use_override, matrix)`` for ``row_id``'s supercell combo."""
 
-        del row_id
+        del row_id, runtime
         return False, None
 
     def _added_advanced_for_row(self, row_id: int) -> set[str]:
@@ -1014,10 +1036,10 @@ class RowTableWidget(QWidget):
 
         return set(self._row_added_advanced.get(row_id, set()))
 
-    def _row_uses_recorded_settings(self, row_id: int) -> bool:
+    def _row_uses_recorded_settings(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> bool:
         """Return whether ``row_id`` shows recorded ran-with settings instead of its draft."""
 
-        del row_id
+        del row_id, runtime
         return False
 
     def _refresh_row(self, row: int, *, table: QTableWidget | None = None) -> None:
@@ -1025,20 +1047,19 @@ class RowTableWidget(QWidget):
         row_id = self._row_id_at(row, table=target)
         if row_id is None:
             return
+        runtime = self._runtime_state_at(row, table=target)
+        status = self._runtime_status(runtime)
+        read_only = self._row_is_read_only(row_id)
+        locked = read_only or workflow_row_is_locked(status)
         supercell_combo = target.cellWidget(row, self._SUPERCELL_COLUMN)
         if isinstance(supercell_combo, QComboBox):
-            use_override, matrix_override = self._display_supercell_matrix(row_id)
+            use_override, matrix_override = self._display_supercell_matrix(row_id, runtime=runtime)
             self._supercells.populate_combo(
                 supercell_combo,
                 row_id,
                 matrix_override=matrix_override,
                 use_override=use_override,
             )
-
-        runtime = self._runtime_state_at(row, table=target)
-        status = self._runtime_status(runtime)
-        read_only = self._row_is_read_only(row_id)
-        locked = read_only or workflow_row_is_locked(status)
 
         label_item = target.item(row, self._LABEL_COLUMN)
         if label_item is not None:
@@ -1063,7 +1084,10 @@ class RowTableWidget(QWidget):
             supercell_combo.setToolTip(
                 "\n".join(
                     text
-                    for text in (supercell_combo.currentText(), self._kpoint_tooltip(row_id))
+                    for text in (
+                        supercell_combo.currentText(),
+                        self._kpoint_tooltip(row_id, runtime=runtime),
+                    )
                     if text
                 )
             )
@@ -1088,9 +1112,10 @@ class RowTableWidget(QWidget):
                 used=True,
             )
 
-    def _kpoint_tooltip(self, row_id: int) -> str:
+    def _kpoint_tooltip(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> str:
         """Name the grid the project's k-point default gives a row, when it is rescaled."""
 
+        del runtime
         row_values = self._row_parameter_values.get(row_id, {})
         if (
             self._row_is_read_only(row_id)
@@ -1132,7 +1157,7 @@ class RowTableWidget(QWidget):
             for row in rows
             if (row_id := self._row_id_at(row, table=table)) is not None
         )
-        return list(self.config_for_rows(entries).rows) if entries else []
+        return list(self.ownership_config_for_rows(entries).rows) if entries else []
 
     def _row_takes_jobs(self, row: int, label: str, *, table: QTableWidget) -> bool:
         """Return whether renaming the row, labelled ``label``, would take jobs with it.
@@ -1411,26 +1436,27 @@ class RowTableWidget(QWidget):
         )
 
     def _removal_consequence(self, row_ids: Sequence[int]) -> str:
-        """Say how many queued or running jobs removing ``row_ids`` cancels, for the scope question.
+        """Say what removing ``row_ids`` cancels or removes off-screen, for the scope question.
 
         Nothing for a removal that would be refused (it splits a repeated label),
         and nothing for a read-only row, which the removal leaves.
         """
 
-        if self._splits_a_repeated_label(row_ids, warn=False):
+        if self._row_remover is None or self._splits_a_repeated_label(row_ids, warn=False):
             return ""
         going = [row_id for row_id in row_ids if not self._row_is_read_only(row_id)]
-        return cancelled_jobs_text(self._cancelled_job_count(going))
-
-    def _cancelled_job_count(self, row_ids: Sequence[int]) -> int:
-        """Return how many queued or running jobs removing ``row_ids`` cancels.
-
-        Only a row remover cancels jobs; without one the rows just leave.
-        """
-
-        if self._row_remover is None:
-            return 0
-        return self._row_remover.cancelled_job_count(list(self._first_row_per_key(row_ids)))
+        if not going:
+            return ""
+        rows_by_key = self._first_row_per_key(going)
+        keys = list(rows_by_key)
+        cancelling = self._row_remover.cancelled_job_count(keys)
+        submitted_jobs = self._row_remover.submitted_job_count(keys)
+        statuses = [self._row_status_for_id(row_id) for row_id in rows_by_key.values()]
+        displayed_submitted = _displayed_submitted_count(statuses, cancelling)
+        parts = [cancelled_jobs_text(cancelling)]
+        if submitted_jobs > displayed_submitted:
+            parts.append(submitted_jobs_text(submitted_jobs - cancelling))
+        return " ".join(part for part in parts if part)
 
     def _delete_selected_rows(self, table: QTableWidget | None = None) -> None:
         target = table or self._active_table()

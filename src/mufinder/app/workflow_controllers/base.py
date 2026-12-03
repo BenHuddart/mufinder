@@ -55,6 +55,7 @@ from mufinder.services.definition_mappings import (
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_execution_controller import JobExecutionController
 from mufinder.services.job_file_cleanup import (
+    FolderOwnershipSnapshot,
     JobCleanupItem,
     JobCleanupOutcome,
     JobFileCleanup,
@@ -280,6 +281,10 @@ class WorkflowJobController:
         self._rewritten_folders: dict[UUID, Path] = {}
         #: Existing jobs the submission in progress will rewrite in another folder.
         self._planned_moves: dict[UUID, Path] = {}
+        #: Folder-ownership snapshot taken once per submission while planning new jobs.
+        self._planned_folder_snapshot: FolderOwnershipSnapshot | None = None
+        #: Unbound job folder names cached per workflow stage during a submission.
+        self._planned_unbound_names: dict[WorkflowStage, set[str]] = {}
         #: Whether the last save through :meth:`autosave_after_removal` failed: read by
         #: :meth:`remove_keys`, which clears it first, and by a page's own removal after it saved.
         self._removal_save_failed = False
@@ -383,6 +388,28 @@ class WorkflowJobController:
 
         self._planned.clear()
         self._planned_moves.clear()
+        self._planned_folder_snapshot = None
+        self._planned_unbound_names.clear()
+
+    def _folder_ownership_snapshot(self) -> FolderOwnershipSnapshot:
+        """Return the submission's folder-ownership snapshot, building it once."""
+
+        if self._planned_folder_snapshot is None:
+            self._planned_folder_snapshot = (
+                self._context.job_file_cleanup.snapshot_folder_ownership()
+            )
+        return self._planned_folder_snapshot
+
+    def _unbound_names_for_stage(
+        self, stage: WorkflowStage, *, bound: Collection[UUID]
+    ) -> set[str]:
+        """Return ``stage``'s unbound job folder names, cached for the submission."""
+
+        cached = self._planned_unbound_names.get(stage)
+        if cached is None:
+            cached = self._context.job_file_cleanup.unbound_job_names(stage, bound=bound)
+            self._planned_unbound_names[stage] = cached
+        return cached
 
     def plan_move(self, job: Job, folder: Path) -> None:
         """Note that the submission in progress rewrites existing ``job`` in ``folder``, not its own.
@@ -443,19 +470,24 @@ class WorkflowJobController:
         :meth:`reserved_names`).
         """
 
-        reserved = self.reserved_names(output_root)
-        # A job no row binds (a removed row's job kept since) finds its folder by name.
-        kept = self._context.job_file_cleanup.unbound_job_names(spec.workflow_stage)
-        together = self._row_job_ids(
-            {str(key)}, definitions=self.folder_sharing_definitions(definition)
-        )
-        claimed = self._context.job_file_cleanup.claimed_folder_names(
-            output_root, together=together
-        )
-        blocked = reserved | kept | claimed
-        name = spec.name if seed is None else seed
-        if seed is None and (name in blocked or self._folder_taken(output_root / name, together)):
-            name = free_job_seed(spec.name, output_root, blocked)
+        if seed is None:
+            reserved = self.reserved_names(output_root)
+            snapshot = self._folder_ownership_snapshot()
+            # A job no row binds (a removed row's job kept since) finds its folder by name.
+            kept = self._unbound_names_for_stage(spec.workflow_stage, bound=snapshot.bound)
+            together = self._row_job_ids(
+                {str(key)}, definitions=self.folder_sharing_definitions(definition)
+            )
+            claimed = snapshot.claimed_names(output_root, together=together)
+            blocked = reserved | kept | claimed
+            name = spec.name
+            if name in blocked or (
+                (output_root / name).exists()
+                and snapshot.folder_used_by_another_job(output_root / name, together=together)
+            ):
+                name = free_job_seed(spec.name, output_root, blocked)
+        else:
+            name = seed
         job = self._context.project_service.new_job(
             label=name if label is None else label,
             workflow_stage=spec.workflow_stage,
