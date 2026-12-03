@@ -1748,3 +1748,40 @@ def test_neb_magnetic_path_without_endpoint_job_seeds_true_and_keeps_spin_polari
     (param_path,) = output_root.rglob("*.param")
     assert "SPIN_POLARIZED : TRUE" in param_path.read_text(encoding="utf-8")
     assert job.label
+
+
+def test_neb_missing_product_job_still_inherits_reactant_param_spin_false(
+    tmp_path: Path, qapp
+) -> None:
+    from mufinder.services.source_candidates import job_seed_name
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    reactant_job = document.jobs[UUID(source["reactant_job_id"])]
+    reactant_dir = tmp_path / "reactant_run"
+    reactant_dir.mkdir(parents=True, exist_ok=True)
+    seed = job_seed_name(reactant_job, lambda _job: reactant_dir)
+    (reactant_dir / f"{seed}.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nSPIN_POLARIZED : FALSE\n",
+        encoding="utf-8",
+    )
+    # Remove only the product job so self.candidates() drops the path while reactant stays readable.
+    del document.jobs[UUID(source["product_job_id"])]
+
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        job_output_directory=lambda job: reactant_dir if job.id == reactant_job.id else None,
+    )
+    assert controller.candidates() == []
+
+    request = controller.configure_request(["source-key"])
+    assert request is not None
+    assert request.row_values[0]["spin_polarized"] is False
+    assert request.default_overrides == {"spin_polarized": False}
+
+    (job,) = controller.materialize(["source-key"])
+    (param_path,) = output_root.rglob("*.param")
+    assert "SPIN_POLARIZED : FALSE" in param_path.read_text(encoding="utf-8")
+    assert job.label

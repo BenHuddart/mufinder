@@ -3025,6 +3025,25 @@ def test_quantum_ready_row_preserves_explicit_unspecified_when_source_param_is_u
     assert inputs is not None
     assert "SPIN_POLARIZED" not in inputs.param
 
+    # Clicking Reset while the source .param is unreadable clears the stale null override.
+    param_path.unlink()
+
+    def _reset_spin(dialog: QuantumCorrectionsConfigDialog) -> int:
+        dialog._reset_parameter("spin_polarized")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(QuantumCorrectionsConfigDialog, "exec", _reset_spin)
+    controller.configure_sources([key])
+    assert "spin_polarized" not in workflow_row_configuration(definition, key)[0]
+
+    param_path.write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nSPIN_POLARIZED : TRUE\n",
+        encoding="utf-8",
+    )
+    restored_inputs = controller.row_inputs(definition, key)
+    assert restored_inputs is not None
+    assert "SPIN_POLARIZED : TRUE" in restored_inputs.param
+
 
 def test_quantum_batch_reset_restores_each_sources_own_spin_default(
     tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch

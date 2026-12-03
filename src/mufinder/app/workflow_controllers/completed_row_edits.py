@@ -467,7 +467,7 @@ class CompletedRowEditsController(WorkflowJobController):
             definition, key
         )
         for name, value in stored_params.items():
-            if value is None:
+            if value is None and name not in result.reset_names:
                 spec = get_keyword_spec("param", name) or get_keyword_spec("cell", name)
                 if spec is not None and is_optional_bool_spec(spec):
                     explicit_unset.add(name)
@@ -482,7 +482,9 @@ class CompletedRowEditsController(WorkflowJobController):
                 or name not in result.opening_values
                 or result.opening_values[name] != value
             }
-            for name in own:
+            for name, value in own.items():
+                if value is None and name in result.reset_names:
+                    continue
                 spec = get_keyword_spec("param", name) or get_keyword_spec("cell", name)
                 if spec is not None and is_optional_bool_spec(spec):
                     explicit_unset.add(name)

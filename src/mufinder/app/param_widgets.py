@@ -129,6 +129,7 @@ class OptionalBoolParamEditor(ParamEditorBase):
         # is only applied while mixed so Qt never leaves a single-row combo on -1.
         self._combo.setCurrentIndex(0)
         self._combo.currentIndexChanged.connect(lambda *_: self.value_changed.emit())
+        self._combo.activated.connect(lambda *_: self.value_changed.emit())
         self._name_controls(self._combo)
 
         layout = QHBoxLayout(self)
