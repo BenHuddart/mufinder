@@ -285,14 +285,14 @@ class ConvergenceOverviewWidget(QWidget):
         self._cutoff_card = _OverviewCard(
             title="Cutoff Convergence",
             guidance="Set a stable plane-wave cutoff and pin the adopted analysis here.",
-            action_text="Open cutoff convergence",
+            action_text="Open Cutoff Convergence",
             sweep_kind="cutoff",
             parent=self._content,
         )
         self._kpoint_card = _OverviewCard(
             title="K-Point Convergence",
             guidance="Set a stable reciprocal-space grid and pin the adopted analysis here.",
-            action_text="Open K-point convergence",
+            action_text="Open K-Point Convergence",
             sweep_kind="kpoint",
             parent=self._content,
         )

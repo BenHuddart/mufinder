@@ -19,8 +19,10 @@ Capitalisation
 - A dialog title names what the dialog works on, not the page, so its words
   are lower case after the first: ``Configure relaxation parameters``,
   ``Inspect NEB parameters``, ``Configure quantum corrections parameters``.
-  ``K-point`` keeps its capital K in a title (``Configure K-point
-  parameters``); in running text it is ``k-point``.
+  ``K-point`` keeps its capital K in a title and in a button that shares a
+  dialog title's words (``Configure K-point parameters``, ``Examine K-point
+  convergence``); in running text and sentence-form buttons it is ``k-point``
+  (``Set as project default k-point grid``).
 
 Punctuation
 -----------

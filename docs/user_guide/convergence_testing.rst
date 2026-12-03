@@ -52,7 +52,7 @@ Converge the cutoff first, then the k-point grid: the k-point sweep takes the
 adopted cutoff as its default ``CUT_OFF_ENERGY``.
 
 1. **Open the cutoff sweep.** Select ``Cutoff Energy`` in the navigator (or
-   click ``Open cutoff convergence`` on the overview page). In the ``Simulation
+   click ``Open Cutoff Convergence`` on the overview page). In the ``Simulation
    cell`` drop-down, leave ``Single unit cell`` selected or choose a saved
    supercell. The cell is the sweep's and is fixed once one of its rows has a
    job.
@@ -173,7 +173,7 @@ The sweep pages
    that supercell was not available. A sweep whose rows have
    jobs (a sweep saved before job mappings included, when its rows find jobs by
    name) keeps its cell: the warning line reads "This sweep's simulation cell is
-   not available on this host structure. 'New Sweep…' starts a sweep on the
+   not available on this host structure. 'New sweep…' starts a sweep on the
    current cell.", and every way of running it (the run buttons, the row menu's
    ``Run local`` / ``Run on cluster`` and the Job Dashboard's ``Resubmit…``)
    refuses with a box that says the same. Nothing is stored or submitted. To
@@ -392,7 +392,7 @@ Right-click a tab
    cannot be removed, only emptied by removing its rows. ``Delete`` and
    ``Backspace`` never remove a sweep.
 
-The Job Dashboard's ``Open in Stage`` shows the tab of the sweep that holds the
+The Job Dashboard's ``Open in stage`` shows the tab of the sweep that holds the
 job. Its ``Resubmit…`` is offered for a job of the sweep on show. ``Examine``
 opens on the sweep on show; the page keeps the analysis of one sweep, so
 examining another starts afresh.

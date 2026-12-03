@@ -1382,57 +1382,180 @@ def _is_control_set_text_receiver(node: ast.AST) -> bool:
     return False
 
 
-def _constant_bindings(
-    trees: Sequence[tuple[str, ast.Module]],
-) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """Collect module-level and class-body literal string bindings across ``trees``.
+def _is_menu_receiver(
+    node: ast.AST, enclosing_class: ast.ClassDef | None, menu_classes: frozenset[str]
+) -> bool:
+    """Whether ``node`` is a ``QMenu`` receiver (by name, or ``self`` in a ``QMenu`` subclass)."""
 
-    Returns ``(module_constants, class_attributes)``, each mapping a bare name to
-    every non-empty literal string assigned to it (so subclass overrides of a
-    base-class label such as ``_ADD_BUTTON_TEXT`` are all seen).
+    name = _simple_name(node)
+    if name is None:
+        return False
+    if name == "self" and enclosing_class is not None and enclosing_class.name in menu_classes:
+        return True
+    return "menu" in name.lower()
+
+
+def _module_dotted_name(where: str) -> str:
+    """Convert ``"app/foo/bar.py"`` to ``"mufinder.app.foo.bar"`` (or keep synthetic names)."""
+
+    if not where.endswith(".py"):
+        return where
+    stem = where.removesuffix(".py")
+    if stem.endswith("/__init__"):
+        stem = stem.removesuffix("/__init__")
+    return "mufinder." + stem.replace("/", ".")
+
+
+def _assigned_string_literals(body: Sequence[ast.stmt]) -> dict[str, list[str]]:
+    """Collect direct ``NAME = <literal>`` bindings in ``body``."""
+
+    bindings: dict[str, list[str]] = {}
+    for stmt in body:
+        targets: list[ast.expr] = []
+        value: ast.expr | None = None
+        if isinstance(stmt, ast.Assign):
+            targets = list(stmt.targets)
+            value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign):
+            targets = [stmt.target]
+            value = stmt.value
+        if value is None:
+            continue
+        literals = [text for text in _literal_title(value) if text]
+        if not literals:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                bindings.setdefault(target.id, []).extend(literals)
+    return bindings
+
+
+def _scoped_constant_bindings(
+    trees: Sequence[tuple[str, ast.Module]],
+) -> tuple[
+    dict[str, dict[str, list[str]]],
+    dict[str, dict[str, str]],
+    dict[str, dict[str, list[str]]],
+]:
+    """Collect module-scoped constants, imported module aliases and per-class attributes.
+
+    Returns ``(module_constants_by_where, module_aliases_by_where, class_attributes_by_class)``:
+    - ``module_constants_by_where[where]`` maps names declared in ``where`` or imported
+      explicitly from another parsed module via ``from <module> import NAME [as ALIAS]``;
+    - ``module_aliases_by_where[where]`` maps local module aliases (``from mufinder.app import
+      workflow_table_utils``) to the target module's ``where`` key;
+    - ``class_attributes_by_class[class_name]`` maps class-body literal string bindings for
+      that class alone.
     """
 
-    module_constants: dict[str, list[str]] = {}
-    class_attributes: dict[str, list[str]] = {}
-    for _where, tree in trees:
-        for stmt in tree.body:
-            targets: list[ast.expr] = []
-            value: ast.expr | None = None
-            if isinstance(stmt, ast.Assign):
-                targets = list(stmt.targets)
-                value = stmt.value
-            elif isinstance(stmt, ast.AnnAssign):
-                targets = [stmt.target]
-                value = stmt.value
-            if value is None:
-                continue
-            literals = [text for text in _literal_title(value) if text]
-            if not literals:
-                continue
-            for target in targets:
-                if isinstance(target, ast.Name):
-                    module_constants.setdefault(target.id, []).extend(literals)
+    raw_by_where: dict[str, dict[str, list[str]]] = {}
+    dotted_to_where: dict[str, str] = {}
+    class_attributes: dict[str, dict[str, list[str]]] = {}
+    for where, tree in trees:
+        dotted_to_where[_module_dotted_name(where)] = where
+        raw_by_where[where] = _assigned_string_literals(tree.body)
         for node in ast.walk(tree):
-            if not isinstance(node, ast.ClassDef):
+            if isinstance(node, ast.ClassDef):
+                class_attributes[node.name] = _assigned_string_literals(node.body)
+
+    module_constants: dict[str, dict[str, list[str]]] = {
+        where: {name: list(vals) for name, vals in bindings.items()}
+        for where, bindings in raw_by_where.items()
+    }
+    module_aliases: dict[str, dict[str, str]] = {where: {} for where, _tree in trees}
+
+    for where, tree in trees:
+        local_consts = module_constants[where]
+        local_aliases = module_aliases[where]
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                target_where = dotted_to_where.get(node.module)
+                for alias in node.names:
+                    local_name = alias.asname or alias.name
+                    if target_where is not None and alias.name in raw_by_where[target_where]:
+                        local_consts.setdefault(local_name, []).extend(
+                            raw_by_where[target_where][alias.name]
+                        )
+                    else:
+                        sub_where = dotted_to_where.get(f"{node.module}.{alias.name}")
+                        if sub_where is not None:
+                            local_aliases[local_name] = sub_where
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    target_where = dotted_to_where.get(alias.name)
+                    if target_where is not None and alias.asname:
+                        local_aliases[alias.asname] = target_where
+    return module_constants, module_aliases, class_attributes
+
+
+def _class_hierarchy_members(
+    definitions: list[tuple[str, set[str | None]]], class_name: str
+) -> set[str]:
+    """Return ``class_name``, all its parsed ancestors and all its parsed subclasses."""
+
+    bases_by_name: dict[str, set[str]] = {}
+    for name, bases in definitions:
+        bases_by_name.setdefault(name, set()).update(base for base in bases if base)
+    related = _subclasses(definitions, {class_name})
+    frontier = [class_name]
+    while frontier:
+        current = frontier.pop()
+        for base in bases_by_name.get(current, ()):
+            if base not in related:
+                related.add(base)
+                frontier.append(base)
+    return related
+
+
+def _function_local_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Return parameter and local target names bound directly inside ``function``."""
+
+    names: set[str] = {
+        arg.arg
+        for arg in (
+            *function.args.posonlyargs,
+            *function.args.args,
+            *function.args.kwonlyargs,
+        )
+    }
+    if function.args.vararg is not None:
+        names.add(function.args.vararg.arg)
+    if function.args.kwarg is not None:
+        names.add(function.args.kwarg.arg)
+
+    def _collect_target(target: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            names.add(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                _collect_target(elt)
+        elif isinstance(target, ast.Starred):
+            _collect_target(target.value)
+
+    def _walk_scope(stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(stmt.name)
                 continue
-            for stmt in node.body:
-                targets = []
-                value = None
-                if isinstance(stmt, ast.Assign):
-                    targets = list(stmt.targets)
-                    value = stmt.value
-                elif isinstance(stmt, ast.AnnAssign):
-                    targets = [stmt.target]
-                    value = stmt.value
-                if value is None:
-                    continue
-                literals = [text for text in _literal_title(value) if text]
-                if not literals:
-                    continue
-                for target in targets:
-                    if isinstance(target, ast.Name):
-                        class_attributes.setdefault(target.id, []).extend(literals)
-    return module_constants, class_attributes
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        _collect_target(target)
+                elif isinstance(node, ast.AnnAssign):
+                    _collect_target(node.target)
+                elif isinstance(node, (ast.For, ast.AsyncFor)):
+                    _collect_target(node.target)
+                elif isinstance(node, (ast.With, ast.AsyncWith)):
+                    for item in node.items:
+                        if item.optional_vars is not None:
+                            _collect_target(item.optional_vars)
+                elif isinstance(node, ast.ExceptHandler) and node.name:
+                    names.add(node.name)
+                elif isinstance(node, ast.NamedExpr):
+                    _collect_target(node.target)
+
+    _walk_scope(function.body)
+    return names
 
 
 def _method_return_literals(cls: ast.ClassDef | None, method_name: str) -> list[str]:
@@ -1452,25 +1575,56 @@ def _method_return_literals(cls: ast.ClassDef | None, method_name: str) -> list[
 def _resolve_control_strings(
     node: ast.AST | None,
     *,
-    module_constants: Mapping[str, list[str]],
-    class_attributes: Mapping[str, list[str]],
+    where: str,
+    module_constants: Mapping[str, Mapping[str, list[str]]],
+    module_aliases: Mapping[str, Mapping[str, str]],
+    class_attributes: Mapping[str, Mapping[str, list[str]]],
+    definitions: list[tuple[str, set[str | None]]],
     enclosing_class: ast.ClassDef | None,
+    local_names: frozenset[str],
 ) -> list[str]:
-    """Resolve literal strings from ``node``: literals, conditionals, constants or simple methods."""
+    """Resolve literal strings from ``node`` within the current module and class hierarchy."""
 
     if node is None:
         return []
+    if isinstance(node, ast.IfExp):
+        return _resolve_control_strings(
+            node.body,
+            where=where,
+            module_constants=module_constants,
+            module_aliases=module_aliases,
+            class_attributes=class_attributes,
+            definitions=definitions,
+            enclosing_class=enclosing_class,
+            local_names=local_names,
+        ) + _resolve_control_strings(
+            node.orelse,
+            where=where,
+            module_constants=module_constants,
+            module_aliases=module_aliases,
+            class_attributes=class_attributes,
+            definitions=definitions,
+            enclosing_class=enclosing_class,
+            local_names=local_names,
+        )
     direct = _literal_title(node)
     if direct:
         return direct
     if isinstance(node, ast.Name):
-        return list(module_constants.get(node.id, ()))
-    if (
-        isinstance(node, ast.Attribute)
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "self"
-    ):
-        return list(class_attributes.get(node.attr, ()))
+        if node.id in local_names:
+            return []
+        return list(module_constants.get(where, {}).get(node.id, ()))
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        if node.value.id == "self" and enclosing_class is not None:
+            found: list[str] = []
+            for cls_name in _class_hierarchy_members(definitions, enclosing_class.name):
+                found.extend(class_attributes.get(cls_name, {}).get(node.attr, ()))
+            return found
+        target_where = module_aliases.get(where, {}).get(node.value.id)
+        if target_where is not None:
+            return list(module_constants.get(target_where, {}).get(node.attr, ()))
+        if node.value.id in class_attributes:
+            return list(class_attributes[node.value.id].get(node.attr, ()))
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -1481,6 +1635,20 @@ def _resolve_control_strings(
     return []
 
 
+def _is_bound_receiver_call(call: ast.Call) -> bool:
+    """Whether ``call`` is invoked on a bound context/deps receiver (parent already bound)."""
+
+    receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+    receiver_name = (
+        receiver.attr
+        if isinstance(receiver, ast.Attribute)
+        else receiver.id
+        if isinstance(receiver, ast.Name)
+        else None
+    )
+    return receiver_name in BOUND_TITLE_RECEIVERS
+
+
 def _ui_control_labels(sources: Sequence[tuple[str, str]]) -> list[tuple[str, str, str]]:
     """``(where, kind, label)`` for every menu entry, button and tab label in ``sources``."""
 
@@ -1489,24 +1657,33 @@ def _ui_control_labels(sources: Sequence[tuple[str, str]]) -> list[tuple[str, st
     button_classes = frozenset(_subclasses(definitions, {"QPushButton", "QToolButton"}))
     menu_classes = frozenset(_subclasses(definitions, {"QMenu"}))
     action_classes = frozenset(_subclasses(definitions, {"QAction"}))
-    module_constants, class_attributes = _constant_bindings(trees)
+    module_constants, module_aliases, class_attributes = _scoped_constant_bindings(trees)
     labels: list[tuple[str, str, str]] = []
 
     class _Visitor(ast.NodeVisitor):
         def __init__(self, where: str) -> None:
             self._where = where
             self._classes: list[ast.ClassDef] = []
+            self._locals: list[frozenset[str]] = [frozenset()]
 
         @property
         def _enclosing(self) -> ast.ClassDef | None:
             return self._classes[-1] if self._classes else None
 
+        @property
+        def _current_locals(self) -> frozenset[str]:
+            return self._locals[-1]
+
         def _resolve(self, node: ast.AST | None) -> list[str]:
             return _resolve_control_strings(
                 node,
+                where=self._where,
                 module_constants=module_constants,
+                module_aliases=module_aliases,
                 class_attributes=class_attributes,
+                definitions=definitions,
                 enclosing_class=self._enclosing,
+                local_names=self._current_locals,
             )
 
         def _record(self, lineno: int, kind: str, node: ast.AST | None) -> None:
@@ -1529,8 +1706,17 @@ def _ui_control_labels(sources: Sequence[tuple[str, str]]) -> list[tuple[str, st
 
         def visit_ClassDef(self, node: ast.ClassDef) -> None:
             self._classes.append(node)
+            self._locals.append(frozenset())
             self.generic_visit(node)
+            self._locals.pop()
             self._classes.pop()
+
+        def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+            self._locals.append(self._current_locals | _function_local_names(node))
+            self.generic_visit(node)
+            self._locals.pop()
+
+        visit_AsyncFunctionDef = visit_FunctionDef
 
         def visit_Call(self, node: ast.Call) -> None:
             name = _called_name(node)
@@ -1540,15 +1726,29 @@ def _ui_control_labels(sources: Sequence[tuple[str, str]]) -> list[tuple[str, st
                 for text in self._first_string_arg(node, (0,), keyword="title"):
                     labels.append((f"{self._where}:{line}", "menu", text))
             elif (
+                name == "setTitle"
+                and isinstance(node.func, ast.Attribute)
+                and _is_menu_receiver(node.func.value, self._enclosing, menu_classes)
+                and node.args
+            ):
+                self._record(line, "menu", node.args[0])
+            elif (
                 name == "__init__"
                 and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Call)
                 and _called_name(node.func.value) == "super"
                 and self._enclosing is not None
-                and self._enclosing.name in menu_classes
             ):
-                for text in self._first_string_arg(node, (0,), keyword="title"):
-                    labels.append((f"{self._where}:{line}", "menu", text))
+                enclosing_name = self._enclosing.name
+                if enclosing_name in menu_classes:
+                    for text in self._first_string_arg(node, (0,), keyword="title"):
+                        labels.append((f"{self._where}:{line}", "menu", text))
+                elif enclosing_name in action_classes:
+                    for text in self._first_string_arg(node, (0, 1)):
+                        labels.append((f"{self._where}:{line}", "menu action", text))
+                elif enclosing_name in button_classes:
+                    for text in self._first_string_arg(node, (0, 1)):
+                        labels.append((f"{self._where}:{line}", "button", text))
             # Menu actions.
             elif name == "addAction" or name in action_classes:
                 for text in self._first_string_arg(node, (0, 1)):
@@ -1573,24 +1773,28 @@ def _ui_control_labels(sources: Sequence[tuple[str, str]]) -> list[tuple[str, st
             # Tabs.
             elif name in ("addTab", "insertTab"):
                 # addTab(widget, label) / addTab(widget, icon, label) / QTabBar.addTab(label);
-                # insertTab(index, widget, label) / insertTab(index, widget, icon, label).
-                indices = (2, 1, 0) if name == "addTab" else (3, 2)
+                # insertTab(index, widget, label) / insertTab(index, widget, icon, label) /
+                # QTabBar.insertTab(index, label).
+                indices = (2, 1, 0) if name == "addTab" else (3, 2, 1)
                 for text in self._first_string_arg(node, indices, keyword="label"):
                     labels.append((f"{self._where}:{line}", "tab", text))
             elif name in ("setTabText", "_add_lazy_tab", "add_table"):
                 kw = "title" if name == "_add_lazy_tab" else "label"
                 for text in self._first_string_arg(node, (1,), keyword=kw):
                     labels.append((f"{self._where}:{line}", "tab", text))
-            # Confirmation buttons.
+            # Confirmation buttons (accounting for bound context/deps receivers).
             elif name == "confirm_destructive":
-                if len(node.args) > 4:
-                    self._record(line, "button", node.args[4])
-                if len(node.args) > 5:
-                    self._record(line, "button", node.args[5])
+                bound = _is_bound_receiver_call(node)
+                accept_idx, reject_idx = (3, 4) if bound else (4, 5)
+                if len(node.args) > accept_idx:
+                    self._record(line, "button", node.args[accept_idx])
+                if len(node.args) > reject_idx:
+                    self._record(line, "button", node.args[reject_idx])
             elif name == "confirm_choice":
+                choices_idx = 2 if _is_bound_receiver_call(node) else 3
                 choices_node = (
-                    node.args[3]
-                    if len(node.args) > 3
+                    node.args[choices_idx]
+                    if len(node.args) > choices_idx
                     else next((kw.value for kw in node.keywords if kw.arg == "choices"), None)
                 )
                 if isinstance(choices_node, (ast.List, ast.Tuple)):
@@ -1609,52 +1813,81 @@ def _ui_control_labels(sources: Sequence[tuple[str, str]]) -> list[tuple[str, st
 
 
 def test_ui_control_label_check_reads_menus_buttons_and_tabs() -> None:
+    unrelated = (
+        'LABEL = "Output Files"\nclass Unrelated:\n    _EXAMINE_TEXT = "Should Not Collide"\n'
+    )
+    shared = 'SHARED_RUN = "Run Selected Locally"\n'
     source = (
+        "from mufinder.app.shared import SHARED_RUN\n"
         'ADD_TEXT = "Add Cutoff"\n'
+        'RESET_TEXT = "Reset View"\n'
         "class RecentMenu(QMenu):\n"
         "    def __init__(self, parent=None):\n"
         '        super().__init__("Open &Recent", parent)\n'
         '        self.addAction("&Clear Recent Projects")\n'
-        "class Page(QWidget):\n"
+        "class BasePage(QWidget):\n"
+        '    _EXAMINE_TEXT = ""\n'
+        "    def build_base(self):\n"
+        "        QPushButton(self._EXAMINE_TEXT)\n"
+        "class Page(BasePage):\n"
         '    _EXAMINE_TEXT = "Examine K-Point Convergence"\n'
         "    def _adopt_text(self):\n"
         '        return f"Set {self._val} as Project Default"\n'
-        "    def build(self, menu, tabs, buttons):\n"
+        "    def build(self, menu, tabs, buttons, LABEL):\n"
         '        menu.addMenu("&File")\n'
+        '        menu.setTitle("Sub &Menu")\n'
         '        menu.addAction(icon("x"), "Re&move Imported Relaxations…")\n'
-        '        QPushButton("Reset View")\n'
+        '        QPushButton(RESET_TEXT if cond else "Cancel")\n'
         "        QPushButton(ADD_TEXT)\n"
-        "        QPushButton(self._EXAMINE_TEXT)\n"
+        "        QPushButton(LABEL)\n"
+        "        self._run_button.setText(SHARED_RUN if count else ADD_TEXT)\n"
         '        buttons.addButton("Create Plane", role)\n'
         '        buttons.button(Ok).setText("Use Structure")\n'
         "        self._adopt_button.setText(self._adopt_text())\n"
         '        tabs.addTab(w, "Phonon Modes")\n'
+        '        tabs.insertTab(0, "Inserted Tab")\n'
         '        tabs.setTabText(0, "Batch Search")\n'
         '        self._add_lazy_tab(tabs, "Muon Coupling", fn)\n'
         '        confirm_choice(self, "Title", "Text", [("a", "Open Setup > HPC Clusters…")])\n'
+        '        self._deps.confirm_choice("Title", "Text", [("b", "Change Functional")])\n'
         '        confirm_destructive(self, "Title", "Text", "Detail", "Clear Phases")\n'
         '        make_card(action_text="Open Cutoff Convergence")\n'
         '        self._status_label.setText("Not A Button")\n'
     )
 
-    found = sorted((kind, text) for _where, kind, text in _ui_control_labels([("m", source)]))
+    found = sorted(
+        (kind, text)
+        for _where, kind, text in _ui_control_labels(
+            [
+                ("app/unrelated.py", unrelated),
+                ("app/shared.py", shared),
+                ("app/page.py", source),
+            ]
+        )
+    )
 
     assert found == sorted(
         [
             ("menu", "Open &Recent"),
             ("menu action", "&Clear Recent Projects"),
+            ("button", "Examine K-Point Convergence"),
             ("menu", "&File"),
+            ("menu", "Sub &Menu"),
             ("menu action", "Re&move Imported Relaxations…"),
             ("button", "Reset View"),
+            ("button", "Cancel"),
             ("button", "Add Cutoff"),
-            ("button", "Examine K-Point Convergence"),
+            ("button", "Run Selected Locally"),
+            ("button", "Add Cutoff"),
             ("button", "Create Plane"),
             ("button", "Use Structure"),
             ("button", "Set {} as Project Default"),
             ("tab", "Phonon Modes"),
+            ("tab", "Inserted Tab"),
             ("tab", "Batch Search"),
             ("tab", "Muon Coupling"),
             ("button", "Open Setup > HPC Clusters…"),
+            ("button", "Change Functional"),
             ("button", "Clear Phases"),
             ("button", "Open Cutoff Convergence"),
         ]
@@ -1667,6 +1900,8 @@ def test_ui_control_label_check_reads_menus_buttons_and_tabs() -> None:
     assert title_case_words("Open Setup > HPC clusters…", controls=True) == []
     assert title_case_words("Open Setup > HPC Clusters…", controls=True) == ["Clusters"]
     assert title_case_words("Open CASTEP Setup…", controls=True) == ["Setup"]
+    assert title_case_words("Open Cutoff Convergence", controls=True) == []
+    assert title_case_words("Open K-Point Convergence", controls=True) == []
     assert title_case_words("Go to Analysis →", controls=True) == []
     assert title_case_words("Open in Analysis →", controls=True) == []
     assert title_case_words("Delete Analysis…", controls=True) == ["Analysis"]

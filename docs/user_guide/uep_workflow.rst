@@ -77,7 +77,7 @@ Open ``UEP`` in the project navigator, then:
    cutoff adopted later. ``Generate Symmetry`` is on by default;
    unchecking it leaves ``SYMMETRY_GENERATE`` out of that row's ``.cell`` file.
 4. **Run the job.** Click ``Run all locally`` or ``Run all on cluster`` (the
-   ``Run Selected ...`` variants appear when rows are selected) and track the
+   ``Run selected ...`` variants appear when rows are selected) and track the
    job through the ``Job Dashboard``.
 5. **Open the analysis window.** When the row is ``completed``, click ``Open
    wizard`` in its ``Analysis`` column. The window ``UEP analysis - <job

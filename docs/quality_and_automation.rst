@@ -1029,11 +1029,12 @@ The harness tests currently verify:
   ``title``; and each app function or class that passes its ``title`` on to one
   of these, directly or through an attribute it stores it in) and every literal
   menu entry, button and tab label (``addMenu``, ``QMenu`` and subclasses,
-  ``addAction``, ``QAction``, ``RowMenuAction``, ``QPushButton`` /
-  ``QToolButton`` and subclasses, ``addButton``, ``setText`` on button/action
-  receivers, ``confirm_destructive`` / ``confirm_choice`` buttons, ``addTab``,
-  ``insertTab``, ``setTabText``, ``_add_lazy_tab``, ``add_table``, plus
-  module-level and class-body constants and simple ``self.<method>()`` returns
+  ``setTitle`` on menus, ``addAction``, ``QAction``, ``RowMenuAction``,
+  ``QPushButton`` / ``QToolButton`` and subclasses, ``addButton``, ``setText``
+  on button/action receivers, ``confirm_destructive`` / ``confirm_choice``
+  buttons including bound receiver calls, ``addTab``, ``insertTab``,
+  ``setTabText``, ``_add_lazy_tab``, ``add_table``, plus in-scope module
+  constants, class-hierarchy attributes and simple ``self.<method>()`` returns
   passed to them) is in sentence case: no word after the first starts with a
   capital and a small letter, apart from proper nouns, page and panel names,
   and menu paths :doc:`/ui_text` lists. Strings built dynamically or passed

@@ -204,7 +204,7 @@ other fields continue to show refreshed project values. This also applies to
 the Magnetic Fields page's applied field, measured magnetisation, hyperfine
 coupling and workspace title, Relaxation Analysis workspace names and the
 Energy Barriers maximum path length. The path length stays as typed until
-Generate Paths uses it. Loading another project or host, and explicitly
+Generate paths uses it. Loading another project or host, and explicitly
 resetting a form, fills the fields from that new state.
 
 For developers

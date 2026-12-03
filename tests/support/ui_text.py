@@ -16,9 +16,11 @@ TITLE_PROPER_NOUNS = ("MuFinder", "Qt", "Hubbard", "Gaussian", "Fourier")
 #: and ``Export Journal`` pass, where the words name things, not pages.
 TITLE_PAGE_NAMES = ("Magnetic Fields", "Quantum Corrections", "Energy Barriers", "Job Dashboard")
 
-#: Phrases in buttons and menus that name a workflow page or a menu path rather
-#: than a thing, checked when ``controls=True``.
+#: Phrases in buttons and menus that name a workflow page rather than a thing,
+#: checked when ``controls=True``.
 UI_CONTROL_PHRASES = (
+    "Open Cutoff Convergence",
+    "Open K-Point Convergence",
     "Go to Muon Sites",
     "Change on Muon Sites",
     "Open in Analysis",
@@ -27,8 +29,8 @@ UI_CONTROL_PHRASES = (
 )
 
 
-def strip_mnemonic(text: str) -> str:
-    """Return ``text`` with Qt's single-``&`` mnemonic markers removed (``&&`` -> ``&``)."""
+def shown_text(text: str) -> str:
+    """Return menu or action text as Qt shows it: ``&`` mnemonic markers dropped, ``&&`` as ``&``."""
 
     return text.replace("&&", "\x00").replace("&", "").replace("\x00", "&")
 
@@ -41,12 +43,12 @@ def title_case_words(title: str, *, pages: bool = True, controls: bool = False) 
     ``TITLE_PROPER_NOUNS`` or, with ``pages``, of ``TITLE_PAGE_NAMES``. Pass
     ``pages=False`` for a title that names what it works on and never a page,
     such as a parameter dialog's. Pass ``controls=True`` for menu entries,
-    buttons and tabs, which strips single-``&`` mnemonics and accepts
-    ``UI_CONTROL_PHRASES`` and ``Setup >`` menu paths. ``{}`` stands for a
-    value filled in when the text is shown and counts as a word.
+    buttons and tabs, which strips single-``&`` mnemonics via :func:`shown_text`
+    and accepts ``UI_CONTROL_PHRASES`` and ``Setup >`` menu paths. ``{}`` stands
+    for a value filled in when the text is shown and counts as a word.
     """
 
-    text = strip_mnemonic(title) if controls else title
+    text = shown_text(title) if controls else title
     if controls:
         text = re.sub(r"\bSetup\s*>", "x >", text)
         for phrase in UI_CONTROL_PHRASES:

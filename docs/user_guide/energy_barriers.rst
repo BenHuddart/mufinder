@@ -83,7 +83,7 @@ Running the workflow
 6. **Configure the NEB jobs.** Select the paths and click ``Configure…`` (see
    `Configuration UI`_).
 7. **Run them.** Click ``Run all locally`` or ``Run all on cluster``; the
-   buttons read ``Run Selected ...`` when rows are selected. MuFinder builds
+   buttons read ``Run selected ...`` when rows are selected. MuFinder builds
    and submits the NEB jobs (see :doc:`/getting_started/running_jobs`).
 8. **Read the results.** When a job completes, its barriers fill its row, and
    selecting the row shows its band (see `Outputs and interpretation`_).

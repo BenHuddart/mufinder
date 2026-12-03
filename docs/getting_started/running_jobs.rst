@@ -905,7 +905,7 @@ Running a job again: continue or start again
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A failed, stopped or cancelled job runs again from its workflow row: the row's
-``Run`` (or ``Run All``), or the dashboard's ``Resubmit…``, which runs the same
+``Run`` (or ``Run all``), or the dashboard's ``Resubmit…``, which runs the same
 row. The job's inputs are rebuilt from the row's current settings, so a row
 whose job ended can be edited first, in its table or its ``Configure…``
 dialog, and the edit takes effect on this run; a continued relaxation keeps the

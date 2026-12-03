@@ -135,7 +135,7 @@ tolerance. ``Configure…`` opens with the row's current parameters:
   ``edited``, and it keeps showing its result, ``dE + ZPE`` and ranking
   included, as does its analysis window, until it runs again. Setting the
   parameters back makes it ``completed`` again.
-- Running an ``edited`` row (``Run All`` includes it) starts its job again:
+- Running an ``edited`` row (``Run all`` includes it) starts its job again:
   once the submission dialog is accepted, its result is removed, its folder is
   cleared as for **Start again** above, its open analysis window closes, and
   the new run's result appears when it completes. Cancelling the submission
