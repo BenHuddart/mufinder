@@ -493,6 +493,7 @@ class ParameterDialog(QDialog):
         # marker labels are kept so they can be hidden as soon as one is edited.
         self._mixed_names: set[str] = set()
         self._mixed_markers: dict[str, QLabel] = {}
+        self._reset_names: set[str] = set()
 
         root = QVBoxLayout(self)
 
@@ -631,6 +632,7 @@ class ParameterDialog(QDialog):
         """
 
         self._seeded_from_values = True
+        self._reset_names.clear()
         for name, value in values.items():
             if name == "task":
                 if self._task_editor is not None:
@@ -814,6 +816,16 @@ class ParameterDialog(QDialog):
             for name in self._specs_by_name
             if name not in self._extra_blocked_names and self._is_untouched_mixed(name)
         }
+
+    def reset_names(self) -> frozenset[str]:
+        """Return parameters the user explicitly reset and has not edited since.
+
+        When one dialog edits several rows whose per-row defaults differ,
+        callers resolve each reset parameter back to each row's own default
+        rather than copying the dialog's fallback value to every row.
+        """
+
+        return frozenset(self._reset_names)
 
     def _exclusive_partners(self, name: str) -> set[str]:
         """Return the parameters that cannot be set together with ``name``."""
@@ -1377,6 +1389,7 @@ class ParameterDialog(QDialog):
         # not collected, so resetting it chooses nothing, and treating it as a
         # choice would write the pair's active member to every row.
         if not self._in_inactive_exclusive_choice(name):
+            self._reset_names.add(name)
             self._mark_edited(name)
 
     def _build_exclusive_groups(self, visible_names: list[str]) -> None:
@@ -1474,6 +1487,7 @@ class ParameterDialog(QDialog):
             self._values[name] = row.editor.value()
 
     def _on_row_edited(self, name: str) -> None:
+        self._reset_names.discard(name)
         self._mark_edited(name)
         self._on_editor_changed()
 

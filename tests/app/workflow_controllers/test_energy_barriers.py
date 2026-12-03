@@ -1638,3 +1638,113 @@ def test_neb_spin_polarized_reset_prefers_reactant_param_over_structural_spins(
     controller.configure_paths(["source-key"])
     params, _advanced, _extras = workflow_row_configuration(definition, "source-key")
     assert params["spin_polarized"] is False
+
+
+def test_neb_batch_reset_restores_each_paths_own_spin_default(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    from mufinder.app.workflow_config_codecs import workflow_row_configuration
+    from mufinder.app.workflow_dialogs import NudgedElasticBandConfigDialog
+    from mufinder.services.source_candidates import job_seed_name
+
+    service = ProjectService()
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    reverse_source = {
+        **source,
+        "key": "source-key-2",
+        "path_index": 2,
+        "reactant_site_id": source["product_site_id"],
+        "product_site_id": source["reactant_site_id"],
+        "reactant_structure_id": source["product_structure_id"],
+        "product_structure_id": source["reactant_structure_id"],
+        "reactant_run_id": source["product_run_id"],
+        "product_run_id": source["reactant_run_id"],
+        "reactant_job_id": source["product_job_id"],
+        "product_job_id": source["reactant_job_id"],
+    }
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = [
+        source,
+        reverse_source,
+    ]
+    definition.parameters["configuration"]["sources"] = [source, reverse_source]
+
+    job_dirs: dict[object, Path] = {}
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        job_output_directory=lambda job: job_dirs.get(job.id),
+    )
+    candidates_by_key = {candidate.key: candidate for candidate in controller.candidates()}
+    assert set(candidates_by_key) == {"source-key", "source-key-2"}
+    for key, spin_text in (("source-key", "TRUE"), ("source-key-2", "FALSE")):
+        reactant_job = candidates_by_key[key].reactant.job
+        run_dir = tmp_path / f"reactant_{key}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        job_dirs[reactant_job.id] = run_dir
+        seed = job_seed_name(reactant_job, lambda job: job_dirs.get(job.id))
+        (run_dir / f"{seed}.param").write_text(
+            f"TASK : GEOMETRYOPTIMIZATION\nSPIN_POLARIZED : {spin_text}\n",
+            encoding="utf-8",
+        )
+
+    # First set both paths to Unspecified in one batch.
+    def _choose_unspecified(dialog: NudgedElasticBandConfigDialog) -> int:
+        dialog._rows["spin_polarized"].editor._combo.setCurrentIndex(0)  # type: ignore[union-attr]
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NudgedElasticBandConfigDialog, "exec", _choose_unspecified)
+    controller.configure_paths(["source-key", "source-key-2"])
+    assert workflow_row_configuration(definition, "source-key")[0]["spin_polarized"] is None
+    assert workflow_row_configuration(definition, "source-key-2")[0]["spin_polarized"] is None
+
+    # Batch Reset restores each path's own reactant spin default (True vs False).
+    def _reset_spin(dialog: NudgedElasticBandConfigDialog) -> int:
+        dialog._reset_parameter("spin_polarized")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NudgedElasticBandConfigDialog, "exec", _reset_spin)
+    controller.configure_paths(["source-key", "source-key-2"])
+    assert workflow_row_configuration(definition, "source-key")[0]["spin_polarized"] is True
+    assert workflow_row_configuration(definition, "source-key-2")[0]["spin_polarized"] is False
+
+
+def test_neb_magnetic_path_without_endpoint_job_seeds_true_and_keeps_spin_polarized_untouched(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    from mufinder.app.workflow_config_codecs import workflow_row_configuration
+    from mufinder.app.workflow_dialogs import NudgedElasticBandConfigDialog
+
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    controller = _neb_controller(service, document, output_root)
+    # Simulate a saved path whose endpoint structures carry spins while the endpoint job record is missing.
+    monkeypatch.setattr(controller, "candidates", lambda: [])
+
+    request = controller.configure_request(["source-key"])
+    assert request is not None
+    assert request.row_values[0]["spin_polarized"] is True
+    assert request.default_overrides == {"spin_polarized": True}
+
+    seen_initial: list[object] = []
+
+    def _accept_untouched(dialog: NudgedElasticBandConfigDialog) -> int:
+        editor = dialog._rows["spin_polarized"].editor
+        assert editor is not None
+        seen_initial.append(editor.value())
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NudgedElasticBandConfigDialog, "exec", _accept_untouched)
+    controller.configure_paths(["source-key"])
+
+    assert seen_initial == [True]
+    params, _advanced, _extras = workflow_row_configuration(definition, "source-key")
+    assert params["spin_polarized"] is True
+    (job,) = controller.materialize(["source-key"])
+    (param_path,) = output_root.rglob("*.param")
+    assert "SPIN_POLARIZED : TRUE" in param_path.read_text(encoding="utf-8")
+    assert job.label

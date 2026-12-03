@@ -2949,3 +2949,139 @@ def test_quantum_explicit_unspecified_overrides_source_param_and_marks_completed
     assert "SPIN_POLARIZED" not in updated_inputs.param
     assert controller.parameters_changed_since_run(definition, key, job) is True
     assert controller.build_states()[key].status == "edited"
+
+    # Reopening and accepting unchanged on the already-edited completed row is idempotent.
+    monkeypatch.setattr(
+        QuantumCorrectionsConfigDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted
+    )
+    controller.configure_sources([key])
+    assert len(asked) == 1
+    assert workflow_row_configuration(definition, key)[0]["spin_polarized"] is None
+    assert controller.parameters_changed_since_run(definition, key, job) is True
+    assert controller.build_states()[key].status == "edited"
+    idempotent_inputs = controller.row_inputs(definition, key)
+    assert idempotent_inputs is not None
+    assert "SPIN_POLARIZED" not in idempotent_inputs.param
+
+
+def test_quantum_ready_row_preserves_explicit_unspecified_when_source_param_is_unreadable(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    from mufinder.app.workflow_dialogs import QuantumCorrectionsConfigDialog
+    from mufinder.services.source_candidates import job_seed_name
+
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    quantum_resolve = _resolve_quantum_directory(document)
+    source_dirs: dict[object, Path] = {}
+
+    def resolve(job: Job) -> Path | None:
+        return source_dirs.get(job.id) or quantum_resolve(job)
+
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        job_output_directory=resolve,
+        job_seed_name=lambda job: resolve(job).name,
+    )
+    key = next(iter(candidates))
+    candidate = controller.candidate_by_key(key)
+    assert candidate is not None
+    source_dir = tmp_path / f"source_{candidate.job.label}"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    source_dirs[candidate.job.id] = source_dir
+    seed = job_seed_name(candidate.job, resolve)
+    param_path = source_dir / f"{seed}.param"
+    param_path.write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nSPIN_POLARIZED : TRUE\n",
+        encoding="utf-8",
+    )
+
+    def _choose_unspecified(dialog: QuantumCorrectionsConfigDialog) -> int:
+        dialog._rows["spin_polarized"].editor._combo.setCurrentIndex(0)  # type: ignore[union-attr]
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(QuantumCorrectionsConfigDialog, "exec", _choose_unspecified)
+    controller.configure_sources([key])
+    assert workflow_row_configuration(definition, key)[0]["spin_polarized"] is None
+
+    # Source .param temporarily disappears; reopening and clicking OK preserves explicit None.
+    param_path.unlink()
+    monkeypatch.setattr(
+        QuantumCorrectionsConfigDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted
+    )
+    controller.configure_sources([key])
+    assert workflow_row_configuration(definition, key)[0]["spin_polarized"] is None
+
+    # Once the source .param is readable again, the row still honours explicit Unspecified.
+    param_path.write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nSPIN_POLARIZED : TRUE\n",
+        encoding="utf-8",
+    )
+    inputs = controller.row_inputs(definition, key)
+    assert inputs is not None
+    assert "SPIN_POLARIZED" not in inputs.param
+
+
+def test_quantum_batch_reset_restores_each_sources_own_spin_default(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    from mufinder.app.workflow_dialogs import QuantumCorrectionsConfigDialog
+    from mufinder.services.source_candidates import job_seed_name
+
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    quantum_resolve = _resolve_quantum_directory(document)
+    source_dirs: dict[object, Path] = {}
+
+    def resolve(job: Job) -> Path | None:
+        return source_dirs.get(job.id) or quantum_resolve(job)
+
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        job_output_directory=resolve,
+        job_seed_name=lambda job: resolve(job).name,
+    )
+    key_true, key_false = list(candidates)
+    for key, spin_text in ((key_true, "TRUE"), (key_false, "FALSE")):
+        candidate = controller.candidate_by_key(key)
+        assert candidate is not None
+        source_dir = tmp_path / f"source_{candidate.job.label}"
+        source_dir.mkdir(parents=True, exist_ok=True)
+        source_dirs[candidate.job.id] = source_dir
+        seed = job_seed_name(candidate.job, resolve)
+        (source_dir / f"{seed}.param").write_text(
+            f"TASK : GEOMETRYOPTIMIZATION\nSPIN_POLARIZED : {spin_text}\n",
+            encoding="utf-8",
+        )
+
+    # First set both rows to Unspecified in one batch.
+    def _choose_unspecified(dialog: QuantumCorrectionsConfigDialog) -> int:
+        dialog._rows["spin_polarized"].editor._combo.setCurrentIndex(0)  # type: ignore[union-attr]
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(QuantumCorrectionsConfigDialog, "exec", _choose_unspecified)
+    controller.configure_sources([key_true, key_false])
+    assert workflow_row_configuration(definition, key_true)[0]["spin_polarized"] is None
+    assert workflow_row_configuration(definition, key_false)[0]["spin_polarized"] is None
+
+    # Batch Reset restores each source's own spin default (True vs False).
+    def _reset_spin(dialog: QuantumCorrectionsConfigDialog) -> int:
+        dialog._reset_parameter("spin_polarized")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(QuantumCorrectionsConfigDialog, "exec", _reset_spin)
+    controller.configure_sources([key_true, key_false])
+
+    true_inputs = controller.row_inputs(definition, key_true)
+    false_inputs = controller.row_inputs(definition, key_false)
+    assert true_inputs is not None and false_inputs is not None
+    assert "SPIN_POLARIZED : TRUE" in true_inputs.param
+    assert "SPIN_POLARIZED : FALSE" in false_inputs.param

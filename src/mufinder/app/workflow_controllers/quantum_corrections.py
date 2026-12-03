@@ -498,15 +498,9 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             return True
         return None
 
-    def explicit_unset_optional_keywords(self, key: str) -> tuple[str, ...]:
-        candidate = self.candidate_by_key(key)
-        if candidate is None:
-            return ()
-        if self._row_spin_default(candidate) is not None or is_muonium(
-            charge_state_for_job(candidate.job)
-        ):
-            return ("spin_polarized",)
-        return ()
+    def row_default_overrides(self, key: str) -> dict[str, object]:
+        spin_default = self._row_spin_default(self.candidate_by_key(key))
+        return {"spin_polarized": spin_default} if spin_default is not None else {}
 
     def runtime_configuration(
         self, definition: CalculationDefinition | None, key: str

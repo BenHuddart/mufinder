@@ -1686,11 +1686,16 @@ class RowTableWidget(QWidget):
         line = included_rows_text(self._DIALOG_ROW_NOUN, names, every=every)
         return "\n".join(part for part in (line, self._DIALOG_INTRO) if part)
 
+    def _row_default_overrides(self, row_id: int) -> dict[str, object]:
+        """Return defaults the workflow applies to ``row_id`` unless it says otherwise."""
+
+        del row_id
+        return {}
+
     def _dialog_default_overrides(self, row_ids: tuple[int, ...]) -> dict[str, object]:
         """Return spec default overrides shared by every row in ``row_ids``."""
 
-        del row_ids
-        return {}
+        return shared_parameter_values(self._row_default_overrides(row_id) for row_id in row_ids)
 
     def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
         names = self._dialog_row_names(row_ids)
@@ -1708,6 +1713,9 @@ class RowTableWidget(QWidget):
                 intro_text=self._dialog_intro_text(names),
                 intro_full_text=self._dialog_intro_text(names, every=True),
                 species_options=self._parameter_species_options,
+                row_default_overrides={
+                    row_id: self._row_default_overrides(row_id) for row_id in row_ids
+                },
             ),
             parent=self,
         )
@@ -2125,9 +2133,6 @@ class RelaxationRowTableWidget(RowTableWidget):
 
         del row_id
         return {}
-
-    def _dialog_default_overrides(self, row_ids: tuple[int, ...]) -> dict[str, object]:
-        return shared_parameter_values(self._row_default_overrides(row_id) for row_id in row_ids)
 
     def _effective_params_for_row(self, row_id: int) -> dict[str, object]:
         if self._row_is_read_only(row_id):

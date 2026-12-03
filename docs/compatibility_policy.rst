@@ -17,6 +17,19 @@ Compatibility ledger
      - Location
      - Purpose
      - Expiry policy
+   * - ``"spin_polarized": null`` in row parameter mappings
+     - ``parameter_values`` in workflow row configurations (Muon Relaxations,
+       Quantum Corrections, Energy Barriers); ``mufinder.app.adapter_common``,
+       ``mufinder.app.workflow_row_widget``,
+       ``mufinder.app.workflow_controllers``
+     - Records an explicit user choice of ``Unspecified`` when overriding a
+       non-``None`` workflow or inherited spin default (such as Muonium
+       relaxation, a source relaxation's ``.param``, or a spin-bearing NEB
+       reactant), so rendering omits ``SPIN_POLARIZED`` instead of re-applying
+       the underlying default. Rows without an underlying spin default omit the
+       key instead. Legacy rows saved with ``false`` or ``true`` continue to
+       round-trip unchanged.
+     - Current project data, not deprecated.
    * - ``.migration-save.json`` recovery journal
      - Project root; ``mufinder.persistence.migration_save``
      - A pending schema-advancing save's redo plan. Format 1 stores

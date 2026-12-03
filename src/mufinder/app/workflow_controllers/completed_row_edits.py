@@ -422,11 +422,16 @@ class CompletedRowEditsController(WorkflowJobController):
             "Change parameters",
         )
 
+    def row_default_overrides(self, key: str) -> dict[str, object]:
+        """Return per-row parameter defaults restored when the user clicks Reset."""
+
+        del key
+        return {}
+
     def explicit_unset_optional_keywords(self, key: str) -> tuple[str, ...]:
         """Return optional keywords whose underlying default on row ``key`` needs ``None`` to clear."""
 
-        del key
-        return ()
+        return tuple(self.row_default_overrides(key))
 
     def _row_payload(
         self,
@@ -444,9 +449,28 @@ class CompletedRowEditsController(WorkflowJobController):
         behind an unchanged dialog.
         """
 
-        values = dict(result.values)
+        effective_values = dict(result.values)
+        if result.reset_names:
+            row_defaults = self.row_default_overrides(key)
+            for name in result.reset_names:
+                if name in row_defaults and row_defaults[name] is not None:
+                    effective_values[name] = row_defaults[name]
+                else:
+                    spec = get_keyword_spec("param", name) or get_keyword_spec("cell", name)
+                    if spec is not None and is_optional_bool_spec(spec):
+                        effective_values.pop(name, None)
+
+        values = dict(effective_values)
         job = self.result_job_for_key(definition, key)
         explicit_unset = set(self.explicit_unset_optional_keywords(key))
+        stored_params, _stored_advanced, _stored_extras = workflow_row_configuration(
+            definition, key
+        )
+        for name, value in stored_params.items():
+            if value is None:
+                spec = get_keyword_spec("param", name) or get_keyword_spec("cell", name)
+                if spec is not None and is_optional_bool_spec(spec):
+                    explicit_unset.add(name)
         if job is not None and job.status == JobStatus.COMPLETED:
             own = self.runtime_configuration(definition, key)
             values = {
@@ -454,17 +478,16 @@ class CompletedRowEditsController(WorkflowJobController):
                 for name, value in values.items()
                 if name in own
                 or name in result.advanced_names
+                or name in result.reset_names
                 or name not in result.opening_values
                 or result.opening_values[name] != value
             }
-            for name, value in own.items():
-                if value is None:
-                    continue
+            for name in own:
                 spec = get_keyword_spec("param", name) or get_keyword_spec("cell", name)
                 if spec is not None and is_optional_bool_spec(spec):
                     explicit_unset.add(name)
         for name in explicit_unset:
-            if name not in result.values and name not in result.untouched_mixed:
+            if name not in effective_values and name not in result.untouched_mixed:
                 values[name] = None
         payload = row_settings_payload(
             values,
