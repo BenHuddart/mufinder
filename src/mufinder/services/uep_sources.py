@@ -11,8 +11,13 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from mufinder.domain.models import Structure
-from mufinder.services.project_document import ProjectDocument, active_host_structure
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.models import CalculationDefinition, Structure
+from mufinder.services.project_document import (
+    ProjectDocument,
+    active_definition,
+    active_host_structure,
+)
 
 _FORM_KEY = "uep_form"
 _SELECTED_KEY = "selected_source_structure_id"
@@ -100,9 +105,30 @@ def store_uep_form_state(document: ProjectDocument, state: dict) -> None:
     document.ui_state[_FORM_KEY] = form
 
 
+def uep_definition_for_structure(
+    document: ProjectDocument,
+    structure_id: UUID,
+    *,
+    active_key: str | None = None,
+) -> CalculationDefinition | None:
+    """Return the active UEP definition for ``structure_id``, or ``None``.
+
+    Delegates to :func:`~mufinder.services.project_document.active_definition`
+    filtered to ``input_structure_ids == [structure_id]``.
+    """
+
+    return active_definition(
+        document,
+        WorkflowStage.UEP,
+        active_key=active_key,
+        input_structure_id=structure_id,
+    )
+
+
 __all__ = [
     "select_uep_source_structure",
     "selected_uep_source_structure",
     "store_uep_form_state",
+    "uep_definition_for_structure",
     "uep_source_structures",
 ]

@@ -400,3 +400,766 @@ def test_removing_uep_row_after_opening_legacy_supercell_selection_keeps_repaire
     finally:
         reopened.close()
         window.close()
+
+
+def _multi_source_uep_project(tmp_path: Path):
+    """Saved project with host, relaxed_a (own UEP def) and relaxed_b (no UEP def yet).
+
+    On host: ``source_02`` is completed (with energy and density) and ``source_03``
+    is running. On relaxed_a: ``source_02`` is failed and ``source_03`` has no job.
+    Saved with ``relaxed_a`` selected as the active source structure.
+    """
+
+    from mufinder.domain.models import CalculationRun, Result
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "uep_multi_source.mufinder", "UepMultiSource")
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si", "Si"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
+    )
+    relaxed_a = Structure(
+        label="Relaxed A",
+        lattice_vectors=[[4.1, 0.0, 0.0], [0.0, 4.1, 0.0], [0.0, 0.0, 4.1]],
+        species=["Si", "Si"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
+        origin="pristine_relaxation",
+        parent_structure_id=host.id,
+    )
+    relaxed_b = Structure(
+        label="Relaxed B",
+        lattice_vectors=[[4.2, 0.0, 0.0], [0.0, 4.2, 0.0], [0.0, 0.0, 4.2]],
+        species=["Si", "Si"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
+        origin="pristine_relaxation",
+        parent_structure_id=host.id,
+    )
+    for structure in (host, relaxed_a, relaxed_b):
+        service.add_structure(doc, structure)
+    doc.project.host_structure_id = host.id
+
+    root = doc.project_root / "files" / "uep"
+    rows = (UepSourceRow(label="source_02"), UepSourceRow(label="source_03"))
+    config_payload = serialize_uep_config(UepConfig(name_prefix="uep", rows=rows))
+
+    host_completed = service.add_job(
+        doc, label="uep_source_02", workflow_stage=WorkflowStage.UEP, calc_type="castep_uep_source"
+    )
+    set_job_state(host_completed, JobStatus.COMPLETED)
+    host_run = CalculationRun(job_id=host_completed.id, status=JobStatus.COMPLETED)
+    host_result = Result(
+        calculation_run_id=host_run.id,
+        data={"total_energy": -21.25, "density_available": True},
+    )
+    host_run.result_id = host_result.id
+    doc.runs[host_run.id] = host_run
+    doc.results[host_result.id] = host_result
+
+    host_running = service.add_job(
+        doc, label="uep_source_03", workflow_stage=WorkflowStage.UEP, calc_type="castep_uep_source"
+    )
+    host_running.execution_target = "cluster"
+    host_running.remote_job_id = "12345"
+    set_job_state(host_running, "running")
+
+    for job in (host_completed, host_running):
+        folder = root / job.label
+        folder.mkdir(parents=True)
+        (folder / f"{job.label}.cell").write_text("cell", encoding="utf-8")
+    (root / host_completed.label / f"{host_completed.label}.den_fmt").write_text(
+        "host density", encoding="utf-8"
+    )
+
+    service.register_uep_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters=config_payload,
+        output_directory=root,
+        job_ids_by_label={
+            "source_02": str(host_completed.id),
+            "source_03": str(host_running.id),
+        },
+    )
+
+    relaxed_failed = service.add_job(
+        doc,
+        label="uep_source_02_2",
+        workflow_stage=WorkflowStage.UEP,
+        calc_type="castep_uep_source",
+    )
+    set_job_state(relaxed_failed, "failed")
+    (root / relaxed_failed.label).mkdir(parents=True)
+    (root / relaxed_failed.label / f"{relaxed_failed.label}.cell").write_text(
+        "cell", encoding="utf-8"
+    )
+
+    relaxed_def = service.register_uep_definition(
+        doc,
+        input_structure_id=relaxed_a.id,
+        parameters=config_payload,
+        output_directory=root,
+        job_ids_by_label={"source_02": str(relaxed_failed.id)},
+    )
+    doc.ui_state["active_uep_definition_id"] = str(relaxed_def.id)
+    doc.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "selected_source_structure_id": str(relaxed_a.id),
+        "rows": [
+            {"label": "source_02", "parameter_values": {}, "added_advanced": []},
+            {"label": "source_03", "parameter_values": {}, "added_advanced": []},
+        ],
+    }
+    service.save_project(doc)
+    return doc, host, relaxed_a, relaxed_b, host_completed, host_running, relaxed_failed
+
+
+def _uep_row_statuses(view) -> list[str]:
+    table = view._table
+    return [table.item(row, view._STATUS_COLUMN).text() for row in range(table.rowCount())]
+
+
+def _choose_source_structure(window, structure: Structure, qapp) -> None:
+    combo = window._uep_view._source_structure_combo
+    index = combo.findData(str(structure.id))
+    assert index >= 0
+    combo.setCurrentIndex(index)
+    qapp.processEvents()
+
+
+def test_switching_uep_source_structure_updates_row_states_and_survives_reopen(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.main_window import MainWindow
+
+    doc, host, relaxed_a, relaxed_b, host_completed, host_running, relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    window = main_window
+    reopened_host = MainWindow()
+    reopened_empty = MainWindow()
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        # Reopened on relaxed_a: shows relaxed_a's states (failed, ready).
+        assert view.selected_source_structure_id() == str(relaxed_a.id)
+        assert _uep_row_statuses(view) == ["failed", "ready"]
+        assert view._table.cellWidget(0, view._WIZARD_COLUMN).isEnabled() is False
+        assert view._run_local_button.isEnabled() is True
+
+        # Switch back to host: shows host's completed and running rows, and disables Run.
+        _choose_source_structure(window, host, qapp)
+        assert _uep_row_statuses(view) == ["completed", "running"]
+        assert view._table.item(0, view._TOTAL_ENERGY_COLUMN).text() == "-21.250000"
+        assert view._table.cellWidget(0, view._WIZARD_COLUMN).isEnabled() is True
+        assert view._run_local_button.isEnabled() is False
+
+        # Cancel on relaxed_a must not touch host's running source_03 job; on host it cancels it.
+        cancelled: list[list[object]] = []
+        monkeypatch.setattr(
+            window._jobs,
+            "cancel_jobs",
+            lambda jobs: cancelled.append([job.id for job in jobs]),
+        )
+        _choose_source_structure(window, relaxed_a, qapp)
+        assert window._uep_controller.jobs_for_keys(["source_03"]) == []
+        assert window._uep_controller.jobs_for_keys(["source_02"]) == [
+            window._document.jobs[relaxed_failed.id]
+        ]
+
+        _choose_source_structure(window, host, qapp)
+        view.cancel_requested.emit(["source_03"])
+        assert cancelled == [[host_running.id]]
+
+        # Save while on host and reopen in a fresh window: host's states show at once.
+        window._save_project()
+        assert reopened_host.open_project(doc.project_root)
+        assert reopened_host.show_page("uep")
+        qapp.processEvents()
+        assert reopened_host._uep_view.selected_source_structure_id() == str(host.id)
+        assert _uep_row_statuses(reopened_host._uep_view) == ["completed", "running"]
+        assert (
+            reopened_host._uep_view._table.cellWidget(
+                0, reopened_host._uep_view._WIZARD_COLUMN
+            ).isEnabled()
+            is True
+        )
+        assert reopened_host._uep_controller.active_job_ids() == {
+            host_completed.id,
+            host_running.id,
+            relaxed_failed.id,
+        }
+
+        # Switch to relaxed_b (no UEP definition yet): all rows show ready, wizard disabled, Run enabled.
+        _choose_source_structure(window, relaxed_b, qapp)
+        assert _uep_row_statuses(view) == ["ready", "ready"]
+        assert view._table.item(0, view._TOTAL_ENERGY_COLUMN).text() == ""
+        assert view._table.cellWidget(0, view._WIZARD_COLUMN).isEnabled() is False
+        assert view._run_local_button.isEnabled() is True
+
+        # Save while on relaxed_b and reopen: still ready, never showing host's or relaxed_a's jobs.
+        window._save_project()
+        assert reopened_empty.open_project(doc.project_root)
+        assert reopened_empty.show_page("uep")
+        qapp.processEvents()
+        assert reopened_empty._uep_view.selected_source_structure_id() == str(relaxed_b.id)
+        assert _uep_row_statuses(reopened_empty._uep_view) == ["ready", "ready"]
+    finally:
+        reopened_empty.close()
+        reopened_host.close()
+        window.close()
+
+
+def test_running_and_removing_same_uep_row_across_source_structures_in_main_window(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.main_window import fake_local_submission
+    from tests.support.qt import click_button, select_table_rows
+
+    doc, host, _relaxed_a, relaxed_b, host_completed, _host_running, relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        # Switch to relaxed_b (no UEP definition yet) and run source_02 locally.
+        _choose_source_structure(window, relaxed_b, qapp)
+        assert _uep_row_statuses(view) == ["ready", "ready"]
+
+        submitted = fake_local_submission(window, monkeypatch)
+        select_table_rows(view._table, [0])
+        click_button(view._run_local_button)
+        qapp.processEvents()
+
+        assert len(submitted) == 1
+        (relaxed_b_job,) = submitted[0]
+        assert relaxed_b_job.id not in {host_completed.id, relaxed_failed.id}
+        assert relaxed_b_job.label not in {host_completed.label, relaxed_failed.label}
+        # Host's completed density file is untouched.
+        host_den = (
+            doc.project_root
+            / "files"
+            / "uep"
+            / host_completed.label
+            / f"{host_completed.label}.den_fmt"
+        )
+        assert host_den.read_text(encoding="utf-8") == "host density"
+
+        # Switching back to host still shows host's completed source_02.
+        _choose_source_structure(window, host, qapp)
+        assert _uep_row_statuses(view) == ["completed", "running"]
+
+        # Removing source_02 while on relaxed_b still removes its jobs across EVERY source structure.
+        from mufinder.app import workflow_table_utils
+
+        _choose_source_structure(window, relaxed_b, qapp)
+        file_questions: list[str] = []
+        monkeypatch.setattr(
+            workflow_table_utils,
+            "confirm_choice",
+            lambda _parent, _title, text, *_args, **_kwargs: (
+                file_questions.append(str(text)) or "delete"
+            ),
+        )
+        confirmed = _confirm_and_remove_first_uep_row(window, monkeypatch)
+        assert confirmed
+        assert len(file_questions) == 3
+        for job_id in (host_completed.id, relaxed_failed.id, relaxed_b_job.id):
+            assert job_id not in window._document.jobs
+        assert [row["label"] for row in view.collect_state()["rows"]] == ["source_03"]
+    finally:
+        window.close()
+
+
+def test_editing_row_on_unconfigured_source_keeps_hosts_recorded_settings_on_switch_back(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QComboBox
+
+    from mufinder.castep_io.types import ValueWithUnit
+    from tests.support.job_tables import answer_parameter_dialogs
+    from tests.support.qt import click_button
+
+    doc, host, _relaxed_a, relaxed_b, _host_completed, _host_running, _relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    # Record explicit 400 eV unit-cell settings on the host definition.
+    host_def = next(
+        definition
+        for definition in doc.calculations.values()
+        if definition.input_structure_ids == [host.id]
+    )
+    host_def.parameters["configuration"] = serialize_uep_config(
+        UepConfig(
+            name_prefix="uep",
+            rows=(
+                UepSourceRow(
+                    label="source_02",
+                    supercell_matrix=None,
+                    parameter_values={
+                        "cut_off_energy": ValueWithUnit(400.0, "eV"),
+                        "elec_energy_tol": ValueWithUnit(1e-6, "eV"),
+                        "symmetry_generate": True,
+                    },
+                ),
+                UepSourceRow(label="source_03"),
+            ),
+        )
+    )
+    ProjectService().save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        # Switch to unconfigured relaxed_b and edit source_02's supercell and cutoff.
+        _choose_source_structure(window, relaxed_b, qapp)
+        row_id = view._row_id_at(0)
+        assert row_id is not None
+        view.set_row_supercell(row_id, ((2, 0, 0), (0, 2, 0), (0, 0, 1)))
+        view._row_parameter_values[row_id] = {"cut_off_energy": ValueWithUnit(650.0, "eV")}
+        view._refresh_all_rows()
+
+        # Switch back to host: completed source_02 shows Unit cell and inspects 400 eV.
+        _choose_source_structure(window, host, qapp)
+        combo = view._table.cellWidget(0, view._SUPERCELL_COLUMN)
+        assert isinstance(combo, QComboBox)
+        assert combo.currentText() == "Unit cell"
+        assert combo.isEnabled() is False
+
+        inspected: list[dict[str, object]] = []
+        answer_parameter_dialogs(
+            monkeypatch,
+            on_open=lambda dialog: inspected.append(dialog.collect_values()),
+            accept=False,
+        )
+        click_button(view._table.cellWidget(0, view._CONFIGURE_COLUMN))
+        assert inspected[0]["cut_off_energy"] == ValueWithUnit(400.0, "eV")
+
+        # Switching back to relaxed_b keeps the edited 2x2x1 / 650 eV draft.
+        _choose_source_structure(window, relaxed_b, qapp)
+        assert combo.currentText() == "2x2x1"
+        assert combo.isEnabled() is True
+    finally:
+        window.close()
+
+
+def test_removing_ready_uep_row_discloses_hidden_jobs_on_other_structures(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from PySide6.QtWidgets import QPushButton
+
+    from mufinder.app import workflow_table_utils
+    from tests.support.qt import click_button, select_table_rows
+
+    doc, _host, _relaxed_a, relaxed_b, _host_completed, _host_running, _relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    # Remove local folders so the confirmation prompt is the only warning before deletion.
+    shutil.rmtree(doc.project_root / "files" / "uep")
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        _choose_source_structure(window, relaxed_b, qapp)
+        assert _uep_row_statuses(view) == ["ready", "ready"]
+
+        confirmations: list[dict[str, object]] = []
+        monkeypatch.setattr(
+            workflow_table_utils,
+            "confirm_destructive",
+            lambda _parent, title, text, detail="", *_args, **_kwargs: (
+                confirmations.append({"title": title, "text": text, "detail": detail}) or False
+            ),
+        )
+        (remove_button,) = [
+            button
+            for button in view.findChildren(QPushButton)
+            if button.text() == "Remove selected"
+        ]
+
+        # source_02 displays ready on relaxed_b, but owns 2 submitted jobs (host + relaxed_a).
+        select_table_rows(view._table, [0])
+        click_button(remove_button)
+        assert confirmations[-1]["detail"] == "2 submitted jobs will be removed."
+
+        # source_03 displays ready on relaxed_b, but owns 1 running job on host.
+        select_table_rows(view._table, [1])
+        click_button(remove_button)
+        assert confirmations[-1]["detail"] == "1 job is queued or running and will be cancelled."
+    finally:
+        window.close()
+
+
+def test_switching_uep_source_structure_updates_dashboard_resubmit_button(
+    qapp, main_window, tmp_path: Path
+) -> None:
+    from PySide6.QtWidgets import QPushButton
+
+    doc, host, relaxed_a, _relaxed_b, _host_completed, _host_running, relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+
+        def _resubmit_button_enabled(job_id) -> bool:
+            dashboard = window._job_dashboard
+            table = dashboard.table
+            for row in range(table.rowCount()):
+                if dashboard.row_job_id(table.item(row, 0)) != job_id:
+                    continue
+                cell = table.cellWidget(row, dashboard.ACTION_COLUMN)
+                assert cell is not None
+                (button,) = [
+                    btn for btn in cell.findChildren(QPushButton) if btn.text() == "Resubmit…"
+                ]
+                return button.isEnabled()
+            raise AssertionError(f"Job {job_id} not found in dashboard")
+
+        # Started on relaxed_a: relaxed_failed is resubmittable.
+        assert _resubmit_button_enabled(relaxed_failed.id) is True
+
+        # Switch to host: Dashboard redraws and disables Resubmit… for relaxed_failed.
+        _choose_source_structure(window, host, qapp)
+        assert _resubmit_button_enabled(relaxed_failed.id) is False
+
+        # Switch back to relaxed_a: Resubmit… becomes enabled again.
+        _choose_source_structure(window, relaxed_a, qapp)
+        assert _resubmit_button_enabled(relaxed_failed.id) is True
+    finally:
+        window.close()
+
+
+def test_reopening_stale_active_uep_definition_or_removed_source_resolves_cleanly(
+    qapp, main_window, tmp_path: Path
+) -> None:
+    from uuid import uuid4
+
+    from mufinder.app.main_window import MainWindow
+
+    doc, host, _relaxed_a, relaxed_b, _host_completed, _host_running, _relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    host_def = next(
+        definition
+        for definition in doc.calculations.values()
+        if definition.input_structure_ids == [host.id]
+    )
+    service = ProjectService()
+    # Case A: stale active_uep_definition_id points at host while selected source is relaxed_b.
+    doc.ui_state["active_uep_definition_id"] = str(host_def.id)
+    doc.ui_state["uep_form"]["selected_source_structure_id"] = str(relaxed_b.id)
+    service.save_project(doc)
+
+    reopened = MainWindow()
+    try:
+        assert main_window.open_project(doc.project_root)
+        assert main_window.show_page("uep")
+        qapp.processEvents()
+        assert main_window._uep_view.selected_source_structure_id() == str(relaxed_b.id)
+        assert _uep_row_statuses(main_window._uep_view) == ["ready", "ready"]
+
+        # Case B: selected source structure was removed while active key names relaxed_a.
+        relaxed_def = next(
+            definition
+            for definition in doc.calculations.values()
+            if definition.input_structure_ids != [host.id]
+        )
+        doc.ui_state["active_uep_definition_id"] = str(relaxed_def.id)
+        doc.ui_state["uep_form"]["selected_source_structure_id"] = str(uuid4())
+        service.save_project(doc)
+
+        assert reopened.open_project(doc.project_root)
+        assert reopened.show_page("uep")
+        qapp.processEvents()
+        assert reopened._uep_view.selected_source_structure_id() == str(host.id)
+        assert _uep_row_statuses(reopened._uep_view) == ["completed", "running"]
+    finally:
+        reopened.close()
+        main_window.close()
+
+
+def test_renaming_uep_row_from_unconfigured_structure_rekeys_all_source_definitions(
+    qapp, main_window, tmp_path: Path
+) -> None:
+    doc, host, relaxed_a, relaxed_b, host_completed, _host_running, relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        # Switch to relaxed_b where source_02 is ready/editable, and rename it.
+        _choose_source_structure(window, relaxed_b, qapp)
+        item = view._table.item(0, view._LABEL_COLUMN)
+        assert item is not None
+        item.setText("source_renamed")
+        qapp.processEvents()
+
+        # Both host and relaxed_a definitions moved their bindings to source_renamed.
+        _choose_source_structure(window, host, qapp)
+        assert _uep_row_statuses(view) == ["completed", "running"]
+        assert window._uep_controller.jobs_for_keys(["source_renamed"]) == [
+            window._document.jobs[host_completed.id]
+        ]
+
+        _choose_source_structure(window, relaxed_a, qapp)
+        assert _uep_row_statuses(view) == ["failed", "ready"]
+        assert window._uep_controller.jobs_for_keys(["source_renamed"]) == [
+            window._document.jobs[relaxed_failed.id]
+        ]
+    finally:
+        window.close()
+
+
+def test_duplicate_label_uep_ownership_uses_draft_settings_not_recorded_override(
+    qapp, main_window, tmp_path: Path
+) -> None:
+    from PySide6.QtCore import Qt
+
+    from mufinder.castep_io.types import ValueWithUnit
+    from tests.support.controllers import muon_host_document
+
+    service = ProjectService()
+    doc, host = muon_host_document(service, tmp_path)
+    root = doc.project_root / "files" / "uep"
+
+    # Saved definition ran source_01 at 400 eV; saved form repeats source_01
+    # with row 0 matching 400 eV (the owner) and row 1 holding 650 eV (the repeat).
+    host_completed = service.add_job(
+        doc,
+        label="uep_source_01",
+        workflow_stage=WorkflowStage.UEP,
+        calc_type="castep_uep_source",
+    )
+    set_job_state(host_completed, JobStatus.COMPLETED)
+    ran_params = {
+        "cut_off_energy": ValueWithUnit(400.0, "eV"),
+        "elec_energy_tol": ValueWithUnit(1e-6, "eV"),
+        "symmetry_generate": True,
+        "task": "SINGLEPOINT",
+        "write_formatted_density": True,
+    }
+    service.register_uep_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(
+            UepConfig(
+                name_prefix="uep",
+                rows=(UepSourceRow(label="source_01", parameter_values=ran_params),),
+            )
+        ),
+        output_directory=root,
+        job_ids_by_label={"source_01": str(host_completed.id)},
+    )
+    doc.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "rows": [
+            {
+                "label": "source_01",
+                "supercell_matrix": None,
+                "parameter_values": {"cut_off_energy": {"value": 400.0, "unit": "eV"}},
+                "added_advanced": [],
+            },
+            {
+                "label": "source_01",
+                "supercell_matrix": None,
+                "parameter_values": {"cut_off_energy": {"value": 650.0, "unit": "eV"}},
+                "added_advanced": [],
+            },
+        ],
+        "selected_source_structure_id": str(host.id),
+    }
+    service.save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        owner_item = view._table.item(0, view._LABEL_COLUMN)
+        repeat_item = view._table.item(1, view._LABEL_COLUMN)
+        assert owner_item is not None and repeat_item is not None
+        assert not (owner_item.flags() & Qt.ItemFlag.ItemIsEditable)
+        assert bool(repeat_item.flags() & Qt.ItemFlag.ItemIsEditable)
+
+        # Renaming the non-owner repeat keeps the completed job attached to row 0.
+        repeat_item.setText("source_02")
+        qapp.processEvents()
+
+        assert _uep_row_statuses(view) == ["completed", "ready"]
+        assert window._uep_controller.jobs_for_keys(["source_01"]) == [
+            window._document.jobs[host_completed.id]
+        ]
+        assert window._uep_controller.jobs_for_keys(["source_02"]) == []
+        assert view._table.item(0, view._LABEL_COLUMN).text() == "source_01"
+        assert view._table.item(1, view._LABEL_COLUMN).text() == "source_02"
+    finally:
+        window.close()
+
+
+def test_legacy_duplicate_uep_definition_leaves_repeat_editable_and_repairable(
+    qapp, main_window, tmp_path: Path
+) -> None:
+    from PySide6.QtCore import Qt
+
+    from mufinder.castep_io.types import ValueWithUnit
+    from tests.support.controllers import muon_host_document
+
+    service = ProjectService()
+    doc, host = muon_host_document(service, tmp_path)
+    root = doc.project_root / "files" / "uep"
+
+    # Legacy definition itself lists source_01 twice with different settings and one completed job.
+    host_completed = service.add_job(
+        doc,
+        label="uep_source_01",
+        workflow_stage=WorkflowStage.UEP,
+        calc_type="castep_uep_source",
+    )
+    set_job_state(host_completed, JobStatus.COMPLETED)
+    common = {
+        "elec_energy_tol": ValueWithUnit(1e-6, "eV"),
+        "symmetry_generate": True,
+        "task": "SINGLEPOINT",
+        "write_formatted_density": True,
+    }
+    service.register_uep_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(
+            UepConfig(
+                name_prefix="uep",
+                rows=(
+                    UepSourceRow(
+                        label="source_01",
+                        parameter_values={**common, "cut_off_energy": ValueWithUnit(400.0, "eV")},
+                    ),
+                    UepSourceRow(
+                        label="source_01",
+                        parameter_values={**common, "cut_off_energy": ValueWithUnit(650.0, "eV")},
+                    ),
+                ),
+            )
+        ),
+        output_directory=root,
+        job_ids_by_label={"source_01": str(host_completed.id)},
+    )
+    doc.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "rows": [
+            {
+                "label": "source_01",
+                "supercell_matrix": None,
+                "parameter_values": {"cut_off_energy": {"value": 400.0, "unit": "eV"}},
+                "added_advanced": [],
+            },
+            {
+                "label": "source_01",
+                "supercell_matrix": None,
+                "parameter_values": {"cut_off_energy": {"value": 650.0, "unit": "eV"}},
+                "added_advanced": [],
+            },
+        ],
+        "selected_source_structure_id": str(host.id),
+    }
+    service.save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        first_item = view._table.item(0, view._LABEL_COLUMN)
+        second_item = view._table.item(1, view._LABEL_COLUMN)
+        assert first_item is not None and second_item is not None
+        assert bool(second_item.flags() & Qt.ItemFlag.ItemIsEditable)
+
+        # Repairing the duplicate by renaming the second row keeps the job on source_01
+        # and locks the surviving owner once the label is unique.
+        second_item.setText("source_02")
+        qapp.processEvents()
+
+        assert _uep_row_statuses(view) == ["completed", "ready"]
+        assert not (view._table.item(0, view._LABEL_COLUMN).flags() & Qt.ItemFlag.ItemIsEditable)
+        assert bool(view._table.item(1, view._LABEL_COLUMN).flags() & Qt.ItemFlag.ItemIsEditable)
+        assert window._uep_controller.jobs_for_keys(["source_01"]) == [
+            window._document.jobs[host_completed.id]
+        ]
+        assert window._uep_controller.jobs_for_keys(["source_02"]) == []
+    finally:
+        window.close()
+
+
+def test_uep_scope_remove_prompt_discloses_hidden_jobs_across_source_structures(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import selection_snapshot as selection_snapshot_module
+    from mufinder.app.selection_snapshot import SelectionScope
+    from tests.support.qt import select_table_rows
+
+    doc, _host, _relaxed_a, relaxed_b, host_completed, host_running, relaxed_failed = (
+        _multi_source_uep_project(tmp_path)
+    )
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        _choose_source_structure(window, relaxed_b, qapp)
+        assert _uep_row_statuses(view) == ["ready", "ready"]
+
+        seen: list[str] = []
+
+        def _ask(*_args, **kwargs):
+            seen.append(str(kwargs.get("detail", "")))
+            return SelectionScope.CANCEL
+
+        monkeypatch.setattr(selection_snapshot_module, "ask_selection_scope", _ask)
+
+        select_table_rows(view._table, (0, 1))
+        remove_button = view._table.cellWidget(0, view._REMOVE_COLUMN)
+        remove_button.selection_snapshot_rows = (0, 1)
+        remove_button.clicked.emit()
+
+        # source_02 has 2 hidden settled jobs (host completed + relaxed_a failed);
+        # source_03 has 1 hidden running job (host running).
+        assert seen == [
+            "With 'All 2 selected rows', 1 job is queued or running and will be cancelled. "
+            "2 submitted jobs will be removed.\n"
+            "With 'This row only', 2 submitted jobs will be removed."
+        ]
+        assert host_completed.id in window._document.jobs
+        assert host_running.id in window._document.jobs
+        assert relaxed_failed.id in window._document.jobs
+    finally:
+        window.close()

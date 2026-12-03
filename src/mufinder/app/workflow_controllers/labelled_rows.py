@@ -222,7 +222,9 @@ class LabelledRowController(WorkflowJobController):
         the one with ``row``'s settings (:attr:`row_signature`), or none goes.
         When the rows ``kept`` keep the label (a repeat in a saved form), the
         jobs go with ``row`` only when it, and none of ``kept``, has the
-        settings of the definition's row: the job's own row keeps its job.
+        settings of a row that ``definition`` stored under ``key``: the job
+        stays with the label whenever another row keeping that label also
+        matches.
         """
 
         mapping = definition.parameters.get(self.mapping_name, {})
@@ -241,6 +243,7 @@ class LabelledRowController(WorkflowJobController):
             stored for stored in getattr(config, "rows", ()) if self.config_row_key(stored) == key
         ]
         signature = self.row_signature(row)
+        stored_signatures = [self.row_signature(other) for other in stored]
         if len(stored) > 1:
             stored = [other for other in stored if self.row_signature(other) == signature][:1]
             if not stored:
@@ -249,7 +252,7 @@ class LabelledRowController(WorkflowJobController):
             return keys, stored[0] if stored else None
         if not stored or self.row_signature(stored[0]) != signature:
             return [], None
-        if any(self.row_signature(other) == signature for other in kept):
+        if any(self.row_signature(other) in stored_signatures for other in kept):
             return [], None
         return keys, stored[0]
 

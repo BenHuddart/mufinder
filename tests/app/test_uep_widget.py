@@ -29,6 +29,7 @@ from mufinder.app.uep_widget import UEPWidget
 from mufinder.castep_io import write_cell, write_param
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.app import workflow_row_widget as workflow_row_widget_module
+from tests.support.controllers import StubRowRemover
 from tests.support.job_tables import answer_parameter_dialogs, parameter_rows
 from tests.support.parameter_dialogs import check_dialog_names_rows, overlaps_at_the_shortest
 from tests.support.qt import click_button, record_warnings, select_table_rows
@@ -1249,3 +1250,180 @@ def test_uep_build_config_allows_two_completed_legacy_colliding_rows(
 
     assert widget._build_config_or_warn() is not None
     assert warnings == []
+
+
+def test_locked_uep_row_shows_recorded_ran_settings_without_overwriting_draft(
+    qapp, monkeypatch
+) -> None:
+    widget = UEPWidget()
+    widget.set_supercell_options([{"label": "2x2x2", "matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 2]]}])
+    widget._add_row()
+    row_id = widget._row_id_at(0)
+    assert row_id is not None
+
+    # Draft edited on an unconfigured structure: 2x2x2, 650 eV, spin_polarized.
+    widget.set_row_supercell(row_id, ((2, 0, 0), (0, 2, 0), (0, 0, 2)))
+    widget._row_parameter_values[row_id] = {"cut_off_energy": ValueWithUnit(650.0, "eV")}
+    widget._row_added_advanced[row_id] = {"spin_polarized"}
+    widget._refresh_all_rows()
+
+    # Switch to a structure where source_01 completed on Unit cell with 400 eV.
+    widget.set_runtime_states(
+        {
+            "source_01": UepRunState(
+                status="completed",
+                total_energy=-10.5,
+                density_available=True,
+                ran_supercell_matrix=None,
+                ran_parameters={
+                    "cut_off_energy": ValueWithUnit(400.0, "eV"),
+                    "elec_energy_tol": ValueWithUnit(1e-6, "eV"),
+                    "symmetry_generate": True,
+                },
+                ran_added_advanced=(),
+            )
+        }
+    )
+
+    combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
+    assert isinstance(combo, QComboBox)
+    assert combo.currentText() == "Unit cell"
+    assert combo.isEnabled() is False
+
+    seen: list[tuple[dict[str, object], tuple[str, ...]]] = []
+    answer_parameter_dialogs(
+        monkeypatch,
+        on_open=lambda dialog: seen.append((dialog.collect_values(), dialog.advanced_names())),
+        accept=False,
+    )
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+    assert len(seen) == 1
+    assert seen[0][0]["cut_off_energy"] == ValueWithUnit(400.0, "eV")
+    assert seen[0][0]["elec_energy_tol"] == ValueWithUnit(1e-6, "eV")
+    assert seen[0][0]["symmetry_generate"] is True
+    assert "spin_polarized" not in seen[0][1]
+
+    # Built config uses recorded settings for the locked row, while persisted draft stays intact.
+    config = widget._build_config_or_warn()
+    assert config is not None
+    assert config.rows[0].supercell_matrix is None
+    assert config.rows[0].parameter_values["cut_off_energy"] == ValueWithUnit(400.0, "eV")
+    saved_draft = widget.collect_state()["rows"][0]
+    assert saved_draft["supercell_matrix"] == [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
+    assert saved_draft["parameter_values"]["cut_off_energy"] == ValueWithUnit(650.0, "eV")
+    assert saved_draft["added_advanced"] == ["spin_polarized"]
+
+    # Switching back to an unconfigured structure restores the editable draft in the UI.
+    widget.set_runtime_states({})
+    assert combo.currentText() == "2x2x2"
+    assert combo.isEnabled() is True
+    seen.clear()
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+    assert seen[0][0]["cut_off_energy"] == ValueWithUnit(650.0, "eV")
+    assert "spin_polarized" in seen[0][1]
+    widget.close()
+
+
+@pytest.mark.parametrize(
+    ("clicked_row", "submitted_by_key", "cancelling_by_key", "expected_detail"),
+    [
+        (
+            0,
+            {"source_01": 1, "source_02": 0},
+            {"source_01": 0, "source_02": 0},
+            "With 'All 2 selected rows', 1 submitted job will be removed.\n"
+            "With 'This row only', 1 submitted job will be removed.",
+        ),
+        (
+            1,
+            {"source_01": 1, "source_02": 0},
+            {"source_01": 0, "source_02": 0},
+            "With 'All 2 selected rows', 1 submitted job will be removed.",
+        ),
+        (
+            0,
+            {"source_01": 2, "source_02": 1},
+            {"source_01": 1, "source_02": 0},
+            "With 'All 2 selected rows', 1 job is queued or running and will be cancelled. "
+            "2 submitted jobs will be removed.\n"
+            "With 'This row only', 1 job is queued or running and will be cancelled. "
+            "1 submitted job will be removed.",
+        ),
+    ],
+    ids=["clicked-has-hidden-job", "other-has-hidden-job", "cancelling-and-hidden-settled"],
+)
+def test_uep_removal_scope_prompt_discloses_hidden_submitted_jobs(
+    qapp,
+    monkeypatch,
+    clicked_row: int,
+    submitted_by_key: dict[str, int],
+    cancelling_by_key: dict[str, int],
+    expected_detail: str,
+) -> None:
+    widget = UEPWidget()
+    widget.set_form_state({"rows": [{"label": "source_01"}, {"label": "source_02"}]})
+    widget.set_runtime_states({})
+    widget.set_row_remover(
+        StubRowRemover(
+            cancelling=lambda keys: sum(cancelling_by_key.get(str(key), 0) for key in keys),
+            submitted=lambda keys: sum(submitted_by_key.get(str(key), 0) for key in keys),
+        )
+    )
+    details: list[str] = []
+
+    def _ask(*_args, **kwargs):
+        details.append(str(kwargs.get("detail", "")))
+        return SelectionScope.CANCEL
+
+    monkeypatch.setattr(selection_snapshot_module, "ask_selection_scope", _ask)
+
+    select_table_rows(widget._table, (0, 1))
+    remove_button = widget._table.cellWidget(clicked_row, widget._REMOVE_COLUMN)
+    remove_button.selection_snapshot_rows = (0, 1)
+    remove_button.clicked.emit()
+
+    assert details == [expected_detail]
+    assert widget._table.rowCount() == 2
+    widget.close()
+
+
+def test_uep_refresh_and_config_for_rows_do_not_scan_table_per_row(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget.set_form_state({"rows": [{"label": f"source_{index:02d}"} for index in range(1, 21)]})
+    widget.set_runtime_states(
+        {
+            "source_01": UepRunState(
+                status="completed",
+                total_energy=-10.5,
+                density_available=True,
+                ran_supercell_matrix=None,
+                ran_parameters={"cut_off_energy": ValueWithUnit(400.0, "eV")},
+                ran_added_advanced=(),
+            )
+        }
+    )
+    scans = 0
+    original = widget._row_location_for_id
+
+    def _counted(row_id: int):
+        nonlocal scans
+        scans += 1
+        return original(row_id)
+
+    monkeypatch.setattr(widget, "_row_location_for_id", _counted)
+
+    widget.set_row_remover(
+        StubRowRemover(
+            submitted=lambda keys: sum(1 for key in keys if key in {"source_01", "source_02"})
+        )
+    )
+    widget._refresh_all_rows()
+    config = widget.config_for_rows(widget._row_entries())
+    row_ids = tuple(entry.row_id for entry in widget._row_entries())
+    consequence = widget._removal_consequence(row_ids)
+
+    assert scans == 0
+    assert len(config.rows) == 20
+    assert config.rows[0].parameter_values["cut_off_energy"] == ValueWithUnit(400.0, "eV")
+    assert consequence == "2 submitted jobs will be removed."
+    widget.close()

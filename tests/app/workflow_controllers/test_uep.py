@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QDialog, QWidget
 
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationRun, Job, Structure
+from mufinder.domain.models import CalculationRun, Job, Result, Structure
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.uep_results import UEP_ANALYSIS_STATES_KEY, uep_batch_search
 
@@ -991,6 +991,604 @@ def test_active_job_ids_reads_the_active_definitions_bindings(tmp_path: Path) ->
     document.ui_state[UepController.active_key] = str(definition.id)
 
     assert controller.active_job_ids() == {job_id}
+
+
+def test_active_job_ids_spans_all_source_structures_and_excludes_superseded_definitions(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed = _relaxed_source(host, "Relaxed A")
+    service.add_structure(document, relaxed)
+    controller = UepController(make_context(document=document), _stub_uep_deps(), _FakeUepView())
+
+    # Superseded host definition (older) vs active host definition (newer), plus relaxed definition.
+    stale_host_job = uuid4()
+    active_host_job = uuid4()
+    relaxed_job = uuid4()
+    _uep_sync_definition(service, document, host, {"row_1": str(stale_host_job)})
+    _uep_sync_definition(service, document, host, {"row_1": str(active_host_job)})
+    relaxed_def = _uep_sync_definition(service, document, relaxed, {"row_1": str(relaxed_job)})
+    document.ui_state[UepController.active_key] = str(relaxed_def.id)
+
+    # Generation sees both structures' active jobs, never the superseded host job, regardless of selection.
+    assert controller.active_job_ids() == {active_host_job, relaxed_job}
+    controller.select_source_structure(str(relaxed.id))
+    assert controller.active_job_ids() == {active_host_job, relaxed_job}
+    controller.select_source_structure(str(host.id))
+    assert controller.active_job_ids() == {active_host_job, relaxed_job}
+
+
+def _relaxed_source(host: Structure, label: str, *, lattice: float = 4.2) -> Structure:
+    return Structure(
+        label=label,
+        lattice_vectors=[[lattice, 0.0, 0.0], [0.0, lattice, 0.0], [0.0, 0.0, lattice]],
+        species=list(host.species),
+        fractional_positions=[list(pos) for pos in host.fractional_positions],
+        origin="pristine_relaxation",
+        parent_structure_id=host.id,
+    )
+
+
+def test_switching_source_structure_shows_each_structures_own_row_states(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed = _relaxed_source(host, "Relaxed A")
+    relaxed_empty = _relaxed_source(host, "Relaxed Empty", lattice=4.3)
+    service.add_structure(document, relaxed)
+    service.add_structure(document, relaxed_empty)
+    root = document.project_root / "files" / "uep"
+
+    host_completed = _uep_job(service, document, "uep_source_02")
+    set_job_state(host_completed, JobStatus.COMPLETED)
+    host_run = CalculationRun(job_id=host_completed.id, status=JobStatus.COMPLETED)
+    host_result = Result(
+        calculation_run_id=host_run.id,
+        data={"total_energy": -12.5, "density_available": True},
+    )
+    host_run.result_id = host_result.id
+    document.runs[host_run.id] = host_run
+    document.results[host_result.id] = host_result
+
+    host_running = _uep_job(service, document, "uep_source_03")
+    set_job_state(host_running, "running")
+
+    host_def = service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(
+            UepConfig(rows=(UepSourceRow(label="source_02"), UepSourceRow(label="source_03")))
+        ),
+        output_directory=root,
+        job_ids_by_label={
+            "source_02": str(host_completed.id),
+            "source_03": str(host_running.id),
+        },
+    )
+
+    relaxed_failed = _uep_job(service, document, "uep_source_02_2")
+    set_job_state(relaxed_failed, "failed")
+    relaxed_def = service.register_uep_definition(
+        document,
+        input_structure_id=relaxed.id,
+        parameters=serialize_uep_config(
+            UepConfig(rows=(UepSourceRow(label="source_02"), UepSourceRow(label="source_03")))
+        ),
+        output_directory=root,
+        job_ids_by_label={"source_02": str(relaxed_failed.id)},
+    )
+    # Start on relaxed (the most recently configured definition).
+    document.ui_state[UepController.active_key] = str(relaxed_def.id)
+    document.ui_state["uep_form"] = {"selected_source_structure_id": str(relaxed.id)}
+
+    view = _FakeUepView()
+    window = RecordingSweepWindow()
+    refreshes: list[str] = []
+    context = make_context(
+        document=document,
+        project_service=service,
+        window=window,
+        run_for_job=lambda job_id: host_run if job_id == host_completed.id else None,
+        definition_output_directory=lambda _defn: root,
+    )
+    controller = UepController(
+        context,
+        _stub_uep_deps(
+            refresh_workflow_defaults=lambda: refreshes.append("defaults"),
+            refresh_generation_table=lambda: refreshes.append("generation"),
+        ),
+        view,
+    )
+
+    # On relaxed: source_02 is failed and source_03 is ready; active_job_ids spans all structures.
+    all_active_jobs = {host_completed.id, host_running.id, relaxed_failed.id}
+    assert controller.active_definition() is relaxed_def
+    assert controller.build_states()["source_02"].status == "failed"
+    assert controller.build_states()["source_03"].status == "ready"
+    assert controller.jobs_for_keys(["source_02", "source_03"]) == [relaxed_failed]
+    assert controller.active_job_ids() == all_active_jobs
+
+    # Switch back to host: source_02 is completed and source_03 is running.
+    controller.select_source_structure(str(host.id))
+    assert controller.active_definition() is host_def
+    assert view.runtime_states[-1]["source_02"] == UepRunState(
+        status="completed",
+        total_energy=-12.5,
+        job_id=host_completed.id,
+        job_label=host_completed.label,
+        density_available=True,
+        ran_supercell_matrix=None,
+        ran_parameters={},
+        ran_added_advanced=(),
+    )
+    assert view.runtime_states[-1]["source_03"].status == "running"
+    assert view.runtime_states[-1]["source_03"].job_id == host_running.id
+    assert controller.jobs_for_keys(["source_02", "source_03"]) == [host_completed, host_running]
+    assert controller.active_job_ids() == all_active_jobs
+    assert refreshes == ["defaults"]
+    assert window.window_refreshes == ["jobs_table"]
+
+    # Switch to a relaxed structure with no UEP definition yet: empty states (all rows ready),
+    # while Generation still sees active UEP jobs across the other structures.
+    controller.select_source_structure(str(relaxed_empty.id))
+    assert controller.active_definition() is None
+    assert controller.build_states() == {}
+    assert view.runtime_states[-1] == {}
+    assert controller.jobs_for_keys(["source_02", "source_03"]) == []
+    assert controller.active_job_ids() == all_active_jobs
+    assert UepController.active_key not in document.ui_state
+
+
+def test_sync_mappings_never_copies_jobs_across_different_source_structures(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed = _relaxed_source(host, "Relaxed")
+    service.add_structure(document, relaxed)
+    root = document.project_root / "files" / "uep"
+
+    host_job = _uep_job(service, document, "uep_row_1")
+    set_job_state(host_job, JobStatus.COMPLETED)
+    service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="row_1"),))),
+        output_directory=root,
+        job_ids_by_label={"row_1": str(host_job.id)},
+    )
+    relaxed_def = service.register_uep_definition(
+        document,
+        input_structure_id=relaxed.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="row_1"),))),
+        output_directory=root,
+    )
+    controller = UepController(
+        make_context(
+            document=document,
+            project_service=service,
+            definition_output_directory=lambda _defn: root,
+        ),
+        _stub_uep_deps(),
+        _FakeUepView(),
+    )
+
+    controller.sync_mappings(relaxed_def)
+
+    assert relaxed_def.parameters.get("job_ids_by_label", {}) == {}
+
+
+def test_same_row_on_second_source_structure_uses_its_own_folder_and_removal_takes_both(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed = _relaxed_source(host, "Relaxed")
+    service.add_structure(document, relaxed)
+    root = document.project_root / "files" / "uep"
+
+    window = RecordingSweepWindow(file_answer="delete")
+    view = _FakeUepView({"name_prefix": "uep", "rows": [{"label": "source_02"}]})
+    context = make_context(
+        document=document,
+        project_service=service,
+        window=window,
+        definition_output_directory=lambda _defn: root,
+        job_output_directory=lambda job: root / job.label,
+    )
+    controller = UepController(context, _stub_uep_deps(), view)
+
+    config = UepConfig(name_prefix="uep", rows=(UepSourceRow(label="source_02"),))
+    controller.configure(config)
+    (host_job,) = controller.materialize(["source_02"])
+    set_job_state(host_job, JobStatus.COMPLETED)
+    host_dir = root / host_job.label
+    (host_dir / f"{host_job.label}.den_fmt").write_text("host density", encoding="utf-8")
+
+    # Switch to relaxed, configure, and materialize the same label: must not overwrite host files.
+    controller.select_source_structure(str(relaxed.id))
+    assert controller.build_states() == {}
+    controller.configure(config)
+    (relaxed_job,) = controller.materialize(["source_02"])
+
+    assert relaxed_job.id != host_job.id
+    assert relaxed_job.label != host_job.label
+    assert (host_dir / f"{host_job.label}.den_fmt").read_text(encoding="utf-8") == "host density"
+    assert (root / relaxed_job.label / f"{relaxed_job.label}.cell").is_file()
+
+    # Switching back to host still resolves host's completed job.
+    controller.select_source_structure(str(host.id))
+    assert controller.build_states()["source_02"].job_id == host_job.id
+    assert controller.build_states()["source_02"].status == "completed"
+
+    # Removing the row still removes its jobs on BOTH source structures (Q7 rule).
+    controller.select_source_structure(str(relaxed.id))
+    controller.remove_keys(["source_02"])
+    assert host_job.id not in document.jobs
+    assert relaxed_job.id not in document.jobs
+    assert not host_dir.exists()
+    assert not (root / relaxed_job.label).exists()
+
+
+def test_reveal_job_switches_to_the_source_structure_holding_the_job(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed = _relaxed_source(host, "Relaxed")
+    service.add_structure(document, relaxed)
+    root = document.project_root / "files" / "uep"
+
+    host_job = _uep_job(service, document, "uep_source_02")
+    set_job_state(host_job, JobStatus.COMPLETED)
+    service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="source_02"),))),
+        output_directory=root,
+        job_ids_by_label={"source_02": str(host_job.id)},
+    )
+    document.ui_state["uep_form"] = {"selected_source_structure_id": str(relaxed.id)}
+
+    view = _FakeUepView()
+    controller = UepController(
+        make_context(
+            document=document,
+            project_service=service,
+            definition_output_directory=lambda _defn: root,
+        ),
+        _stub_uep_deps(),
+        view,
+    )
+    assert controller.key_for_job(host_job.id) is None
+
+    controller.reveal_job(host_job.id)
+
+    assert controller.selected_source_structure() is host
+    assert controller.key_for_job(host_job.id) == "source_02"
+
+
+def test_open_analysis_blocks_legacy_folder_shared_across_source_structures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shown = _messages(monkeypatch)
+    opened: list[object] = []
+    monkeypatch.setattr(
+        uep_module, "UepAnalysisDialog", lambda **kwargs: opened.append(kwargs) or object()
+    )
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed = _relaxed_source(host, "Relaxed")
+    service.add_structure(document, relaxed)
+    root = document.project_root / "files" / "uep"
+
+    # Legacy state: both host and relaxed jobs point to the same folder on disk.
+    host_job = _uep_job(service, document, "uep_source_02")
+    relaxed_job = _uep_job(service, document, "uep_source_02")
+    set_job_state(host_job, JobStatus.COMPLETED)
+    set_job_state(relaxed_job, JobStatus.COMPLETED)
+    shared_dir = root / "uep_source_02"
+    shared_dir.mkdir(parents=True)
+    (shared_dir / "uep_source_02.den_fmt").write_text("relaxed density", encoding="utf-8")
+    (shared_dir / "uep_source_02.castep").write_text("castep", encoding="utf-8")
+
+    service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="source_02"),))),
+        output_directory=root,
+        job_ids_by_label={"source_02": str(host_job.id)},
+    )
+    service.register_uep_definition(
+        document,
+        input_structure_id=relaxed.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="source_02"),))),
+        output_directory=root,
+        job_ids_by_label={"source_02": str(relaxed_job.id)},
+    )
+
+    controller = UepController(
+        make_context(
+            document=document,
+            project_service=service,
+            definition_output_directory=lambda _defn: root,
+            job_output_directory=lambda job: root / job.label,
+        ),
+        _stub_uep_deps(),
+        _FakeUepView(),
+    )
+
+    controller.select_source_structure(str(host.id))
+    controller.open_analysis("source_02")
+    controller.select_source_structure(str(relaxed.id))
+    controller.open_analysis("source_02")
+
+    assert opened == []
+    assert [title for _kind, title, _text in shown] == [
+        "UEP files unavailable",
+        "UEP files unavailable",
+    ]
+    assert all("Another job shares this output folder" in text for _kind, _title, text in shown)
+
+
+def test_open_analysis_allows_completed_same_structure_retry_sharing_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shown = _messages(monkeypatch)
+    opened: list[dict[str, object]] = []
+
+    class _FakeSignal:
+        def connect(self, _slot) -> None:
+            pass
+
+    class _FakeDialog:
+        def __init__(self, **kwargs: object) -> None:
+            opened.append(dict(kwargs))
+            self.state_changed = _FakeSignal()
+            self.search_changed = _FakeSignal()
+            self.destroyed = _FakeSignal()
+            self.shown = False
+
+        def setModal(self, _modal: bool) -> None:
+            pass
+
+        def show(self) -> None:
+            self.shown = True
+
+        def raise_(self) -> None:
+            pass
+
+        def activateWindow(self) -> None:
+            pass
+
+    monkeypatch.setattr(uep_module, "UepAnalysisDialog", _FakeDialog)
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    root = document.project_root / "files" / "uep"
+
+    # Earlier failed run and newer completed retry on the same source structure share one folder.
+    failed_job = _uep_job(service, document, "uep_source_02")
+    completed_job = _uep_job(service, document, "uep_source_02")
+    set_job_state(failed_job, "failed")
+    set_job_state(completed_job, JobStatus.COMPLETED)
+    shared_dir = root / "uep_source_02"
+    shared_dir.mkdir(parents=True)
+    den_fmt = shared_dir / "uep_source_02.den_fmt"
+    castep = shared_dir / "uep_source_02.castep"
+    den_fmt.write_text("host density", encoding="utf-8")
+    castep.write_text("castep", encoding="utf-8")
+
+    service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="source_02"),))),
+        output_directory=root,
+        job_ids_by_label={"source_02": str(failed_job.id)},
+    )
+    service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="source_02"),))),
+        output_directory=root,
+        job_ids_by_label={"source_02": str(completed_job.id)},
+    )
+
+    controller = UepController(
+        make_context(
+            document=document,
+            project_service=service,
+            definition_output_directory=lambda _defn: root,
+            job_output_directory=lambda job: root / job.label,
+        ),
+        _stub_uep_deps(),
+        _FakeUepView(),
+    )
+
+    controller.select_source_structure(str(host.id))
+    controller.open_analysis("source_02")
+
+    assert shown == []
+    assert len(opened) == 1
+    assert opened[0]["source_job_label"] == "uep_source_02"
+    assert opened[0]["source_structure_id"] == host.id
+    assert opened[0]["den_fmt_path"] == den_fmt
+    assert opened[0]["castep_path"] == castep
+    assert completed_job.id in controller.analysis_dialogs
+
+
+def test_plan_new_job_avoids_other_structures_claimed_folders_even_when_missing_on_disk(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed_a = _relaxed_source(host, "Relaxed A")
+    relaxed_b = _relaxed_source(host, "Relaxed B", lattice=4.3)
+    service.add_structure(document, relaxed_a)
+    service.add_structure(document, relaxed_b)
+    root = document.project_root / "files" / "uep"
+
+    # Both earlier structures hold job records whose folders are absent on disk.
+    host_job = _uep_job(service, document, "uep_source_02")
+    set_job_state(host_job, JobStatus.COMPLETED)
+    service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="source_02"),))),
+        output_directory=root,
+        job_ids_by_label={"source_02": str(host_job.id)},
+    )
+    relaxed_a_job = _uep_job(service, document, "uep_source_02_2")
+    set_job_state(relaxed_a_job, "failed")
+    service.register_uep_definition(
+        document,
+        input_structure_id=relaxed_a.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="source_02"),))),
+        output_directory=root,
+        job_ids_by_label={"source_02": str(relaxed_a_job.id)},
+    )
+    assert not (root / "uep_source_02").exists()
+    assert not (root / "uep_source_02_2").exists()
+
+    context = make_context(
+        document=document,
+        project_service=service,
+        definition_output_directory=lambda _defn: root,
+        job_output_directory=lambda job: root / job.label,
+    )
+    controller = UepController(context, _stub_uep_deps(), _FakeUepView())
+    controller.select_source_structure(str(relaxed_b.id))
+    controller.configure(UepConfig(name_prefix="uep", rows=(UepSourceRow(label="source_02"),)))
+
+    (relaxed_b_job,) = controller.materialize(["source_02"])
+
+    assert relaxed_b_job.label == "uep_source_02_3"
+    assert (
+        context.job_file_cleanup.jobs_in_another_jobs_folder(
+            [relaxed_b_job], together=controller.folder_sharers
+        )
+        == []
+    )
+
+
+def test_same_structure_retry_and_reconfigure_do_not_overwrite_other_structure_job(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed = _relaxed_source(host, "Relaxed")
+    service.add_structure(document, relaxed)
+    root = document.project_root / "files" / "uep"
+
+    context = make_context(
+        document=document,
+        project_service=service,
+        definition_output_directory=lambda _defn: root,
+        job_output_directory=lambda job: root / job.label,
+    )
+    controller = UepController(context, _stub_uep_deps(), _FakeUepView())
+
+    base_config = UepConfig(name_prefix="uep", rows=(UepSourceRow(label="source_02"),))
+    controller.configure(base_config)
+    (host_job,) = controller.materialize(["source_02"])
+    set_job_state(host_job, JobStatus.COMPLETED)
+    host_den = root / host_job.label / f"{host_job.label}.den_fmt"
+    host_den.write_text("host density", encoding="utf-8")
+
+    # Run and fail source_02 on relaxed; re-running on relaxed stays in relaxed's own folder.
+    controller.select_source_structure(str(relaxed.id))
+    controller.configure(base_config)
+    (relaxed_job,) = controller.materialize(["source_02"])
+    assert relaxed_job.label == "uep_source_02_2"
+    set_job_state(relaxed_job, "failed")
+    assert controller.folder_sharers(relaxed_job) == {relaxed_job.id}
+    assert host_job.id not in controller.folder_sharers(relaxed_job)
+
+    # Reconfiguring source_02 on relaxed creates a new job without touching host's folder.
+    reconfigured = UepConfig(
+        name_prefix="uep",
+        rows=(UepSourceRow(label="source_02", parameter_values={"cut_off_energy": 600.0}),),
+    )
+    controller.configure(reconfigured)
+    (retried_job,) = controller.materialize(["source_02"])
+    assert retried_job.label != host_job.label
+    assert host_den.read_text(encoding="utf-8") == "host density"
+
+
+def test_reveal_job_ignores_removed_or_former_host_source_structures(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    old_host = _relaxed_source(host, "Old host", lattice=3.9)
+    old_host.origin = "imported"
+    old_host.parent_structure_id = None
+    service.add_structure(document, old_host)
+    root = document.project_root / "files" / "uep"
+
+    orphan_job = _uep_job(service, document, "uep_old")
+    service.register_uep_definition(
+        document,
+        input_structure_id=old_host.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="old"),))),
+        output_directory=root,
+        job_ids_by_label={"old": str(orphan_job.id)},
+    )
+    controller = UepController(
+        make_context(
+            document=document,
+            project_service=service,
+            definition_output_directory=lambda _defn: root,
+        ),
+        _stub_uep_deps(),
+        _FakeUepView(),
+    )
+
+    controller.reveal_job(orphan_job.id)
+
+    assert controller.selected_source_structure() is host
+    assert controller.key_for_job(orphan_job.id) is None
+
+
+def test_removing_row_from_unconfigured_structure_counts_and_cancels_hidden_host_job(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed_empty = _relaxed_source(host, "Relaxed Empty")
+    service.add_structure(document, relaxed_empty)
+    root = document.project_root / "files" / "uep"
+
+    host_running = _uep_job(service, document, "uep_source_03")
+    set_job_state(host_running, "running")
+    service.register_uep_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_uep_config(UepConfig(rows=(UepSourceRow(label="source_03"),))),
+        output_directory=root,
+        job_ids_by_label={"source_03": str(host_running.id)},
+    )
+    document.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "selected_source_structure_id": str(relaxed_empty.id),
+        "rows": [{"label": "source_03"}],
+    }
+    window = RecordingSweepWindow(file_answer="delete")
+    view = _FakeUepView(document.ui_state["uep_form"])
+    controller = UepController(
+        make_context(
+            document=document,
+            project_service=service,
+            window=window,
+            definition_output_directory=lambda _defn: root,
+            job_output_directory=lambda job: root / job.label,
+        ),
+        _stub_uep_deps(),
+        view,
+    )
+
+    assert controller.build_states() == {}
+    assert controller.cancelled_job_count(["source_03"]) == 1
+    assert controller.submitted_job_count(["source_03"]) == 1
+
+    controller.remove_keys(["source_03"])
+
+    assert window.cancelled == [[host_running.id]]
+    assert host_running.id not in document.jobs
+    assert view.dropped == [["source_03"]]
 
 
 # --------------------------------------------------------------------------- #

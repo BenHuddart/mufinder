@@ -11,6 +11,7 @@ from mufinder.services.uep_sources import (
     select_uep_source_structure,
     selected_uep_source_structure,
     store_uep_form_state,
+    uep_definition_for_structure,
     uep_source_structures,
 )
 
@@ -154,3 +155,51 @@ def test_a_stored_structure_of_another_host_is_not_the_selection(tmp_path: Path)
     document.project.host_structure_id = new_host.id
 
     assert selected_uep_source_structure(document) is new_host
+
+
+def test_uep_definition_for_structure_resolves_each_source_independently(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    relaxed_a = _relaxed(host, "relaxed_a")
+    relaxed_b = _relaxed(host, "relaxed_b")
+    service.add_structure(document, relaxed_a)
+    service.add_structure(document, relaxed_b)
+    root = document.project_root / "files" / "uep"
+
+    assert uep_definition_for_structure(document, host.id) is None
+
+    host_old = service.register_uep_definition(
+        document, input_structure_id=host.id, parameters={"rows": []}, output_directory=root
+    )
+    host_new = service.register_uep_definition(
+        document, input_structure_id=host.id, parameters={"rows": []}, output_directory=root
+    )
+    relaxed_def = service.register_uep_definition(
+        document, input_structure_id=relaxed_a.id, parameters={"rows": []}, output_directory=root
+    )
+
+    # Active key pointing at relaxed_a never leaks onto host or relaxed_b.
+    document.ui_state["active_uep_definition_id"] = str(relaxed_def.id)
+    assert (
+        uep_definition_for_structure(document, host.id, active_key="active_uep_definition_id")
+        is host_new
+    )
+    assert (
+        uep_definition_for_structure(document, relaxed_a.id, active_key="active_uep_definition_id")
+        is relaxed_def
+    )
+    assert (
+        uep_definition_for_structure(document, relaxed_b.id, active_key="active_uep_definition_id")
+        is None
+    )
+
+    # Active key pointing at a definition of the requested structure still wins for it.
+    document.ui_state["active_uep_definition_id"] = str(host_old.id)
+    assert (
+        uep_definition_for_structure(document, host.id, active_key="active_uep_definition_id")
+        is host_old
+    )
+    assert (
+        uep_definition_for_structure(document, relaxed_a.id, active_key="active_uep_definition_id")
+        is relaxed_def
+    )

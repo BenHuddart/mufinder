@@ -918,7 +918,9 @@ defined by two of these modules, and a pinned count may only fall.
        the same folder or one holding or inside it, for a removal and a submission
        alike. Every workflow controller reaches it as
        ``WorkflowControllerContext.job_file_cleanup``: ``WorkflowJobController.plan_new_job``
-       gives a new job a free name when another job uses its folder, and
+       gives a new job a free name when another job uses or claims its folder
+       (``claimed_folder_names``, including bound jobs whose folder is absent on
+       disk), and
        ``collect_row_writes`` rewrites an existing job only where
        ``job_may_write_folder`` allows, leaving the files alone otherwise. A
        submission refuses a job left that way before anything changes
@@ -1335,9 +1337,13 @@ defined by two of these modules, and a pinned count may only fall.
        (``uep_analysis_state``, ``store_uep_analysis_state``).
    * - ``mufinder.services.uep_sources``
      - The structures a UEP source job can run on, the active host and then
-       its pristine relaxations (``uep_source_structures``), and the UEP
+       its pristine relaxations (``uep_source_structures``), the UEP
        page's choice among them in its form state
-       (``selected_uep_source_structure``, ``select_uep_source_structure``). A
+       (``selected_uep_source_structure``, ``select_uep_source_structure``) and
+       the active UEP definition for a given source structure
+       (``uep_definition_for_structure``, delegating to
+       ``project_document.active_definition`` with ``input_structure_id`` and
+       returning ``None`` when that structure has no UEP definition yet). A
        choice counts only while it names one of those structures; otherwise
        the page uses the active host. Storing the page's form
        (``store_uep_form_state``) never stores a structure the page does not
@@ -2407,13 +2413,31 @@ Controller summary
        returns a site to ``generated``, arrive through ``MuonRelaxationDeps``.
    * - ``UepController``
      - Keyed by row label; rows sync by row signature under the convergence
-       priority order. ``build_result`` contributes the
-       ``density_available`` flag only. It also owns the UEP page's source
-       structure, form state, Configure and row removal, and the analysis
-       windows. The dialog parent, the page's project defaults, the k-point
-       note for the coming submission, the Journal and Generation page
-       refreshes and whether the window is closing arrive through
-       ``UepDeps``.
+       priority order. ``active_definition`` resolves the active UEP definition
+       for ``selected_uep_source_structure`` through
+       ``uep_definition_for_structure`` (``None`` when that structure has no
+       UEP definition yet), ``active_job_ids`` collects the bound jobs across
+       every source structure's active UEP definition so Generation keeps
+       access to completed UEP searches regardless of the picker selection,
+       ``select_source_structure`` refreshes the page's row states and the Job
+       Dashboard alongside the source picker and defaults, and ``reveal_job``
+       switches
+       to the offered source structure holding a job opened from the Job
+       Dashboard. ``build_states`` attaches the active definition's recorded
+       supercell, parameters and advanced names to locked ``UepRunState``
+       entries so ``UEPWidget`` displays and inspects what a completed or
+       active job actually ran with without overwriting the shared draft used
+       on other structures. ``folder_sharing_definitions`` narrows folder
+       sharing to definitions on the same source structure so running the same
+       row on a second structure never overwrites an earlier structure's
+       outputs (and ``open_analysis`` refuses a legacy folder shared with
+       another structure's job), while row removal and rename still span every
+       UEP definition. ``build_result`` contributes the ``density_available``
+       flag only. It also owns the UEP page's source structure, form state,
+       Configure and row removal, and the analysis windows. The dialog parent,
+       the page's project defaults, the k-point note for the coming submission,
+       the Journal and Generation page refreshes and whether the window is
+       closing arrive through ``UepDeps``.
    * - ``QuantumCorrectionsController``
      - One phonon job per source, bound through ``phonon_job_ids_by_label``
        (aliased as ``job_ids_by_label``) plus ``job_seed_names_by_label``;
@@ -2586,9 +2610,11 @@ Row removal
 removing a page's rows with their jobs. The convergence sweeps, Pristine
 Relaxation, both Muon Relaxations tabs, UEP and Energy Barriers remove their
 rows through it. The page has confirmed the
-removal, and the confirmation says how many of the rows' jobs are queued or
-running and will be cancelled (``cancelled_job_count``: the queued or running
-jobs of the rows' ``removal_items``). The
+removal, and both the confirmation and the multi-row removal scope prompt say
+how many of the rows' jobs are queued or
+running and will be cancelled (``cancelled_job_count``) and how many submitted
+jobs in total will be removed (``submitted_job_count``), both counted over
+``removal_items`` so jobs hidden on other source structures are disclosed too. The
 procedure's steps, in order:
 
 1. the clean-up items of the rows, in the order given (``removal_items``): one
@@ -2692,7 +2718,7 @@ and ``rows_kept_partly`` first let go of what the jobs that went leave behind
 layout and view go, ``mufinder.services.uep_results.forget_uep_source_jobs``,
 after the window has closed since a closing window hands on its layout), so
 the save that follows holds neither, and then rebuild the Generation page,
-whose UEP rows list the active definition's stored searches. The Journal's
+whose UEP rows list the active UEP definitions' stored searches. The Journal's
 ``UEP minima found`` entry stays: it is a provenance record, and a removal
 changes no provenance.
 
@@ -2714,7 +2740,9 @@ and its row keys (``config_row_key``, ``label_for_key``). The jobs keep their
 labels and folders. When a saved form repeats the old label on another row, each
 definition's job stays with that label unless only the renamed row has the
 settings that definition's row ran with (``row_takes_jobs`` asks the same
-question without renaming). The Muon dashboard fallback that binds an active job
+question without renaming; ``ownership_config_for_rows`` supplies each row's
+draft settings so recorded ran-with display overrides never mask duplicate
+labels). The Muon dashboard fallback that binds an active job
 to a row by its job label (``sync_active_dashboard_jobs``) skips a job any of the
 page's definitions binds to another row key, so a row that takes a renamed row's
 old label does not take its job.

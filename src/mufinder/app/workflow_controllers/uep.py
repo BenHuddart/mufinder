@@ -64,6 +64,7 @@ from mufinder.services.uep_sources import (
     select_uep_source_structure,
     selected_uep_source_structure,
     store_uep_form_state,
+    uep_definition_for_structure,
     uep_source_structures,
 )
 from mufinder.workflow import StructureBridgeError
@@ -86,6 +87,7 @@ from mufinder.app.workflow_controllers.base import (
 from mufinder.app.workflow_controllers.labelled_rows import LabelledRowController
 from mufinder.app.workflow_parameters import structure_species_options
 from mufinder.app.workflow_submission import effective_row_status
+from mufinder.app.workflow_table_utils import workflow_row_is_locked
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,40 @@ class UepController(LabelledRowController):
 
     # --- definition maintenance ---
 
+    def active_definition(self) -> CalculationDefinition | None:
+        """Return the active UEP definition for the selected source structure, if any.
+
+        Returns ``None`` when no project or source structure is selected, or
+        when no UEP definition has been registered for that source structure
+        yet, so another structure's job statuses never show on it.
+        """
+
+        document = self._context.document()
+        if document is None:
+            return None
+        source = selected_uep_source_structure(document)
+        if source is None:
+            return None
+        return uep_definition_for_structure(document, source.id, active_key=self.active_key)
+
+    def folder_sharing_definitions(
+        self, definition: CalculationDefinition | None
+    ) -> list[CalculationDefinition] | None:
+        """Scope folder sharing to UEP definitions on the same source structure.
+
+        A row run on a second source structure takes its own output folder
+        instead of overwriting another source structure's density files, while
+        row removal (:meth:`jobs_for_removed_rows`) still spans every source
+        structure.
+        """
+
+        if definition is None or not definition.input_structure_ids:
+            return []
+        target = definition.input_structure_ids
+        return [
+            candidate for candidate in self.definitions() if candidate.input_structure_ids == target
+        ]
+
     def sync_mappings(self, definition: CalculationDefinition) -> None:
         """Copy job bindings into ``definition`` from equivalent UEP definitions.
 
@@ -175,25 +211,48 @@ class UepController(LabelledRowController):
             active_key=self.active_key,
         )
 
-    def active_job_ids(self) -> set[UUID]:
-        """Return the ids of the jobs the active definition's rows are bound to.
+    def _active_definitions_by_structure(self) -> list[CalculationDefinition]:
+        """Return the active UEP definition for each source structure that has one."""
 
-        Syncs the active definition's mappings first.
+        document = self._context.document()
+        if document is None:
+            return []
+        seen_structures: set[UUID] = set()
+        active_defs: list[CalculationDefinition] = []
+        for candidate in self.definitions():
+            structure_id = (
+                candidate.input_structure_ids[0] if candidate.input_structure_ids else None
+            )
+            if structure_id is None or structure_id in seen_structures:
+                continue
+            seen_structures.add(structure_id)
+            resolved = uep_definition_for_structure(
+                document, structure_id, active_key=self.active_key
+            )
+            if resolved is not None:
+                active_defs.append(resolved)
+        return active_defs
+
+    def active_job_ids(self) -> set[UUID]:
+        """Return the ids of the jobs bound in every source structure's active UEP definition.
+
+        Syncs each active definition's mappings first so Generation sees
+        completed UEP searches across all source structures regardless of which
+        structure the UEP page currently selects, while still excluding jobs
+        from superseded definitions or removed rows.
         """
 
-        definition = self.active_definition()
-        if definition is None:
-            return set()
-        self.sync_mappings(definition)
-        mapping = definition.parameters.get("job_ids_by_label", {})
-        if not isinstance(mapping, dict):
-            return set()
         job_ids: set[UUID] = set()
-        for raw_job_id in mapping.values():
-            try:
-                job_ids.add(UUID(str(raw_job_id)))
-            except ValueError:
+        for definition in self._active_definitions_by_structure():
+            self.sync_mappings(definition)
+            mapping = definition.parameters.get("job_ids_by_label", {})
+            if not isinstance(mapping, dict):
                 continue
+            for raw_job_id in mapping.values():
+                try:
+                    job_ids.add(UUID(str(raw_job_id)))
+                except ValueError:
+                    continue
         return job_ids
 
     # --- submission contract ---
@@ -229,8 +288,10 @@ class UepController(LabelledRowController):
                 else None
             )
             data = result.data if result is not None and isinstance(result.data, dict) else {}
+            status = effective_row_status(job)
+            locked = workflow_row_is_locked(status)
             states[row.label] = UepRunState(
-                status=effective_row_status(job),
+                status=status,
                 total_energy=float(data["total_energy"])
                 if isinstance(data.get("total_energy"), (int, float))
                 else None,
@@ -240,6 +301,9 @@ class UepController(LabelledRowController):
                 density_available=bool(data.get("density_available"))
                 if data.get("density_available") is not None
                 else None,
+                ran_supercell_matrix=row.supercell_matrix if locked else None,
+                ran_parameters=dict(row.parameter_values) if locked else None,
+                ran_added_advanced=tuple(row.added_advanced) if locked else (),
             )
         return states
 
@@ -403,8 +467,38 @@ class UepController(LabelledRowController):
         if document is None:
             return
         select_uep_source_structure(document, str(payload).strip())
+        active = self.active_definition()
+        if active is not None:
+            document.ui_state[self.active_key] = str(active.id)
+        else:
+            document.ui_state.pop(self.active_key, None)
         self.refresh_source_structures()
         self._deps.refresh_workflow_defaults()
+        self.refresh_view()
+        self._context.refresh_jobs_table()
+
+    def reveal_job(self, job_id: UUID) -> None:
+        """Select the offered source structure whose active definition holds ``job_id``."""
+
+        document = self._context.document()
+        if document is None or self.key_for_job(job_id) is not None:
+            return
+        for structure in uep_source_structures(document):
+            definition = uep_definition_for_structure(
+                document, structure.id, active_key=self.active_key
+            )
+            if definition is None:
+                continue
+            self.sync_mappings(definition)
+            config = deserialize_uep_config(definition.parameters.get("configuration", {}))
+            if config is None:
+                continue
+            if any(
+                (job := self.job_for_key(definition, row.label)) is not None and job.id == job_id
+                for row in config.rows
+            ):
+                self.select_source_structure(str(structure.id))
+                return
 
     def store_form_state(self, state: dict) -> None:
         """Keep the page's form state and push the project defaults back to the page.
@@ -542,6 +636,7 @@ class UepController(LabelledRowController):
             )
             return
 
+        self.sync_mappings(definition)
         job = self.job_for_key(definition, row_label)
         if job is None or job.status != JobStatus.COMPLETED:
             QMessageBox.information(
@@ -555,6 +650,20 @@ class UepController(LabelledRowController):
         if output_dir is None:
             QMessageBox.warning(
                 parent, "UEP files unavailable", "Could not locate the UEP job output directory."
+            )
+            return
+
+        if self._context.job_file_cleanup.folder_used_by_another_job(
+            output_dir, together=self.folder_sharers(job)
+        ):
+            QMessageBox.warning(
+                parent,
+                "UEP files unavailable",
+                (
+                    "Another job shares this output folder, so its density files cannot be "
+                    "matched to this source structure. Run a fresh UEP source job for this "
+                    "structure to analyse it."
+                ),
             )
             return
 

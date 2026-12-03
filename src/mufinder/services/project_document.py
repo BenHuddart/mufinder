@@ -102,14 +102,25 @@ def active_definition(
     *,
     calc_type: str | None = None,
     active_key: str | None = None,
+    input_structure_id: UUID | None = None,
 ) -> CalculationDefinition | None:
     """Return the definition a workflow currently works on.
 
     When ``active_key`` names a ``ui_state`` entry holding the id of a
-    definition that matches ``stage`` (and ``calc_type``, when given), that
-    definition wins. Otherwise, including when ``active_key`` is ``None``, the
-    newest matching definition is returned, or ``None`` when there is none.
+    definition that matches ``stage`` (and ``calc_type`` and
+    ``input_structure_id``, when given), that definition wins. Otherwise,
+    including when ``active_key`` is ``None``, the newest matching definition
+    is returned, or ``None`` when there is none.
     """
+
+    def _matches(definition: CalculationDefinition) -> bool:
+        return (
+            definition.workflow_stage == stage
+            and (calc_type is None or definition.calc_type == calc_type)
+            and (
+                input_structure_id is None or definition.input_structure_ids == [input_structure_id]
+            )
+        )
 
     if active_key is not None:
         raw_definition_id = document.ui_state.get(active_key)
@@ -119,15 +130,13 @@ def active_definition(
             except ValueError:
                 definition_id = None
             definition = document.calculations.get(definition_id) if definition_id else None
-            if (
-                definition is not None
-                and definition.workflow_stage == stage
-                and (calc_type is None or definition.calc_type == calc_type)
-            ):
+            if definition is not None and _matches(definition):
                 return definition
 
-    definitions = definitions_for_stage(document, stage, calc_type=calc_type)
-    return definitions[0] if definitions else None
+    for definition in definitions_for_stage(document, stage, calc_type=calc_type):
+        if _matches(definition):
+            return definition
+    return None
 
 
 def job_for_mapping_key(

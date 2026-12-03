@@ -60,6 +60,13 @@ Open ``UEP`` in the project navigator, then:
    ``Structure`` to run on (the active host by default). The choice is saved
    with the project. If the chosen structure is gone, or is a relaxation of a
    host that is no longer the active host, the page uses the active host.
+   Switching the ``Structure`` shows each row's status, total energy and
+   ``Open wizard`` button for the jobs run on that structure, or ``ready`` when
+   no UEP source job has been configured on it yet. A queued, running or
+   completed row shows the supercell and parameters its job ran with without
+   overwriting the shared draft used on other structures; running the same row
+   on another structure creates a separate job in its own output folder, and
+   ``Open wizard`` refuses an output folder shared with another structure's job.
 2. **Add a source job.** Click ``Add job`` to add a row to ``UEP Source
    Jobs``. Choose its ``Supercell`` (``Unit cell`` or a saved supercell;
    ``Manage supercells…`` in the drop-down opens the
@@ -126,7 +133,9 @@ before anything changes, and ``Cancel`` at any question leaves every row, job
 and file as it was, running jobs still running. A folder that cannot be deleted
 or moved keeps its row, with a warning that says why. The page's rows are one
 list for every source structure, so a row is removed with the jobs it ran on
-each of them, and each job's folder is asked about in turn.
+each of them: the removal confirmation counts every queued, running or
+submitted job across all source structures even when the row shows ``ready`` on
+the structure currently selected, and each job's folder is asked about in turn.
 
 The job's batch search goes with it: ``Muon Sites -> Generation`` and
 ``Magnetic Fields`` no longer offer its UEP sites, and its analysis window
