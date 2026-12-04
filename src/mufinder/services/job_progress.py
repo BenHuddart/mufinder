@@ -40,9 +40,9 @@ from mufinder.castep_io.geometry_progress import (
     is_geometry_progress_line,
     parse_geometry_progress_lines,
 )
-from mufinder.castep_io.gui_metadata import WORKFLOW_TASK_MAP
 from mufinder.domain.enums import JobActivity, JobStatus
 from mufinder.domain.models import Job
+from mufinder.domain.workflows import stage_spec
 from mufinder.services.job_monitoring import is_cluster_job
 
 if TYPE_CHECKING:
@@ -59,7 +59,7 @@ REMOTE_READ_CHUNK_BYTES = 2 * 1024 * 1024
 def job_reports_geometry_progress(job: Job) -> bool:
     """Return whether ``job`` runs a CASTEP geometry optimisation."""
 
-    return WORKFLOW_TASK_MAP.get(job.workflow_stage.value) == "GEOMETRYOPTIMIZATION"
+    return stage_spec(job.workflow_stage).reports_geometry_progress
 
 
 def castep_output_names(seed_name: str, farm_count: int) -> tuple[str, ...]:

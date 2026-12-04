@@ -17,15 +17,16 @@ from mufinder.castep_io.types import KeywordAssignment
 from mufinder.domain.charge_states import is_muonium
 from mufinder.domain.constants import MUON_GAMMA_RAD_S_T
 from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.workflows import (
+    HYPERFINE_CALC_TYPE as HYPERFINE_CALC_TYPE,
+    HYPERFINE_SET_CALC_TYPE as HYPERFINE_SET_CALC_TYPE,
+)
 
 from ._common import require_jobs
 from .merge import compose_patch, resolve_job
 from .naming import job_name
 from .quantum import QuantumPhononSource, muon_species_blocks, seed_muonium_spin
 from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate
-
-HYPERFINE_CALC_TYPE = "castep_hyperfine"
-HYPERFINE_SET_CALC_TYPE = "castep_hyperfine_set"
 
 #: The muon's species label in every hyperfine job; its outputs are read by it.
 HYPERFINE_MUON_SPECIES = "H:mu"

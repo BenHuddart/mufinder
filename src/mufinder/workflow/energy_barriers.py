@@ -16,20 +16,17 @@ from mufinder.castep_io.types import (
 )
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.magnetic_properties import has_nonzero_spins
+from mufinder.domain.workflows import (
+    NUDGED_ELASTIC_BAND_CALC_TYPE as NUDGED_ELASTIC_BAND_CALC_TYPE,
+    NUDGED_ELASTIC_BAND_SET_CALC_TYPE as NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+    TRANSITION_STATE_SEARCH_CALC_TYPE as TRANSITION_STATE_SEARCH_CALC_TYPE,
+    TRANSITION_STATE_SEARCH_SET_CALC_TYPE as TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+)
 
 from ._common import require_jobs
 from .merge import compose_patch, resolve_job
 from .naming import compact_job_name
 from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate, StructureSpec
-
-
-# Read-only calc types of the retired LST/QST transition-state search. Nothing
-# creates them; they remain so the jobs, results and path definitions an older
-# project stored still load. See the ledger in docs/compatibility_policy.rst.
-TRANSITION_STATE_SEARCH_CALC_TYPE = "castep_transition_state_search"
-TRANSITION_STATE_SEARCH_SET_CALC_TYPE = "castep_transition_state_search_set"
-NUDGED_ELASTIC_BAND_CALC_TYPE = "castep_nudged_elastic_band"
-NUDGED_ELASTIC_BAND_SET_CALC_TYPE = "castep_nudged_elastic_band_set"
 
 
 def merge_serialized_sources(

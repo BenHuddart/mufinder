@@ -6,14 +6,15 @@ from typing import Sequence
 
 from mufinder.castep_io.types import AtomicPosition, PositionBlock
 from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.workflows import (
+    MUON_RELAXATION_DEFINITION_CALC_TYPE as MUON_RELAXATION_DEFINITION_CALC_TYPE,
+)
 
 from ._common import require_jobs
 from .merge import resolve_job
 from .naming import job_name
 from .types import InputTemplate, JobPatch, JobSpec, StructureSpec
 
-#: Calc type of the definition that holds a host's muon-relaxation rows.
-MUON_RELAXATION_DEFINITION_CALC_TYPE = "castep_muon_relaxation"
 #: ``ui_state`` key naming the muon-relaxation definition the workflow works on.
 ACTIVE_MUON_RELAXATION_DEFINITION_KEY = "active_muon_relaxation_definition_id"
 

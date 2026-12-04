@@ -43,7 +43,7 @@ from mufinder.castep_io.magres import (
     parse_magres_hyperfine,
 )
 from mufinder.castep_io.ts_parser import TransitionStatePath, parse_transition_state_file
-from mufinder.domain.charge_states import is_muon_relaxation_calc_type
+from mufinder.domain.workflows import calc_type_spec
 from mufinder.science.hyperfine import spin_density_at
 from mufinder.science.kpoint_grids import lattice_parameters
 from mufinder.science.quantum_phonons import (
@@ -52,15 +52,7 @@ from mufinder.science.quantum_phonons import (
     parse_phonon_path,
     w1_entanglement_witness,
 )
-from mufinder.workflow.energy_barriers import (
-    NUDGED_ELASTIC_BAND_CALC_TYPE,
-    TRANSITION_STATE_SEARCH_CALC_TYPE,
-)
-from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE, HYPERFINE_MUON_SPECIES
-from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
-
-_UEP_SOURCE_CALC_TYPE = "castep_uep_source"
-_PRISTINE_RELAXATION_CALC_TYPE = "castep_pristine_relaxation"
+from mufinder.workflow.hyperfine import HYPERFINE_MUON_SPECIES
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,14 +189,18 @@ class RetrievalFlags:
         per calc type, so the caller supplies it.
         """
 
+        spec = calc_type_spec(calc_type)
+        if spec is None:
+            return cls(
+                task_farming_enabled=task_farming_enabled,
+                num_farms=num_farms,
+            )
         return cls(
-            retrieve_den_fmt=calc_type in {_UEP_SOURCE_CALC_TYPE, HYPERFINE_CALC_TYPE},
-            retrieve_out_cell=calc_type == _PRISTINE_RELAXATION_CALC_TYPE
-            or is_muon_relaxation_calc_type(calc_type),
-            retrieve_phonon=calc_type == QUANTUM_PHONON_CALC_TYPE,
-            retrieve_ts=calc_type
-            in {TRANSITION_STATE_SEARCH_CALC_TYPE, NUDGED_ELASTIC_BAND_CALC_TYPE},
-            retrieve_magres=calc_type == HYPERFINE_CALC_TYPE,
+            retrieve_den_fmt=spec.retrieve_den_fmt,
+            retrieve_out_cell=spec.retrieve_out_cell,
+            retrieve_phonon=spec.retrieve_phonon,
+            retrieve_ts=spec.retrieve_ts,
+            retrieve_magres=spec.retrieve_magres,
             task_farming_enabled=task_farming_enabled,
             num_farms=num_farms,
         )

@@ -12,18 +12,17 @@ from mufinder.domain.charge_states import is_muonium, seed_muon_spins
 from mufinder.domain.constants import MUON_GAMMA_RAD_S_T, MUON_MASS_AMU
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, MuonSite, Structure
+from mufinder.domain.workflows import (
+    QUANTUM_PHONON_CALC_TYPE as QUANTUM_PHONON_CALC_TYPE,
+    QUANTUM_PHONON_SET_CALC_TYPE as QUANTUM_PHONON_SET_CALC_TYPE,
+    QUANTUM_SINGLEPOINT_CALC_TYPE as QUANTUM_SINGLEPOINT_CALC_TYPE,
+)
 
 from ._common import require_jobs
 from .merge import compose_patch, resolve_job
 from .naming import job_name
 from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate, StructureSpec
 
-#: Calc type of the singlepoint job older projects ran before the phonon job.
-#: MuFinder no longer creates such jobs; the name is kept so a stored job or
-#: result of that type is still recognised (see ``docs/compatibility_policy.rst``).
-QUANTUM_SINGLEPOINT_CALC_TYPE = "castep_quantum_singlepoint"
-QUANTUM_PHONON_CALC_TYPE = "castep_quantum_phonon"
-QUANTUM_PHONON_SET_CALC_TYPE = "castep_quantum_phonon_set"
 QUANTUM_DEFAULT_NONSCF_EIGENVALUE_TOL = ValueWithUnit(1e-9, "eV")
 #: The only phonon method Quantum Corrections runs. Finite displacement works
 #: with ultrasoft pseudopotentials and with every setting CASTEP's DFPT does not

@@ -2905,3 +2905,102 @@ def test_row_removal_rule_fails_on_a_page_that_removes_rows_itself() -> None:
         trees, {**allowed, "app/questions.py": (frozenset({"<module>: jobs.pop"}), "")}
     )
     assert stale == {"app/questions.py": ["<module>: jobs.pop"]}
+
+
+def test_workflow_stage_registry_covers_every_stage() -> None:
+    """Every ``WorkflowStage`` has a ``StageSpec`` and consistent ``CalcTypeSpec`` entries."""
+
+    from mufinder.domain.enums import WorkflowStage
+    from mufinder.domain.workflows import CALC_TYPE_SPECS, STAGE_SPECS, stage_spec
+
+    missing = set(WorkflowStage) - set(STAGE_SPECS)
+    extra = set(STAGE_SPECS) - set(WorkflowStage)
+    assert not missing, (
+        f"WorkflowStage members missing from domain.workflows.STAGE_SPECS: {missing}"
+    )
+    assert not extra, f"Unexpected keys in domain.workflows.STAGE_SPECS: {extra}"
+
+    for stage, spec in STAGE_SPECS.items():
+        assert spec.stage == stage
+        for calc_type in spec.job_calc_types:
+            assert calc_type in CALC_TYPE_SPECS, (
+                f"{stage!r} lists job_calc_type {calc_type!r} missing from CALC_TYPE_SPECS."
+            )
+            assert CALC_TYPE_SPECS[calc_type].workflow_stage == stage
+
+    for calc_type, calc_spec in CALC_TYPE_SPECS.items():
+        assert calc_spec.calc_type == calc_type
+        assert calc_type in stage_spec(calc_spec.workflow_stage).job_calc_types, (
+            f"CALC_TYPE_SPECS[{calc_type!r}] is not listed in "
+            f"STAGE_SPECS[{calc_spec.workflow_stage!r}].job_calc_types."
+        )
+
+
+def test_workflow_controller_calc_types_are_registered_in_domain_workflows() -> None:
+    """Every ``calc_type`` declared on a ``WorkflowJobController`` subclass is registered."""
+
+    import importlib
+
+    from mufinder.app.workflow_controllers.base import WorkflowJobController
+    from mufinder.domain.workflows import CALC_TYPE_SPECS, stage_spec
+
+    controllers_dir = SOURCE_ROOT / "app" / "workflow_controllers"
+    for path in sorted(controllers_dir.glob("*.py")):
+        if path.stem != "__init__":
+            importlib.import_module(f"mufinder.app.workflow_controllers.{path.stem}")
+
+    def _all_subclasses(cls: type) -> list[type]:
+        found: list[type] = []
+        for sub in cls.__subclasses__():
+            found.append(sub)
+            found.extend(_all_subclasses(sub))
+        return found
+
+    subclasses = _all_subclasses(WorkflowJobController)
+    checked = 0
+    for controller_cls in subclasses:
+        stage = getattr(controller_cls, "stage", None)
+        calc_types = getattr(controller_cls, "calc_types", frozenset())
+        planned = getattr(controller_cls, "planned_calc_type", "")
+        job_calc_type = getattr(controller_cls, "job_calc_type", "")
+        definition_calc_type = getattr(controller_cls, "definition_calc_type", None)
+
+        has_declarations = bool(
+            calc_types
+            or (isinstance(planned, str) and planned)
+            or (isinstance(job_calc_type, str) and job_calc_type)
+            or definition_calc_type
+        )
+        if not has_declarations:
+            continue
+
+        checked += 1
+        assert stage is not None, f"{controller_cls.__name__} declares calc_types without a stage."
+        spec = stage_spec(stage)
+
+        for calc_type in calc_types:
+            assert calc_type in CALC_TYPE_SPECS, (
+                f"{controller_cls.__name__}.calc_types contains unregistered {calc_type!r}."
+            )
+            assert CALC_TYPE_SPECS[calc_type].workflow_stage == stage
+            assert calc_type in spec.job_calc_types
+
+        if isinstance(planned, str) and planned:
+            assert planned in CALC_TYPE_SPECS, (
+                f"{controller_cls.__name__}.planned_calc_type {planned!r} is unregistered."
+            )
+            assert CALC_TYPE_SPECS[planned].workflow_stage == stage
+
+        if isinstance(job_calc_type, str) and job_calc_type:
+            assert job_calc_type in CALC_TYPE_SPECS, (
+                f"{controller_cls.__name__}.job_calc_type {job_calc_type!r} is unregistered."
+            )
+            assert CALC_TYPE_SPECS[job_calc_type].workflow_stage == stage
+
+        if definition_calc_type is not None:
+            assert definition_calc_type in spec.all_definition_calc_types, (
+                f"{controller_cls.__name__}.definition_calc_type {definition_calc_type!r} "
+                f"is not registered for {stage!r}."
+            )
+
+    assert checked >= 8, f"Expected at least 8 workflow job controllers, found {checked}."
