@@ -171,6 +171,7 @@ _JOB_NOUNS: dict[WorkflowStage, str] = {
     WorkflowStage.PRISTINE_RELAXATION: "pristine relaxation",
     WorkflowStage.UEP: "UEP calculation",
     WorkflowStage.MUON_RELAXATION: "muon relaxation",
+    WorkflowStage.HYPERFINE_COUPLING: "hyperfine calculation for",
     WorkflowStage.QUANTUM_CORRECTIONS: "phonon calculation for",
 }
 
@@ -410,6 +411,7 @@ def _entry_from_record(record: ProvenanceRecord) -> JournalEntry | None:
         "configure_pristine_relaxation": _configure_pristine_relaxation_entry,
         "configure_uep": _configure_uep_entry,
         "configure_muon_relaxation": _configure_muon_relaxation_entry,
+        "configure_hyperfine_coupling": _configure_hyperfine_coupling_entry,
         "configure_quantum_corrections": _configure_quantum_corrections_entry,
         "configure_energy_barriers": _configure_energy_barriers_entry,
         "set_active_host_structure": _set_active_host_entry,
@@ -689,6 +691,16 @@ def _configure_muon_relaxation_entry(record: ProvenanceRecord) -> JournalEntry |
         body += " (" + ", ".join(f"{count} {label}" for label, count in charge_counts.items()) + ")"
     return _entry(
         record, stamp_kind="milestone", title="Muon relaxations configured", body=f"{body}."
+    )
+
+
+def _configure_hyperfine_coupling_entry(record: ProvenanceRecord) -> JournalEntry:
+    count = _count_sequence(record, "configuration", "sources")
+    return _entry(
+        record,
+        stamp_kind="milestone",
+        title="Hyperfine Coupling configured",
+        body=f"Prepared hyperfine calculations for {plural(count, 'relaxed muon site')}.",
     )
 
 
@@ -1983,6 +1995,7 @@ _CONFIGURE_ACTIONS = frozenset(
         "configure_pristine_relaxation",
         "configure_uep",
         "configure_muon_relaxation",
+        "configure_hyperfine_coupling",
         "configure_quantum_corrections",
         "configure_energy_barriers",
     }

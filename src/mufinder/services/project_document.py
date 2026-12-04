@@ -173,13 +173,15 @@ def job_for_mapping_key(
 
 
 #: Workflows whose definitions bind jobs to named rows through ``job_ids_by_label``.
-#: Quantum Corrections keys its rows by the relaxed site's id (and, for a second
-#: charge state, ``"{site id}:{prefix}"``), so its row is named by the site.
+#: Quantum Corrections and Hyperfine Coupling key their rows by the relaxed site's id
+#: (and, for a second charge state, ``"{site id}:{prefix}"``), so their rows are named
+#: by the site.
 _LABELLED_ROW_STAGES = frozenset(
     {
         WorkflowStage.PRISTINE_RELAXATION,
         WorkflowStage.UEP,
         WorkflowStage.MUON_RELAXATION,
+        WorkflowStage.HYPERFINE_COUPLING,
         WorkflowStage.QUANTUM_CORRECTIONS,
     }
 )
@@ -190,7 +192,7 @@ def job_row_label(document: ProjectDocument, job: Job) -> str | None:
 
     Read from the ``job_ids_by_label`` mapping (``phonon_job_ids_by_label``
     for Quantum Corrections) of the job's workflow definitions: a muon-relaxation key's charge-state prefix is dropped, and a
-    Quantum Corrections key names the relaxed site, whose label is returned
+    Quantum Corrections or Hyperfine Coupling key names the relaxed site, whose label is returned
     (with ``_<prefix>`` for a source in the site's second charge state).
     ``None`` when no definition binds the job, or for a workflow whose rows are
     not named (the convergence sweeps, Energy Barriers).
@@ -205,7 +207,7 @@ def stage_row_labels(document: ProjectDocument, stage: WorkflowStage) -> dict[st
 
     Read from one pass over the stage's definitions, for a caller that names
     many jobs at once. The keys of the stages that encode a charge state or a
-    site in them (muon relaxations, Quantum Corrections) are read as
+    site in them (muon relaxations, Hyperfine Coupling, Quantum Corrections) are read as
     :func:`job_row_label` reads them; any other stage's row key is the label
     the user typed, taken as it is (a Pristine Relaxation row named
     ``muonium:trial`` stays ``muonium:trial``). A job no row binds has no entry.
@@ -233,7 +235,11 @@ def stage_row_labels(document: ProjectDocument, stage: WorkflowStage) -> dict[st
 
 #: The stages whose row keys encode a charge state or a site rather than a typed label.
 _ENCODED_ROW_KEY_STAGES = frozenset(
-    {WorkflowStage.MUON_RELAXATION, WorkflowStage.QUANTUM_CORRECTIONS}
+    {
+        WorkflowStage.MUON_RELAXATION,
+        WorkflowStage.HYPERFINE_COUPLING,
+        WorkflowStage.QUANTUM_CORRECTIONS,
+    }
 )
 
 
@@ -298,8 +304,8 @@ def _row_label_from_key(document: ProjectDocument, key: str) -> str | None:
     if separator and head in _CHARGE_STATE_PREFIXES:
         key = tail
     elif separator and tail in _CHARGE_STATE_PREFIXES:
-        # A Quantum Corrections source relaxed in the site's second charge
-        # state; its table names it ``"{site label}_{prefix}"``.
+        # A Quantum Corrections or Hyperfine Coupling source relaxed in the site's
+        # second charge state; its table names it ``"{site label}_{prefix}"``.
         key, suffix = head, f"_{tail}"
     try:
         site_id = UUID(key)
