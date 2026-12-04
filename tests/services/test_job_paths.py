@@ -27,7 +27,7 @@ from mufinder.services.job_paths import (
 )
 from mufinder.services.project_service import ProjectDocument
 from mufinder.workflow.naming import job_name
-from tests.support.jobs import make_job
+from tests.support.jobs import empty_project_document, make_job
 
 
 def _no_quantum_seed(_definition: CalculationDefinition, key: str) -> str:
@@ -36,9 +36,7 @@ def _no_quantum_seed(_definition: CalculationDefinition, key: str) -> str:
 
 @pytest.fixture
 def document(tmp_path: Path) -> ProjectDocument:
-    root = tmp_path / "project"
-    root.mkdir()
-    return ProjectDocument(project_root=root, project=Project())
+    return empty_project_document(tmp_path)
 
 
 def _add_definition(document: ProjectDocument, **fields) -> CalculationDefinition:

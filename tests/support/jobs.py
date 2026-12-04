@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
-from mufinder.domain.models import Job
+from mufinder.domain.models import Job, Project
 from mufinder.services.project_service import ProjectDocument, ProjectService
+
+
+def empty_project_document(tmp_path: Path, name: str = "project") -> ProjectDocument:
+    """Return an empty in-memory :class:`ProjectDocument` rooted at ``tmp_path / name``."""
+
+    root = tmp_path / name
+    root.mkdir(parents=True, exist_ok=True)
+    return ProjectDocument(project_root=root, project=Project())
+
 
 #: The stored state each status word the job tables show stands for. A stopped
 #: job stopped at its walltime and a failed one for no identified reason.

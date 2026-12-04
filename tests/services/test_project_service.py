@@ -1294,7 +1294,9 @@ def test_a_hyperfine_job_record_names_its_site_as_hyperfine_coupling_shows_it(
     assert reset.parameters["row_label"] == "Manual Site 1 (muonium)"
     assert dismissed.parameters["row_label"] == "Manual Site 2"
     assert [
-        entry.body for entry in build_journal("Names", [failed, reset, dismissed]).days[0].entries
+        entry.body
+        for day in build_journal("Names", [failed, reset, dismissed]).days
+        for entry in day.entries
     ] == [
         "Hyperfine calculation for 24d · cluster 1 failed on this computer.",
         "Reset hyperfine calculation for Manual Site 1 (muonium) back to the ready-to-submit state.",

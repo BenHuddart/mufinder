@@ -5,26 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import CalculationDefinition, MuonSite, Project
+from mufinder.domain.models import CalculationDefinition, MuonSite
 from mufinder.services.project_document import (
-    ProjectDocument,
     job_row_key,
     job_row_label,
     stage_row_labels,
 )
-from tests.support.jobs import make_job
-
-
-def _document(tmp_path: Path) -> ProjectDocument:
-    root = tmp_path / "project"
-    root.mkdir()
-    return ProjectDocument(project_root=root, project=Project())
+from tests.support.jobs import empty_project_document, make_job
 
 
 def test_hyperfine_coupling_row_lookups_resolve_site_labels_and_charge_suffixes(
     tmp_path: Path,
 ) -> None:
-    doc = _document(tmp_path)
+    doc = empty_project_document(tmp_path)
     site_a = MuonSite(label="Site A")
     site_b = MuonSite(label="Site B")
     doc.sites[site_a.id] = site_a

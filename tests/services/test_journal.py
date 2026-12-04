@@ -698,7 +698,8 @@ def test_single_job_hyperfine_records_use_hyperfine_calculation_noun() -> None:
         ),
     ]
 
-    bodies = [entry.body for entry in build_journal("Hyperfine", records).days[0].entries]
+    journal = build_journal("Hyperfine", records)
+    bodies = [entry.body for day in journal.days for entry in day.entries]
 
     assert bodies == [
         "Hyperfine calculation for 24d · cluster 1 finished on this computer.",
@@ -1604,7 +1605,8 @@ def test_hyperfine_configuration_renders_counts_and_attaches_details_to_batches(
         },
     )
 
-    entries = build_journal("Hyperfine", [single_config, plural_config, submission]).days[0].entries
+    journal = build_journal("Hyperfine", [single_config, plural_config, submission])
+    entries = [entry for day in journal.days for entry in day.entries]
 
     assert [
         (entry.title, entry.body, entry.workflow_label, entry.route) for entry in entries[:2]
