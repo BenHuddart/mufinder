@@ -755,9 +755,6 @@ class MainWindow(QMainWindow):
             lambda: self._set_active_route("magnetic_fields")
         )
         self._hyperfine_coupling_view = HyperfineCouplingWidget()
-        self._hyperfine_coupling_view.source_label_renamed.connect(
-            self._on_hyperfine_coupling_source_label_renamed
-        )
         # Hyperfine-coupling controller: one magres job per relaxed site, in the
         # result-dispatch registry so completed castep_hyperfine jobs route
         # through its validate_artifacts and build_result.
@@ -767,6 +764,9 @@ class MainWindow(QMainWindow):
             self._hyperfine_coupling_view,
         )
         self._workflow_controllers.append(self._hyperfine_coupling_controller)
+        self._hyperfine_coupling_view.source_label_renamed.connect(
+            self._hyperfine_coupling_controller.rename_source
+        )
         self._hyperfine_coupling_view.configure_requested.connect(
             self._hyperfine_coupling_controller.configure_sources
         )
@@ -1031,20 +1031,19 @@ class MainWindow(QMainWindow):
                     QMessageBox.critical(self, "Save blocked", str(exc))
                     self._resume_after_abandoned_close()
                     return
-            self._shutting_down = True
-            self._uep_controller.close_analysis_dialogs()
-            relaxation_analysis_view = getattr(self, "_relaxation_analysis_view", None)
-            if relaxation_analysis_view is not None:
-                relaxation_analysis_view.shutdown()
         else:
             # No save prompt (no document or window not visible). Persist any
             # pending coalesced save so completions are not lost on this close;
             # before the autosave coalescing these were already on disk.
             self._flush_dashboard()
-            self._shutting_down = True
-            relaxation_analysis_view = getattr(self, "_relaxation_analysis_view", None)
-            if relaxation_analysis_view is not None:
-                relaxation_analysis_view.shutdown()
+        self._shutting_down = True
+        if hasattr(self, "_uep_controller"):
+            self._uep_controller.close_analysis_dialogs()
+        if hasattr(self, "_quantum_corrections_controller"):
+            self._quantum_corrections_controller.close_analysis_dialogs()
+        relaxation_analysis_view = getattr(self, "_relaxation_analysis_view", None)
+        if relaxation_analysis_view is not None:
+            relaxation_analysis_view.shutdown()
         site_generation_controller = getattr(self, "_site_generation_controller", None)
         if site_generation_controller is not None:
             site_generation_controller.stop_for_close()
@@ -1294,13 +1293,17 @@ class MainWindow(QMainWindow):
         self._file_dialogs.remember(project_root.parent, "new_project_parent")
 
         # Persist any coalesced flush for the outgoing project before swapping.
+        self._uep_controller.flush_analysis_dialogs()
         self._flush_dashboard()
         try:
-            self._document = self._project_service.create_project(project_root, project_name)
+            new_document = self._project_service.create_project(project_root, project_name)
         except (OSError, ValueError) as exc:
             QMessageBox.critical(self, "Project error", str(exc))
             return
 
+        self._uep_controller.close_analysis_dialogs()
+        self._quantum_corrections_controller.close_analysis_dialogs()
+        self._document = new_document
         self._recent_projects.record(project_root)
         self._refresh_ui_after_project_change()
         self.statusBar().showMessage(f"Created project at {project_root}")
@@ -1371,7 +1374,7 @@ class MainWindow(QMainWindow):
             # Loading parses every entity JSON file; on a mature project over a
             # network share or cold OneDrive folder that froze the window for
             # seconds, so it runs off the GUI thread behind a busy dialog.
-            self._document = self._run_blocking_file_op(
+            new_document = self._run_blocking_file_op(
                 lambda: self._project_service.load_project(project_root),
                 description=f"Opening project {project_root.name}…",
             )
@@ -1380,6 +1383,9 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Open failed", str(exc))
             return False
 
+        self._uep_controller.close_analysis_dialogs()
+        self._quantum_corrections_controller.close_analysis_dialogs()
+        self._document = new_document
         self._recent_projects.record(project_root)
         self._file_dialogs.remember(project_root, "open_project")
         # Shown first: the refresh below reports any local job it had to stop.
@@ -1467,6 +1473,8 @@ class MainWindow(QMainWindow):
         if self._document is None:
             return
 
+        self._uep_controller.close_analysis_dialogs()
+        self._quantum_corrections_controller.close_analysis_dialogs()
         # Each project opens with its dismissed jobs hidden and every job listed,
         # whatever the last project's state filter; the refresh below redraws.
         self._job_dashboard.hide_dismissed()
@@ -1539,6 +1547,8 @@ class MainWindow(QMainWindow):
             self._refresh_relaxation_analysis_context()
         with trace.stage("_refresh_muon_sites_summary"):
             self._refresh_muon_sites_summary()
+        with trace.stage("_refresh_pinned_site_consumers"):
+            self._refresh_pinned_site_consumers()
         with trace.stage("_refresh_journal_view"):
             self._refresh_journal_view()
         trace.log_summary(extra=self._document.project.name)
@@ -1678,11 +1688,16 @@ class MainWindow(QMainWindow):
         self._job_dashboard.refresh()
         if self._document is None:
             self._jobs.close_progress_dialogs()
+            self._uep_controller.close_analysis_dialogs()
+            self._quantum_corrections_controller.close_analysis_dialogs()
             self._convergence_view.set_runtime_states({})
             self._kpoint_convergence_view.set_runtime_states({})
             self._pristine_relaxation_view.set_runtime_states({})
             self._muon_relaxation_view.set_runtime_states({})
             self._uep_view.set_runtime_states({})
+            self._hyperfine_coupling_controller.refresh_view()
+            self._quantum_corrections_controller.refresh_view()
+            self._energy_barriers_controller.refresh_view()
             self._refresh_relaxation_analysis_context()
             self._jobs.sync_cluster_status_widgets()
             return
@@ -2375,31 +2390,30 @@ class MainWindow(QMainWindow):
         )
 
     def _build_hyperfine_coupling_deps(self) -> HyperfineCouplingDeps:
-        """Build the hyperfine controller's deps: the host-mismatch dialogs."""
+        """Build the hyperfine controller's deps: its window dialogs and refreshes."""
 
         return HyperfineCouplingDeps(
-            handle_structure_host_mismatch=lambda mismatch: self._handle_structure_host_mismatch(
-                mismatch
-            ),
-            handle_site_host_mismatch=lambda mismatch: self._handle_site_host_mismatch(mismatch),
+            handle_structure_host_mismatch=lambda m: self._handle_structure_host_mismatch(m),
+            handle_site_host_mismatch=lambda m: self._handle_site_host_mismatch(m),
+            refresh_site_label_views=self._refresh_views_after_site_rename,
+            shutting_down=lambda: self._shutting_down,
         )
 
     def _build_quantum_corrections_deps(self) -> QuantumCorrectionsDeps:
         """Build the quantum-corrections controller's deps: its window dialogs."""
 
         return QuantumCorrectionsDeps(
-            handle_structure_host_mismatch=lambda mismatch: self._handle_structure_host_mismatch(
-                mismatch
-            ),
-            handle_site_host_mismatch=lambda mismatch: self._handle_site_host_mismatch(mismatch),
-            refresh_site_label_views=self._refresh_views_after_quantum_site_rename,
+            handle_structure_host_mismatch=lambda m: self._handle_structure_host_mismatch(m),
+            handle_site_host_mismatch=lambda m: self._handle_site_host_mismatch(m),
+            refresh_site_label_views=self._refresh_views_after_site_rename,
             show_warning=lambda title, text: QMessageBox.warning(self, title, text),
             shutting_down=lambda: self._shutting_down,
         )
 
-    def _refresh_views_after_quantum_site_rename(self) -> None:
-        self._refresh_hyperfine_coupling_view()
-        self._refresh_energy_barriers_view()
+    def _refresh_views_after_site_rename(self) -> None:
+        self._refresh_pinned_site_consumers()
+        self._refresh_muon_sites_summary()
+        self._refresh_magnetic_field_view()
 
     def _build_energy_barriers_deps(self) -> EnergyBarriersDeps:
         """Build the energy-barriers (NEB) controller's deps: its window dialogs."""
@@ -3210,17 +3224,6 @@ class MainWindow(QMainWindow):
             f"Configured {len(config.rows)} muon-relaxation jobs; input files will be generated on submission"
         )
 
-    def _on_hyperfine_coupling_source_label_renamed(self, key: str, label: str) -> None:
-        if self._document is None or self._shutting_down:
-            return
-        if not self._hyperfine_coupling_controller.rename_source(key, label):
-            return
-        self._refresh_quantum_corrections_view()
-        self._refresh_energy_barriers_view()
-        self._persist_document_ui_state(
-            failure_message="Hyperfine Coupling site label was updated, but autosave failed."
-        )
-
     def _store_unedited_magnetic_field_forms(self) -> None:
         """Store the state of each Magnetic Fields form that has none, as its page shows it.
 
@@ -3405,6 +3408,9 @@ class MainWindow(QMainWindow):
             # Refused: put the selector back on the active host.
             self._refresh_host_structure_view()
             return
+        self._refresh_after_active_host_change()
+
+    def _refresh_after_active_host_change(self) -> None:
         self._refresh_host_structure_view()
         self._refresh_sweep_simulation_cells()
         self._refresh_muon_generation_table()
@@ -3456,10 +3462,7 @@ class MainWindow(QMainWindow):
             ):
                 try:
                     self._project_service.set_active_host_structure(self._document, source_id)
-                    self._refresh_host_structure_view()
-                    self._refresh_sweep_simulation_cells()
-                    self._refresh_muon_generation_table()
-                    self._refresh_muon_relaxation_rows()
+                    self._refresh_after_active_host_change()
                     return True
                 except ValueError:
                     pass
@@ -3512,10 +3515,7 @@ class MainWindow(QMainWindow):
             ):
                 try:
                     self._project_service.set_active_host_structure(self._document, source_id)
-                    self._refresh_host_structure_view()
-                    self._refresh_sweep_simulation_cells()
-                    self._refresh_muon_generation_table()
-                    self._refresh_muon_relaxation_rows()
+                    self._refresh_after_active_host_change()
                     return True
                 except ValueError:
                     pass

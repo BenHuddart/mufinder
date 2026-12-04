@@ -115,3 +115,56 @@ def test_host_mismatch_prompt_defaults_to_cancel(
     (prompt,) = answered_choices
     assert prompt["choices"] == [("switch", "Switch host"), ("cancel", "Cancel")]
     assert (prompt["default"], prompt["escape"]) == ("cancel", "cancel")
+
+
+@pytest.mark.parametrize("mismatch_type", [SiteHostMismatch, StructureHostMismatch])
+def test_host_mismatch_switch_refreshes_muon_sites_summary_and_saves_project(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch_type
+) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.muon_sites_summary import MUON_SITES_SUMMARY_SNAPSHOTS_KEY
+
+    window = main_window
+    service, document, host = open_project_with_host(window, tmp_path)
+    other = host_structure()
+    other.label = "Other host"
+    service.add_structure(document, other)
+    document.ui_state[MUON_SITES_SUMMARY_SNAPSHOTS_KEY] = {
+        POSITIVE_MUON_CHARGE_STATE: {
+            "host_structure_id": str(host.id),
+            "workspace_id": "ws-1",
+            "workspace_title": "Positive muon analysis",
+            "sites": [
+                {
+                    "cluster_index": 1,
+                    "label": "Site 1",
+                    "fractional_position": [0.25, 0.25, 0.25],
+                }
+            ],
+        }
+    }
+    service.save_project(document)
+    window._refresh_muon_sites_summary()
+    panel = window._muon_sites_summary_view._panels[POSITIVE_MUON_CHARGE_STATE]
+    assert panel._table.rowCount() == 1
+
+    mismatch = mismatch_type(
+        active_host_id=host.id,
+        active_host_label=host.label,
+        offenders=[(uuid4(), "item", other.id, other.label)],
+    )
+    handler = (
+        window._handle_site_host_mismatch
+        if mismatch_type is SiteHostMismatch
+        else window._handle_structure_host_mismatch
+    )
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "switch")
+
+    assert handler(mismatch) is True
+    assert document.project.host_structure_id == other.id
+    # Switching hosts drops the pinned summary keyed to the old host.
+    assert panel._table.rowCount() == 0
+    # And the active host switch is persisted to disk.
+    reloaded = ProjectService().load_project(document.project_root)
+    assert reloaded.project.host_structure_id == other.id
+    window.close()

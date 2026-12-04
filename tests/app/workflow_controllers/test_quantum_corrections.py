@@ -2761,6 +2761,41 @@ def test_a_window_sorted_on_muon_coupling_closes_cleanly_when_its_result_goes(
     assert controller.analysis_dialog(results[0].id) is None
 
 
+def test_quantum_controller_close_analysis_dialogs_closes_tracked_and_parented_windows(
+    qapp, tmp_path: Path
+) -> None:
+    from PySide6.QtWidgets import QWidget
+
+    from mufinder.app.quantum_analysis_dialog import QuantumPhononAnalysisDialog
+
+    _service, _document, _definition, _keys, controller, _jobs, results, _root = _completed_rows(
+        tmp_path
+    )
+    parent_window = QWidget()
+    controller._view.window = lambda: parent_window
+    controller.open_analysis(str(results[0].id))
+    tracked = controller.analysis_dialog(results[0].id)
+    assert tracked is not None and tracked.isVisible()
+
+    # Also test a parented QuantumPhononAnalysisDialog not in _analysis_dialogs.
+    phonon_path, title = controller.phonon_analysis_input(results[0])
+    extra = QuantumPhononAnalysisDialog(
+        phonon_path=str(phonon_path),
+        site_label=title,
+        result_data=results[0].data,
+        parent=parent_window,
+    )
+    extra.show()
+    assert extra.isVisible()
+
+    controller.close_analysis_dialogs()
+
+    assert controller.analysis_dialog(results[0].id) is None
+    assert not tracked.isVisible()
+    assert not extra.isVisible()
+    parent_window.close()
+
+
 def test_quantum_configure_dialog_names_the_sources_it_opens_for(
     tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:

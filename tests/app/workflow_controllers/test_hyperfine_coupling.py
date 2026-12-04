@@ -94,6 +94,8 @@ def _setup(tmp_path: Path, *, mulliken: bool = True, **context):
         HyperfineCouplingDeps(
             handle_structure_host_mismatch=lambda _m: True,
             handle_site_host_mismatch=lambda _m: True,
+            refresh_site_label_views=lambda: None,
+            shutting_down=lambda: False,
         ),
         view,  # type: ignore[arg-type]
     )
@@ -685,6 +687,8 @@ def test_an_edited_row_survives_a_save_and_reopen(
         HyperfineCouplingDeps(
             handle_structure_host_mismatch=lambda _m: True,
             handle_site_host_mismatch=lambda _m: True,
+            refresh_site_label_views=lambda: None,
+            shutting_down=lambda: False,
         ),
         _FakeView(),  # type: ignore[arg-type]
     )
@@ -911,3 +915,50 @@ def test_hyperfine_controller_refuses_overlong_site_label(tmp_path: Path) -> Non
     assert len(warnings) == 1
     assert warnings[0][0] == "Label too long"
     assert "128-character limit" in warnings[0][1]
+
+
+def test_hyperfine_controller_renames_a_site_refreshes_other_pages_and_saves(
+    tmp_path: Path,
+) -> None:
+    refreshed: list[str] = []
+    persisted: list[str] = []
+    document, controller, _view, key, _output_root = _setup(tmp_path, persisted=persisted)
+    controller._deps = HyperfineCouplingDeps(
+        handle_structure_host_mismatch=lambda _m: True,
+        handle_site_host_mismatch=lambda _m: True,
+        refresh_site_label_views=lambda: refreshed.append("other pages"),
+        shutting_down=lambda: False,
+    )
+    candidate = controller.candidate_by_key(key)
+    assert candidate is not None
+
+    assert controller.rename_source(key, "  ") is False
+    assert controller.rename_source(key, "siteA") is False
+    assert controller.rename_source("missing", "renamed") is False
+    assert candidate.site.label == "siteA"
+    assert refreshed == []
+    assert persisted == []
+
+    assert controller.rename_source(key, " renamed ") is True
+    assert document.sites[candidate.site.id].label == "renamed"
+    assert refreshed == ["other pages"]
+    assert persisted == ["Hyperfine Coupling site label was updated, but autosave failed."]
+
+
+def test_hyperfine_controller_rename_does_nothing_while_shutting_down(tmp_path: Path) -> None:
+    refreshed: list[str] = []
+    persisted: list[str] = []
+    document, controller, _view, key, _output_root = _setup(tmp_path, persisted=persisted)
+    controller._deps = HyperfineCouplingDeps(
+        handle_structure_host_mismatch=lambda _m: True,
+        handle_site_host_mismatch=lambda _m: True,
+        refresh_site_label_views=lambda: refreshed.append("other pages"),
+        shutting_down=lambda: True,
+    )
+    candidate = controller.candidate_by_key(key)
+    assert candidate is not None
+
+    assert controller.rename_source(key, "renamed") is False
+    assert document.sites[candidate.site.id].label == "siteA"
+    assert refreshed == []
+    assert persisted == []
