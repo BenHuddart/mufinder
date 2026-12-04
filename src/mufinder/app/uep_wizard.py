@@ -5013,6 +5013,8 @@ class UepAnalysisDialog(QDialog):
         self._batch_progress.setFormat("Ready")
 
     def _on_batch_search_prepared(self, total: int, summary_text: str) -> None:
+        if self._shutting_down:
+            return
         self._set_batch_log(summary_text)
         self._apply_batch_progress_style(completed=False)
         self._batch_progress.setRange(0, max(int(total), 1))
@@ -5020,6 +5022,8 @@ class UepAnalysisDialog(QDialog):
         self._batch_progress.setFormat("Optimizing %v/%m starts")
 
     def _on_batch_progress_changed(self, completed: int, total: int) -> None:
+        if self._shutting_down:
+            return
         bounded_total = max(int(total), 1)
         if self._batch_progress.maximum() != bounded_total or self._batch_progress.minimum() != 0:
             self._batch_progress.setRange(0, bounded_total)
@@ -5027,6 +5031,8 @@ class UepAnalysisDialog(QDialog):
         self._batch_progress.setValue(min(max(int(completed), 0), bounded_total))
 
     def _on_batch_search_ready(self, results: object, distances: object, summary_text: str) -> None:
+        if self._shutting_down:
+            return
         if not isinstance(results, list):
             QMessageBox.warning(
                 self, "UEP batch search failed", "Batch search returned an unexpected result."
@@ -5059,11 +5065,15 @@ class UepAnalysisDialog(QDialog):
         self._batch_progress.setFormat("Batch search failed")
 
     def _on_batch_search_failed(self, message: str) -> None:
+        if self._shutting_down:
+            return
         self._set_batch_progress_failed()
         self._set_batch_log(f"Batch search failed: {message}")
         QMessageBox.warning(self, "UEP batch search failed", message)
 
     def _on_batch_search_thread_finished(self) -> None:
+        if self._shutting_down:
+            return
         sender = self.sender()
         if sender is None or sender is self._batch_search_thread:
             self._batch_search_thread = None

@@ -748,14 +748,23 @@ def test_quantum_site_rename_refreshes_all_site_pages_including_summary_and_magn
 
 
 def test_closing_main_window_closes_open_quantum_phonon_analysis_dialog(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import shiboken6
+
     from mufinder.app import workflow_table_utils
 
-    window = main_window
+    closed_events: list[bool] = []
+
+    class _TrackedDialog(_ShownDialog):
+        def closeEvent(self, event) -> None:
+            closed_events.append(True)
+            super().closeEvent(event)
+
+    window = shown_main_window
     _doc, _candidate, _phonon, result, _directory = _completed_phonon_run(window, tmp_path)
     controller = window._quantum_corrections_controller
-    monkeypatch.setattr(quantum_controller_module, "QuantumPhononAnalysisDialog", _ShownDialog)
+    monkeypatch.setattr(quantum_controller_module, "QuantumPhononAnalysisDialog", _TrackedDialog)
     controller.open_analysis(str(result.id))
     dialog = controller.analysis_dialog(result.id)
     assert dialog is not None and dialog.isVisible()
@@ -766,10 +775,12 @@ def test_closing_main_window_closes_open_quantum_phonon_analysis_dialog(
     window.show()
     assert window.close() is False
     assert controller.analysis_dialog(result.id) is dialog
-    assert dialog.isVisible()
+    assert closed_events == []
+    assert shiboken6.isValid(dialog) and dialog.isVisible()
 
-    # Accepting close closes the analysis window.
+    # Accepting close closes the analysis window (and remains safe if deleteLater already ran).
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "discard")
     assert window.close() is True
     assert controller.analysis_dialog(result.id) is None
-    assert not dialog.isVisible()
+    assert closed_events == [True]
+    assert not shiboken6.isValid(dialog) or not dialog.isVisible()

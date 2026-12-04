@@ -58,8 +58,6 @@ import os
 from pathlib import Path
 from uuid import UUID
 
-from PySide6.QtWidgets import QDialog
-
 from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.castep_io.schema import KeywordSpec
@@ -152,6 +150,7 @@ from mufinder.app.workflow_controllers.base import (
     ControllerResult,
     PlannedJob,
     WorkflowControllerContext,
+    close_tracked_dialogs,
     confirm_active_host,
     dedupe_jobs,
     locked_configuration_reason,
@@ -959,41 +958,16 @@ class QuantumCorrectionsController(CompletedRowEditsController):
     def close_analysis_dialogs(self) -> None:
         """Close every phonon analysis window, those tracked and those parented to the window."""
 
-        dialogs: list[object] = []
-        seen: set[int] = set()
-        for dialog in tuple(self._analysis_dialogs.values()):
-            dialog_id = id(dialog)
-            if dialog_id in seen:
-                continue
-            seen.add(dialog_id)
-            dialogs.append(dialog)
         try:
             parent = self._view.window()
         except RuntimeError:
             parent = None
-        if (
-            parent is not None
-            and isinstance(QuantumPhononAnalysisDialog, type)
-            and issubclass(QuantumPhononAnalysisDialog, QDialog)
-        ):
-            for dialog in parent.findChildren(QuantumPhononAnalysisDialog):
-                dialog_id = id(dialog)
-                if dialog_id in seen:
-                    continue
-                seen.add(dialog_id)
-                dialogs.append(dialog)
-
-        for dialog in dialogs:
-            try:
-                close = getattr(dialog, "close", None)
-                if callable(close):
-                    close()
-                delete_later = getattr(dialog, "deleteLater", None)
-                if callable(delete_later):
-                    delete_later()
-            except RuntimeError:
-                continue
-        self._analysis_dialogs.clear()
+        close_tracked_dialogs(
+            self._analysis_dialogs,
+            parent,
+            QuantumPhononAnalysisDialog,
+            delete_later=True,
+        )
 
     # --- submission contract ---
     #

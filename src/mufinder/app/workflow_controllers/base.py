@@ -2298,12 +2298,69 @@ def merge_controller_result(
     return merged_payload, merged_files, merged_structures, merged_warnings
 
 
+def close_tracked_dialogs(
+    tracked: dict[object, object],
+    parent: object | None,
+    dialog_type: object,
+    *,
+    delete_later: bool = False,
+) -> None:
+    """Close every open non-modal dialog tracked in ``tracked`` or parented to ``parent``.
+
+    Deduplicates by object identity so a dialog that is both tracked and a Qt
+    child of ``parent`` is closed once, ignores ``RuntimeError`` from Qt objects
+    already destroyed, and clears ``tracked`` afterwards. ``delete_later``
+    schedules deferred deletion on dialogs that do not set ``WA_DeleteOnClose``.
+    """
+
+    from PySide6.QtWidgets import QDialog
+
+    dialogs: list[object] = []
+    seen: set[int] = set()
+    for dialog in tuple(tracked.values()):
+        dialog_id = id(dialog)
+        if dialog_id in seen:
+            continue
+        seen.add(dialog_id)
+        dialogs.append(dialog)
+    if (
+        parent is not None
+        and hasattr(parent, "findChildren")
+        and isinstance(dialog_type, type)
+        and issubclass(dialog_type, QDialog)
+    ):
+        try:
+            children = parent.findChildren(dialog_type)
+        except RuntimeError:
+            children = ()
+        for dialog in children:
+            dialog_id = id(dialog)
+            if dialog_id in seen:
+                continue
+            seen.add(dialog_id)
+            dialogs.append(dialog)
+
+    for dialog in dialogs:
+        try:
+            close = getattr(dialog, "close", None)
+            if callable(close):
+                close()
+            if delete_later:
+                schedule_delete = getattr(dialog, "deleteLater", None)
+                if callable(schedule_delete):
+                    schedule_delete()
+        except RuntimeError:
+            continue
+    tracked.clear()
+
+
 __all__ = [
     "STALE_OUTPUT_SLACK_SECONDS",
     "ControllerResult",
     "WorkflowControllerContext",
     "WorkflowJobController",
     "apply_row_parameters_to_form_state",
+    "close_tracked_dialogs",
     "confirm_active_host",
     "dedupe_jobs",
     "merge_controller_result",
