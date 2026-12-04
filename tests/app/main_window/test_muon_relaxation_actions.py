@@ -2016,3 +2016,42 @@ def test_a_muon_row_that_chose_fine_over_the_project_cutoff_keeps_it(
 
     assert "BASIS_PRECISION : FINE" in rendered
     assert "CUT_OFF_ENERGY" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("row_count", "expected"),
+    [
+        (1, "Configured 1 muon relaxation job; input files will be generated on submission"),
+        (2, "Configured 2 muon relaxation jobs; input files will be generated on submission"),
+    ],
+    ids=["singular", "plural"],
+)
+def test_muon_relaxation_configure_status_message_uses_singular_and_plural(
+    main_window,
+    tmp_path: Path,
+    row_count: int,
+    expected: str,
+) -> None:
+    window = main_window
+    assert window.open_project(
+        _saved_muon_project(
+            tmp_path,
+            f"MuonStatus_{row_count}",
+            rows=({"label": "Site 1", "charge_state": "positive_muon"},),
+        )
+    )
+    rows = tuple(
+        MuonRelaxationRow(
+            site_id=uuid4(),
+            label=f"Site {index}",
+            initial_fractional_position=(0.1 * index, 0.2, 0.3),
+            charge_state="positive_muon",
+        )
+        for index in range(1, row_count + 1)
+    )
+
+    window._muon_relaxation_view.configure_requested.emit(
+        main_window_module.MuonRelaxationConfig(rows=rows)
+    )
+
+    assert window.statusBar().currentMessage() == expected

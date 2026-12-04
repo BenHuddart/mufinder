@@ -854,15 +854,14 @@ def test_pristine_controller_materialize_after_edit_rewrites_same_directory(
 def test_pristine_controller_build_states_keeps_job_after_parameter_edit(
     tmp_path: Path,
 ) -> None:
-    """Finding 5: pristine relaxation has no active-status escape hatch, so a
-    form/definition signature mismatch would drop the row to a jobless "ready"."""
+    """For a completed job, a form/definition signature mismatch drops the row
+    to a jobless "ready", so ``update_row_parameters`` must keep both in sync."""
 
     service = ProjectService()
     document, _definition, job, view, output_root = _pristine_parameter_edit_fixture(
         service, tmp_path
     )
-    job.status = JobStatus.ACTIVE
-    job.activity = JobActivity.RUNNING
+    job.status = JobStatus.COMPLETED
     persists: list[dict] = []
     controller = _pristine_edit_controller(service, document, view, output_root, persists)
     before = controller.build_states()
@@ -872,7 +871,40 @@ def test_pristine_controller_build_states_keeps_job_after_parameter_edit(
 
     after = controller.build_states()
     assert after["row1"].job_id == job.id
-    assert after["row1"].status == "running"
+    assert after["row1"].status == JobStatus.COMPLETED.value
+
+
+def test_pristine_controller_build_states_keeps_active_job_visible_on_unconfigured_form_edit(
+    tmp_path: Path,
+) -> None:
+    """Editing a form row whose bound job is ACTIVE keeps the live active status visible."""
+
+    service = ProjectService()
+    document, _definition, job, view, output_root = _pristine_parameter_edit_fixture(
+        service, tmp_path
+    )
+    controller = _pristine_edit_controller(service, document, view, output_root, [])
+
+    # Edit the live form without re-configuring the definition so signatures differ.
+    view.form_state["rows"][0]["params"] = {"geom_max_iter": 500}
+
+    job.status = JobStatus.ACTIVE
+    job.activity = JobActivity.RUNNING
+    running_states = controller.build_states()
+    assert running_states["row1"].job_id == job.id
+    assert running_states["row1"].status == "running"
+
+    job.activity = JobActivity.QUEUED
+    queued_states = controller.build_states()
+    assert queued_states["row1"].job_id == job.id
+    assert queued_states["row1"].status == "queued"
+
+    # Non-active jobs still fall back to ready when the form diverges from the definition.
+    job.status = JobStatus.COMPLETED
+    job.activity = None
+    completed_states = controller.build_states()
+    assert completed_states["row1"].job_id is None
+    assert completed_states["row1"].status == "ready"
 
 
 def test_pristine_controller_row_is_continuable_reflects_raw_job_status(

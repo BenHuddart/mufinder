@@ -856,11 +856,10 @@ def test_pristine_relaxation_row_parameter_edit_keeps_row_bound_to_its_job(
     """In-place parameter edits must not sever the row→job binding.
 
     Registering a new definition would give the row an empty
-    ``job_ids_by_label``; and because pristine relaxation has no active-status
-    escape hatch in ``build_states``, a form/definition signature mismatch would
-    drop the row to a jobless "ready". This drives the real widget, so the
-    table's own parameter normalization (implicit project defaults are stripped)
-    is exercised end to end.
+    ``job_ids_by_label``; and for a completed job in ``build_states``, a
+    form/definition signature mismatch would drop the row to a jobless "ready".
+    This drives the real widget, so the table's own parameter normalization
+    (implicit project defaults are stripped) is exercised end to end.
     """
 
     window = main_window
@@ -1841,3 +1840,31 @@ def test_a_pristine_row_explicitly_switched_to_fine_keeps_it_when_a_cutoff_is_ad
 
     assert "BASIS_PRECISION : FINE" in rendered
     assert "CUT_OFF_ENERGY" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("row_count", "expected"),
+    [
+        (1, "Configured 1 pristine relaxation job; input files will be generated on submission"),
+        (2, "Configured 2 pristine relaxation jobs; input files will be generated on submission"),
+    ],
+    ids=["singular", "plural"],
+)
+def test_pristine_relaxation_configure_status_message_uses_singular_and_plural(
+    main_window,
+    tmp_path: Path,
+    row_count: int,
+    expected: str,
+) -> None:
+    window = main_window
+    assert window.open_project(_saved_pristine_project(tmp_path, f"PristineStatus_{row_count}"))
+    rows = tuple(
+        PristineRelaxationRow(label=f"row_{index}", parameter_values={})
+        for index in range(1, row_count + 1)
+    )
+
+    window._pristine_relaxation_view.configure_requested.emit(
+        main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=rows)
+    )
+
+    assert window.statusBar().currentMessage() == expected

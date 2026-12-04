@@ -248,13 +248,19 @@ class PristineRelaxationController(LabelledRowController):
 
         if form_config is not None:
             definition_rows_by_label = {row.label: row for row in config.rows}
-            rows_for_status = [
-                definition_row
-                for row in form_config.rows
-                if (definition_row := definition_rows_by_label.get(row.label)) is not None
-                and pristine_relaxation_row_signature(row)
-                == pristine_relaxation_row_signature(definition_row)
-            ]
+            rows_for_status = []
+            for row in form_config.rows:
+                definition_row = definition_rows_by_label.get(row.label)
+                if definition_row is None:
+                    continue
+                if pristine_relaxation_row_signature(row) == pristine_relaxation_row_signature(
+                    definition_row
+                ):
+                    rows_for_status.append(definition_row)
+                    continue
+                job = self.job_for_key(definition, definition_row.label)
+                if job is not None and job.status == JobStatus.ACTIVE:
+                    rows_for_status.append(definition_row)
         else:
             rows_for_status = list(config.rows)
 
@@ -364,9 +370,8 @@ class PristineRelaxationController(LabelledRowController):
 
         The parameters actually stored are the ones the *widget* reports after the
         mirror, not the caller's raw mapping: the table strips implicit project
-        defaults, and :meth:`build_states` drops a row whose form signature differs
-        from its definition signature (this workflow has no active-job escape
-        hatch, so a desynced row falls back to a jobless "ready").
+        defaults, and :meth:`build_states` matches a row's form signature against
+        its definition signature.
         """
 
         definition = self.active_definition()

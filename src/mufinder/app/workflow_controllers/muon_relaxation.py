@@ -1425,8 +1425,10 @@ class MuonRelaxationController(LabelledRowController):
         happened.
         """
 
+        if not self.row_is_continuable(key):
+            return None
         jobs = self.jobs_for_keys([key])
-        if not jobs or jobs[0].status not in CONTINUABLE_JOB_STATUSES:
+        if not jobs:
             return None
         job = jobs[0]
         document = self._context.document()
