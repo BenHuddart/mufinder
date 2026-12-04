@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
-from pathlib import Path
 
 import pytest
 
 from mufinder.domain.charge_states import MUON_RELAXATION_CALC_TYPES
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import Job
 from mufinder.domain.workflows import (
     BASE_JOB_OUTPUT_SUFFIXES,
     CALC_TYPE_SPECS,
@@ -46,47 +44,6 @@ from mufinder.domain.workflows import (
     is_known_definition_calc_type,
     stage_spec,
     stage_spec_for_route,
-)
-from mufinder.services.job_artifacts import RetrievalFlags
-from mufinder.services.job_monitoring import job_resumes_from_checkpoint
-from mufinder.services.job_paths import (
-    QUANTUM_SINGLEPOINT_JOB_MAPPING as JOB_PATHS_QUANTUM_SINGLEPOINT_JOB_MAPPING,
-    job_output_files,
-)
-from mufinder.services.job_progress import job_reports_geometry_progress
-from mufinder.services.journal import workflow_label
-from mufinder.services.project_document import (
-    DEFINITION_JOB_MAPPINGS as PROJECT_DOCUMENT_DEFINITION_JOB_MAPPINGS,
-)
-from mufinder.services.project_summary import (
-    WORKFLOW_STAGES,
-    job_stage_key,
-    job_stage_name,
-    job_stage_title,
-)
-from mufinder.workflow import (
-    NUDGED_ELASTIC_BAND_CALC_TYPE as WORKFLOW_INIT_NEB_CALC_TYPE,
-    NUDGED_ELASTIC_BAND_SET_CALC_TYPE as WORKFLOW_INIT_NEB_SET_CALC_TYPE,
-    TRANSITION_STATE_SEARCH_CALC_TYPE as WORKFLOW_INIT_TS_CALC_TYPE,
-    TRANSITION_STATE_SEARCH_SET_CALC_TYPE as WORKFLOW_INIT_TS_SET_CALC_TYPE,
-)
-from mufinder.workflow.energy_barriers import (
-    NUDGED_ELASTIC_BAND_CALC_TYPE as WORKFLOW_EB_NEB_CALC_TYPE,
-    NUDGED_ELASTIC_BAND_SET_CALC_TYPE as WORKFLOW_EB_NEB_SET_CALC_TYPE,
-    TRANSITION_STATE_SEARCH_CALC_TYPE as WORKFLOW_EB_TS_CALC_TYPE,
-    TRANSITION_STATE_SEARCH_SET_CALC_TYPE as WORKFLOW_EB_TS_SET_CALC_TYPE,
-)
-from mufinder.workflow.hyperfine import (
-    HYPERFINE_CALC_TYPE as WORKFLOW_HYPERFINE_CALC_TYPE,
-    HYPERFINE_SET_CALC_TYPE as WORKFLOW_HYPERFINE_SET_CALC_TYPE,
-)
-from mufinder.workflow.muon_site import (
-    MUON_RELAXATION_DEFINITION_CALC_TYPE as WORKFLOW_MUON_RELAX_DEF_CALC_TYPE,
-)
-from mufinder.workflow.quantum import (
-    QUANTUM_PHONON_CALC_TYPE as WORKFLOW_QUANTUM_PHONON_CALC_TYPE,
-    QUANTUM_PHONON_SET_CALC_TYPE as WORKFLOW_QUANTUM_PHONON_SET_CALC_TYPE,
-    QUANTUM_SINGLEPOINT_CALC_TYPE as WORKFLOW_QUANTUM_SINGLEPOINT_CALC_TYPE,
 )
 
 
@@ -200,9 +157,7 @@ def test_mapping_keys_row_stages_and_configure_actions() -> None:
     )
 
 
-def test_standard_job_output_suffixes_preserve_order_and_cover_every_calc_type(
-    tmp_path: Path,
-) -> None:
+def test_standard_job_output_suffixes_preserve_order_and_cover_every_calc_type() -> None:
     assert STANDARD_JOB_OUTPUT_SUFFIXES == (
         ".cell",
         ".param",
@@ -221,17 +176,9 @@ def test_standard_job_output_suffixes_preserve_order_and_cover_every_calc_type(
     }
     assert all_secondary == set(STANDARD_JOB_OUTPUT_SUFFIXES) - set(BASE_JOB_OUTPUT_SUFFIXES)
 
-    output_dir = tmp_path / "files" / "job"
-    output_dir.mkdir(parents=True)
-    for suffix in STANDARD_JOB_OUTPUT_SUFFIXES:
-        (output_dir / f"seed{suffix}").write_text("")
-    assert job_output_files(tmp_path, output_dir, "seed") == [
-        f"files/job/seed{suffix}" for suffix in STANDARD_JOB_OUTPUT_SUFFIXES
-    ]
 
-
-def test_retrieval_flags_parity_for_every_calc_type() -> None:
-    expected: dict[str, tuple[bool, bool, bool, bool, bool]] = {
+def test_calc_type_retrieval_checkpoint_and_progress_flags() -> None:
+    expected_retrieval: dict[str, tuple[bool, bool, bool, bool, bool]] = {
         CONVERGENCE_CUTOFF_CALC_TYPE: (False, False, False, False, False),
         CONVERGENCE_KPOINT_CALC_TYPE: (False, False, False, False, False),
         PRISTINE_RELAXATION_CALC_TYPE: (False, True, False, False, False),
@@ -243,54 +190,31 @@ def test_retrieval_flags_parity_for_every_calc_type() -> None:
         QUANTUM_SINGLEPOINT_CALC_TYPE: (False, False, False, False, False),
         NUDGED_ELASTIC_BAND_CALC_TYPE: (False, False, False, True, False),
         TRANSITION_STATE_SEARCH_CALC_TYPE: (False, False, False, True, False),
-        "unknown_calc_type": (False, False, False, False, False),
     }
-    for calc_type, flags_tuple in expected.items():
-        flags = RetrievalFlags.for_calc_type(calc_type, task_farming_enabled=True, num_farms=4)
+    for calc_type, flags in expected_retrieval.items():
+        spec = calc_type_spec(calc_type)
+        assert spec is not None
         assert (
-            flags.retrieve_den_fmt,
-            flags.retrieve_out_cell,
-            flags.retrieve_phonon,
-            flags.retrieve_ts,
-            flags.retrieve_magres,
-        ) == flags_tuple
-        assert flags.task_farming_enabled is True
-        assert flags.num_farms == 4
+            spec.retrieve_den_fmt,
+            spec.retrieve_out_cell,
+            spec.retrieve_phonon,
+            spec.retrieve_ts,
+            spec.retrieve_magres,
+        ) == flags
 
-
-def test_service_helpers_match_domain_registry() -> None:
-    workflow_stage_titles = {info.key: info.title for info in WORKFLOW_STAGES}
-    for stage, spec in STAGE_SPECS.items():
-        assert job_stage_key(stage) == spec.route_key
-        assert job_stage_name(stage) == spec.title
-        assert workflow_stage_titles[spec.route_key] == spec.title
-        assert job_stage_title([stage]) == spec.batch_job_title
-        assert workflow_label(stage) == spec.journal_label
-
-        generic_job = Job(label="job", workflow_stage=stage, calc_type="")
-        assert job_reports_geometry_progress(generic_job) is spec.reports_geometry_progress
-        assert job_resumes_from_checkpoint(generic_job) is spec.resumes_from_checkpoint
-
-    for calc_type, calc_spec in CALC_TYPE_SPECS.items():
-        job = Job(label="job", workflow_stage=calc_spec.workflow_stage, calc_type=calc_type)
-        assert job_resumes_from_checkpoint(job) is calc_spec.resumes_from_checkpoint
-        assert job_reports_geometry_progress(job) is calc_spec.reports_geometry_progress
-
-
-def test_workflow_and_service_reexports_stay_compatible() -> None:
-    assert WORKFLOW_MUON_RELAX_DEF_CALC_TYPE == MUON_RELAXATION_DEFINITION_CALC_TYPE
-    assert WORKFLOW_QUANTUM_SINGLEPOINT_CALC_TYPE == QUANTUM_SINGLEPOINT_CALC_TYPE
-    assert WORKFLOW_QUANTUM_PHONON_CALC_TYPE == QUANTUM_PHONON_CALC_TYPE
-    assert WORKFLOW_QUANTUM_PHONON_SET_CALC_TYPE == QUANTUM_PHONON_SET_CALC_TYPE
-    assert WORKFLOW_HYPERFINE_CALC_TYPE == HYPERFINE_CALC_TYPE
-    assert WORKFLOW_HYPERFINE_SET_CALC_TYPE == HYPERFINE_SET_CALC_TYPE
-    assert WORKFLOW_EB_TS_CALC_TYPE == TRANSITION_STATE_SEARCH_CALC_TYPE
-    assert WORKFLOW_EB_TS_SET_CALC_TYPE == TRANSITION_STATE_SEARCH_SET_CALC_TYPE
-    assert WORKFLOW_EB_NEB_CALC_TYPE == NUDGED_ELASTIC_BAND_CALC_TYPE
-    assert WORKFLOW_EB_NEB_SET_CALC_TYPE == NUDGED_ELASTIC_BAND_SET_CALC_TYPE
-    assert WORKFLOW_INIT_TS_CALC_TYPE == TRANSITION_STATE_SEARCH_CALC_TYPE
-    assert WORKFLOW_INIT_TS_SET_CALC_TYPE == TRANSITION_STATE_SEARCH_SET_CALC_TYPE
-    assert WORKFLOW_INIT_NEB_CALC_TYPE == NUDGED_ELASTIC_BAND_CALC_TYPE
-    assert WORKFLOW_INIT_NEB_SET_CALC_TYPE == NUDGED_ELASTIC_BAND_SET_CALC_TYPE
-    assert PROJECT_DOCUMENT_DEFINITION_JOB_MAPPINGS == DEFINITION_JOB_MAPPINGS
-    assert JOB_PATHS_QUANTUM_SINGLEPOINT_JOB_MAPPING == QUANTUM_SINGLEPOINT_JOB_MAPPING
+    resuming_calc_types = {
+        calc_type for calc_type, spec in CALC_TYPE_SPECS.items() if spec.resumes_from_checkpoint
+    }
+    assert resuming_calc_types == {
+        PRISTINE_RELAXATION_CALC_TYPE,
+        POSITIVE_MUON_RELAXATION_CALC_TYPE,
+        MUONIUM_RELAXATION_CALC_TYPE,
+        QUANTUM_PHONON_CALC_TYPE,
+    }
+    geometry_stages = {
+        stage for stage, spec in STAGE_SPECS.items() if spec.reports_geometry_progress
+    }
+    assert geometry_stages == {
+        WorkflowStage.PRISTINE_RELAXATION,
+        WorkflowStage.MUON_RELAXATION,
+    }

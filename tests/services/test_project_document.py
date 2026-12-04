@@ -67,3 +67,12 @@ def test_hyperfine_coupling_row_lookups_resolve_site_labels_and_charge_suffixes(
         str(primary.id): "Site A",
         str(second_charge.id): "Site A_muonium",
     }
+
+
+def test_project_document_reexports_definition_job_mappings() -> None:
+    from mufinder.domain.workflows import (
+        DEFINITION_JOB_MAPPINGS as DOMAIN_DEFINITION_JOB_MAPPINGS,
+    )
+    from mufinder.services.project_document import DEFINITION_JOB_MAPPINGS
+
+    assert DEFINITION_JOB_MAPPINGS == DOMAIN_DEFINITION_JOB_MAPPINGS

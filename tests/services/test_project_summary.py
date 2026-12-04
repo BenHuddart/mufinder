@@ -553,8 +553,12 @@ def test_job_stage_title_is_none_for_a_mixed_empty_or_jobless_batch() -> None:
 
 
 def test_every_job_stage_has_a_navigator_page_and_name() -> None:
-    for stage in WorkflowStage:
-        assert stage_info(job_stage_key(stage)).title == job_stage_name(stage)
+    from mufinder.domain.workflows import STAGE_SPECS
+
+    for stage, spec in STAGE_SPECS.items():
+        assert job_stage_key(stage) == spec.route_key
+        assert stage_info(job_stage_key(stage)).title == job_stage_name(stage) == spec.title
+        assert job_stage_title([stage]) == spec.batch_job_title
 
     assert job_stage_name(WorkflowStage.CONVERGENCE_CUTOFF) == "Cutoff Energy"
     assert job_stage_name(WorkflowStage.MUON_RELAXATION) == "Relaxations"

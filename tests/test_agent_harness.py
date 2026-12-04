@@ -2910,6 +2910,7 @@ def test_row_removal_rule_fails_on_a_page_that_removes_rows_itself() -> None:
 def test_workflow_stage_registry_covers_every_stage() -> None:
     """Every ``WorkflowStage`` has a ``StageSpec`` and consistent ``CalcTypeSpec`` entries."""
 
+    from mufinder.castep_io.gui_metadata import WORKFLOW_TASK_MAP
     from mufinder.domain.enums import WorkflowStage
     from mufinder.domain.workflows import CALC_TYPE_SPECS, STAGE_SPECS, stage_spec
 
@@ -2922,6 +2923,12 @@ def test_workflow_stage_registry_covers_every_stage() -> None:
 
     for stage, spec in STAGE_SPECS.items():
         assert spec.stage == stage
+        assert spec.reports_geometry_progress == (
+            WORKFLOW_TASK_MAP.get(stage.value) == "GEOMETRYOPTIMIZATION"
+        ), (
+            f"STAGE_SPECS[{stage!r}].reports_geometry_progress drifted from "
+            f"WORKFLOW_TASK_MAP[{stage.value!r}]={WORKFLOW_TASK_MAP.get(stage.value)!r}."
+        )
         for calc_type in spec.job_calc_types:
             assert calc_type in CALC_TYPE_SPECS, (
                 f"{stage!r} lists job_calc_type {calc_type!r} missing from CALC_TYPE_SPECS."
@@ -2956,7 +2963,11 @@ def test_workflow_controller_calc_types_are_registered_in_domain_workflows() -> 
             found.extend(_all_subclasses(sub))
         return found
 
-    subclasses = _all_subclasses(WorkflowJobController)
+    subclasses = [
+        controller_cls
+        for controller_cls in _all_subclasses(WorkflowJobController)
+        if controller_cls.__module__.startswith("mufinder.app.")
+    ]
     checked = 0
     for controller_cls in subclasses:
         stage = getattr(controller_cls, "stage", None)

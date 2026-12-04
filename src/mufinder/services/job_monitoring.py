@@ -421,7 +421,9 @@ def job_resumes_from_checkpoint(job: Job) -> bool:
 
     spec = calc_type_spec(job.calc_type)
     resumes = stage_spec(job.workflow_stage).resumes_from_checkpoint or (
-        spec is not None and spec.resumes_from_checkpoint
+        spec is not None
+        and spec.resumes_from_checkpoint
+        and not stage_spec(spec.workflow_stage).resumes_from_checkpoint
     )
     return resumes and not job_is_imported(job)
 

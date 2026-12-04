@@ -40,6 +40,11 @@ def _job(
 
 
 def test_geometry_progress_is_reported_for_relaxation_stages_only() -> None:
+    from mufinder.domain.workflows import STAGE_SPECS
+
+    for stage, spec in STAGE_SPECS.items():
+        assert job_reports_geometry_progress(_job(stage)) is spec.reports_geometry_progress
+
     assert job_reports_geometry_progress(_job(WorkflowStage.MUON_RELAXATION))
     assert job_reports_geometry_progress(_job(WorkflowStage.PRISTINE_RELAXATION))
     assert not job_reports_geometry_progress(_job(WorkflowStage.CONVERGENCE_CUTOFF))

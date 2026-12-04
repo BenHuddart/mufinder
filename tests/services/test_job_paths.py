@@ -288,13 +288,32 @@ def test_job_output_files_lists_present_files_in_order(tmp_path: Path) -> None:
     (outside / "seed.param").write_text("")
 
     assert job_output_files(root, output_dir, "seed") == [
-        "files/job/seed.cell",
-        "files/job/seed.castep",
-        "files/job/seed_farm001.ts",
-        "files/job/seed.magres",
+        str(Path("files") / "job" / "seed.cell"),
+        str(Path("files") / "job" / "seed.castep"),
+        str(Path("files") / "job" / "seed_farm001.ts"),
+        str(Path("files") / "job" / "seed.magres"),
     ]
     assert job_output_files(root, outside, "seed") == [str(outside / "seed.param")]
     assert job_output_files(root, None, "seed") == []
+
+
+def test_job_output_files_preserves_standard_suffix_order_and_reexports(tmp_path: Path) -> None:
+    from mufinder.domain.workflows import (
+        QUANTUM_SINGLEPOINT_JOB_MAPPING as DOMAIN_SINGLEPOINT_MAPPING,
+        STANDARD_JOB_OUTPUT_SUFFIXES,
+    )
+    from mufinder.services.job_paths import QUANTUM_SINGLEPOINT_JOB_MAPPING
+
+    assert QUANTUM_SINGLEPOINT_JOB_MAPPING == DOMAIN_SINGLEPOINT_MAPPING
+
+    root = tmp_path / "project"
+    output_dir = root / "files" / "job"
+    output_dir.mkdir(parents=True)
+    for suffix in STANDARD_JOB_OUTPUT_SUFFIXES:
+        (output_dir / f"seed{suffix}").write_text("")
+    assert job_output_files(root, output_dir, "seed") == [
+        str(Path("files") / "job" / f"seed{suffix}") for suffix in STANDARD_JOB_OUTPUT_SUFFIXES
+    ]
 
 
 def test_a_seed_with_stray_spaces_names_the_folder_written_with_them(tmp_path: Path) -> None:

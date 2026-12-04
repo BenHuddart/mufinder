@@ -405,6 +405,28 @@ def test_retrieval_flags_keep_the_magres_and_density_of_a_hyperfine_job() -> Non
     assert not (flags.retrieve_out_cell or flags.retrieve_phonon or flags.retrieve_ts)
 
 
+def test_retrieval_flags_for_calc_type_matches_domain_registry() -> None:
+    from mufinder.domain.workflows import CALC_TYPE_SPECS
+
+    for calc_type, spec in CALC_TYPE_SPECS.items():
+        flags = RetrievalFlags.for_calc_type(calc_type, task_farming_enabled=True, num_farms=4)
+        assert (
+            flags.retrieve_den_fmt,
+            flags.retrieve_out_cell,
+            flags.retrieve_phonon,
+            flags.retrieve_ts,
+            flags.retrieve_magres,
+        ) == (
+            spec.retrieve_den_fmt,
+            spec.retrieve_out_cell,
+            spec.retrieve_phonon,
+            spec.retrieve_ts,
+            spec.retrieve_magres,
+        )
+        assert flags.task_farming_enabled is True
+        assert flags.num_farms == 4
+
+
 _HYPERFINE_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "hyperfine"
 
 
