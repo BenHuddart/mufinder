@@ -329,7 +329,13 @@ def test_a_relaxation_resumes_from_its_checkpoint(stage: WorkflowStage, expected
 def test_a_quantum_phonon_job_resumes_from_its_checkpoint() -> None:
     """Its inputs carry ``CONTINUATION : DEFAULT``; the legacy singlepoint's do not."""
 
-    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_SINGLEPOINT_CALC_TYPE
+    from mufinder.domain.workflows import (
+        MUONIUM_RELAXATION_CALC_TYPE,
+        POSITIVE_MUON_RELAXATION_CALC_TYPE,
+        PRISTINE_RELAXATION_CALC_TYPE,
+        QUANTUM_PHONON_CALC_TYPE,
+        QUANTUM_SINGLEPOINT_CALC_TYPE,
+    )
 
     stage = WorkflowStage.QUANTUM_CORRECTIONS
     assert job_resumes_from_checkpoint(
@@ -338,6 +344,18 @@ def test_a_quantum_phonon_job_resumes_from_its_checkpoint() -> None:
     assert not job_resumes_from_checkpoint(
         make_job(workflow_stage=stage, calc_type=QUANTUM_SINGLEPOINT_CALC_TYPE)
     )
+    # A non-relaxation stage with a mismatched relaxation calc_type is not eligible.
+    for relaxation_calc_type in (
+        PRISTINE_RELAXATION_CALC_TYPE,
+        POSITIVE_MUON_RELAXATION_CALC_TYPE,
+        MUONIUM_RELAXATION_CALC_TYPE,
+    ):
+        assert not job_resumes_from_checkpoint(
+            make_job(
+                workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+                calc_type=relaxation_calc_type,
+            )
+        )
 
 
 def test_an_imported_relaxation_never_resumes_from_a_checkpoint() -> None:

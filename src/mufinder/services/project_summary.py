@@ -31,6 +31,13 @@ from mufinder.domain.charge_states import (
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result, Structure
 from mufinder.domain.text import plural, space_group_text
+from mufinder.domain.workflows import (
+    HYPERFINE_CALC_TYPE,
+    MUON_RELAXATION_DEFINITION_CALC_TYPE,
+    QUANTUM_PHONON_CALC_TYPE,
+    STAGE_SPECS,
+    stage_spec,
+)
 from mufinder.persistence.codec import uuid_or_none
 from mufinder.science.ase_bridge import is_muon_label, reduced_formula
 from mufinder.science.spglib_compat import host_symmetry
@@ -47,16 +54,7 @@ from mufinder.services.project_document import (
     active_host_structure,
     job_for_mapping_key,
 )
-from mufinder.workflow.energy_barriers import (
-    NUDGED_ELASTIC_BAND_CALC_TYPE,
-    TRANSITION_STATE_SEARCH_CALC_TYPE,
-)
-from mufinder.workflow.muon_site import (
-    ACTIVE_MUON_RELAXATION_DEFINITION_KEY,
-    MUON_RELAXATION_DEFINITION_CALC_TYPE,
-)
-from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE
-from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
+from mufinder.workflow.muon_site import ACTIVE_MUON_RELAXATION_DEFINITION_KEY
 
 #: ``ui_state`` key holding the relaxation-analysis workspaces.
 RELAXATION_ANALYSIS_WORKSPACES_KEY = "relaxation_analysis_workspaces"
@@ -175,62 +173,71 @@ STAGE_GROUPS: tuple[StageGroup, ...] = (
     ),
 )
 
+
+def _stage_entry(
+    stage: WorkflowStage,
+    completion_goal: str,
+    *,
+    group: str | None = None,
+    optional: bool = False,
+) -> WorkflowStageInfo:
+    spec = stage_spec(stage)
+    return WorkflowStageInfo(
+        spec.route_key,
+        spec.title,
+        completion_goal,
+        group=group,
+        optional=optional,
+    )
+
+
 WORKFLOW_STAGES: tuple[WorkflowStageInfo, ...] = (
     WorkflowStageInfo(
         "host_structure",
         "Host Structure",
         "Load a host structure.",
     ),
-    WorkflowStageInfo(
-        "convergence_cutoff",
-        "Cutoff Energy",
+    _stage_entry(
+        WorkflowStage.CONVERGENCE_CUTOFF,
         "Set a project default cutoff value.",
         group="convergence",
     ),
-    WorkflowStageInfo(
-        "convergence_kpoint",
-        "K-Point Grid",
+    _stage_entry(
+        WorkflowStage.CONVERGENCE_KPOINT,
         "Set a project default k-point grid.",
         group="convergence",
     ),
-    WorkflowStageInfo(
-        "pristine_relaxation",
-        "Pristine Relaxation",
+    _stage_entry(
+        WorkflowStage.PRISTINE_RELAXATION,
         "Generate at least one comparison table.",
         optional=True,
     ),
-    WorkflowStageInfo(
-        "uep",
-        "UEP",
+    _stage_entry(
+        WorkflowStage.UEP,
         "Complete at least one UEP source job.",
         optional=True,
     ),
-    WorkflowStageInfo(
-        "muon_candidates",
-        "Generation",
+    _stage_entry(
+        WorkflowStage.MUON_GENERATION,
         "Generate at least one muon site.",
         group="muon_sites",
     ),
-    WorkflowStageInfo(
-        "muon_relaxations",
-        "Relaxations",
+    _stage_entry(
+        WorkflowStage.MUON_RELAXATION,
         "All structural relaxations completed.",
         group="muon_sites",
     ),
-    WorkflowStageInfo(
-        "muon_analysis",
-        "Analysis",
+    _stage_entry(
+        WorkflowStage.SITE_ANALYSIS,
         "Create at least one structural-relaxation analysis workspace.",
         group="muon_sites",
     ),
-    WorkflowStageInfo(
-        "hyperfine_coupling",
-        "Hyperfine Coupling",
+    _stage_entry(
+        WorkflowStage.HYPERFINE_COUPLING,
         "Complete at least one hyperfine calculation.",
     ),
-    WorkflowStageInfo(
-        "magnetic_fields",
-        "Magnetic Fields",
+    _stage_entry(
+        WorkflowStage.MAGNETIC_FIELD,
         "Define at least one magnetic component.",
     ),
     WorkflowStageInfo(
@@ -238,14 +245,12 @@ WORKFLOW_STAGES: tuple[WorkflowStageInfo, ...] = (
         "Polarisation",
         "Run at least one polarisation simulation.",
     ),
-    WorkflowStageInfo(
-        "quantum_corrections",
-        "Quantum Corrections",
+    _stage_entry(
+        WorkflowStage.QUANTUM_CORRECTIONS,
         "Complete at least one quantum phonon analysis.",
     ),
-    WorkflowStageInfo(
-        "energy_barriers",
-        "Energy Barriers",
+    _stage_entry(
+        WorkflowStage.ENERGY_BARRIERS,
         "Complete at least one NEB barrier calculation.",
     ),
 )
@@ -268,22 +273,9 @@ STAGE_PHASES: tuple[StagePhase, ...] = (
 )
 
 _STAGE_JOB_STAGES: dict[str, tuple[WorkflowStage, ...]] = {
-    "convergence_cutoff": (WorkflowStage.CONVERGENCE_CUTOFF,),
-    "convergence_kpoint": (WorkflowStage.CONVERGENCE_KPOINT,),
-    "pristine_relaxation": (WorkflowStage.PRISTINE_RELAXATION,),
-    "uep": (WorkflowStage.UEP,),
-    "muon_relaxations": (WorkflowStage.MUON_RELAXATION,),
-    "hyperfine_coupling": (WorkflowStage.HYPERFINE_COUPLING,),
-    "magnetic_fields": (WorkflowStage.MAGNETIC_FIELD,),
-    "quantum_corrections": (WorkflowStage.QUANTUM_CORRECTIONS,),
-    "energy_barriers": (WorkflowStage.ENERGY_BARRIERS,),
-}
-
-#: The navigator stage whose page holds a job of each workflow stage.
-_JOB_STAGE_KEYS: dict[WorkflowStage, str] = {
-    **{job_stage: key for key, job_stages in _STAGE_JOB_STAGES.items() for job_stage in job_stages},
-    WorkflowStage.MUON_GENERATION: "muon_candidates",
-    WorkflowStage.SITE_ANALYSIS: "muon_analysis",
+    spec.route_key: (spec.stage,)
+    for spec in STAGE_SPECS.values()
+    if spec.batch_job_title is not None
 }
 
 _STAGES_BY_KEY = {stage.key: stage for stage in WORKFLOW_STAGES}
@@ -300,7 +292,7 @@ def stage_info(key: str) -> WorkflowStageInfo:
 def job_stage_key(workflow_stage: WorkflowStage) -> str:
     """Return the navigator stage key (a page route) of a job's ``workflow_stage``."""
 
-    return _JOB_STAGE_KEYS[workflow_stage]
+    return stage_spec(workflow_stage).route_key
 
 
 def job_stage_name(workflow_stage: WorkflowStage) -> str:
@@ -327,13 +319,6 @@ def stage_phase(key: str) -> StagePhase:
     return _PHASES_BY_KEY[key]
 
 
-# A page whose own title reads as a job name ("Cutoff Energy jobs") lends it;
-# "Relaxations" names the page only under its Muon Sites group.
-_JOB_STAGE_TITLE_OVERRIDES: dict[WorkflowStage, str] = {
-    WorkflowStage.MUON_RELAXATION: "Muon Relaxation",
-}
-
-
 def job_stage_title(stages: Iterable[WorkflowStage]) -> str | None:
     """Return the name of the page that made a batch of jobs, for "Run 6 Cutoff Energy jobs".
 
@@ -345,12 +330,7 @@ def job_stage_title(stages: Iterable[WorkflowStage]) -> str | None:
     if len(distinct) != 1:
         return None
     (stage,) = distinct
-    if stage in _JOB_STAGE_TITLE_OVERRIDES:
-        return _JOB_STAGE_TITLE_OVERRIDES[stage]
-    for key, job_stages in _STAGE_JOB_STAGES.items():
-        if stage in job_stages:
-            return stage_info(key).title
-    return None
+    return stage_spec(stage).batch_job_title
 
 
 # --- Completion rules ---------------------------------------------------------
@@ -440,9 +420,7 @@ def quantum_corrections_complete(document: ProjectDocument) -> bool:
 
 #: Result types that hold a barrier: NEB results, plus the search results an older
 #: project may still store (see ``docs/compatibility_policy.rst``).
-_BARRIER_RESULT_TYPES = frozenset(
-    {NUDGED_ELASTIC_BAND_CALC_TYPE, TRANSITION_STATE_SEARCH_CALC_TYPE}
-)
+_BARRIER_RESULT_TYPES = frozenset(stage_spec(WorkflowStage.ENERGY_BARRIERS).job_calc_types)
 
 
 def energy_barriers_complete(document: ProjectDocument) -> bool:

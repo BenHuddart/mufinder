@@ -29,6 +29,13 @@ from mufinder.domain.charge_states import (
 )
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Job
+from mufinder.domain.workflows import (
+    JOB_IDS_BY_LABEL,
+    QUANTUM_SINGLEPOINT_JOB_MAPPING as QUANTUM_SINGLEPOINT_JOB_MAPPING,
+    STANDARD_JOB_OUTPUT_SUFFIXES,
+    SWEEP_JOB_MAPPING_KEYS,
+    stage_spec,
+)
 from mufinder.workflow.naming import job_name
 
 if TYPE_CHECKING:
@@ -38,38 +45,18 @@ if TYPE_CHECKING:
 #: definition and source key.
 QuantumSeedName = Callable[[CalculationDefinition, str], str]
 
-#: Definition mapping binding a row to the singlepoint job older projects ran
-#: before the phonon job. MuFinder no longer writes it; it is read so that job
-#: keeps its directory.
-QUANTUM_SINGLEPOINT_JOB_MAPPING = "singlepoint_job_ids_by_label"
-
 #: Definition mapping recording the seed a row's legacy singlepoint ran under,
 #: written when the row's phonon job is given a fresh seed of its own. A legacy
 #: singlepoint without an entry shares the row's seed from
 #: ``job_seed_names_by_label``.
 QUANTUM_SINGLEPOINT_SEED_MAPPING = "singlepoint_seed_names_by_label"
 
-_QUANTUM_JOB_MAPPINGS = (
-    QUANTUM_SINGLEPOINT_JOB_MAPPING,
-    "phonon_job_ids_by_label",
-    "job_ids_by_label",
-)
+_QUANTUM_JOB_MAPPINGS = stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).all_job_mapping_keys
 
 #: Standard output file suffixes, in the order :func:`job_output_files` lists them.
 #: Task farming writes the band to ``<seed>_farm001.ts``; there is no unfarmed
 #: ``.ts`` at all for a farmed NEB run.
-_OUTPUT_FILE_SUFFIXES = (
-    ".cell",
-    ".param",
-    ".castep",
-    "_farm001.castep",
-    ".den_fmt",
-    "-out.cell",
-    ".phonon",
-    ".ts",
-    "_farm001.ts",
-    ".magres",
-)
+_OUTPUT_FILE_SUFFIXES = STANDARD_JOB_OUTPUT_SUFFIXES
 
 
 def definition_output_directory(
@@ -190,7 +177,7 @@ def job_output_directory(
 
     for definition in document.calculations.values():
         params = definition.parameters
-        for sweep_mapping_name in ("job_ids_by_cutoff", "job_ids_by_grid"):
+        for sweep_mapping_name in SWEEP_JOB_MAPPING_KEYS:
             sweep_job_ids = params.get(sweep_mapping_name, {})
             if isinstance(sweep_job_ids, dict) and str(job.id) in {
                 str(value) for value in sweep_job_ids.values()
@@ -219,7 +206,7 @@ def job_output_directory(
                         return base / legacy_seed.strip()
                 return base / quantum_seed_name(definition, matching_key)
 
-        job_ids_by_label = params.get("job_ids_by_label", {})
+        job_ids_by_label = params.get(JOB_IDS_BY_LABEL, {})
         if isinstance(job_ids_by_label, dict) and str(job.id) in {
             str(value) for value in job_ids_by_label.values()
         }:

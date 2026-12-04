@@ -36,6 +36,17 @@ from mufinder.domain.models import (
     utc_now,
 )
 from mufinder.domain.text import plural
+from mufinder.domain.workflows import (
+    CONVERGENCE_CUTOFF_CALC_TYPE,
+    CONVERGENCE_KPOINT_CALC_TYPE,
+    HYPERFINE_SET_CALC_TYPE,
+    MUON_RELAXATION_DEFINITION_CALC_TYPE,
+    NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+    PRISTINE_RELAXATION_CALC_TYPE,
+    QUANTUM_PHONON_SET_CALC_TYPE,
+    UEP_SOURCE_CALC_TYPE,
+    stage_spec,
+)
 from mufinder.persistence import project_codec
 from mufinder.persistence.codec import to_jsonable
 from mufinder.persistence.json_store import ProjectStore
@@ -91,7 +102,6 @@ from mufinder.science.structure_io import load_structure_file
 from mufinder.services.magnetic_field_sites import repair_saved_uep_site_selections
 from mufinder.services.uep_results import regroup_saved_uep_searches
 from mufinder.services.convergence_sweeps import settle_convergence_sweeps
-from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 
 _LOG = logging.getLogger(__name__)
 
@@ -1664,8 +1674,8 @@ class ProjectService:
         return self._register_definition(
             document,
             stage=WorkflowStage.CONVERGENCE_CUTOFF,
-            calc_type="castep_convergence_cutoff",
-            action="configure_convergence_cutoff",
+            calc_type=CONVERGENCE_CUTOFF_CALC_TYPE,
+            action=stage_spec(WorkflowStage.CONVERGENCE_CUTOFF).configure_action or "",
             description=(
                 "Configured cutoff convergence with "
                 f"{plural(len(snapshot.get('sweep_values', [])), 'cutoff value')}"
@@ -1701,8 +1711,8 @@ class ProjectService:
         return self._register_definition(
             document,
             stage=WorkflowStage.CONVERGENCE_KPOINT,
-            calc_type="castep_convergence_kpoint",
-            action="configure_convergence_kpoint",
+            calc_type=CONVERGENCE_KPOINT_CALC_TYPE,
+            action=stage_spec(WorkflowStage.CONVERGENCE_KPOINT).configure_action or "",
             description=(
                 "Configured k-point convergence with "
                 f"{plural(len(snapshot.get('sweep_values', [])), 'grid value')}"
@@ -1740,8 +1750,8 @@ class ProjectService:
         return self._register_definition(
             document,
             stage=WorkflowStage.PRISTINE_RELAXATION,
-            calc_type="castep_pristine_relaxation",
-            action="configure_pristine_relaxation",
+            calc_type=PRISTINE_RELAXATION_CALC_TYPE,
+            action=stage_spec(WorkflowStage.PRISTINE_RELAXATION).configure_action or "",
             description=f"Configured pristine relaxation with {plural(len(snapshot.get('rows', [])), 'job row')}",
             configuration=snapshot,
             output_directory=output_directory,
@@ -1776,27 +1786,27 @@ class ProjectService:
         }
         records = {
             WorkflowStage.PRISTINE_RELAXATION: (
-                "configure_pristine_relaxation",
+                stage_spec(WorkflowStage.PRISTINE_RELAXATION).configure_action or "",
                 f"Configured pristine relaxation with {plural(len(rows), 'job row')}",
                 {"job_ids_by_label": {}},
             ),
             WorkflowStage.MUON_RELAXATION: (
-                "configure_muon_relaxation",
+                stage_spec(WorkflowStage.MUON_RELAXATION).configure_action or "",
                 f"Configured muon relaxation with {plural(len(rows), 'job row')}",
                 {"job_ids_by_label": {}},
             ),
             WorkflowStage.UEP: (
-                "configure_uep",
+                stage_spec(WorkflowStage.UEP).configure_action or "",
                 f"Configured UEP source workflow with {plural(len(rows), 'job row')}",
                 {"job_ids_by_label": {}},
             ),
             WorkflowStage.CONVERGENCE_CUTOFF: (
-                "configure_convergence_cutoff",
+                stage_spec(WorkflowStage.CONVERGENCE_CUTOFF).configure_action or "",
                 f"Configured cutoff convergence with {plural(len(sweep_values), 'cutoff value')}",
                 {"job_ids_by_cutoff": {}, **sweep_context},
             ),
             WorkflowStage.CONVERGENCE_KPOINT: (
-                "configure_convergence_kpoint",
+                stage_spec(WorkflowStage.CONVERGENCE_KPOINT).configure_action or "",
                 f"Configured k-point convergence with {plural(len(sweep_values), 'grid value')}",
                 {"job_ids_by_grid": {}, **sweep_context},
             ),
@@ -1838,7 +1848,7 @@ class ProjectService:
             document,
             stage=WorkflowStage.MUON_RELAXATION,
             calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
-            action="configure_muon_relaxation",
+            action=stage_spec(WorkflowStage.MUON_RELAXATION).configure_action or "",
             description=f"Configured muon relaxation with {plural(len(snapshot.get('rows', [])), 'job row')}",
             configuration=snapshot,
             output_directory=output_directory,
@@ -1867,8 +1877,8 @@ class ProjectService:
         return self._register_definition(
             document,
             stage=WorkflowStage.UEP,
-            calc_type="castep_uep_source",
-            action="configure_uep",
+            calc_type=UEP_SOURCE_CALC_TYPE,
+            action=stage_spec(WorkflowStage.UEP).configure_action or "",
             description=f"Configured UEP source workflow with {plural(len(snapshot.get('rows', [])), 'job row')}",
             configuration=snapshot,
             output_directory=output_directory,
@@ -1903,8 +1913,8 @@ class ProjectService:
         return self._register_definition(
             document,
             stage=WorkflowStage.QUANTUM_CORRECTIONS,
-            calc_type="castep_quantum_phonon_set",
-            action="configure_quantum_corrections",
+            calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+            action=stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).configure_action or "",
             description=f"Configured Quantum Corrections with {plural(len(input_site_ids), 'relaxed site')}",
             configuration=snapshot,
             output_directory=output_directory,
@@ -1931,8 +1941,8 @@ class ProjectService:
         return self._register_definition(
             document,
             stage=WorkflowStage.HYPERFINE_COUPLING,
-            calc_type="castep_hyperfine_set",
-            action="configure_hyperfine_coupling",
+            calc_type=HYPERFINE_SET_CALC_TYPE,
+            action=stage_spec(WorkflowStage.HYPERFINE_COUPLING).configure_action or "",
             description=f"Configured Hyperfine Coupling with {plural(len(input_site_ids), 'relaxed site')}",
             configuration=to_jsonable(parameters),
             output_directory=output_directory,
@@ -1959,8 +1969,8 @@ class ProjectService:
         return self._register_definition(
             document,
             stage=WorkflowStage.ENERGY_BARRIERS,
-            calc_type="castep_nudged_elastic_band_set",
-            action="configure_energy_barriers",
+            calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+            action=stage_spec(WorkflowStage.ENERGY_BARRIERS).configure_action or "",
             description=f"Configured Energy Barriers NEB with {plural(len(input_site_ids), 'relaxed site')}",
             configuration=to_jsonable(parameters),
             output_directory=output_directory,

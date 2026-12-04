@@ -2482,3 +2482,11 @@ def test_a_mixed_removal_says_per_folder_what_happened() -> None:
         "their own."
     ) in body
     assert "Their job directories" not in body
+
+
+def test_workflow_label_matches_domain_stage_registry() -> None:
+    from mufinder.domain.workflows import STAGE_SPECS
+    from mufinder.services.journal import workflow_label
+
+    for stage, spec in STAGE_SPECS.items():
+        assert workflow_label(stage) == spec.journal_label

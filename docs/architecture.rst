@@ -9,9 +9,10 @@ Package layers
 --------------
 
 ``mufinder.domain``
-   Dataclasses, enums, timestamps, durable domain records, and the physical
-   constants every layer uses. This layer must not import outer MuFinder
-   packages.
+   Dataclasses, enums, timestamps, durable domain records, the static
+   workflow-stage and ``calc_type`` registry (``mufinder.domain.workflows``),
+   and the physical constants every layer uses. This layer must not import
+   outer MuFinder packages.
 
 ``mufinder.castep_io``
    CASTEP parsing, writing, schema metadata, presets, and validation. It owns
@@ -1518,6 +1519,21 @@ defined by two of these modules, and a pinned count may only fall.
        generation method, which the ``Generate sites`` picker and the Journal
        both show, is ``GENERATION_METHOD_LABELS`` in
        ``mufinder.domain.models``.
+   * - ``mufinder.domain.workflows``
+     - The immutable static-metadata registries for every
+       :class:`~mufinder.domain.enums.WorkflowStage` (``STAGE_SPECS``,
+       ``StageSpec``, ``stage_spec``, ``stage_spec_for_route``) and every job
+       ``calc_type`` (``CALC_TYPE_SPECS``, ``CalcTypeSpec``,
+       ``calc_type_spec``), including legacy read-only calc types. Owns the
+       canonical ``*_CALC_TYPE`` and definition job-mapping constants
+       (``DEFINITION_JOB_MAPPINGS``, ``SWEEP_JOB_MAPPING_KEYS``,
+       ``ROW_JOB_MAPPING_KEYS``, ``LABELLED_ROW_STAGES``,
+       ``ENCODED_ROW_KEY_STAGES``, ``CONFIGURE_ACTIONS``,
+       ``STANDARD_JOB_OUTPUT_SUFFIXES``) that ``project_document``,
+       ``project_summary``, ``journal``, ``job_paths``, ``job_artifacts``,
+       ``job_monitoring`` and ``job_progress`` read; ``mufinder.workflow.*``
+       re-exports its public ``calc_type`` constants from here. Enforced
+       complete by ``tests/test_agent_harness.py``.
 
 Widget contract
 ~~~~~~~~~~~~~~~

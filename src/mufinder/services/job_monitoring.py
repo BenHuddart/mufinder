@@ -20,9 +20,9 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 
 from mufinder.domain.constants import IMPORTED_JOB_TAG
-from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
+from mufinder.domain.enums import EndReason, JobStatus
 from mufinder.domain.models import Job
-from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
+from mufinder.domain.workflows import calc_type_spec, stage_spec
 
 STALENESS_THRESHOLD_SECONDS = 180
 """Age beyond which a last check counts as stale (three 60 s poll cycles)."""
@@ -419,9 +419,11 @@ def job_resumes_from_checkpoint(job: Job) -> bool:
     hold the only copy of the imported results.
     """
 
-    resumes = (
-        job.workflow_stage in {WorkflowStage.PRISTINE_RELAXATION, WorkflowStage.MUON_RELAXATION}
-        or job.calc_type == QUANTUM_PHONON_CALC_TYPE
+    spec = calc_type_spec(job.calc_type)
+    resumes = stage_spec(job.workflow_stage).resumes_from_checkpoint or (
+        spec is not None
+        and spec.resumes_from_checkpoint
+        and not stage_spec(spec.workflow_stage).resumes_from_checkpoint
     )
     return resumes and not job_is_imported(job)
 

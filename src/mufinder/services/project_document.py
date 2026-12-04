@@ -26,6 +26,12 @@ from mufinder.domain.models import (
     Result,
     Structure,
 )
+from mufinder.domain.workflows import (
+    DEFINITION_JOB_MAPPINGS as DEFINITION_JOB_MAPPINGS,
+    ENCODED_ROW_KEY_STAGES,
+    LABELLED_ROW_STAGES,
+    ROW_JOB_MAPPING_KEYS,
+)
 from mufinder.persistence.codec import to_jsonable
 from mufinder.persistence.json_store import ProjectStore
 
@@ -172,19 +178,7 @@ def job_for_mapping_key(
     return job
 
 
-#: Workflows whose definitions bind jobs to named rows through ``job_ids_by_label``.
-#: Quantum Corrections and Hyperfine Coupling key their rows by the relaxed site's id
-#: (and, for a second charge state, ``"{site id}:{prefix}"``), so their rows are named
-#: by the site.
-_LABELLED_ROW_STAGES = frozenset(
-    {
-        WorkflowStage.PRISTINE_RELAXATION,
-        WorkflowStage.UEP,
-        WorkflowStage.MUON_RELAXATION,
-        WorkflowStage.HYPERFINE_COUPLING,
-        WorkflowStage.QUANTUM_CORRECTIONS,
-    }
-)
+_LABELLED_ROW_STAGES = LABELLED_ROW_STAGES
 
 
 def job_row_label(document: ProjectDocument, job: Job) -> str | None:
@@ -233,14 +227,7 @@ def stage_row_labels(document: ProjectDocument, stage: WorkflowStage) -> dict[st
     return labels
 
 
-#: The stages whose row keys encode a charge state or a site rather than a typed label.
-_ENCODED_ROW_KEY_STAGES = frozenset(
-    {
-        WorkflowStage.MUON_RELAXATION,
-        WorkflowStage.HYPERFINE_COUPLING,
-        WorkflowStage.QUANTUM_CORRECTIONS,
-    }
-)
+_ENCODED_ROW_KEY_STAGES = ENCODED_ROW_KEY_STAGES
 
 
 def job_row_key(document: ProjectDocument, job: Job) -> str | None:
@@ -267,17 +254,6 @@ def definition_row_jobs(definition: CalculationDefinition) -> list[tuple[str, st
     ]
 
 
-#: Every job-mapping parameter a definition binds jobs through: the row mappings
-#: and the convergence sweeps' cutoff and grid mappings.
-DEFINITION_JOB_MAPPINGS = (
-    "job_ids_by_cutoff",
-    "job_ids_by_grid",
-    "job_ids_by_label",
-    "singlepoint_job_ids_by_label",
-    "phonon_job_ids_by_label",
-)
-
-
 def definition_job_ids(definition: CalculationDefinition) -> set[str]:
     """Return the text of every job id ``definition``'s job mappings bind."""
 
@@ -289,10 +265,7 @@ def definition_job_ids(definition: CalculationDefinition) -> set[str]:
     }
 
 
-#: The mappings that bind a definition's rows to jobs: Quantum Corrections keeps
-#: its phonon jobs in ``phonon_job_ids_by_label`` and may mirror them in
-#: ``job_ids_by_label``.
-_ROW_JOB_MAPPINGS = ("phonon_job_ids_by_label", "job_ids_by_label")
+_ROW_JOB_MAPPINGS = ROW_JOB_MAPPING_KEYS
 
 
 _CHARGE_STATE_PREFIXES = frozenset(MUON_RELAXATION_JOB_PREFIXES.values())

@@ -936,6 +936,12 @@ The harness tests currently verify:
 - Lower package layers do not import higher package layers
   (``FORBIDDEN_LAYER_IMPORTS``), and no layer package outside ``mufinder.app``
   imports ``PySide6.QtWidgets`` or ``PySide6.QtGui``.
+- Every :class:`~mufinder.domain.enums.WorkflowStage` has a
+  :class:`~mufinder.domain.workflows.StageSpec` in ``mufinder.domain.workflows``,
+  and every ``calc_type`` declared on a ``WorkflowJobController`` subclass
+  (``calc_types``, ``planned_calc_type``, ``job_calc_type``,
+  ``definition_calc_type``) is registered in ``mufinder.domain.workflows`` under
+  its stage.
 - The ``_on_submit_*`` / ``_materialize_*`` handlers on ``MainWindow`` match
   the pinned set exactly; the set may only shrink (see
   :doc:`/architecture`, Workflow controllers).

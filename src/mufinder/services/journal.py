@@ -24,6 +24,7 @@ from mufinder.domain.models import (
 )
 from mufinder.domain.routes import comparison_route, magnetic_field_workspace_route
 from mufinder.domain.text import execution_target_text, folder_phrase, plural
+from mufinder.domain.workflows import CONFIGURE_ACTIONS, STAGE_SPECS
 from mufinder.services.failure_diagnosis import FAILURE_REASON_SUMMARIES
 from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
 from mufinder.services.magnetic_field_settings import phase_sampling_label
@@ -128,17 +129,7 @@ class JournalDocument:
 
 
 _WORKFLOW_LABELS: dict[WorkflowStage, str] = {
-    WorkflowStage.CONVERGENCE_CUTOFF: "Cutoff Convergence",
-    WorkflowStage.CONVERGENCE_KPOINT: "K-Point Convergence",
-    WorkflowStage.PRISTINE_RELAXATION: "Pristine Relaxation",
-    WorkflowStage.UEP: "UEP",
-    WorkflowStage.MUON_GENERATION: "Muon Sites",
-    WorkflowStage.MUON_RELAXATION: "Muon Relaxations",
-    WorkflowStage.SITE_ANALYSIS: "Site Analysis",
-    WorkflowStage.HYPERFINE_COUPLING: "Hyperfine Coupling",
-    WorkflowStage.MAGNETIC_FIELD: "Magnetic Fields",
-    WorkflowStage.QUANTUM_CORRECTIONS: "Quantum Corrections",
-    WorkflowStage.ENERGY_BARRIERS: "Energy Barriers",
+    stage: spec.journal_label for stage, spec in STAGE_SPECS.items()
 }
 
 
@@ -151,28 +142,14 @@ _STAMP_LABELS = {
 
 #: The navigator route of each workflow's page.
 _WORKFLOW_ROUTES: dict[WorkflowStage, str] = {
-    WorkflowStage.CONVERGENCE_CUTOFF: "convergence_cutoff",
-    WorkflowStage.CONVERGENCE_KPOINT: "convergence_kpoint",
-    WorkflowStage.PRISTINE_RELAXATION: "pristine_relaxation",
-    WorkflowStage.UEP: "uep",
-    WorkflowStage.MUON_GENERATION: "muon_candidates",
-    WorkflowStage.MUON_RELAXATION: "muon_relaxations",
-    WorkflowStage.SITE_ANALYSIS: "muon_analysis",
-    WorkflowStage.HYPERFINE_COUPLING: "hyperfine_coupling",
-    WorkflowStage.MAGNETIC_FIELD: "magnetic_fields",
-    WorkflowStage.QUANTUM_CORRECTIONS: "quantum_corrections",
-    WorkflowStage.ENERGY_BARRIERS: "energy_barriers",
+    stage: spec.route_key for stage, spec in STAGE_SPECS.items()
 }
 
 #: How a job of each workflow is named before its row label (``pristine
 #: relaxation relax_1``). A muon relaxation is named by its charge state when
 #: the record has one (``muonium relaxation Random Site 1``).
 _JOB_NOUNS: dict[WorkflowStage, str] = {
-    WorkflowStage.PRISTINE_RELAXATION: "pristine relaxation",
-    WorkflowStage.UEP: "UEP calculation",
-    WorkflowStage.MUON_RELAXATION: "muon relaxation",
-    WorkflowStage.HYPERFINE_COUPLING: "hyperfine calculation for",
-    WorkflowStage.QUANTUM_CORRECTIONS: "phonon calculation for",
+    stage: spec.job_noun for stage, spec in STAGE_SPECS.items() if spec.job_noun is not None
 }
 
 
@@ -1988,18 +1965,7 @@ def _relaxation_import_detail_lines(record: ProvenanceRecord) -> tuple[str, ...]
     return tuple(lines)
 
 
-_CONFIGURE_ACTIONS = frozenset(
-    {
-        "configure_convergence_cutoff",
-        "configure_convergence_kpoint",
-        "configure_pristine_relaxation",
-        "configure_uep",
-        "configure_muon_relaxation",
-        "configure_hyperfine_coupling",
-        "configure_quantum_corrections",
-        "configure_energy_barriers",
-    }
-)
+_CONFIGURE_ACTIONS = CONFIGURE_ACTIONS
 
 #: What each kind of record adds to its expanded card, beyond the exact time.
 _DETAIL_BUILDERS: dict[str, Callable[[ProvenanceRecord], tuple[str, ...]]] = {
