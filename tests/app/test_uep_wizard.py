@@ -4368,3 +4368,34 @@ def test_the_potential_tabs_legend_follows_a_regrouping(qapp, monkeypatch) -> No
     assert any("Site 1" in text for text in legend)
     assert not any("Site 2" in text for text in legend)
     dialog.close()
+
+
+def test_queued_batch_search_callbacks_are_noops_after_shutdown(qapp, monkeypatch) -> None:
+    dialog = _si2_dialog()
+    warnings: list[tuple[str, str]] = []
+    search_events: list[object] = []
+    state_events: list[dict] = []
+    monkeypatch.setattr(
+        "mufinder.app.uep_wizard.QMessageBox.warning",
+        lambda _parent, title, text, *_a: warnings.append((title, text)),
+    )
+    dialog.search_changed.connect(search_events.append)
+    dialog.state_changed.connect(state_events.append)
+
+    dialog._shut_down()
+    search_events.clear()
+    state_events.clear()
+    progress_before = dialog._batch_progress.format()
+
+    dialog._on_batch_search_prepared(4, "Prepared after shutdown")
+    dialog._on_batch_progress_changed(2, 4)
+    dialog._on_batch_search_ready([], None, "Ready after shutdown")
+    dialog._on_batch_search_ready("unexpected", None, "Bad result after shutdown")
+    dialog._on_batch_search_failed("Worker failed after shutdown")
+    dialog._on_batch_search_thread_finished()
+
+    assert warnings == []
+    assert search_events == []
+    assert state_events == []
+    assert dialog._batch_progress.format() == progress_before
+    dialog.close()

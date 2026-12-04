@@ -589,3 +589,126 @@ def test_every_workflow_table_resolves_job_files_through_its_controller(main_win
     ]
     for view, controller in pairs:
         assert view.job_files_menu._source == controller.job_files_exports
+
+
+def _seed_downstream_views_project(window, tmp_path: Path, name: str):
+    """Open a project with Hyperfine, Quantum (with phonon result), and Energy Barriers rows."""
+    import mufinder.app.workflow_controllers.quantum_corrections as quantum_controller_module
+    from mufinder.domain.enums import JobStatus
+    from mufinder.domain.models import CalculationRun, Result
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
+    from PySide6.QtWidgets import QDialog
+
+    from tests.support.main_window import stage_quantum_row
+
+    class _ShownDialog(QDialog):
+        def __init__(self, *, parent=None, **_kwargs) -> None:
+            super().__init__(parent)
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / f"{name}.mufinder", name)
+    window._document = doc
+    _definition, candidate, _singlepoint = stage_quantum_row(window, service, doc)
+    (phonon,) = window._quantum_corrections_controller.materialize([candidate.key])
+    phonon_dir = window._job_output_directory(phonon)
+    assert phonon_dir is not None
+    phonon_file = phonon_dir / f"{phonon_dir.name}.phonon"
+    phonon_file.write_text("phonon", encoding="utf-8")
+    phonon.status = JobStatus.COMPLETED
+    run = CalculationRun(job_id=phonon.id, status=JobStatus.COMPLETED)
+    doc.runs[run.id] = run
+    result = Result(
+        calculation_run_id=run.id,
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={"muon_zpe_eV": 0.25, "phonon_file": str(phonon_file)},
+    )
+    run.result_id = result.id
+    doc.results[result.id] = result
+    window._hyperfine_coupling_controller.set_show_every_site(True)
+    window._quantum_corrections_controller.set_show_every_site(True)
+    window._energy_barriers_controller.set_show_every_site(True)
+    service.save_project(doc)
+
+    window._refresh_ui_after_project_change()
+    select_route(window, "hyperfine_coupling")
+    select_route(window, "quantum_corrections")
+    select_route(window, "energy_barriers")
+    return service, doc, result, _ShownDialog, quantum_controller_module
+
+
+def test_clearing_document_clears_downstream_views_and_closes_quantum_analysis_dialog(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    _service, _doc, result, shown_dialog, quantum_module = _seed_downstream_views_project(
+        window, tmp_path, "clear_downstream"
+    )
+    monkeypatch.setattr(quantum_module, "QuantumPhononAnalysisDialog", shown_dialog)
+    window._quantum_corrections_controller.open_analysis(str(result.id))
+    dialog = window._quantum_corrections_controller.analysis_dialog(result.id)
+    assert dialog is not None and dialog.isVisible()
+    assert len(window._hyperfine_coupling_view._source_rows) == 1
+    assert len(window._quantum_corrections_view._source_rows) == 1
+    assert window._energy_barriers_view is not None
+    assert len(window._energy_barriers_view._endpoint_rows) == 1
+
+    window._document = None
+    window._refresh_jobs_table()
+
+    assert window._hyperfine_coupling_view._source_rows == []
+    assert window._quantum_corrections_view._source_rows == []
+    assert window._energy_barriers_view._endpoint_rows == []
+    assert window._energy_barriers_view._source_rows == []
+    assert window._quantum_corrections_controller.analysis_dialog(result.id) is None
+    assert not dialog.isVisible()
+    window.close()
+
+
+def test_switching_project_refreshes_downstream_views_and_closes_analysis_dialogs(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    window = main_window
+    service, _doc_a, result_a, shown_dialog, quantum_module = _seed_downstream_views_project(
+        window, tmp_path, "project_a"
+    )
+    monkeypatch.setattr(quantum_module, "QuantumPhononAnalysisDialog", shown_dialog)
+    window._quantum_corrections_controller.open_analysis(str(result_a.id))
+    quantum_dialog = window._quantum_corrections_controller.analysis_dialog(result_a.id)
+    assert quantum_dialog is not None and quantum_dialog.isVisible()
+
+    # Also track a live UEP analysis dialog whose closeEvent emits state_changed.
+    class _FakeUepDialog(QDialog):
+        def flush_pending_state(self) -> None:
+            pass
+
+        def closeEvent(self, event) -> None:
+            window._uep_controller.analysis_state_changed(
+                result_a.id, {"leaked_from_project_a": True}
+            )
+            super().closeEvent(event)
+
+    uep_dialog = _FakeUepDialog(window)
+    uep_dialog.show()
+    window._uep_controller._analysis_dialogs[result_a.id] = uep_dialog
+    assert uep_dialog.isVisible()
+
+    doc_b = service.create_project(tmp_path / "project_b.mufinder", "ProjectB")
+    service.save_project(doc_b)
+
+    assert window.open_project(doc_b.project_root) is True
+
+    # All three downstream views refreshed immediately without needing to revisit their routes.
+    assert window._hyperfine_coupling_view._source_rows == []
+    assert window._quantum_corrections_view._source_rows == []
+    assert window._energy_barriers_view is not None
+    assert window._energy_barriers_view._endpoint_rows == []
+    assert window._energy_barriers_view._source_rows == []
+    # Both open analysis dialogs from Project A were closed, and Project B's ui_state is clean.
+    assert window._quantum_corrections_controller.analysis_dialog(result_a.id) is None
+    assert not quantum_dialog.isVisible()
+    assert not uep_dialog.isVisible()
+    assert window._uep_controller._analysis_dialogs == {}
+    assert "uep_analysis_states" not in window._document.ui_state
+    window.close()

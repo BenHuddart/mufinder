@@ -150,6 +150,7 @@ from mufinder.app.workflow_controllers.base import (
     ControllerResult,
     PlannedJob,
     WorkflowControllerContext,
+    close_tracked_dialogs,
     confirm_active_host,
     dedupe_jobs,
     locked_configuration_reason,
@@ -953,6 +954,20 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
+
+    def close_analysis_dialogs(self) -> None:
+        """Close every phonon analysis window, those tracked and those parented to the window."""
+
+        try:
+            parent = self._view.window()
+        except RuntimeError:
+            parent = None
+        close_tracked_dialogs(
+            self._analysis_dialogs,
+            parent,
+            QuantumPhononAnalysisDialog,
+            delete_later=True,
+        )
 
     # --- submission contract ---
     #

@@ -2499,7 +2499,7 @@ Controller summary
        the directory they share. It also owns the Configure dialog
        (``configure_sources``, with its lock explanation from
        ``configure_request``), the site rename and the analysis window
-       (``open_analysis``). ``refresh_view`` builds one row per site from
+       (``open_analysis``, ``close_analysis_dialogs``). ``refresh_view`` builds one row per site from
        ``services.zpe_ranking``, whose stale-ZPE rule reads the run ``materialize``
        records in ``phonon_source_run_ids_by_label`` (a job
        without a record is settled by its timestamps where they prove it). A completed result
@@ -2520,8 +2520,8 @@ Controller summary
        sign-corrected tensor, contact field and pseudo spin density, and the
        contact-shell inputs from the source relaxation's Mulliken spins
        (:mod:`mufinder.services.hyperfine_results`, which also owns the
-       hand-off to the Magnetic Fields forms). It subclasses
-       ``CompletedRowEditsController``, which also owns its Configure dialog
+       hand-off to the Magnetic Fields forms). It also owns the site rename
+       (``rename_source``) and subclasses ``CompletedRowEditsController``, which also owns its Configure dialog
        (``configure_sources``); it names the row's magres job, the parameters
        the workflow sets itself and the hyperfine result the question and
        notice speak of. A coupling the hand-off already wrote into a Magnetic

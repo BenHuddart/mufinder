@@ -133,11 +133,15 @@ class HyperfineCouplingDeps:
     """The window-side handles the hyperfine controller needs.
 
     The host-mismatch handlers ask whether to switch the active host (shared
-    with every host-guarded workflow).
+    with every host-guarded workflow). ``refresh_site_label_views`` refreshes
+    the other pages that list a renamed site, and ``shutting_down`` stops a
+    rename saving during teardown.
     """
 
     handle_structure_host_mismatch: Callable[[object], bool]
     handle_site_host_mismatch: Callable[[object], bool]
+    refresh_site_label_views: Callable[[], None]
+    shutting_down: Callable[[], bool]
 
 
 class HyperfineCouplingController(CompletedRowEditsController):
@@ -411,8 +415,15 @@ class HyperfineCouplingController(CompletedRowEditsController):
         )
 
     def rename_source(self, key: str, label: str) -> bool:
-        """Rename a source's muon site from its editable label cell; return whether it changed."""
+        """Rename a source's muon site from its editable label cell.
 
+        Returns whether the label changed. A blank or unchanged label restores
+        the cell; an unknown key does nothing. A new label also reaches the other
+        pages that list the site, and is saved.
+        """
+
+        if self._deps.shutting_down():
+            return False
         candidate = self.candidate_by_key(key)
         if candidate is None:
             return False
@@ -426,6 +437,10 @@ class HyperfineCouplingController(CompletedRowEditsController):
             return False
         candidate.site.label = normalized
         self.refresh_view()
+        self._deps.refresh_site_label_views()
+        self._context.persist_ui_state(
+            failure_message="Hyperfine Coupling site label was updated, but autosave failed."
+        )
         return True
 
     def hyperfine_result(self, result_id: str) -> Result | None:

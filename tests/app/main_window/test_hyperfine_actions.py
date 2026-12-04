@@ -474,3 +474,56 @@ def test_running_an_unchanged_completed_row_says_how_to_run_it_again(
     assert submitted == []
     assert result.id in doc.results
     window.close()
+
+
+def test_hyperfine_site_rename_refreshes_all_site_pages_and_persists(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.services.project_service import ProjectService
+
+    from tests.support.main_window import open_project_with_host, select_route, stage_quantum_row
+
+    window = main_window
+    service, doc, _host = open_project_with_host(window, tmp_path)
+    _definition, candidate, _singlepoint = stage_quantum_row(window, service, doc)
+    window._hyperfine_coupling_controller.set_show_every_site(True)
+    window._quantum_corrections_controller.set_show_every_site(True)
+    window._energy_barriers_controller.set_show_every_site(True)
+    window._refresh_ui_after_project_change()
+    select_route(window, "energy_barriers")
+    select_route(window, "hyperfine_coupling")
+    window._refresh_quantum_corrections_view()
+
+    summary_refreshes: list[bool] = []
+    real_refresh_summary = window._refresh_muon_sites_summary
+    monkeypatch.setattr(
+        window,
+        "_refresh_muon_sites_summary",
+        lambda: (summary_refreshes.append(True), real_refresh_summary()),
+    )
+    magnetic_refreshes: list[bool] = []
+    real_refresh_magnetic = window._refresh_magnetic_field_view
+    monkeypatch.setattr(
+        window,
+        "_refresh_magnetic_field_view",
+        lambda: (magnetic_refreshes.append(True), real_refresh_magnetic()),
+    )
+
+    window._hyperfine_coupling_view.source_label_renamed.emit(candidate.key, "mu_renamed")
+
+    assert doc.sites[candidate.site.id].label == "mu_renamed"
+    assert _source_row(window, candidate.key).label == "mu_renamed"
+    assert [row.label for row in window._quantum_corrections_view._source_rows] == ["mu_renamed"]
+    assert window._energy_barriers_view is not None
+    assert any("mu_renamed" in row.label for row in window._energy_barriers_view._endpoint_rows)
+    assert summary_refreshes == [True]
+    assert magnetic_refreshes == [True]
+    reloaded = ProjectService().load_project(doc.project_root)
+    assert reloaded.sites[candidate.site.id].label == "mu_renamed"
+
+    # During shutdown, a rename signal does nothing and does not overwrite disk.
+    window._shutting_down = True
+    window._hyperfine_coupling_view.source_label_renamed.emit(candidate.key, "ignored_label")
+    assert doc.sites[candidate.site.id].label == "mu_renamed"
+    window._shutting_down = False
+    window.close()

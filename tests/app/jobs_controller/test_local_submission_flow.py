@@ -617,3 +617,51 @@ def test_main_window_local_submission_remembers_cores_per_project(
 
     assert dialog_kwargs[1]["initial_cores"] == 6
     window.close()
+
+
+def test_main_window_submit_jobs_locally_refreshes_energy_barriers_view(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.energy_barriers import seed_energy_barriers_document
+    from tests.support.main_window import select_route
+
+    window = main_window
+    service = ProjectService()
+    doc, _definition, _source, _output_root = seed_energy_barriers_document(service, tmp_path)
+    service.save_project(doc)
+    assert window.open_project(doc.project_root)
+    doc = window._document
+    select_route(window, "energy_barriers")
+    (job,) = window._energy_barriers_controller.materialize(["source-key"])
+    window._refresh_energy_barriers_view()
+
+    view = window._energy_barriers_view
+    assert view is not None
+    assert [row.status for row in view._source_rows] == ["ready"]
+
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "load_castep_setup",
+        lambda _settings: CastepSetup(executable_path="/usr/bin/castep", mpirun_path=""),
+    )
+
+    class _FakeDialog:
+        DialogCode = SimpleNamespace(Accepted=1)
+
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 1
+
+        def config(self):
+            return SimpleNamespace(num_cores=1, parallel=False, max_concurrent=1)
+
+    monkeypatch.setattr(jobs_controller_module, "LocalSubmissionDialog", _FakeDialog)
+    monkeypatch.setattr(window._local_runner, "submit", lambda **kwargs: None)
+
+    window._jobs.submit_jobs_locally([job])
+
+    assert job_status_word(job) == "submitting"
+    assert [row.status for row in view._source_rows] == ["submitting"]
+    window.close()

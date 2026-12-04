@@ -115,3 +115,73 @@ def test_host_mismatch_prompt_defaults_to_cancel(
     (prompt,) = answered_choices
     assert prompt["choices"] == [("switch", "Switch host"), ("cancel", "Cancel")]
     assert (prompt["default"], prompt["escape"]) == ("cancel", "cancel")
+
+
+@pytest.mark.parametrize("mismatch_kind", ["site", "structure"])
+def test_host_mismatch_switch_refreshes_muon_sites_summary_and_saves_project(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch_kind: str
+) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.muon_sites_summary import MUON_SITES_SUMMARY_SNAPSHOTS_KEY
+
+    from tests.support.main_window import fake_local_submission, stage_quantum_row
+
+    window = main_window
+    service, document, host = open_project_with_host(window, tmp_path)
+    other = host_structure()
+    other.label = "Other host"
+    service.add_structure(document, other)
+    _definition, candidate, _singlepoint = stage_quantum_row(window, service, document)
+    window._hyperfine_coupling_controller.set_show_every_site(True)
+    window._hyperfine_coupling_controller.ensure_definition([candidate.key])
+    if mismatch_kind == "structure":
+        candidate.structure.parent_structure_id = other.id
+    else:
+        candidate.structure.parent_structure_id = host.id
+        candidate.site.source_structure_id = other.id
+    document.ui_state[MUON_SITES_SUMMARY_SNAPSHOTS_KEY] = {
+        POSITIVE_MUON_CHARGE_STATE: {
+            "host_structure_id": str(host.id),
+            "workspace_id": "ws-1",
+            "workspace_title": "Positive muon analysis",
+            "sites": [
+                {
+                    "cluster_index": 1,
+                    "label": "Site 1",
+                    "fractional_position": [0.25, 0.25, 0.25],
+                }
+            ],
+        }
+    }
+    service.save_project(document)
+    window._refresh_muon_sites_summary()
+    window._refresh_hyperfine_coupling_view()
+    panel = window._muon_sites_summary_view._panels[POSITIVE_MUON_CHARGE_STATE]
+    assert panel._table.rowCount() == 1
+
+    prompts: list[tuple[str, str]] = []
+
+    def _switch(_parent, title, text, *_args, **_kwargs) -> str:
+        prompts.append((title, text))
+        return "switch"
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _switch)
+    # Cancel the submission dialog after the host switch so persistence comes only from the switch.
+    submitted = fake_local_submission(window, monkeypatch, accept=False)
+
+    window._hyperfine_coupling_view.submit_local_requested.emit([candidate.key])
+
+    assert submitted == []
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Host structure mismatch"
+    if mismatch_kind == "structure":
+        assert "derived from a different host" in prompts[0][1]
+    else:
+        assert "generated for a different host structure" in prompts[0][1]
+    assert document.project.host_structure_id == other.id
+    # Switching hosts drops the pinned summary keyed to the old host.
+    assert panel._table.rowCount() == 0
+    # And the active host switch is persisted to disk.
+    reloaded = ProjectService().load_project(document.project_root)
+    assert reloaded.project.host_structure_id == other.id
+    window.close()

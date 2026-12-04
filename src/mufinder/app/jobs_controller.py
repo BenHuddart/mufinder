@@ -958,6 +958,7 @@ class JobsController(QObject):
         self._deps.kpoint_convergence_controller().refresh_view()
         self._deps.refresh_hyperfine_coupling_view()
         self._deps.refresh_quantum_corrections_view()
+        self._deps.refresh_energy_barriers_view()
         if outcome.journal_changed:
             self._deps.refresh_journal_view()
 

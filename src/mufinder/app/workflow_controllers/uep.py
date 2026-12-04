@@ -39,7 +39,7 @@ from pathlib import Path
 from uuid import UUID
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
+from PySide6.QtWidgets import QMessageBox, QWidget
 
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import JobStatus, WorkflowStage
@@ -83,6 +83,7 @@ from mufinder.app.workflow_config_codecs import (
 from mufinder.app.workflow_controllers.base import (
     ControllerResult,
     WorkflowControllerContext,
+    close_tracked_dialogs,
 )
 from mufinder.app.workflow_controllers.labelled_rows import LabelledRowController
 from mufinder.app.workflow_parameters import structure_species_options
@@ -774,27 +775,12 @@ class UepController(LabelledRowController):
     def close_analysis_dialogs(self) -> None:
         """Close every analysis window, those tracked and those parented to the window."""
 
-        dialogs: list[QDialog] = []
-        seen: set[int] = set()
-        for dialog in tuple(self._analysis_dialogs.values()):
-            dialog_id = id(dialog)
-            if dialog_id in seen:
-                continue
-            seen.add(dialog_id)
-            dialogs.append(dialog)
-        for dialog in self._deps.dialog_parent().findChildren(UepAnalysisDialog):
-            dialog_id = id(dialog)
-            if dialog_id in seen:
-                continue
-            seen.add(dialog_id)
-            dialogs.append(dialog)
-
-        for dialog in dialogs:
-            try:
-                dialog.close()
-            except RuntimeError:
-                continue
-        self._analysis_dialogs.clear()
+        close_tracked_dialogs(
+            self._analysis_dialogs,
+            self._deps.dialog_parent(),
+            UepAnalysisDialog,
+            delete_later=False,
+        )
 
     def close_analysis_dialogs_for(self, job_ids: Collection[UUID]) -> None:
         """Close the analysis windows of ``job_ids``, those this controller opened."""

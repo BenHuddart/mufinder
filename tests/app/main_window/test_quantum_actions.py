@@ -701,3 +701,86 @@ def test_a_failed_rerun_of_an_edited_row_leaves_a_failed_row_without_a_result(
     request = window._quantum_corrections_controller.configure_request([candidate.key])
     assert request is not None and request.read_only is False
     window.close()
+
+
+def test_quantum_site_rename_refreshes_all_site_pages_including_summary_and_magnetic_fields(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.main_window import open_project_with_host, select_route
+
+    window = main_window
+    service, doc, _host = open_project_with_host(window, tmp_path)
+    _definition, candidate, _singlepoint = stage_quantum_row(window, service, doc)
+    window._hyperfine_coupling_controller.set_show_every_site(True)
+    window._quantum_corrections_controller.set_show_every_site(True)
+    window._energy_barriers_controller.set_show_every_site(True)
+    window._refresh_ui_after_project_change()
+    select_route(window, "energy_barriers")
+    select_route(window, "quantum_corrections")
+    window._refresh_hyperfine_coupling_view()
+
+    summary_refreshes: list[bool] = []
+    real_refresh_summary = window._refresh_muon_sites_summary
+    monkeypatch.setattr(
+        window,
+        "_refresh_muon_sites_summary",
+        lambda: (summary_refreshes.append(True), real_refresh_summary()),
+    )
+    magnetic_refreshes: list[bool] = []
+    real_refresh_magnetic = window._refresh_magnetic_field_view
+    monkeypatch.setattr(
+        window,
+        "_refresh_magnetic_field_view",
+        lambda: (magnetic_refreshes.append(True), real_refresh_magnetic()),
+    )
+
+    window._quantum_corrections_view.source_label_renamed.emit(candidate.key, "mu_quantum")
+
+    assert doc.sites[candidate.site.id].label == "mu_quantum"
+    assert [row.label for row in window._hyperfine_coupling_view._source_rows] == ["mu_quantum"]
+    assert window._energy_barriers_view is not None
+    assert any("mu_quantum" in row.label for row in window._energy_barriers_view._endpoint_rows)
+    assert summary_refreshes == [True]
+    assert magnetic_refreshes == [True]
+    reloaded = ProjectService().load_project(doc.project_root)
+    assert reloaded.sites[candidate.site.id].label == "mu_quantum"
+    window.close()
+
+
+def test_closing_main_window_closes_open_quantum_phonon_analysis_dialog(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shiboken6
+
+    from mufinder.app import workflow_table_utils
+
+    closed_events: list[bool] = []
+
+    class _TrackedDialog(_ShownDialog):
+        def closeEvent(self, event) -> None:
+            closed_events.append(True)
+            super().closeEvent(event)
+
+    window = shown_main_window
+    _doc, _candidate, _phonon, result, _directory = _completed_phonon_run(window, tmp_path)
+    controller = window._quantum_corrections_controller
+    monkeypatch.setattr(quantum_controller_module, "QuantumPhononAnalysisDialog", _TrackedDialog)
+    controller.open_analysis(str(result.id))
+    dialog = controller.analysis_dialog(result.id)
+    assert dialog is not None and dialog.isVisible()
+
+    # Cancelling close (with unsaved state) leaves the analysis window open.
+    _doc.ui_state["dirty_marker"] = True
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "cancel")
+    window.show()
+    assert window.close() is False
+    assert controller.analysis_dialog(result.id) is dialog
+    assert closed_events == []
+    assert shiboken6.isValid(dialog) and dialog.isVisible()
+
+    # Accepting close closes the analysis window (and remains safe if deleteLater already ran).
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "discard")
+    assert window.close() is True
+    assert controller.analysis_dialog(result.id) is None
+    assert closed_events == [True]
+    assert not shiboken6.isValid(dialog) or not dialog.isVisible()
