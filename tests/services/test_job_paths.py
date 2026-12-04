@@ -27,7 +27,7 @@ from mufinder.services.job_paths import (
 )
 from mufinder.services.project_service import ProjectDocument
 from mufinder.workflow.naming import job_name
-from tests.support.jobs import make_job
+from tests.support.jobs import empty_project_document, make_job
 
 
 def _no_quantum_seed(_definition: CalculationDefinition, key: str) -> str:
@@ -36,9 +36,7 @@ def _no_quantum_seed(_definition: CalculationDefinition, key: str) -> str:
 
 @pytest.fixture
 def document(tmp_path: Path) -> ProjectDocument:
-    root = tmp_path / "project"
-    root.mkdir()
-    return ProjectDocument(project_root=root, project=Project())
+    return empty_project_document(tmp_path)
 
 
 def _add_definition(document: ProjectDocument, **fields) -> CalculationDefinition:
@@ -88,6 +86,44 @@ def test_cutoff_and_label_mappings_resolve_to_label_directories(document: Projec
     )
     assert job_output_directory(document, label_job, quantum_seed_name=_no_quantum_seed) == (
         root / "files" / "relax" / "relax_a"
+    )
+
+
+def test_kpoint_grid_mapping_resolves_before_directory_exists_and_under_custom_output_directory(
+    document: ProjectDocument, tmp_path: Path
+) -> None:
+    relative_job = make_job("kpoint_2x2x2", workflow_stage=WorkflowStage.CONVERGENCE_KPOINT)
+    custom_job = make_job("kpoint_4x4x4", workflow_stage=WorkflowStage.CONVERGENCE_KPOINT)
+    custom_dir = tmp_path / "custom_kpoint_runs"
+    _add_definition(
+        document,
+        workflow_stage=WorkflowStage.CONVERGENCE_KPOINT,
+        parameters={
+            "output_directory": "files/custom_kpoint",
+            "job_ids_by_grid": {"2x2x2": str(relative_job.id)},
+        },
+    )
+    _add_definition(
+        document,
+        workflow_stage=WorkflowStage.CONVERGENCE_KPOINT,
+        parameters={
+            "output_directory": str(custom_dir),
+            "job_ids_by_grid": {"4x4x4": str(custom_job.id)},
+        },
+    )
+
+    relative_target = document.project_root / "files" / "custom_kpoint" / "kpoint_2x2x2"
+    custom_target = custom_dir / "kpoint_4x4x4"
+    assert not relative_target.exists()
+    assert not custom_target.exists()
+
+    assert (
+        job_output_directory(document, relative_job, quantum_seed_name=_no_quantum_seed)
+        == relative_target
+    )
+    assert (
+        job_output_directory(document, custom_job, quantum_seed_name=_no_quantum_seed)
+        == custom_target
     )
 
 

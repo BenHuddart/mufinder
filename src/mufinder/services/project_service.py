@@ -101,7 +101,7 @@ def _job_row_parameters(document: ProjectDocument, job: Job) -> dict[str, str]:
 
     ``row_label`` names the workflow row that owns the job (see
     :func:`~mufinder.services.project_document.job_row_label`); a Quantum
-    Corrections row is named by :func:`_quantum_row_site_name`.
+    Corrections or Hyperfine Coupling row is named by :func:`_quantum_row_site_name`.
     ``charge_state`` is the muon charge state of a muon-relaxation job, set from
     its row's charge state when the job was built. The Journal uses both to
     tell runs apart.
@@ -109,7 +109,10 @@ def _job_row_parameters(document: ProjectDocument, job: Job) -> dict[str, str]:
 
     parameters: dict[str, str] = {}
     row_label = job_row_label(document, job)
-    if row_label and job.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS:
+    if row_label and job.workflow_stage in {
+        WorkflowStage.QUANTUM_CORRECTIONS,
+        WorkflowStage.HYPERFINE_COUPLING,
+    }:
         key = job_row_key(document, job)
         row_label = (_quantum_row_site_name(document, key) if key else None) or row_label
     if row_label:

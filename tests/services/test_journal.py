@@ -671,6 +671,43 @@ def test_a_job_is_described_by_its_workflow_and_row_label() -> None:
     ]
 
 
+def test_single_job_hyperfine_records_use_hyperfine_calculation_noun() -> None:
+    records = [
+        _job_record(
+            "job_completed",
+            WorkflowStage.HYPERFINE_COUPLING,
+            0,
+            job_label="hyperfine_Site_1",
+            row_label="24d · cluster 1",
+            execution_target="local",
+        ),
+        _job_record(
+            "job_reset",
+            WorkflowStage.HYPERFINE_COUPLING,
+            5,
+            job_label="hyperfine_Site_1",
+            row_label="24d · cluster 1",
+            cleaned_output_directory=False,
+        ),
+        _job_record(
+            "job_dismissed",
+            WorkflowStage.HYPERFINE_COUPLING,
+            10,
+            job_label="hyperfine_Site_1_muonium",
+            row_label="Manual Site 1 (muonium)",
+        ),
+    ]
+
+    journal = build_journal("Hyperfine", records)
+    bodies = [entry.body for day in journal.days for entry in day.entries]
+
+    assert bodies == [
+        "Hyperfine calculation for 24d · cluster 1 finished on this computer.",
+        "Reset hyperfine calculation for 24d · cluster 1 back to the ready-to-submit state.",
+        "Dismissed hyperfine calculation for Manual Site 1 (muonium) from the Job Dashboard.",
+    ]
+
+
 def test_old_job_records_without_a_charge_state_or_row_label_read_as_before() -> None:
     records = [
         _job_record(
@@ -1512,6 +1549,87 @@ def test_quantum_and_barrier_details_count_their_sources() -> None:
 
     assert entry_details(entry).lines == ("1 source: Site 1",)
     assert entry.route == "quantum_corrections"
+
+
+def test_hyperfine_configuration_renders_counts_and_attaches_details_to_batches() -> None:
+    timestamp = datetime(2026, 4, 21, 9, 0, tzinfo=UTC)
+    single_config = ProvenanceRecord(
+        timestamp=timestamp,
+        action="configure_hyperfine_coupling",
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        parameters={
+            "configuration": {
+                "sources": [{"key": "a", "label": "Site 1"}],
+                "shared_params": {
+                    "xc_functional": "PBE",
+                    "cut_off_energy": 600,
+                    "kpoint_mp_grid": [2, 2, 2],
+                },
+            }
+        },
+    )
+    plural_config = ProvenanceRecord(
+        timestamp=timestamp + timedelta(minutes=1),
+        action="configure_hyperfine_coupling",
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        parameters={
+            "configuration": {
+                "sources": [
+                    {"key": "a", "label": "Site 1"},
+                    {"key": "b", "label": "Site 2"},
+                ],
+                "shared_params": {
+                    "xc_functional": "PBE",
+                    "cut_off_energy": 700,
+                    "kpoint_mp_grid": [3, 3, 3],
+                },
+            }
+        },
+    )
+    job_id = uuid4()
+    submission = ProvenanceRecord(
+        timestamp=timestamp + timedelta(minutes=2),
+        action="submit_jobs",
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        parameters={
+            "execution_target": "local",
+            "job_count": 1,
+            "jobs": [
+                {
+                    "job_id": str(job_id),
+                    "label": "hyperfine_Site_1",
+                    "row_label": "Site 1",
+                    "num_processes": 4,
+                }
+            ],
+        },
+    )
+
+    journal = build_journal("Hyperfine", [single_config, plural_config, submission])
+    entries = [entry for day in journal.days for entry in day.entries]
+
+    assert [
+        (entry.title, entry.body, entry.workflow_label, entry.route) for entry in entries[:2]
+    ] == [
+        (
+            "Hyperfine Coupling configured",
+            "Prepared hyperfine calculations for 1 relaxed muon site.",
+            "Hyperfine Coupling",
+            "hyperfine_coupling",
+        ),
+        (
+            "Hyperfine Coupling configured",
+            "Prepared hyperfine calculations for 2 relaxed muon sites.",
+            "Hyperfine Coupling",
+            "hyperfine_coupling",
+        ),
+    ]
+    assert entry_details(entries[0]).lines == ("PBE · 600 eV · 2×2×2", "1 source: Site 1")
+    assert entry_details(entries[1]).lines == (
+        "PBE · 700 eV · 3×3×3",
+        "2 sources: Site 1, Site 2",
+    )
+    assert entry_details(entries[2]).lines == ("PBE · 700 eV · 3×3×3",)
 
 
 def test_adopted_default_details_give_thresholds_and_functional() -> None:

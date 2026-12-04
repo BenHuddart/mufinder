@@ -133,9 +133,10 @@ says how the batch stands: ``3 of 10 completed`` while jobs are still running,
 Entries use the names the rest of MuFinder shows. A calculation is named by
 its workflow and its row in that workflow's table (``pristine relaxation
 relax_1``, ``muonium relaxation Random Site 1``, ``phonon calculation for
-24d · cluster 1``); a calculation whose record names no row, such as a
-convergence point, is named by its job name. A phonon calculation names its
-site as described under `Site names`_. Where it ran is ``this
+24d · cluster 1``, ``hyperfine calculation for 24d · cluster 1``); a
+calculation whose record names no row, such as a
+convergence point, is named by its job name. A phonon or hyperfine calculation
+names its site as described under `Site names`_. Where it ran is ``this
 computer`` or the cluster's name, and a generation method is named as the
 ``Generate sites`` method picker names it.
 
@@ -220,14 +221,16 @@ Site names
 An entry names a relaxed muon site as the page it comes from shows it:
 
 - A site pinned to the Muon Sites summary takes its summary name
-  (``24d · cluster 1``) in phonon calculations, zero-point energies and a
-  magnetic field calculated at a pinned cluster. An energy barrier names its
-  ends as Energy Barriers names a hop (``8g · site 1 → 16m · site 2``).
+  (``24d · cluster 1``) in phonon and hyperfine calculations, zero-point
+  energies and a magnetic field calculated at a pinned cluster. An energy
+  barrier names its ends as Energy Barriers names a hop
+  (``8g · site 1 → 16m · site 2``).
 - A site that is not pinned, such as a manual site never grouped, keeps its own
   label (``Manual Site 1``), and a field at a cluster that is not pinned keeps
   the name the Magnetic Fields page lists it by.
-- A phonon calculation of a site relaxed in its second charge state adds that
-  charge state (``Manual Site 1 (muonium)``), so the site's two rows read apart.
+- A phonon or hyperfine calculation of a site relaxed in its second charge
+  state adds that charge state (``Manual Site 1 (muonium)``), so the site's
+  two rows read apart.
 
 A pinned site keeps its summary name in the Journal when a page shows every
 relaxed site. An entry keeps the names it was written with: pinning, re-pinning
@@ -244,7 +247,7 @@ reconstructing what happened during a project, including:
 - workflow configuration for convergence, pristine relaxation, UEP, muon
   relaxations (the number of relaxations in each charge state, for example
   ``Prepared 14 muon relaxations for later submission (7 positive muon,
-  7 muonium).``), Quantum Corrections and Energy Barriers
+  7 muonium).``), Hyperfine Coupling, Quantum Corrections and Energy Barriers
 - adopted project defaults, including the convergence criterion they met
   (for example ``energy within 0.001 eV/atom and max force within 0.05 eV/Å
   of the finest cutoff``), the functional a cutoff or k-point default was

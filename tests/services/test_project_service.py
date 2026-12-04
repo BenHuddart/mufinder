@@ -1225,6 +1225,85 @@ def test_a_phonon_job_record_names_its_site_as_quantum_corrections_shows_it(
     )
 
 
+def test_a_hyperfine_job_record_names_its_site_as_hyperfine_coupling_shows_it(
+    tmp_path: Path,
+) -> None:
+    service, doc, host = _document_with_host(tmp_path)
+    pinned = add_relaxed_muon_site(doc, label="Manual Site 1")
+    never_grouped = add_relaxed_muon_site(doc, label="Manual Site 2", total_energy=-99.0)
+    scratch = add_relaxed_muon_site(
+        doc, label="Manual Site 1", charge_calc_type=MUONIUM_RELAXATION_CALC_TYPE
+    )
+    muonium_relaxation = doc.jobs[relaxation_job_id(doc, scratch)]
+    del doc.sites[scratch.id]
+    bind_muon_relaxation_row(doc, pinned, muonium_relaxation, "muonium")
+    pin_workspace(
+        doc,
+        clustered_workspace(
+            host, [ClusterSpec(1, relaxation_job_id(doc, pinned), wyckoff_label="24d")]
+        ),
+    )
+    ineligible = MuonSite(label="Attached-F Site 1")
+    doc.sites[ineligible.id] = ineligible
+
+    keys = [
+        str(pinned.id),
+        str(never_grouped.id),
+        f"{pinned.id}:muonium",
+        f"{ineligible.id}:muonium",
+    ]
+    hyperfine_jobs = [
+        service.add_job(
+            doc,
+            label=f"hyperfine_{index}",
+            workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+            calc_type="castep_hyperfine",
+        )
+        for index, _key in enumerate(keys)
+    ]
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="castep_hyperfine_set",
+        parameters={
+            "job_ids_by_label": {
+                key: str(job.id) for key, job in zip(keys, hyperfine_jobs, strict=True)
+            }
+        },
+    )
+    doc.calculations[definition.id] = definition
+    for job in hyperfine_jobs:
+        service.submit_job(job)
+
+    service.record_job_submission(doc, jobs=hyperfine_jobs, execution_target="local")
+    submitted = doc.provenance[-1].parameters
+    service.record_job_terminal_event(doc, action="job_failed", job=hyperfine_jobs[0])
+    failed = doc.provenance[-1]
+    service.record_job_reset(doc, job=hyperfine_jobs[2], cleaned_output_directory=False)
+    reset = doc.provenance[-1]
+    service.record_job_dismissed(doc, job=hyperfine_jobs[1])
+    dismissed = doc.provenance[-1]
+
+    names = [
+        "24d · cluster 1",
+        "Manual Site 2",
+        "Manual Site 1 (muonium)",
+        "Attached-F Site 1_muonium",
+    ]
+    assert [job["row_label"] for job in submitted["jobs"]] == names
+    assert failed.parameters["row_label"] == "24d · cluster 1"
+    assert reset.parameters["row_label"] == "Manual Site 1 (muonium)"
+    assert dismissed.parameters["row_label"] == "Manual Site 2"
+    assert [
+        entry.body
+        for day in build_journal("Names", [failed, reset, dismissed]).days
+        for entry in day.entries
+    ] == [
+        "Hyperfine calculation for 24d · cluster 1 failed on this computer.",
+        "Reset hyperfine calculation for Manual Site 1 (muonium) back to the ready-to-submit state.",
+        "Dismissed hyperfine calculation for Manual Site 2 from the Job Dashboard.",
+    ]
+
+
 def test_entries_saved_before_sites_were_named_as_their_pages_show_keep_their_text(
     tmp_path: Path,
 ) -> None:

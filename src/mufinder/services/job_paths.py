@@ -172,7 +172,8 @@ def job_output_directory(
     """Return the directory holding ``job``'s input and output files, or ``None``.
 
     The definitions are searched in project order. A definition claims the job
-    through ``job_ids_by_cutoff`` (``<output>/<label>``), a quantum-corrections
+    through ``job_ids_by_cutoff`` or ``job_ids_by_grid`` (``<output>/<label>``),
+    a quantum-corrections
     job mapping (``<output>/<seed>``, the seed from ``quantum_seed_name``; a
     legacy singlepoint job uses its own seed from
     ``singlepoint_seed_names_by_label`` when the row records one),
@@ -189,13 +190,14 @@ def job_output_directory(
 
     for definition in document.calculations.values():
         params = definition.parameters
-        job_ids_by_cutoff = params.get("job_ids_by_cutoff", {})
-        if isinstance(job_ids_by_cutoff, dict) and str(job.id) in {
-            str(value) for value in job_ids_by_cutoff.values()
-        }:
-            base = definition_output_directory(document, definition)
-            if base is not None:
-                return base / job.label
+        for sweep_mapping_name in ("job_ids_by_cutoff", "job_ids_by_grid"):
+            sweep_job_ids = params.get(sweep_mapping_name, {})
+            if isinstance(sweep_job_ids, dict) and str(job.id) in {
+                str(value) for value in sweep_job_ids.values()
+            }:
+                base = definition_output_directory(document, definition)
+                if base is not None:
+                    return base / job.label
 
         if definition.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS:
             base = definition_output_directory(document, definition)
