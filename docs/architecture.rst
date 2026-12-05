@@ -901,7 +901,15 @@ defined by two of these modules, and a pinned count may only fall.
        and expansion state; ``RowTableWidget``, ``SourceTableWidget``,
        ``SweepConvergenceWidget``, ``JobDashboard``,
        ``RelaxationAnalysisWidget``, ``GeometryProgressDialog`` and
-       ``QuantumPhononAnalysisDialog`` follow this contract. Every
+       ``QuantumPhononAnalysisDialog`` follow this contract. Embedded and
+       modeless Matplotlib plot owners (``ConvergenceOverviewWidget`` /
+       ``_PinnedPlotWidget``, ``PolarisationWidget``,
+       ``EnergyBarriersWidget`` / ``_BandProfilePlot``,
+       ``GeometryProgressDialog`` and ``UepAnalysisDialog``) also handle
+       ``is_theme_change_event`` in ``changeEvent``, tracking the drawn palette
+       so repeated Qt events from one ``apply_theme`` call redraw or restyle
+       each figure, palette-derived stylesheet and overlay once without
+       disrupting popped-out ``PlotFrame`` windows. Every
        plot but the UEP wizard's own, which the harness allow-lists, takes its
        series colours from ``plot_series_colours``: named roles
        for quantities and marker lines (energy, force, stress, threshold,

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -43,6 +43,7 @@ from mufinder.app.theme import (
     categorical_colour,
     controls_scroll_area,
     current_palette,
+    is_theme_change_event,
     plot_series_colours,
     style_hint_text,
     style_inline_group,
@@ -142,8 +143,6 @@ class PolarisationWidget(QWidget):
         self._record_cache: dict[str, tuple[str, PolarisationSimulationRecord]] = {}
         # The stored record id of each listed simulation.
         self._result_ids: dict[str, str] = {}
-        # What the plot shows: the stored record (None for none) and the palette.
-        self._drawn: tuple[str | None, object] | None = None
         # The last settings the form held that were valid, saved while a box is not.
         self._last_valid_settings = PolarisationSettings()
 
@@ -232,7 +231,17 @@ class PolarisationWidget(QWidget):
         self._build_layout(title, subtitle)
         self._show_settings(PolarisationSettings())
         self._draw(None)
-        self._drawn = (None, current_palette())
+        # What the plot shows: the stored record (None for none) and the palette.
+        self._drawn: tuple[str | None, object] | None = (None, current_palette())
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Redraw the polarisation figure when the application theme changes."""
+
+        super().changeEvent(event)
+        if not is_theme_change_event(event) or not hasattr(self, "_drawn"):
+            return
+        if self._drawn is None or self._drawn[1] != current_palette():
+            self._show_selected_simulation()
 
     # --- Public API -------------------------------------------------------------
 
@@ -1034,6 +1043,7 @@ class PolarisationWidget(QWidget):
 
     def _draw(self, record: PolarisationSimulationRecord | None) -> None:
         palette = current_palette()
+        self._figure.set_facecolor(palette.bg_surface)
         self._figure.clear()
         time_axis, spectrum_axis = self._figure.subplots(2, 1)
         for axis in (time_axis, spectrum_axis):
@@ -1050,7 +1060,9 @@ class PolarisationWidget(QWidget):
             ),
         )
         field_axis.set_xlabel(r"$B$ (mT)", color=palette.text_primary)
-        field_axis.tick_params(colors=palette.text_primary)
+        field_axis.tick_params(which="both", colors=palette.text_primary)
+        for spine in field_axis.spines.values():
+            spine.set_color(palette.border)
         if record is None:
             time_axis.text(
                 0.5,

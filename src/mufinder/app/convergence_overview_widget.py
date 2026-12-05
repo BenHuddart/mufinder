@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from html import escape
 import json
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -24,7 +24,9 @@ from mufinder.app.convergence_plot import (
 )
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.theme import (
+    MuFinderPalette,
     current_palette,
+    is_theme_change_event,
     make_empty_state_label,
     reading_scroll_area,
     style_hint_text,
@@ -50,6 +52,8 @@ class _PinnedPlotWidget(QWidget):
         self._placeholder = make_empty_state_label(object_name="overviewPlaceholder", parent=self)
         # What the canvas shows (the snapshot and the theme it was drawn in),
         # so that an unchanged card is not drawn again on every refresh.
+        self._active_snapshot: Mapping[str, object] | None = None
+        self._placeholder_message = ""
         self._drawn_fingerprint: str | None = None
 
         self._figure, self._canvas = create_plot_canvas(
@@ -71,17 +75,46 @@ class _PinnedPlotWidget(QWidget):
         self._canvas_frame.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         layout.addWidget(self._canvas_frame, stretch=1)
 
+        self._drawn_palette: MuFinderPalette = current_palette()
         self.show_placeholder(
             "Open the analysis tool and adopt a result to pin a convergence plot here."
         )
 
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Redraw the active pinned plot or placeholder figure when the theme changes."""
+
+        super().changeEvent(event)
+        if not is_theme_change_event(event) or not hasattr(self, "_drawn_palette"):
+            return
+        palette = current_palette()
+        if palette == self._drawn_palette:
+            return
+        if self._active_snapshot is not None:
+            data = ConvergencePlotData.from_mapping(self._active_snapshot.get("plot_data"))
+            if data is not None:
+                fingerprint = self._snapshot_fingerprint(self._active_snapshot, palette)
+                self._draw_snapshot(
+                    self._active_snapshot, data, palette=palette, fingerprint=fingerprint
+                )
+                return
+            self.show_placeholder(self._placeholder_message)
+            return
+        self._figure.set_facecolor(palette.bg_surface_alt)
+        self._drawn_palette = palette
+        self._canvas.draw_idle()
+
     def show_placeholder(self, message: str) -> None:
+        palette = current_palette()
+        self._placeholder_message = message
+        self._active_snapshot = None
+        self._drawn_fingerprint = None
+        self._drawn_palette = palette
         self._placeholder.setText(message)
         self._placeholder.show()
         self._canvas_frame.show_here()
         self._canvas.hide()
         self._canvas_frame.hide()
-        self._drawn_fingerprint = None
+        self._figure.set_facecolor(palette.bg_surface_alt)
         if self._figure.axes:
             clear_convergence_plot(self._figure)
             self._canvas.draw_idle()
@@ -94,6 +127,7 @@ class _PinnedPlotWidget(QWidget):
     ) -> bool:
         """Draw ``snapshot``'s plot, or show the placeholder; return whether the plot shows."""
 
+        self._placeholder_message = placeholder_message
         if not isinstance(snapshot, Mapping):
             self.show_placeholder(placeholder_message)
             return False
@@ -102,30 +136,51 @@ class _PinnedPlotWidget(QWidget):
             self.show_placeholder(placeholder_message)
             return False
 
-        try:
-            fingerprint: str | None = json.dumps(
-                [current_palette().mode, snapshot], sort_keys=True, default=str
-            )
-        except TypeError:
-            # Keys of mixed types cannot be sorted; draw the card every time.
-            fingerprint = None
-        if fingerprint is None or fingerprint != self._drawn_fingerprint:
-            recommended, recommended_label = self._recommended_point(snapshot.get("default_value"))
-            draw_convergence_plot(
-                self._figure,
-                data,
-                kind=self._sweep_kind,
-                compact=True,
-                recommended=recommended,
-                recommended_label=recommended_label,
-                lattice_vectors=self._lattice_vectors(snapshot.get("lattice_vectors")),
-            )
-            self._canvas.draw_idle()
-            self._drawn_fingerprint = fingerprint
+        palette = current_palette()
+        fingerprint = self._snapshot_fingerprint(snapshot, palette)
+        self._active_snapshot = snapshot
+        if (
+            fingerprint is None
+            or fingerprint != self._drawn_fingerprint
+            or palette != self._drawn_palette
+        ):
+            self._draw_snapshot(snapshot, data, palette=palette, fingerprint=fingerprint)
         self._placeholder.hide()
         self._canvas_frame.show()
         self._canvas.show()
         return True
+
+    @staticmethod
+    def _snapshot_fingerprint(
+        snapshot: Mapping[str, object], palette: MuFinderPalette
+    ) -> str | None:
+        try:
+            return json.dumps([palette.mode, snapshot], sort_keys=True, default=str)
+        except TypeError:
+            # Keys of mixed types cannot be sorted; draw the card every time.
+            return None
+
+    def _draw_snapshot(
+        self,
+        snapshot: Mapping[str, object],
+        data: ConvergencePlotData,
+        *,
+        palette: MuFinderPalette,
+        fingerprint: str | None,
+    ) -> None:
+        recommended, recommended_label = self._recommended_point(snapshot.get("default_value"))
+        draw_convergence_plot(
+            self._figure,
+            data,
+            kind=self._sweep_kind,
+            compact=True,
+            recommended=recommended,
+            recommended_label=recommended_label,
+            lattice_vectors=self._lattice_vectors(snapshot.get("lattice_vectors")),
+        )
+        self._canvas.draw_idle()
+        self._drawn_fingerprint = fingerprint
+        self._drawn_palette = palette
 
     def _recommended_point(self, raw: object) -> tuple[float | None, str | None]:
         """Return the adopted value on the plot axis and, for a grid, its name."""

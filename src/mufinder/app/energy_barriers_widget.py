@@ -44,6 +44,7 @@ from mufinder.app.theme import (
     card_margins,
     current_palette,
     form_spacing,
+    is_theme_change_event,
     page_margins,
     plot_series_colours,
     style_hint_text,
@@ -287,12 +288,8 @@ class _BandProfilePlot(QWidget):
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
         super().changeEvent(event)
         if (
-            event.type()
-            in {
-                QEvent.Type.PaletteChange,
-                QEvent.Type.ApplicationPaletteChange,
-                QEvent.Type.StyleChange,
-            }
+            is_theme_change_event(event)
+            and hasattr(self, "_drawn_palette")
             and current_palette() != self._drawn_palette
         ):
             self._draw_profile()

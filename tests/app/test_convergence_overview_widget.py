@@ -179,10 +179,11 @@ def test_convergence_overview_widget_pinned_kpoint_plot_without_lattice_has_no_s
 
 
 def test_convergence_overview_widget_redraws_a_card_only_when_its_snapshot_changes(
-    qapp, monkeypatch
+    restore_app_theme, monkeypatch
 ) -> None:
     from mufinder.app import convergence_overview_widget as overview_module
 
+    qapp = restore_app_theme
     draws: list[str] = []
     real_draw = overview_module.draw_convergence_plot
 
@@ -207,13 +208,16 @@ def test_convergence_overview_widget_redraws_a_card_only_when_its_snapshot_chang
     widget.set_kpoint_panel(summary_rows=[], snapshot=changed, placeholder_message="unused")
     assert draws == ["kpoint", "kpoint", "kpoint"]
 
-    # So is a theme change.
+    # A theme change redraws the active plot once; setting the same snapshot again is a no-op.
     theme_module.apply_theme(qapp, theme_module.THEME_DARK)
-    try:
-        widget.set_kpoint_panel(summary_rows=[], snapshot=changed, placeholder_message="unused")
-    finally:
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    qapp.processEvents()
     assert len(draws) == 4
+    widget.set_kpoint_panel(summary_rows=[], snapshot=changed, placeholder_message="unused")
+    assert len(draws) == 4
+
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    qapp.processEvents()
+    assert len(draws) == 5
     widget.close()
 
 
@@ -656,3 +660,143 @@ def test_a_card_names_no_sweep_for_an_older_snapshot_or_none(qapp, kind: str) ->
     assert card._plot._placeholder.text() == "Adopt one."
     assert _summary(card) == expected
     widget.close()
+
+
+def test_convergence_overview_pinned_plots_follow_theme_switches(
+    restore_app_theme, monkeypatch
+) -> None:
+    from mufinder.app import convergence_overview_widget as overview_module
+
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    qapp.processEvents()
+
+    widget = ConvergenceOverviewWidget()
+    widget.set_cutoff_panel(
+        summary_rows=_FULL_SUMMARY_ROWS[:1] + _FULL_SUMMARY_ROWS[2:],
+        snapshot=_cutoff_snapshot(with_stress=True),
+        placeholder_message="unused",
+    )
+    widget.set_kpoint_panel(
+        summary_rows=_FULL_SUMMARY_ROWS,
+        snapshot=_kpoint_snapshot(lattice_vectors=_CUBIC_LATTICE),
+        placeholder_message="unused",
+    )
+    widget.show()
+    qapp.processEvents()
+
+    # Pop out the cutoff plot while keeping the k-point plot docked.
+    widget._cutoff_card._plot._canvas_frame.pop_out()
+    qapp.processEvents()
+    assert widget._cutoff_card._plot._canvas_frame.is_popped_out()
+
+    draws: list[str] = []
+    real_draw = overview_module.draw_convergence_plot
+
+    def counting_draw(figure, data, **kwargs):
+        draws.append(kwargs["kind"])
+        return real_draw(figure, data, **kwargs)
+
+    monkeypatch.setattr(overview_module, "draw_convergence_plot", counting_draw)
+
+    try:
+        for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+            draws.clear()
+            theme_module.apply_theme(qapp, mode)
+            qapp.processEvents()
+
+            palette = theme_module.current_palette()
+            series = theme_module.plot_series_colours()
+
+            # Each theme switch redraws each pinned plot once, without breaking pop-out state.
+            assert sorted(draws) == ["cutoff", "kpoint"]
+            assert widget._cutoff_card._plot._canvas_frame.is_popped_out()
+
+            cutoff_fig = widget._cutoff_card._plot._figure
+            cutoff_energy_ax, cutoff_force_ax, cutoff_stress_ax = cutoff_fig.axes
+            assert to_hex(cutoff_fig.get_facecolor()) == palette.bg_surface_alt.lower()
+            assert to_hex(cutoff_energy_ax.get_facecolor()) == palette.bg_surface.lower()
+            assert to_hex(cutoff_force_ax.get_facecolor()) == palette.bg_surface.lower()
+            assert to_hex(cutoff_energy_ax.yaxis.label.get_color()) == palette.text_primary.lower()
+            assert to_hex(cutoff_force_ax.xaxis.label.get_color()) == palette.text_primary.lower()
+            assert to_hex(cutoff_energy_ax.lines[0].get_color()) == series.energy.lower()
+            assert to_hex(cutoff_force_ax.lines[0].get_color()) == series.force.lower()
+            assert to_hex(cutoff_stress_ax.yaxis.label.get_color()) == series.stress.lower()
+
+            kpoint_fig = widget._kpoint_card._plot._figure
+            kpoint_energy_ax, kpoint_force_ax, spacing_ax = kpoint_fig.axes
+            assert to_hex(kpoint_fig.get_facecolor()) == palette.bg_surface_alt.lower()
+            assert to_hex(kpoint_energy_ax.get_facecolor()) == palette.bg_surface.lower()
+            assert to_hex(kpoint_force_ax.get_facecolor()) == palette.bg_surface.lower()
+            assert to_hex(kpoint_energy_ax.yaxis.label.get_color()) == palette.text_primary.lower()
+            assert to_hex(kpoint_force_ax.xaxis.label.get_color()) == palette.text_primary.lower()
+            assert to_hex(spacing_ax.xaxis.label.get_color()) == palette.text_primary.lower()
+            assert to_hex(kpoint_energy_ax.lines[0].get_color()) == series.energy.lower()
+            assert to_hex(kpoint_force_ax.lines[0].get_color()) == series.force.lower()
+    finally:
+        widget._cutoff_card._plot._canvas_frame.show_here()
+        widget.close()
+
+
+def test_convergence_overview_placeholder_figure_follows_theme_switches(restore_app_theme) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    qapp.processEvents()
+
+    widget = ConvergenceOverviewWidget()
+    widget.set_cutoff_panel(
+        summary_rows=[("Project default", "Not set")],
+        snapshot=None,
+        placeholder_message="Adopt a cutoff analysis to pin it here.",
+    )
+    try:
+        for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+            theme_module.apply_theme(qapp, mode)
+            qapp.processEvents()
+            palette = theme_module.current_palette()
+            plot = widget._cutoff_card._plot
+            assert plot._placeholder.isHidden() is False
+            assert plot._figure.axes == []
+            assert to_hex(plot._figure.get_facecolor()) == palette.bg_surface_alt.lower()
+    finally:
+        widget.close()
+
+
+def test_convergence_overview_mixed_key_snapshot_redraws_once_per_theme_switch(
+    restore_app_theme, monkeypatch
+) -> None:
+    from mufinder.app import convergence_overview_widget as overview_module
+
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    qapp.processEvents()
+
+    widget = ConvergenceOverviewWidget()
+    mixed_snapshot: dict[object, object] = {**_cutoff_snapshot(), 1: "mixed-key"}
+    widget.set_cutoff_panel(
+        summary_rows=[("Project default", "600 eV")],
+        snapshot=mixed_snapshot,
+        placeholder_message="unused",
+    )
+
+    draws: list[str] = []
+    real_draw = overview_module.draw_convergence_plot
+
+    def counting_draw(figure, data, **kwargs):
+        draws.append(kwargs["kind"])
+        return real_draw(figure, data, **kwargs)
+
+    monkeypatch.setattr(overview_module, "draw_convergence_plot", counting_draw)
+    try:
+        for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+            draws.clear()
+            theme_module.apply_theme(qapp, mode)
+            qapp.processEvents()
+            palette = theme_module.current_palette()
+            assert draws == ["cutoff"]
+            assert (
+                to_hex(widget._cutoff_card._plot._figure.get_facecolor())
+                == palette.bg_surface_alt.lower()
+            )
+    finally:
+        widget.close()

@@ -889,3 +889,93 @@ def test_tab_after_a_click_on_a_field_result_goes_to_its_weight(page, target) ->
     assert (use.checkState() != before) == (target == "use box")
 
     assert press_key(Qt.Key.Key_Tab) is table.cellWidget(0, 3)
+
+
+def test_polarisation_plot_follows_theme_switches_empty_and_plotted(
+    restore_app_theme, document, monkeypatch
+) -> None:
+    from matplotlib.colors import to_hex
+
+    from mufinder.app import theme as theme_module
+
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    qapp.processEvents()
+
+    widget = PolarisationWidget()
+    widget.set_document(document)
+    find_control(widget, "End Time", QDoubleSpinBox).setValue(4.0)
+    find_control(widget, "Points", QSpinBox).setValue(401)
+    widget.show()
+    qapp.processEvents()
+
+    drawn = _count_draws(widget, monkeypatch)
+
+    def _assert_axis_theme(fig, *, plotted: bool) -> None:
+        palette = theme_module.current_palette()
+        series = theme_module.plot_series_colours()
+        time_ax, spectrum_ax = fig.axes
+        field_ax = spectrum_ax.child_axes[0]
+
+        assert to_hex(fig.get_facecolor()) == palette.bg_surface.lower()
+        assert to_hex(time_ax.get_facecolor()) == palette.bg_surface_alt.lower()
+        assert to_hex(spectrum_ax.get_facecolor()) == palette.bg_surface_alt.lower()
+        assert to_hex(time_ax.xaxis.label.get_color()) == palette.text_primary.lower()
+        assert to_hex(spectrum_ax.xaxis.label.get_color()) == palette.text_primary.lower()
+        assert to_hex(field_ax.xaxis.label.get_color()) == palette.text_primary.lower()
+        assert to_hex(field_ax.spines["top"].get_edgecolor()) == palette.border.lower()
+        assert (
+            to_hex(field_ax.xaxis.get_tick_params(which="major")["color"])
+            == palette.text_primary.lower()
+        )
+        assert (
+            to_hex(field_ax.xaxis.get_tick_params(which="major")["labelcolor"])
+            == palette.text_primary.lower()
+        )
+        if not plotted:
+            assert to_hex(time_ax.texts[0].get_color()) == palette.text_muted.lower()
+        else:
+            assert to_hex(time_ax.lines[-1].get_color()) == series.total.lower()
+            assert to_hex(spectrum_ax.lines[0].get_color()) == series.total.lower()
+            legend = time_ax.get_legend()
+            assert legend is not None
+            assert to_hex(legend.get_frame().get_facecolor()) == palette.bg_surface.lower()
+            assert to_hex(legend.get_frame().get_edgecolor()) == palette.border.lower()
+            assert all(
+                to_hex(text.get_color()) == palette.text_primary.lower()
+                for text in legend.get_texts()
+            )
+
+    try:
+        # Empty state: dark -> light -> dark.
+        for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+            drawn.clear()
+            theme_module.apply_theme(qapp, mode)
+            qapp.processEvents()
+            assert len(drawn) == 1
+            _assert_axis_theme(_figure(widget), plotted=False)
+
+        # Plotted simulation, docked: dark -> light -> dark.
+        _button(widget, "Add simulation").click()
+        qapp.processEvents()
+        for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+            drawn.clear()
+            theme_module.apply_theme(qapp, mode)
+            qapp.processEvents()
+            assert len(drawn) == 1
+            _assert_axis_theme(_figure(widget), plotted=True)
+
+        # Plotted simulation, popped out in PlotFrame: dark -> light -> dark.
+        widget._plot_frame.pop_out()
+        qapp.processEvents()
+        assert widget._plot_frame.is_popped_out()
+        for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+            drawn.clear()
+            theme_module.apply_theme(qapp, mode)
+            qapp.processEvents()
+            assert len(drawn) == 1
+            assert widget._plot_frame.is_popped_out()
+            _assert_axis_theme(_figure(widget), plotted=True)
+    finally:
+        widget._plot_frame.show_here()
+        widget.close()
