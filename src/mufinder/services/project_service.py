@@ -84,6 +84,7 @@ from mufinder.services.project_document import (
     job_for_mapping_key as job_for_mapping_key,
     job_row_key,
     job_row_label,
+    pristine_host_structure as pristine_host_structure,
     stage_row_labels,
 )
 from mufinder.services.magnetic_field_results import record_host_moment_method_versions
@@ -1448,6 +1449,22 @@ class ProjectService:
             document, asset_structure_id=asset_structure_id
         )
 
+    def workflows_affected_by_supercell_asset_change(
+        self,
+        document: ProjectDocument,
+        *,
+        asset_structure_id: UUID,
+        exclude_stage: WorkflowStage | None = None,
+        initiating_row_matrix: Any = None,
+    ) -> list[WorkflowStage]:
+        """Return the workflows whose selections change when ``asset_structure_id`` is edited or deleted."""
+        return supercell_assets.workflows_affected_by_supercell_asset_change(
+            document,
+            asset_structure_id=asset_structure_id,
+            exclude_stage=exclude_stage,
+            initiating_row_matrix=initiating_row_matrix,
+        )
+
     def workflows_with_jobs_using_supercell_asset(
         self, document: ProjectDocument, *, asset_structure_id: UUID
     ) -> list[WorkflowStage]:
@@ -1462,6 +1479,18 @@ class ProjectService:
         """Return ``label``, with ``copy`` added when a saved asset of the host already has it."""
         return supercell_assets.distinct_supercell_asset_label(
             document, host_structure_id=host_structure_id, label=label
+        )
+
+    def supercell_display_label(
+        self,
+        document: ProjectDocument | None,
+        *,
+        host_structure_id: UUID | None,
+        matrix: Any,
+    ) -> str:
+        """Return a user-facing label for ``matrix`` on ``host_structure_id``."""
+        return supercell_assets.supercell_display_label(
+            document, host_structure_id=host_structure_id, matrix=matrix
         )
 
     def supercell_asset_references(

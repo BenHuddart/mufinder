@@ -126,7 +126,9 @@ from mufinder.app.workflow_table_utils import (
 from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
 from mufinder.castep_io.gui_metadata import infer_task, is_optional_bool_spec, validate_gui_values
 from mufinder.castep_io.schema import KeywordSpec
+from mufinder.domain.enums import WorkflowStage
 from mufinder.services.structure_export import NOT_COMPLETED_REASON, RelaxedStructureExport
+from mufinder.services.supercell_assets import ROW_SUPERCELL_FORM_KEYS
 from mufinder.workflow.naming import (
     job_name_length_problem,
     labels_share_seed_name,
@@ -789,6 +791,45 @@ class RowTableWidget(QWidget):
     def set_supercell_options(self, options: list[dict[str, object]]) -> None:
         self._supercells.set_options(options)
         self._refresh_all_rows()
+
+    def sync_supercell_matrices(self, ui_state: Mapping[str, Any] | None) -> None:
+        """Apply updated ``supercell_matrix`` values from ``ui_state`` to draft row matrices."""
+
+        if not isinstance(ui_state, Mapping):
+            return
+        try:
+            form_key = ROW_SUPERCELL_FORM_KEYS.get(WorkflowStage(self._WORKFLOW_STAGE))
+        except ValueError:
+            return
+        if form_key is None:
+            return
+        form = ui_state.get(form_key)
+        if not isinstance(form, Mapping):
+            return
+        raw_rows = form.get("rows")
+        if not isinstance(raw_rows, list):
+            return
+        entries = list(self._row_entries())
+        if len(raw_rows) != len(entries):
+            return
+        changed = False
+        for entry, raw_row in zip(entries, raw_rows, strict=True):
+            if not isinstance(raw_row, Mapping) or "supercell_matrix" not in raw_row:
+                continue
+            if self._row_is_read_only(entry.row_id):
+                continue
+            if not self._row_is_editable(entry.row_id) and not self._row_uses_recorded_settings(
+                entry.row_id
+            ):
+                continue
+            matrix = coerce_supercell_matrix(raw_row.get("supercell_matrix"))
+            if self._supercells.matrices.get(entry.row_id) != matrix:
+                self._supercells.matrices[entry.row_id] = matrix
+                changed = True
+        if changed:
+            self._normalize_all_row_parameter_values()
+            self._refresh_all_rows()
+            self._emit_state()
 
     def set_parameter_species_options(self, species_options: Sequence[str]) -> None:
         self._parameter_species_options = tuple(

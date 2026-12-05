@@ -58,19 +58,15 @@ from mufinder.services.journal import workflow_label
 from mufinder.services.project_service import ProjectDocument, ProjectService, host_entry
 from mufinder.services.supercell_assets import WorkflowSupercellAsset, supercell_asset
 
+#: Sentinel distinguishing an omitted ``initiating_row_matrix`` from ``None`` (unit cell).
+_UNSET_ROW_MATRIX: object = object()
+
 #: What the propagation-vector warning means, behind its help icon.
 PROPAGATION_FIT_HELP = (
     "Each copy of an atom in a supercell has its spin multiplied by cos(2π k·R), with R the"
     " lattice translation of its cell. The spins repeat across the supercell's boundary only"
     " when k·A is a whole number for each supercell vector A, a row of the matrix. For"
     " k = (0.5, 0, 0) a 2x1x1 cell fits and a 3x1x1 cell does not."
-)
-
-
-#: Rows that pick a cell by its matrix are not selections of a saved supercell.
-_ROW_CHOICES_NOT_COUNTED = (
-    "Rows on the Pristine Relaxation, Muon Relaxations and UEP pages pick their cell by its"
-    " matrix and are not counted here."
 )
 
 
@@ -117,6 +113,7 @@ class SupercellEditorDialog(StructureViewerDialog):
         source_structure: Structure,
         workflow_stage: WorkflowStage | None = None,
         initial_matrix: Sequence[Sequence[int]] | None = None,
+        initiating_row_matrix: object = _UNSET_ROW_MATRIX,
         select_mode: bool = False,
         parent=None,
     ) -> None:
@@ -128,6 +125,13 @@ class SupercellEditorDialog(StructureViewerDialog):
         self._project_service = project_service
         self._source_structure = source_structure
         self._workflow_stage = workflow_stage
+        raw_initiating = (
+            initial_matrix if initiating_row_matrix is _UNSET_ROW_MATRIX else initiating_row_matrix
+        )
+        parsed_initiating = coerce_supercell_matrix(raw_initiating)
+        self._initiating_row_matrix: list[list[int]] | None = (
+            [list(row) for row in parsed_initiating] if parsed_initiating is not None else None
+        )
         self._select_mode = bool(select_mode)
         self._selected_structure_id: UUID | None = None
         self._current_asset_id: UUID | None = None
@@ -489,7 +493,6 @@ class SupercellEditorDialog(StructureViewerDialog):
                 "No workflow's simulation cell is this supercell and no configured calculation"
                 " uses it."
             )
-        details.append(_ROW_CHOICES_NOT_COUNTED)
         return text, " ".join(details)
 
     def _refresh_assets(self, *, select_id: UUID | None = None) -> None:
@@ -752,22 +755,29 @@ class SupercellEditorDialog(StructureViewerDialog):
                 )
             if not self._confirm_shared_change(asset):
                 return None
-            return self._project_service.update_workflow_supercell_asset_matrix(
+            updated = self._project_service.update_workflow_supercell_asset_matrix(
                 self._document, asset_structure_id=asset_id, matrix=matrix, label=label
             )
+            if self._initiating_row_matrix == asset.matrix and not any(
+                other.matrix == asset.matrix
+                for other in self._project_service.list_workflow_supercell_assets(
+                    self._document, host_structure_id=asset.parent_structure_id
+                )
+            ):
+                self._initiating_row_matrix = [list(row) for row in matrix]
+            return updated
 
         return self._store(save, copy_of=asset.label if copied else None)
 
     def _confirm_shared_change(self, asset: WorkflowSupercellAsset) -> bool:
-        """Ask before a matrix change reaches workflows other than the one editing."""
+        """Ask before a matrix change reaches workflows or rows other than the one editing."""
 
-        others = [
-            stage
-            for stage in self._project_service.workflows_selecting_supercell_asset(
-                self._document, asset_structure_id=asset.structure_id
-            )
-            if stage != self._workflow_stage
-        ]
+        others = self._project_service.workflows_affected_by_supercell_asset_change(
+            self._document,
+            asset_structure_id=asset.structure_id,
+            exclude_stage=self._workflow_stage,
+            initiating_row_matrix=self._initiating_row_matrix,
+        )
         if not others:
             return True
         return workflow_table_utils.confirm_destructive(
@@ -794,10 +804,26 @@ class SupercellEditorDialog(StructureViewerDialog):
         structure = self._document.structures.get(self._current_asset_id)
         if structure is None:
             return
+        asset = supercell_asset(structure)
+        selecting = (
+            self._project_service.workflows_affected_by_supercell_asset_change(
+                self._document, asset_structure_id=asset.structure_id
+            )
+            if asset is not None
+            else []
+        )
+        detail = None
+        if selecting:
+            verb = "has" if len(selecting) == 1 else "have"
+            detail = (
+                f"{_names(selecting)} {verb} this supercell selected and will return to the"
+                " single unit cell."
+            )
         if not workflow_table_utils.confirm_destructive(
             self,
             "Delete supercell",
             f"Delete saved supercell '{structure.label}'?",
+            detail=detail,
             accept_label="Delete supercell",
         ):
             return
@@ -809,6 +835,17 @@ class SupercellEditorDialog(StructureViewerDialog):
         except ValueError as exc:
             QMessageBox.warning(self, "Supercell in use", str(exc))
             return
+        if (
+            asset is not None
+            and self._initiating_row_matrix == asset.matrix
+            and not any(
+                other.matrix == asset.matrix
+                for other in self._project_service.list_workflow_supercell_assets(
+                    self._document, host_structure_id=asset.parent_structure_id
+                )
+            )
+        ):
+            self._initiating_row_matrix = None
         self._current_asset_id = None
         self._refresh_assets()
         self._new_asset()

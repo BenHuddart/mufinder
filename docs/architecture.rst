@@ -1343,22 +1343,27 @@ defined by two of these modules, and a pinned count may only fall.
        (``discovered_sites_layer``).
    * - ``mufinder.services.project_document``
      - The in-memory project aggregate (``ProjectDocument``), the active host
-       (``active_host_structure``) and the read-only definition and job
-       lookups (``definitions_for_stage``, ``active_definition``,
-       ``job_for_mapping_key``; see Workflow controllers), and the label of
-       the workflow row that owns a job (``job_row_label``), which job
-       provenance records carry for the Journal.
+       (``active_host_structure``), the ancestor lookup that walks back from a
+       relaxed host to its unrelaxed parent (``pristine_host_structure``) and
+       the read-only definition and job lookups (``definitions_for_stage``,
+       ``active_definition``, ``job_for_mapping_key``; see Workflow
+       controllers), and the label of the workflow row that owns a job
+       (``job_row_label``), which job provenance records carry for the Journal.
        ``mufinder.services.project_service`` re-exports all but
        ``job_row_label``. The mappings a definition binds jobs through
        (``DEFINITION_JOB_MAPPINGS``, ``definition_job_ids``) are imported from
        ``mufinder.services.project_document`` itself.
    * - ``mufinder.services.supercell_assets``
      - Saved supercell assets built from a host (create, rename, regenerate,
-       delete, the frozen rule and its references), each workflow's
-       simulation-cell selection in ``ui_state["workflow_supercells"]`` and
-       its resolution to a structure (``resolve_workflow_structure``), and
-       per-atom spins for a structure (``structure_atomic_spins``).
-       ``ProjectService`` delegates to it under the same method names.
+       delete, the frozen rule and its references across both sweep definitions
+       and row-based calculation definitions), each workflow's simulation-cell
+       selection (``ui_state["workflow_supercells"]`` for convergence sweeps
+       and per-row ``supercell_matrix`` forms for Pristine Relaxation, UEP and
+       Muon Relaxations), unified matrix display labels
+       (``supercell_display_label``), resolution to a structure
+       (``resolve_workflow_structure``), and per-atom spins for a structure
+       (``structure_atomic_spins``). ``ProjectService`` delegates to it under
+       the same method names.
    * - ``mufinder.services.site_generation_service``
      - Candidate muon-site generation for each method (manual, random by
        separation or count, attached to an element, UEP sites),
@@ -3274,7 +3279,13 @@ stored in ``state.json`` under ``workflow_supercells``:
 ``unit_cell`` mode resolves to the active host and ``saved_supercell`` mode to
 the selected saved structure. A missing, invalid or other-host selection falls
 back to the host unit cell, and the stored selection can be normalized to
-match. ``Project.supercell_matrix`` is written by nothing: it seeds the Supercell
+match. Row-based workflows (Pristine Relaxation, UEP and Muon Relaxations)
+store a per-row ``supercell_matrix`` on their forms and calculation
+definitions; ``mufinder.services.supercell_assets`` matches them by
+``(source_structure_id, matrix)`` so ``Usage``, freeze protection, shared-edit
+and delete propagation, and display labels (``supercell_display_label``) treat
+row-based workflows on equal footing with convergence sweeps.
+``Project.supercell_matrix`` is written by nothing: it seeds the Supercell
 Editor only when the active host has no saved supercell
 (``supercell_editor_seed_matrix``), and it never decides a workflow's calculation
 structure.

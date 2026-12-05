@@ -171,8 +171,15 @@ class PristineRelaxationController(RelaxationController):
         )
         if config is None:
             return []
+        host_structure_id = (
+            definition.input_structure_ids[0] if definition.input_structure_ids else None
+        )
         return completed_pristine_relaxation_jobs(
-            document, config.rows, self.build_states(), run_for_job=self._context.run_for_job
+            document,
+            config.rows,
+            self.build_states(),
+            run_for_job=self._context.run_for_job,
+            host_structure_id=host_structure_id,
         )
 
     # --- definition maintenance ---

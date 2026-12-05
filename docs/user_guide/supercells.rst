@@ -81,17 +81,17 @@ right edge, and hovering over a name that does not fit shows it in full.
 ``Usage`` reads:
 
 - ``Used by Cutoff Convergence`` when configured calculations of a workflow
-  use the cell (jobs, or a convergence sweep stored on it even before it has
-  a job), so its matrix can no longer change;
-- ``Selected by K-Point Convergence`` when a workflow's ``Simulation cell`` is
-  this cell, for the jobs it configures next;
+  use the cell (a convergence sweep, or configured rows on Pristine
+  Relaxation, UEP or Muon Relaxations that use its matrix on the same source
+  structure), so its matrix can no longer change;
+- ``Selected by K-Point Convergence`` when a workflow's ``Simulation cell`` or
+  any row on Pristine Relaxation, UEP or Muon Relaxations selects this cell
+  for the jobs it configures next;
 - ``Not selected`` otherwise.
 
 When two or more workflows qualify, the cell gives their number (``Selected
 by 2 workflows``); hovering over it names every workflow, with both the jobs
-and the selections. The rows of the Pristine Relaxation, Muon Relaxations and
-UEP pages pick their cell by its matrix, not as a saved cell, so ``Usage`` does
-not count them; the tooltip says so.
+and the selections.
 
 ``New`` and ``Delete``, under the table, act on the list: ``New`` starts a
 cell and ``Delete`` deletes the selected one, as do the Delete and Backspace
@@ -219,10 +219,12 @@ Deleting saved supercells
 
 Unused saved supercells can be deleted with ``Delete`` under the table, or
 with the Delete or Backspace key while the table has the focus; MuFinder asks
-first, with ``Cancel`` as the default. Deletion is disabled for supercells
-already used by configured calculations, and the keys then do nothing. If a deleted supercell
-was only an active workflow selection, MuFinder clears that selection back to
-the single unit cell.
+first, with ``Cancel`` as the default, and names any workflows that currently
+select the cell. Deletion is disabled for supercells already used by configured
+calculations, and the keys then do nothing. If a deleted supercell was only an
+active workflow selection (or selected by unsubmitted workflow rows whose
+matrix no other saved supercell retains), MuFinder clears those selections back
+to the single unit cell.
 
 Using supercells in a workflow
 ------------------------------

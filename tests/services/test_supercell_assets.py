@@ -8,8 +8,8 @@ from uuid import uuid4
 
 import pytest
 
-from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import CalculationDefinition, Project, Structure
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.models import CalculationDefinition, Job, MuonSite, Project, Structure
 from mufinder.services import supercell_assets
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.supercell_assets import WorkflowSupercellSelection
@@ -594,3 +594,555 @@ def test_structure_atomic_spins_keeps_a_valid_assets_stored_spins() -> None:
 
     assert supercell_assets.supercell_asset(structure) is not None
     assert supercell_assets.structure_atomic_spins(structure) == pytest.approx([0.0])
+
+
+# --- Row-based workflows (Pristine Relaxation, UEP, Muon Relaxations) ---------------------
+
+
+@pytest.mark.parametrize(
+    ("stage", "calc_type"),
+    [
+        (WorkflowStage.PRISTINE_RELAXATION, "castep_pristine_relaxation"),
+        (WorkflowStage.UEP, "castep_uep_source"),
+        (WorkflowStage.MUON_RELAXATION, "castep_muon_relaxation_set"),
+    ],
+)
+def test_row_workflow_definition_freezes_and_unfreezes_matching_asset(
+    tmp_path: Path, stage: WorkflowStage, calc_type: str
+) -> None:
+    document, host = _document_with_host(tmp_path)
+    asset = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host.id, matrix=_DOUBLE_A
+    )
+    other_matrix = [[1, 0, 0], [0, 2, 0], [0, 0, 1]]
+    other_asset = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host.id, matrix=other_matrix
+    )
+    definition = CalculationDefinition(
+        workflow_stage=stage,
+        calc_type=calc_type,
+        input_structure_ids=[host.id],
+        parameters={
+            "configuration": {
+                "rows": [
+                    {"label": "row_a", "supercell_matrix": _DOUBLE_A},
+                    {"label": "row_unit", "supercell_matrix": None},
+                ]
+            }
+        },
+    )
+    document.calculations[definition.id] = definition
+
+    assert supercell_assets.workflows_with_jobs_using_supercell_asset(
+        document, asset_structure_id=asset.id
+    ) == [stage]
+    assert supercell_assets.supercell_asset_is_frozen(document, asset_structure_id=asset.id)
+    assert supercell_assets.supercell_asset_references(document, asset_structure_id=asset.id) == [
+        f"{stage.value} calculation '{calc_type}'"
+    ]
+    assert not supercell_assets.supercell_asset_is_frozen(
+        document, asset_structure_id=other_asset.id
+    )
+    with pytest.raises(ValueError, match="save a new copy"):
+        supercell_assets.update_workflow_supercell_asset_matrix(
+            document, asset_structure_id=asset.id, matrix=[[3, 0, 0], [0, 1, 0], [0, 0, 1]]
+        )
+    with pytest.raises(ValueError, match="cannot be deleted"):
+        supercell_assets.delete_workflow_supercell_asset(document, asset_structure_id=asset.id)
+
+    # Removing every row using that matrix unfreezes the asset.
+    definition.parameters["configuration"]["rows"] = [
+        {"label": "row_unit", "supercell_matrix": None}
+    ]
+    assert (
+        supercell_assets.workflows_with_jobs_using_supercell_asset(
+            document, asset_structure_id=asset.id
+        )
+        == []
+    )
+    assert not supercell_assets.supercell_asset_is_frozen(document, asset_structure_id=asset.id)
+
+
+def test_row_workflow_definition_for_another_source_structure_does_not_freeze_host_asset(
+    tmp_path: Path,
+) -> None:
+    document, host = _document_with_host(tmp_path)
+    relaxed = silicon_oxide_host(
+        label="Relaxed", origin="pristine_relaxation", parent_structure_id=host.id
+    )
+    document.structures[relaxed.id] = relaxed
+    host_asset = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host.id, matrix=_DOUBLE_A
+    )
+    relaxed_asset = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=relaxed.id, matrix=_DOUBLE_A
+    )
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.UEP,
+        calc_type="castep_uep_source",
+        input_structure_ids=[relaxed.id],
+        parameters={"configuration": {"rows": [{"label": "uep_1", "supercell_matrix": _DOUBLE_A}]}},
+    )
+    document.calculations[definition.id] = definition
+
+    assert not supercell_assets.supercell_asset_is_frozen(
+        document, asset_structure_id=host_asset.id
+    )
+    assert supercell_assets.supercell_asset_is_frozen(document, asset_structure_id=relaxed_asset.id)
+
+
+def test_workflows_selecting_asset_includes_row_forms_and_respects_source_structures(
+    tmp_path: Path,
+) -> None:
+    document, host = _document_with_host(tmp_path)
+    relaxed = silicon_oxide_host(
+        label="Relaxed", origin="pristine_relaxation", parent_structure_id=host.id
+    )
+    document.structures[relaxed.id] = relaxed
+    host_asset = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host.id, matrix=_DOUBLE_A
+    )
+    relaxed_asset = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=relaxed.id, matrix=_DOUBLE_A
+    )
+
+    supercell_assets.use_workflow_supercell_asset(
+        document, workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF, asset_structure_id=host_asset.id
+    )
+    document.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "relax_1", "supercell_matrix": _DOUBLE_A}]
+    }
+    document.ui_state["uep_form"] = {
+        "rows": [{"label": "uep_1", "supercell_matrix": _DOUBLE_A}],
+        "selected_source_structure_id": str(host.id),
+    }
+    document.ui_state["muon_relaxation_form"] = {
+        "rows": [{"label": "Site 1", "supercell_matrix": _DOUBLE_A}]
+    }
+
+    assert supercell_assets.workflows_selecting_supercell_asset(
+        document, asset_structure_id=host_asset.id
+    ) == [
+        WorkflowStage.CONVERGENCE_CUTOFF,
+        WorkflowStage.PRISTINE_RELAXATION,
+        WorkflowStage.UEP,
+        WorkflowStage.MUON_RELAXATION,
+    ]
+    refs = supercell_assets.supercell_asset_references(document, asset_structure_id=host_asset.id)
+    assert refs == [
+        "convergence_cutoff active selection",
+        "pristine_relaxation active selection",
+        "uep active selection",
+        "muon_relaxation active selection",
+    ]
+
+    # Switching UEP's source to the relaxed structure moves UEP's match to relaxed_asset.
+    document.ui_state["uep_form"]["selected_source_structure_id"] = str(relaxed.id)
+    assert supercell_assets.workflows_selecting_supercell_asset(
+        document, asset_structure_id=host_asset.id
+    ) == [
+        WorkflowStage.CONVERGENCE_CUTOFF,
+        WorkflowStage.PRISTINE_RELAXATION,
+        WorkflowStage.MUON_RELAXATION,
+    ]
+    assert supercell_assets.workflows_selecting_supercell_asset(
+        document, asset_structure_id=relaxed_asset.id
+    ) == [WorkflowStage.UEP]
+
+    # Promoting the relaxed structure switches Pristine Relaxation, UEP and Muon Relaxations to it.
+    document.project.host_structure_id = relaxed.id
+    assert (
+        supercell_assets.workflows_selecting_supercell_asset(
+            document, asset_structure_id=host_asset.id
+        )
+        == []
+    )
+    assert supercell_assets.workflows_selecting_supercell_asset(
+        document, asset_structure_id=relaxed_asset.id
+    ) == [
+        WorkflowStage.PRISTINE_RELAXATION,
+        WorkflowStage.UEP,
+        WorkflowStage.MUON_RELAXATION,
+    ]
+
+
+def test_update_unfrozen_asset_propagates_to_matching_row_forms(tmp_path: Path) -> None:
+    document, host = _document_with_host(tmp_path)
+    other_matrix = [[1, 0, 0], [0, 2, 0], [0, 0, 1]]
+    new_matrix = [[3, 0, 0], [0, 1, 0], [0, 0, 1]]
+    asset = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host.id, matrix=_DOUBLE_A
+    )
+    document.ui_state["pristine_relaxation_form"] = {
+        "rows": [
+            {"label": "r1", "supercell_matrix": [list(row) for row in _DOUBLE_A]},
+            {"label": "r2", "supercell_matrix": [list(row) for row in other_matrix]},
+        ]
+    }
+    document.ui_state["uep_form"] = {
+        "rows": [{"label": "u1", "supercell_matrix": [list(row) for row in _DOUBLE_A]}],
+        "selected_source_structure_id": str(host.id),
+    }
+    document.ui_state["muon_relaxation_form"] = {
+        "rows": [
+            {"label": "m1", "supercell_matrix": [list(row) for row in _DOUBLE_A]},
+            {
+                "label": "imported_m",
+                "supercell_matrix": [list(row) for row in _DOUBLE_A],
+                "imported": True,
+            },
+        ]
+    }
+
+    supercell_assets.update_workflow_supercell_asset_matrix(
+        document, asset_structure_id=asset.id, matrix=new_matrix
+    )
+
+    assert (
+        document.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == new_matrix
+    )
+    assert (
+        document.ui_state["pristine_relaxation_form"]["rows"][1]["supercell_matrix"] == other_matrix
+    )
+    assert document.ui_state["uep_form"]["rows"][0]["supercell_matrix"] == new_matrix
+    assert document.ui_state["muon_relaxation_form"]["rows"][0]["supercell_matrix"] == new_matrix
+    assert document.ui_state["muon_relaxation_form"]["rows"][1]["supercell_matrix"] == _DOUBLE_A
+
+
+def test_delete_unfrozen_asset_clears_matching_row_forms_to_unit_cell(tmp_path: Path) -> None:
+    document, host = _document_with_host(tmp_path)
+    other_matrix = [[1, 0, 0], [0, 2, 0], [0, 0, 1]]
+    asset = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host.id, matrix=_DOUBLE_A
+    )
+    document.ui_state["pristine_relaxation_form"] = {
+        "rows": [
+            {"label": "r1", "supercell_matrix": [list(row) for row in _DOUBLE_A]},
+            {"label": "r2", "supercell_matrix": [list(row) for row in other_matrix]},
+        ]
+    }
+    document.ui_state["uep_form"] = {
+        "rows": [{"label": "u1", "supercell_matrix": [list(row) for row in _DOUBLE_A]}],
+    }
+    document.ui_state["muon_relaxation_form"] = {
+        "rows": [{"label": "m1", "supercell_matrix": [list(row) for row in _DOUBLE_A]}]
+    }
+
+    supercell_assets.delete_workflow_supercell_asset(document, asset_structure_id=asset.id)
+
+    assert document.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] is None
+    assert (
+        document.ui_state["pristine_relaxation_form"]["rows"][1]["supercell_matrix"] == other_matrix
+    )
+    assert document.ui_state["uep_form"]["rows"][0]["supercell_matrix"] is None
+    assert document.ui_state["muon_relaxation_form"]["rows"][0]["supercell_matrix"] is None
+
+
+def test_update_or_delete_keeps_row_forms_when_another_saved_asset_retains_matrix(
+    tmp_path: Path,
+) -> None:
+    document, host = _document_with_host(tmp_path)
+    first = supercell_assets.create_workflow_supercell_asset(
+        document,
+        workflow_stage=None,
+        host_structure_id=host.id,
+        matrix=_DOUBLE_A,
+        label="First",
+        reuse_existing=False,
+    )
+    second = supercell_assets.create_workflow_supercell_asset(
+        document,
+        workflow_stage=None,
+        host_structure_id=host.id,
+        matrix=_DOUBLE_A,
+        label="Second",
+        reuse_existing=False,
+    )
+    document.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "r1", "supercell_matrix": [list(row) for row in _DOUBLE_A]}]
+    }
+
+    supercell_assets.update_workflow_supercell_asset_matrix(
+        document, asset_structure_id=first.id, matrix=[[3, 0, 0], [0, 1, 0], [0, 0, 1]]
+    )
+    assert document.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == _DOUBLE_A
+
+    # Deleting the last asset with _DOUBLE_A clears the row.
+    supercell_assets.delete_workflow_supercell_asset(document, asset_structure_id=second.id)
+    assert document.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] is None
+
+
+def test_supercell_display_label_resolves_unit_saved_diagonal_and_general(tmp_path: Path) -> None:
+    document, host = _document_with_host(tmp_path)
+    other_host = silicon_oxide_host(label="Other")
+    document.structures[other_host.id] = other_host
+    supercell_assets.create_workflow_supercell_asset(
+        document,
+        workflow_stage=None,
+        host_structure_id=host.id,
+        matrix=[[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+        label="CoF2 2x2x2",
+    )
+
+    assert (
+        supercell_assets.supercell_display_label(document, host_structure_id=host.id, matrix=None)
+        == "Unit cell"
+    )
+    assert (
+        supercell_assets.supercell_display_label(
+            document, host_structure_id=host.id, matrix=((1, 0, 0), (0, 1, 0), (0, 0, 1))
+        )
+        == "Unit cell"
+    )
+    assert (
+        supercell_assets.supercell_display_label(
+            document, host_structure_id=host.id, matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2))
+        )
+        == "CoF2 2x2x2"
+    )
+    assert (
+        supercell_assets.supercell_display_label(
+            document, host_structure_id=other_host.id, matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2))
+        )
+        == "2x2x2"
+    )
+    assert (
+        supercell_assets.supercell_display_label(
+            None, host_structure_id=None, matrix=[[2, 0, 0], [0, 3, 0], [0, 0, 1]]
+        )
+        == "2x3x1"
+    )
+    assert (
+        supercell_assets.supercell_display_label(
+            document, host_structure_id=host.id, matrix=[[1, 1, 0], [0, 1, 0], [0, 0, 2]]
+        )
+        == "[1,1,0; 0,1,0; 0,0,2]"
+    )
+    assert (
+        supercell_assets.supercell_display_label(
+            document, host_structure_id=host.id, matrix=[[-2, 0, 0], [0, 2, 0], [0, 0, 1]]
+        )
+        == "[-2,0,0; 0,2,0; 0,0,1]"
+    )
+
+
+def test_supercell_display_label_matches_row_picker_rule_for_duplicate_matrices(
+    tmp_path: Path,
+) -> None:
+    document, host = _document_with_host(tmp_path)
+    # "Beta" is saved earlier than "Alpha", yet sorts last by label — matching SupercellColumn.
+    beta = _dated_asset(document, host, _DOUBLE_A, day=1)
+    beta.label = "Beta"
+    alpha = _dated_asset(document, host, _DOUBLE_A, day=5)
+    alpha.label = "Alpha"
+
+    assert (
+        supercell_assets.supercell_display_label(
+            document, host_structure_id=host.id, matrix=_DOUBLE_A
+        )
+        == "Beta"
+    )
+
+
+def test_workflows_affected_by_change_handles_same_page_rows_imported_rows_and_siblings(
+    tmp_path: Path,
+) -> None:
+    document, host = _document_with_host(tmp_path)
+    asset = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host.id, matrix=_DOUBLE_A, label="First"
+    )
+    document.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "r1", "supercell_matrix": _DOUBLE_A}]
+    }
+    document.ui_state["muon_relaxation_form"] = {
+        "rows": [{"label": "imp", "supercell_matrix": _DOUBLE_A, "imported": True}]
+    }
+
+    # Only the initiating row uses it (imported muon row is ignored): nothing else is affected.
+    assert (
+        supercell_assets.workflows_affected_by_supercell_asset_change(
+            document,
+            asset_structure_id=asset.id,
+            exclude_stage=WorkflowStage.PRISTINE_RELAXATION,
+            initiating_row_matrix=_DOUBLE_A,
+        )
+        == []
+    )
+    # Editing from a unit-cell row on the same page affects the other row on that page.
+    assert supercell_assets.workflows_affected_by_supercell_asset_change(
+        document,
+        asset_structure_id=asset.id,
+        exclude_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initiating_row_matrix=None,
+    ) == [WorkflowStage.PRISTINE_RELAXATION]
+
+    # A second row on the same page using _DOUBLE_A triggers a same-page warning.
+    document.ui_state["pristine_relaxation_form"]["rows"].append(
+        {"label": "r2", "supercell_matrix": _DOUBLE_A}
+    )
+    assert supercell_assets.workflows_affected_by_supercell_asset_change(
+        document,
+        asset_structure_id=asset.id,
+        exclude_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initiating_row_matrix=_DOUBLE_A,
+    ) == [WorkflowStage.PRISTINE_RELAXATION]
+
+    # Adding a sibling asset with _DOUBLE_A suppresses row workflows while keeping sweep workflows.
+    supercell_assets.create_workflow_supercell_asset(
+        document,
+        workflow_stage=None,
+        host_structure_id=host.id,
+        matrix=_DOUBLE_A,
+        label="Second",
+        reuse_existing=False,
+    )
+    supercell_assets.use_workflow_supercell_asset(
+        document, workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF, asset_structure_id=asset.id
+    )
+    assert supercell_assets.workflows_affected_by_supercell_asset_change(
+        document, asset_structure_id=asset.id
+    ) == [WorkflowStage.CONVERGENCE_CUTOFF]
+
+
+def test_supercell_display_label_preserves_saved_identity_supercell_name(tmp_path: Path) -> None:
+    document, host = _document_with_host(tmp_path)
+    identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    assert (
+        supercell_assets.supercell_display_label(
+            document, host_structure_id=host.id, matrix=identity
+        )
+        == "Unit cell"
+    )
+    supercell_assets.create_workflow_supercell_asset(
+        document,
+        workflow_stage=None,
+        host_structure_id=host.id,
+        matrix=identity,
+        label="Primitive 1x1x1",
+    )
+
+    assert (
+        supercell_assets.supercell_display_label(document, host_structure_id=host.id, matrix=None)
+        == "Unit cell"
+    )
+    assert (
+        supercell_assets.supercell_display_label(
+            document, host_structure_id=host.id, matrix=identity
+        )
+        == "Primitive 1x1x1"
+    )
+
+
+def test_staged_muon_row_matches_its_own_site_host_after_host_switch(tmp_path: Path) -> None:
+    document, host_a = _document_with_host(tmp_path)
+    host_b = silicon_oxide_host(label="Host B")
+    document.structures[host_b.id] = host_b
+    site_a = MuonSite(
+        label="Site A",
+        source_structure_id=host_a.id,
+        initial_fractional_position=[0.1, 0.2, 0.3],
+    )
+    document.sites[site_a.id] = site_a
+    two = [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
+    asset_a = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host_a.id, matrix=two, label="A 2x2x2"
+    )
+    asset_b = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host_b.id, matrix=two, label="B 2x2x2"
+    )
+    document.ui_state["muon_relaxation_form"] = {
+        "rows": [
+            {
+                "site_id": str(site_a.id),
+                "label": "Site A",
+                "fractional_position": [0.1, 0.2, 0.3],
+                "charge_state": "positive_muon",
+                "supercell_matrix": [list(row) for row in two],
+            }
+        ]
+    }
+    document.project.host_structure_id = host_b.id
+
+    assert supercell_assets.workflows_selecting_supercell_asset(
+        document, asset_structure_id=asset_a.id
+    ) == [WorkflowStage.MUON_RELAXATION]
+    assert (
+        supercell_assets.workflows_selecting_supercell_asset(
+            document, asset_structure_id=asset_b.id
+        )
+        == []
+    )
+    assert (
+        supercell_assets.supercell_asset_references(document, asset_structure_id=asset_b.id) == []
+    )
+    assert (
+        supercell_assets.workflows_affected_by_supercell_asset_change(
+            document, asset_structure_id=asset_b.id
+        )
+        == []
+    )
+
+    supercell_assets.update_workflow_supercell_asset_matrix(
+        document, asset_structure_id=asset_b.id, matrix=[[3, 0, 0], [0, 2, 0], [0, 0, 2]]
+    )
+    assert document.ui_state["muon_relaxation_form"]["rows"][0]["supercell_matrix"] == two
+
+    supercell_assets.delete_workflow_supercell_asset(document, asset_structure_id=asset_b.id)
+    assert document.ui_state["muon_relaxation_form"]["rows"][0]["supercell_matrix"] == two
+
+
+def test_completed_pristine_row_on_previous_host_stays_locked_when_editing_new_host_asset(
+    tmp_path: Path,
+) -> None:
+    document, host_a = _document_with_host(tmp_path)
+    host_b = silicon_oxide_host(label="Host B")
+    document.structures[host_b.id] = host_b
+    two = [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
+    asset_b = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host_b.id, matrix=two, label="B 2x2x2"
+    )
+    completed_job = Job(
+        label="pristine_relax_relax_1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+        status=JobStatus.COMPLETED,
+    )
+    document.jobs[completed_job.id] = completed_job
+    definition_a = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+        input_structure_ids=[host_a.id],
+        parameters={
+            "configuration": {
+                "rows": [{"label": "relax_1", "supercell_matrix": [list(row) for row in two]}]
+            },
+            "job_ids_by_label": {"relax_1": str(completed_job.id)},
+        },
+    )
+    document.calculations[definition_a.id] = definition_a
+    document.ui_state["active_pristine_relaxation_definition_id"] = str(definition_a.id)
+    document.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "relax_1", "supercell_matrix": [list(row) for row in two]}]
+    }
+    document.project.host_structure_id = host_b.id
+
+    assert (
+        supercell_assets.workflows_selecting_supercell_asset(
+            document, asset_structure_id=asset_b.id
+        )
+        == []
+    )
+    assert (
+        supercell_assets.workflows_affected_by_supercell_asset_change(
+            document, asset_structure_id=asset_b.id
+        )
+        == []
+    )
+
+    supercell_assets.update_workflow_supercell_asset_matrix(
+        document, asset_structure_id=asset_b.id, matrix=[[3, 0, 0], [0, 2, 0], [0, 0, 2]]
+    )
+    assert document.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == two
+
+    supercell_assets.delete_workflow_supercell_asset(document, asset_structure_id=asset_b.id)
+    assert document.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == two
