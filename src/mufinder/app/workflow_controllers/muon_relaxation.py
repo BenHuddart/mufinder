@@ -218,7 +218,7 @@ class MuonRelaxationDeps(RelaxationDeps):
     ``show_staged_sites`` refreshes the other pages that list sites and rows
     after sites are staged, then shows the Relaxations page;
     ``refresh_relaxation_analysis`` brings the Relaxation Analysis page up to
-    date after rows are removed.
+    date after configurations, form-state changes, and row removals.
     """
 
     handle_site_host_mismatch: Callable[[SiteHostMismatch], bool]
@@ -242,6 +242,7 @@ class MuonRelaxationController(RelaxationController):
     configured_job_noun = "muon relaxation job"
     parameters_autosave_failure = "Muon relaxation parameters were updated, but autosave failed."
     form_parameter_key = "parameter_values"
+    refuse_imported_continuation = True
     removal_autosave_failure = "Muon relaxation rows were removed, but autosave failed."
     no_ready_message = "Only configured muon-relaxation rows that are ready, failed, stopped or cancelled can be submitted."
     deserialize_config = staticmethod(deserialize_muon_relaxation_config)
@@ -320,6 +321,9 @@ class MuonRelaxationController(RelaxationController):
             f"{muon_charge_state_prefix(str(spec.provenance.get('charge_state', '')))}"
             f":{spec.provenance.get('label', '')}"
         )
+
+    def _after_rows_changed(self) -> None:
+        self._deps.refresh_relaxation_analysis()
 
     def job_for_label(
         self,

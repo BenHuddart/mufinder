@@ -104,6 +104,8 @@ class RelaxationController(LabelledRowController):
     parameters_autosave_failure: str = ""
     #: Key holding row CASTEP parameter dicts inside the widget's form state.
     form_parameter_key: str = "params"
+    #: Whether :meth:`row_is_continuable` refuses jobs tagged with :data:`IMPORTED_JOB_TAG`.
+    refuse_imported_continuation: bool = False
 
     _deps: RelaxationDeps
     _view: RelaxationView
@@ -173,6 +175,14 @@ class RelaxationController(LabelledRowController):
 
         return str(spec.provenance.get("label", ""))
 
+    def _after_rows_changed(self) -> None:
+        """Hook called after :meth:`configure` or :meth:`store_form_state` refreshes rows.
+
+        Default is a no-op; Muon Relaxations overrides it to invalidate the
+        Relaxation Analysis context whenever its configured or edited rows
+        change.
+        """
+
     # --- configuration and form state ---
 
     def _expand_jobs(
@@ -222,6 +232,7 @@ class RelaxationController(LabelledRowController):
             register=self._register_definition_callable(),
         )
         self.refresh_view()
+        self._after_rows_changed()
         self._deps.refresh_journal_view()
         self._context.status_message(
             f"Configured {plural(len(config.rows), self.configured_job_noun)}; "
@@ -240,6 +251,7 @@ class RelaxationController(LabelledRowController):
         self._handling_form_state = True
         try:
             self.refresh_view()
+            self._after_rows_changed()
         finally:
             self._handling_form_state = False
 
@@ -479,20 +491,20 @@ class RelaxationController(LabelledRowController):
     # --- continuation ("Continue relaxation…") ---
 
     def row_is_continuable(self, key: object) -> bool:
-        """Return whether ``key``'s row has a native job in :data:`CONTINUABLE_JOB_STATUSES`.
+        """Return whether ``key``'s row has a job in :data:`CONTINUABLE_JOB_STATUSES`.
 
         Resolves the row's job through :meth:`jobs_for_keys` — never from a
         table's displayed status text, which reads "not converged" for a
-        completed-but-unconverged job. Imported jobs are refused because they
-        have no checkpoint file to warm-start from. Called live at
-        context-menu-open time so status changes between refreshes are always
-        reflected.
+        completed-but-unconverged job. Workflows with
+        :attr:`refuse_imported_continuation` set also refuse jobs tagged with
+        :data:`IMPORTED_JOB_TAG`. Called live at context-menu-open time so
+        status changes between refreshes are always reflected.
         """
 
         jobs = self.jobs_for_keys([key])
         if not jobs:
             return False
-        if IMPORTED_JOB_TAG in (jobs[0].tags or ()):
+        if self.refuse_imported_continuation and IMPORTED_JOB_TAG in (jobs[0].tags or ()):
             return False
         return jobs[0].status in CONTINUABLE_JOB_STATUSES
 

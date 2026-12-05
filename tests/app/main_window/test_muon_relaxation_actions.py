@@ -2031,3 +2031,120 @@ def test_muon_relaxation_configure_status_message_uses_singular_and_plural(
     window._muon_relaxation_view.configure_requested.emit(MuonRelaxationConfig(rows=rows))
 
     assert window.statusBar().currentMessage() == expected
+
+
+def test_muon_row_rename_and_configure_invalidate_relaxation_analysis(
+    main_window, tmp_path: Path
+) -> None:
+    """Renaming a completed muon row or re-configuring invalidates Relaxation Analysis."""
+
+    from mufinder.app.relaxation_analysis_widget import default_workspace_state
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "muon_analysis_stale.mufinder", "MuonAnalysisStale")
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+
+    site = MuonSite(
+        label="Site 1",
+        initial_fractional_position=(0.25, 0.25, 0.25),
+        generation_method="random",
+        source_structure_id=host.id,
+    )
+    doc.sites[site.id] = site
+
+    row = MuonRelaxationRow(
+        site_id=site.id,
+        label="Site 1",
+        initial_fractional_position=(0.25, 0.25, 0.25),
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+    )
+    job = service.add_job(
+        doc,
+        label="Site 1",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type(POSITIVE_MUON_CHARGE_STATE),
+    )
+    set_job_state(job, "completed")
+    relaxed = Structure(
+        label="Relaxed Site 1",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.26, 0.25, 0.25]],
+        parent_structure_id=host.id,
+    )
+    service.add_structure(doc, relaxed)
+    result = Result(
+        result_type=job.calc_type,
+        data={
+            "total_energy": -100.0,
+            "muon_final_fractional_position_host": [0.26, 0.25, 0.25],
+        },
+        derived_structure_ids=[relaxed.id],
+    )
+    doc.results[result.id] = result
+    run = CalculationRun(job_id=job.id, result_id=result.id, convergence_achieved=True)
+    doc.runs[run.id] = run
+
+    config = MuonRelaxationConfig(rows=(row,))
+    payload = serialize_muon_relaxation_config(config)
+    definition = service.register_muon_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters=payload,
+        output_directory=doc.project_root / "files" / "muon_relaxation",
+        job_ids_by_label={"positivemuon:Site 1": str(job.id)},
+    )
+    doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
+    doc.ui_state["muon_relaxation_form"] = payload
+    doc.ui_state["relaxation_analysis_workspaces"] = [
+        default_workspace_state(
+            name="Workspace 1",
+            charge_state=POSITIVE_MUON_CHARGE_STATE,
+            host_structure_id=host.id,
+            job_ids=[job.id],
+        )
+    ]
+    service.save_project(doc)
+
+    assert window.open_project(doc.project_root)
+
+    # Opening Relaxation Analysis builds the page with the original label and clears staleness.
+    window._set_active_route("muon_analysis")
+    assert window._relaxation_analysis_context_stale is False
+    assert window._relaxation_analysis_view._sources_by_job_id[job.id].job_label == "Site 1"
+
+    # Switch to Muon Relaxations and rename the completed row through the widget.
+    window._set_active_route("muon_relaxations")
+    table = window._muon_relaxation_view._table_for_charge_state(POSITIVE_MUON_CHARGE_STATE)
+    table.item(0, 0).setText("Renamed Site")
+    assert window._relaxation_analysis_context_stale is True
+
+    # Navigating back to Relaxation Analysis rebuilds with the new label immediately.
+    window._set_active_route("muon_analysis")
+    assert window._relaxation_analysis_context_stale is False
+    assert window._relaxation_analysis_view._sources_by_job_id[job.id].job_label == "Renamed Site"
+
+    # Re-configuring muon relaxations while off the Analysis page also marks it stale.
+    window._set_active_route("muon_relaxations")
+    window._muon_relaxation_view.configure_requested.emit(
+        MuonRelaxationConfig(
+            rows=(
+                MuonRelaxationRow(
+                    site_id=site.id,
+                    label="Renamed Site",
+                    initial_fractional_position=(0.25, 0.25, 0.25),
+                    charge_state=POSITIVE_MUON_CHARGE_STATE,
+                ),
+            )
+        )
+    )
+    assert window._relaxation_analysis_context_stale is True

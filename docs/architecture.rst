@@ -785,11 +785,13 @@ defined by two of these modules, and a pinned count may only fall.
        (``active_row_key_for_job``), editing one row's CASTEP parameters in
        place with widget form mirroring (``update_row_parameters``),
        checkpoint continuation preview and execution (``row_is_continuable``
-       including imported-job refusal, ``continue_relaxation_dialog_seed``,
-       ``row_settings``, ``render_row_inputs``, ``continue_job``), and
-       converged ``-out.cell`` artifact validation (``validate_artifacts``).
-       ``PristineRelaxationController`` and ``MuonRelaxationController``
-       subclass it.
+       with opt-in imported-job refusal via ``refuse_imported_continuation``,
+       ``continue_relaxation_dialog_seed``, ``row_settings``,
+       ``render_row_inputs``, ``continue_job``), post-change hooks
+       (``_after_rows_changed``, used by Muon Relaxations to invalidate
+       Relaxation Analysis), and converged ``-out.cell`` artifact validation
+       (``validate_artifacts``). ``PristineRelaxationController`` and
+       ``MuonRelaxationController`` subclass it.
    * - ``mufinder.app.workflow_controllers.muon_relaxation``
      - The muon-relaxation cycle (``MuonRelaxationController``, subclassing
        ``RelaxationController``) and the Relaxations page's rows outside it:

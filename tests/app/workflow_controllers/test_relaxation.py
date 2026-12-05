@@ -38,7 +38,6 @@ from mufinder.app.workflow_config_codecs import (
 )
 from mufinder.app.workflow_controllers import (
     MuonRelaxationController,
-    MuonRelaxationDeps,
     PristineRelaxationController,
     RelaxationController,
     RelaxationDeps,
@@ -49,6 +48,7 @@ from tests.support.controllers import (
     RecordingSweepWindow,
     make_context,
     muon_host_document,
+    stub_muon_deps,
     stub_relaxation_deps,
 )
 from tests.support.jobs import set_job_state
@@ -66,21 +66,6 @@ ang
 Si 0.0 0.0 0.0
 %ENDBLOCK POSITIONS_FRAC
 """
-
-
-def _muon_deps(**overrides) -> MuonRelaxationDeps:
-    base = dict(
-        note_kpoint_adjustments=lambda _expansion: None,
-        refresh_journal_view=lambda: None,
-        shutting_down=lambda: False,
-        handle_site_host_mismatch=lambda _mismatch: False,
-        dialog_parent=lambda: None,
-        show_staged_sites=lambda: None,
-        refresh_relaxation_analysis=lambda: None,
-        refresh_generation_table=lambda: None,
-    )
-    base.update(overrides)
-    return MuonRelaxationDeps(**base)
 
 
 def _pristine_config(*labels: str) -> PristineRelaxationConfig:
@@ -117,6 +102,7 @@ def _make_controller(
     persisted: list[str] | None = None,
     kpoint_notes: list[object] | None = None,
     journal_refreshes: list[str] | None = None,
+    analysis_refreshes: list[str] | None = None,
     shutting_down: bool = False,
     **context_kwargs,
 ) -> RelaxationController:
@@ -143,7 +129,10 @@ def _make_controller(
     widget = view if view is not None else FakeRelaxationView()
     if kind == "pristine":
         return PristineRelaxationController(context, RelaxationDeps(**shared), widget)
-    return MuonRelaxationController(context, _muon_deps(**shared), widget)
+    muon_extra = dict(shared)
+    if analysis_refreshes is not None:
+        muon_extra["refresh_relaxation_analysis"] = lambda: analysis_refreshes.append("analysis")
+    return MuonRelaxationController(context, stub_muon_deps(**muon_extra), widget)
 
 
 # --------------------------------------------------------------------------- #
@@ -530,60 +519,84 @@ def test_update_row_parameters_mirrors_normalized_values_without_new_definition(
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("kind", ["pristine", "muon"])
-def test_imported_job_is_refused_for_continuation(tmp_path: Path, kind: str) -> None:
+def test_muon_configure_and_store_form_state_refresh_relaxation_analysis(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _host = muon_host_document(service, tmp_path)
+    analysis_refreshes: list[str] = []
+    controller = _make_controller(
+        "muon",
+        document=document,
+        service=service,
+        analysis_refreshes=analysis_refreshes,
+    )
+
+    controller.configure(_muon_config("site1"))
+    assert analysis_refreshes == ["analysis"]
+
+    controller.store_form_state({"rows": [{"label": "site1"}]})
+    assert analysis_refreshes == ["analysis", "analysis"]
+
+
+def test_muon_imported_job_is_refused_for_continuation_while_pristine_preserves_eligibility(
+    tmp_path: Path,
+) -> None:
     service = ProjectService()
     document, host = muon_host_document(service, tmp_path)
 
-    if kind == "pristine":
-        row = PristineRelaxationRow(label="row1", parameter_values={"geom_max_iter": 100})
-        definition = service.register_pristine_relaxation_definition(
-            document,
-            input_structure_id=host.id,
-            parameters=serialize_pristine_relaxation_config(
-                PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
-            ),
-            output_directory=document.project_root / "files" / "pristine_relaxation",
-        )
-        job = service.add_job(
-            document,
-            label="pristine_relax_row1",
-            workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
-            calc_type="castep_pristine_relaxation",
-        )
-        key = "row1"
-    else:
-        row = MuonRelaxationRow(
-            site_id=uuid4(),
-            label="Site 1",
-            initial_fractional_position=(0.25, 0.25, 0.25),
-            charge_state="positive_muon",
-            parameter_values={"geom_max_iter": 100},
-        )
-        definition = service.register_muon_relaxation_definition(
-            document,
-            input_structure_id=host.id,
-            parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
-            output_directory=document.project_root / "files" / "muon_relaxation",
-        )
-        job = service.add_job(
-            document,
-            label="Site 1",
-            workflow_stage=WorkflowStage.MUON_RELAXATION,
-            calc_type="castep_positivemuon_relaxation",
-        )
-        key = muon_relaxation_row_key(row)
+    # Muon refuses imported completed jobs for continuation.
+    muon_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="Site 1",
+        initial_fractional_position=(0.25, 0.25, 0.25),
+        charge_state="positive_muon",
+        parameter_values={"geom_max_iter": 100},
+    )
+    muon_def = service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(muon_row,))),
+        output_directory=document.project_root / "files" / "muon_relaxation",
+    )
+    muon_job = service.add_job(
+        document,
+        label="Site 1",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_positivemuon_relaxation",
+    )
+    muon_key = muon_relaxation_row_key(muon_row)
+    muon_job.tags = [IMPORTED_JOB_TAG]
+    set_job_state(muon_job, "completed")
+    muon_def.parameters["job_ids_by_label"] = {muon_key: str(muon_job.id)}
+    before_muon_config = copy.deepcopy(muon_def.parameters["configuration"])
 
-    job.tags = [IMPORTED_JOB_TAG]
-    set_job_state(job, "completed")
-    definition.parameters["job_ids_by_label"] = {key: str(job.id)}
-    before_config = copy.deepcopy(definition.parameters["configuration"])
+    muon_controller = _make_controller("muon", document=document, service=service)
+    assert muon_controller.row_is_continuable(muon_key) is False
+    assert muon_controller.continue_job(muon_key, {"geom_max_iter": 500}) is None
+    assert muon_def.parameters["configuration"] == before_muon_config
 
-    controller = _make_controller(kind, document=document, service=service)
+    # Pristine preserves status-only continuation eligibility (refuse_imported_continuation=False).
+    pristine_row = PristineRelaxationRow(label="row1", parameter_values={"geom_max_iter": 100})
+    pristine_def = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(pristine_row,))
+        ),
+        output_directory=document.project_root / "files" / "pristine_relaxation",
+    )
+    pristine_job = service.add_job(
+        document,
+        label="pristine_relax_row1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    pristine_job.tags = [IMPORTED_JOB_TAG]
+    set_job_state(pristine_job, "completed")
+    pristine_def.parameters["job_ids_by_label"] = {"row1": str(pristine_job.id)}
 
-    assert controller.row_is_continuable(key) is False
-    assert controller.continue_job(key, {"geom_max_iter": 500}) is None
-    assert definition.parameters["configuration"] == before_config
+    pristine_controller = _make_controller("pristine", document=document, service=service)
+    assert pristine_controller.refuse_imported_continuation is False
+    assert pristine_controller.row_is_continuable("row1") is True
 
 
 def test_render_row_inputs_previews_edits_and_continue_job_rewrites_disk(tmp_path: Path) -> None:

@@ -23,7 +23,6 @@ from mufinder.services.project_service import ProjectDocument, ProjectService
 
 from mufinder.app.workflow_controllers.muon_relaxation import (
     MuonRelaxationController,
-    MuonRelaxationDeps,
 )
 from mufinder.app.workflow_config_codecs import (
     deserialize_muon_relaxation_config,
@@ -40,6 +39,7 @@ from tests.support.controllers import (
     job_with_status,
     make_context,
     muon_host_document,
+    stub_muon_deps,
 )
 
 
@@ -101,19 +101,7 @@ H:mu 0.3 0.4 0.5
 """
 
 
-def _stub_muon_deps(**overrides) -> MuonRelaxationDeps:
-    base = dict(
-        note_kpoint_adjustments=lambda _expansion: None,
-        refresh_journal_view=lambda: None,
-        shutting_down=lambda: False,
-        handle_site_host_mismatch=lambda _mismatch: False,
-        dialog_parent=lambda: None,
-        show_staged_sites=lambda: None,
-        refresh_relaxation_analysis=lambda: None,
-        refresh_generation_table=lambda: None,
-    )
-    base.update(overrides)
-    return MuonRelaxationDeps(**base)
+_stub_muon_deps = stub_muon_deps
 
 
 def _bind_rows(definition, job_by_row) -> None:
