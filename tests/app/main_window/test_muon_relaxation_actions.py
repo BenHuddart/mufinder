@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import mufinder.app.workflow_controllers.muon_relaxation as muon_relaxation_controller_module
-from mufinder.app.relaxation_types import MuonRelaxationRow
+from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
 from mufinder.domain.charge_states import muon_relaxation_calc_type
 from mufinder.app.workflow_config_codecs import muon_relaxation_row_signature
 from datetime import UTC, datetime
@@ -654,8 +654,8 @@ def test_muon_relaxation_configuration_updates_memory_without_autosave(
 
     window._project_service.save_project = _save_project
 
-    window._on_muon_relaxation_configured(
-        main_window_module.MuonRelaxationConfig(
+    window._muon_relaxation_controller.configure(
+        MuonRelaxationConfig(
             rows=(
                 MuonRelaxationRow(
                     site_id=uuid4(),
@@ -690,7 +690,7 @@ def test_muon_relaxation_form_state_change_remains_manual_save_state(
 
     window._project_service.save_project = _save_project
 
-    window._on_muon_relaxation_form_state_changed({"rows": [{"label": "Unsaved UI row"}]})
+    window._muon_relaxation_controller.store_form_state({"rows": [{"label": "Unsaved UI row"}]})
 
     assert save_calls == []
     assert doc.ui_state["muon_relaxation_form"]["rows"][0]["label"] == "Unsaved UI row"
@@ -989,9 +989,7 @@ def test_main_window_muon_relaxation_existing_defined_job_shows_ready(
     definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=host.id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=(row,))
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     job = service.add_job(
@@ -1004,7 +1002,7 @@ def test_main_window_muon_relaxation_existing_defined_job_shows_ready(
     definition.parameters["job_ids_by_label"] = {"positivemuon:Site 1": str(job.id)}
     doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
     doc.ui_state["muon_relaxation_form"] = serialize_muon_relaxation_config(
-        main_window_module.MuonRelaxationConfig(rows=(row,))
+        MuonRelaxationConfig(rows=(row,))
     )
 
     window._refresh_ui_after_project_change()
@@ -1042,7 +1040,7 @@ def test_main_window_muon_relaxation_sync_prefers_defined_job_over_cancelled_his
         initial_fractional_position=(0.0, 0.0, 0.0),
         charge_state="positive_muon",
     )
-    config = main_window_module.MuonRelaxationConfig(rows=(row,))
+    config = MuonRelaxationConfig(rows=(row,))
     serialized = serialize_muon_relaxation_config(config)
     output_directory = doc.project_root / "files" / "muon_relaxation"
     historical_definition = service.register_muon_relaxation_definition(
@@ -1108,7 +1106,7 @@ def test_main_window_muon_relaxation_sync_keeps_a_rows_defined_job_and_seed(
         initial_fractional_position=(0.25, 0.25, 0.25),
         charge_state="positive_muon",
     )
-    config = main_window_module.MuonRelaxationConfig(rows=(row,))
+    config = MuonRelaxationConfig(rows=(row,))
     serialized = serialize_muon_relaxation_config(config)
     output_directory = doc.project_root / "files" / "muon_relaxation"
     historical_definition = service.register_muon_relaxation_definition(
@@ -1174,9 +1172,7 @@ def test_main_window_muon_relaxation_recovers_active_dashboard_job_mapping(
         initial_fractional_position=(0.25, 0.25, 0.25),
         charge_state="positive_muon",
     )
-    serialized = serialize_muon_relaxation_config(
-        main_window_module.MuonRelaxationConfig(rows=(row,))
-    )
+    serialized = serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,)))
     definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=host.id,
@@ -1243,9 +1239,7 @@ def test_main_window_muon_relaxation_added_form_rows_preserve_existing_job_state
     definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=host.id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=(existing_row,))
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(existing_row,))),
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     # Cluster target so the running job survives orphaned-local-job
@@ -1267,7 +1261,7 @@ def test_main_window_muon_relaxation_added_form_rows_preserve_existing_job_state
     definition.parameters["job_ids_by_label"] = {"positivemuon:Site 1": str(job.id)}
     doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
     doc.ui_state["muon_relaxation_form"] = serialize_muon_relaxation_config(
-        main_window_module.MuonRelaxationConfig(rows=(existing_row, new_row))
+        MuonRelaxationConfig(rows=(existing_row, new_row))
     )
 
     window._refresh_ui_after_project_change()
@@ -1307,9 +1301,7 @@ def test_muon_relaxation_preserves_running_row_across_reconfiguration(
     old_definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=host.id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=(row,))
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     running_job = service.add_job(
@@ -1327,9 +1319,7 @@ def test_muon_relaxation_preserves_running_row_across_reconfiguration(
     new_definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=host.id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=(row,))
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(new_definition.id)
@@ -1383,9 +1373,7 @@ def test_muon_relaxation_row_parameter_edit_touches_only_its_charge_state(
     definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=host.id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=rows)
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=rows)),
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
@@ -1468,9 +1456,7 @@ def test_muon_relaxation_deleted_row_does_not_reinherit_stale_status(
     old_definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=host.id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=(row,))
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     running_job = service.add_job(
@@ -1488,9 +1474,7 @@ def test_muon_relaxation_deleted_row_does_not_reinherit_stale_status(
     new_definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=host.id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=(row,))
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(new_definition.id)
@@ -1532,9 +1516,7 @@ def test_muon_relaxation_remove_row_archives_associated_files_and_job(
     definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=host.id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=(row,))
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     job = service.add_job(
@@ -1630,9 +1612,7 @@ def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
     definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=doc.project.host_structure_id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=(row,))
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
@@ -1715,9 +1695,7 @@ def _a_running_muon_row_and_its_repeat(project_with_host, monkeypatch):
     definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=doc.project.host_structure_id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=(row,))
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
@@ -2050,8 +2028,6 @@ def test_muon_relaxation_configure_status_message_uses_singular_and_plural(
         for index in range(1, row_count + 1)
     )
 
-    window._muon_relaxation_view.configure_requested.emit(
-        main_window_module.MuonRelaxationConfig(rows=rows)
-    )
+    window._muon_relaxation_view.configure_requested.emit(MuonRelaxationConfig(rows=rows))
 
     assert window.statusBar().currentMessage() == expected

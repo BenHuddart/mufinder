@@ -42,6 +42,7 @@ from tests.support.controllers import (
     muon_host_document,
     no_artifacts,
     pristine_sync_definition,
+    stub_relaxation_deps,
 )
 from tests.support.jobs import set_job_state
 from tests.support.uep_results import fake_optimization, store_search
@@ -386,6 +387,7 @@ def test_uep_and_pristine_sync_rank_a_defined_job_against_a_failed_one(tmp_path:
     uep = UepController(context, _stub_uep_deps(), _FakeUepView())
     pristine = PristineRelaxationController(
         context,
+        stub_relaxation_deps(),
         FakeRelaxationView(),
     )
 

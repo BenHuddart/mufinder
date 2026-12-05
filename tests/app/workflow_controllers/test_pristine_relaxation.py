@@ -36,6 +36,7 @@ from tests.support.controllers import (
     make_context,
     muon_host_document,
     pristine_sync_definition,
+    stub_relaxation_deps,
 )
 
 
@@ -75,7 +76,9 @@ def _pristine_job(service: ProjectService, document: ProjectDocument, label: str
 def test_pristine_controller_handles_only_its_calc_type(tmp_path: Path) -> None:
     service = ProjectService()
     document = service.create_project(tmp_path / "p.mufinder", "P")
-    controller = PristineRelaxationController(make_context(document=document), FakeRelaxationView())
+    controller = PristineRelaxationController(
+        make_context(document=document), stub_relaxation_deps(), FakeRelaxationView()
+    )
     handled = _pristine_job(service, document, "pristine_relax_row1")
     muon = service.add_job(
         document,
@@ -90,7 +93,9 @@ def test_pristine_controller_handles_only_its_calc_type(tmp_path: Path) -> None:
 
 
 def test_pristine_controller_uses_workflow_row_ready_predicate() -> None:
-    controller = PristineRelaxationController(make_context(), FakeRelaxationView())
+    controller = PristineRelaxationController(
+        make_context(), stub_relaxation_deps(), FakeRelaxationView()
+    )
     # The base-default workflow-row predicate: rows with nothing run yet and
     # rows whose job ended are ready; active and completed rows are not.
     assert controller.is_ready({"r": FakeRowState("not generated")}, "r") is True
@@ -101,7 +106,9 @@ def test_pristine_controller_uses_workflow_row_ready_predicate() -> None:
 
 def test_pristine_controller_refresh_view_without_document_clears_rows() -> None:
     view = FakeRelaxationView()
-    controller = PristineRelaxationController(make_context(document=None), view)
+    controller = PristineRelaxationController(
+        make_context(document=None), stub_relaxation_deps(), view
+    )
     controller.refresh_view()
     assert view.runtime_states == [{}]
 
@@ -143,7 +150,7 @@ def test_pristine_controller_build_result_parses_lattice_and_creates_structure(
         project_service=service,
         job_output_directory=lambda _job: output_dir,
     )
-    controller = PristineRelaxationController(context, FakeRelaxationView())
+    controller = PristineRelaxationController(context, stub_relaxation_deps(), FakeRelaxationView())
 
     parsed = CastepResult(completed=True, total_energy=-11.0, warnings=())
     artifacts = collect_job_artifacts(output_dir, job.label, want_out_cell=True)
@@ -191,7 +198,7 @@ def test_pristine_controller_build_result_missing_out_cell_is_empty(tmp_path: Pa
         project_service=service,
         job_output_directory=lambda _job: empty_dir,
     )
-    controller = PristineRelaxationController(context, FakeRelaxationView())
+    controller = PristineRelaxationController(context, stub_relaxation_deps(), FakeRelaxationView())
 
     parsed = CastepResult(completed=True, total_energy=-11.0, warnings=())
     result = controller.build_result(job, parsed, run, ParsedJobArtifacts())
@@ -255,6 +262,7 @@ def test_pristine_controller_recompletion_updates_derived_structure_in_place(
     )
     controller = PristineRelaxationController(
         context,
+        stub_relaxation_deps(),
         FakeRelaxationView(),
     )
     parsed = CastepResult(completed=True, total_energy=-11.0, warnings=())
@@ -353,7 +361,7 @@ def _fe_completion_fixture(tmp_path: Path):
         project_service=service,
         job_output_directory=lambda _job: output_dir,
     )
-    controller = PristineRelaxationController(context, FakeRelaxationView())
+    controller = PristineRelaxationController(context, stub_relaxation_deps(), FakeRelaxationView())
 
     def complete(run_index: int, cell_text: str):
         run = CalculationRun(job_id=job.id, run_index=run_index)
@@ -433,7 +441,7 @@ def test_pristine_controller_recompletion_refreshes_result_payload(
         project_service=service,
         job_output_directory=lambda _job: output_dir,
     )
-    controller = PristineRelaxationController(context, FakeRelaxationView())
+    controller = PristineRelaxationController(context, stub_relaxation_deps(), FakeRelaxationView())
     parsed = CastepResult(completed=True, total_energy=-11.0, warnings=())
 
     out_cell.write_text(_OUT_CELL_TEXT, encoding="utf-8")
@@ -557,7 +565,7 @@ def test_pristine_controller_materialize_writes_job_ids_by_label(tmp_path: Path)
         project_service=service,
         definition_output_directory=lambda _defn: output_root,
     )
-    controller = PristineRelaxationController(context, FakeRelaxationView())
+    controller = PristineRelaxationController(context, stub_relaxation_deps(), FakeRelaxationView())
 
     jobs = controller.materialize(["row1"])
 
@@ -603,7 +611,7 @@ def test_pristine_controller_submit_local_reaches_local_backend(tmp_path: Path) 
         cluster_backend=cluster,
         definition_output_directory=lambda _defn: output_root,
     )
-    controller = PristineRelaxationController(context, FakeRelaxationView())
+    controller = PristineRelaxationController(context, stub_relaxation_deps(), FakeRelaxationView())
 
     controller.submit(["row1"], target="local")
 
@@ -694,7 +702,7 @@ def _pristine_edit_controller(service, document, view, output_root, persists):
         ),
         persist_ui_state=lambda **kwargs: persists.append(dict(kwargs)),
     )
-    return PristineRelaxationController(context, view)
+    return PristineRelaxationController(context, stub_relaxation_deps(), view)
 
 
 def test_pristine_controller_update_row_parameters_preserves_row_job_binding(
@@ -1209,7 +1217,7 @@ def test_pristine_controller_continue_job_leaves_row_untouched_when_document_dis
         document=flaky_document,
         persist_ui_state=lambda **kwargs: persists.append(dict(kwargs)),
     )
-    controller = PristineRelaxationController(context, view)
+    controller = PristineRelaxationController(context, stub_relaxation_deps(), view)
 
     result = controller.continue_job("row1", {"geom_max_iter": 500})
 
@@ -1235,7 +1243,9 @@ def test_pristine_controller_validate_artifacts_messages(tmp_path: Path) -> None
     document = service.create_project(tmp_path / "p.mufinder", "P")
     job = _pristine_job(service, document, "pristine_relax_row1")
     run = CalculationRun(job_id=job.id)
-    controller = PristineRelaxationController(make_context(document=document), FakeRelaxationView())
+    controller = PristineRelaxationController(
+        make_context(document=document), stub_relaxation_deps(), FakeRelaxationView()
+    )
     converged = CastepResult(completed=True, total_energy=-1.0, geom_converged=True)
     output_dir = tmp_path / "job_out"
     output_dir.mkdir()
@@ -1291,6 +1301,7 @@ def test_pristine_controller_remove_rows_reports_deleted_definitions(tmp_path: P
     )
     controller = PristineRelaxationController(
         make_context(document=document),
+        stub_relaxation_deps(),
         FakeRelaxationView(),
     )
     document.ui_state[controller.active_key] = str(emptied.id)
@@ -1331,7 +1342,7 @@ def _renaming_page(tmp_path: Path):
         )
     view = FakeRelaxationView()
     controller = PristineRelaxationController(
-        make_context(document=document, project_service=service), view
+        make_context(document=document, project_service=service), stub_relaxation_deps(), view
     )
     rows = {fixed: PristineRelaxationRow(label="row_1", fix_all_cell=fixed) for fixed in jobs}
     return controller, document, jobs, rows, view
@@ -1417,6 +1428,7 @@ def test_renaming_to_own_seed_variant_refuses_when_another_definition_keeps_the_
     view = FakeRelaxationView()
     controller = PristineRelaxationController(
         make_context(document=document, project_service=service),
+        stub_relaxation_deps(),
         view,
     )
     before = _bound(document)
@@ -1464,7 +1476,9 @@ def test_a_definition_that_lists_a_label_twice_relabels_only_the_renamed_rows_se
         job_ids_by_label={"row_1": str(job.id)},
     )
     controller = PristineRelaxationController(
-        make_context(document=document, project_service=service), FakeRelaxationView()
+        make_context(document=document, project_service=service),
+        stub_relaxation_deps(),
+        FakeRelaxationView(),
     )
     unlisted = PristineRelaxationRow(
         label="row_1", supercell_matrix=((2, 0, 0), (0, 1, 0), (0, 0, 1))
@@ -1481,7 +1495,9 @@ def test_a_definition_that_lists_a_label_twice_relabels_only_the_renamed_rows_se
 
 
 def test_remove_rows_without_a_document_removes_nothing() -> None:
-    controller = PristineRelaxationController(make_context(), FakeRelaxationView())
+    controller = PristineRelaxationController(
+        make_context(), stub_relaxation_deps(), FakeRelaxationView()
+    )
 
     assert controller.remove_rows(["row_1"]) == ()
 
@@ -1493,7 +1509,9 @@ def test_pristine_controller_form_config_prefers_the_page_over_the_saved_form(
     document = service.create_project(tmp_path / "p.mufinder", "P")
     document.ui_state["pristine_relaxation_form"] = {"rows": [{"label": "saved"}]}
     view = FakeRelaxationView({"rows": [{"label": "on_page"}]})
-    controller = PristineRelaxationController(make_context(document=document), view)
+    controller = PristineRelaxationController(
+        make_context(document=document), stub_relaxation_deps(), view
+    )
 
     assert [row.label for row in controller.form_config().rows] == ["on_page"]
 
@@ -1506,7 +1524,9 @@ def test_pristine_controller_form_config_prefers_the_page_over_the_saved_form(
 
 def test_pristine_controller_form_config_without_a_project_is_none() -> None:
     controller = PristineRelaxationController(
-        make_context(document=None), FakeRelaxationView({"rows": [{"label": "on_page"}]})
+        make_context(document=None),
+        stub_relaxation_deps(),
+        FakeRelaxationView({"rows": [{"label": "on_page"}]}),
     )
 
     assert controller.form_config() is None
@@ -1535,7 +1555,7 @@ def test_pristine_controller_completed_jobs_lists_rows_with_a_relaxed_structure(
     context = make_context(
         document=document, project_service=service, run_for_job={job.id: run}.get
     )
-    controller = PristineRelaxationController(context, FakeRelaxationView())
+    controller = PristineRelaxationController(context, stub_relaxation_deps(), FakeRelaxationView())
 
     completed = controller.completed_jobs()
 
@@ -1548,7 +1568,9 @@ def test_pristine_controller_completed_jobs_lists_rows_with_a_relaxed_structure(
 def test_pristine_controller_completed_jobs_without_a_definition_is_empty(tmp_path: Path) -> None:
     service = ProjectService()
     document = service.create_project(tmp_path / "p.mufinder", "P")
-    controller = PristineRelaxationController(make_context(document=document), FakeRelaxationView())
+    controller = PristineRelaxationController(
+        make_context(document=document), stub_relaxation_deps(), FakeRelaxationView()
+    )
 
     assert controller.completed_jobs() == []
 
@@ -1566,7 +1588,7 @@ def test_pristine_controller_materialize_with_a_missing_host_creates_no_job(
         project_service=service,
         definition_output_directory=lambda _defn: output_root,
     )
-    controller = PristineRelaxationController(context, FakeRelaxationView())
+    controller = PristineRelaxationController(context, stub_relaxation_deps(), FakeRelaxationView())
 
     assert controller.materialize(["row_1"]) == []
     assert document.jobs == {}
@@ -1619,7 +1641,7 @@ def _removal_page(tmp_path: Path, *, file_answer: str | None = "delete", save: b
         definition_output_directory=lambda _definition: root,
     )
     view = FakeRelaxationView(form)
-    controller = PristineRelaxationController(context, view)
+    controller = PristineRelaxationController(context, stub_relaxation_deps(), view)
     return controller, view, window, document, root, jobs, persisted
 
 
@@ -1885,7 +1907,9 @@ def test_a_removal_of_a_row_the_saved_project_never_held_does_not_save(tmp_path:
 
 def test_without_a_project_the_rows_just_leave_the_page() -> None:
     view = FakeRelaxationView({"rows": [{"label": "row_1"}]})
-    controller = PristineRelaxationController(make_context(document=None), view)
+    controller = PristineRelaxationController(
+        make_context(document=None), stub_relaxation_deps(), view
+    )
 
     controller.remove_keys(["row_1"])
 

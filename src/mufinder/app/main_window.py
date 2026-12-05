@@ -89,8 +89,6 @@ from mufinder.domain.text import (
 from mufinder.app.relaxation_adapter import (
     MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
-    expand_muon_relaxation_jobs,
-    expand_pristine_relaxation_jobs,
     muon_charge_state_label,
 )
 from mufinder.app.adapter_common import (
@@ -100,11 +98,7 @@ from mufinder.app.adapter_common import (
     coerce_supercell_matrix,
     kpoint_adjustment_status,
 )
-from mufinder.app.relaxation_types import (
-    MuonRelaxationConfig,
-    PristineRelaxationConfig,
-    SupercellMatrix,
-)
+from mufinder.app.relaxation_types import SupercellMatrix
 from mufinder.app.relaxation_analysis_widget import (
     RelaxationAnalysisWidget,
 )
@@ -149,8 +143,6 @@ from mufinder.app.workflow_config_codecs import (
     deserialize_convergence_config,
     deserialize_muon_relaxation_config,
     deserialize_pristine_relaxation_config,
-    serialize_muon_relaxation_config,
-    serialize_pristine_relaxation_config,
 )
 from mufinder.app.workflow_parameters import (
     structure_species_options,
@@ -187,6 +179,7 @@ from mufinder.app.workflow_controllers import (
     ImportedRelaxationsDeps,
     QuantumCorrectionsController,
     QuantumCorrectionsDeps,
+    RelaxationDeps,
     UepController,
     UepDeps,
     WorkflowControllerContext,
@@ -272,7 +265,6 @@ from mufinder.services.source_candidates import (
 from mufinder.services.structure_export import relaxed_structure_export_for_job_id
 from mufinder.science.hyperfine import HyperfineError
 from mufinder.science.structure_io import StructureLoadError
-from mufinder.workflow import StructureBridgeError
 
 
 _LOG = logging.getLogger(__name__)
@@ -548,25 +540,25 @@ class MainWindow(QMainWindow):
         self._convergence_controller.connect_sweep_tabs()
         self._kpoint_convergence_controller.connect_sweep_tabs()
         self._pristine_relaxation_view = PristineRelaxationWidget()
-        self._pristine_relaxation_view.configure_requested.connect(
-            self._on_pristine_relaxation_configured
-        )
-        self._pristine_relaxation_view.form_state_changed.connect(
-            self._on_pristine_relaxation_form_state_changed
-        )
         self._pristine_relaxation_view.row_supercell_edit_requested.connect(
             self._on_pristine_relaxation_supercell_edit_requested
         )
-        # Pristine-relaxation controller: the first migration with real
-        # build_result logic (relaxed lattice payload + derived structure). Built
-        # here (after its view exists) and appended to the registry so completed
-        # castep_pristine_relaxation jobs route through its validate_artifacts
-        # and build_result.
         self._pristine_relaxation_controller = PristineRelaxationController(
             self._build_workflow_controller_context(),
+            RelaxationDeps(
+                note_kpoint_adjustments=lambda expansion: self._note_kpoint_adjustments(expansion),
+                refresh_journal_view=lambda: self._refresh_journal_view(),
+                shutting_down=lambda: self._shutting_down,
+            ),
             self._pristine_relaxation_view,
         )
         self._workflow_controllers.append(self._pristine_relaxation_controller)
+        self._pristine_relaxation_view.configure_requested.connect(
+            self._pristine_relaxation_controller.configure
+        )
+        self._pristine_relaxation_view.form_state_changed.connect(
+            self._pristine_relaxation_controller.store_form_state
+        )
         self._pristine_relaxation_view.submit_local_requested.connect(
             lambda values: self._pristine_relaxation_controller.submit(values, target="local")
         )
@@ -644,10 +636,6 @@ class MainWindow(QMainWindow):
         self._import_relaxations_action = None
         self._remove_imported_action = None
         self._muon_relaxation_view = MuonRelaxationWidget()
-        self._muon_relaxation_view.configure_requested.connect(self._on_muon_relaxation_configured)
-        self._muon_relaxation_view.form_state_changed.connect(
-            self._on_muon_relaxation_form_state_changed
-        )
         for strip in self._project_defaults_strips():
             strip.xc_functional_change_requested.connect(
                 self._on_project_xc_functional_change_requested
@@ -660,19 +648,18 @@ class MainWindow(QMainWindow):
         self._muon_relaxation_view.row_supercell_edit_requested.connect(
             self._on_muon_relaxation_supercell_edit_requested
         )
-        # Muon-relaxation controller: the first migration exercising the
-        # pre_submit_check (staged-site/host validation) and submission_groups
-        # (per-charge-state grouped submission) hooks, plus the richest
-        # build_result so far (muon position payload, derived structure, and
-        # source-site mutation). Built here (after its view exists) and appended
-        # to the registry so completed muon-relaxation jobs route through its
-        # build_result.
         self._muon_relaxation_controller = MuonRelaxationController(
             self._build_workflow_controller_context(),
             self._build_muon_relaxation_deps(),
             self._muon_relaxation_view,
         )
         self._workflow_controllers.append(self._muon_relaxation_controller)
+        self._muon_relaxation_view.configure_requested.connect(
+            self._muon_relaxation_controller.configure
+        )
+        self._muon_relaxation_view.form_state_changed.connect(
+            self._muon_relaxation_controller.store_form_state
+        )
         self._muon_generation_view.create_jobs_requested.connect(
             self._muon_relaxation_controller.stage_sites
         )
@@ -2287,6 +2274,9 @@ class MainWindow(QMainWindow):
             self._set_active_route("muon_relaxations")
 
         return MuonRelaxationDeps(
+            note_kpoint_adjustments=lambda expansion: self._note_kpoint_adjustments(expansion),
+            refresh_journal_view=lambda: self._refresh_journal_view(),
+            shutting_down=lambda: self._shutting_down,
             handle_site_host_mismatch=(lambda mismatch: self._handle_site_host_mismatch(mismatch)),
             dialog_parent=lambda: self,
             show_staged_sites=_show_staged_sites,
@@ -2442,12 +2432,6 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Loaded host structure '{structure.label}' ({len(structure.species)} atoms)"
         )
-
-    def _on_muon_relaxation_form_state_changed(self, state: dict) -> None:
-        if self._document is None or self._shutting_down:
-            return
-        self._document.ui_state["muon_relaxation_form"] = state
-        self._refresh_muon_relaxation_rows()
 
     def _on_relaxation_analysis_current_workspace_changed(self, workspace_id: str) -> None:
         # Keep the project tree on the workspace whose tab is showing, but only
@@ -2835,12 +2819,6 @@ class MainWindow(QMainWindow):
             ]
         )
 
-    def _on_pristine_relaxation_form_state_changed(self, state: dict) -> None:
-        if self._document is None or self._shutting_down:
-            return
-        self._document.ui_state["pristine_relaxation_form"] = state
-        self._pristine_relaxation_controller.refresh_view()
-
     def _connect_workflow_row_actions(self, view, controller: WorkflowJobController) -> None:
         """Route a workflow table's row-menu Cancel / Inspect Failure signals.
 
@@ -3080,86 +3058,6 @@ class MainWindow(QMainWindow):
         """Return a submission's status ``message`` with the rescaled-grid note, if any."""
 
         return f"{message}; {self._kpoint_status_note}" if self._kpoint_status_note else message
-
-    def _on_pristine_relaxation_configured(self, config: PristineRelaxationConfig) -> None:
-        if self._document is None:
-            QMessageBox.information(self, "No project", "Create or open a project first.")
-            return
-
-        host = self._project_service.active_host_structure(self._document)
-        if host is None:
-            QMessageBox.warning(
-                self,
-                "No host structure",
-                "Load a host structure before generating pristine-relaxation jobs.",
-            )
-            return
-
-        try:
-            expansion = expand_pristine_relaxation_jobs(
-                host_structure=host,
-                config=config,
-                project_cutoff_energy=self._document.project.recommended_cutoff_energy,
-                project_kpoint_grid=self._document.project.recommended_kpoint_grid,
-                project_kpoint_reference_lattice=self._document.project.recommended_kpoint_lattice,
-                project_xc_functional=self._document.project.recommended_xc_functional,
-            )
-        except (ValueError, StructureBridgeError) as exc:
-            QMessageBox.warning(self, "Pristine relaxation setup invalid", str(exc))
-            return
-        self._note_kpoint_adjustments(expansion)
-
-        output_root = self._document.project_root / "files" / "pristine_relaxation"
-        self._pristine_relaxation_controller.store_configuration(
-            serialize_pristine_relaxation_config(config),
-            input_structure_id=host.id,
-            output_directory=output_root,
-            register=self._project_service.register_pristine_relaxation_definition,
-        )
-
-        self._pristine_relaxation_controller.refresh_view()
-        self._refresh_journal_view()
-        self.statusBar().showMessage(
-            f"Configured {plural(len(config.rows), 'pristine relaxation job')}; input files will be generated on submission"
-        )
-
-    def _on_muon_relaxation_configured(self, config: MuonRelaxationConfig) -> None:
-        if self._document is None:
-            QMessageBox.information(self, "No project", "Create or open a project first.")
-            return
-        host = self._project_service.active_host_structure(self._document)
-        if host is None:
-            QMessageBox.warning(
-                self,
-                "No host structure",
-                "Load a host structure before generating muon-relaxation jobs.",
-            )
-            return
-        try:
-            expansion = expand_muon_relaxation_jobs(
-                host_structure=host,
-                config=config,
-                project_cutoff_energy=self._document.project.recommended_cutoff_energy,
-                project_kpoint_grid=self._document.project.recommended_kpoint_grid,
-                project_kpoint_reference_lattice=self._document.project.recommended_kpoint_lattice,
-                project_xc_functional=self._document.project.recommended_xc_functional,
-            )
-        except (ValueError, StructureBridgeError) as exc:
-            QMessageBox.warning(self, "Muon relaxation setup invalid", str(exc))
-            return
-        self._note_kpoint_adjustments(expansion)
-        output_root = self._document.project_root / "files" / "muon_relaxation"
-        self._muon_relaxation_controller.store_configuration(
-            serialize_muon_relaxation_config(config),
-            input_structure_id=host.id,
-            output_directory=output_root,
-            register=self._project_service.register_muon_relaxation_definition,
-        )
-        self._refresh_muon_relaxation_rows()
-        self._refresh_journal_view()
-        self.statusBar().showMessage(
-            f"Configured {plural(len(config.rows), 'muon relaxation job')}; input files will be generated on submission"
-        )
 
     def _store_unedited_magnetic_field_forms(self) -> None:
         """Store the state of each Magnetic Fields form that has none, as its page shows it.

@@ -103,6 +103,9 @@ H:mu 0.3 0.4 0.5
 
 def _stub_muon_deps(**overrides) -> MuonRelaxationDeps:
     base = dict(
+        note_kpoint_adjustments=lambda _expansion: None,
+        refresh_journal_view=lambda: None,
+        shutting_down=lambda: False,
         handle_site_host_mismatch=lambda _mismatch: False,
         dialog_parent=lambda: None,
         show_staged_sites=lambda: None,

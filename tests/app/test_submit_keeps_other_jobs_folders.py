@@ -104,7 +104,7 @@ class _Submission(_Project):
     def run_from_page(self, *keys: str) -> None:
         """Submit as the page's Run does: the form's configuration first, then the rows."""
 
-        self.window._on_muon_relaxation_configured(
+        self.window._muon_relaxation_controller.configure(
             self.window._muon_relaxation_controller.form_config()
         )
         self.submit(*keys)
@@ -333,7 +333,7 @@ class TestTwoNativeRows:
             ),
         )
 
-        project.window._on_muon_relaxation_configured(config)
+        project.window._muon_relaxation_controller.configure(config)
         project.submit()
 
         assert project.job().id != old.id
