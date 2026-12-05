@@ -1519,7 +1519,10 @@ def _uncheck_generate_symmetry(dialog) -> None:
 
 
 def _set_grid(dialog) -> None:
-    dialog._rows["kpoint_mp_grid"].editor.set_value((3, 3, 3))
+    row = dialog._rows["kpoint_mp_grid"]
+    if row.radio is not None and not row.radio.isChecked():
+        row.radio.setChecked(True)
+    row.editor.set_value((3, 3, 3))
 
 
 def _raise_max_iterations(dialog) -> None:
