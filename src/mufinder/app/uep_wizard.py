@@ -12,7 +12,17 @@ from uuid import uuid4
 
 from matplotlib import cm, colormaps, colors as mcolors
 import numpy as np
-from PySide6.QtCore import QItemSelectionModel, QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QItemSelectionModel,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QThread,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import QColor, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -60,6 +70,7 @@ from mufinder.app.export_dialogs import (
 from mufinder.app.plot_canvas import create_plot_canvas
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
+    MuFinderPalette,
     cluster_color_map,
     adjust_font_size,
     body_font_family,
@@ -67,6 +78,7 @@ from mufinder.app.theme import (
     controls_scroll_area,
     current_palette,
     form_spacing,
+    is_theme_change_event,
     page_margins,
     set_progress_bar_state,
     style_hint_text,
@@ -1777,6 +1789,27 @@ class UepAnalysisDialog(QDialog):
         self._disable_default_dialog_buttons()
         # The width factor is first in the layout, but a window should not open editing it.
         self._tabs.setFocus()
+        self._drawn_palette: MuFinderPalette = current_palette()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Refresh palette-derived stylesheets, colorbar and batch overlays on theme switch."""
+
+        super().changeEvent(event)
+        if not is_theme_change_event(event) or not hasattr(self, "_drawn_palette"):
+            return
+        if self._shutting_down:
+            return
+        palette = current_palette()
+        if palette == self._drawn_palette:
+            return
+        self._drawn_palette = palette
+        self._apply_tab_branding()
+        self._apply_isosurface_layer_button_style()
+        self._refresh_slice_colorbar()
+        if self._latest_batch_results and self._batch_selection_result_indexes():
+            with self._batch_viewer.batch_update():
+                self._batch_viewer.set_point_overlays(self._batch_point_overlay_for_selection())
+                self._batch_viewer.refresh_theme()
 
     @staticmethod
     def _state_gw_factor(*sources: Mapping[str, object] | None) -> float:
@@ -1828,6 +1861,32 @@ class UepAnalysisDialog(QDialog):
             }}
             """
         )
+
+    def _apply_isosurface_layer_button_style(self) -> None:
+        palette = current_palette()
+        layer_button_style = (
+            "QPushButton#uepIsosurfaceLayerButton {"
+            "border: 1px solid rgba(0, 0, 0, 0.14);"
+            f"background: {palette.bg_surface_alt};"
+            f"color: {palette.text_primary};"
+            "border-radius: 7px;"
+            "font-size: 15px;"
+            "font-weight: 700;"
+            "padding: 0px;"
+            "}"
+            "QPushButton#uepIsosurfaceLayerButton:hover:!disabled {"
+            f"border-color: {palette.accent};"
+            "}"
+            "QPushButton#uepIsosurfaceLayerButton:pressed:!disabled {"
+            f"background: {palette.bg_surface};"
+            "}"
+            "QPushButton#uepIsosurfaceLayerButton:disabled {"
+            f"color: {palette.text_muted};"
+            f"background: {palette.bg_surface};"
+            "}"
+        )
+        self._isosurface_add_button.setStyleSheet(layer_button_style)
+        self._isosurface_delete_button.setStyleSheet(layer_button_style)
 
     def _disable_default_dialog_buttons(self) -> None:
         for button in self.findChildren(QPushButton):
@@ -1967,29 +2026,7 @@ class UepAnalysisDialog(QDialog):
         header_row.addWidget(self._isosurface_add_button, 0, Qt.AlignmentFlag.AlignRight)
         layout.addLayout(header_row)
 
-        layer_button_style = (
-            "QPushButton#uepIsosurfaceLayerButton {"
-            "border: 1px solid rgba(0, 0, 0, 0.14);"
-            f"background: {current_palette().bg_surface_alt};"
-            f"color: {current_palette().text_primary};"
-            "border-radius: 7px;"
-            "font-size: 15px;"
-            "font-weight: 700;"
-            "padding: 0px;"
-            "}"
-            "QPushButton#uepIsosurfaceLayerButton:hover:!disabled {"
-            f"border-color: {current_palette().accent};"
-            "}"
-            "QPushButton#uepIsosurfaceLayerButton:pressed:!disabled {"
-            f"background: {current_palette().bg_surface};"
-            "}"
-            "QPushButton#uepIsosurfaceLayerButton:disabled {"
-            f"color: {current_palette().text_muted};"
-            f"background: {current_palette().bg_surface};"
-            "}"
-        )
-        self._isosurface_add_button.setStyleSheet(layer_button_style)
-        self._isosurface_delete_button.setStyleSheet(layer_button_style)
+        self._apply_isosurface_layer_button_style()
 
         self._isosurface_slider = QSlider(Qt.Orientation.Horizontal, card)
         self._isosurface_slider.setObjectName("uepIsosurfaceSlider")
@@ -3573,13 +3610,14 @@ class UepAnalysisDialog(QDialog):
         self._viewer_muon_legend_entries.adjustSize()
 
     def _refresh_slice_colorbar(self) -> None:
+        palette = current_palette()
         figure = self._slice_colorbar_figure
+        figure.set_facecolor(palette.bg_surface)
         figure.clear()
         bounds = self._default_slice_bounds()
         if bounds is None or bounds[1] <= bounds[0]:
             self._slice_colorbar_canvas.draw_idle()
             return
-        palette = current_palette()
         norm = mcolors.Normalize(vmin=float(bounds[0]), vmax=float(bounds[1]))
         axis = figure.add_subplot(1, 1, 1)
         colorbar = figure.colorbar(

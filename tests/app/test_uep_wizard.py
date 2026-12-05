@@ -4399,3 +4399,121 @@ def test_queued_batch_search_callbacks_are_noops_after_shutdown(qapp, monkeypatc
     assert state_events == []
     assert dialog._batch_progress.format() == progress_before
     dialog.close()
+
+
+def test_uep_analysis_dialog_theme_switch_updates_colorbar_styles_and_overlays(
+    restore_app_theme, monkeypatch
+) -> None:
+    from matplotlib.colors import to_hex
+
+    qapp = restore_app_theme
+    _run_batch_search_inline(monkeypatch)
+    _run_isosurface_threads_inline(monkeypatch)
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    qapp.processEvents()
+
+    dialog = _si2_dialog()
+    dialog.show()
+    qapp.processEvents()
+
+    try:
+        # Without slice planes: empty colorbar figure, tab stylesheet, and layer button styles.
+        for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+            theme_module.apply_theme(qapp, mode)
+            qapp.processEvents()
+            palette = current_palette()
+            assert (
+                to_hex(dialog._slice_colorbar_figure.get_facecolor()) == palette.bg_surface.lower()
+            )
+            assert dialog._slice_colorbar_figure.axes == []
+            tab_sheet = dialog._tabs.styleSheet()
+            assert palette.bg_surface in tab_sheet
+            assert palette.border in tab_sheet
+            assert palette.accent in tab_sheet
+            for button in (dialog._isosurface_add_button, dialog._isosurface_delete_button):
+                sheet = button.styleSheet()
+                assert "border: 1px solid rgba(0, 0, 0, 0.14);" in sheet
+                assert palette.bg_surface_alt in sheet
+                assert palette.text_primary in sheet
+                assert palette.accent in sheet
+                assert palette.text_muted in sheet
+                assert palette.bg_surface in sheet
+
+        # Batch search tab visible with a selected site: overlay recolours and viewer rebuilds once.
+        dialog._batch_count.setValue(3)
+        dialog._batch_run.click()
+        qapp.processEvents()
+        assert dialog._batch_table.topLevelItemCount() > 0
+        dialog._batch_table.topLevelItem(0).setSelected(True)
+        qapp.processEvents()
+        assert dialog._batch_viewer.isVisible()
+        assert dialog._batch_selection_result_indexes()
+
+        batch_renders: list[bool] = []
+        real_batch_render = dialog._batch_viewer._render_pyvista
+
+        def _counting_batch_render() -> None:
+            batch_renders.append(True)
+            real_batch_render()
+
+        monkeypatch.setattr(dialog._batch_viewer, "_render_pyvista", _counting_batch_render)
+
+        for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+            batch_renders.clear()
+            theme_module.apply_theme(qapp, mode)
+            qapp.processEvents()
+            palette = current_palette()
+            assert len(batch_renders) == 1
+            assert dialog._batch_viewer._point_overlay_specs
+            expected_rgb = np.asarray(QColor(palette.accent).getRgbF()[:3], dtype=float)
+            assert np.allclose(dialog._batch_viewer._point_overlay_specs[0].colors[0], expected_rgb)
+
+        # Switch to Potential tab and add a slice plane through the dialog's Add plane… flow.
+        dialog._tabs.setCurrentWidget(dialog._potential_tab)
+        qapp.processEvents()
+        plane = _slice_plane_for_dialog(dialog)
+
+        class _FakeAddSliceDialog:
+            def __init__(self, *args, **kwargs) -> None:
+                _ = (args, kwargs)
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def plane(self):
+                return plane
+
+        monkeypatch.setattr("mufinder.app.uep_wizard._AddSlicePlaneDialog", _FakeAddSliceDialog)
+        dialog._slice_add_plane_button.click()
+        qapp.processEvents()
+        assert len(dialog._slice_colorbar_figure.axes) == 1
+
+        refreshes: list[bool] = []
+        real_refresh = dialog._refresh_slice_colorbar
+
+        def _counting_refresh() -> None:
+            refreshes.append(True)
+            real_refresh()
+
+        monkeypatch.setattr(dialog, "_refresh_slice_colorbar", _counting_refresh)
+
+        for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+            refreshes.clear()
+            theme_module.apply_theme(qapp, mode)
+            qapp.processEvents()
+            palette = current_palette()
+
+            assert len(refreshes) == 1
+            assert (
+                to_hex(dialog._slice_colorbar_figure.get_facecolor()) == palette.bg_surface.lower()
+            )
+            assert len(dialog._slice_colorbar_figure.axes) == 1
+            axis = dialog._slice_colorbar_figure.axes[0]
+            assert to_hex(axis.xaxis.label.get_color()) == palette.text_primary.lower()
+            assert to_hex(axis.spines["outline"].get_edgecolor()) == palette.border.lower()
+            assert all(
+                to_hex(tick.get_color()) == palette.text_primary.lower()
+                for tick in axis.xaxis.get_ticklabels()
+            )
+    finally:
+        dialog.close()

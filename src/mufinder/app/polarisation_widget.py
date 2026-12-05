@@ -7,8 +7,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from matplotlib.axes import Axes
+from matplotlib.colors import to_rgba
+from matplotlib.lines import Line2D
+from matplotlib.text import Text
 import numpy as np
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -43,6 +47,7 @@ from mufinder.app.theme import (
     categorical_colour,
     controls_scroll_area,
     current_palette,
+    is_theme_change_event,
     plot_series_colours,
     style_hint_text,
     style_inline_group,
@@ -142,8 +147,6 @@ class PolarisationWidget(QWidget):
         self._record_cache: dict[str, tuple[str, PolarisationSimulationRecord]] = {}
         # The stored record id of each listed simulation.
         self._result_ids: dict[str, str] = {}
-        # What the plot shows: the stored record (None for none) and the palette.
-        self._drawn: tuple[str | None, object] | None = None
         # The last settings the form held that were valid, saved while a box is not.
         self._last_valid_settings = PolarisationSettings()
 
@@ -229,10 +232,33 @@ class PolarisationWidget(QWidget):
         )
         self._plot_frame = PlotFrame(self._canvas, title="Polarisation and spectrum", parent=self)
 
+        self._time_axis: Axes | None = None
+        self._spectrum_axis: Axes | None = None
+        self._field_axis: Axes | None = None
+        self._empty_text: Text | None = None
+        self._site_lines: list[Line2D] = []
+        self._static_line: Line2D | None = None
+        self._dynamic_line: Line2D | None = None
+        self._spectrum_line: Line2D | None = None
+        self._spectrum_fill: Any | None = None
+        self._has_dynamic = False
+
         self._build_layout(title, subtitle)
         self._show_settings(PolarisationSettings())
         self._draw(None)
-        self._drawn = (None, current_palette())
+        # What the plot shows: the stored record (None for none) and the palette.
+        self._drawn: tuple[str | None, object] | None = (None, current_palette())
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Restyle the polarisation figure in place when the application theme changes."""
+
+        super().changeEvent(event)
+        if not is_theme_change_event(event) or not hasattr(self, "_drawn"):
+            return
+        if self._drawn is None:
+            self._show_selected_simulation()
+        elif self._drawn[1] != current_palette():
+            self._restyle_plot()
 
     # --- Public API -------------------------------------------------------------
 
@@ -1032,10 +1058,56 @@ class PolarisationWidget(QWidget):
 
     # --- Plot -------------------------------------------------------------------------
 
+    def _restyle_plot(self) -> None:
+        """Recolour the current polarisation axes and artists in place, preserving zoom."""
+
+        if self._time_axis is None or self._spectrum_axis is None:
+            self._show_selected_simulation()
+            return
+        palette = current_palette()
+        series = plot_series_colours()
+        self._figure.set_facecolor(palette.bg_surface)
+        for axis in (self._time_axis, self._spectrum_axis):
+            style_plot_axes(axis)
+        if self._field_axis is not None:
+            self._field_axis.xaxis.label.set_color(palette.text_primary)
+            self._field_axis.tick_params(which="both", colors=palette.text_primary)
+            for spine in self._field_axis.spines.values():
+                spine.set_color(palette.border)
+        if self._empty_text is not None:
+            self._empty_text.set_color(palette.text_muted)
+        else:
+            for index, line in enumerate(self._site_lines):
+                line.set_color(categorical_colour(index))
+            if self._static_line is not None:
+                self._static_line.set_color(series.reference if self._has_dynamic else series.total)
+            if self._dynamic_line is not None:
+                self._dynamic_line.set_color(series.total)
+            if self._spectrum_line is not None:
+                self._spectrum_line.set_color(series.total)
+            if self._spectrum_fill is not None:
+                self._spectrum_fill.set_facecolor(to_rgba(series.total, 0.12))
+                self._spectrum_fill.set_edgecolor(to_rgba(series.total, 0.12))
+            if self._time_axis.get_legend() is not None:
+                style_plot_legend(self._time_axis.legend(loc="upper right", fontsize="small"))
+        if self._drawn is not None:
+            self._drawn = (self._drawn[0], palette)
+        self._canvas.draw_idle()
+
     def _draw(self, record: PolarisationSimulationRecord | None) -> None:
         palette = current_palette()
+        self._figure.set_facecolor(palette.bg_surface)
         self._figure.clear()
+        self._empty_text = None
+        self._site_lines = []
+        self._static_line = None
+        self._dynamic_line = None
+        self._spectrum_line = None
+        self._spectrum_fill = None
+        self._has_dynamic = False
         time_axis, spectrum_axis = self._figure.subplots(2, 1)
+        self._time_axis = time_axis
+        self._spectrum_axis = spectrum_axis
         for axis in (time_axis, spectrum_axis):
             style_plot_axes(axis)
         time_axis.set_xlabel(r"$t$ ($\mu$s)")
@@ -1049,10 +1121,13 @@ class PolarisationWidget(QWidget):
                 lambda b: b * MUON_GAMMA_OVER_2PI_MHZ_T / 1e3,
             ),
         )
+        self._field_axis = field_axis
         field_axis.set_xlabel(r"$B$ (mT)", color=palette.text_primary)
-        field_axis.tick_params(colors=palette.text_primary)
+        field_axis.tick_params(which="both", colors=palette.text_primary)
+        for spine in field_axis.spines.values():
+            spine.set_color(palette.border)
         if record is None:
-            time_axis.text(
+            self._empty_text = time_axis.text(
                 0.5,
                 0.5,
                 "Select or add a simulation.",
@@ -1071,17 +1146,20 @@ class PolarisationWidget(QWidget):
         many = sites.shape[0] > _MAX_LEGEND_SITES
         if sites.shape[0] > 1:
             for index, (label, trace) in enumerate(zip(static.site_labels, sites, strict=True)):
-                time_axis.plot(
-                    times,
-                    trace,
-                    color=categorical_colour(index),
-                    linewidth=0.6,
-                    alpha=0.18 if many else 0.3,
-                    label=None if many else label,
+                self._site_lines.append(
+                    time_axis.plot(
+                        times,
+                        trace,
+                        color=categorical_colour(index),
+                        linewidth=0.6,
+                        alpha=0.18 if many else 0.3,
+                        label=None if many else label,
+                    )[0]
                 )
         dynamic = record.simulation.dynamic
         if dynamic is not None:
-            time_axis.plot(
+            self._has_dynamic = True
+            self._static_line = time_axis.plot(
                 times,
                 static.polarisation,
                 linestyle="--",
@@ -1089,32 +1167,32 @@ class PolarisationWidget(QWidget):
                 alpha=0.7,
                 color=series.reference,
                 label="static average",
-            )
-            time_axis.plot(
+            )[0]
+            self._dynamic_line = time_axis.plot(
                 times,
                 dynamic.polarisation,
                 linewidth=2.2,
                 color=series.total,
                 label=f"dynamic, ν = {dynamic.collision_rate_per_us:g} μs⁻¹",
-            )
+            )[0]
         else:
-            time_axis.plot(
+            self._static_line = time_axis.plot(
                 times,
                 static.polarisation,
                 linewidth=2.2,
                 color=series.total,
                 label="weighted average" if sites.shape[0] > 1 else static.site_labels[0],
-            )
+            )[0]
         time_axis.set_xlim(float(times[0]), float(times[-1]))
         time_axis.set_ylim(-1.05, 1.05)
         style_plot_legend(time_axis.legend(loc="upper right", fontsize="small"))
 
         spectrum = record.simulation.spectrum
         nyquist = float(spectrum.frequencies_MHz[-1]) if spectrum.frequencies_MHz.size else 1.0
-        spectrum_axis.plot(
+        self._spectrum_line = spectrum_axis.plot(
             spectrum.frequencies_MHz, spectrum.amplitudes, linewidth=1.6, color=series.total
-        )
-        spectrum_axis.fill_between(
+        )[0]
+        self._spectrum_fill = spectrum_axis.fill_between(
             spectrum.frequencies_MHz, spectrum.amplitudes, color=series.total, alpha=0.12
         )
         spectrum_axis.set_xlim(
