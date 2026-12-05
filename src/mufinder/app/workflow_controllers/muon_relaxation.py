@@ -1,51 +1,33 @@
 """Muon-relaxation workflow controller.
 
 Owns the submit → materialize → result → refresh cycle for the CASTEP muon
-structural relaxations (both charge states: positive muon and muonium). This
-migration is the first to exercise two base hooks beyond their defaults:
+structural relaxations (both charge states: positive muon and muonium) on top of
+:class:`~mufinder.app.workflow_controllers.relaxation.RelaxationController`.
 
-- :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.pre_submit_check`
-  validates that every staged site matches the active host structure (the
-  former ``MainWindow._check_staged_muon_relaxation_host`` guard) before any
-  submission plan is built. A refusal is silent — no dialogs beyond the
-  mismatch-resolution dialog itself.
-- :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.submission_groups`
-  splits a mixed job list into per-charge-state groups (the former
-  ``MainWindow._submit_muon_relaxation_jobs_grouped``), submitted positive-muon
-  group first, then muonium, each through the same local/cluster backend with
-  no extra kwargs.
+Beyond the shared relaxation machinery, it implements:
 
-The logic here is a behavior-preserving move of the former ``MainWindow``
-methods ``_on_submit_local_from_muon_relaxation`` /
-``_on_submit_cluster_from_muon_relaxation`` (submission),
-``_submit_muon_relaxation_jobs_grouped`` (grouping),
-``_materialize_muon_relaxation_jobs``, ``_jobs_for_muon_relaxation_labels``,
-``_build_muon_relaxation_states``, ``_muon_relaxation_label_is_ready``,
-``_check_staged_muon_relaxation_host``, and the muon-relaxation portion of
-``_on_local_job_finished``'s result block.
+- :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.pre_submit_check`,
+  validating that every staged site matches the active host structure before any
+  submission plan is built (a refusal is silent beyond the mismatch-resolution
+  dialog itself);
+- :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.submission_groups`,
+  splitting a mixed job list into per-charge-state groups, submitted
+  positive-muon group first and then muonium;
+- :meth:`MuonRelaxationController.validate_artifacts`, extending the shared
+  relaxation checks (geometry convergence and a fresh ``-out.cell``) to require
+  an ``H:mu`` position in the relaxed cell;
+- :meth:`MuonRelaxationController.build_result`, contributing the relaxed
+  lattice payload, the muon's final fractional position in both supercell and
+  host coordinates, the derived relaxed
+  :class:`~mufinder.domain.models.Structure`, and the source
+  :class:`~mufinder.domain.models.MuonSite` update
+  (``status``/``relaxation_run_id``/``total_energy_eV``/``relaxed_fractional_position``).
 
-:meth:`MuonRelaxationController.build_result` carries the richest result logic
-so far: relaxed lattice payload, the muon's final fractional position in both
-supercell and host coordinates, the derived relaxed
-:class:`~mufinder.domain.models.Structure`, and — as a sanctioned document side
-effect (see the :class:`~mufinder.app.workflow_controllers.base.ControllerResult`
-docstring) — mutation of the source :class:`~mufinder.domain.models.MuonSite`
-(``status``/``relaxation_run_id``/``total_energy_eV``/``relaxed_fractional_position``).
-:meth:`MuonRelaxationController.validate_artifacts` fails the job before any
-result is built: it applies the relaxation checks shared with the pristine
-controller (``geom_converged``, a missing, unparseable or stale ``-out.cell``)
-and then requires an ``H:mu`` position in the relaxed cell.
-
-The controller also owns the page's form and rows outside submission: the
-configuration the form holds (:meth:`MuonRelaxationController.form_config`),
-binding active dashboard jobs to unmapped rows, staging generated sites as rows
-(:meth:`MuonRelaxationController.stage_sites`), and the row-removal steps that
-read or change its rows: which sites the removed rows held, dropping them from
-the saved form, restoring the form from the definition and returning sites no
-row lists any more to ``generated``. What it needs from the main window arrives
-through :class:`MuonRelaxationDeps`, following the shared-context +
-per-controller-deps + view pattern documented in
-:mod:`mufinder.app.workflow_controllers.base`.
+The controller also owns binding active dashboard jobs to unmapped rows,
+staging generated sites as rows (:meth:`MuonRelaxationController.stage_sites`),
+and the row-removal steps that read or change its rows (returning sites no row
+lists any more to ``generated`` and refreshing Relaxation Analysis). What it
+needs from the main window arrives through :class:`MuonRelaxationDeps`.
 """
 
 from __future__ import annotations
@@ -58,20 +40,20 @@ from uuid import UUID
 
 from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 
-from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.output_parser import CastepResult
-from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.domain.charge_states import MUON_RELAXATION_JOB_PREFIXES
-from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
     Job,
+    Result,
+    Structure,
 )
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import uuid_list, uuid_or_none
-from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
+from mufinder.science.lattice import lattice_frac_to_cart, wrap_fractional
+from mufinder.science.relaxation_analysis import muon_fractional_position_from_cell
 from mufinder.services.definition_mappings import (
     LABEL_MAPPING,
     ensure_job_mapping,
@@ -79,25 +61,26 @@ from mufinder.services.definition_mappings import (
     remove_labels_from_definition,
     sync_equivalent_mappings,
 )
+from mufinder.services.job_artifacts import ParsedJobArtifacts
+from mufinder.services.job_file_cleanup import JobCleanupItem, JobCleanupOutcome
+from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_service import (
-    CONTINUABLE_JOB_STATUSES,
     SiteHostMismatch,
     muon_relaxation_input_site_ids,
 )
+from mufinder.services.relaxation_import import seed_is_usable
 from mufinder.services.site_generation_service import unstage_sites
 from mufinder.services.site_relaxations import record_site_relaxation
 from mufinder.services.source_candidates import coerce_fractional_triplet
-from mufinder.science.lattice import lattice_frac_to_cart, wrap_fractional
-from mufinder.science.relaxation_analysis import muon_fractional_position_from_cell
-from mufinder.services.relaxation_import import seed_is_usable
-from mufinder.workflow import StructureBridgeError, render_job
-from mufinder.workflow.naming import JobNameTooLongError
-from mufinder.workflow.types import JobSpec
+from mufinder.workflow import StructureBridgeError
 from mufinder.workflow.muon_site import (
     ACTIVE_MUON_RELAXATION_DEFINITION_KEY,
     MUON_RELAXATION_DEFINITION_CALC_TYPE,
 )
+from mufinder.workflow.naming import JobNameTooLongError
+from mufinder.workflow.types import JobSpec
 
+from mufinder.app.adapter_common import AdapterExpansion
 from mufinder.app.muon_generation_support import MuonChargeStateDialog
 from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
 from mufinder.app.relaxation_adapter import (
@@ -116,18 +99,6 @@ from mufinder.app.relaxation_types import (
     RelaxationRunState,
     SupercellMatrix,
 )
-from mufinder.app.workflow_controllers.base import (
-    ControllerResult,
-    PlannedJob,
-    WorkflowControllerContext,
-    dedupe_jobs,
-    apply_row_parameters_to_form_state,
-    relaxation_artifact_failure,
-    upsert_job_derived_structure,
-)
-from mufinder.app.workflow_controllers.labelled_rows import (
-    LabelledRowController,
-)
 from mufinder.app.workflow_config_codecs import (
     deserialize_muon_relaxation_config,
     muon_relaxation_row_key,
@@ -135,7 +106,18 @@ from mufinder.app.workflow_config_codecs import (
     serialize_muon_relaxation_config,
     stored_row_keys,
 )
-from mufinder.app.workflow_submission import effective_row_status, workflow_row_state_is_ready
+from mufinder.app.workflow_controllers.base import (
+    ControllerResult,
+    PlannedJob,
+    WorkflowControllerContext,
+    dedupe_jobs,
+    upsert_job_derived_structure,
+)
+from mufinder.app.workflow_controllers.relaxation import (
+    RelaxationController,
+    RelaxationDeps,
+)
+from mufinder.app.workflow_submission import workflow_row_state_is_ready
 
 
 #: The definition mapping that holds each row's job seed name.
@@ -224,23 +206,19 @@ def _job_submission_sort_key(job: Job) -> float:
 
 
 @dataclass(frozen=True)
-class MuonRelaxationDeps:
+class MuonRelaxationDeps(RelaxationDeps):
     """What the muon-relaxation controller needs from the main window.
 
-    ``handle_site_host_mismatch`` asks whether to switch the active host when
-    sites were generated for another one; the other site-based workflows share
-    it. ``dialog_parent`` parents the charge-state dialog and the staging
-    messages. ``refresh_generation_table`` rebuilds the Generation page's
-    table after sites are staged, or returned to ``generated`` by a removal.
+    Extends :class:`~mufinder.app.workflow_controllers.relaxation.RelaxationDeps`
+    with muon-specific callbacks: ``handle_site_host_mismatch`` asks whether to
+    switch the active host when sites were generated for another one;
+    ``dialog_parent`` parents the charge-state dialog and the staging messages;
+    ``refresh_generation_table`` rebuilds the Generation page's table after
+    sites are staged or returned to ``generated`` by a removal;
     ``show_staged_sites`` refreshes the other pages that list sites and rows
-    after sites are staged, then shows the Relaxations page.
+    after sites are staged, then shows the Relaxations page;
     ``refresh_relaxation_analysis`` brings the Relaxation Analysis page up to
-    date after rows are removed.
-    Workflow-specific dependencies like these never go in the shared
-    :class:`~mufinder.app.workflow_controllers.base.WorkflowControllerContext`;
-    cross-workflow job/definition readers (``job_output_directory``,
-    ``job_seed_name``, ``run_for_job``, ``definition_output_directory``, the
-    energy/force readers) live there instead.
+    date after configurations, form-state changes, and row removals.
     """
 
     handle_site_host_mismatch: Callable[[SiteHostMismatch], bool]
@@ -250,7 +228,7 @@ class MuonRelaxationDeps:
     refresh_generation_table: Callable[[], None]
 
 
-class MuonRelaxationController(LabelledRowController):
+class MuonRelaxationController(RelaxationController):
     """Controller for the muon structural-relaxation workflow."""
 
     calc_types = frozenset(MUON_RELAXATION_CALC_TYPES.values())
@@ -258,6 +236,13 @@ class MuonRelaxationController(LabelledRowController):
     definition_calc_type = MUON_RELAXATION_DEFINITION_CALC_TYPE
     active_key = ACTIVE_MUON_RELAXATION_DEFINITION_KEY
     form_state_key = "muon_relaxation_form"
+    output_folder = "muon_relaxation"
+    no_host_message = "Load a host structure before generating muon-relaxation jobs."
+    setup_invalid_title = "Muon relaxation setup invalid"
+    configured_job_noun = "muon relaxation job"
+    parameters_autosave_failure = "Muon relaxation parameters were updated, but autosave failed."
+    form_parameter_key = "parameter_values"
+    refuse_imported_continuation = True
     removal_autosave_failure = "Muon relaxation rows were removed, but autosave failed."
     no_ready_message = "Only configured muon-relaxation rows that are ready, failed, stopped or cancelled can be submitted."
     deserialize_config = staticmethod(deserialize_muon_relaxation_config)
@@ -265,15 +250,80 @@ class MuonRelaxationController(LabelledRowController):
     row_signature = staticmethod(muon_relaxation_row_signature)
     row_mapping_names = (LABEL_MAPPING, SEED_NAME_MAPPING)
 
+    _deps: MuonRelaxationDeps
+    _view: MuonRelaxationWidget
+
     def __init__(
         self,
         context: WorkflowControllerContext,
         deps: MuonRelaxationDeps,
         view: MuonRelaxationWidget,
     ) -> None:
-        super().__init__(context)
-        self._deps = deps
-        self._view = view
+        super().__init__(context, deps, view)
+
+    # --- shared RelaxationController template hooks ---
+
+    def _expand_for_host(
+        self,
+        document: ProjectDocument,
+        host: Structure,
+        config: MuonRelaxationConfig,
+    ) -> AdapterExpansion:
+        return expand_muon_relaxation_jobs(
+            host_structure=host,
+            config=config,
+            project_cutoff_energy=document.project.recommended_cutoff_energy,
+            project_kpoint_grid=document.project.recommended_kpoint_grid,
+            project_kpoint_reference_lattice=document.project.recommended_kpoint_lattice,
+            project_xc_functional=document.project.recommended_xc_functional,
+        )
+
+    def _register_definition_callable(self) -> Callable[..., CalculationDefinition]:
+        return self._context.project_service.register_muon_relaxation_definition
+
+    def _sync_definition_for_read(self, definition: CalculationDefinition) -> None:
+        super()._sync_definition_for_read(definition)
+        self.sync_active_dashboard_jobs(definition)
+
+    def _job_for_row(self, definition: CalculationDefinition, row: MuonRelaxationRow) -> Job | None:
+        return self.job_for_label(definition, row.label, row.charge_state)
+
+    def _enrich_row_state(
+        self,
+        state: RelaxationRunState,
+        document: ProjectDocument,
+        row: MuonRelaxationRow,
+        result: Result | None,
+    ) -> RelaxationRunState:
+        del document, row
+        if result is None or not isinstance(result.data, dict):
+            return state
+        return replace(
+            state,
+            final_fractional_position=coerce_fractional_triplet(
+                result.data.get("muon_final_fractional_position_host")
+            ),
+        )
+
+    def _form_row_matches_key(self, row: Mapping[str, object], row_key: str) -> bool:
+        label = str(row.get("label", "")).strip()
+        prefix = muon_charge_state_prefix(str(row.get("charge_state", "")))
+        return f"{prefix}:{label}" == row_key
+
+    def _config_for_expansion(
+        self, definition: CalculationDefinition
+    ) -> MuonRelaxationConfig | None:
+        config = deserialize_muon_relaxation_config(definition.parameters.get("configuration", {}))
+        return _without_imported_rows(config) if config is not None else None
+
+    def _spec_key(self, spec: JobSpec) -> str:
+        return (
+            f"{muon_charge_state_prefix(str(spec.provenance.get('charge_state', '')))}"
+            f":{spec.provenance.get('label', '')}"
+        )
+
+    def _after_rows_changed(self) -> None:
+        self._deps.refresh_relaxation_analysis()
 
     def job_for_label(
         self,
@@ -577,33 +627,7 @@ class MuonRelaxationController(LabelledRowController):
                     return definition, row
         return None, None
 
-    # --- the page's form and rows ---
-
-    def form_config(self) -> MuonRelaxationConfig | None:
-        """Return the configuration the page's form holds.
-
-        The live form is read first, then the form saved in ``ui_state``; the
-        first that holds a row wins. ``None`` with no project or no row.
-        """
-
-        document = self._context.document()
-        if document is None:
-            return None
-
-        form_sources: list[dict] = []
-        widget_state = self._view.collect_state()
-        if isinstance(widget_state, dict):
-            form_sources.append(widget_state)
-
-        persisted = document.ui_state.get("muon_relaxation_form", {})
-        if isinstance(persisted, dict):
-            form_sources.append(persisted)
-
-        for form_state in form_sources:
-            config = deserialize_muon_relaxation_config(form_state)
-            if config is not None and config.rows:
-                return config
-        return None
+    # --- staging and site tracking ---
 
     def stage_sites(self, raw_site_ids: object) -> None:
         """Stage generated sites as relaxation rows in the charge states the user picks.
@@ -794,9 +818,6 @@ class MuonRelaxationController(LabelledRowController):
 
     # --- submission contract ---
 
-    def normalize(self, value: object) -> str:
-        return str(value)
-
     def is_ready(self, states: Mapping[object, object], key: object) -> bool:
         """A row is ready when its own key — or, for a bare label, any
         charge-qualified key ending in ``":{label}"`` — is ready by the shared
@@ -819,8 +840,7 @@ class MuonRelaxationController(LabelledRowController):
 
         Returns True if the submission should proceed (no mismatch, or the
         user resolved the mismatch by switching hosts). Returns False if the
-        user cancelled or the mismatch could not be resolved. Behavior-preserving
-        move of ``MainWindow._check_staged_muon_relaxation_host``.
+        user cancelled or the mismatch could not be resolved.
         """
 
         document = self._context.document()
@@ -837,13 +857,9 @@ class MuonRelaxationController(LabelledRowController):
     def submission_groups(self, jobs: list[Job]) -> list[tuple[list[Job], dict[str, object]]]:
         """Split jobs into per-charge-state groups, positive muon first.
 
-        Behavior-preserving move of
-        ``MainWindow._submit_muon_relaxation_jobs_grouped``: jobs are grouped by
-        charge-state calc_type, and each non-empty group is submitted separately
-        (the base template loop calls the backend once per group, with no extra
-        kwargs — exactly the former per-group ``_submit_jobs_locally`` /
-        ``_submit_jobs_on_cluster`` calls). Jobs with a non-muon calc_type are
-        dropped, as before.
+        Jobs are grouped by charge-state calc_type, and each non-empty group is
+        submitted separately through the backend with no extra kwargs. Jobs with
+        a non-muon calc_type are dropped.
         """
 
         # The submission coordinator's plan already dedupes ``jobs`` by id
@@ -860,88 +876,6 @@ class MuonRelaxationController(LabelledRowController):
             )
             if grouped.get(calc_type)
         ]
-
-    def build_states(self) -> dict[str, RelaxationRunState]:
-        states: dict[str, RelaxationRunState] = {}
-        document = self._context.document()
-        if document is None:
-            return states
-        form_config = self.form_config()
-        if form_config is not None:
-            for row in form_config.rows:
-                states[muon_relaxation_row_key(row)] = RelaxationRunState(status="ready")
-
-        definition = self.active_definition()
-        if definition is None:
-            return states
-        self.sync_mappings(definition)
-        self.sync_active_dashboard_jobs(definition)
-        config = deserialize_muon_relaxation_config(definition.parameters.get("configuration", {}))
-        if config is None:
-            return states
-
-        if form_config is not None:
-            definition_rows_by_key = {muon_relaxation_row_key(row): row for row in config.rows}
-            rows_for_status = []
-            for row in form_config.rows:
-                key = muon_relaxation_row_key(row)
-                definition_row = definition_rows_by_key.get(key)
-                if definition_row is None:
-                    continue
-                if muon_relaxation_row_signature(row) == muon_relaxation_row_signature(
-                    definition_row
-                ):
-                    rows_for_status.append(definition_row)
-                    continue
-                job = self.job_for_label(
-                    definition,
-                    definition_row.label,
-                    definition_row.charge_state,
-                )
-                if job is not None and job.status == JobStatus.ACTIVE:
-                    rows_for_status.append(definition_row)
-        else:
-            rows_for_status = list(config.rows)
-
-        for row in rows_for_status:
-            state_key = muon_relaxation_row_key(row)
-            job = self.job_for_label(definition, row.label, row.charge_state)
-            if job is None:
-                states[state_key] = RelaxationRunState(status="ready")
-                continue
-            status_value = effective_row_status(job)
-            run = self._context.run_for_job(job.id)
-            if (
-                status_value == JobStatus.COMPLETED.value
-                and run is not None
-                and run.convergence_achieved is False
-            ):
-                status_value = "not converged"
-            lattice_a = lattice_b = lattice_c = None
-            final_fractional_position = None
-            if run is not None and run.result_id is not None:
-                result = document.results.get(run.result_id)
-                if result is not None and isinstance(result.data, dict):
-                    lattice_a = result.data.get("lattice_a")
-                    lattice_b = result.data.get("lattice_b")
-                    lattice_c = result.data.get("lattice_c")
-                    final_fractional_position = coerce_fractional_triplet(
-                        result.data.get("muon_final_fractional_position_host")
-                    )
-            states[state_key] = RelaxationRunState(
-                status=status_value,
-                total_energy=self._context.total_energy_for_job(job.id),
-                max_force=self._context.max_force_for_job(job.id),
-                lattice_a=float(lattice_a) if isinstance(lattice_a, (int, float)) else None,
-                lattice_b=float(lattice_b) if isinstance(lattice_b, (int, float)) else None,
-                lattice_c=float(lattice_c) if isinstance(lattice_c, (int, float)) else None,
-                final_fractional_position=final_fractional_position,
-                job_id=job.id,
-                job_label=job.label,
-                geom_converged=(run.convergence_achieved if run is not None else None),
-                error_message=job.error_message,
-            )
-        return states
 
     def jobs_for_keys(self, keys: list[object]) -> list[Job]:
         document = self._context.document()
@@ -998,27 +932,11 @@ class MuonRelaxationController(LabelledRowController):
             config = deserialize_muon_relaxation_config(payload)
             return _without_imported_rows(config) if config is not None else None
 
-        def expand(definition: CalculationDefinition, config: object):
-            host = document.structures.get(definition.input_structure_ids[0])
-            if host is None:
-                return None
-            return expand_muon_relaxation_jobs(
-                host_structure=host,
-                config=config,
-                project_cutoff_energy=document.project.recommended_cutoff_energy,
-                project_kpoint_grid=document.project.recommended_kpoint_grid,
-                project_kpoint_reference_lattice=document.project.recommended_kpoint_lattice,
-                project_xc_functional=document.project.recommended_xc_functional,
-            )
-
-        prepared = self.active_expansion(deserialize, expand)
+        prepared = self.active_expansion(deserialize, self._expand_jobs)
         if prepared is None:
             return None
         definition, output_root, config, expansion = prepared
-        spec_by_key = {
-            f"{muon_charge_state_prefix(str(spec.provenance.get('charge_state', '')))}:{spec.provenance.get('label', '')}": spec
-            for spec in expansion.jobs
-        }
+        spec_by_key = {self._spec_key(spec): spec for spec in expansion.jobs}
         wanted = {str(key) for key in keys}
         rows = [
             (
@@ -1140,315 +1058,6 @@ class MuonRelaxationController(LabelledRowController):
         )
         return jobs
 
-    # --- in-place row parameter mutation ---
-
-    def update_row_parameters(
-        self,
-        key: object,
-        parameter_values: Mapping[str, object],
-        added_advanced: Sequence[str] | None = None,
-    ) -> bool:
-        """Rewrite one row's CASTEP parameters inside the ACTIVE definition.
-
-        ``key`` must be the charge-qualified row key (``"{prefix}:{label}"``) —
-        one row is one job, and two rows can share a label, so a bare label is
-        ambiguous and is refused. Returns ``False`` when there is no active
-        definition or it holds no such row.
-
-        The edit must never go through ``register_muon_relaxation_definition``:
-        a new definition arrives with an empty ``job_ids_by_label``, which severs
-        the row→job binding, so ``materialize`` would mint a duplicate ``Job``
-        onto the row's existing directory. This mutates the very definition
-        ``materialize`` reads, leaving ``job_ids_by_label``,
-        ``job_seed_names_by_label`` and every other row untouched, and rewrites
-        the row through the serialize/deserialize pair so the stored shape stays
-        canonical.
-
-        The parameters actually stored are the ones the *widget* reports after the
-        mirror, not the caller's raw mapping: the tables strip implicit project
-        defaults, and :meth:`build_states` matches a row's form signature against
-        its definition signature.
-        """
-
-        definition = self.active_definition()
-        if definition is None:
-            return False
-        config = deserialize_muon_relaxation_config(definition.parameters.get("configuration", {}))
-        if config is None:
-            return False
-        row_key = str(key)
-        if not any(muon_relaxation_row_key(row) == row_key for row in config.rows):
-            return False
-
-        values = dict(parameter_values)
-        advanced = (
-            tuple(str(name) for name in added_advanced) if added_advanced is not None else None
-        )
-        mirrored = self._mirror_row_parameters_into_form(row_key, values, advanced)
-        if mirrored is not None:
-            values, advanced = mirrored
-
-        rows = tuple(
-            replace(
-                row,
-                parameter_values=dict(values),
-                added_advanced=(advanced if advanced is not None else row.added_advanced),
-            )
-            if muon_relaxation_row_key(row) == row_key
-            else row
-            for row in config.rows
-        )
-        definition.parameters["configuration"] = serialize_muon_relaxation_config(
-            replace(config, rows=rows)
-        )
-
-        self._context.persist_ui_state(
-            failure_message="Muon relaxation parameters were updated, but autosave failed."
-        )
-        self.refresh_view()
-        return True
-
-    def _mirror_row_parameters_into_form(
-        self,
-        row_key: str,
-        parameter_values: Mapping[str, object],
-        added_advanced: tuple[str, ...] | None,
-    ) -> tuple[dict[str, object], tuple[str, ...] | None] | None:
-        """Apply the edit to the widget form state and read the result back.
-
-        Returns the widget's normalized ``(parameter_values, added_advanced)`` for
-        the row, or ``None`` when the form does not hold it (in which case the
-        caller stores its own values — the row is not projected from the form
-        anyway).
-        """
-
-        def matches(row: Mapping[str, object]) -> bool:
-            label = str(row.get("label", "")).strip()
-            prefix = muon_charge_state_prefix(str(row.get("charge_state", "")))
-            return f"{prefix}:{label}" == row_key
-
-        stored = self._view.row_values_to_store(row_key, parameter_values)
-        updated = apply_row_parameters_to_form_state(
-            self._view.collect_state(),
-            row_matches=matches,
-            parameter_values=parameter_values if stored is None else stored,
-            added_advanced=added_advanced,
-            parameter_key="parameter_values",
-        )
-        if updated is None:
-            return None
-
-        self._view.set_form_state(updated)
-        normalized = self._view.collect_state()
-        document = self._context.document()
-        if document is not None and isinstance(normalized, dict):
-            document.ui_state["muon_relaxation_form"] = normalized
-        rows = normalized.get("rows", []) if isinstance(normalized, dict) else []
-        for row in rows:
-            if not isinstance(row, dict) or not matches(row):
-                continue
-            raw_params = row.get("parameter_values", {})
-            raw_advanced = row.get("added_advanced", [])
-            return (
-                dict(raw_params) if isinstance(raw_params, dict) else {},
-                tuple(str(name) for name in raw_advanced) if isinstance(raw_advanced, list) else (),
-            )
-        return None
-
-    # --- continuation ("Continue relaxation…") ---
-
-    def row_is_continuable(self, key: object) -> bool:
-        """Return whether ``key``'s row has a job in :data:`CONTINUABLE_JOB_STATUSES`.
-
-        ``key`` must be the charge-qualified row key (``"{prefix}:{label}"`` —
-        see :meth:`jobs_for_keys`/:func:`_muon_relaxation_selection_matches`);
-        one label can be shared by two rows (one per charge state), so a bare
-        label would be ambiguous here. Resolves the row's job through
-        :meth:`jobs_for_keys` — never from a table's *displayed* status text,
-        which reads "not converged" for a completed-but-unconverged job. Called
-        live at context-menu-open time (not cached), so a status change between
-        refreshes (e.g. a run started from the dashboard) is always reflected.
-        """
-
-        jobs = self.jobs_for_keys([key])
-        if not jobs:
-            return False
-        # An imported job is COMPLETED, so it would otherwise qualify. Continuing
-        # one rebuilds the cell from the *initial* muon position and relies on a
-        # checkpoint file an import does not have, so it would silently restart
-        # from scratch while presenting itself as a warm start -- and discard the
-        # relaxed result the import exists to preserve.
-        if IMPORTED_JOB_TAG in (jobs[0].tags or ()):
-            return False
-        return jobs[0].status in CONTINUABLE_JOB_STATUSES
-
-    def continue_relaxation_dialog_seed(self, key: object) -> dict[str, object] | None:
-        """Return the Continue-relaxation dialog seed for row ``key``, if available."""
-
-        return self._view.continue_relaxation_dialog_seed(key)
-
-    def row_settings(self, key: object) -> tuple[dict[str, object], tuple[str, ...]] | None:
-        """Return the ``(parameter_values, added_advanced)`` the row ``key`` stores.
-
-        ``key`` is the charge-qualified row key. The row's own settings, without
-        the project defaults it inherits. ``None`` when there is no active
-        definition or no such row.
-        """
-
-        definition = self.active_definition()
-        if definition is None:
-            return None
-        config = deserialize_muon_relaxation_config(definition.parameters.get("configuration", {}))
-        if config is None:
-            return None
-        row = next((row for row in config.rows if muon_relaxation_row_key(row) == str(key)), None)
-        if row is None:
-            return None
-        return dict(row.parameter_values), tuple(row.added_advanced)
-
-    def render_row_inputs(
-        self,
-        key: object,
-        parameter_values: Mapping[str, object],
-        added_advanced: Sequence[str],
-        *,
-        already_stored: bool = False,
-    ) -> JobInputTexts | None:
-        """Render the ``.cell`` and ``.param`` one row would write with ``parameter_values``.
-
-        A pure preview of :meth:`continue_job`: the values go through the same
-        normalisation the row applies when it stores an edit, then the row's
-        ``JobSpec`` is expanded with them and rendered, without persisting
-        anything or touching the filesystem. Mirrors :meth:`materialize`'s own
-        expansion call (same host structure and project k-point/cutoff
-        defaults). Powers the Continue-relaxation dialog's ``Parameter
-        changes`` table. ``None`` when there is no active definition, no host
-        structure, no matching row, or expansion fails.
-        """
-
-        document = self._context.document()
-        if document is None:
-            return None
-        definition = self.active_definition()
-        if definition is None:
-            return None
-        config = deserialize_muon_relaxation_config(definition.parameters.get("configuration", {}))
-        if config is None or not definition.input_structure_ids:
-            return None
-        # Also drops an imported row's own key, so previewing one yields None —
-        # correct, since the run it describes is already finished and its real
-        # inputs are archived in its job directory.
-        config = _without_imported_rows(config)
-        host = document.structures.get(definition.input_structure_ids[0])
-        if host is None:
-            return None
-        row_key = str(key)
-        if not any(muon_relaxation_row_key(row) == row_key for row in config.rows):
-            return None
-
-        if already_stored:
-            values = dict(parameter_values)
-        else:
-            stored = self._view.row_values_to_store(row_key, parameter_values)
-            values = dict(parameter_values) if stored is None else stored
-        rows = tuple(
-            replace(
-                row,
-                parameter_values=values,
-                added_advanced=tuple(str(name) for name in added_advanced),
-            )
-            if muon_relaxation_row_key(row) == row_key
-            else row
-            for row in config.rows
-        )
-        try:
-            expansion = expand_muon_relaxation_jobs(
-                host_structure=host,
-                config=replace(config, rows=rows),
-                project_cutoff_energy=document.project.recommended_cutoff_energy,
-                project_kpoint_grid=document.project.recommended_kpoint_grid,
-                project_kpoint_reference_lattice=document.project.recommended_kpoint_lattice,
-                project_xc_functional=document.project.recommended_xc_functional,
-            )
-        except (ValueError, StructureBridgeError):
-            return None
-        for spec in expansion.jobs:
-            spec_key = (
-                f"{muon_charge_state_prefix(str(spec.provenance.get('charge_state', '')))}"
-                f":{spec.provenance.get('label', '')}"
-            )
-            if spec_key == row_key:
-                cell_text, param_text = render_job(spec)
-                return JobInputTexts(cell=cell_text, param=param_text)
-        return None
-
-    def continue_job(
-        self,
-        key: object,
-        parameter_values: Mapping[str, object],
-        added_advanced: Sequence[str] | None = None,
-    ) -> Job | None:
-        """Mutate the row in place, prepare its job for continuation, and re-render.
-
-        ``key`` must be the charge-qualified row key. Orchestrates the
-        controller-owned steps of the Continue-relaxation accept flow:
-        :meth:`update_row_parameters` mutates the row and mirrors the edit into
-        the widget form; ``ProjectService.prepare_job_continuation`` returns
-        the row's job to ``DEFINED`` while preserving ``remote_directory``;
-        :meth:`materialize` rewrites the job's directory in place from the new
-        parameters (the existing DEFINED path — no new ``Job`` is minted,
-        ``job_ids_by_label``/``job_seed_names_by_label`` are untouched,
-        matching finding 1 of the warm-start plan); ``record_job_continuation``
-        then appends the provenance milestone. This deliberately does not
-        route through :meth:`submit`/:meth:`pre_submit_check`: the row's site
-        already matched the active host when the job it is continuing was
-        first submitted, and the host-mismatch dialog has no sensible role in
-        resubmitting the very same site. Submission and view refresh are the
-        caller's responsibility.
-
-        The job's status is checked with :meth:`row_is_continuable` *before*
-        ``update_row_parameters`` runs, so a row whose job is not continuable
-        (e.g. it started running between the menu opening and the dialog being
-        accepted) is left completely untouched rather than having its stored
-        parameters mutated with no corresponding directory rewrite. The
-        document lookup is also hoisted above ``update_row_parameters`` for the
-        same reason: a missing document must not leave the definition row
-        mutated while the job itself is never touched. Returns ``None`` in
-        either case, or when there is no active definition or no matching row.
-
-        :meth:`materialize` can itself return an empty list (a caught
-        ``ValueError``/``StructureBridgeError`` from expansion, or a missing
-        host structure/output root) without raising — in that case the job is
-        left ``DEFINED`` with its remote directory preserved (so it stays
-        recoverable and a later submit re-runs materialize), but the directory
-        on disk still holds the *previous* run's ``.param``, not the
-        just-edited values. This method returns ``None`` in that case too, so
-        the caller never submits a job whose on-disk inputs disagree with the
-        diff it just showed the user. The provenance milestone is appended only
-        *after* that check passes: a continuation that was never rendered (and
-        therefore never submitted) must not leave a journal entry claiming it
-        happened.
-        """
-
-        if not self.row_is_continuable(key):
-            return None
-        jobs = self.jobs_for_keys([key])
-        if not jobs:
-            return None
-        job = jobs[0]
-        document = self._context.document()
-        if document is None:
-            return None
-        if not self.update_row_parameters(key, parameter_values, added_advanced):
-            return None
-        self._context.project_service.prepare_job_continuation(job)
-        if not self.materialize([key]):
-            return None
-        self._context.project_service.record_job_continuation(
-            document, job=job, remote_directory=job.remote_directory
-        )
-        return job
-
     # --- result contract ---
 
     def validate_artifacts(
@@ -1460,17 +1069,17 @@ class MuonRelaxationController(LabelledRowController):
     ) -> str | None:
         """Fail a muon relaxation with no fresh ``-out.cell`` or no muon in it.
 
-        Applies :func:`~mufinder.app.workflow_controllers.base.relaxation_artifact_failure`
-        first, then looks for the ``H:mu`` position in the carried relaxed cell
-        (no second disk read).
+        Applies :meth:`RelaxationController.validate_artifacts` first, then
+        looks for the ``H:mu`` position in the carried relaxed cell (no second
+        disk read).
         """
 
-        seed_name = self._context.job_seed_name(job)
-        failure = relaxation_artifact_failure(job, parsed, run, artifacts, seed_name=seed_name)
+        failure = super().validate_artifacts(job, parsed, run, artifacts)
         if failure is not None:
             return failure
         relaxed = artifacts.relaxed_cell
         if relaxed is None or muon_fractional_position_from_cell(relaxed) is None:
+            seed_name = self._context.job_seed_name(job)
             return f"Expected H:mu muon position was not found in {seed_name}-out.cell."
         return None
 
@@ -1576,11 +1185,6 @@ class MuonRelaxationController(LabelledRowController):
             payload=payload,
             derived_structure_ids=[relaxed_structure.id],
         )
-
-    # --- view contract ---
-
-    def refresh_view(self) -> None:
-        self._view.set_runtime_states(self.build_states())
 
 
 __all__ = ["MuonRelaxationController", "MuonRelaxationDeps"]

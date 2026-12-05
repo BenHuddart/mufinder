@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from mufinder.app.relaxation_types import MuonRelaxationRow
+from mufinder.app.relaxation_types import (
+    MuonRelaxationConfig,
+    MuonRelaxationRow,
+    PristineRelaxationConfig,
+    PristineRelaxationRow,
+)
 from mufinder.services.job_monitoring import job_status_word
 from datetime import UTC, datetime, timedelta
 import os
@@ -22,7 +27,6 @@ import mufinder.services.local_runner as local_runner_module
 from mufinder.app.workflow_controllers.base import output_predates_run
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.app.main_window import MainWindow
-from mufinder.app.relaxation_types import PristineRelaxationRow
 from mufinder.app.workflow_config_codecs import (
     deserialize_pristine_relaxation_config,
     pristine_relaxation_row_signature,
@@ -507,7 +511,7 @@ def test_rescaled_grid_note_keys_a_muon_row_by_its_charge_state(
         for charge_state in ("positive_muon", "muonium")
     )
 
-    window._on_muon_relaxation_configured(main_window_module.MuonRelaxationConfig(rows=rows))
+    window._muon_relaxation_controller.configure(MuonRelaxationConfig(rows=rows))
     window._set_submitted_rows(["positivemuon:site_1"])
 
     assert (
@@ -526,8 +530,8 @@ def test_pristine_row_state_compares_a_supercell_row_with_the_tiled_host(
     doc = _pristine_kpoint_document(tmp_path, "PristineLattice")
     window._document = doc
     host = doc.structures[doc.project.host_structure_id]
-    window._on_pristine_relaxation_configured(
-        main_window_module.PristineRelaxationConfig(
+    window._pristine_relaxation_controller.configure(
+        PristineRelaxationConfig(
             name_prefix="pristine_relax",
             rows=(
                 _supercell_row("super"),
@@ -666,7 +670,7 @@ def test_main_window_pristine_form_edit_hides_stale_definition_status(
         doc,
         input_structure_id=host.id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
         ),
         output_directory=doc.project_root / "files" / "pristine_relaxation",
     )
@@ -725,7 +729,7 @@ def test_main_window_pristine_form_edit_preserves_matching_row_statuses(
         doc,
         input_structure_id=host.id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(
+            PristineRelaxationConfig(
                 name_prefix="pristine_relax",
                 rows=(spinpol_row, nospin_row),
             )
@@ -804,9 +808,7 @@ def test_pristine_relaxation_preserves_running_row_when_adding_job(
 
     row_1 = PristineRelaxationRow(label="row_1", parameter_values={})
     row_2 = PristineRelaxationRow(label="row_2", parameter_values={})
-    old_config = main_window_module.PristineRelaxationConfig(
-        name_prefix="pristine_relax", rows=(row_1,)
-    )
+    old_config = PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row_1,))
     old_definition = service.register_pristine_relaxation_definition(
         doc,
         input_structure_id=host.id,
@@ -823,9 +825,7 @@ def test_pristine_relaxation_preserves_running_row_when_adding_job(
     running_job.activity = JobActivity.RUNNING
     old_definition.parameters["job_ids_by_label"] = {"row_1": str(running_job.id)}
 
-    new_config = main_window_module.PristineRelaxationConfig(
-        name_prefix="pristine_relax", rows=(row_1, row_2)
-    )
+    new_config = PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row_1, row_2))
     new_definition = service.register_pristine_relaxation_definition(
         doc,
         input_structure_id=host.id,
@@ -880,7 +880,7 @@ def test_pristine_relaxation_row_parameter_edit_keeps_row_bound_to_its_job(
         doc,
         input_structure_id=host.id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
         ),
         output_directory=doc.project_root / "files" / "pristine_relaxation",
     )
@@ -953,7 +953,7 @@ def test_pristine_relaxation_deleted_row_does_not_reinherit_stale_status(
         doc,
         input_structure_id=host.id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
         ),
         output_directory=doc.project_root / "files" / "pristine_relaxation",
     )
@@ -973,7 +973,7 @@ def test_pristine_relaxation_deleted_row_does_not_reinherit_stale_status(
         doc,
         input_structure_id=host.id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
         ),
         output_directory=doc.project_root / "files" / "pristine_relaxation",
     )
@@ -1007,7 +1007,7 @@ def test_pristine_relaxation_remove_row_deletes_associated_files_and_job(
         doc,
         input_structure_id=host.id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
         ),
         output_directory=doc.project_root / "files" / "pristine_relaxation",
     )
@@ -1050,7 +1050,7 @@ def test_pristine_relaxation_file_question_defaults_to_cancel(
         doc,
         input_structure_id=doc.project.host_structure_id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
         ),
         output_directory=doc.project_root / "files" / "pristine_relaxation",
     )
@@ -1094,7 +1094,7 @@ def test_a_removed_pristine_row_stays_gone_after_reopening_without_saving(
         doc,
         input_structure_id=doc.project.host_structure_id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=rows)
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=rows)
         ),
         output_directory=doc.project_root / "files" / "pristine_relaxation",
     )
@@ -1238,7 +1238,7 @@ def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
         doc,
         input_structure_id=doc.project.host_structure_id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
         ),
         output_directory=doc.project_root / "files" / "pristine_relaxation",
     )
@@ -1864,7 +1864,7 @@ def test_pristine_relaxation_configure_status_message_uses_singular_and_plural(
     )
 
     window._pristine_relaxation_view.configure_requested.emit(
-        main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=rows)
+        PristineRelaxationConfig(name_prefix="pristine_relax", rows=rows)
     )
 
     assert window.statusBar().currentMessage() == expected

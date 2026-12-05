@@ -774,11 +774,29 @@ defined by two of these modules, and a pinned count may only fall.
        (``SweepConvergenceController``), including storing a configured
        sweep, examining a sweep, adopting its result as the project default
        and choosing its simulation cell.
+   * - ``mufinder.app.workflow_controllers.relaxation``
+     - The shared relaxation controller base (``RelaxationController``,
+       subclassing ``LabelledRowController``) and its shared window callbacks
+       (``RelaxationDeps``): configuring a definition against the active host
+       (``configure``), keeping the page's form in ``ui_state``
+       (``store_form_state``, ``form_config``), projecting row states while
+       preserving ``ACTIVE`` jobs across form/definition divergence
+       (``build_states``), resolving a job's active row key
+       (``active_row_key_for_job``), editing one row's CASTEP parameters in
+       place with widget form mirroring (``update_row_parameters``),
+       checkpoint continuation preview and execution (``row_is_continuable``
+       with opt-in imported-job refusal via ``refuse_imported_continuation``,
+       ``continue_relaxation_dialog_seed``, ``row_settings``,
+       ``render_row_inputs``, ``continue_job``), post-change hooks
+       (``_after_rows_changed``, used by Muon Relaxations to invalidate
+       Relaxation Analysis), and converged ``-out.cell`` artifact validation
+       (``validate_artifacts``). ``PristineRelaxationController`` and
+       ``MuonRelaxationController`` subclass it.
    * - ``mufinder.app.workflow_controllers.muon_relaxation``
-     - The muon-relaxation cycle (``MuonRelaxationController``) and the
-       Relaxations page's rows outside it: staging generated sites as rows in
-       the chosen charge states (``stage_sites``), the configuration the form
-       holds (``form_config``), binding active dashboard jobs to unmapped rows
+     - The muon-relaxation cycle (``MuonRelaxationController``, subclassing
+       ``RelaxationController``) and the Relaxations page's rows outside it:
+       staging generated sites as rows in the chosen charge states
+       (``stage_sites``), binding active dashboard jobs to unmapped rows
        (``sync_active_dashboard_jobs``), the definition and row a job belongs
        to (``definition_and_row_for_job``), and the row-removal steps of its
        own (``site_ids_for_removed_rows``, ``unstage_unlisted_sites``). Returning a site no row lists to
@@ -2030,10 +2048,10 @@ overriding these hooks.
    * - ``row_is_continuable(key)`` / ``continue_job(...)``
      - Report whether a row's job can be continued from its checkpoint and
        prepare the row and job for continuation (defaults: ``False`` / ``None``).
-     - pristine relaxation, muon relaxation
+     - ``RelaxationController`` (pristine and muon relaxation)
    * - ``update_row_parameters(...)``
      - Edit one submitted row's CASTEP parameters in place (below).
-     - pristine relaxation, muon relaxation
+     - ``RelaxationController`` (pristine and muon relaxation)
 
 Submission sequence
 ~~~~~~~~~~~~~~~~~~~
@@ -2444,11 +2462,13 @@ Controller summary
        configuration. The job dashboard and journal refresh through the
        ``refresh_jobs_table`` and ``refresh_journal_view`` deps.
    * - ``PristineRelaxationController``
-     - Keyed by row label; rows sync by row signature under the relaxation
-       priority order. ``build_result`` reads the carrier's relaxed cell,
-       contributes ``lattice_a`` / ``lattice_b`` / ``lattice_c``, and creates
-       or refreshes the derived relaxed structure. It has no deps dataclass,
-       and lists the completed relaxations a comparison can use
+     - Subclasses ``RelaxationController`` (``mufinder.app.workflow_controllers.relaxation``)
+       with ``RelaxationDeps`` (k-point adjustment note, Journal refresh and
+       window shutdown guard). Keyed by row label; rows sync by row signature
+       under the relaxation priority order. ``build_result`` reads the
+       carrier's relaxed cell, contributes ``lattice_a`` / ``lattice_b`` /
+       ``lattice_c``, and creates or refreshes the derived relaxed structure.
+       Lists the completed relaxations a comparison can use
        (``completed_jobs``).
    * - ``ComparisonTablesController``
      - Not a ``WorkflowJobController``: a comparison table has no job. In
@@ -2486,19 +2506,23 @@ Controller summary
        signals reach it through a receiver ``QObject`` on the GUI thread, so
        they are delivered queued.
    * - ``MuonRelaxationController``
-     - Keyed by ``"{charge prefix}:{label}"``. ``sync_mappings`` reads a
+     - Subclasses ``RelaxationController`` (``mufinder.app.workflow_controllers.relaxation``).
+       Keyed by ``"{charge prefix}:{label}"``. ``sync_mappings`` reads a
        bare-label key as its row's qualified key, carries only jobs that fit
        the key's charge state and have left ``defined``, and copies each
        winner's ``job_seed_names_by_label`` entry; row removal also clears
        seed names. ``pre_submit_check`` requires
        every staged site to match the active host; ``submission_groups``
-       dispatches positive-muon jobs and then muonium jobs; ``build_result``
+       dispatches positive-muon jobs and then muonium jobs; ``validate_artifacts``
+       extends ``RelaxationController.validate_artifacts`` to require an
+       ``H:mu`` position; ``build_result``
        adds the muon's final fractional position (supercell and folded host
        coordinates) and rewrites the source site's status, run id and total
        energy. It also stages generated sites as rows and carries out the
-       row-removal steps on its rows; the host-mismatch question, the dialog
-       parent and the page refreshes after staging, or after a removal
-       returns a site to ``generated``, arrive through ``MuonRelaxationDeps``.
+       row-removal steps on its rows; ``MuonRelaxationDeps`` extends
+       ``RelaxationDeps`` with the host-mismatch question, the dialog
+       parent and the page refreshes after staging or after a removal
+       returns a site to ``generated``.
    * - ``UepController``
      - Keyed by row label; rows sync by row signature under the convergence
        priority order. ``active_definition`` resolves the active UEP definition

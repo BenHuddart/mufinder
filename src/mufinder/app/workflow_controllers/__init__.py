@@ -60,6 +60,10 @@ from mufinder.app.workflow_controllers.quantum_corrections import (
     QuantumCorrectionsController,
     QuantumCorrectionsDeps,
 )
+from mufinder.app.workflow_controllers.relaxation import (
+    RelaxationController,
+    RelaxationDeps,
+)
 from mufinder.app.workflow_controllers.site_generation import (
     SiteGenerationController,
     SiteGenerationDeps,
@@ -91,6 +95,8 @@ __all__ = [
     "PristineRelaxationController",
     "QuantumCorrectionsController",
     "QuantumCorrectionsDeps",
+    "RelaxationController",
+    "RelaxationDeps",
     "SiteGenerationController",
     "SiteGenerationDeps",
     "SweepConvergenceController",

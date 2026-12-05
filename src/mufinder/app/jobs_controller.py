@@ -92,11 +92,6 @@ from mufinder.app.geometry_progress_dialog import (
     GeometryProgressDialog,
 )
 from mufinder.app.submission_dialog import LocalSubmissionDialog
-from mufinder.app.workflow_config_codecs import (
-    deserialize_muon_relaxation_config,
-    deserialize_pristine_relaxation_config,
-    muon_relaxation_row_key,
-)
 from mufinder.app.workflow_submission import (
     RESUBMITTABLE_JOB_STATES,
     RUN_AGAIN_STATES,
@@ -106,6 +101,7 @@ from mufinder.app.workflow_submission import (
 from mufinder.app.workflow_controllers import (
     MuonRelaxationController,
     PristineRelaxationController,
+    RelaxationController,
     WorkflowJobController,
     controller_for_stage,
     dedupe_jobs,
@@ -1822,36 +1818,7 @@ class JobsController(QObject):
         controller = self._relaxation_controller(job)
         if controller is None:
             return None
-        definition = controller.active_definition()
-        if definition is None:
-            return None
-        controller.sync_mappings(definition)
-        if isinstance(controller, PristineRelaxationController):
-            config = deserialize_pristine_relaxation_config(
-                definition.parameters.get("configuration", {})
-            )
-            rows = config.rows if config is not None else ()
-            return next(
-                (
-                    row.label
-                    for row in rows
-                    if (bound := controller.job_for_key(definition, row.label)) is not None
-                    and bound.id == job.id
-                ),
-                None,
-            )
-        config = deserialize_muon_relaxation_config(definition.parameters.get("configuration", {}))
-        rows = config.rows if config is not None else ()
-        return next(
-            (
-                muon_relaxation_row_key(row)
-                for row in rows
-                if (bound := controller.job_for_label(definition, row.label, row.charge_state))
-                is not None
-                and bound.id == job.id
-            ),
-            None,
-        )
+        return controller.active_row_key_for_job(job)
 
     def prepare_jobs_for_resubmission(self, jobs: Sequence[Job]) -> RunAgainPlan | None:
         """Decide how ended jobs run again from their workflow row; change nothing yet.
@@ -1927,17 +1894,15 @@ class JobsController(QObject):
     def _workflow_controller_for_stage(self, stage: WorkflowStage) -> WorkflowJobController | None:
         return controller_for_stage(self._deps.workflow_controllers(), stage)
 
-    def _relaxation_controller(
-        self, job: Job
-    ) -> PristineRelaxationController | MuonRelaxationController | None:
+    def _relaxation_controller(self, job: Job) -> RelaxationController | None:
         controller = self._workflow_controller_for_stage(job.workflow_stage)
-        if isinstance(controller, (PristineRelaxationController, MuonRelaxationController)):
+        if isinstance(controller, RelaxationController):
             return controller
         return None
 
     @staticmethod
     def _kept_row_inputs(
-        controller: PristineRelaxationController | MuonRelaxationController,
+        controller: RelaxationController,
         key: object,
         old: JobInputTexts,
     ) -> tuple[JobInputTexts, frozenset[str]] | None:
@@ -2235,7 +2200,7 @@ class JobsController(QObject):
     def _continue_relaxation_row(
         self,
         *,
-        controller: PristineRelaxationController | MuonRelaxationController,
+        controller: RelaxationController,
         key: object,
         autosave_failure_message: str,
     ) -> None:

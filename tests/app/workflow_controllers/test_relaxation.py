@@ -1,0 +1,747 @@
+"""Tests for the shared :class:`RelaxationController` machinery.
+
+Covers the behaviour shared by :class:`PristineRelaxationController` and
+:class:`MuonRelaxationController`: configuring definitions, form-state
+persistence and re-entrancy protection, row-state projection (including
+active-job preservation across form/definition signature divergence), in-place
+row parameter mirroring, continuation preview and execution, imported-job
+refusal, ``active_row_key_for_job``, and ``validate_artifacts``.
+"""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from mufinder.castep_io.output_parser import CastepResult
+from mufinder.domain.constants import IMPORTED_JOB_TAG
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.models import CalculationRun
+from mufinder.services.job_artifacts import collect_job_artifacts
+from mufinder.services.project_service import ProjectDocument, ProjectService
+from mufinder.workflow import StructureBridgeError
+
+from mufinder.app.relaxation_types import (
+    MuonRelaxationConfig,
+    MuonRelaxationRow,
+    PristineRelaxationConfig,
+    PristineRelaxationRow,
+)
+from mufinder.app.workflow_config_codecs import (
+    deserialize_pristine_relaxation_config,
+    muon_relaxation_row_key,
+    serialize_muon_relaxation_config,
+    serialize_pristine_relaxation_config,
+)
+from mufinder.app.workflow_controllers import (
+    MuonRelaxationController,
+    PristineRelaxationController,
+    RelaxationController,
+    RelaxationDeps,
+)
+
+from tests.support.controllers import (
+    FakeRelaxationView,
+    RecordingSweepWindow,
+    make_context,
+    muon_host_document,
+    stub_muon_deps,
+    stub_relaxation_deps,
+)
+from tests.support.jobs import set_job_state
+
+
+_PRISTINE_OUT_CELL = """
+%BLOCK LATTICE_CART
+ang
+4.1 0.0 0.0
+0.0 4.1 0.0
+0.0 0.0 4.1
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.0 0.0 0.0
+%ENDBLOCK POSITIONS_FRAC
+"""
+
+
+def _pristine_config(*labels: str) -> PristineRelaxationConfig:
+    return PristineRelaxationConfig(
+        name_prefix="pristine_relax",
+        rows=tuple(PristineRelaxationRow(label=label, parameter_values={}) for label in labels),
+    )
+
+
+def _muon_config(*labels: str) -> MuonRelaxationConfig:
+    return MuonRelaxationConfig(
+        rows=tuple(
+            MuonRelaxationRow(
+                site_id=uuid4(),
+                label=label,
+                initial_fractional_position=(0.25, 0.25, 0.25),
+                charge_state="positive_muon",
+                parameter_values={},
+            )
+            for label in labels
+        )
+    )
+
+
+def _make_controller(
+    kind: str,
+    *,
+    document: ProjectDocument | None = None,
+    service: ProjectService | None = None,
+    view: FakeRelaxationView | None = None,
+    window: RecordingSweepWindow | None = None,
+    infos: list[tuple[str, str]] | None = None,
+    statuses: list[str] | None = None,
+    persisted: list[str] | None = None,
+    kpoint_notes: list[object] | None = None,
+    journal_refreshes: list[str] | None = None,
+    analysis_refreshes: list[str] | None = None,
+    shutting_down: bool = False,
+    **context_kwargs,
+) -> RelaxationController:
+    context = make_context(
+        document=document,
+        project_service=service,
+        window=window,
+        infos=infos,
+        statuses=statuses,
+        persisted=persisted,
+        **context_kwargs,
+    )
+    shared = dict(
+        note_kpoint_adjustments=(
+            kpoint_notes.append if kpoint_notes is not None else (lambda _exp: None)
+        ),
+        refresh_journal_view=(
+            (lambda: journal_refreshes.append("journal"))
+            if journal_refreshes is not None
+            else (lambda: None)
+        ),
+        shutting_down=lambda: shutting_down,
+    )
+    widget = view if view is not None else FakeRelaxationView()
+    if kind == "pristine":
+        return PristineRelaxationController(context, RelaxationDeps(**shared), widget)
+    muon_extra = dict(shared)
+    if analysis_refreshes is not None:
+        muon_extra["refresh_relaxation_analysis"] = lambda: analysis_refreshes.append("analysis")
+    return MuonRelaxationController(context, stub_muon_deps(**muon_extra), widget)
+
+
+# --------------------------------------------------------------------------- #
+# Abstract base contract
+# --------------------------------------------------------------------------- #
+
+
+def test_relaxation_controller_base_declares_no_workflow_calc_types() -> None:
+    assert RelaxationController.stage is None
+    assert RelaxationController.calc_types == frozenset()
+    assert RelaxationController.planned_calc_type == ""
+    assert RelaxationController.definition_calc_type is None
+    assert issubclass(PristineRelaxationController, RelaxationController)
+    assert issubclass(MuonRelaxationController, RelaxationController)
+
+
+# --------------------------------------------------------------------------- #
+# configure
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("kind", ["pristine", "muon"])
+def test_configure_without_project_shows_no_project_info(kind: str) -> None:
+    infos: list[tuple[str, str]] = []
+    controller = _make_controller(kind, document=None, infos=infos)
+    config = _pristine_config("row1") if kind == "pristine" else _muon_config("site1")
+
+    controller.configure(config)
+
+    assert infos == [("No project", "Create or open a project first.")]
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_message"),
+    [
+        ("pristine", "Load a host structure before generating pristine-relaxation jobs."),
+        ("muon", "Load a host structure before generating muon-relaxation jobs."),
+    ],
+)
+def test_configure_without_host_warns(tmp_path: Path, kind: str, expected_message: str) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "p.mufinder", "P")
+    window = RecordingSweepWindow()
+    controller = _make_controller(kind, document=document, service=service, window=window)
+    config = _pristine_config("row1") if kind == "pristine" else _muon_config("site1")
+
+    controller.configure(config)
+
+    assert window.warnings == [("No host structure", expected_message)]
+    assert document.calculations == {}
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_title"),
+    [
+        ("pristine", "Pristine relaxation setup invalid"),
+        ("muon", "Muon relaxation setup invalid"),
+    ],
+)
+@pytest.mark.parametrize("exc_cls", [ValueError, StructureBridgeError])
+def test_configure_warns_and_stores_nothing_on_expansion_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    expected_title: str,
+    exc_cls: type[Exception],
+) -> None:
+    service = ProjectService()
+    document, _host = muon_host_document(service, tmp_path)
+    window = RecordingSweepWindow()
+    controller = _make_controller(kind, document=document, service=service, window=window)
+    monkeypatch.setattr(
+        controller,
+        "_expand_for_host",
+        lambda _doc, _host, _cfg: (_ for _ in ()).throw(exc_cls("bad setup")),
+    )
+    config = _pristine_config("row1") if kind == "pristine" else _muon_config("site1")
+
+    controller.configure(config)
+
+    assert window.warnings == [(expected_title, "bad setup")]
+    assert document.calculations == {}
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_folder", "singular_status", "plural_status"),
+    [
+        (
+            "pristine",
+            "pristine_relaxation",
+            "Configured 1 pristine relaxation job; input files will be generated on submission",
+            "Configured 2 pristine relaxation jobs; input files will be generated on submission",
+        ),
+        (
+            "muon",
+            "muon_relaxation",
+            "Configured 1 muon relaxation job; input files will be generated on submission",
+            "Configured 2 muon relaxation jobs; input files will be generated on submission",
+        ),
+    ],
+)
+def test_configure_stores_definition_notes_kpoints_refreshes_and_reports_status(
+    tmp_path: Path,
+    kind: str,
+    expected_folder: str,
+    singular_status: str,
+    plural_status: str,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    view = FakeRelaxationView()
+    kpoint_notes: list[object] = []
+    journals: list[str] = []
+    statuses: list[str] = []
+    controller = _make_controller(
+        kind,
+        document=document,
+        service=service,
+        view=view,
+        statuses=statuses,
+        kpoint_notes=kpoint_notes,
+        journal_refreshes=journals,
+    )
+
+    one = _pristine_config("row1") if kind == "pristine" else _muon_config("site1")
+    controller.configure(one)
+
+    definition = controller.active_definition()
+    assert definition is not None
+    assert definition.input_structure_ids == [host.id]
+    assert Path(str(definition.parameters["output_directory"])).name == expected_folder
+    assert document.ui_state[controller.active_key] == str(definition.id)
+    assert len(kpoint_notes) == 1
+    assert journals == ["journal"]
+    assert len(view.runtime_states) == 1
+    assert statuses[-1] == singular_status
+
+    # Configuring the same configuration again does not register a duplicate definition.
+    count_before = len(document.calculations)
+    controller.configure(one)
+    assert len(document.calculations) == count_before
+
+    two = _pristine_config("row1", "row2") if kind == "pristine" else _muon_config("site1", "site2")
+    controller.configure(two)
+    assert statuses[-1] == plural_status
+    assert len(document.calculations) == count_before + 1
+
+
+# --------------------------------------------------------------------------- #
+# store_form_state & form_config
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("kind", ["pristine", "muon"])
+def test_store_form_state_persists_refreshes_and_respects_shutdown(
+    tmp_path: Path, kind: str
+) -> None:
+    service = ProjectService()
+    document, _host = muon_host_document(service, tmp_path)
+    view = FakeRelaxationView()
+    controller = _make_controller(kind, document=document, service=service, view=view)
+
+    state = {"rows": [{"label": "row1"}]}
+    controller.store_form_state(state)
+
+    assert document.ui_state[controller.form_state_key] == state
+    assert len(view.runtime_states) == 1
+
+    # While shutting down, form-state changes are ignored.
+    closing_view = FakeRelaxationView()
+    closing = _make_controller(
+        kind, document=document, service=service, view=closing_view, shutting_down=True
+    )
+    closing.store_form_state({"rows": [{"label": "ignored"}]})
+    assert document.ui_state[controller.form_state_key] == state
+    assert closing_view.runtime_states == []
+
+
+def test_store_form_state_guards_against_reentrancy(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _host = muon_host_document(service, tmp_path)
+    calls: list[str] = []
+
+    class _ReentrantView(FakeRelaxationView):
+        def set_runtime_states(self, states) -> None:
+            super().set_runtime_states(states)
+            calls.append("refresh")
+            if len(calls) == 1:
+                controller.store_form_state({"rows": [{"label": "nested"}]})
+
+    view = _ReentrantView()
+    controller = _make_controller("pristine", document=document, service=service, view=view)
+
+    controller.store_form_state({"rows": [{"label": "outer"}]})
+
+    # Re-entrant refresh_view did not recurse, and the latest state was persisted.
+    assert calls == ["refresh"]
+    assert document.ui_state[controller.form_state_key] == {"rows": [{"label": "nested"}]}
+
+
+def test_form_config_prefers_live_view_over_persisted_state(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _host = muon_host_document(service, tmp_path)
+    document.ui_state["pristine_relaxation_form"] = {
+        "name_prefix": "pristine_relax",
+        "rows": [{"label": "from_ui_state", "fix_all_cell": False, "params": {}}],
+    }
+    empty_view = FakeRelaxationView(form_state={"rows": []})
+    controller = _make_controller("pristine", document=document, service=service, view=empty_view)
+    assert [row.label for row in controller.form_config().rows] == ["from_ui_state"]
+
+    empty_view.form_state = {
+        "name_prefix": "pristine_relax",
+        "rows": [{"label": "from_live_view", "fix_all_cell": False, "params": {}}],
+    }
+    assert [row.label for row in controller.form_config().rows] == ["from_live_view"]
+
+
+# --------------------------------------------------------------------------- #
+# build_states: active-job preservation on signature divergence (#176)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("kind", ["pristine", "muon"])
+def test_build_states_preserves_active_job_when_form_signature_diverges(
+    tmp_path: Path, kind: str
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+
+    if kind == "pristine":
+        row = PristineRelaxationRow(label="row1", parameter_values={"geom_max_iter": 100})
+        definition = service.register_pristine_relaxation_definition(
+            document,
+            input_structure_id=host.id,
+            parameters=serialize_pristine_relaxation_config(
+                PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            ),
+            output_directory=document.project_root / "files" / "pristine_relaxation",
+        )
+        job = service.add_job(
+            document,
+            label="pristine_relax_row1",
+            workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+            calc_type="castep_pristine_relaxation",
+        )
+        key = "row1"
+        diverged_form = {
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "row1",
+                    "fix_all_cell": False,
+                    "params": {"geom_max_iter": 999},
+                    "added_advanced": [],
+                }
+            ],
+        }
+    else:
+        row = MuonRelaxationRow(
+            site_id=uuid4(),
+            label="Site 1",
+            initial_fractional_position=(0.25, 0.25, 0.25),
+            charge_state="positive_muon",
+            parameter_values={"geom_max_iter": 100},
+        )
+        definition = service.register_muon_relaxation_definition(
+            document,
+            input_structure_id=host.id,
+            parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
+            output_directory=document.project_root / "files" / "muon_relaxation",
+        )
+        job = service.add_job(
+            document,
+            label="Site 1",
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type="castep_positivemuon_relaxation",
+        )
+        key = muon_relaxation_row_key(row)
+        diverged_form = {
+            "rows": [
+                {
+                    "site_id": str(row.site_id),
+                    "label": "Site 1",
+                    "initial_fractional_position": [0.25, 0.25, 0.25],
+                    "charge_state": "positive_muon",
+                    "parameter_values": {"geom_max_iter": 999},
+                    "added_advanced": [],
+                }
+            ]
+        }
+
+    definition.parameters["job_ids_by_label"] = {key: str(job.id)}
+    set_job_state(job, "running")
+    view = FakeRelaxationView(form_state=diverged_form)
+    controller = _make_controller(kind, document=document, service=service, view=view)
+
+    # Active job is preserved even though the form parameters diverged.
+    states = controller.build_states()
+    assert states[key].status == "running"
+    assert states[key].job_id == job.id
+
+    # Once the job is no longer active, diverged form parameters revert the row to ready.
+    set_job_state(job, "failed")
+    states_after = controller.build_states()
+    assert states_after[key].status == "ready"
+    assert states_after[key].job_id is None
+
+
+# --------------------------------------------------------------------------- #
+# update_row_parameters & mirroring
+# --------------------------------------------------------------------------- #
+
+
+def test_update_row_parameters_mirrors_normalized_values_without_new_definition(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    row = PristineRelaxationRow(label="row1", parameter_values={"geom_max_iter": 100})
+    definition = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+        ),
+        output_directory=document.project_root / "files" / "pristine_relaxation",
+    )
+    job = service.add_job(
+        document,
+        label="pristine_relax_row1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    definition.parameters["job_ids_by_label"] = {"row1": str(job.id)}
+
+    class _NormalizingView(FakeRelaxationView):
+        def row_values_to_store(self, key: object, values) -> dict:
+            del key
+            # Simulate widget stripping implicit project default keys.
+            return {k: v for k, v in values.items() if k != "cut_off_energy"}
+
+    view = _NormalizingView(
+        form_state={
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "row1",
+                    "fix_all_cell": False,
+                    "params": {"geom_max_iter": 100},
+                    "added_advanced": [],
+                }
+            ],
+        }
+    )
+    persisted: list[str] = []
+    controller = _make_controller(
+        "pristine", document=document, service=service, view=view, persisted=persisted
+    )
+
+    assert (
+        controller.update_row_parameters(
+            "row1",
+            {"geom_max_iter": 250, "cut_off_energy": 500},
+            added_advanced=["elec_energy_tol"],
+        )
+        is True
+    )
+
+    assert len(document.calculations) == 1
+    assert definition.parameters["job_ids_by_label"] == {"row1": str(job.id)}
+    stored = deserialize_pristine_relaxation_config(definition.parameters["configuration"])
+    assert stored is not None
+    assert stored.rows[0].parameter_values == {"geom_max_iter": 250}
+    assert stored.rows[0].added_advanced == ("elec_energy_tol",)
+    assert document.ui_state["pristine_relaxation_form"]["rows"][0]["params"] == {
+        "geom_max_iter": 250
+    }
+    assert persisted == ["Pristine relaxation parameters were updated, but autosave failed."]
+
+
+# --------------------------------------------------------------------------- #
+# Continuation preview, execution, and imported-job refusal
+# --------------------------------------------------------------------------- #
+
+
+def test_muon_configure_and_store_form_state_refresh_relaxation_analysis(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _host = muon_host_document(service, tmp_path)
+    analysis_refreshes: list[str] = []
+    controller = _make_controller(
+        "muon",
+        document=document,
+        service=service,
+        analysis_refreshes=analysis_refreshes,
+    )
+
+    controller.configure(_muon_config("site1"))
+    assert analysis_refreshes == ["analysis"]
+
+    controller.store_form_state({"rows": [{"label": "site1"}]})
+    assert analysis_refreshes == ["analysis", "analysis"]
+
+
+def test_muon_imported_job_is_refused_for_continuation_while_pristine_preserves_eligibility(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+
+    # Muon refuses imported completed jobs for continuation.
+    muon_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="Site 1",
+        initial_fractional_position=(0.25, 0.25, 0.25),
+        charge_state="positive_muon",
+        parameter_values={"geom_max_iter": 100},
+    )
+    muon_def = service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(muon_row,))),
+        output_directory=document.project_root / "files" / "muon_relaxation",
+    )
+    muon_job = service.add_job(
+        document,
+        label="Site 1",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_positivemuon_relaxation",
+    )
+    muon_key = muon_relaxation_row_key(muon_row)
+    muon_job.tags = [IMPORTED_JOB_TAG]
+    set_job_state(muon_job, "completed")
+    muon_def.parameters["job_ids_by_label"] = {muon_key: str(muon_job.id)}
+    before_muon_config = copy.deepcopy(muon_def.parameters["configuration"])
+
+    muon_controller = _make_controller("muon", document=document, service=service)
+    assert muon_controller.row_is_continuable(muon_key) is False
+    assert muon_controller.continue_job(muon_key, {"geom_max_iter": 500}) is None
+    assert muon_def.parameters["configuration"] == before_muon_config
+
+    # Pristine preserves status-only continuation eligibility (refuse_imported_continuation=False).
+    pristine_row = PristineRelaxationRow(label="row1", parameter_values={"geom_max_iter": 100})
+    pristine_def = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(pristine_row,))
+        ),
+        output_directory=document.project_root / "files" / "pristine_relaxation",
+    )
+    pristine_job = service.add_job(
+        document,
+        label="pristine_relax_row1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    pristine_job.tags = [IMPORTED_JOB_TAG]
+    set_job_state(pristine_job, "completed")
+    pristine_def.parameters["job_ids_by_label"] = {"row1": str(pristine_job.id)}
+
+    pristine_controller = _make_controller("pristine", document=document, service=service)
+    assert pristine_controller.refuse_imported_continuation is False
+    assert pristine_controller.row_is_continuable("row1") is True
+
+
+def test_render_row_inputs_previews_edits_and_continue_job_rewrites_disk(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    output_root = document.project_root / "files" / "pristine_relaxation"
+    row = PristineRelaxationRow(label="row1", parameter_values={"geom_max_iter": 100})
+    service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+        ),
+        output_directory=output_root,
+    )
+    view = FakeRelaxationView(
+        form_state={
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "row1",
+                    "fix_all_cell": False,
+                    "params": {"geom_max_iter": 100},
+                    "added_advanced": [],
+                }
+            ],
+        }
+    )
+    view.dialog_seeds = {"row1": {"label": "row1"}}
+    controller = PristineRelaxationController(
+        make_context(
+            document=document,
+            project_service=service,
+            definition_output_directory=lambda _d: output_root,
+        ),
+        stub_relaxation_deps(),
+        view,
+    )
+    job = controller.materialize(["row1"])[0]
+    job.remote_directory = "/remote/run"
+    set_job_state(job, "failed")
+
+    assert controller.continue_relaxation_dialog_seed("row1") == {"label": "row1"}
+    assert controller.row_settings("row1") == ({"geom_max_iter": 100}, ())
+    assert controller.active_row_key_for_job(job) == "row1"
+
+    preview = controller.render_row_inputs("row1", {"geom_max_iter": 333}, [])
+    assert preview is not None
+    assert "GEOM_MAX_ITER : 333" in preview.param
+    # Preview must not mutate stored configuration.
+    assert controller.row_settings("row1") == ({"geom_max_iter": 100}, ())
+
+    continued = controller.continue_job("row1", {"geom_max_iter": 333})
+    assert continued is job
+    assert job.status == JobStatus.DEFINED
+    assert job.remote_directory == "/remote/run"
+    param_path = output_root / job.label / f"{job.label}.param"
+    assert "GEOM_MAX_ITER : 333" in param_path.read_text(encoding="utf-8")
+    assert any(
+        rec.action == "job_continuation" and rec.job_id == job.id for rec in document.provenance
+    )
+
+
+# --------------------------------------------------------------------------- #
+# validate_artifacts & active_row_key_for_job
+# --------------------------------------------------------------------------- #
+
+
+def test_validate_artifacts_accepts_converged_fresh_cell_and_fails_unconverged(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _host = muon_host_document(service, tmp_path)
+    job = service.add_job(
+        document,
+        label="relax_row1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    run = CalculationRun(job_id=job.id)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / f"{job.label}-out.cell").write_text(_PRISTINE_OUT_CELL, encoding="utf-8")
+    artifacts = collect_job_artifacts(out_dir, job.label, want_out_cell=True)
+
+    pristine = _make_controller("pristine", document=document, service=service)
+    assert (
+        pristine.validate_artifacts(
+            job,
+            CastepResult(completed=True, geom_converged=True),
+            run,
+            artifacts,
+        )
+        is None
+    )
+    unconverged_error = pristine.validate_artifacts(
+        job,
+        CastepResult(completed=True, geom_converged=False),
+        run,
+        artifacts,
+    )
+    assert unconverged_error is not None
+    assert "converge" in unconverged_error.casefold()
+
+    # Muon extends the shared check to require H:mu in the relaxed cell.
+    muon = _make_controller("muon", document=document, service=service)
+    muon_error = muon.validate_artifacts(
+        job,
+        CastepResult(completed=True, geom_converged=True),
+        run,
+        artifacts,
+    )
+    assert muon_error == f"Expected H:mu muon position was not found in {job.label}-out.cell."
+
+
+def test_active_row_key_for_job_resolves_muon_charge_qualified_key(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="Site 1",
+        initial_fractional_position=(0.25, 0.25, 0.25),
+        charge_state="muonium",
+        parameter_values={},
+    )
+    definition = service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
+        output_directory=document.project_root / "files" / "muon_relaxation",
+    )
+    job = service.add_job(
+        document,
+        label="Site 1",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_muonium_relaxation",
+    )
+    definition.parameters["job_ids_by_label"] = {muon_relaxation_row_key(row): str(job.id)}
+    other = service.add_job(
+        document,
+        label="Other",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_muonium_relaxation",
+    )
+
+    controller = _make_controller("muon", document=document, service=service)
+    assert controller.active_row_key_for_job(job) == "muonium:Site 1"
+    assert controller.active_row_key_for_job(other) is None

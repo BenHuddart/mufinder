@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from mufinder.app.relaxation_types import MuonRelaxationRow
+from mufinder.app.relaxation_types import (
+    MuonRelaxationConfig,
+    MuonRelaxationRow,
+    PristineRelaxationConfig,
+    PristineRelaxationRow,
+)
 from mufinder.domain.charge_states import muon_relaxation_calc_type
 from mufinder.services.job_monitoring import job_status_word
 import copy
@@ -22,7 +27,6 @@ from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.workflow_submission import READY_WORKFLOW_ROW_STATUSES
-from mufinder.app.relaxation_types import PristineRelaxationRow
 from mufinder.app.main_window import MainWindow
 from mufinder.app.workflow_config_codecs import (
     deserialize_muon_relaxation_config,
@@ -429,7 +433,7 @@ def test_dismissed_pristine_relaxation_job_row_is_resubmittable(
         doc,
         input_structure_id=host.id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
         ),
         output_directory=doc.project_root / "files" / "pristine_relaxation",
     )
@@ -635,8 +639,8 @@ def test_dismissed_row_submit_regenerates_job_inputs(
     doc.project.host_structure_id = host.id
     window._document = doc
 
-    window._on_pristine_relaxation_configured(
-        main_window_module.PristineRelaxationConfig(
+    window._pristine_relaxation_controller.configure(
+        PristineRelaxationConfig(
             name_prefix="pristine_relax",
             rows=(PristineRelaxationRow(label="row_1", parameter_values={}),),
         )
@@ -798,8 +802,8 @@ def test_running_a_failed_row_again_repaints_its_status_for_the_same_job(
     doc.project.host_structure_id = host.id
     window._document = doc
 
-    window._on_pristine_relaxation_configured(
-        main_window_module.PristineRelaxationConfig(
+    window._pristine_relaxation_controller.configure(
+        PristineRelaxationConfig(
             name_prefix="pristine_relax",
             rows=(PristineRelaxationRow(label="row_1", parameter_values={}),),
         )
@@ -966,7 +970,7 @@ def _pristine_continue_fixture(tmp_path: Path):
         doc,
         input_structure_id=host.id,
         parameters=serialize_pristine_relaxation_config(
-            main_window_module.PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
         ),
         output_directory=output_root,
     )
@@ -1023,9 +1027,7 @@ def _muon_continue_fixture(tmp_path: Path):
     definition = service.register_muon_relaxation_definition(
         doc,
         input_structure_id=host.id,
-        parameters=serialize_muon_relaxation_config(
-            main_window_module.MuonRelaxationConfig(rows=(row,))
-        ),
+        parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
         output_directory=output_root,
     )
     job = service.add_job(
@@ -1037,7 +1039,7 @@ def _muon_continue_fixture(tmp_path: Path):
     definition.parameters["job_ids_by_label"] = {"positivemuon:Site 1": str(job.id)}
     doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
     doc.ui_state["muon_relaxation_form"] = serialize_muon_relaxation_config(
-        main_window_module.MuonRelaxationConfig(rows=(row,))
+        MuonRelaxationConfig(rows=(row,))
     )
     window._refresh_ui_after_project_change()
     materialized = window._muon_relaxation_controller.materialize(["positivemuon:Site 1"])

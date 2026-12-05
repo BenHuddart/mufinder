@@ -45,6 +45,8 @@ from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.workflow.naming import labels_share_seed_name
 
 from mufinder.app.workflow_controllers.base import WorkflowControllerContext
+from mufinder.app.workflow_controllers.muon_relaxation import MuonRelaxationDeps
+from mufinder.app.workflow_controllers.relaxation import RelaxationDeps
 from mufinder.app.workflow_config_codecs import serialize_pristine_relaxation_config
 from mufinder.app.workflow_dialogs import SourceConfigureResult
 from mufinder.app.workflow_submission import RunAgainPlan, WorkflowSubmissionCoordinator
@@ -431,10 +433,42 @@ class FakeRelaxationView:
         del key
         return dict(values)
 
+    def continue_relaxation_dialog_seed(self, key: object) -> dict[str, object] | None:
+        return getattr(self, "dialog_seeds", {}).get(str(key))
+
     def remove_rows_for_keys(self, keys) -> None:
         self.dropped.append(sorted(keys))
         rows = self.form_state.get("rows", [])
         self.form_state["rows"] = [row for row in rows if row.get("label") not in set(keys)]
+
+
+def stub_relaxation_deps(**overrides) -> RelaxationDeps:
+    """Build a :class:`RelaxationDeps` with no-op callbacks for controller tests."""
+
+    base = dict(
+        note_kpoint_adjustments=lambda _expansion: None,
+        refresh_journal_view=lambda: None,
+        shutting_down=lambda: False,
+    )
+    base.update(overrides)
+    return RelaxationDeps(**base)
+
+
+def stub_muon_deps(**overrides) -> MuonRelaxationDeps:
+    """Build a :class:`MuonRelaxationDeps` with no-op callbacks for controller tests."""
+
+    base = dict(
+        note_kpoint_adjustments=lambda _expansion: None,
+        refresh_journal_view=lambda: None,
+        shutting_down=lambda: False,
+        handle_site_host_mismatch=lambda _mismatch: False,
+        dialog_parent=lambda: None,
+        show_staged_sites=lambda: None,
+        refresh_relaxation_analysis=lambda: None,
+        refresh_generation_table=lambda: None,
+    )
+    base.update(overrides)
+    return MuonRelaxationDeps(**base)
 
 
 def muon_host_document(service: ProjectService, tmp_path: Path):
