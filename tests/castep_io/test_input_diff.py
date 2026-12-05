@@ -79,6 +79,22 @@ def test_numbers_in_a_block_compare_by_value() -> None:
     assert [change.change for change in diff_input_text(old, other, "cell")] == ["Changed"]
 
 
+def test_file_reference_case_differences_are_detected() -> None:
+    pot_upper = "%BLOCK SPECIES_POT\nSi Si_A.recpot\n%ENDBLOCK SPECIES_POT"
+    pot_lower = "%BLOCK SPECIES_POT\nSi Si_a.recpot\n%ENDBLOCK SPECIES_POT"
+    assert [change.change for change in diff_input_text(pot_upper, pot_lower, "cell")] == [
+        "Changed"
+    ]
+
+    assert [
+        change.change
+        for change in diff_input_text(
+            "CONTINUATION : runA.check", "CONTINUATION : runa.check", "param"
+        )
+    ] == ["Changed"]
+    assert diff_input_text("CONTINUATION : default", "CONTINUATION : DEFAULT", "param") == ()
+
+
 def test_identical_inputs_have_no_changes() -> None:
     inputs = JobInputTexts(cell=_CELL, param=_PARAM)
 

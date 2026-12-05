@@ -18,6 +18,8 @@ from mufinder.castep_io.cell_parser import GEOMETRY_BLOCKS
 from mufinder.castep_io.gui_metadata import keyword_unit_in_label
 from mufinder.castep_io.input_diff import (
     InputFileKind,
+    comparable_block_lines,
+    comparable_scalar_value,
     read_job_inputs,
     split_input_sections,
 )
@@ -37,10 +39,14 @@ from mufinder.services.job_paths import (
     job_seed_name as default_job_seed_name,
 )
 from mufinder.services.project_document import ProjectDocument
-from mufinder.services.source_candidates import CompletedPristineJob
+from mufinder.services.source_candidates import CompletedPristineJob, quantum_seed_name_for_key
 
 #: What a parameter-difference cell shows when a job leaves the parameter unset.
 UNSET_PARAMETER_TEXT = "–"
+
+#: What a parameter-difference cell shows when a job's disk input files are absent
+#: and its stored row carries no value for the parameter.
+UNAVAILABLE_PARAMETER_TEXT = "Unavailable"
 
 #: Display forms for CASTEP unit tokens, matching ``docs/ui_text.rst``.
 _DISPLAY_UNITS: dict[str, str] = {
@@ -52,13 +58,24 @@ _DISPLAY_UNITS: dict[str, str] = {
     "cm-1": "cm⁻¹",
 }
 
-_ABSENT = object()
+#: Maximum number of block lines shown inline before condensing to differing rows.
+_MAX_INLINE_BLOCK_LINES = 4
+
+_UNSET = object()
+_UNAVAILABLE = object()
 
 
 @dataclass(frozen=True, slots=True)
 class _ExtractedParameter:
     comparable: object
     display: str
+    block_lines: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _JobParameters:
+    entries: dict[tuple[InputFileKind, str], _ExtractedParameter]
+    from_disk: bool
 
 
 def _display_unit(unit: str) -> str:
@@ -123,50 +140,8 @@ def _format_scalar_value(
     return str(value)
 
 
-def _comparable_token(token: str) -> object:
-    try:
-        return float(token)
-    except ValueError:
-        return token.casefold()
-
-
-def _comparable_block_lines(lines: tuple[str, ...]) -> object:
-    return (
-        "block",
-        tuple(tuple(_comparable_token(token) for token in line.split()) for line in lines),
-    )
-
-
-def _comparable_scalar_value(value: object, spec: KeywordSpec | None) -> object:
-    if value is None:
-        return _ABSENT
-    if isinstance(value, ValueWithUnit):
-        return ("physical", float(value.value), value.unit.strip().casefold())
-    if isinstance(value, bool):
-        return ("bool", value)
-    if isinstance(value, (int, float)):
-        if spec is not None and spec.unit:
-            return ("physical", float(value), spec.unit.strip().casefold())
-        return ("number", float(value))
-    if isinstance(value, str):
-        return ("str", value.strip().casefold())
-    if isinstance(value, (list, tuple)):
-        if spec is not None and spec.value_type == "int_triplet":
-            try:
-                return ("triplet", tuple(int(entry) for entry in value))
-            except (TypeError, ValueError):
-                pass
-        return ("seq", tuple(_comparable_scalar_value(entry, None) for entry in value))
-    if isinstance(value, dict):
-        return (
-            "dict",
-            tuple(sorted((str(k), _comparable_scalar_value(v, None)) for k, v in value.items())),
-        )
-    return ("raw", str(value))
-
-
-def _format_block_summary(name: str, row_count: int) -> str:
-    return f"%BLOCK {name.upper()} ({plural(row_count, 'row')})"
+def _format_inline_block(lines: tuple[str, ...]) -> str:
+    return "; ".join(lines) if lines else UNSET_PARAMETER_TEXT
 
 
 def _block_section_lines(block: BlockSection) -> tuple[str, ...]:
@@ -179,6 +154,62 @@ def _block_section_lines(block: BlockSection) -> tuple[str, ...]:
         else:
             lines.append(" ".join(str(row).split()))
     return tuple(lines)
+
+
+def _format_block_displays(
+    canonical_name: str,
+    per_job_entries: Sequence[_ExtractedParameter | None],
+    fallback_texts: Sequence[str],
+) -> list[str]:
+    """Format a differing block across jobs so every column visibly shows what changed."""
+
+    present_blocks = [
+        entry.block_lines
+        for entry in per_job_entries
+        if entry is not None and entry.block_lines is not None
+    ]
+    if not present_blocks or max(len(lines) for lines in present_blocks) <= _MAX_INLINE_BLOCK_LINES:
+        return [
+            _format_inline_block(entry.block_lines)
+            if entry is not None and entry.block_lines is not None
+            else (entry.display if entry is not None else fallback_text)
+            for entry, fallback_text in zip(per_job_entries, fallback_texts, strict=True)
+        ]
+
+    # Longer blocks: pick out the row indices that actually differ across present blocks.
+    max_rows = max(len(lines) for lines in present_blocks)
+    comparable_per_block = [
+        comparable_block_lines(canonical_name, lines) for lines in present_blocks
+    ]
+    differing_indices: list[int] = []
+    for index in range(max_rows):
+        row_keys = {comp[index] if index < len(comp) else None for comp in comparable_per_block}
+        if len(row_keys) > 1:
+            differing_indices.append(index)
+    if not differing_indices:
+        differing_indices = list(range(min(max_rows, _MAX_INLINE_BLOCK_LINES)))
+
+    shown_indices = differing_indices[:_MAX_INLINE_BLOCK_LINES]
+    displays: list[str] = []
+    for entry, fallback_text in zip(per_job_entries, fallback_texts, strict=True):
+        if entry is None:
+            displays.append(fallback_text)
+            continue
+        if entry.block_lines is None:
+            displays.append(entry.display)
+            continue
+        lines = entry.block_lines
+        parts = [
+            f"row {index + 1}: {lines[index]}"
+            if index < len(lines)
+            else f"row {index + 1}: {UNSET_PARAMETER_TEXT}"
+            for index in shown_indices
+        ]
+        summary = "; ".join(parts)
+        if len(lines) > len(shown_indices) or len(differing_indices) > len(shown_indices):
+            summary = f"{summary}; … ({plural(len(lines), 'row')})"
+        displays.append(summary)
+    return displays
 
 
 def _extract_parameters_from_disk(
@@ -214,7 +245,7 @@ def _extract_parameters_from_disk(
                 if parsed is None:
                     parsed = True if (spec is not None and spec.kind == "flag") else raw_value
             extracted[(file_kind, name)] = _ExtractedParameter(
-                comparable=_comparable_scalar_value(parsed, spec),
+                comparable=comparable_scalar_value(file_kind, name, parsed),
                 display=_format_scalar_value(
                     parsed, spec=spec, label_includes_unit=label_includes_unit
                 ),
@@ -223,8 +254,9 @@ def _extract_parameters_from_disk(
             if name in ignored_blocks:
                 continue
             extracted[(file_kind, name)] = _ExtractedParameter(
-                comparable=_comparable_block_lines(lines),
-                display=_format_block_summary(name, len(lines)),
+                comparable=("block", comparable_block_lines(name, lines)),
+                display=_format_inline_block(lines),
+                block_lines=lines,
             )
     return extracted
 
@@ -260,8 +292,9 @@ def _extract_parameters_from_fallback(
                 continue
             lines = _block_section_lines(value)
             extracted[(file_kind, canonical_name)] = _ExtractedParameter(
-                comparable=_comparable_block_lines(lines),
-                display=_format_block_summary(value.name, len(value.rows)),
+                comparable=("block", comparable_block_lines(canonical_name, lines)),
+                display=_format_inline_block(lines),
+                block_lines=lines,
             )
             continue
 
@@ -275,7 +308,7 @@ def _extract_parameters_from_fallback(
                 pass
         _label, label_includes_unit = _parameter_label(canonical_name, spec)
         extracted[(file_kind, canonical_name)] = _ExtractedParameter(
-            comparable=_comparable_scalar_value(normalized, spec),
+            comparable=comparable_scalar_value(file_kind, canonical_name, normalized),
             display=_format_scalar_value(
                 normalized, spec=spec, label_includes_unit=label_includes_unit
             ),
@@ -294,11 +327,15 @@ def parameter_difference_rows(
 
     Reads each job's rendered ``.cell`` (excluding geometry blocks) and
     ``.param`` files when available on disk, falling back to the row's stored
-    ``parameter_values`` and ``fix_all_cell`` when disk files are absent.
-    Differing parameters are labelled with their human-readable
-    :attr:`~mufinder.castep_io.schema.KeywordSpec.label` and display unit, with
-    :data:`UNSET_PARAMETER_TEXT` (``"–"``) for any job that leaves the parameter
-    unset.
+    ``parameter_values`` and ``fix_all_cell`` when disk files are absent. When
+    disk-backed and fallback jobs are mixed, parameters absent from a fallback
+    job's stored row are treated as unavailable rather than unset, so workflow
+    boilerplate such as ``TASK`` never produces a false difference; genuine
+    differences show :data:`UNAVAILABLE_PARAMETER_TEXT` (``"Unavailable"``) for
+    any fallback job missing that value and :data:`UNSET_PARAMETER_TEXT`
+    (``"–"``) for a disk-backed job that left it unset. Differing parameters
+    are labelled with their human-readable
+    :attr:`~mufinder.castep_io.schema.KeywordSpec.label` and display unit.
     """
 
     if len(jobs) < 2:
@@ -310,7 +347,13 @@ def parameter_difference_rows(
         if output_dir_fn is None:
 
             def _default_dir(job_record: Job) -> Path | None:
-                return default_job_output_directory(document, job_record)
+                return default_job_output_directory(
+                    document,
+                    job_record,
+                    quantum_seed_name=lambda definition, key: quantum_seed_name_for_key(
+                        document, definition, key
+                    ),
+                )
 
             output_dir_fn = _default_dir
         if seed_name_fn is None:
@@ -321,7 +364,7 @@ def parameter_difference_rows(
 
             seed_name_fn = _default_seed
 
-    per_job: list[dict[tuple[InputFileKind, str], _ExtractedParameter]] = []
+    per_job: list[_JobParameters] = []
     for job in jobs:
         disk_entries: dict[tuple[InputFileKind, str], _ExtractedParameter] | None = None
         if document is not None and output_dir_fn is not None and seed_name_fn is not None:
@@ -332,25 +375,47 @@ def parameter_difference_rows(
                     output_directory=output_dir_fn,
                     seed_name=seed_name_fn,
                 )
-        per_job.append(
-            disk_entries if disk_entries is not None else _extract_parameters_from_fallback(job)
-        )
+        if disk_entries is not None:
+            per_job.append(_JobParameters(entries=disk_entries, from_disk=True))
+        else:
+            per_job.append(
+                _JobParameters(entries=_extract_parameters_from_fallback(job), from_disk=False)
+            )
 
-    all_keys = {key for entry_map in per_job for key in entry_map}
+    has_disk_jobs = any(job_params.from_disk for job_params in per_job)
+    all_keys = {key for job_params in per_job for key in job_params.entries}
     sort_rows: list[tuple[tuple[str, InputFileKind, str], dict[str, object]]] = []
     for file_kind, canonical_name in all_keys:
         key = (file_kind, canonical_name)
-        comparables = [
-            entry_map[key].comparable if key in entry_map else _ABSENT for entry_map in per_job
-        ]
-        if len(set(comparables)) <= 1:
+        comparables: list[object] = []
+        fallback_texts: list[str] = []
+        entries_for_key: list[_ExtractedParameter | None] = []
+        for job_params in per_job:
+            entry = job_params.entries.get(key)
+            entries_for_key.append(entry)
+            if entry is not None:
+                comparables.append(entry.comparable)
+                fallback_texts.append(entry.display)
+            elif has_disk_jobs and not job_params.from_disk:
+                comparables.append(_UNAVAILABLE)
+                fallback_texts.append(UNAVAILABLE_PARAMETER_TEXT)
+            else:
+                comparables.append(_UNSET)
+                fallback_texts.append(UNSET_PARAMETER_TEXT)
+
+        known_comparables = {value for value in comparables if value is not _UNAVAILABLE}
+        if len(known_comparables) <= 1:
             continue
+
         spec = get_keyword_spec(file_kind, canonical_name)
         label, _includes_unit = _parameter_label(canonical_name, spec)
-        displays = [
-            entry_map[key].display if key in entry_map else UNSET_PARAMETER_TEXT
-            for entry_map in per_job
-        ]
+        if any(entry is not None and entry.block_lines is not None for entry in entries_for_key):
+            displays = _format_block_displays(canonical_name, entries_for_key, fallback_texts)
+        else:
+            displays = [
+                entry.display if entry is not None else fallback_text
+                for entry, fallback_text in zip(entries_for_key, fallback_texts, strict=True)
+            ]
         sort_rows.append(
             ((label.casefold(), file_kind, canonical_name), {"name": label, "values": displays})
         )
@@ -450,6 +515,7 @@ def build_comparison_table(
 
 
 __all__ = [
+    "UNAVAILABLE_PARAMETER_TEXT",
     "UNSET_PARAMETER_TEXT",
     "build_comparison_table",
     "comparison_inputs",

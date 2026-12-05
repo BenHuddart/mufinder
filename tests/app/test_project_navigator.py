@@ -397,6 +397,37 @@ def test_workspace_rows_offer_their_deletion_and_other_rows_have_no_menu(
     assert navigator.context_menu(magnetic_field_workspace_route("gone")) is None
 
 
+def test_right_clicking_another_row_keeps_the_current_route_and_selection(
+    navigator: ProjectNavigator, document: ProjectDocument
+) -> None:
+    table = _with_workspaces(document)
+    navigator.refresh(document, summarize_project(document))
+    _shown(navigator)
+    navigator.set_current_route("uep")
+    announced = _announcements(navigator)
+
+    target_index = navigator.index_of(comparison_route(table.id))
+    navigator.view.scrollTo(target_index)
+    target_point = navigator.view.visualRect(target_index).center()
+    QTest.mousePress(
+        navigator.view.viewport(),
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+        target_point,
+    )
+    QTest.mouseRelease(
+        navigator.view.viewport(),
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+        target_point,
+    )
+
+    assert navigator.current_route() == "uep"
+    assert navigator.active_route() == "uep"
+    assert announced == []
+    assert navigator.view.indexAt(target_point) == target_index
+
+
 def test_a_renamed_workspace_relabels_its_row_and_leaves_the_current_row(
     navigator: ProjectNavigator, document: ProjectDocument
 ) -> None:

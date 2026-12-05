@@ -500,6 +500,20 @@ class _NavigatorListView(QListView):
         }
     )
 
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        """Keep the current row and page when right-clicking another row for its menu."""
+
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def selectionCommand(self, index, event=None):  # noqa: N802 - Qt API naming.
         """Select the row that becomes current, whatever the modifier keys.
 

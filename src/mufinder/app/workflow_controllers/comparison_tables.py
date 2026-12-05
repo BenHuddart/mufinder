@@ -22,6 +22,7 @@ from mufinder.services.source_candidates import CompletedPristineJob
 from mufinder.services.structure_comparison import build_comparison_table, comparison_inputs
 
 from mufinder.app import workflow_table_utils
+from mufinder.app.action_errors import run_guarded_action
 from mufinder.app.comparison_table_widget import ComparisonTablesPage
 from mufinder.app.workflow_controllers.base import WorkflowControllerContext
 
@@ -169,6 +170,14 @@ class ComparisonTablesController:
     def delete_table(self, table_id: UUID) -> None:
         """Confirm and delete one saved comparison table, persisting the project."""
 
+        run_guarded_action(
+            "deleting comparison table",
+            self._delete_table_impl,
+            table_id,
+            parent=self._deps.dialog_parent,
+        )
+
+    def _delete_table_impl(self, table_id: UUID) -> None:
         document = self._context.document()
         if document is None:
             return

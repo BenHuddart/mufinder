@@ -285,7 +285,8 @@ rendered ``.cell`` (excluding geometry blocks) and ``.param`` inputs—falling
 back to the row's stored configuration and cell constraint when disk files are
 absent—and lists only the parameters that differ across the table's DFT columns,
 labelled with their readable names and units (showing ``–`` where a job leaves a
-parameter unset). A selected job whose relaxed structure has been removed from
+parameter unset, or ``Unavailable`` when its input files are absent and the row
+stores no value for it). A selected job whose relaxed structure has been removed from
 the project gets no column and is left out of this comparison.
 
 Read a table in this order:

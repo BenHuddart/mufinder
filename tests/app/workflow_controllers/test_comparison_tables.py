@@ -464,6 +464,32 @@ def test_delete_of_an_unknown_table_does_nothing(harness: _Harness) -> None:
     assert harness.calls == []
 
 
+def test_delete_reports_unexpected_errors_through_action_errors(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import action_errors
+
+    table = _saved_table(harness)
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
+
+    def _boom(_document, _table_id):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(harness.service, "remove_comparison_table", _boom)
+    reported: list[tuple[str | None, BaseException]] = []
+    monkeypatch.setattr(
+        action_errors,
+        "report_unexpected_action_error",
+        lambda action, exc, **_kwargs: reported.append((action, exc)),
+    )
+
+    harness.controller().delete_table(table.id)
+
+    assert len(reported) == 1
+    assert reported[0][0] == "deleting comparison table"
+    assert isinstance(reported[0][1], RuntimeError)
+
+
 def test_sync_view_clears_the_page_without_a_project() -> None:
     page = _FakePage()
     page.tables = [SimpleNamespace()]
