@@ -842,6 +842,33 @@ def test_muon_controller_continue_job_rejects_non_continuable_job_without_mutati
     assert not any(record.action == "job_continuation" for record in document.provenance)
 
 
+def test_muon_controller_continue_job_rejects_imported_job_without_mutating(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.constants import IMPORTED_JOB_TAG
+
+    service = ProjectService()
+    document, definition, job, deps, view, output_root = _muon_parameter_edit_fixture(
+        service, tmp_path
+    )
+    persists: list[dict] = []
+    controller = _muon_edit_controller(service, document, deps, view, output_root, persists)
+    before_config = copy.deepcopy(definition.parameters["configuration"])
+    before_form = copy.deepcopy(view.form_state)
+
+    job.status = JobStatus.COMPLETED
+    job.tags = [*job.tags, IMPORTED_JOB_TAG]
+    assert controller.row_is_continuable("positivemuon:Site 1") is False
+
+    assert controller.continue_job("positivemuon:Site 1", {"geom_max_iter": 500}) is None
+
+    assert job.status == JobStatus.COMPLETED
+    assert definition.parameters["configuration"] == before_config
+    assert view.form_state == before_form
+    assert persists == []
+    assert not any(record.action == "job_continuation" for record in document.provenance)
+
+
 def test_muon_controller_continue_job_rejects_bare_label(tmp_path: Path) -> None:
     service = ProjectService()
     document, definition, job, deps, view, output_root = _muon_parameter_edit_fixture(

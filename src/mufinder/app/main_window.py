@@ -3183,7 +3183,7 @@ class MainWindow(QMainWindow):
         self._pristine_relaxation_controller.refresh_view()
         self._refresh_journal_view()
         self.statusBar().showMessage(
-            f"Configured {len(config.rows)} pristine-relaxation jobs; input files will be generated on submission"
+            f"Configured {plural(len(config.rows), 'pristine relaxation job')}; input files will be generated on submission"
         )
 
     def _on_muon_relaxation_configured(self, config: MuonRelaxationConfig) -> None:
@@ -3221,7 +3221,7 @@ class MainWindow(QMainWindow):
         self._refresh_muon_relaxation_rows()
         self._refresh_journal_view()
         self.statusBar().showMessage(
-            f"Configured {len(config.rows)} muon-relaxation jobs; input files will be generated on submission"
+            f"Configured {plural(len(config.rows), 'muon relaxation job')}; input files will be generated on submission"
         )
 
     def _store_unedited_magnetic_field_forms(self) -> None:
