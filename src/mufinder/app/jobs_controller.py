@@ -31,7 +31,6 @@ import logging
 from mufinder.domain.models import Result
 from mufinder.app.cluster_ui_utils import prompt_for_cluster_credentials, prompt_to_trust_host_key
 from mufinder.app.theme import current_palette
-from mufinder.app.workflow_config_codecs import num_farms_from_extras, workflow_row_configuration
 from mufinder.app.workflow_controllers import merge_controller_result, validate_controller_artifacts
 from mufinder.castep_io.input_diff import (
     JobInputTexts,
@@ -53,8 +52,6 @@ from mufinder.services.ssh_client import (
     SSHUnknownHostKeyError,
     save_trusted_host_key,
 )
-from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
-from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 
 from PySide6.QtCore import (
     QObject,
@@ -89,11 +86,6 @@ from mufinder.app.failed_job_dialog import FailedJobAction, FailedJobDialog
 from mufinder.domain.text import (
     plural,
 )
-from mufinder.app.relaxation_types import (
-    MuonRelaxationRow,
-)
-from mufinder.app.relaxation_widget import PristineRelaxationWidget
-from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
 from mufinder.app.adapter_common import inherited_project_default_names
 from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog
 from mufinder.app.geometry_progress_dialog import (
@@ -103,6 +95,7 @@ from mufinder.app.submission_dialog import LocalSubmissionDialog
 from mufinder.app.workflow_config_codecs import (
     deserialize_muon_relaxation_config,
     deserialize_pristine_relaxation_config,
+    muon_relaxation_row_key,
 )
 from mufinder.app.workflow_submission import (
     RESUBMITTABLE_JOB_STATES,
@@ -111,16 +104,12 @@ from mufinder.app.workflow_submission import (
     RunAgainPlan,
 )
 from mufinder.app.workflow_controllers import (
-    EnergyBarriersController,
-    ConvergenceCutoffController,
-    ConvergenceKpointController,
     MuonRelaxationController,
     PristineRelaxationController,
-    QuantumCorrectionsController,
     WorkflowJobController,
+    controller_for_stage,
     dedupe_jobs,
     owning_controller,
-    planned_job_entry,
 )
 from mufinder.castep_io.geometry_progress import GeometryProgress
 from mufinder.app.cluster_controller import ClusterController
@@ -228,19 +217,8 @@ class JobsControllerDeps:
     job_output_directory: Callable[[Job], Path | None]
     job_seed_name: Callable[[Job], str]
     workflow_controllers: Callable[[], Sequence[WorkflowJobController]]
-    convergence_controller: Callable[[], ConvergenceCutoffController]
-    kpoint_convergence_controller: Callable[[], ConvergenceKpointController]
-    pristine_relaxation_controller: Callable[[], PristineRelaxationController]
-    muon_relaxation_controller: Callable[[], MuonRelaxationController]
-    pristine_relaxation_view: Callable[[], PristineRelaxationWidget]
-    muon_relaxation_view: Callable[[], MuonRelaxationWidget]
-    muon_relaxation_row_key: Callable[[MuonRelaxationRow], str]
     refresh_jobs_table: Callable[[], None]
     refresh_journal_view: Callable[[], None]
-    refresh_hyperfine_coupling_view: Callable[[], None]
-    refresh_quantum_corrections_view: Callable[[], None]
-    refresh_energy_barriers_view: Callable[[], None]
-    refresh_views_after_job_reset: Callable[[], None]
     request_dashboard_flush: Callable[..., None]
     persist_document_ui_state: Callable[..., None]
     with_kpoint_status_note: Callable[[str], str]
@@ -248,8 +226,6 @@ class JobsControllerDeps:
     open_cluster_setup_dialog: Callable[[], None]
     edit_cluster_during_submission: Callable[..., object]
     keyword_catalog_guard: Callable[[], KeywordCatalogGuard]
-    quantum_corrections_controller: Callable[[], QuantumCorrectionsController]
-    energy_barriers_controller: Callable[[], EnergyBarriersController]
     job_dashboard: Callable[[], JobDashboard]
     #: Whether a coalesced dashboard refresh is waiting to run.
     dashboard_flush_pending: Callable[[], bool]
@@ -940,7 +916,7 @@ class JobsController(QObject):
                 return
             if setup.mpirun_path:
                 remember_local_cores(self._document.ui_state, config.num_cores)
-            self._deps.refresh_views_after_job_reset()
+            self._deps.refresh_jobs_table()
             allowed_statuses.add(JobStatus.DEFINED)
 
         outcome = self._job_execution.submit_local_jobs(
@@ -954,11 +930,6 @@ class JobsController(QObject):
         )
 
         self._deps.refresh_jobs_table()
-        self._deps.convergence_controller().refresh_view()
-        self._deps.kpoint_convergence_controller().refresh_view()
-        self._deps.refresh_hyperfine_coupling_view()
-        self._deps.refresh_quantum_corrections_view()
-        self._deps.refresh_energy_barriers_view()
         if outcome.journal_changed:
             self._deps.refresh_journal_view()
 
@@ -1125,7 +1096,7 @@ class JobsController(QObject):
                 )
                 if plan.items:
                     self._remember_cluster_submission(eligible_jobs, submission)
-                self._deps.refresh_views_after_job_reset()
+                self._deps.refresh_jobs_table()
         submit_items, prepared_by_job = plan.prepare_batch(
             self._job_execution.prepare_cluster_submission
         )
@@ -1138,11 +1109,6 @@ class JobsController(QObject):
             failed_submit.extend(batch_failed)
 
         self._deps.refresh_jobs_table()
-        self._deps.convergence_controller().refresh_view()
-        self._deps.kpoint_convergence_controller().refresh_view()
-        self._deps.refresh_hyperfine_coupling_view()
-        self._deps.refresh_quantum_corrections_view()
-        self._deps.refresh_energy_barriers_view()
 
         self._report_cluster_submission(
             plan,
@@ -1825,32 +1791,32 @@ class JobsController(QObject):
         menu resolves its row's job.
         """
 
-        if job.workflow_stage == WorkflowStage.PRISTINE_RELAXATION:
-            controller = self._deps.pristine_relaxation_controller()
-            view = self._deps.pristine_relaxation_view()
-            handler = self.on_continue_relaxation_requested_from_pristine_relaxation
-        elif job.workflow_stage == WorkflowStage.MUON_RELAXATION:
-            controller = self._deps.muon_relaxation_controller()
-            view = self._deps.muon_relaxation_view()
-            handler = self.on_continue_relaxation_requested_from_muon_relaxation
-        else:
+        controller = self._relaxation_controller(job)
+        if controller is None:
             return None
+        handler = (
+            self.on_continue_relaxation_requested_from_pristine_relaxation
+            if job.workflow_stage == WorkflowStage.PRISTINE_RELAXATION
+            else self.on_continue_relaxation_requested_from_muon_relaxation
+        )
         key = self._relaxation_row_key_for_job(job)
         if key is None or not controller.row_is_continuable(key):
             return None
-        if view.continue_relaxation_dialog_seed(key) is None:
+        if controller.continue_relaxation_dialog_seed(key) is None:
             return None
         return partial(handler, key)
 
     def _relaxation_row_key_for_job(self, job: Job) -> str | None:
         """Return the key of the active relaxation run's row bound to ``job``."""
 
-        if job.workflow_stage == WorkflowStage.PRISTINE_RELAXATION:
-            controller = self._deps.pristine_relaxation_controller()
-            definition = controller.active_definition()
-            if definition is None:
-                return None
-            controller.sync_mappings(definition)
+        controller = self._relaxation_controller(job)
+        if controller is None:
+            return None
+        definition = controller.active_definition()
+        if definition is None:
+            return None
+        controller.sync_mappings(definition)
+        if isinstance(controller, PristineRelaxationController):
             config = deserialize_pristine_relaxation_config(
                 definition.parameters.get("configuration", {})
             )
@@ -1864,16 +1830,11 @@ class JobsController(QObject):
                 ),
                 None,
             )
-        controller = self._deps.muon_relaxation_controller()
-        definition = controller.active_definition()
-        if definition is None:
-            return None
-        controller.sync_mappings(definition)
         config = deserialize_muon_relaxation_config(definition.parameters.get("configuration", {}))
         rows = config.rows if config is not None else ()
         return next(
             (
-                self._deps.muon_relaxation_row_key(row)
+                muon_relaxation_row_key(row)
                 for row in rows
                 if (bound := controller.job_for_label(definition, row.label, row.charge_state))
                 is not None
@@ -1953,13 +1914,15 @@ class JobsController(QObject):
             keep_continued_inputs=partial(self._write_kept_inputs, kept),
         )
 
+    def _workflow_controller_for_stage(self, stage: WorkflowStage) -> WorkflowJobController | None:
+        return controller_for_stage(self._deps.workflow_controllers(), stage)
+
     def _relaxation_controller(
         self, job: Job
     ) -> PristineRelaxationController | MuonRelaxationController | None:
-        if job.workflow_stage == WorkflowStage.PRISTINE_RELAXATION:
-            return self._deps.pristine_relaxation_controller()
-        if job.workflow_stage == WorkflowStage.MUON_RELAXATION:
-            return self._deps.muon_relaxation_controller()
+        controller = self._workflow_controller_for_stage(job.workflow_stage)
+        if isinstance(controller, (PristineRelaxationController, MuonRelaxationController)):
+            return controller
         return None
 
     @staticmethod
@@ -2263,7 +2226,6 @@ class JobsController(QObject):
         self,
         *,
         controller: PristineRelaxationController | MuonRelaxationController,
-        view: PristineRelaxationWidget | MuonRelaxationWidget,
         key: object,
         autosave_failure_message: str,
     ) -> None:
@@ -2306,7 +2268,7 @@ class JobsController(QObject):
         if not self.without_jobs_in_another_jobs_folder([job]):
             return
 
-        seed = view.continue_relaxation_dialog_seed(key)
+        seed = controller.continue_relaxation_dialog_seed(key)
         if seed is None:
             return
 
@@ -2402,26 +2364,30 @@ class JobsController(QObject):
                 [continued_job], default_cluster_name=continued_job.execution_target
             )
 
-        self._deps.refresh_views_after_job_reset()
+        self._deps.refresh_jobs_table()
         self._deps.persist_document_ui_state(failure_message=autosave_failure_message)
 
     def on_continue_relaxation_requested_from_pristine_relaxation(self, key: object) -> None:
+        controller = self._workflow_controller_for_stage(WorkflowStage.PRISTINE_RELAXATION)
+        if not isinstance(controller, PristineRelaxationController):
+            return
         run_guarded_action(
             "continuing relaxation",
             self._continue_relaxation_row,
-            controller=self._deps.pristine_relaxation_controller(),
-            view=self._deps.pristine_relaxation_view(),
+            controller=controller,
             key=key,
             autosave_failure_message="Relaxation was continued, but autosave failed.",
             parent=self._parent,
         )
 
     def on_continue_relaxation_requested_from_muon_relaxation(self, key: object) -> None:
+        controller = self._workflow_controller_for_stage(WorkflowStage.MUON_RELAXATION)
+        if not isinstance(controller, MuonRelaxationController):
+            return
         run_guarded_action(
             "continuing relaxation",
             self._continue_relaxation_row,
-            controller=self._deps.muon_relaxation_controller(),
-            view=self._deps.muon_relaxation_view(),
+            controller=controller,
             key=key,
             autosave_failure_message="Relaxation was continued, but autosave failed.",
             parent=self._parent,
@@ -2453,36 +2419,21 @@ class JobsController(QObject):
         self.check_jobs(project_opened=True)
 
     def _task_farming_for_job(self, job: Job) -> tuple[bool, int | None]:
-        """Return ``(farming_enabled, num_farms)`` for any farm-aware calc type.
+        """Return ``(farming_enabled, num_farms)`` for ``job`` via its owning controller.
 
         Both runners use this to decide which output files a finished job wrote:
         task farming renames every output to ``<seed>_farmNNN.<ext>``, so a job
-        whose farm count is misreported here is read from the wrong files. The
-        quantum-phonon and NEB workflows each store their farm count in the
-        owning definition's per-row configuration extras; every other calc type
-        is unfarmed. A job a submission has planned but not created reads its
-        row from the plan (:func:`planned_job_entry`).
+        whose farm count is misreported here is read from the wrong files. Each
+        farm-aware :class:`WorkflowJobController` overrides
+        :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.task_farming_for_job`;
+        controllers that do not support task farming return ``None``.
         """
 
-        if job.calc_type not in {QUANTUM_PHONON_CALC_TYPE, NUDGED_ELASTIC_BAND_CALC_TYPE}:
+        controller = owning_controller(self._deps.workflow_controllers(), job)
+        if controller is None:
             return False, None
-        planned = planned_job_entry(self._deps.workflow_controllers(), job)
-        if planned is not None:
-            # A planned job is in no mapping yet: its row is known from the plan.
-            definition, key = planned.definition, planned.key
-        elif job.calc_type == QUANTUM_PHONON_CALC_TYPE:
-            definition, key = (
-                self._deps.quantum_corrections_controller().definition_and_key_for_job(job)
-            )
-        else:
-            definition, key = self._deps.energy_barriers_controller().definition_and_key_for_job(
-                job
-            )
-        if definition is None or key is None:
-            return False, None
-        _params, _advanced, extras = workflow_row_configuration(definition, key)
-        num_farms = num_farms_from_extras(extras)
-        return num_farms > 1, (num_farms if num_farms > 1 else None)
+        farming = controller.task_farming_for_job(job)
+        return (False, None) if farming is None else farming
 
     def _on_local_job_status_changed(self, job_id: UUID, status_value: str) -> None:
         if self._document is None:
@@ -2490,11 +2441,6 @@ class JobsController(QObject):
         update = self._job_execution.mark_local_status_changed(job_id, status_value)
         if update.changed:
             self._deps.refresh_jobs_table()
-            self._deps.convergence_controller().refresh_view()
-            self._deps.kpoint_convergence_controller().refresh_view()
-            self._deps.refresh_hyperfine_coupling_view()
-            self._deps.refresh_quantum_corrections_view()
-            self._deps.refresh_energy_barriers_view()
             self._deps.persist_document_ui_state(
                 failure_message="Local job status changed, but autosave failed.",
             )

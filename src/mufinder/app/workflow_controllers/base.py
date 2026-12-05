@@ -50,6 +50,7 @@ from mufinder.domain.models import (
     Structure,
 )
 from mufinder.domain.text import plural
+from mufinder.domain.workflows import stage_spec
 from mufinder.services.definition_mappings import (
     definition_stores_configuration,
     ensure_job_mapping,
@@ -89,6 +90,7 @@ from mufinder.workflow.naming import JobNameTooLongError, validate_job_folder_na
 from mufinder.workflow.types import JobSpec
 
 from mufinder.app.blocking_call import BlockingCallCancelled
+from mufinder.app.workflow_config_codecs import num_farms_from_extras, workflow_row_configuration
 from mufinder.app.workflow_submission import (
     WorkflowSubmissionCoordinator,
     CONFIGURABLE_WORKFLOW_ROW_STATUSES,
@@ -307,6 +309,73 @@ class WorkflowJobController:
         #: Whether the last save through :meth:`autosave_after_removal` failed: read by
         #: :meth:`remove_keys`, which clears it first, and by a page's own removal after it saved.
         self._removal_save_failed = False
+
+    # --- lifecycle and routing hooks ---
+
+    @property
+    def route(self) -> str | None:
+        """Return this workflow's navigator route key, or ``None`` when unstaged."""
+
+        return stage_spec(self.stage).route_key if self.stage is not None else None
+
+    def task_farming_for_job(self, job: Job) -> tuple[bool, int | None] | None:
+        """Return ``(farming_enabled, num_farms)`` for ``job``, or ``None`` when unfarmed.
+
+        Default: ``None`` (this workflow does not configure CASTEP task farming).
+        Farm-aware workflows (Quantum Corrections, Energy Barriers) override this
+        for their farmed calc types.
+        """
+
+        del job
+        return None
+
+    def row_task_farming(
+        self,
+        job: Job,
+        definition_and_key: Callable[[Job], tuple[CalculationDefinition | None, str | None]],
+    ) -> tuple[bool, int | None]:
+        """Return ``(farming_enabled, num_farms)`` from the row configuration of ``job``.
+
+        Reads a planned job's row from the active submission plan first, then
+        falls back to ``definition_and_key(job)``.
+        """
+
+        planned = self.planned_job(job.id)
+        if planned is not None:
+            definition, key = planned.definition, planned.key
+        else:
+            definition, key = definition_and_key(job)
+        if definition is None or key is None:
+            return False, None
+        _params, _advanced, extras = workflow_row_configuration(definition, key)
+        num_farms = num_farms_from_extras(extras)
+        return num_farms > 1, (num_farms if num_farms > 1 else None)
+
+    def row_is_continuable(self, key: object) -> bool:
+        """Return whether row ``key`` has a job that can be continued.
+
+        Default: ``False``. Relaxation controllers override this to check
+        whether the row's job is in ``CONTINUABLE_JOB_STATUSES``.
+        """
+
+        del key
+        return False
+
+    def continue_job(
+        self,
+        key: object,
+        parameter_values: Mapping[str, object],
+        added_advanced: Sequence[str] | None = None,
+    ) -> Job | None:
+        """Prepare row ``key``'s job for continuation with updated parameters.
+
+        Default: ``None``. Relaxation controllers override this to update the
+        row, prepare the job for continuation, rewrite its inputs and record
+        the provenance milestone.
+        """
+
+        del key, parameter_values, added_advanced
+        return None
 
     # --- definition and job lookups ---
 
@@ -1852,9 +1921,29 @@ class WorkflowJobController:
     # --- view contract ---
 
     def refresh_view(self) -> None:
-        """Re-render this workflow's runtime view from current state."""
+        """Re-render this workflow's runtime view from current state.
 
-        raise NotImplementedError
+        Default: no-op. Concrete controllers override this to push current
+        document and job state into their widget.
+        """
+
+    def clear_runtime_state(self) -> None:
+        """Clear runtime state shown by this workflow's view when no project is open.
+
+        Default: delegates to :meth:`refresh_view`, which clears source-table
+        views when the document is ``None``. Row-table and sweep controllers
+        override this to reset their table's runtime states directly.
+        """
+
+        self.refresh_view()
+
+    def close_dialogs(self) -> None:
+        """Close any non-modal dialogs owned by this workflow controller.
+
+        Default: no-op. Controllers with floating analysis windows (UEP,
+        Quantum Corrections) override this to close them on project change or
+        window shutdown.
+        """
 
 
 def _row_groups(items: Sequence[JobCleanupItem]) -> list[list[JobCleanupItem]]:
@@ -2193,6 +2282,14 @@ def owning_controller(
     return next((c for c in controllers if c.handles_job(job)), None)
 
 
+def controller_for_stage(
+    controllers: Sequence[WorkflowJobController], stage: WorkflowStage
+) -> WorkflowJobController | None:
+    """Return the first registered controller whose :attr:`stage` matches ``stage``."""
+
+    return next((c for c in controllers if c.stage == stage), None)
+
+
 def planned_job_entry(controllers: Iterable[WorkflowJobController], job: Job) -> PlannedJob | None:
     """Return the planned job ``job`` is in a submission in progress, if any controller planned it.
 
@@ -2362,6 +2459,7 @@ __all__ = [
     "apply_row_parameters_to_form_state",
     "close_tracked_dialogs",
     "confirm_active_host",
+    "controller_for_stage",
     "dedupe_jobs",
     "merge_controller_result",
     "output_predates_run",

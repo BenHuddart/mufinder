@@ -109,7 +109,7 @@ def test_quantum_corrections_lists_the_pinned_sites_by_default(qapp, tmp_path: P
         _relaxed_copies(doc, host)
         _pin(doc, doc.ui_state["relaxation_analysis_workspaces"][0])
 
-        window._refresh_quantum_corrections_view()
+        window._quantum_corrections_controller.refresh_view()
 
         assert _quantum_site_labels(window) == ["8c · cluster 1", "4b · cluster 2"]
         assert window._quantum_corrections_view._source_label.text() == ("2 pinned from Muon Sites")
@@ -122,7 +122,7 @@ def test_quantum_corrections_show_every_relaxed_site_toggle_persists(qapp, tmp_p
     try:
         _relaxed_copies(doc, host)
         _pin(doc, doc.ui_state["relaxation_analysis_workspaces"][0])
-        window._refresh_quantum_corrections_view()
+        window._quantum_corrections_controller.refresh_view()
 
         _scope_checkbox(window._quantum_corrections_view).click()
 
@@ -144,7 +144,7 @@ def test_quantum_corrections_without_a_pin_links_to_the_muon_sites_page(
     window, _service, doc, host = _window_with_host(tmp_path)
     try:
         _relaxed_copies(doc, host)
-        window._refresh_quantum_corrections_view()
+        window._quantum_corrections_controller.refresh_view()
 
         assert _quantum_site_labels(window) == []
         assert window._quantum_corrections_view._site_scope.notice_text() == NO_PINNED_SITES_NOTICE
@@ -164,7 +164,7 @@ def test_pinning_refreshes_the_quantum_corrections_list(qapp, tmp_path: Path) ->
     window, _service, doc, host = _window_with_host(tmp_path)
     try:
         _low_a, _low_b, _high, workspace = _relaxed_copies(doc, host)
-        window._refresh_quantum_corrections_view()
+        window._quantum_corrections_controller.refresh_view()
         assert _quantum_site_labels(window) == []
 
         window._analysis_workspaces_controller.pin_to_summary(str(workspace["id"]))
@@ -185,7 +185,7 @@ def test_a_configured_unpinned_site_stays_in_the_quantum_list(qapp, tmp_path: Pa
             str(low_b.id): {"params": {}, "advanced_params": {}, "extras": {}}
         }
 
-        window._refresh_quantum_corrections_view()
+        window._quantum_corrections_controller.refresh_view()
 
         assert _quantum_site_labels(window) == ["8c · cluster 1", "4b · cluster 2", "low_b"]
     finally:
@@ -201,7 +201,7 @@ def test_energy_barrier_endpoints_default_to_the_pinned_sites(qapp, tmp_path: Pa
         low_a, _low_b, high, workspace = _relaxed_copies(doc, host)
         _pin(doc, workspace)
         view = window._ensure_energy_barriers_view()
-        window._refresh_energy_barriers_view()
+        window._energy_barriers_controller.refresh_view()
 
         combo = view._reactant_combo
         assert [combo.itemData(index) for index in range(combo.count())] == [
@@ -230,7 +230,7 @@ def test_energy_barrier_endpoints_keep_the_pinned_pair_when_widened(qapp, tmp_pa
             "selected_product_key": str(high.id),
         }
         view = window._ensure_energy_barriers_view()
-        window._refresh_energy_barriers_view()
+        window._energy_barriers_controller.refresh_view()
 
         assert view.selected_endpoint_keys() == (str(low_a.id), str(high.id))
         assert doc.ui_state["energy_barriers_form"]["selected_reactant_key"] == str(low_a.id)
@@ -247,7 +247,7 @@ def test_energy_barriers_without_a_pin_links_to_the_muon_sites_page(qapp, tmp_pa
     try:
         _relaxed_copies(doc, host)
         view = window._ensure_energy_barriers_view()
-        window._refresh_energy_barriers_view()
+        window._energy_barriers_controller.refresh_view()
 
         assert view._reactant_combo.count() == 0
         assert view._site_scope.notice_text() == NO_PINNED_SITES_NOTICE

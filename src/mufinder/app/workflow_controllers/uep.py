@@ -772,6 +772,11 @@ class UepController(LabelledRowController):
             except RuntimeError:
                 continue
 
+    def close_dialogs(self) -> None:
+        """Close every open UEP analysis window."""
+
+        self.close_analysis_dialogs()
+
     def close_analysis_dialogs(self) -> None:
         """Close every analysis window, those tracked and those parented to the window."""
 

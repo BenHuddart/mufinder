@@ -278,7 +278,7 @@ def _completed_hyperfine_row(window, tmp_path: Path):
     )
     doc.results[field.id] = field
     window._refresh_ui_after_project_change()
-    window._refresh_hyperfine_coupling_view()
+    window._hyperfine_coupling_controller.refresh_view()
     return doc, candidate, job, result, directory, field
 
 
@@ -412,7 +412,7 @@ def test_running_an_edited_row_replaces_its_result_once_the_new_run_completes(
     assert _magnetic_fields_untouched(doc, field)
 
     new_result = _complete_with_result(doc, job, directory, isotropic=13.0)
-    window._refresh_hyperfine_coupling_view()
+    window._hyperfine_coupling_controller.refresh_view()
 
     assert _source_row(window, candidate.key).status == "completed"
     assert _result_keys(window) == [str(new_result.id)]
@@ -435,7 +435,7 @@ def test_a_failed_rerun_of_an_edited_row_reads_failed_without_a_result(
 
     job.status = JobStatus.ENDED
     job.end_reason = EndReason.UNKNOWN
-    window._refresh_hyperfine_coupling_view()
+    window._hyperfine_coupling_controller.refresh_view()
 
     assert _source_row(window, candidate.key).status == "failed"
     assert _result_keys(window) == []
@@ -492,7 +492,7 @@ def test_hyperfine_site_rename_refreshes_all_site_pages_and_persists(
     window._refresh_ui_after_project_change()
     select_route(window, "energy_barriers")
     select_route(window, "hyperfine_coupling")
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
 
     summary_refreshes: list[bool] = []
     real_refresh_summary = window._refresh_muon_sites_summary

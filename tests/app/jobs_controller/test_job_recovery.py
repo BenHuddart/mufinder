@@ -737,21 +737,25 @@ def test_no_workflow_view_offers_a_reset_signal(main_window, view_attr: str) -> 
 def test_running_jobs_again_refreshes_the_lazily_created_workflow_views(
     main_window, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Energy barriers and quantum corrections are not repainted by
-    # _refresh_jobs_table, so a row run again from either table would leave a
-    # stale "failed" status behind without these two refreshes.
+    # Energy barriers and quantum corrections must repaint alongside the other
+    # workflow controllers so a row run again never leaves a stale "failed"
+    # status behind.
     window = main_window
     refreshed: list[str] = []
     monkeypatch.setattr(
-        window, "_refresh_energy_barriers_view", lambda: refreshed.append("energy_barriers")
+        window._energy_barriers_controller,
+        "refresh_view",
+        lambda: refreshed.append("energy_barriers"),
     )
     monkeypatch.setattr(
-        window, "_refresh_quantum_corrections_view", lambda: refreshed.append("quantum")
+        window._quantum_corrections_controller,
+        "refresh_view",
+        lambda: refreshed.append("quantum"),
     )
 
-    window._refresh_views_after_job_reset()
+    window._refresh_jobs_table()
 
-    assert refreshed == ["energy_barriers", "quantum"]
+    assert refreshed == ["quantum", "energy_barriers"]
     window.close()
 
 

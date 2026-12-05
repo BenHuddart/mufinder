@@ -718,6 +718,13 @@ class EnergyBarriersController(WorkflowJobController):
                     return definition, str(key)
         return None, None
 
+    def task_farming_for_job(self, job: Job) -> tuple[bool, int | None] | None:
+        """Return ``(farming_enabled, num_farms)`` for a NEB job."""
+
+        if job.calc_type != NUDGED_ELASTIC_BAND_CALC_TYPE:
+            return None
+        return self.row_task_farming(job, self.definition_and_key_for_job)
+
     def ensure_definition(
         self, source_keys: Sequence[str], *, hold_record: bool = False
     ) -> CalculationDefinition | None:

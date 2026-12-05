@@ -1521,3 +1521,179 @@ def test_submit_and_remove_keys_ignore_blocking_call_cancelled(tmp_path: Path) -
     page.removal_items = lambda _keys: (_ for _ in ()).throw(BlockingCallCancelled())  # type: ignore[method-assign]
     page.remove_keys(["a"])
     assert errors == []
+
+
+# --------------------------------------------------------------------------- #
+# Uniform lifecycle hooks (route, refresh, clear, dialogs, farming, continue)
+# --------------------------------------------------------------------------- #
+
+
+def test_base_lifecycle_hook_defaults_are_safe_noops() -> None:
+    controller = WorkflowJobController(make_context())
+    job = make_job("j", calc_type="fake_calc")
+
+    assert controller.route is None
+    assert controller.refresh_view() is None
+    assert controller.clear_runtime_state() is None
+    assert controller.close_dialogs() is None
+    assert controller.task_farming_for_job(job) is None
+    assert controller.row_is_continuable("row_1") is False
+    assert controller.continue_job("row_1", {"cut_off_energy": 500}) is None
+
+
+def test_controller_route_derives_from_stage_spec_and_controller_for_stage_matches() -> None:
+    from mufinder.app.workflow_controllers.base import controller_for_stage
+    from mufinder.domain.workflows import stage_spec
+
+    class _UepLikeController(WorkflowJobController):
+        stage = WorkflowStage.UEP
+
+    class _QuantumLikeController(WorkflowJobController):
+        stage = WorkflowStage.QUANTUM_CORRECTIONS
+
+    uep = _UepLikeController(make_context())
+    quantum = _QuantumLikeController(make_context())
+    unstaged = WorkflowJobController(make_context())
+
+    assert uep.route == stage_spec(WorkflowStage.UEP).route_key == "uep"
+    assert quantum.route == stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).route_key
+    assert unstaged.route is None
+
+    controllers = [unstaged, uep, quantum]
+    assert controller_for_stage(controllers, WorkflowStage.UEP) is uep
+    assert controller_for_stage(controllers, WorkflowStage.QUANTUM_CORRECTIONS) is quantum
+    assert controller_for_stage(controllers, WorkflowStage.PRISTINE_RELAXATION) is None
+
+
+def test_default_clear_runtime_state_delegates_to_refresh_view() -> None:
+    controller = _FakeController(make_context(), states={})
+    assert controller.refreshed == 0
+
+    controller.clear_runtime_state()
+    assert controller.refreshed == 1
+
+
+def test_row_task_farming_reads_planned_and_bound_row_settings(tmp_path: Path) -> None:
+    from mufinder.domain.workflows import QUANTUM_PHONON_CALC_TYPE
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / "farm.mufinder", "Farm")
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type="castep_quantum_phonon_set",
+        parameters={
+            "configuration": {
+                "row_settings": {
+                    "row_farmed": {"parameter_values": {}, "added_advanced": [], "num_farms": 4},
+                    "row_single": {"parameter_values": {}, "added_advanced": [], "num_farms": 1},
+                }
+            }
+        },
+    )
+    farmed_job = make_job(
+        "farmed",
+        service=service,
+        document=document,
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+    )
+    single_job = make_job(
+        "single",
+        service=service,
+        document=document,
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+    )
+    unmapped_job = make_job(
+        "unmapped",
+        service=service,
+        document=document,
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+    )
+
+    class _FarmingController(WorkflowJobController):
+        stage = WorkflowStage.QUANTUM_CORRECTIONS
+        calc_types = frozenset({QUANTUM_PHONON_CALC_TYPE})
+
+        def task_farming_for_job(self, job: Job) -> tuple[bool, int | None] | None:
+            def _lookup(target: Job):
+                if target.id == farmed_job.id:
+                    return definition, "row_farmed"
+                if target.id == single_job.id:
+                    return definition, "row_single"
+                return None, None
+
+            return self.row_task_farming(job, _lookup)
+
+    controller = _FarmingController(make_context(document=document, project_service=service))
+    assert controller.task_farming_for_job(farmed_job) == (True, 4)
+    assert controller.task_farming_for_job(single_job) == (False, None)
+    assert controller.task_farming_for_job(unmapped_job) == (False, None)
+
+    # A planned job resolves from its active submission plan before any definition mapping exists.
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    spec = resolve_job(
+        name="planned_phonon",
+        base_structure=structure_to_spec(host),
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        patch=JobPatch(label_suffix="row_farmed"),
+    )
+    planned = controller.plan_new_job(
+        spec,
+        tmp_path / "files" / "quantum",
+        "row_farmed",
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+        definition=definition,
+    )
+    assert controller.task_farming_for_job(planned) == (True, 4)
+    controller.clear_planned()
+    assert controller.task_farming_for_job(planned) == (False, None)
+
+
+def test_concrete_controllers_expose_lifecycle_hooks(qapp) -> None:
+    from mufinder.app.main_window import MainWindow
+    from mufinder.domain.workflows import (
+        QUANTUM_SINGLEPOINT_CALC_TYPE,
+        TRANSITION_STATE_SEARCH_CALC_TYPE,
+        stage_spec,
+    )
+
+    window = MainWindow()
+    try:
+        assert len(window._workflow_controllers) == 8
+        for controller in window._workflow_controllers:
+            assert controller.stage is not None
+            assert controller.route == stage_spec(controller.stage).route_key
+            assert window._page_registry.has_static_route(controller.route)
+
+        # Legacy non-farmed calc types stay unfarmed on farm-aware controllers.
+        legacy_sp = make_job(
+            "sp",
+            workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+            calc_type=QUANTUM_SINGLEPOINT_CALC_TYPE,
+        )
+        legacy_tss = make_job(
+            "tss",
+            workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+            calc_type=TRANSITION_STATE_SEARCH_CALC_TYPE,
+        )
+        assert window._quantum_corrections_controller.task_farming_for_job(legacy_sp) is None
+        assert window._energy_barriers_controller.task_farming_for_job(legacy_tss) is None
+
+        # close_dialogs delegates to close_analysis_dialogs on UEP and Quantum Corrections.
+        closed: list[str] = []
+        window._uep_controller.close_analysis_dialogs = lambda: closed.append("uep")  # type: ignore[method-assign]
+        window._quantum_corrections_controller.close_analysis_dialogs = (  # type: ignore[method-assign]
+            lambda: closed.append("quantum")
+        )
+        for controller in window._workflow_controllers:
+            controller.close_dialogs()
+        assert closed == ["uep", "quantum"]
+    finally:
+        window.close()

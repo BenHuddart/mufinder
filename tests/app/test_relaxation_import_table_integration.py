@@ -94,7 +94,7 @@ class TestResetIsBlocked:
         (directory / "legacy_source" / "Host_1.cell").write_text("original", encoding="utf-8")
 
         monkeypatch.setattr(window, "_job_output_directory", lambda _job: directory)
-        monkeypatch.setattr(window, "_refresh_views_after_job_reset", lambda: None)
+        monkeypatch.setattr(window, "_refresh_jobs_table", lambda: None)
 
         reset = window._job_execution.reset_ended_jobs([job], cleaned_job_ids={job.id})
 
@@ -115,7 +115,7 @@ class TestResetIsBlocked:
         (directory / "Site_1.castep").write_text("results", encoding="utf-8")
 
         monkeypatch.setattr(window, "_job_output_directory", lambda _job: directory)
-        monkeypatch.setattr(window, "_refresh_views_after_job_reset", lambda: None)
+        monkeypatch.setattr(window, "_refresh_jobs_table", lambda: None)
 
         reset = window._job_execution.reset_ended_jobs([job])
 
@@ -173,7 +173,7 @@ class TestResetIsBlocked:
             "confirm_choice",
             lambda _parent, title, *_a, **_k: prompted.append(title) or "start_again",
         )
-        monkeypatch.setattr(window, "_refresh_views_after_job_reset", lambda: None)
+        monkeypatch.setattr(window, "_refresh_jobs_table", lambda: None)
         monkeypatch.setattr(window, "_persist_document_ui_state", lambda **kwargs: None)
         monkeypatch.setattr(window, "_job_output_directory", lambda _job: None)
 

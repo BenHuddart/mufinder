@@ -942,6 +942,10 @@ The harness tests currently verify:
   (``calc_types``, ``planned_calc_type``, ``job_calc_type``,
   ``definition_calc_type``) is registered in ``mufinder.domain.workflows`` under
   its stage.
+- ``src/mufinder/app/jobs_controller.py`` does not import or reference
+  ``*_CALC_TYPE`` / ``*_CALC_TYPES`` constants, embed workflow ``castep_*``
+  string literals, or compare/match on ``.calc_type`` directly; workflow-specific
+  behaviour dispatches through ``WorkflowJobController`` hooks instead.
 - The ``_on_submit_*`` / ``_materialize_*`` handlers on ``MainWindow`` match
   the pinned set exactly; the set may only shrink (see
   :doc:`/architecture`, Workflow controllers).
