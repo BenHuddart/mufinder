@@ -115,6 +115,7 @@ def test_navigator_delete_keeps_other_open_comparison_table_and_persists(
     window._document = doc
     window._refresh_ui_after_project_change()
     window._set_active_route(comparison_route(table_b.id))
+    window.show()
     QApplication.processEvents()
 
     view = window._project_navigator.view
@@ -317,3 +318,50 @@ def test_rename_with_enter_keeps_the_table_open(renaming_table) -> None:
     assert window._project_navigator.active_route() == comparison_route(table.id)
     assert window._main_stack.currentWidget() is window._comparison_tables_view
     _assert_renamed_in_navigator(window, table)
+
+
+def test_deleting_comparison_table_while_journal_is_open_hides_its_open_button(
+    shown_main_window, tmp_path: Path, confirmed_destructive_actions
+) -> None:
+    window = shown_main_window
+    service, doc, host = open_project_with_host(window, tmp_path)
+    table = ComparisonTable(
+        label="Comparison 1",
+        experimental_structure_id=host.id,
+        dft_structure_ids=[host.id],
+        dft_labels=["DFT (relax_1)"],
+        result_data={
+            "experimental_values": {},
+            "dft_columns": [],
+            "parameter_differences": [],
+            "warnings": [],
+        },
+    )
+    service.add_comparison_table(doc, table)
+    service.record_comparison_table_created(doc, table=table)
+    service.save_project(doc)
+
+    window._refresh_ui_after_project_change()
+    window._set_active_route("provenance_log")
+    window.show()
+    QApplication.processEvents()
+
+    route = comparison_route(table.id)
+    matching_cards = [card for card in window._journal_view._cards() if card._entry.route == route]
+    assert len(matching_cards) == 1
+    card = matching_cards[0]
+    card.set_expanded(True)
+    QApplication.processEvents()
+    assert card._open_button is not None
+    assert card._open_button.isVisible() is True
+
+    menu = window._project_navigator.context_menu(route)
+    assert menu is not None
+    menu.actions()[0].trigger()
+    QApplication.processEvents()
+
+    assert len(confirmed_destructive_actions) == 1
+    assert table.id not in doc.comparison_tables
+    assert window._project_navigator.active_route() == "provenance_log"
+    assert window._main_stack.currentWidget() is window._journal_view
+    assert card._open_button.isHidden() is True
