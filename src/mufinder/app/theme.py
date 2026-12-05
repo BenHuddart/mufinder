@@ -2676,7 +2676,6 @@ def _header_styles(p: MuFinderPalette) -> str:
 
 
 def _button_styles(p: MuFinderPalette) -> str:
-    t = type_scale()
     # Standard dialog buttons (OK, Cancel, Yes, No, also inside QMessageBox)
     # stay plain like every other MuFinder button. Without this, a Linux
     # desktop's platform theme makes Fusion add an icon to each one.
@@ -2756,26 +2755,6 @@ def _button_styles(p: MuFinderPalette) -> str:
     }}
     QPushButton#overviewActionButton:hover {{
         background: {p.bg_surface_alt};
-    }}
-    QPushButton#uepIsosurfaceLayerButton {{
-        border: 1px solid rgba(0, 0, 0, 0.14);
-        background: {p.bg_surface_alt};
-        color: {p.text_primary};
-        border-radius: {RADIUS.control}px;
-        font-size: {t.emphasis}px;
-        font-weight: 700;
-        padding: 0px;
-        min-height: 0px;
-    }}
-    QPushButton#uepIsosurfaceLayerButton:hover:!disabled {{
-        border-color: {p.accent};
-    }}
-    QPushButton#uepIsosurfaceLayerButton:pressed:!disabled {{
-        background: {p.bg_surface};
-    }}
-    QPushButton#uepIsosurfaceLayerButton:disabled {{
-        color: {p.text_muted};
-        background: {p.bg_surface};
     }}
     QToolButton#sectionToggleButton {{
         border: none;

@@ -52,10 +52,9 @@ class _PinnedPlotWidget(QWidget):
         super().__init__(parent)
         self._sweep_kind = sweep_kind
         self._placeholder = make_empty_state_label(object_name="overviewPlaceholder", parent=self)
-        # What the canvas shows (the snapshot and the theme it was drawn in),
-        # so that an unchanged card is not drawn again on every refresh.
-        self._active_snapshot: Mapping[str, object] | None = None
-        self._placeholder_message = ""
+        # Fingerprint of the snapshot data currently drawn on the canvas (independent of
+        # theme), so unchanged data is not redrawn on refresh and theme switches never
+        # mask in-place mutations of a caller's snapshot mapping.
         self._drawn_fingerprint: str | None = None
         self._plot_axes: ConvergencePlotAxes | None = None
 
@@ -92,10 +91,9 @@ class _PinnedPlotWidget(QWidget):
         palette = current_palette()
         if palette == self._drawn_palette:
             return
-        if self._active_snapshot is not None and self._plot_axes is not None:
+        if self._plot_axes is not None:
             restyle_convergence_plot(self._figure, self._plot_axes, compact=True)
             self._drawn_palette = palette
-            self._drawn_fingerprint = self._snapshot_fingerprint(self._active_snapshot, palette)
             self._canvas.draw_idle()
             return
         self._figure.set_facecolor(palette.bg_surface_alt)
@@ -104,8 +102,6 @@ class _PinnedPlotWidget(QWidget):
 
     def show_placeholder(self, message: str) -> None:
         palette = current_palette()
-        self._placeholder_message = message
-        self._active_snapshot = None
         self._plot_axes = None
         self._drawn_fingerprint = None
         self._drawn_palette = palette
@@ -127,7 +123,6 @@ class _PinnedPlotWidget(QWidget):
     ) -> bool:
         """Draw ``snapshot``'s plot, or show the placeholder; return whether the plot shows."""
 
-        self._placeholder_message = placeholder_message
         if not isinstance(snapshot, Mapping):
             self.show_placeholder(placeholder_message)
             return False
@@ -137,25 +132,22 @@ class _PinnedPlotWidget(QWidget):
             return False
 
         palette = current_palette()
-        fingerprint = self._snapshot_fingerprint(snapshot, palette)
-        self._active_snapshot = snapshot
-        if (
-            fingerprint is None
-            or fingerprint != self._drawn_fingerprint
-            or palette != self._drawn_palette
-        ):
+        fingerprint = self._snapshot_fingerprint(snapshot)
+        if fingerprint is None or fingerprint != self._drawn_fingerprint or self._plot_axes is None:
             self._draw_snapshot(snapshot, data, palette=palette, fingerprint=fingerprint)
+        elif palette != self._drawn_palette:
+            restyle_convergence_plot(self._figure, self._plot_axes, compact=True)
+            self._drawn_palette = palette
+            self._canvas.draw_idle()
         self._placeholder.hide()
         self._canvas_frame.show()
         self._canvas.show()
         return True
 
     @staticmethod
-    def _snapshot_fingerprint(
-        snapshot: Mapping[str, object], palette: MuFinderPalette
-    ) -> str | None:
+    def _snapshot_fingerprint(snapshot: Mapping[str, object]) -> str | None:
         try:
-            return json.dumps([palette.mode, snapshot], sort_keys=True, default=str)
+            return json.dumps(snapshot, sort_keys=True, default=str)
         except TypeError:
             # Keys of mixed types cannot be sorted; draw the card every time.
             return None

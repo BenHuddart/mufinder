@@ -1804,6 +1804,7 @@ class UepAnalysisDialog(QDialog):
             return
         self._drawn_palette = palette
         self._apply_tab_branding()
+        self._apply_isosurface_layer_button_style()
         self._refresh_slice_colorbar()
         if self._latest_batch_results and self._batch_selection_result_indexes():
             with self._batch_viewer.batch_update():
@@ -1860,6 +1861,32 @@ class UepAnalysisDialog(QDialog):
             }}
             """
         )
+
+    def _apply_isosurface_layer_button_style(self) -> None:
+        palette = current_palette()
+        layer_button_style = (
+            "QPushButton#uepIsosurfaceLayerButton {"
+            "border: 1px solid rgba(0, 0, 0, 0.14);"
+            f"background: {palette.bg_surface_alt};"
+            f"color: {palette.text_primary};"
+            "border-radius: 7px;"
+            "font-size: 15px;"
+            "font-weight: 700;"
+            "padding: 0px;"
+            "}"
+            "QPushButton#uepIsosurfaceLayerButton:hover:!disabled {"
+            f"border-color: {palette.accent};"
+            "}"
+            "QPushButton#uepIsosurfaceLayerButton:pressed:!disabled {"
+            f"background: {palette.bg_surface};"
+            "}"
+            "QPushButton#uepIsosurfaceLayerButton:disabled {"
+            f"color: {palette.text_muted};"
+            f"background: {palette.bg_surface};"
+            "}"
+        )
+        self._isosurface_add_button.setStyleSheet(layer_button_style)
+        self._isosurface_delete_button.setStyleSheet(layer_button_style)
 
     def _disable_default_dialog_buttons(self) -> None:
         for button in self.findChildren(QPushButton):
@@ -1998,6 +2025,8 @@ class UepAnalysisDialog(QDialog):
         self._isosurface_add_button.clicked.connect(self._add_isosurface_layer)
         header_row.addWidget(self._isosurface_add_button, 0, Qt.AlignmentFlag.AlignRight)
         layout.addLayout(header_row)
+
+        self._apply_isosurface_layer_button_style()
 
         self._isosurface_slider = QSlider(Qt.Orientation.Horizontal, card)
         self._isosurface_slider.setObjectName("uepIsosurfaceSlider")

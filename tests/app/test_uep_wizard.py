@@ -4417,9 +4417,7 @@ def test_uep_analysis_dialog_theme_switch_updates_colorbar_styles_and_overlays(
     qapp.processEvents()
 
     try:
-        # Without slice planes: empty colorbar figure, tab stylesheet, and app-styled layer buttons.
-        for button in (dialog._isosurface_add_button, dialog._isosurface_delete_button):
-            assert button.styleSheet() == ""
+        # Without slice planes: empty colorbar figure, tab stylesheet, and layer button styles.
         for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
             theme_module.apply_theme(qapp, mode)
             qapp.processEvents()
@@ -4432,17 +4430,21 @@ def test_uep_analysis_dialog_theme_switch_updates_colorbar_styles_and_overlays(
             assert palette.bg_surface in tab_sheet
             assert palette.border in tab_sheet
             assert palette.accent in tab_sheet
-            app_sheet = qapp.styleSheet()
-            assert "QPushButton#uepIsosurfaceLayerButton" in app_sheet
-            assert palette.bg_surface_alt in app_sheet
-            assert palette.text_primary in app_sheet
+            for button in (dialog._isosurface_add_button, dialog._isosurface_delete_button):
+                sheet = button.styleSheet()
+                assert "border: 1px solid rgba(0, 0, 0, 0.14);" in sheet
+                assert palette.bg_surface_alt in sheet
+                assert palette.text_primary in sheet
+                assert palette.accent in sheet
+                assert palette.text_muted in sheet
+                assert palette.bg_surface in sheet
 
         # Batch search tab visible with a selected site: overlay recolours and viewer rebuilds once.
         dialog._batch_count.setValue(3)
-        dialog._run_batch_search()
+        dialog._batch_run.click()
+        qapp.processEvents()
         assert dialog._batch_table.topLevelItemCount() > 0
         dialog._batch_table.topLevelItem(0).setSelected(True)
-        dialog._sync_batch_structure_viewer()
         qapp.processEvents()
         assert dialog._batch_viewer.isVisible()
         assert dialog._batch_selection_result_indexes()

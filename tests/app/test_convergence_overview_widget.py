@@ -864,3 +864,61 @@ def test_convergence_overview_mixed_key_snapshot_redraws_once_per_theme_switch(
             )
     finally:
         widget.close()
+
+
+def test_convergence_overview_in_place_snapshot_mutation_still_redraws_after_theme_switch(
+    restore_app_theme, monkeypatch
+) -> None:
+    from mufinder.app import convergence_overview_widget as overview_module
+
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    qapp.processEvents()
+
+    draws: list[str] = []
+    real_draw = overview_module.draw_convergence_plot
+
+    def counting_draw(figure, data, **kwargs):
+        draws.append(kwargs["kind"])
+        return real_draw(figure, data, **kwargs)
+
+    monkeypatch.setattr(overview_module, "draw_convergence_plot", counting_draw)
+
+    widget = ConvergenceOverviewWidget()
+    snapshot = _cutoff_snapshot()
+    try:
+        widget.set_cutoff_panel(
+            summary_rows=[("Project default", "600 eV")],
+            snapshot=snapshot,
+            placeholder_message="unused",
+        )
+        assert draws == ["cutoff"]
+        energy_ax = widget._cutoff_card._plot._figure.axes[0]
+        assert energy_ax.lines[-1].get_xdata()[0] == pytest.approx(600.0)
+
+        # Mutate the caller's snapshot in place, then switch theme before re-setting the panel.
+        snapshot["default_value"] = 700.0
+        theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+        qapp.processEvents()
+        assert draws == ["cutoff"]
+
+        widget.set_cutoff_panel(
+            summary_rows=[("Project default", "700 eV")],
+            snapshot=snapshot,
+            placeholder_message="unused",
+        )
+        assert draws == ["cutoff", "cutoff"]
+        energy_ax = widget._cutoff_card._plot._figure.axes[0]
+        assert energy_ax.lines[-1].get_xdata()[0] == pytest.approx(700.0)
+
+        # An unchanged snapshot after a subsequent theme switch still does not redraw.
+        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+        qapp.processEvents()
+        widget.set_cutoff_panel(
+            summary_rows=[("Project default", "700 eV")],
+            snapshot=snapshot,
+            placeholder_message="unused",
+        )
+        assert draws == ["cutoff", "cutoff"]
+    finally:
+        widget.close()
