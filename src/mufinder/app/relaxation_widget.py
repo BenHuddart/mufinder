@@ -62,6 +62,13 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
         "Parameters",
         "",
     )
+    _FLEX_COLUMN_WEIGHTS = {
+        _LABEL_COLUMN: 2,
+        _SUPERCELL_COLUMN: 2,
+        _LATTICE_A_COLUMN: 2,
+        _LATTICE_B_COLUMN: 2,
+        _LATTICE_C_COLUMN: 2,
+    }
 
     _WORKFLOW_STAGE = "pristine_relaxation"
     _DIALOG_SUBJECT = "relaxation parameters"

@@ -158,6 +158,11 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         "Parameters",
         "",
     )
+    _FLEX_COLUMN_WEIGHTS = {
+        _LABEL_COLUMN: 2,
+        _SUPERCELL_COLUMN: 2,
+        _TOTAL_ENERGY_COLUMN: 2,
+    }
 
     _WORKFLOW_STAGE = "muon_relaxation"
     _EXCLUDED_PARAMETER_NAMES = frozenset(

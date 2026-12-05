@@ -1562,3 +1562,64 @@ def test_uep_widget_configure_can_select_kpoint_option_without_project_grid(
     assert other not in widget._row_parameter_values[row_id]
     assert configure_button.text() == "Configured…"
     widget.close()
+
+
+def test_uep_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(qapp) -> None:
+    widget = UEPWidget()
+    widget.resize(1280, 600)
+    widget.show()
+    qapp.processEvents()
+    table = widget._table
+
+    # Empty table fills wide viewport with no blank right-hand gutter.
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+    assert table.horizontalScrollBar().maximum() == 0
+
+    # Populating a row with a long energy value keeps every column whole and flush.
+    widget._add_row()
+    widget.set_runtime_states(
+        {widget._label_at_row(0): UepRunState(status="completed", total_energy=-12345.6789)}
+    )
+    qapp.processEvents()
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+    assert table.horizontalScrollBar().maximum() == 0
+    assert table.columnWidth(widget._TOTAL_ENERGY_COLUMN) >= table.sizeHintForColumn(
+        widget._TOTAL_ENERGY_COLUMN
+    )
+
+    # Narrow viewport preserves every floor and activates the horizontal scrollbar.
+    widget.resize(600, 600)
+    qapp.processEvents()
+    assert table.columnWidth(widget._LABEL_COLUMN) >= widget._LABEL_COLUMN_WIDTH
+    assert table.columnWidth(widget._SUPERCELL_COLUMN) >= widget._SUPERCELL_COLUMN_WIDTH
+    assert table.columnWidth(widget._TOTAL_ENERGY_COLUMN) >= max(
+        table.horizontalHeader().sectionSizeHint(widget._TOTAL_ENERGY_COLUMN),
+        table.sizeHintForColumn(widget._TOTAL_ENERGY_COLUMN),
+    )
+    assert table.horizontalScrollBar().maximum() > 0
+    widget.close()
+
+
+def test_uep_table_preserves_dragged_label_width_across_resizes(qapp) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    widget.resize(1280, 600)
+    widget.show()
+    qapp.processEvents()
+    table = widget._table
+
+    table.setColumnWidth(widget._LABEL_COLUMN, 220)
+    qapp.processEvents()
+    assert table.columnWidth(widget._LABEL_COLUMN) == 220
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+
+    widget.resize(1400, 600)
+    qapp.processEvents()
+    assert table.columnWidth(widget._LABEL_COLUMN) == 220
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+
+    widget.resize(600, 600)
+    qapp.processEvents()
+    assert table.columnWidth(widget._LABEL_COLUMN) == 220
+    assert table.horizontalScrollBar().maximum() > 0
+    widget.close()

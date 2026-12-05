@@ -139,9 +139,91 @@ def test_muon_table_fits_the_default_window_in_its_worst_realistic_row(qapp) -> 
         }
     )
     QApplication.processEvents()
+    view.resize(view.width() - table.viewport().width() + 893, 600)
+    QApplication.processEvents()
 
     assert table.item(0, view._STATUS_COLUMN).text() == "not converged"
     assert table.horizontalHeader().length() <= 893
+    assert table.horizontalScrollBar().maximum() == 0
+    view.close()
+
+
+def test_muon_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(qapp) -> None:
+    apply_theme(qapp, THEME_LIGHT)
+    view = MuonRelaxationWidget()
+    view.resize(1280, 600)
+    view.show()
+    QApplication.processEvents()
+    table = view._table
+
+    # Empty table fills wide viewport cleanly.
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+    assert table.horizontalScrollBar().maximum() == 0
+
+    # Populated row expands Total Energy and stays flush at wide viewport.
+    view.add_staged_sites(
+        [{"id": str(uuid4()), "label": "Site 1", "fractional_position": [0.123, 0.456, 0.789]}],
+        charge_states=("positive_muon", "muonium"),
+    )
+    view.set_runtime_states(
+        {
+            view._submission_key_at_row(0, table=t): RelaxationRunState(
+                status="completed",
+                total_energy=-144985.741,
+                final_fractional_position=(0.234, 0.567, 0.891),
+            )
+            for t in view._tables_by_charge_state.values()
+        }
+    )
+    QApplication.processEvents()
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+    assert table.columnWidth(view._TOTAL_ENERGY_COLUMN) >= table.sizeHintForColumn(
+        view._TOTAL_ENERGY_COLUMN
+    )
+
+    # Switching to Muonium tab also fills wide viewport cleanly.
+    view._charge_tabs.setCurrentIndex(1)
+    QApplication.processEvents()
+    muonium_table = view._tables_by_charge_state["muonium"]
+    assert abs(muonium_table.horizontalHeader().length() - muonium_table.viewport().width()) <= 1
+
+    # Narrow viewport (simulating 1160x776 window and 700 px) preserves floors and scrolls.
+    view._charge_tabs.setCurrentIndex(0)
+    for page_width in (840, 700):
+        view.resize(page_width, 600)
+        QApplication.processEvents()
+        assert table.columnWidth(view._LABEL_COLUMN) >= view._LABEL_COLUMN_WIDTH
+        assert table.columnWidth(view._SUPERCELL_COLUMN) >= view._SUPERCELL_COLUMN_WIDTH
+        assert table.columnWidth(view._TOTAL_ENERGY_COLUMN) >= max(
+            table.horizontalHeader().sectionSizeHint(view._TOTAL_ENERGY_COLUMN),
+            table.sizeHintForColumn(view._TOTAL_ENERGY_COLUMN),
+        )
+        assert table.horizontalScrollBar().maximum() > 0
+    view.close()
+
+
+def test_muon_table_preserves_dragged_supercell_width_across_resizes(qapp) -> None:
+    apply_theme(qapp, THEME_LIGHT)
+    view = MuonRelaxationWidget()
+    view.resize(1280, 600)
+    view.show()
+    QApplication.processEvents()
+    table = view._table
+
+    table.setColumnWidth(view._SUPERCELL_COLUMN, 230)
+    QApplication.processEvents()
+    assert table.columnWidth(view._SUPERCELL_COLUMN) == 230
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+
+    view.resize(1400, 600)
+    QApplication.processEvents()
+    assert table.columnWidth(view._SUPERCELL_COLUMN) == 230
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+
+    view.resize(700, 600)
+    QApplication.processEvents()
+    assert table.columnWidth(view._SUPERCELL_COLUMN) == 230
+    assert table.horizontalScrollBar().maximum() > 0
     view.close()
 
 

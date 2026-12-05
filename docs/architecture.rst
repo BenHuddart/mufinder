@@ -325,7 +325,15 @@ defined by two of these modules, and a pinned count may only fall.
        display text, ``set_header_tooltips``, ``table_natural_width`` for the
        width that shows every column, ``fill_with_last_column`` for a last
        column that takes the viewport's spare width without dropping below its
-       contents (``table_natural_width`` still counts it at its contents), ``fit_table_height_to_rows`` for a table
+       contents (``table_natural_width`` still counts it at its contents),
+       ``distribute_spare_column_width`` for expanding designated flex columns
+       proportionally across spare viewport width while keeping non-flex columns
+       content-sized, enforcing each flex column's base or content floor so
+       narrow viewports scroll horizontally without clipping, and preserving
+       user-dragged interactive column widths (with
+       ``set_flex_column_base_width`` for programmatic floor updates, and
+       ``table_natural_width`` counting managed flex columns at their floor),
+       ``fit_table_height_to_rows`` for a table
        made with ``prefer_maximum_height`` that is as tall as its rows;
        ``accessible_name`` names a
        table, ``blank_row_name`` and ``row_display_name`` name a row with no

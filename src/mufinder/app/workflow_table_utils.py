@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
 from time import monotonic
@@ -553,14 +553,19 @@ def table_natural_width(table: QTableWidget) -> int:
     for a stretched column; a ``Fixed`` column counts at the width it was given. It
     reserves the vertical scrollbar whether or not the rows overflow today, because a
     shorter window must not then clip the last column. A last column that
-    ``fill_with_last_column`` widened counts at its content width.
+    ``fill_with_last_column`` widened counts at its content width, and flex columns
+    managed by :func:`distribute_spare_column_width` count at their base/content
+    floor rather than their spare-expanded width.
     """
 
     header = table.horizontalHeader()
     filled = table.property(_FILLED_LAST_COLUMN_WIDTH)
+    distributor = _spare_width_distributor(table)
     last = table.columnCount() - 1
     width = sum(
-        int(filled)
+        distributor.column_floor(column)
+        if distributor is not None and distributor.manages(column)
+        else int(filled)
         if column == last and filled
         else table.columnWidth(column)
         if header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed
@@ -598,6 +603,297 @@ def fill_with_last_column(table: QTableWidget, content_width: int) -> None:
     )
     spare = table.viewport().width() - others
     table.setColumnWidth(last, max(int(content_width), spare))
+
+
+class _SpareColumnWidthDistributor(QObject):
+    """Expands designated flex columns across spare viewport width without clipping."""
+
+    def __init__(
+        self,
+        table: QTableWidget,
+        flex_weights: dict[int, int],
+        *,
+        extra_padding: int = 0,
+    ) -> None:
+        super().__init__(table)
+        self._flex_weights = dict(flex_weights)
+        self._extra_padding = max(0, int(extra_padding))
+        self._interactive_columns: set[int] = set()
+        self._base_widths: dict[int, int] = {}
+        self._user_resized: set[int] = set()
+        self._applying = False
+        self._pending = False
+        self._pending_after_drag = False
+        self._connections: list[QMetaObject.Connection] = []
+
+        header = table.horizontalHeader()
+        self._header = header
+        header.setStretchLastSection(False)
+        min_section = header.minimumSectionSize()
+        for column in self._flex_weights:
+            if header.sectionResizeMode(column) == QHeaderView.ResizeMode.Interactive:
+                self._interactive_columns.add(column)
+                self._base_widths[column] = max(table.columnWidth(column), min_section)
+            else:
+                header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+
+        model = table.model()
+        if model is not None:
+            for signal in (
+                model.dataChanged,
+                model.rowsInserted,
+                model.rowsRemoved,
+                model.modelReset,
+                model.columnsInserted,
+                model.columnsRemoved,
+                model.headerDataChanged,
+            ):
+                self._connections.append(signal.connect(self._on_model_changed))
+        self._connections.append(header.sectionResized.connect(self._on_section_resized))
+
+        table.viewport().installEventFilter(self)
+        table.installEventFilter(self)
+        header.viewport().installEventFilter(self)
+
+        self._redistribute()
+
+    def _table(self) -> QTableWidget | None:
+        if not shiboken6.isValid(self):
+            return None
+        parent = self.parent()
+        if not isinstance(parent, QTableWidget) or not shiboken6.isValid(parent):
+            return None
+        return parent
+
+    def detach(self) -> None:
+        table = self._table()
+        if table is not None:
+            table.removeEventFilter(self)
+            viewport = table.viewport()
+            if viewport is not None and shiboken6.isValid(viewport):
+                viewport.removeEventFilter(self)
+        if shiboken6.isValid(self._header):
+            header_viewport = self._header.viewport()
+            if header_viewport is not None and shiboken6.isValid(header_viewport):
+                header_viewport.removeEventFilter(self)
+        for connection in self._connections:
+            QObject.disconnect(connection)
+        self._connections.clear()
+        self._pending = False
+        self._pending_after_drag = False
+        if shiboken6.isValid(self):
+            self.setParent(None)
+            self.deleteLater()
+
+    def manages(self, column: int) -> bool:
+        return column in self._flex_weights
+
+    def manages_interactive(self, column: int) -> bool:
+        return column in self._interactive_columns
+
+    def column_floor(self, column: int) -> int:
+        table = self._table()
+        if table is None or not (0 <= column < table.columnCount()):
+            return 0
+        header = table.horizontalHeader()
+        if column in self._interactive_columns:
+            return max(self._base_widths.get(column, 0), header.minimumSectionSize())
+        return (
+            max(
+                header.sectionSizeHint(column),
+                table.sizeHintForColumn(column),
+                header.minimumSectionSize(),
+            )
+            + self._extra_padding
+        )
+
+    def set_base_width(self, column: int, width: int) -> None:
+        table = self._table()
+        if table is None or column not in self._interactive_columns:
+            return
+        header = table.horizontalHeader()
+        self._base_widths[column] = max(int(width), header.minimumSectionSize())
+        self._user_resized.discard(column)
+        self._redistribute()
+
+    def _on_model_changed(self, *_args: object) -> None:
+        self._schedule_redistribute()
+
+    def _on_section_resized(self, logical_index: int, old_size: int, new_size: int) -> None:
+        if self._applying:
+            return
+        table = self._table()
+        if table is None:
+            return
+        header = table.horizontalHeader()
+        if (
+            logical_index in self._interactive_columns
+            and old_size > 0
+            and new_size > 0
+            and not table.isColumnHidden(logical_index)
+        ):
+            self._base_widths[logical_index] = max(new_size, header.minimumSectionSize())
+            self._user_resized.add(logical_index)
+            if QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+                self._pending_after_drag = True
+                return
+        self._schedule_redistribute()
+
+    def _schedule_redistribute(self) -> None:
+        if self._pending or not shiboken6.isValid(self):
+            return
+        self._pending = True
+        QTimer.singleShot(0, self, self._run_scheduled)
+
+    def _run_scheduled(self) -> None:
+        self._pending = False
+        self._redistribute()
+
+    def _redistribute(self) -> None:
+        if self._applying:
+            return
+        table = self._table()
+        if table is None:
+            return
+        header = table.horizontalHeader()
+        column_count = table.columnCount()
+        floors: dict[int, int] = {}
+        for column in range(column_count):
+            if table.isColumnHidden(column):
+                continue
+            if column in self._flex_weights:
+                floors[column] = self.column_floor(column)
+            elif header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed:
+                floors[column] = table.columnWidth(column)
+            else:
+                floors[column] = max(
+                    header.sectionSizeHint(column), table.sizeHintForColumn(column)
+                )
+
+        visible_flex = [
+            column
+            for column in self._flex_weights
+            if 0 <= column < column_count and not table.isColumnHidden(column)
+        ]
+        if not visible_flex:
+            return
+
+        total_floor = sum(floors.values())
+        viewport_width = table.viewport().width() if table.isVisible() else 0
+        spare = max(0, viewport_width - total_floor)
+
+        targets = {column: floors[column] for column in visible_flex}
+        growable = [column for column in visible_flex if column not in self._user_resized]
+        if spare > 0 and growable:
+            total_weight = sum(self._flex_weights[column] for column in growable)
+            distributed = 0
+            for column in growable[:-1]:
+                share = (spare * self._flex_weights[column]) // total_weight
+                targets[column] = floors[column] + share
+                distributed += share
+            last_column = growable[-1]
+            targets[last_column] = floors[last_column] + (spare - distributed)
+
+        self._applying = True
+        try:
+            for column, target in targets.items():
+                if table.columnWidth(column) != target:
+                    table.setColumnWidth(column, target)
+        finally:
+            self._applying = False
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
+        table = self._table()
+        if table is None:
+            return False
+        kind = event.type()
+        if watched is table.viewport():
+            if kind == QEvent.Type.Resize:
+                self._redistribute()
+            elif kind == QEvent.Type.Show:
+                self._redistribute()
+                self._schedule_redistribute()
+        elif watched is table:
+            if kind in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
+                self._schedule_redistribute()
+        elif shiboken6.isValid(self._header) and watched is self._header.viewport():
+            if self._pending_after_drag and kind in (
+                QEvent.Type.MouseButtonRelease,
+                QEvent.Type.UngrabMouse,
+            ):
+                self._pending_after_drag = False
+                self._schedule_redistribute()
+        return False
+
+
+def _spare_width_distributor(table: QTableWidget) -> _SpareColumnWidthDistributor | None:
+    return table.findChild(
+        _SpareColumnWidthDistributor,
+        options=Qt.FindChildOption.FindDirectChildrenOnly,
+    )
+
+
+def distribute_spare_column_width(
+    table: QTableWidget,
+    flex_columns: Mapping[int, int] | Sequence[int],
+    *,
+    extra_padding: int = 0,
+) -> None:
+    """Expand ``flex_columns`` across spare viewport width while enforcing content floors.
+
+    ``flex_columns`` maps column indexes to positive integer weights, or lists
+    column indexes that share spare width equally. Non-flex columns keep their
+    resize modes (typically ``ResizeToContents`` or ``Fixed``). Flex columns
+    already in ``Interactive`` mode remain user-draggable, keeping their
+    starting width (or a user-dragged width) as their floor; other flex columns
+    switch to ``Fixed`` with a dynamic floor equal to their natural content
+    width.
+
+    When the viewport is wider than the sum of every visible column's floor,
+    spare pixels are distributed proportionally across non-user-resized visible
+    flex columns (integer remainder to the last) so the rightmost column sits
+    flush with the viewport edge. When the viewport is narrower than the total
+    floor, every flex column returns to its floor and Qt's horizontal scrollbar
+    takes over without clipping cell text.
+    """
+
+    existing = _spare_width_distributor(table)
+    if existing is not None:
+        existing.detach()
+
+    if isinstance(flex_columns, Mapping):
+        weights = {int(column): int(weight) for column, weight in flex_columns.items()}
+    else:
+        weights = {int(column): 1 for column in flex_columns}
+    if not weights:
+        return
+
+    column_count = table.columnCount()
+    for column, weight in weights.items():
+        if not (0 <= column < column_count):
+            raise ValueError(
+                f"flex column index {column} is out of range for table with {column_count} columns"
+            )
+        if weight <= 0:
+            raise ValueError(
+                f"flex column weight for column {column} must be positive, got {weight}"
+            )
+
+    _SpareColumnWidthDistributor(table, weights, extra_padding=extra_padding)
+
+
+def set_flex_column_base_width(table: QTableWidget, column: int, width: int) -> None:
+    """Update an interactive flex column's programmatic floor without pinning it as user-dragged.
+
+    Falls back to ``table.setColumnWidth(column, width)`` when ``table`` has no
+    spare-width distributor managing ``column`` interactively.
+    """
+
+    distributor = _spare_width_distributor(table)
+    if distributor is None or not distributor.manages_interactive(column):
+        table.setColumnWidth(column, width)
+        return
+    distributor.set_base_width(column, width)
 
 
 def blank_row_name(row: int) -> str:
