@@ -39,6 +39,7 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QObject,
     QPoint,
+    QSignalBlocker,
     QSize,
     Qt,
     Signal,
@@ -93,6 +94,7 @@ from mufinder.app.selection_snapshot import (
 )
 from mufinder.app.table_keyboard import cell_position
 from mufinder.app.theme import (
+    is_theme_change_event,
     status_brush,
     style_hint_text,
     style_section_subtitle,
@@ -609,6 +611,27 @@ class SweepConvergenceWidget(QWidget):
         self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
             self, self._remove_selected_or_current
         )
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Re-apply palette-derived status colours across every sweep tab."""
+
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._reapply_sweep_status_colors()
+
+    def _reapply_sweep_status_colors(self) -> None:
+        """Colour every Status cell across all sweep tabs with the current palette."""
+
+        tabs = getattr(self, "_tab_states", None)
+        if not tabs:
+            return
+        for tab in tabs:
+            table = tab.table
+            with QSignalBlocker(table):
+                for row in range(table.rowCount()):
+                    item = table.item(row, self._STATUS_COLUMN)
+                    if item is not None:
+                        item.setForeground(status_brush(item.text()))
 
     # -- Hooks -----------------------------------------------------------------
 

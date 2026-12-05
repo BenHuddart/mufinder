@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -206,22 +206,6 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
 
         self._update_source_label(0)
         self._update_actions()
-
-    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
-        """Re-apply palette-derived status colours on a theme change.
-
-        ``set_sources`` skips rebuilds when its rows are unchanged, so the
-        status-cell foreground brushes would otherwise stay frozen at the previous
-        theme's colours after a palette flip.
-        """
-
-        super().changeEvent(event)
-        if event.type() in {
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
-            QEvent.Type.StyleChange,
-        }:
-            self._reapply_source_status_colors()
 
     def source_row_values(self, row: QuantumSourceRow) -> tuple[str, ...]:
         return (

@@ -14,7 +14,13 @@ from mufinder.app.geometry_progress_dialog import (
     progress_tooltip,
 )
 from mufinder.app.main_window import MainWindow
-from mufinder.app.theme import plot_series_colours
+from mufinder.app.theme import (
+    THEME_DARK,
+    THEME_LIGHT,
+    apply_theme,
+    current_palette,
+    plot_series_colours,
+)
 from mufinder.castep_io.geometry_progress import GeometryProgress, parse_geometry_progress
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from tests.support.dashboard import job_row, look_button, row_actions
@@ -263,3 +269,40 @@ def test_inspect_on_a_mixed_selection_routes_failed_jobs_to_diagnostics(
         assert len(window.findChildren(GeometryProgressDialog)) == 1
     finally:
         window._document = None
+
+
+def test_progress_dialog_met_colors_and_plot_follow_theme(qapp) -> None:
+    from matplotlib.colors import to_hex
+    from PySide6.QtGui import QColor
+
+    previous_mode = current_palette().mode
+    progress = parse_geometry_progress(BFGS)
+    partial = replace(progress, iterations=progress.iterations[:7], converged=None)
+    dialog = None
+    try:
+        apply_theme(qapp, THEME_DARK)
+        qapp.processEvents()
+        dialog = GeometryProgressDialog("Si_site_1", partial)
+        qapp.processEvents()
+
+        # Verify fixture has both converged ("Yes") and unconverged ("No") criteria.
+        met_texts = [dialog._table.item(row, 3).text() for row in range(dialog._table.rowCount())]
+        assert "Yes" in met_texts and "No" in met_texts
+
+        for mode in (THEME_LIGHT, THEME_DARK):
+            apply_theme(qapp, mode)
+            qapp.processEvents()
+            palette = current_palette()
+            for row in range(dialog._table.rowCount()):
+                met_item = dialog._table.item(row, 3)
+                assert met_item is not None
+                expected = QColor(palette.success if met_item.text() == "Yes" else palette.danger)
+                assert met_item.foreground().color().name() == expected.name()
+            assert to_hex(dialog._figure.get_facecolor()) == palette.bg_surface.lower()
+            for axis in dialog._figure.axes:
+                assert to_hex(axis.get_facecolor()) == palette.bg_surface_alt.lower()
+    finally:
+        if dialog is not None:
+            dialog.close()
+        apply_theme(qapp, previous_mode)
+        qapp.processEvents()

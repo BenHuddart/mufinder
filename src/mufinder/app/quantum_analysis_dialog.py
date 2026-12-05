@@ -8,7 +8,7 @@ from math import pi
 from time import perf_counter
 
 import numpy as np
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -42,6 +42,7 @@ from mufinder.app.theme import (
     STRUCTURE_OVERLAY_COLOURS,
     card_margins,
     current_palette,
+    is_theme_change_event,
     page_margins,
     reading_scroll_area,
     style_hint_text,
@@ -219,6 +220,31 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
 
         self._populate_phonon_mode_table()
         self._select_default_phonon_mode_row()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Re-apply palette-derived mode-table foregrounds on a theme change."""
+
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._reapply_phonon_mode_colors()
+
+    def _reapply_phonon_mode_colors(self) -> None:
+        """Refresh muon-dominant participation foregrounds and animation styling."""
+
+        table = getattr(self, "_phonon_mode_table", None)
+        rows = getattr(self, "_phonon_mode_rows", None)
+        if table is not None and rows:
+            success_color = QColor(current_palette().success)
+            if success_color.isValid():
+                with QSignalBlocker(table):
+                    for row_index, row in enumerate(rows):
+                        if not row.muon_dominant:
+                            continue
+                        item = table.item(row_index, 2)
+                        if item is not None:
+                            item.setForeground(success_color)
+        if hasattr(self, "_phonon_play_button") and hasattr(self, "_phonon_animation_status_label"):
+            self._update_phonon_animation_controls(self._phonon_play_button.isChecked())
 
     @property
     def calculation(self) -> PhononCalculation:

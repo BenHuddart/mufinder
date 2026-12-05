@@ -12,7 +12,7 @@ from __future__ import annotations
 from html import escape
 import math
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -29,8 +29,10 @@ from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
+    MuFinderPalette,
     categorical_colour,
     current_palette,
+    is_theme_change_event,
     plot_series_colours,
     style_hint_text,
     style_plot_axes,
@@ -166,7 +168,31 @@ class GeometryProgressDialog(QDialog):
         layout.addWidget(buttons)
 
         self._progress: GeometryProgress | None = None
+        self._drawn_palette: MuFinderPalette | None = None
         self.set_progress(progress)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Re-apply palette-derived table foregrounds and plot styling on theme change."""
+
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._reapply_progress_theme()
+
+    def _reapply_progress_theme(self) -> None:
+        if not hasattr(self, "_progress"):
+            return
+        palette = current_palette()
+        latest = self._progress.latest if self._progress is not None else None
+        criteria = latest.criteria if latest is not None else ()
+        with QSignalBlocker(self._table):
+            for row, criterion in enumerate(criteria):
+                met_item = self._table.item(row, 3)
+                if met_item is not None:
+                    met_item.setForeground(
+                        QColor(palette.success if criterion.converged else palette.danger)
+                    )
+        if palette != self._drawn_palette:
+            self._draw(self._progress)
 
     @property
     def progress(self) -> GeometryProgress | None:
@@ -205,6 +231,8 @@ class GeometryProgressDialog(QDialog):
 
     def _draw(self, progress: GeometryProgress | None) -> None:
         palette = current_palette()
+        self._drawn_palette = palette
+        self._figure.set_facecolor(palette.bg_surface)
         self._figure.clear()
         iterations = progress.iterations if progress is not None else ()
         names: list[str] = []

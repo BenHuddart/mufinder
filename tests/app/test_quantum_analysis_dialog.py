@@ -31,7 +31,13 @@ from mufinder.app.quantum_analysis_dialog import (
     QuantumPhononAnalysisDialog,
 )
 from mufinder.app.screen_utils import clamped_size
-from mufinder.app.theme import SPACING, current_palette
+from mufinder.app.theme import (
+    SPACING,
+    THEME_DARK,
+    THEME_LIGHT,
+    apply_theme,
+    current_palette,
+)
 from mufinder.app.workflow_table_utils import selected_table_rows
 from mufinder.science.quantum_phonons import (
     correlation_matrix,
@@ -901,6 +907,37 @@ def test_a_run_whose_muon_block_cannot_be_built_still_opens_and_says_why(
     assert dialog.principal_zpe_text() == "Muon ZPE along the principal axes of its well: –"
     assert "complete orthonormal set" in dialog._principal_zpe_label.toolTip()
     dialog.close()
+
+
+def test_phonon_mode_muon_dominant_colors_follow_theme(qapp, tmp_path: Path) -> None:
+    previous_mode = current_palette().mode
+    dialog = None
+    try:
+        apply_theme(qapp, THEME_DARK)
+        qapp.processEvents()
+        dialog = _open_dialog(tmp_path)
+        qapp.processEvents()
+
+        dominant_rows = [
+            row_index for row_index, row in enumerate(dialog._phonon_mode_rows) if row.muon_dominant
+        ]
+        assert dominant_rows
+        selected_before = selected_table_rows(dialog._phonon_mode_table)
+
+        for mode in (THEME_LIGHT, THEME_DARK):
+            apply_theme(qapp, mode)
+            qapp.processEvents()
+            expected = QColor(current_palette().success).name()
+            for row_index in dominant_rows:
+                item = dialog._phonon_mode_table.item(row_index, 2)
+                assert item is not None
+                assert item.foreground().color().name() == expected
+            assert selected_table_rows(dialog._phonon_mode_table) == selected_before
+    finally:
+        if dialog is not None:
+            dialog.close()
+        apply_theme(qapp, previous_mode)
+        qapp.processEvents()
 
 
 def _incomplete_toy():

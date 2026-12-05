@@ -891,7 +891,16 @@ defined by two of these modules, and a pinned count may only fall.
        ``magnetic_structure_builder_stylesheet``) carry no colours that would
        go stale when the theme changes, and their coloured rules are sections
        of the application stylesheet. Painted widgets take their colours from
-       here (``texture_preview_colors`` for the magnetic texture preview). Every
+       here (``texture_preview_colors`` for the magnetic texture preview).
+       Long-lived item views and modeless dialogs that set explicit foreground
+       brushes (``status_brush``, ``muted_text_brush``,
+       ``current_palette().success`` / ``danger``) handle
+       ``is_theme_change_event`` in ``changeEvent`` to re-apply those brushes
+       across every table or tab without rebuilding rows or losing selection
+       and expansion state; ``RowTableWidget``, ``SourceTableWidget``,
+       ``SweepConvergenceWidget``, ``JobDashboard``,
+       ``RelaxationAnalysisWidget``, ``GeometryProgressDialog`` and
+       ``QuantumPhononAnalysisDialog`` follow this contract. Every
        plot but the UEP wizard's own, which the harness allow-lists, takes its
        series colours from ``plot_series_colours``: named roles
        for quantities and marker lines (energy, force, stress, threshold,

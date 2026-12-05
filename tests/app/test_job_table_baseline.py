@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
+from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, current_palette, status_brush
 from mufinder.app.workflow_table_utils import (
     CANCEL_ACTION_TEXT,
     REMOVE_SELECTED_TEXT,
@@ -113,6 +114,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "completed_row_dialog_read_only": (),
     "accessible_names": (),
     "blank_row_controls_named": (),
+    "status_colors_follow_theme": (),
 }
 
 
@@ -567,6 +569,46 @@ def test_a_blank_rows_controls_are_named_row_n_and_refresh_when_rows_leave(
     after = _row_control_names(scene.table, 0)
     require(len(after) == len(before), (before, after))
     assert all(label.endswith(f" row 1{suffix}") for label in after), after
+
+
+# ------------------------------------------------------------------- theme
+
+
+def _status_column(table) -> int:
+    for column in range(table.columnCount()):
+        header = table.horizontalHeaderItem(column)
+        if header is not None and header.text() == "Status":
+            return column
+    raise AssertionError("table has no Status column")
+
+
+@pytest.mark.parametrize("name", cases("status_colors_follow_theme"))
+def test_status_colors_follow_theme_changes(window, tmp_path, monkeypatch, name) -> None:
+    app = QApplication.instance()
+    assert app is not None
+    previous_mode = current_palette().mode
+    try:
+        apply_theme(app, THEME_DARK)
+        QApplication.processEvents()
+        scene = _open(window, tmp_path, monkeypatch, name, "failed", "running")
+        status_column = _status_column(scene.table)
+
+        for mode in (THEME_DARK, THEME_LIGHT, THEME_DARK):
+            apply_theme(app, mode)
+            QApplication.processEvents()
+            for row in range(scene.table.rowCount()):
+                item = scene.table.item(row, status_column)
+                assert item is not None, (name, mode, row)
+                word = item.text().split(" · ", 1)[0]
+                assert item.foreground().color().name() == status_brush(word).color().name(), (
+                    name,
+                    mode,
+                    row,
+                    item.text(),
+                )
+    finally:
+        apply_theme(app, previous_mode)
+        QApplication.processEvents()
 
 
 # ------------------------------------------------------------------- the registry

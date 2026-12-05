@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QGroupBox,
@@ -295,17 +295,6 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
 
     def source_row_values(self, row: HyperfineSourceRow) -> tuple[str, ...]:
         return (row.pinned_label or row.label, row.charge_state, row.source_job, row.status)
-
-    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
-        """Re-apply the palette-derived status colours on a theme change."""
-
-        super().changeEvent(event)
-        if event.type() in {
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
-            QEvent.Type.StyleChange,
-        }:
-            self._reapply_source_status_colors()
 
     def _selected_result_row(self) -> HyperfineResultRow | None:
         rows = selected_table_rows(self._results_table)

@@ -2261,3 +2261,16 @@ def test_navigator_rows_stay_readable_when_selected_or_hovered(palette) -> None:
     # A quiet label is drawn on the plain or hovered surface, never on the selected one.
     for fill in (colours.hover_fill, palette.bg_surface):
         assert contrast(colours.quiet_text, fill) >= 4.5, fill
+
+
+def test_is_theme_change_event_matches_palette_and_style_events() -> None:
+    from PySide6.QtCore import QEvent
+
+    for event_type in (
+        QEvent.Type.PaletteChange,
+        QEvent.Type.ApplicationPaletteChange,
+        QEvent.Type.StyleChange,
+    ):
+        assert theme_module.is_theme_change_event(QEvent(event_type)) is True
+    assert theme_module.is_theme_change_event(QEvent(QEvent.Type.Resize)) is False
+    assert theme_module.is_theme_change_event(None) is False

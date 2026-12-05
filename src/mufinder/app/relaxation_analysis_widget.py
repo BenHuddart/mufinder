@@ -16,7 +16,7 @@ from matplotlib.patches import Circle, PathPatch
 from matplotlib.textpath import TextPath
 from matplotlib.transforms import Affine2D
 import numpy as np
-from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -63,6 +63,7 @@ from mufinder.app.theme import (
     categorical_colour,
     cluster_color_map,
     current_palette,
+    is_theme_change_event,
     plot_series_colours,
     style_warning_text,
     status_brush,
@@ -116,6 +117,8 @@ from mufinder.science.wyckoff_analysis import (
 _WORKSPACE_SCHEMA_VERSION = 1
 #: Item data role holding a site row's relaxation job id (as a string).
 _JOB_ID_ROLE = Qt.ItemDataRole.UserRole + 1
+#: Item data role holding the status-brush key applied to a tree cell's foreground.
+_STATUS_COLOR_ROLE = Qt.ItemDataRole.UserRole + 2
 #: How long the clustering dialog waits after a control edit before regrouping,
 #: so a run of edits (k-means spin-box steps) regroups once.
 _CLUSTERING_EDIT_DELAY_MS = 250
@@ -1792,6 +1795,39 @@ class RelaxationAnalysisWidget(QWidget):
         style_hint_text(self._empty_label)
         self._build_layout()
 
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Re-apply palette-derived tree foreground brushes across all workspace tabs."""
+
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._reapply_analysis_tree_colors()
+
+    def _reapply_analysis_tree_colors(self) -> None:
+        """Refresh explicit status-brush foregrounds in every workspace tree without rebuilding."""
+
+        tabs = getattr(self, "_workspace_tabs", None)
+        if tabs is None:
+            return
+        for index in range(tabs.count()):
+            page = tabs.widget(index)
+            if page is None:
+                continue
+            tree = page.findChild(QTreeWidget)
+            if tree is None:
+                continue
+            with QSignalBlocker(tree):
+                stack = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+                while stack:
+                    item = stack.pop()
+                    if item is None:
+                        continue
+                    for column in range(item.columnCount()):
+                        status_key = item.data(column, _STATUS_COLOR_ROLE)
+                        if isinstance(status_key, str) and status_key:
+                            item.setForeground(column, status_brush(status_key))
+                    for child_index in range(item.childCount()):
+                        stack.append(item.child(child_index))
+
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -2402,8 +2438,10 @@ class RelaxationAnalysisWidget(QWidget):
                     and show_shifted
                     and column in (self._FX_COLUMN, self._FY_COLUMN, self._FZ_COLUMN)
                 ):
+                    row_item.setData(column, _STATUS_COLOR_ROLE, "submitting")
                     row_item.setForeground(column, status_brush("submitting"))
                 if column == self._CLUSTER_COLUMN and label:
+                    row_item.setData(column, _STATUS_COLOR_ROLE, "running")
                     row_item.setForeground(column, status_brush("running"))
             parent_item = cluster_item_for(int(label))
             if parent_item is None:
