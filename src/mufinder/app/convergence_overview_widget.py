@@ -18,9 +18,11 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.convergence_plot import (
+    ConvergencePlotAxes,
     ConvergencePlotData,
     clear_convergence_plot,
     draw_convergence_plot,
+    restyle_convergence_plot,
 )
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.theme import (
@@ -55,6 +57,7 @@ class _PinnedPlotWidget(QWidget):
         self._active_snapshot: Mapping[str, object] | None = None
         self._placeholder_message = ""
         self._drawn_fingerprint: str | None = None
+        self._plot_axes: ConvergencePlotAxes | None = None
 
         self._figure, self._canvas = create_plot_canvas(
             figsize=(5.0, 3.8), facecolor=current_palette().bg_surface_alt
@@ -81,7 +84,7 @@ class _PinnedPlotWidget(QWidget):
         )
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
-        """Redraw the active pinned plot or placeholder figure when the theme changes."""
+        """Restyle the active pinned plot or placeholder figure in place when the theme changes."""
 
         super().changeEvent(event)
         if not is_theme_change_event(event) or not hasattr(self, "_drawn_palette"):
@@ -89,15 +92,11 @@ class _PinnedPlotWidget(QWidget):
         palette = current_palette()
         if palette == self._drawn_palette:
             return
-        if self._active_snapshot is not None:
-            data = ConvergencePlotData.from_mapping(self._active_snapshot.get("plot_data"))
-            if data is not None:
-                fingerprint = self._snapshot_fingerprint(self._active_snapshot, palette)
-                self._draw_snapshot(
-                    self._active_snapshot, data, palette=palette, fingerprint=fingerprint
-                )
-                return
-            self.show_placeholder(self._placeholder_message)
+        if self._active_snapshot is not None and self._plot_axes is not None:
+            restyle_convergence_plot(self._figure, self._plot_axes, compact=True)
+            self._drawn_palette = palette
+            self._drawn_fingerprint = self._snapshot_fingerprint(self._active_snapshot, palette)
+            self._canvas.draw_idle()
             return
         self._figure.set_facecolor(palette.bg_surface_alt)
         self._drawn_palette = palette
@@ -107,6 +106,7 @@ class _PinnedPlotWidget(QWidget):
         palette = current_palette()
         self._placeholder_message = message
         self._active_snapshot = None
+        self._plot_axes = None
         self._drawn_fingerprint = None
         self._drawn_palette = palette
         self._placeholder.setText(message)
@@ -169,7 +169,7 @@ class _PinnedPlotWidget(QWidget):
         fingerprint: str | None,
     ) -> None:
         recommended, recommended_label = self._recommended_point(snapshot.get("default_value"))
-        draw_convergence_plot(
+        self._plot_axes = draw_convergence_plot(
             self._figure,
             data,
             kind=self._sweep_kind,

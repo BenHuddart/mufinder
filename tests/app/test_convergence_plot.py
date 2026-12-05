@@ -809,3 +809,94 @@ def test_redrawing_a_kpoint_plot_warns_nothing(qapp) -> None:
         # An overview card clears its plot for a placeholder.
         clear_convergence_plot(figure)
         assert figure.axes == []
+
+
+def test_restyle_convergence_plot_updates_full_plot_artists_in_place(restore_app_theme) -> None:
+    from matplotlib.colors import to_hex, to_rgba
+
+    from mufinder.app import theme as theme_module
+    from mufinder.app.convergence_plot import restyle_convergence_plot
+
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    data, analysis = _sweep()
+    figure, axes = _draw_analysis(data, analysis, compact=False)
+
+    axes.energy.set_xlim(350.0, 750.0)
+    axes.energy.set_ylim(-50.0, 200.0)
+    axes.force.set_ylim(-0.2, 0.4)
+    energy_ax_before = axes.energy
+    force_ax_before = axes.force
+    stress_ax_before = axes.stress
+    energy_legend_before = axes.energy_legend
+    force_legend_before = axes.force_legend
+
+    for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+        theme_module.apply_theme(qapp, mode)
+        restyle_convergence_plot(figure, axes, compact=False)
+
+        palette = theme_module.current_palette()
+        colors = theme_module.plot_series_colours()
+        band_style = theme_module.plot_threshold_band()
+
+        assert axes.energy is energy_ax_before
+        assert axes.force is force_ax_before
+        assert axes.stress is stress_ax_before
+        assert axes.energy_legend is energy_legend_before
+        assert axes.force_legend is force_legend_before
+        assert axes.energy.get_xlim() == pytest.approx((350.0, 750.0))
+        assert axes.energy.get_ylim() == pytest.approx((-50.0, 200.0))
+        assert axes.force.get_ylim() == pytest.approx((-0.2, 0.4))
+
+        assert to_hex(figure.get_facecolor()) == palette.bg_surface.lower()
+        assert to_hex(axes.energy.get_facecolor()) == palette.bg_surface_alt.lower()
+        assert to_hex(axes.force.get_facecolor()) == palette.bg_surface_alt.lower()
+        assert to_hex(axes.energy.title.get_color()) == palette.text_primary.lower()
+        assert to_hex(axes.force.title.get_color()) == palette.text_primary.lower()
+        assert to_hex(axes.force.yaxis.label.get_color()) == colors.force.lower()
+        assert axes.stress is not None
+        assert to_hex(axes.stress.yaxis.label.get_color()) == colors.stress.lower()
+        assert to_hex(axes.stress.spines["right"].get_edgecolor()) == colors.stress.lower()
+
+        assert to_hex(_line(axes.energy, "Energy").get_color()) == colors.energy.lower()
+        assert to_hex(_line(axes.energy, "Power-law fit").get_color()) == colors.fit.lower()
+        assert to_hex(_line(axes.force, "Max force").get_color()) == colors.force.lower()
+        assert to_hex(_line(axes.stress, "Max stress").get_color()) == colors.stress.lower()
+        energy_ring = next(
+            line
+            for line in axes.energy.get_lines()
+            if line.get_label().startswith("Energy converged")
+        )
+        assert to_hex(energy_ring.get_color()) == colors.converged.lower()
+        stress_ring = next(
+            line
+            for line in axes.stress.get_lines()
+            if line.get_label().startswith("Stress converged")
+        )
+        assert to_hex(stress_ring.get_color()) == colors.stress_converged.lower()
+        limit_labels = [text for text in axes.energy.texts if text.get_text() == "E∞"]
+        assert len(limit_labels) == 1
+        assert to_hex(limit_labels[0].get_color()) == colors.fit.lower()
+        for band in (*axes.energy.patches, *axes.force.patches):
+            assert band.get_facecolor() == pytest.approx(
+                to_rgba(band_style.edge, band_style.fill_alpha)
+            )
+            assert to_hex(band.get_edgecolor()) == band_style.edge.lower()
+
+        assert axes.energy_legend is not None and axes.force_legend is not None
+        for legend in (axes.energy_legend, axes.force_legend):
+            assert to_hex(legend.get_frame().get_facecolor()) == palette.bg_surface.lower()
+            assert to_hex(legend.get_frame().get_edgecolor()) == palette.border.lower()
+            assert all(
+                to_hex(text.get_color()) == palette.text_primary.lower()
+                for text in legend.get_texts()
+            )
+        # Legend line handle colours follow the restyled series.
+        energy_handle = next(
+            h
+            for h, t in zip(
+                axes.energy_legend.legend_handles, axes.energy_legend.get_texts(), strict=True
+            )
+            if t.get_text() == "Energy"
+        )
+        assert to_hex(energy_handle.get_color()) == colors.energy.lower()

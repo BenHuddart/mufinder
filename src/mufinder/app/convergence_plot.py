@@ -200,6 +200,24 @@ class ConvergencePlotData:
 
 
 @dataclass(frozen=True)
+class _ConvergencePlotArtists:
+    """Artists drawn by :func:`draw_convergence_plot` that follow theme changes."""
+
+    bands: tuple[Any, ...] = ()
+    energy_line: Any = None
+    fit_lines: tuple[Any, ...] = ()
+    limit_label: Any = None
+    converged_rings: tuple[Any, ...] = ()
+    stress_converged_rings: tuple[Any, ...] = ()
+    force_line: Any = None
+    stress_line: Any = None
+    recommended_lines: tuple[Any, ...] = ()
+    recommended_badge: Any = None
+    energy_handles: tuple[Any, ...] = ()
+    force_handles: tuple[Any, ...] = ()
+
+
+@dataclass(frozen=True)
 class ConvergencePlotAxes:
     """The axes :func:`draw_convergence_plot` created.
 
@@ -219,6 +237,7 @@ class ConvergencePlotAxes:
     energy_offsets: Mapping[float, float] = field(default_factory=dict)
     force_offsets: Mapping[float, float] = field(default_factory=dict)
     stress_offsets: Mapping[float, float] = field(default_factory=dict)
+    _artists: _ConvergencePlotArtists | None = field(default=None, repr=False, compare=False)
 
 
 def spacing_tick_label(spacing: float) -> str:
@@ -664,25 +683,31 @@ def draw_convergence_plot(
         threshold_text(data.energy_threshold, MEV_PER_EV) if energy_threshold is not None else ""
     )
     energy_handles: list[Any] = []
+    bands: list[Any] = []
+    fit_lines: list[Any] = []
+    limit_label: Any = None
+    converged_rings: list[Any] = []
+    stress_converged_rings: list[Any] = []
+    recommended_lines: list[Any] = []
+    recommended_badge: Any = None
     if energy_threshold is not None:
-        energy_handles.append(
-            _draw_band(
-                energy_ax,
-                energy_threshold,
-                f"Threshold \N{PLUS-MINUS SIGN}{energy_threshold_text} {energy_unit},\n"
-                "log scale beyond",
-            )
+        energy_band = _draw_band(
+            energy_ax,
+            energy_threshold,
+            f"Threshold \N{PLUS-MINUS SIGN}{energy_threshold_text} {energy_unit},\n"
+            "log scale beyond",
         )
-    energy_handles.append(
-        energy_ax.plot(
-            x_values,
-            _series(x_values, energy_offsets),
-            marker="o",
-            linestyle="-",
-            color=colors.energy,
-            label="Energy",
-        )[0]
-    )
+        bands.append(energy_band)
+        energy_handles.append(energy_band)
+    energy_line = energy_ax.plot(
+        x_values,
+        _series(x_values, energy_offsets),
+        marker="o",
+        linestyle="-",
+        color=colors.energy,
+        label="Energy",
+    )[0]
+    energy_handles.append(energy_line)
     fit_values: list[float] = []
     if energy_reference is not None and energy_result is not None:
         if energy_result.fitted_curve:
@@ -692,11 +717,11 @@ def draw_convergence_plot(
                 for point in energy_result.fitted_curve
             ]
             fit_values.extend(curve_y)
-            energy_handles.append(
-                energy_ax.plot(
-                    curve_x, curve_y, linestyle="--", color=colors.fit, label="Power-law fit"
-                )[0]
-            )
+            fit_line = energy_ax.plot(
+                curve_x, curve_y, linestyle="--", color=colors.fit, label="Power-law fit"
+            )[0]
+            fit_lines.append(fit_line)
+            energy_handles.append(fit_line)
         if energy_result.extrapolated_energy is not None:
             limit = (
                 offset_from_reference(
@@ -715,30 +740,31 @@ def draw_convergence_plot(
                     f"Fitted limit, {_gap_text(gap)} {energy_unit}\n"
                     f"below the fitted curve at {name(fit_end_x)}"
                 )
-            energy_handles.append(
-                energy_ax.axhline(
-                    limit,
-                    color=colors.fit,
-                    linestyle=":",
-                    linewidth=_LIMIT_LINE_WIDTH,
-                    zorder=_LIMIT_LINE_ZORDER,
-                    label=label,
-                )
+            limit_line = energy_ax.axhline(
+                limit,
+                color=colors.fit,
+                linestyle=":",
+                linewidth=_LIMIT_LINE_WIDTH,
+                zorder=_LIMIT_LINE_ZORDER,
+                label=label,
             )
+            fit_lines.append(limit_line)
+            energy_handles.append(limit_line)
             # Named on the plot, so the line reads apart from a gridline it may sit on;
             # placed at draw time where it covers no point, tick label or legend.
-            energy_ax.add_artist(
-                _FreeLineLabel(
-                    energy_ax,
-                    limit,
-                    "E\N{INFINITY}",
-                    fontsize=8 if compact else "small",
-                    color=colors.fit,
-                )
+            limit_label = _FreeLineLabel(
+                energy_ax,
+                limit,
+                "E\N{INFINITY}",
+                fontsize=8 if compact else "small",
+                color=colors.fit,
             )
-    energy_handles.extend(
-        _ring_converged(energy_ax, energy_result, energy_offsets, colors.converged, "Energy", name)
+            energy_ax.add_artist(limit_label)
+    energy_rings = _ring_converged(
+        energy_ax, energy_result, energy_offsets, colors.converged, "Energy", name
     )
+    converged_rings.extend(energy_rings)
+    energy_handles.extend(energy_rings)
     energy_ax.set_ylabel(
         f"\N{GREEK CAPITAL LETTER DELTA}E ({energy_unit})"
         if per_atom
@@ -806,20 +832,23 @@ def draw_convergence_plot(
                 f"Thresholds \N{PLUS-MINUS SIGN}{threshold_text(force_threshold)} eV/Ang,\n"
                 f"\N{PLUS-MINUS SIGN}{threshold_text(stress_threshold)} GPa, log scale beyond"
             )
-        force_handles.append(_draw_band(force_ax, force_threshold, band_label))
-    force_handles.append(
-        force_ax.plot(
-            x_values,
-            _series(x_values, force_offsets),
-            marker="o",
-            linestyle="-",
-            color=colors.force,
-            label="Max force",
-        )[0]
+        force_band = _draw_band(force_ax, force_threshold, band_label)
+        bands.append(force_band)
+        force_handles.append(force_band)
+    force_line = force_ax.plot(
+        x_values,
+        _series(x_values, force_offsets),
+        marker="o",
+        linestyle="-",
+        color=colors.force,
+        label="Max force",
+    )[0]
+    force_handles.append(force_line)
+    force_rings = _ring_converged(
+        force_ax, force_result, force_offsets, colors.converged, "Force", name
     )
-    force_handles.extend(
-        _ring_converged(force_ax, force_result, force_offsets, colors.converged, "Force", name)
-    )
+    converged_rings.extend(force_rings)
+    force_handles.extend(force_rings)
     force_ax.set_xlabel(
         "Cutoff energy (eV)" if kind == "cutoff" else "Number of k-points",
         labelpad=6 if compact else 8,
@@ -832,23 +861,23 @@ def draw_convergence_plot(
         force_ax.tick_params(axis="y", colors=colors.force, labelcolor=colors.force)
 
     stress_ax: Axes | None = None
+    stress_line: Any = None
     if data.stresses:
         stress_ax = force_ax.twinx()
-        force_handles.append(
-            stress_ax.plot(
-                x_values,
-                _series(x_values, stress_offsets),
-                marker="s",
-                linestyle="-",
-                color=colors.stress,
-                label="Max stress",
-            )[0]
+        stress_line = stress_ax.plot(
+            x_values,
+            _series(x_values, stress_offsets),
+            marker="s",
+            linestyle="-",
+            color=colors.stress,
+            label="Max stress",
+        )[0]
+        force_handles.append(stress_line)
+        stress_rings = _ring_converged(
+            stress_ax, stress_result, stress_offsets, colors.stress_converged, "Stress", name
         )
-        force_handles.extend(
-            _ring_converged(
-                stress_ax, stress_result, stress_offsets, colors.stress_converged, "Stress", name
-            )
-        )
+        stress_converged_rings.extend(stress_rings)
+        force_handles.extend(stress_rings)
         stress_ax.set_ylabel(
             "\N{GREEK CAPITAL LETTER DELTA} max stress\n(GPa)", fontsize=label_size
         )
@@ -897,12 +926,15 @@ def draw_convergence_plot(
             label=f"Recommended {name(recommended)}",
         )
         energy_handles.append(recommended_line)
-        force_ax.axvline(
-            recommended, color=colors.reference, linestyle="-", linewidth=1.5, zorder=1.5
+        recommended_lines.append(recommended_line)
+        recommended_lines.append(
+            force_ax.axvline(
+                recommended, color=colors.reference, linestyle="-", linewidth=1.5, zorder=1.5
+            )
         )
 
     if kind == "kpoint" and compact and recommended is not None and recommended_label:
-        energy_ax.annotate(
+        recommended_badge = energy_ax.annotate(
             recommended_label,
             xy=(recommended, 1.0),
             xycoords=energy_ax.get_xaxis_transform(),
@@ -954,7 +986,106 @@ def draw_convergence_plot(
         energy_offsets=energy_offsets,
         force_offsets=force_offsets,
         stress_offsets=stress_offsets,
+        _artists=_ConvergencePlotArtists(
+            bands=tuple(bands),
+            energy_line=energy_line,
+            fit_lines=tuple(fit_lines),
+            limit_label=limit_label,
+            converged_rings=tuple(converged_rings),
+            stress_converged_rings=tuple(stress_converged_rings),
+            force_line=force_line,
+            stress_line=stress_line,
+            recommended_lines=tuple(recommended_lines),
+            recommended_badge=recommended_badge,
+            energy_handles=tuple(energy_handles),
+            force_handles=tuple(force_handles),
+        ),
     )
+
+
+def _sync_legend_handles(legend: Legend | None, source_handles: Sequence[Any]) -> None:
+    """Update ``legend``'s handle artists from ``source_handles`` after in-place recolouring."""
+
+    if legend is None:
+        return
+    for source, handle in zip(source_handles, legend.legend_handles, strict=False):
+        if hasattr(source, "get_color") and hasattr(handle, "set_color"):
+            handle.set_color(source.get_color())
+            if hasattr(source, "get_markeredgecolor") and hasattr(handle, "set_markeredgecolor"):
+                handle.set_markeredgecolor(source.get_markeredgecolor())
+            if hasattr(source, "get_markerfacecolor") and hasattr(handle, "set_markerfacecolor"):
+                handle.set_markerfacecolor(source.get_markerfacecolor())
+        else:
+            if hasattr(source, "get_facecolor") and hasattr(handle, "set_facecolor"):
+                handle.set_facecolor(source.get_facecolor())
+            if hasattr(source, "get_edgecolor") and hasattr(handle, "set_edgecolor"):
+                handle.set_edgecolor(source.get_edgecolor())
+
+
+def restyle_convergence_plot(figure: Figure, axes: ConvergencePlotAxes, *, compact: bool) -> None:
+    """Recolour an existing convergence plot in place, preserving zoom and navigation history."""
+
+    palette = current_palette()
+    colors = plot_series_colours()
+    tick_size = 8 if compact else None
+    axes_face = palette.bg_surface if compact else palette.bg_surface_alt
+
+    figure.set_facecolor(palette.bg_surface_alt if compact else palette.bg_surface)
+    style_plot_axes(axes.energy, facecolor=axes_face, tick_labelsize=tick_size)
+    if axes.spacing is not None:
+        style_plot_axes(axes.spacing, facecolor=axes_face, tick_labelsize=tick_size)
+        axes.spacing.grid(False)
+    style_plot_axes(axes.force, facecolor=axes_face, tick_labelsize=tick_size)
+    if not compact:
+        axes.force.yaxis.label.set_color(colors.force)
+        axes.force.tick_params(axis="y", colors=colors.force, labelcolor=colors.force)
+    if axes.stress is not None:
+        axes.stress.yaxis.label.set_color(colors.stress)
+        axes.stress.tick_params(
+            axis="y", colors=colors.stress, labelcolor=colors.stress, labelsize=tick_size
+        )
+        for spine in axes.stress.spines.values():
+            spine.set_color(palette.border)
+        axes.stress.spines["right"].set_color(colors.stress)
+
+    artists = axes._artists
+    if artists is not None:
+        band_style = plot_threshold_band()
+        for band in artists.bands:
+            band.set_facecolor(to_rgba(band_style.edge, band_style.fill_alpha))
+            band.set_edgecolor(band_style.edge)
+            band.set_linewidth(band_style.edge_width)
+        if artists.energy_line is not None:
+            artists.energy_line.set_color(colors.energy)
+        for line in artists.fit_lines:
+            line.set_color(colors.fit)
+        if artists.limit_label is not None:
+            artists.limit_label.set_color(colors.fit)
+        for ring in artists.converged_rings:
+            ring.set_color(colors.converged)
+        for ring in artists.stress_converged_rings:
+            ring.set_color(colors.stress_converged)
+        if artists.force_line is not None:
+            artists.force_line.set_color(colors.force)
+        if artists.stress_line is not None:
+            artists.stress_line.set_color(colors.stress)
+        for line in artists.recommended_lines:
+            line.set_color(colors.reference)
+        if artists.recommended_badge is not None:
+            artists.recommended_badge.set_color(palette.text_primary)
+            patch = artists.recommended_badge.get_bbox_patch()
+            if patch is not None:
+                box = plot_badge_box()
+                patch.set_facecolor(box["fc"])
+                patch.set_edgecolor(box["ec"])
+                patch.set_alpha(box["alpha"])
+        if not compact:
+            _sync_legend_handles(axes.energy_legend, artists.energy_handles)
+            _sync_legend_handles(axes.force_legend, artists.force_handles)
+
+    if not compact:
+        style_plot_legend(axes.energy_legend, frame_alpha=0.95)
+        style_plot_legend(axes.force_legend, frame_alpha=0.95)
 
 
 class _BesidePanel(BboxBase):

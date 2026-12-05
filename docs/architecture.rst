@@ -930,9 +930,11 @@ defined by two of these modules, and a pinned count may only fall.
        out, and its navigation toolbar (``ClusterDendrogramToolbar``).
    * - ``mufinder.app.convergence_plot``
      - The convergence plot the examiner dialog and the pinned overview cards
-       both draw (``draw_convergence_plot``) from a sweep's saved ``plot_data``
-       (``ConvergencePlotData``), including the k-point count and spacing axes
-       (``spacing_axis_ticks``). Its panels plot each point's distance from the
+       both draw (``draw_convergence_plot``) and recolour in place on theme
+       switches (``restyle_convergence_plot``) from a sweep's saved
+       ``plot_data`` (``ConvergencePlotData``), including the k-point count and
+       spacing axes (``spacing_axis_ticks``). Its panels plot each point's
+       distance from the
        finest point as ``reference_offsets`` in ``mufinder.science.convergence_analysis``
        gives it, the numbers the criterion compares.
    * - ``mufinder.domain.routes``
