@@ -19,12 +19,17 @@ state fields.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Protocol
 
+from mufinder.castep_io.cell_parser import CellParseError, parse_cell_file
 from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.output_parser import CastepResult
+from mufinder.castep_io.param_parser import ParamParseError, parse_param_file
+from mufinder.castep_io.schema import canonical_keyword_name
+from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import (
@@ -42,6 +47,7 @@ from mufinder.workflow import StructureBridgeError, render_job
 from mufinder.workflow.types import JobSpec
 
 from mufinder.app.adapter_common import AdapterExpansion
+from mufinder.app.relaxation_adapter import suggested_grid_for_row
 from mufinder.app.relaxation_types import RelaxationRunState
 from mufinder.app.workflow_controllers.base import (
     WorkflowControllerContext,
@@ -53,6 +59,71 @@ from mufinder.app.workflow_controllers.labelled_rows import (
     LabelledRowView,
 )
 from mufinder.app.workflow_submission import effective_row_status
+from mufinder.app.workflow_table_utils import workflow_row_is_locked
+
+
+def _read_job_input_parameters(
+    job: Job,
+    output_directory: Callable[[Job], Path | None],
+    seed_name: Callable[[Job], str],
+    *,
+    drop_cell_blocks: Collection[str] = (),
+) -> dict[str, object] | None:
+    """Return the parameters read from ``job``'s rendered ``.param`` and ``.cell`` on disk.
+
+    Returns ``None`` when neither input file is present and readable, so callers
+    can fall back to the stored definition row.
+    """
+
+    output_dir = output_directory(job)
+    if output_dir is None:
+        return None
+    seed = seed_name(job)
+    param_path = output_dir / f"{seed}.param"
+    cell_path = output_dir / f"{seed}.cell"
+
+    values: dict[str, object] = {}
+    read_any = False
+
+    if param_path.is_file():
+        try:
+            parsed_param = parse_param_file(param_path, strict=False)
+        except (ParamParseError, OSError, ValueError):
+            parsed_param = None
+        if parsed_param is not None:
+            read_any = True
+            for item in parsed_param.observations:
+                if item.canonical_name and item.error is None:
+                    values[item.canonical_name] = item.value
+            for block in parsed_param.param_file.blocks:
+                values[canonical_keyword_name("param", block.name)] = block
+
+    if cell_path.is_file():
+        try:
+            parsed_cell = parse_cell_file(cell_path)
+        except (CellParseError, OSError, ValueError):
+            parsed_cell = None
+        if parsed_cell is not None:
+            read_any = True
+            cell = parsed_cell.cell_file
+            if cell.kpoint_mp_grid is not None:
+                values["kpoint_mp_grid"] = tuple(int(c) for c in cell.kpoint_mp_grid)
+            if cell.kpoint_mp_spacing is not None:
+                values["kpoint_mp_spacing"] = cell.kpoint_mp_spacing
+            values["symmetry_generate"] = bool(cell.symmetry_generate)
+            for scalar in cell.scalars:
+                values[canonical_keyword_name("cell", scalar.name)] = scalar.value
+            for block in cell.blocks:
+                canonical = canonical_keyword_name("cell", block.name)
+                if canonical not in drop_cell_blocks:
+                    values[canonical] = block
+            if cell.species_pot:
+                values["species_pot"] = BlockSection(
+                    "species_pot",
+                    tuple((item.species, item.potential) for item in cell.species_pot),
+                )
+
+    return values if read_any else None
 
 
 @dataclass(frozen=True)
@@ -183,6 +254,151 @@ class RelaxationController(LabelledRowController):
         change.
         """
 
+    def source_structure(self) -> Structure | None:
+        """Return the host structure this relaxation workflow runs against."""
+
+        document = self._context.document()
+        if document is None:
+            return None
+        return self._context.project_service.active_host_structure(document)
+
+    def folder_sharing_definitions(
+        self, definition: CalculationDefinition | None
+    ) -> list[CalculationDefinition] | None:
+        """Scope folder sharing to relaxation definitions on the same source structure.
+
+        A row run on a second host takes its own output folder instead of
+        overwriting the first host's files, while row removal
+        (:meth:`jobs_for_removed_rows`) still spans every host.
+        """
+
+        if definition is None or not definition.input_structure_ids:
+            return []
+        target = definition.input_structure_ids
+        return [
+            candidate for candidate in self.definitions() if candidate.input_structure_ids == target
+        ]
+
+    def _fallback_base_defaults(self, row: Any) -> dict[str, object]:
+        """Return workflow defaults layered beneath ``row`` when disk inputs are absent."""
+
+        del row
+        return {
+            "task": "GEOMETRYOPTIMIZATION",
+            "geom_max_iter": 300,
+            "continuation": "DEFAULT",
+            "write_cell_structure": True,
+        }
+
+    def _drop_recorded_cell_blocks(self, row: Any) -> tuple[str, ...]:
+        """Return workflow-injected ``.cell`` blocks to omit from recorded parameters."""
+
+        del row
+        return ()
+
+    def _fallback_recorded_row_parameters(
+        self,
+        document: ProjectDocument,
+        definition: CalculationDefinition,
+        row: Any,
+    ) -> dict[str, object]:
+        """Build effective parameters for ``row`` when its ``.cell``/``.param`` are absent."""
+
+        values = self._fallback_base_defaults(row)
+        row_values = dict(row.parameter_values)
+        project = document.project
+        if project.recommended_xc_functional and "xc_functional" not in row_values:
+            values["xc_functional"] = project.recommended_xc_functional
+        if "cut_off_energy" not in row_values and "basis_precision" not in row_values:
+            if project.recommended_cutoff_energy is not None:
+                values["cut_off_energy"] = ValueWithUnit(
+                    float(project.recommended_cutoff_energy), "eV"
+                )
+            else:
+                values["basis_precision"] = "FINE"
+        if (
+            "kpoint_mp_grid" not in row_values
+            and "kpoint_mp_spacing" not in row_values
+            and project.recommended_kpoint_grid is not None
+            and definition.input_structure_ids
+        ):
+            host = document.structures.get(definition.input_structure_ids[0])
+            if host is not None:
+                suggested = suggested_grid_for_row(
+                    host_lattice=host.lattice_vectors,
+                    row_matrix=row.supercell_matrix,
+                    reference_lattice=project.recommended_kpoint_lattice,
+                    reference_grid=project.recommended_kpoint_grid,
+                )
+                if suggested is not None:
+                    values["kpoint_mp_grid"] = suggested
+        for name, value in row_values.items():
+            if value is None:
+                values.pop(name, None)
+            else:
+                values[name] = value
+        if "cut_off_energy" in row_values:
+            values.pop("basis_precision", None)
+        elif "basis_precision" in row_values:
+            values.pop("cut_off_energy", None)
+        if "kpoint_mp_grid" in row_values:
+            values.pop("kpoint_mp_spacing", None)
+        elif "kpoint_mp_spacing" in row_values:
+            values.pop("kpoint_mp_grid", None)
+        return values
+
+    def _recorded_row_parameters(
+        self,
+        document: ProjectDocument,
+        definition: CalculationDefinition,
+        row: Any,
+        job: Job,
+    ) -> dict[str, object]:
+        """Return the recorded parameters a locked relaxation row actually ran with."""
+
+        if getattr(row, "imported", False):
+            return dict(row.parameter_values)
+        from_disk = _read_job_input_parameters(
+            job,
+            self._context.job_output_directory,
+            self._context.job_seed_name,
+            drop_cell_blocks=self._drop_recorded_cell_blocks(row),
+        )
+        if from_disk is not None:
+            return from_disk
+        return self._fallback_recorded_row_parameters(document, definition, row)
+
+    def _preserve_active_rows_for_configure(self, host: Structure, config: Any) -> Any:
+        """Keep the stored definition row for any row with an ``ACTIVE`` job on ``host``.
+
+        Rebuilding a definition to submit a sibling row must not overwrite an
+        in-flight row's stored configuration with a diverged draft from the
+        form, or ``sync_equivalent_mappings`` would see a signature mismatch
+        and drop the active job binding.
+        """
+
+        previous = self.active_definition()
+        if previous is None or previous.input_structure_ids != [host.id]:
+            return config
+        self._sync_definition_for_read(previous)
+        previous_config = self.deserialize_config(previous.parameters.get("configuration", {}))
+        if previous_config is None:
+            return config
+        active_rows_by_key = {
+            self.config_row_key(row): row
+            for row in previous_config.rows
+            if (job := self._job_for_row(previous, row)) is not None
+            and job.status == JobStatus.ACTIVE
+        }
+        if not active_rows_by_key:
+            return config
+        preserved_rows = tuple(
+            active_rows_by_key.get(self.config_row_key(row), row) for row in config.rows
+        )
+        if preserved_rows == config.rows:
+            return config
+        return replace(config, rows=preserved_rows)
+
     # --- configuration and form state ---
 
     def _expand_jobs(
@@ -203,20 +419,23 @@ class RelaxationController(LabelledRowController):
         return self._expand_for_host(document, host, config)
 
     def configure(self, config: Any) -> None:
-        """Validate ``config`` against the active host and store it as the active definition.
+        """Validate ``config`` against the workflow's source structure and store it as active.
 
         A ``config`` the active definition already stores for the same host
-        registers nothing (:meth:`store_configuration`).
+        registers nothing (:meth:`store_configuration`). Any row whose stored
+        job on ``host`` is ``ACTIVE`` keeps its stored definition row so
+        diverged draft edits never drop its binding across a rebuild.
         """
 
         document = self._context.document()
         if document is None:
             self._context.show_info("No project", "Create or open a project first.")
             return
-        host = self._context.project_service.active_host_structure(document)
+        host = self.source_structure()
         if host is None:
             self._context.show_warning("No host structure", self.no_host_message)
             return
+        config = self._preserve_active_rows_for_configure(host, config)
         try:
             expansion = self._expand_for_host(document, host, config)
         except (ValueError, StructureBridgeError) as exc:
@@ -351,6 +570,7 @@ class RelaxationController(LabelledRowController):
                 lattice_b = result.data.get("lattice_b")
                 lattice_c = result.data.get("lattice_c")
 
+            locked = workflow_row_is_locked(status_value)
             base_state = RelaxationRunState(
                 status=status_value,
                 total_energy=self._context.total_energy_for_job(job.id),
@@ -362,6 +582,13 @@ class RelaxationController(LabelledRowController):
                 job_label=job.label,
                 geom_converged=(run.convergence_achieved if run is not None else None),
                 error_message=job.error_message,
+                ran_supercell_matrix=row.supercell_matrix if locked else None,
+                ran_parameters=(
+                    self._recorded_row_parameters(document, definition, row, job)
+                    if locked
+                    else None
+                ),
+                ran_added_advanced=tuple(row.added_advanced) if locked else (),
             )
             states[state_key] = self._enrich_row_state(base_state, document, row, result)
 

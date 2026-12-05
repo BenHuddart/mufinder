@@ -188,19 +188,26 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
                 target_check.blockSignals(previous)
         self._emit_state()
 
-    def config_for_rows(self, rows: Sequence[RowEntry]) -> PristineRelaxationConfig:
-        return PristineRelaxationConfig(
-            name_prefix=self._name_prefix_text(),
-            rows=tuple(
+    def build_config_for_rows(
+        self, rows: Sequence[RowEntry], *, use_recorded: bool
+    ) -> PristineRelaxationConfig:
+        config_rows: list[PristineRelaxationRow] = []
+        for entry in rows:
+            matrix, added_advanced, _runtime = self._row_config_fields(
+                entry, use_recorded=use_recorded
+            )
+            config_rows.append(
                 PristineRelaxationRow(
                     label=entry.label,
                     fix_all_cell=self._fix_all_cell_at_row(entry.row, table=entry.table),
-                    supercell_matrix=self._supercells.matrices.get(entry.row_id),
+                    supercell_matrix=matrix,
                     parameter_values=dict(self._row_parameter_values.get(entry.row_id, {})),
-                    added_advanced=tuple(sorted(self._row_added_advanced.get(entry.row_id, set()))),
+                    added_advanced=tuple(sorted(added_advanced)),
                 )
-                for entry in rows
-            ),
+            )
+        return PristineRelaxationConfig(
+            name_prefix=self._name_prefix_text(),
+            rows=tuple(config_rows),
         )
 
     def collect_state(self) -> dict[str, Any]:

@@ -31,7 +31,11 @@ from mufinder.services.definition_mappings import (
     sync_equivalent_mappings,
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
-from mufinder.services.project_document import ProjectDocument
+from mufinder.services.project_document import (
+    ProjectDocument,
+    active_definition as resolve_active_definition,
+    pristine_host_structure,
+)
 from mufinder.services.source_candidates import (
     CompletedPristineJob,
     completed_pristine_relaxation_jobs,
@@ -120,12 +124,32 @@ class PristineRelaxationController(RelaxationController):
     # --- configuration and completed jobs ---
 
     def source_structure(self) -> Structure | None:
-        """Return the active host structure pristine-relaxation rows are built on."""
+        """Return the unrelaxed host structure pristine-relaxation rows are built on.
+
+        When a pristine-relaxed structure has been promoted to the active host,
+        resolves back to its unrelaxed parent via :func:`pristine_host_structure`
+        so Pristine Relaxation stays anchored to the host its jobs relax.
+        """
+
+        return pristine_host_structure(self._context.document())
+
+    def active_definition(self) -> CalculationDefinition | None:
+        """Return the active pristine-relaxation definition scoped to :meth:`source_structure`."""
 
         document = self._context.document()
         if document is None:
             return None
-        return self._context.project_service.active_host_structure(document)
+        source = self.source_structure()
+        return resolve_active_definition(
+            document,
+            self.stage,
+            calc_type=self.definition_calc_type,
+            active_key=self.active_key,
+            input_structure_id=source.id if source is not None else None,
+        )
+
+    def _fallback_base_defaults(self, row: PristineRelaxationRow) -> dict[str, object]:
+        return {**super()._fallback_base_defaults(row), "symmetry_generate": True}
 
     def _expand_for_host(
         self,
@@ -303,7 +327,18 @@ class PristineRelaxationController(RelaxationController):
             "lattice_c": lattice_c,
         }
 
-        definition = self.active_definition()
+        job_id_text = str(job.id)
+        definition = next(
+            (
+                candidate
+                for candidate in self.definitions()
+                if isinstance(mapping := candidate.parameters.get(self.mapping_name), dict)
+                and job_id_text in {str(value) for value in mapping.values()}
+            ),
+            None,
+        )
+        if definition is None:
+            definition = self.active_definition()
         parent_structure_id = (
             definition.input_structure_ids[0]
             if definition is not None and definition.input_structure_ids

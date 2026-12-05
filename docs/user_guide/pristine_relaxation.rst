@@ -105,9 +105,18 @@ for their values on narrower windows; drag the edge of the ``Label`` or
    length alone.
 ``Parameters``
    ``Configure…``, which opens the shared CASTEP parameter dialog for the
-   row.
+   row. Once a row is queued, running or completed, its button reads
+   ``Configured…`` and opens ``Inspect relaxation parameters`` read-only with
+   the parameters that job actually ran with, even if project defaults or the
+   host lattice change later.
 
 ``Generate comparison table…`` sits beside ``Add job`` under the table.
+
+Promoting a completed pristine-relaxed structure to the active host keeps
+``Pristine Relaxation`` anchored to its unrelaxed parent host, so completed
+rows, their supercells and their lattice changes stay intact. Switching to a
+different imported host tracks that host's own pristine-relaxation definitions
+and writes same-labelled rows into separate output folders.
 
 Generated jobs take the project default XC functional, cutoff energy and
 k-point grid. While the project has no default cutoff, rows without their own

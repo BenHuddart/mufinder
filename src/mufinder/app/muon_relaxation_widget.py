@@ -455,23 +455,28 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             return
         self.analysis_workspace_requested.emit(keys)
 
-    def config_for_rows(self, rows: Sequence[RowEntry]) -> MuonRelaxationConfig:
-        return MuonRelaxationConfig(
-            rows=tuple(
+    def build_config_for_rows(
+        self, rows: Sequence[RowEntry], *, use_recorded: bool
+    ) -> MuonRelaxationConfig:
+        config_rows: list[MuonRelaxationRow] = []
+        for entry in rows:
+            matrix, added_advanced, _runtime = self._row_config_fields(
+                entry, use_recorded=use_recorded
+            )
+            config_rows.append(
                 MuonRelaxationRow(
                     site_id=self._row_site_ids[entry.row_id],
                     label=entry.label,
                     initial_fractional_position=self._row_positions[entry.row_id],
                     charge_state=self._charge_state_at_row(entry.row, table=entry.table),
-                    supercell_matrix=self._supercells.matrices.get(entry.row_id),
+                    supercell_matrix=matrix,
                     parameter_values=dict(self._row_parameter_values.get(entry.row_id, {})),
-                    added_advanced=tuple(sorted(self._row_added_advanced.get(entry.row_id, set()))),
+                    added_advanced=tuple(sorted(added_advanced)),
                     imported=entry.row_id in self._row_imported,
                     import_batch_id=self._row_import_batch_ids.get(entry.row_id),
                 )
-                for entry in rows
             )
-        )
+        return MuonRelaxationConfig(rows=tuple(config_rows))
 
     def collect_state(self) -> dict[str, Any]:
         rows: list[dict[str, object]] = []

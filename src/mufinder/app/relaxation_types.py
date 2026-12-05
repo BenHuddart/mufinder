@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TypeAlias
 from uuid import UUID
@@ -88,3 +89,12 @@ class RelaxationRunState:
     job_label: str | None = None
     geom_converged: bool | None = None
     error_message: str | None = None
+    #: Recorded settings from the run (rendered ``.cell``/``.param`` on disk,
+    #: falling back to the definition row with defaults) when the row is locked
+    #: (queued, running or completed), so read-only inspection shows what the
+    #: job actually ran with even after project defaults change or draft edits
+    #: diverge. ``ran_parameters`` of ``None`` means no recorded settings were
+    #: supplied and the widget shows the row's draft.
+    ran_supercell_matrix: SupercellMatrix | None = None
+    ran_parameters: Mapping[str, object] | None = None
+    ran_added_advanced: tuple[str, ...] = ()

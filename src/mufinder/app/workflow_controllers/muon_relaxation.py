@@ -325,6 +325,17 @@ class MuonRelaxationController(RelaxationController):
     def _after_rows_changed(self) -> None:
         self._deps.refresh_relaxation_analysis()
 
+    def _fallback_base_defaults(self, row: MuonRelaxationRow) -> dict[str, object]:
+        defaults = super()._fallback_base_defaults(row)
+        if row.charge_state == MUONIUM_CHARGE_STATE:
+            defaults["spin_polarized"] = True
+        return defaults
+
+    def _drop_recorded_cell_blocks(self, row: MuonRelaxationRow) -> tuple[str, ...]:
+        if "species_mass" in row.parameter_values or "species_mass" in row.added_advanced:
+            return ()
+        return ("species_mass",)
+
     def job_for_label(
         self,
         definition: CalculationDefinition | None,

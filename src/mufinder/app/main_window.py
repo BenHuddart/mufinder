@@ -3194,13 +3194,13 @@ class MainWindow(QMainWindow):
     def _refresh_after_active_host_change(self) -> None:
         self._refresh_host_structure_view()
         self._refresh_sweep_simulation_cells()
+        for view in (self._pristine_relaxation_view, self._muon_relaxation_view):
+            self._refresh_workflow_defaults(view)
+        self._pristine_relaxation_controller.refresh_view()
         self._refresh_muon_generation_table()
         self._refresh_muon_relaxation_rows()
-        # Drop the summary's pins that are keyed to the old host.
-        self._refresh_muon_sites_summary()
-        self._persist_document_ui_state(
-            failure_message="Active host changed, but autosave failed.",
-        )
+        self._refresh_muon_sites_summary()  # drops pins keyed to the old host
+        self._persist_document_ui_state(failure_message="Active host changed, but autosave failed.")
 
     def _handle_host_mismatch(
         self,

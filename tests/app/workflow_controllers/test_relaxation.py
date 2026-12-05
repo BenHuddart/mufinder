@@ -745,3 +745,362 @@ def test_active_row_key_for_job_resolves_muon_charge_qualified_key(tmp_path: Pat
     controller = _make_controller("muon", document=document, service=service)
     assert controller.active_row_key_for_job(job) == "muonium:Site 1"
     assert controller.active_row_key_for_job(other) is None
+
+
+# --------------------------------------------------------------------------- #
+# Issue #190: ran_parameters, active-row configure preservation, folder isolation
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("kind", ["pristine", "muon"])
+def test_build_states_populates_ran_parameters_from_disk_and_fallback(
+    tmp_path: Path, kind: str
+) -> None:
+    from mufinder.castep_io.types import ValueWithUnit
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    document.project.recommended_cutoff_energy = 420.0
+    document.project.recommended_xc_functional = "PBE"
+    output_root = (
+        document.project_root
+        / "files"
+        / ("pristine_relaxation" if kind == "pristine" else "muon_relaxation")
+    )
+
+    if kind == "pristine":
+        row = PristineRelaxationRow(
+            label="row1",
+            supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+            parameter_values={"geom_max_iter": 120},
+            added_advanced=("max_scf_cycles",),
+        )
+        definition = service.register_pristine_relaxation_definition(
+            document,
+            input_structure_id=host.id,
+            parameters=serialize_pristine_relaxation_config(
+                PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+            ),
+            output_directory=output_root,
+        )
+        key = "row1"
+        job = service.add_job(
+            document,
+            label="pristine_relax_row1",
+            workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+            calc_type="castep_pristine_relaxation",
+        )
+        form_state = {
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "row1",
+                    "fix_all_cell": False,
+                    "supercell_matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+                    "params": {"geom_max_iter": 120},
+                    "added_advanced": ["max_scf_cycles"],
+                }
+            ],
+        }
+    else:
+        row = MuonRelaxationRow(
+            site_id=uuid4(),
+            label="Site 1",
+            initial_fractional_position=(0.25, 0.25, 0.25),
+            charge_state="muonium",
+            supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+            parameter_values={"geom_max_iter": 120},
+            added_advanced=("max_scf_cycles",),
+        )
+        definition = service.register_muon_relaxation_definition(
+            document,
+            input_structure_id=host.id,
+            parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row,))),
+            output_directory=output_root,
+        )
+        key = muon_relaxation_row_key(row)
+        job = service.add_job(
+            document,
+            label="Site 1",
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type="castep_muonium_relaxation",
+        )
+        form_state = {
+            "rows": [
+                {
+                    "site_id": str(row.site_id),
+                    "label": "Site 1",
+                    "initial_fractional_position": [0.25, 0.25, 0.25],
+                    "charge_state": "muonium",
+                    "supercell_matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+                    "parameter_values": {"geom_max_iter": 120},
+                    "added_advanced": ["max_scf_cycles"],
+                }
+            ]
+        }
+
+    definition.parameters["job_ids_by_label"] = {key: str(job.id)}
+    set_job_state(job, "completed")
+    job_dir = tmp_path / "job_files"
+    job_dir.mkdir()
+    seed = "run_seed"
+    (job_dir / f"{seed}.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\n"
+        "CUT_OFF_ENERGY : 420 eV\n"
+        "XC_FUNCTIONAL : PBE\n"
+        "GEOM_MAX_ITER : 120\n"
+        "MAX_SCF_CYCLES : 75\n",
+        encoding="utf-8",
+    )
+    (job_dir / f"{seed}.cell").write_text(
+        "%BLOCK LATTICE_CART\nang\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n"
+        "%BLOCK POSITIONS_FRAC\nSi 0 0 0\n%ENDBLOCK POSITIONS_FRAC\n"
+        "KPOINT_MP_GRID : 2 2 2\n",
+        encoding="utf-8",
+    )
+
+    view = FakeRelaxationView(form_state=form_state)
+    controller = _make_controller(
+        kind,
+        document=document,
+        service=service,
+        view=view,
+        job_output_directory=lambda _job: job_dir,
+        job_seed_name=lambda _job: seed,
+    )
+
+    # Change project defaults after completion: disk inputs must still win.
+    document.project.recommended_cutoff_energy = 700.0
+    document.project.recommended_xc_functional = "PBESOL"
+    states = controller.build_states()
+    state = states[key]
+    assert state.status == "completed"
+    assert state.ran_supercell_matrix == ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+    assert state.ran_added_advanced == ("max_scf_cycles",)
+    assert state.ran_parameters is not None
+    assert state.ran_parameters["cut_off_energy"] == ValueWithUnit(420.0, "eV")
+    assert state.ran_parameters["xc_functional"] == "PBE"
+    assert state.ran_parameters["geom_max_iter"] == 120
+    assert state.ran_parameters["max_scf_cycles"] == 75
+    assert state.ran_parameters["kpoint_mp_grid"] == (2, 2, 2)
+
+    # Without disk files, build_states falls back to the definition row + project defaults.
+    (job_dir / f"{seed}.param").unlink()
+    (job_dir / f"{seed}.cell").unlink()
+    fallback_state = controller.build_states()[key]
+    assert fallback_state.ran_parameters is not None
+    assert fallback_state.ran_parameters["geom_max_iter"] == 120
+    assert fallback_state.ran_parameters["cut_off_energy"] == ValueWithUnit(700.0, "eV")
+    assert fallback_state.ran_parameters["xc_functional"] == "PBESOL"
+    assert "kpoint_mp_grid" not in fallback_state.ran_parameters
+    assert "kpoint_mp_spacing" not in fallback_state.ran_parameters
+
+
+@pytest.mark.parametrize("kind", ["pristine", "muon"])
+def test_configure_preserves_active_row_binding_when_draft_diverged(
+    tmp_path: Path, kind: str
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    output_root = (
+        document.project_root
+        / "files"
+        / ("pristine_relaxation" if kind == "pristine" else "muon_relaxation")
+    )
+
+    if kind == "pristine":
+        row1 = PristineRelaxationRow(label="row1", parameter_values={"geom_max_iter": 100})
+        row2 = PristineRelaxationRow(label="row2", parameter_values={})
+        definition = service.register_pristine_relaxation_definition(
+            document,
+            input_structure_id=host.id,
+            parameters=serialize_pristine_relaxation_config(
+                PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row1,))
+            ),
+            output_directory=output_root,
+        )
+        job1 = service.add_job(
+            document,
+            label="pristine_relax_row1",
+            workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+            calc_type="castep_pristine_relaxation",
+        )
+        key1 = "row1"
+        diverged_config = PristineRelaxationConfig(
+            name_prefix="pristine_relax",
+            rows=(
+                PristineRelaxationRow(label="row1", parameter_values={"geom_max_iter": 999}),
+                row2,
+            ),
+        )
+    else:
+        site1 = uuid4()
+        row1 = MuonRelaxationRow(
+            site_id=site1,
+            label="Site 1",
+            initial_fractional_position=(0.25, 0.25, 0.25),
+            charge_state="positive_muon",
+            parameter_values={"geom_max_iter": 100},
+        )
+        row2 = MuonRelaxationRow(
+            site_id=uuid4(),
+            label="Site 2",
+            initial_fractional_position=(0.5, 0.5, 0.5),
+            charge_state="positive_muon",
+            parameter_values={},
+        )
+        definition = service.register_muon_relaxation_definition(
+            document,
+            input_structure_id=host.id,
+            parameters=serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(row1,))),
+            output_directory=output_root,
+        )
+        job1 = service.add_job(
+            document,
+            label="Site 1",
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type="castep_positivemuon_relaxation",
+        )
+        key1 = muon_relaxation_row_key(row1)
+        diverged_config = MuonRelaxationConfig(
+            rows=(
+                MuonRelaxationRow(
+                    site_id=site1,
+                    label="Site 1",
+                    initial_fractional_position=(0.25, 0.25, 0.25),
+                    charge_state="positive_muon",
+                    parameter_values={"geom_max_iter": 999},
+                ),
+                row2,
+            )
+        )
+
+    definition.parameters["job_ids_by_label"] = {key1: str(job1.id)}
+    if kind == "muon":
+        definition.parameters["job_seed_names_by_label"] = {key1: "positivemuon_Site_1"}
+    set_job_state(job1, "running")
+    controller = _make_controller(kind, document=document, service=service)
+
+    controller.configure(diverged_config)
+
+    active_def = controller.active_definition()
+    assert active_def is not None
+    assert active_def.parameters["job_ids_by_label"].get(key1) == str(job1.id)
+    assert controller.jobs_for_keys([key1]) == [job1]
+    stored_config = controller.deserialize_config(active_def.parameters["configuration"])
+    assert stored_config is not None
+    stored_row1 = next(r for r in stored_config.rows if controller.config_row_key(r) == key1)
+    assert stored_row1.parameter_values == {"geom_max_iter": 100}
+    if kind == "muon":
+        assert active_def.parameters["job_seed_names_by_label"].get(key1) == "positivemuon_Site_1"
+
+
+@pytest.mark.parametrize("kind", ["pristine", "muon"])
+def test_folder_sharing_isolates_same_label_across_two_hosts(tmp_path: Path, kind: str) -> None:
+    from mufinder.services.job_paths import job_output_directory
+    from tests.support.structures import host_structure
+
+    service = ProjectService()
+    document, host_a = muon_host_document(service, tmp_path)
+    host_b = host_structure(label="Host B")
+    service.add_structure(document, host_b)
+    output_root = (
+        document.project_root
+        / "files"
+        / ("pristine_relaxation" if kind == "pristine" else "muon_relaxation")
+    )
+
+    controller = _make_controller(
+        kind,
+        document=document,
+        service=service,
+        definition_output_directory=lambda _d: output_root,
+        job_output_directory=lambda job: job_output_directory(
+            document, job, quantum_seed_name=lambda _j: ""
+        ),
+    )
+
+    # Configure and materialize on Host A.
+    document.project.host_structure_id = host_a.id
+    if kind == "pristine":
+        config_a = _pristine_config("relax_1")
+        key = "relax_1"
+    else:
+        config_a = _muon_config("Site 1")
+        key = muon_relaxation_row_key(config_a.rows[0])
+    controller.configure(config_a)
+    job_a = controller.materialize([key])[0]
+    dir_a = controller._context.job_output_directory(job_a)
+    assert dir_a is not None
+    marker = dir_a / "host_a_marker.txt"
+    marker.write_text("from host A", encoding="utf-8")
+
+    # Switch to Host B and submit a same-labelled row: must get a distinct _2 folder.
+    document.project.host_structure_id = host_b.id
+    config_b = _pristine_config("relax_1") if kind == "pristine" else _muon_config("Site 1")
+    controller.configure(config_b)
+    job_b = controller.materialize([key])[0]
+    dir_b = controller._context.job_output_directory(job_b)
+    assert dir_b is not None
+    assert dir_b != dir_a
+    assert dir_b.name.endswith("_2")
+    assert marker.read_text(encoding="utf-8") == "from host A"
+
+
+def test_muon_build_states_omits_injected_species_mass_and_keeps_imported_unknowns(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.job_paths import job_output_directory
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    output_root = document.project_root / "files" / "muon_relaxation"
+    native_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="Site 1",
+        initial_fractional_position=(0.25, 0.25, 0.25),
+        charge_state="positive_muon",
+        parameter_values={},
+    )
+    imported_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="Imported 1",
+        initial_fractional_position=(0.5, 0.5, 0.5),
+        charge_state="positive_muon",
+        parameter_values={"custom_third_party_key": "keep_me", "geom_max_iter": 77},
+        imported=True,
+    )
+    controller = _make_controller(
+        "muon",
+        document=document,
+        service=service,
+        definition_output_directory=lambda _d: output_root,
+        job_output_directory=lambda job: job_output_directory(
+            document, job, quantum_seed_name=lambda _j: ""
+        ),
+    )
+    controller.configure(MuonRelaxationConfig(rows=(native_row, imported_row)))
+    native_key = muon_relaxation_row_key(native_row)
+    imported_key = muon_relaxation_row_key(imported_row)
+    native_job = controller.materialize([native_key])[0]
+    set_job_state(native_job, "completed")
+
+    imported_job = service.add_job(
+        document,
+        label="Imported 1",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_positivemuon_relaxation",
+    )
+    imported_job.tags = [IMPORTED_JOB_TAG]
+    set_job_state(imported_job, "completed")
+    definition = controller.active_definition()
+    assert definition is not None
+    definition.parameters["job_ids_by_label"][imported_key] = str(imported_job.id)
+
+    states = controller.build_states()
+    assert states[native_key].ran_parameters is not None
+    assert "species_mass" not in states[native_key].ran_parameters
+    assert states[imported_key].ran_parameters == {
+        "custom_third_party_key": "keep_me",
+        "geom_max_iter": 77,
+    }

@@ -749,18 +749,15 @@ def test_workflows_selecting_asset_includes_row_forms_and_respects_source_struct
         document, asset_structure_id=relaxed_asset.id
     ) == [WorkflowStage.UEP]
 
-    # Promoting the relaxed structure switches Pristine Relaxation, UEP and Muon Relaxations to it.
+    # Promoting the relaxed structure keeps Pristine Relaxation anchored to the unrelaxed host,
+    # while UEP and Muon Relaxations follow the promoted host.
     document.project.host_structure_id = relaxed.id
-    assert (
-        supercell_assets.workflows_selecting_supercell_asset(
-            document, asset_structure_id=host_asset.id
-        )
-        == []
-    )
+    assert supercell_assets.workflows_selecting_supercell_asset(
+        document, asset_structure_id=host_asset.id
+    ) == [WorkflowStage.PRISTINE_RELAXATION]
     assert supercell_assets.workflows_selecting_supercell_asset(
         document, asset_structure_id=relaxed_asset.id
     ) == [
-        WorkflowStage.PRISTINE_RELAXATION,
         WorkflowStage.UEP,
         WorkflowStage.MUON_RELAXATION,
     ]
