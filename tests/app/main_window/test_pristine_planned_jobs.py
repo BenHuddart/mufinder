@@ -464,3 +464,118 @@ def test_the_record_written_on_acceptance_describes_the_rows_as_they_are_then(
 
     (record,) = [r for r in window._document.provenance if r.action.startswith("configure")]
     assert record.description == "Configured pristine relaxation with 1 job row"
+
+
+def test_switching_host_away_and_back_preserves_completed_pristine_row_with_adopted_default(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Host A completed at explicit 500 eV -> adopt 500 eV -> switch to Host B -> switch back."""
+
+    import mufinder.app.main_window as main_window_module
+    from mufinder.castep_io.types import ValueWithUnit
+    from tests.support.jobs import set_job_state
+    from tests.support.structures import host_structure
+
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    document = window._document
+    assert document is not None
+    host_a_id = document.project.host_structure_id
+    assert host_a_id is not None
+
+    host_b = host_structure(label="Host B")
+    window._project_service.add_structure(document, host_b)
+    view = window._pristine_relaxation_view
+    view.set_form_state(
+        {
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "relax_1",
+                    "fix_all_cell": False,
+                    "params": {"cut_off_energy": ValueWithUnit(500.0, "eV")},
+                }
+            ],
+        }
+    )
+    fake_local_submission(window, monkeypatch)
+    view._run_local_button.click()
+    (job_a,) = window._pristine_relaxation_controller.jobs_for_keys(["relax_1"])
+    set_job_state(job_a, "completed")
+    window._pristine_relaxation_controller.refresh_view()
+    assert view._row_status(0) == "completed"
+
+    # Adopt 500 eV as the new project default, then switch Host A -> Host B -> Host A.
+    document.project.recommended_cutoff_energy = 500.0
+    window._refresh_project_defaults_views()
+    assert view._row_status(0) == "completed"
+
+    monkeypatch.setattr(main_window_module, "confirm_host_switch", lambda *_a, **_kw: True)
+    window._on_active_host_change_requested(str(host_b.id))
+    assert view._table.rowCount() == 0
+
+    window._on_active_host_change_requested(str(host_a_id))
+    assert view._row_status(0) == "completed"
+    collected = view.collect_state()["rows"][0]["params"]
+    assert collected["cut_off_energy"] == ValueWithUnit(500.0, "eV")
+
+
+def test_switching_hosts_isolates_pristine_relaxation_drafts_and_restores_from_definition(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Host B edits do not mutate Host A's completed row, and Host A restores after reopen."""
+
+    import mufinder.app.main_window as main_window_module
+    from tests.support.jobs import set_job_state
+    from tests.support.structures import host_structure
+
+    window = main_window
+    open_project_with_host(window, tmp_path)
+    document = window._document
+    assert document is not None
+    host_a_id = document.project.host_structure_id
+    assert host_a_id is not None
+
+    host_b = host_structure(label="Host B")
+    window._project_service.add_structure(document, host_b)
+    view = window._pristine_relaxation_view
+    view._add_row()
+    assert view._fix_all_cell_at_row(0) is False
+
+    fake_local_submission(window, monkeypatch)
+    view._run_local_button.click()
+    (job_a,) = window._pristine_relaxation_controller.jobs_for_keys(["relax_1"])
+    set_job_state(job_a, "completed")
+    window._pristine_relaxation_controller.refresh_view()
+    assert view._row_status(0) == "completed"
+
+    monkeypatch.setattr(main_window_module, "confirm_host_switch", lambda *_a, **_kw: True)
+
+    # Switch to Host B: starts with a fresh table; add a row and toggle Fix cell on it.
+    window._on_active_host_change_requested(str(host_b.id))
+    assert view._table.rowCount() == 0
+    view._add_row()
+    assert view._label_at_row(0) == "relax_1"
+    fix_b = view._table.cellWidget(0, view._FIX_CELL_COLUMN)
+    fix_b.setChecked(True)
+    assert view._fix_all_cell_at_row(0) is True
+
+    # Switch back to Host A: completed relax_1 stays completed with its original fix_all_cell=False.
+    window._on_active_host_change_requested(str(host_a_id))
+    assert view._table.rowCount() == 1
+    assert view._row_status(0) == "completed"
+    assert view._fix_all_cell_at_row(0) is False
+
+    # Switch back to Host B: Host B's draft edit (fix_all_cell=True) is preserved.
+    window._on_active_host_change_requested(str(host_b.id))
+    assert view._table.rowCount() == 1
+    assert view._row_status(0) == "ready"
+    assert view._fix_all_cell_at_row(0) is True
+
+    # Save and reopen while viewing Host B (no in-memory draft for Host A):
+    # switching back to Host A restores its rows from Host A's active definition.
+    reopen_saved(window, window._document)
+    window._on_active_host_change_requested(str(host_a_id))
+    assert view._table.rowCount() == 1
+    assert view._row_status(0) == "completed"
+    assert view._fix_all_cell_at_row(0) is False

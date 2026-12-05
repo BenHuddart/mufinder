@@ -335,6 +335,11 @@ class RowTableWidget(QWidget):
     _EMPTY_ROWS_TEXT: str | None = None
     _TABLE_TOOLTIP = "Right-click selected rows to run, cancel, inspect, configure, or remove them."
     _READ_ONLY_ROW_TOOLTIP = ""
+    #: Whether :meth:`sync_supercell_matrices` updates a locked row's underlying
+    #: draft matrix when it displays recorded settings (``True`` on UEP, whose
+    #: shared draft stays separate from per-source recorded runs; ``False`` on
+    #: relaxations, whose locked rows freeze their matrix in place).
+    _SYNCS_LOCKED_DRAFT_SUPERCELL = False
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -430,17 +435,49 @@ class RowTableWidget(QWidget):
     def config_for_rows(self, rows: Sequence[RowEntry]) -> object:
         """Return the run configuration for ``rows``, already validated."""
 
-        raise NotImplementedError
+        return self.build_config_for_rows(rows, use_recorded=True)
 
     def ownership_config_for_rows(self, rows: Sequence[RowEntry]) -> object:
         """Return configuration rows used for duplicate-label ownership and rename checks.
 
-        Defaults to :meth:`config_for_rows`. Workflows that display recorded
-        ran-with settings on locked rows override this to return each row's
-        draft settings so duplicate labels remain distinguishable.
+        Uses each row's editable draft settings so duplicate labels remain
+        distinguishable even when a locked row displays recorded ran-with
+        settings.
         """
 
-        return self.config_for_rows(rows)
+        return self.build_config_for_rows(rows, use_recorded=False)
+
+    def build_config_for_rows(self, rows: Sequence[RowEntry], *, use_recorded: bool) -> object:
+        """Return the workflow configuration for ``rows``, using recorded or draft fields."""
+
+        raise NotImplementedError
+
+    def _row_config_fields(
+        self, entry: RowEntry, *, use_recorded: bool
+    ) -> tuple[SupercellMatrix | None, set[str], Any]:
+        """Return ``(supercell_matrix, added_advanced, runtime)`` for ``entry``.
+
+        With ``use_recorded``, locked rows carrying recorded runtime settings
+        use their recorded supercell matrix and advanced parameter names;
+        without it, every row uses its draft values (for
+        :meth:`ownership_config_for_rows`).
+        """
+
+        if use_recorded:
+            runtime = self._runtime_state_at(entry.row, table=entry.table)
+            use_override, matrix_override = self._display_supercell_matrix(
+                entry.row_id, runtime=runtime
+            )
+            matrix = (
+                matrix_override if use_override else self._supercells.matrices.get(entry.row_id)
+            )
+            added_advanced = self._added_advanced_for_row(entry.row_id, runtime=runtime)
+            return matrix, added_advanced, runtime
+        return (
+            self._supercells.matrices.get(entry.row_id),
+            set(self._row_added_advanced.get(entry.row_id, set())),
+            None,
+        )
 
     def job_seed_prefix(self, *, table: QTableWidget) -> str:
         """Return the CASTEP job-name prefix used for rows in ``table``."""
@@ -457,8 +494,22 @@ class RowTableWidget(QWidget):
     def _initial_default_params(self) -> dict[str, object]:
         raise NotImplementedError
 
-    def _effective_params_for_row(self, row_id: int) -> dict[str, object]:
+    def _draft_params_for_row(self, row_id: int) -> dict[str, object]:
         raise NotImplementedError
+
+    def _effective_params_for_row(
+        self, row_id: int, *, runtime: Any = _UNSET_RUNTIME
+    ) -> dict[str, object]:
+        locked = self._locked_runtime_for_row(row_id, runtime=runtime)
+        if locked is not None and locked.ran_parameters is not None:
+            effective = sanitize_parameter_mapping(
+                dict(locked.ran_parameters),
+                self._specs_by_name,
+                keep_unknown=self._row_is_read_only(row_id),
+            )
+            effective.update(self._pinned_params())
+            return effective
+        return self._draft_params_for_row(row_id)
 
     def _stored_row_values(self, row_id: int, values: Mapping[str, object]) -> dict[str, object]:
         """Return what a row stores for ``values`` returned by the parameter dialog.
@@ -818,8 +869,9 @@ class RowTableWidget(QWidget):
                 continue
             if self._row_is_read_only(entry.row_id):
                 continue
-            if not self._row_is_editable(entry.row_id) and not self._row_uses_recorded_settings(
-                entry.row_id
+            if not self._row_is_editable(entry.row_id) and not (
+                self._SYNCS_LOCKED_DRAFT_SUPERCELL
+                and self._row_uses_recorded_settings(entry.row_id)
             ):
                 continue
             matrix = coerce_supercell_matrix(raw_row.get("supercell_matrix"))
@@ -1123,24 +1175,50 @@ class RowTableWidget(QWidget):
         if item is not None:
             item.setForeground(status_brush(status))
 
+    def _locked_runtime(self, runtime: Any) -> Any | None:
+        if (
+            runtime is not None
+            and getattr(runtime, "ran_parameters", None) is not None
+            and workflow_row_is_locked(self._runtime_status(runtime))
+        ):
+            return runtime
+        return None
+
+    def _locked_runtime_for_row(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> Any | None:
+        """Return ``row_id``'s recorded runtime state when it locks the row."""
+
+        if runtime is not _UNSET_RUNTIME:
+            return self._locked_runtime(runtime)
+        if not self._runtime_states:
+            return None
+        location = self._row_location_for_id(row_id)
+        if location is None:
+            return None
+        table, row = location
+        return self._locked_runtime(self._runtime_state_at(row, table=table))
+
     def _display_supercell_matrix(
         self, row_id: int, *, runtime: Any = _UNSET_RUNTIME
     ) -> tuple[bool, SupercellMatrix | None]:
         """Return ``(use_override, matrix)`` for ``row_id``'s supercell combo."""
 
-        del row_id, runtime
+        locked = self._locked_runtime_for_row(row_id, runtime=runtime)
+        if locked is not None:
+            return True, locked.ran_supercell_matrix
         return False, None
 
-    def _added_advanced_for_row(self, row_id: int) -> set[str]:
+    def _added_advanced_for_row(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> set[str]:
         """Return the advanced parameter names shown for ``row_id``."""
 
+        locked = self._locked_runtime_for_row(row_id, runtime=runtime)
+        if locked is not None:
+            return set(locked.ran_added_advanced)
         return set(self._row_added_advanced.get(row_id, set()))
 
     def _row_uses_recorded_settings(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> bool:
         """Return whether ``row_id`` shows recorded ran-with settings instead of its draft."""
 
-        del row_id, runtime
-        return False
+        return self._locked_runtime_for_row(row_id, runtime=runtime) is not None
 
     def _refresh_row(self, row: int, *, table: QTableWidget | None = None) -> None:
         target = table or self._table
@@ -1215,10 +1293,10 @@ class RowTableWidget(QWidget):
     def _kpoint_tooltip(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> str:
         """Name the grid the project's k-point default gives a row, when it is rescaled."""
 
-        del runtime
         row_values = self._row_parameter_values.get(row_id, {})
         if (
             self._row_is_read_only(row_id)
+            or self._row_uses_recorded_settings(row_id, runtime=runtime)
             or "kpoint_mp_grid" in row_values
             or "kpoint_mp_spacing" in row_values
         ):
@@ -1906,18 +1984,22 @@ class RowTableWidget(QWidget):
                         return None
                 else:
                     seen_seeds[seed_key] = (entry, entry_locked)
-                values = self._effective_params_for_row(entry.row_id)
-                try:
-                    errors = validate_gui_values(values, self._specs_by_name, task=task)
-                except ValueError as exc:
-                    errors = [str(exc)]
-                if errors:
-                    QMessageBox.warning(
-                        self,
-                        "Invalid parameters",
-                        f"Row '{entry.label}':\n" + "\n".join(errors),
-                    )
-                    return None
+                # Locked (active/completed) rows are never submitted, so keep
+                # their recorded on-disk parameters out of submission validation
+                # and validate only runnable rows' draft parameters.
+                if not entry_locked:
+                    values = self._draft_params_for_row(entry.row_id)
+                    try:
+                        errors = validate_gui_values(values, self._specs_by_name, task=task)
+                    except ValueError as exc:
+                        errors = [str(exc)]
+                    if errors:
+                        QMessageBox.warning(
+                            self,
+                            "Invalid parameters",
+                            f"Row '{entry.label}':\n" + "\n".join(errors),
+                        )
+                        return None
             rows.append(entry)
         # Refuse an unlocked row whose restored label collides with a hidden
         # bound job in a definition (no visible row shows that label).
@@ -2234,7 +2316,7 @@ class RelaxationRowTableWidget(RowTableWidget):
             "specs": self._specs,
             "workflow_stage": self._WORKFLOW_STAGE,
             "parameter_values": self._effective_params_for_row(row_id),
-            "added_advanced": tuple(sorted(self._row_added_advanced.get(row_id, set()))),
+            "added_advanced": tuple(sorted(self._added_advanced_for_row(row_id))),
             "locked_values": self._dialog_locked_values((row_id,)),
             "species_options": self._parameter_species_options,
         }
@@ -2296,7 +2378,7 @@ class RelaxationRowTableWidget(RowTableWidget):
         del row_id
         return {}
 
-    def _effective_params_for_row(self, row_id: int) -> dict[str, object]:
+    def _draft_params_for_row(self, row_id: int) -> dict[str, object]:
         if self._row_is_read_only(row_id):
             # A read-only row shows what its run used and nothing else.
             # Layering today's defaults underneath would present parameters the
@@ -2398,8 +2480,24 @@ class RelaxationRowTableWidget(RowTableWidget):
                     stored[name] = None
         return stored
 
+    def _row_has_locked_job_elsewhere(self, row_id: int) -> bool:
+        """Return whether ``row_id``'s submission key is bound to an active/completed job on any host."""
+
+        remover = self._row_remover
+        check = getattr(remover, "has_locked_job", None)
+        if not callable(check):
+            return False
+        location = self._row_location_for_id(row_id)
+        if location is None:
+            return False
+        table, row = location
+        key = self._labelled_key_at_row(row, table=table)
+        return key is not None and bool(check(key))
+
     def _normalize_all_row_parameter_values(self) -> None:
         for row_id in tuple(self._row_parameter_values):
+            if not self._row_is_editable(row_id) or self._row_has_locked_job_elsewhere(row_id):
+                continue
             self._row_parameter_values[row_id] = self._stored_row_values(
                 row_id,
                 self._row_parameter_values.get(row_id, {}),

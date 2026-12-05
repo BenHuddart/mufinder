@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QItemSelectionModel, Qt
@@ -3105,3 +3106,252 @@ def test_relaxation_widget_inspect_completed_row_without_kpoints_leaves_radios_u
     assert inspected["read_only"] is True
     assert inspected["grid_checked"] is False
     assert inspected["spacing_checked"] is False
+
+
+def test_locked_pristine_row_keeps_stored_parameters_when_defaults_or_lattice_change(
+    qapp,
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_host_lattice([[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]])
+    widget.set_project_defaults(
+        cutoff_energy=400.0,
+        kpoint_grid=(2, 2, 2),
+        kpoint_reference_lattice=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        xc_functional="PBE",
+    )
+    explicit = {
+        "cut_off_energy": ValueWithUnit(500.0, "eV"),
+        "kpoint_mp_grid": (4, 4, 4),
+    }
+    widget.set_form_state(
+        {
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {"label": "relax_1", "fix_all_cell": False, "params": dict(explicit)},
+                {"label": "relax_2", "fix_all_cell": False, "params": dict(explicit)},
+            ],
+        }
+    )
+    widget.set_runtime_states({"relax_1": RelaxationRunState(status="completed")})
+
+    # Adopt the exact values stored on the rows as the new project defaults.
+    widget.set_project_defaults(
+        cutoff_energy=500.0,
+        kpoint_grid=(4, 4, 4),
+        kpoint_reference_lattice=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        xc_functional="PBE",
+    )
+    widget.set_host_lattice([[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]])
+
+    # Locked row keeps its stored diff untouched; unlocked row strips matching defaults.
+    collected = {row["label"]: row["params"] for row in widget.collect_state()["rows"]}
+    assert collected["relax_1"] == explicit
+    assert "cut_off_energy" not in collected["relax_2"]
+    widget.close()
+
+
+def test_locked_pristine_row_inspects_recorded_ran_parameters_and_keeps_matrix_frozen(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = PristineRelaxationWidget()
+    two = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+    three = ((3, 0, 0), (0, 3, 0), (0, 0, 3))
+    widget.set_supercell_options(
+        [
+            {"label": "2x2x2", "matrix": [list(r) for r in two]},
+            {"label": "3x3x3", "matrix": [list(r) for r in three]},
+        ]
+    )
+    widget.set_project_defaults(
+        cutoff_energy=650.0,
+        kpoint_grid=(5, 5, 5),
+        kpoint_reference_lattice=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        xc_functional="PBESOL",
+    )
+    widget.set_form_state(
+        {
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "relax_1",
+                    "fix_all_cell": False,
+                    "supercell_matrix": [list(r) for r in two],
+                    "params": {"geom_max_iter": 100},
+                    "added_advanced": ["smearing_width"],
+                }
+            ],
+        }
+    )
+    row_id = widget._row_id_at(0)
+    assert row_id is not None
+
+    widget.set_runtime_states(
+        {
+            "relax_1": RelaxationRunState(
+                status="completed",
+                ran_supercell_matrix=two,
+                ran_parameters={
+                    "cut_off_energy": ValueWithUnit(420.0, "eV"),
+                    "xc_functional": "PBE",
+                    "geom_max_iter": 150,
+                    "symmetry_generate": True,
+                    "nextra_bands": 12,
+                },
+                ran_added_advanced=("nextra_bands",),
+            )
+        }
+    )
+
+    # sync_supercell_matrices must NOT overwrite a locked relaxation row's matrix.
+    widget.sync_supercell_matrices(
+        {"pristine_relaxation_form": {"rows": [{"label": "relax_1", "supercell_matrix": three}]}}
+    )
+    assert widget.row_supercell_matrix(row_id) == two
+
+    # config_for_rows uses recorded advanced/supercell while ownership_config_for_rows uses draft.
+    entries = tuple(widget._row_entries())
+    assert widget.config_for_rows(entries).rows[0].added_advanced == ("nextra_bands",)
+    assert widget.ownership_config_for_rows(entries).rows[0].added_advanced == ("smearing_width",)
+
+    seen: list[tuple[dict[str, object], tuple[str, ...], bool, bool]] = []
+
+    def _inspect(dialog: ParameterDialog) -> None:
+        grid_row = dialog._rows["kpoint_mp_grid"]
+        spacing_row = dialog._rows["kpoint_mp_spacing"]
+        seen.append(
+            (
+                dialog.collect_values(),
+                dialog.advanced_names(),
+                bool(grid_row.radio and grid_row.radio.isChecked()),
+                bool(spacing_row.radio and spacing_row.radio.isChecked()),
+            )
+        )
+
+    answer_parameter_dialogs(monkeypatch, on_open=_inspect, accept=False)
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+    assert len(seen) == 1
+    values, advanced, grid_checked, spacing_checked = seen[0]
+    assert values["cut_off_energy"] == ValueWithUnit(420.0, "eV")
+    assert values["xc_functional"] == "PBE"
+    assert values["geom_max_iter"] == 150
+    assert values["nextra_bands"] == 12
+    assert "nextra_bands" in advanced
+    assert "smearing_width" not in advanced
+    # Ran without k-point keywords: both radios stay unselected despite 5x5x5 project default.
+    assert grid_checked is False
+    assert spacing_checked is False
+    widget.close()
+
+
+def test_completed_pristine_row_stays_completed_and_inspects_disk_inputs_after_default_change(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.workflow_controllers import PristineRelaxationController
+    from mufinder.services.job_paths import job_output_directory
+    from mufinder.services.project_service import ProjectService
+    from tests.support.controllers import make_context, muon_host_document, stub_relaxation_deps
+    from tests.support.jobs import set_job_state
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    document.project.recommended_cutoff_energy = 420.0
+    document.project.recommended_kpoint_grid = (2, 2, 2)
+    document.project.recommended_kpoint_lattice = [list(v) for v in host.lattice_vectors]
+    document.project.recommended_xc_functional = "PBE"
+    output_root = document.project_root / "files" / "pristine_relaxation"
+
+    widget = PristineRelaxationWidget()
+    widget.set_host_lattice([list(v) for v in host.lattice_vectors])
+    widget.set_project_defaults(
+        cutoff_energy=420.0,
+        kpoint_grid=(2, 2, 2),
+        kpoint_reference_lattice=[list(v) for v in host.lattice_vectors],
+        xc_functional="PBE",
+    )
+    widget.set_form_state(
+        {
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "relax_1",
+                    "fix_all_cell": False,
+                    "params": {"cut_off_energy": ValueWithUnit(500.0, "eV")},
+                }
+            ],
+        }
+    )
+
+    controller = PristineRelaxationController(
+        make_context(
+            document=document,
+            project_service=service,
+            definition_output_directory=lambda _d: output_root,
+            job_output_directory=lambda job: job_output_directory(
+                document, job, quantum_seed_name=lambda _j: ""
+            ),
+        ),
+        stub_relaxation_deps(),
+        widget,
+    )
+    config = widget.config_for_rows(widget._row_entries())
+    controller.configure(config)
+    job = controller.materialize(["relax_1"])[0]
+    set_job_state(job, "completed")
+    controller.refresh_view()
+    assert widget._row_status(0) == "completed"
+
+    # Adopt new project defaults matching the row's stored cutoff and a different grid/XC.
+    document.project.recommended_cutoff_energy = 500.0
+    document.project.recommended_kpoint_grid = (5, 5, 5)
+    document.project.recommended_xc_functional = "PBESOL"
+    widget.set_project_defaults(
+        cutoff_energy=500.0,
+        kpoint_grid=(5, 5, 5),
+        kpoint_reference_lattice=[list(v) for v in host.lattice_vectors],
+        xc_functional="PBESOL",
+    )
+    controller.refresh_view()
+
+    # Completed row must NEVER flip back to ready, and Inspect must show what ran.
+    assert widget._row_status(0) == "completed"
+    seen: list[dict[str, object]] = []
+    answer_parameter_dialogs(
+        monkeypatch, on_open=lambda dialog: seen.append(dialog.collect_values()), accept=False
+    )
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+    assert len(seen) == 1
+    assert seen[0]["cut_off_energy"] == ValueWithUnit(500.0, "eV")
+    assert seen[0]["kpoint_mp_grid"] == (2, 2, 2)
+    assert seen[0]["xc_functional"] == "PBE"
+    widget.close()
+
+
+def test_locked_row_with_invalid_ran_parameters_does_not_block_sibling_submission(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recorded on-disk parameters on a locked row must never block submitting a ready sibling."""
+
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    widget.set_runtime_states(
+        {
+            "relax_1": RelaxationRunState(
+                status="completed",
+                ran_parameters={"cut_off_energy": ValueWithUnit(-100.0, "eV")},
+            ),
+            "relax_2": RelaxationRunState(status="ready"),
+        }
+    )
+
+    warnings = record_warnings(monkeypatch)
+    submitted: list[list[str]] = []
+    widget.submit_local_requested.connect(submitted.append)
+
+    widget._table.selectRow(1)
+    widget._run_local_button.click()
+
+    assert warnings == []
+    assert submitted == [["relax_2"]]
+    widget.close()

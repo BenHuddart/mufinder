@@ -785,18 +785,24 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.workflow_controllers.relaxation``
      - The shared relaxation controller base (``RelaxationController``,
        subclassing ``LabelledRowController``) and its shared window callbacks
-       (``RelaxationDeps``): configuring a definition against the active host
-       (``configure``), keeping the page's form in ``ui_state``
+       (``RelaxationDeps``): resolving the workflow host (``source_structure``),
+       opting into ``WorkflowJobController.scope_folder_sharing_to_input_structures``
+       to isolate folders by ``input_structure_ids``, configuring a definition
+       against the source structure while preserving ``ACTIVE`` rows across
+       rebuilds (``configure``), keeping the page's form in ``ui_state``
        (``store_form_state``, ``form_config``), projecting row states while
-       preserving ``ACTIVE`` jobs across form/definition divergence
-       (``build_states``), resolving a job's active row key
-       (``active_row_key_for_job``), editing one row's CASTEP parameters in
-       place with widget form mirroring (``update_row_parameters``),
-       checkpoint continuation preview and execution (``row_is_continuable``
-       with opt-in imported-job refusal via ``refuse_imported_continuation``,
-       ``continue_relaxation_dialog_seed``, ``row_settings``,
-       ``render_row_inputs``, ``continue_job``), post-change hooks
-       (``_after_rows_changed``, used by Muon Relaxations to invalidate
+       preserving ``ACTIVE`` jobs across form/definition divergence and
+       populating recorded ``ran_parameters``, ``ran_supercell_matrix`` and
+       ``ran_added_advanced`` on locked rows from stat-cached, job-attributed
+       rendered ``.cell``/``.param`` inputs with independent per-file fallbacks
+       (``build_states``), resolving a job's
+       active row key (``active_row_key_for_job``), editing one row's CASTEP
+       parameters in place with widget form mirroring
+       (``update_row_parameters``), checkpoint continuation preview and
+       execution (``row_is_continuable`` with opt-in imported-job refusal via
+       ``refuse_imported_continuation``, ``continue_relaxation_dialog_seed``,
+       ``row_settings``, ``render_row_inputs``, ``continue_job``), post-change
+       hooks (``_after_rows_changed``, used by Muon Relaxations to invalidate
        Relaxation Analysis), and converged ``-out.cell`` artifact validation
        (``validate_artifacts``). ``PristineRelaxationController`` and
        ``MuonRelaxationController`` subclass it.
@@ -1722,14 +1728,22 @@ controller, the confirmation's count of jobs to cancel is the remover's
 and only those it drops through ``remove_rows_for_keys`` go, so Cancel at a
 file question leaves the table exactly as it was, rows never configured
 included; without one, ``remove_requested`` announces the rows and they go),
-the parameter dialog, runtime refresh and the locked-row rule, config
+the parameter dialog, runtime refresh, the locked-row rule and the shared
+recorded-runtime hooks (``_locked_runtime_for_row``,
+``_display_supercell_matrix``, ``_added_advanced_for_row``,
+``_row_uses_recorded_settings``, ``_effective_params_for_row`` and
+``ownership_config_for_rows`` via ``build_config_for_rows``, with
+``_SYNCS_LOCKED_DRAFT_SUPERCELL`` opting UEP into updating a locked row's
+shared draft matrix during ``sync_supercell_matrices`` while locked relaxation
+rows keep their matrix frozen in place), config
 validation (empty and duplicate labels, normalised seed-name collisions on
 non-read-only rows where at least one row is unlocked or collides with a hidden
 bound job, then each row's parameters) and submission, the form-state plumbing (``_restoring_form`` clears the rows,
 re-normalises them afterwards and emits the restored state once) and the page
 layout. ``RelaxationRowTableWidget`` adds the geometry-relaxation parameter
 surface, project-default seeding, row values stored as the diff from the
-row's implicit defaults, and the "Continue relaxation…" row action
+row's implicit defaults (skipping locked and read-only rows during
+re-normalisation so default or lattice changes never mutate them), and the "Continue relaxation…" row action
 (``set_continuable_predicate``, ``continue_relaxation_dialog_seed``, and
 ``row_values_to_store``, which previews the values an edit would store so the
 Continue dialog renders what accepting writes).
@@ -1737,8 +1751,8 @@ Continue dialog renders what accepting writes).
 A subclass declares its columns, workflow stage, pinned parameters, dialog
 wording and empty-row status as class attributes and implements three public
 hooks, as a controller implements its hooks: ``create_row_cells`` and
-``refresh_row_cells`` for its own columns, and ``config_for_rows`` for its run
-configuration from the validated rows. It keeps its own ``collect_state`` and
+``refresh_row_cells`` for its own columns, and ``build_config_for_rows`` for
+its run and ownership configurations from the validated rows. It keeps its own ``collect_state`` and
 ``set_form_state``, built from the base's row helpers, and calls
 ``_build_layout`` (with its title, extra header widgets, table view and run-row
 extras) and ``_connect_signals`` at the end of ``__init__``. A behaviour only
@@ -2484,8 +2498,11 @@ Controller summary
        carrier's relaxed cell, contributes ``lattice_a`` / ``lattice_b`` /
        ``lattice_c``, and creates or refreshes the derived relaxed structure.
        Lists the completed relaxations a comparison can use
-       (``completed_jobs``) and resolves the workflow's host source structure
-       (``source_structure``).
+       (``completed_jobs``), resolves the unrelaxed parent host through
+       ``pristine_host_structure`` (``source_structure``) so promoting a
+       relaxed structure stays anchored to its parent, and scopes
+       ``active_definition`` by that source structure id so separate imported
+       hosts keep independent definitions.
    * - ``ComparisonTablesController``
      - Not a ``WorkflowJobController``: a comparison table has no job. In
        ``mufinder.app.workflow_controllers.comparison_tables``, it generates,
@@ -3282,7 +3299,9 @@ back to the host unit cell, and the stored selection can be normalized to
 match. Row-based workflows (Pristine Relaxation, UEP and Muon Relaxations)
 store a per-row ``supercell_matrix`` on their forms and calculation
 definitions; ``mufinder.services.supercell_assets`` matches them by
-``(source_structure_id, matrix)`` so ``Usage``, freeze protection, shared-edit
+``(source_structure_id, matrix)`` (resolving Pristine Relaxation through
+``pristine_host_structure``, UEP through ``selected_uep_source_structure``, and
+Muon Relaxations through ``active_host_structure``) so ``Usage``, freeze protection, shared-edit
 and delete propagation, and display labels (``supercell_display_label``) treat
 row-based workflows on equal footing with convergence sweeps.
 ``Project.supercell_matrix`` is written by nothing: it seeds the Supercell

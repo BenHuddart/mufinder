@@ -749,18 +749,15 @@ def test_workflows_selecting_asset_includes_row_forms_and_respects_source_struct
         document, asset_structure_id=relaxed_asset.id
     ) == [WorkflowStage.UEP]
 
-    # Promoting the relaxed structure switches Pristine Relaxation, UEP and Muon Relaxations to it.
+    # Promoting the relaxed structure keeps Pristine Relaxation anchored to the unrelaxed host,
+    # while UEP and Muon Relaxations follow the promoted host.
     document.project.host_structure_id = relaxed.id
-    assert (
-        supercell_assets.workflows_selecting_supercell_asset(
-            document, asset_structure_id=host_asset.id
-        )
-        == []
-    )
+    assert supercell_assets.workflows_selecting_supercell_asset(
+        document, asset_structure_id=host_asset.id
+    ) == [WorkflowStage.PRISTINE_RELAXATION]
     assert supercell_assets.workflows_selecting_supercell_asset(
         document, asset_structure_id=relaxed_asset.id
     ) == [
-        WorkflowStage.PRISTINE_RELAXATION,
         WorkflowStage.UEP,
         WorkflowStage.MUON_RELAXATION,
     ]
@@ -1091,13 +1088,20 @@ def test_staged_muon_row_matches_its_own_site_host_after_host_switch(tmp_path: P
     assert document.ui_state["muon_relaxation_form"]["rows"][0]["supercell_matrix"] == two
 
 
-def test_completed_pristine_row_on_previous_host_stays_locked_when_editing_new_host_asset(
+def test_pristine_supercell_lock_scopes_to_displayed_host_and_keeps_promoted_host_locked(
     tmp_path: Path,
 ) -> None:
     document, host_a = _document_with_host(tmp_path)
     host_b = silicon_oxide_host(label="Host B")
+    relaxed_a = silicon_oxide_host(
+        label="Relaxed A", origin="pristine_relaxation", parent_structure_id=host_a.id
+    )
     document.structures[host_b.id] = host_b
+    document.structures[relaxed_a.id] = relaxed_a
     two = [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
+    asset_a = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host_a.id, matrix=two, label="A 2x2x2"
+    )
     asset_b = supercell_assets.create_workflow_supercell_asset(
         document, workflow_stage=None, host_structure_id=host_b.id, matrix=two, label="B 2x2x2"
     )
@@ -1124,25 +1128,37 @@ def test_completed_pristine_row_on_previous_host_stays_locked_when_editing_new_h
     document.ui_state["pristine_relaxation_form"] = {
         "rows": [{"label": "relax_1", "supercell_matrix": [list(row) for row in two]}]
     }
-    document.project.host_structure_id = host_b.id
 
-    assert (
-        supercell_assets.workflows_selecting_supercell_asset(
-            document, asset_structure_id=asset_b.id
-        )
-        == []
-    )
+    # Promoting relaxed_a keeps Pristine Relaxation anchored to host_a and locked on definition_a.
+    document.project.host_structure_id = relaxed_a.id
+    assert supercell_assets.workflows_selecting_supercell_asset(
+        document, asset_structure_id=asset_a.id
+    ) == [WorkflowStage.PRISTINE_RELAXATION]
     assert (
         supercell_assets.workflows_affected_by_supercell_asset_change(
-            document, asset_structure_id=asset_b.id
+            document, asset_structure_id=asset_a.id
         )
         == []
     )
 
+    # Switching to a separate imported host (host_b) with no pristine definition unlocks the row
+    # against host_b's asset instead of falsely locking it under host_a's pinned definition.
+    document.project.host_structure_id = host_b.id
+    assert supercell_assets.workflows_selecting_supercell_asset(
+        document, asset_structure_id=asset_b.id
+    ) == [WorkflowStage.PRISTINE_RELAXATION]
+    assert supercell_assets.workflows_affected_by_supercell_asset_change(
+        document, asset_structure_id=asset_b.id
+    ) == [WorkflowStage.PRISTINE_RELAXATION]
+
+    new_matrix = [[3, 0, 0], [0, 2, 0], [0, 0, 2]]
     supercell_assets.update_workflow_supercell_asset_matrix(
-        document, asset_structure_id=asset_b.id, matrix=[[3, 0, 0], [0, 2, 0], [0, 0, 2]]
+        document, asset_structure_id=asset_b.id, matrix=new_matrix
     )
-    assert document.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == two
+    assert (
+        document.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == new_matrix
+    )
+    assert definition_a.parameters["configuration"]["rows"][0]["supercell_matrix"] == two
 
     supercell_assets.delete_workflow_supercell_asset(document, asset_structure_id=asset_b.id)
-    assert document.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == two
+    assert document.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] is None

@@ -2127,3 +2127,88 @@ def test_build_config_allows_read_only_imported_rows_with_colliding_normalised_s
     assert config is not None
     assert warnings == []
     assert [row.label for row in config.rows] == ["Imported mu (2)", "Imported mu_2", "Site 1"]
+
+
+def test_locked_muon_row_keeps_stored_parameters_and_inspects_recorded_values(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.castep_io.types import ValueWithUnit
+    from tests.support.job_tables import answer_parameter_dialogs
+    from tests.support.qt import click_button
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_lattice([[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]])
+    widget.set_project_defaults(
+        cutoff_energy=400.0,
+        kpoint_grid=(2, 2, 2),
+        kpoint_reference_lattice=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        xc_functional="PBE",
+    )
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": "Site 1",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                    "parameter_values": {
+                        "cut_off_energy": ValueWithUnit(500.0, "eV"),
+                        "kpoint_mp_grid": (3, 3, 3),
+                    },
+                }
+            ]
+        }
+    )
+    row_id = widget._row_id_at(0)
+    assert row_id is not None
+
+    widget.set_runtime_states(
+        {
+            "positivemuon:Site 1": RelaxationRunState(
+                status="completed",
+                ran_supercell_matrix=None,
+                ran_parameters={
+                    "cut_off_energy": ValueWithUnit(500.0, "eV"),
+                    "xc_functional": "PBE",
+                    "geom_max_iter": 200,
+                },
+                ran_added_advanced=(),
+            )
+        }
+    )
+
+    # Adopting matching cutoff and different k-point defaults must not mutate the locked row.
+    widget.set_project_defaults(
+        cutoff_energy=500.0,
+        kpoint_grid=(3, 3, 3),
+        kpoint_reference_lattice=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        xc_functional="PBESOL",
+    )
+    assert widget._row_parameter_values[row_id]["cut_off_energy"] == ValueWithUnit(500.0, "eV")
+    assert widget._row_parameter_values[row_id]["kpoint_mp_grid"] == (3, 3, 3)
+
+    seen: list[tuple[dict[str, object], bool, bool]] = []
+
+    def _inspect(dialog) -> None:
+        grid_row = dialog._rows["kpoint_mp_grid"]
+        spacing_row = dialog._rows["kpoint_mp_spacing"]
+        seen.append(
+            (
+                dialog.collect_values(),
+                bool(grid_row.radio and grid_row.radio.isChecked()),
+                bool(spacing_row.radio and spacing_row.radio.isChecked()),
+            )
+        )
+
+    answer_parameter_dialogs(monkeypatch, on_open=_inspect, accept=False)
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+    assert len(seen) == 1
+    values, grid_checked, spacing_checked = seen[0]
+    assert values["cut_off_energy"] == ValueWithUnit(500.0, "eV")
+    assert values["xc_functional"] == "PBE"
+    assert values["geom_max_iter"] == 200
+    assert grid_checked is False
+    assert spacing_checked is False
+    widget.close()

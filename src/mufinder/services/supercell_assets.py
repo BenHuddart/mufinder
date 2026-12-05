@@ -43,6 +43,7 @@ from mufinder.services.project_document import (
     active_definition,
     active_host_structure,
     job_for_mapping_key,
+    pristine_host_structure,
 )
 from mufinder.services.uep_sources import selected_uep_source_structure
 from mufinder.workflow.muon_site import ACTIVE_MUON_RELAXATION_DEFINITION_KEY
@@ -510,7 +511,9 @@ def _row_workflow_source_structure_id(
 ) -> UUID | None:
     if stage == WorkflowStage.UEP:
         source = selected_uep_source_structure(document)
-    elif stage in {WorkflowStage.PRISTINE_RELAXATION, WorkflowStage.MUON_RELAXATION}:
+    elif stage == WorkflowStage.PRISTINE_RELAXATION:
+        source = pristine_host_structure(document)
+    elif stage == WorkflowStage.MUON_RELAXATION:
         source = active_host_structure(document)
     else:
         return None
@@ -528,10 +531,12 @@ def _active_relaxation_lock_context(
     """
 
     if stage == WorkflowStage.PRISTINE_RELAXATION:
+        pristine_host = pristine_host_structure(document)
         definition = active_definition(
             document,
             WorkflowStage.PRISTINE_RELAXATION,
             active_key=_ACTIVE_PRISTINE_DEFINITION_KEY,
+            input_structure_id=pristine_host.id if pristine_host is not None else None,
         )
     elif stage == WorkflowStage.MUON_RELAXATION:
         definition = active_definition(

@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Protocol
 from uuid import UUID
 
+from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationDefinition, Job
 from mufinder.services.definition_mappings import (
     LABEL_MAPPING,
@@ -100,6 +101,14 @@ class LabelledRowController(WorkflowJobController):
         """
 
         return bool(self.jobs_for_removed_rows({key}))
+
+    def has_locked_job(self, key: str) -> bool:
+        """Return whether any row definition binds ``key`` to an active or completed job."""
+
+        return any(
+            job.status in (JobStatus.ACTIVE, JobStatus.COMPLETED)
+            for job in self.jobs_for_removed_rows({key})
+        )
 
     def key_shares_scope(self, key: str, other_key: str) -> bool:
         """Return whether ``key`` and ``other_key`` share one CASTEP seed-name space.

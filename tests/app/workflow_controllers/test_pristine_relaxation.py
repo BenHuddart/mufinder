@@ -1937,3 +1937,89 @@ def test_pristine_controller_source_structure_returns_active_host(tmp_path: Path
     document.project.host_structure_id = host.id
 
     assert controller.source_structure() is host
+
+
+def test_pristine_controller_anchors_promoted_relaxed_host_to_parent_and_isolates_imported_hosts(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import PristineRelaxationConfig, PristineRelaxationRow
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / "hosts.mufinder", "Hosts")
+    cof2 = host_structure(label="CoF2")
+    mnsi = host_structure(label="MnSi")
+    service.add_structure(document, cof2)
+    service.add_structure(document, mnsi)
+    document.project.host_structure_id = cof2.id
+
+    row = PristineRelaxationRow(label="relax_1", parameter_values={})
+    def_cof2 = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=cof2.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+        ),
+        output_directory=document.project_root / "files" / "pristine_relaxation",
+    )
+    job_cof2 = _pristine_job(service, document, "pristine_relax_relax_1")
+    set_job_state(job_cof2, "completed")
+    def_cof2.parameters["job_ids_by_label"] = {"relax_1": str(job_cof2.id)}
+
+    relaxed = Structure(
+        label="pristine_relax_relax_1 relaxed",
+        origin="pristine_relaxation",
+        parent_structure_id=cof2.id,
+        lattice_vectors=[[4.9, 0.0, 0.0], [0.0, 4.9, 0.0], [0.0, 0.0, 4.9]],
+        species=list(cof2.species),
+        fractional_positions=[list(pos) for pos in cof2.fractional_positions],
+    )
+    service.add_structure(document, relaxed)
+
+    view = FakeRelaxationView(
+        form_state={
+            "name_prefix": "pristine_relax",
+            "rows": [{"label": "relax_1", "fix_all_cell": False, "params": {}}],
+        }
+    )
+    controller = PristineRelaxationController(
+        make_context(document=document, project_service=service),
+        stub_relaxation_deps(),
+        view,
+    )
+
+    # Promoting the relaxed structure keeps Pristine Relaxation anchored to CoF2.
+    document.project.host_structure_id = relaxed.id
+    assert controller.source_structure() is cof2
+    assert controller.active_definition() is def_cof2
+    assert controller.build_states()["relax_1"].status == "completed"
+
+    # Switching to a different imported host (MnSi) isolates active_definition per host.
+    document.project.host_structure_id = mnsi.id
+    assert controller.source_structure() is mnsi
+    assert controller.active_definition() is None
+    assert controller.build_states()["relax_1"].status == "ready"
+
+    # Registering on MnSi does not overwrite CoF2's active definition when switching back.
+    controller.configure(PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,)))
+    def_mnsi = controller.active_definition()
+    assert def_mnsi is not None
+    assert def_mnsi.input_structure_ids == [mnsi.id]
+
+    document.project.host_structure_id = relaxed.id
+    assert controller.source_structure() is cof2
+    assert controller.active_definition() is def_cof2
+    assert controller.build_states()["relax_1"].status == "completed"
+
+    # A legacy project that already registered a pristine definition directly on the promoted
+    # relaxed structure keeps that definition accessible.
+    legacy_row = PristineRelaxationRow(label="relax_legacy", parameter_values={})
+    def_legacy = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=relaxed.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(legacy_row,))
+        ),
+        output_directory=document.project_root / "files" / "pristine_relaxation",
+    )
+    assert controller.source_structure() is relaxed
+    assert controller.active_definition() is def_legacy

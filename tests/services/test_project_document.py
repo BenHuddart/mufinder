@@ -153,3 +153,30 @@ def test_pristine_host_structure_handles_missing_parent_and_cycles(tmp_path: Pat
     doc.structures[self_cycle.id] = self_cycle
     doc.project.host_structure_id = self_cycle.id
     assert pristine_host_structure(doc) is self_cycle
+
+
+def test_pristine_host_structure_preserves_legacy_promoted_host_with_existing_definition(
+    tmp_path: Path,
+) -> None:
+    doc = empty_project_document(tmp_path)
+    original = silicon_oxide_host(label="Original", origin="imported")
+    promoted = silicon_oxide_host(
+        label="Relaxed 1",
+        origin="pristine_relaxation",
+        parent_structure_id=original.id,
+    )
+    doc.structures[original.id] = original
+    doc.structures[promoted.id] = promoted
+    doc.project.host_structure_id = promoted.id
+
+    # Without a pristine definition targeting the promoted host, walks to original.
+    assert pristine_host_structure(doc) is original
+
+    # Legacy project with a pristine definition directly targeting the promoted host stays on it.
+    legacy_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+        input_structure_ids=[promoted.id],
+    )
+    doc.calculations[legacy_def.id] = legacy_def
+    assert pristine_host_structure(doc) is promoted

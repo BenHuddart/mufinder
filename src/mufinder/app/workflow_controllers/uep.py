@@ -129,6 +129,7 @@ class UepController(LabelledRowController):
     deserialize_config = staticmethod(deserialize_uep_config)
     serialize_config = staticmethod(serialize_uep_config)
     row_signature = staticmethod(uep_row_signature)
+    scope_folder_sharing_to_input_structures = True
 
     def __init__(
         self,
@@ -159,24 +160,6 @@ class UepController(LabelledRowController):
         if source is None:
             return None
         return uep_definition_for_structure(document, source.id, active_key=self.active_key)
-
-    def folder_sharing_definitions(
-        self, definition: CalculationDefinition | None
-    ) -> list[CalculationDefinition] | None:
-        """Scope folder sharing to UEP definitions on the same source structure.
-
-        A row run on a second source structure takes its own output folder
-        instead of overwriting another source structure's density files, while
-        row removal (:meth:`jobs_for_removed_rows`) still spans every source
-        structure.
-        """
-
-        if definition is None or not definition.input_structure_ids:
-            return []
-        target = definition.input_structure_ids
-        return [
-            candidate for candidate in self.definitions() if candidate.input_structure_ids == target
-        ]
 
     def sync_mappings(self, definition: CalculationDefinition) -> None:
         """Copy job bindings into ``definition`` from equivalent UEP definitions.
