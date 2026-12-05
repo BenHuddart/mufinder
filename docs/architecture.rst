@@ -1118,8 +1118,10 @@ defined by two of these modules, and a pinned count may only fall.
        barriers; and the completed pristine and muon relaxations offered to
        comparison and relaxation analysis, with what makes two relaxations'
        energies comparable (``relaxation_calculation_key``,
-       ``mixes_calculations``) and the newest completed pristine relaxation
-       (``newest_completed_structure_id``).
+       ``mixes_calculations``), the displacement-analysis reference options
+       and default selection (``pristine_displacement_reference_options``,
+       ``default_displacement_reference_id``), and the newest completed
+       pristine relaxation (``newest_completed_structure_id``).
    * - ``mufinder.services.zpe_ranking``
      - The one zero-point-corrected ranking of a project's relaxed sites
        (``zpe_ranking``), read by the Quantum Corrections table, the Journal's ZPE
@@ -2469,7 +2471,8 @@ Controller summary
        carrier's relaxed cell, contributes ``lattice_a`` / ``lattice_b`` /
        ``lattice_c``, and creates or refreshes the derived relaxed structure.
        Lists the completed relaxations a comparison can use
-       (``completed_jobs``).
+       (``completed_jobs``) and resolves the workflow's host source structure
+       (``source_structure``).
    * - ``ComparisonTablesController``
      - Not a ``WorkflowJobController``: a comparison table has no job. In
        ``mufinder.app.workflow_controllers.comparison_tables``, it generates,

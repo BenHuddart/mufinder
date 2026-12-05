@@ -33,6 +33,7 @@ from mufinder.services.definition_mappings import (
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.source_candidates import (
+    ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY,
     CompletedPristineJob,
     completed_pristine_relaxation_jobs,
 )
@@ -92,7 +93,7 @@ class PristineRelaxationController(RelaxationController):
 
     calc_types = frozenset({"castep_pristine_relaxation"})
     stage = WorkflowStage.PRISTINE_RELAXATION
-    active_key = "active_pristine_relaxation_definition_id"
+    active_key = ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY
     form_state_key = "pristine_relaxation_form"
     output_folder = "pristine_relaxation"
     no_host_message = "Load a host structure before generating pristine-relaxation jobs."
@@ -118,6 +119,14 @@ class PristineRelaxationController(RelaxationController):
         super().__init__(context, deps, view)
 
     # --- configuration and completed jobs ---
+
+    def source_structure(self) -> Structure | None:
+        """Return the active host structure pristine-relaxation rows are built on."""
+
+        document = self._context.document()
+        if document is None:
+            return None
+        return self._context.project_service.active_host_structure(document)
 
     def _expand_for_host(
         self,

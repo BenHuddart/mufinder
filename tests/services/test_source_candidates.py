@@ -28,6 +28,8 @@ from mufinder.domain.models import (
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.project_summary import latest_run_for_job
 from mufinder.services.source_candidates import (
+    ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY,
+    CompletedPristineJob,
     CompletedRelaxationAnalysisSource,
     charge_state_for_job,
     charge_state_label_for_job,
@@ -35,6 +37,7 @@ from mufinder.services.source_candidates import (
     completed_energy_barrier_neb_candidates,
     completed_muon_relaxation_sources,
     completed_pristine_relaxation_jobs,
+    default_displacement_reference_id,
     eligible_energy_barrier_source_candidates,
     eligible_quantum_source_candidates,
     energy_barrier_form_state,
@@ -52,6 +55,7 @@ from mufinder.services.source_candidates import (
     keep_stored_path_keys,
     mixes_calculations,
     newest_completed_structure_id,
+    pristine_displacement_reference_options,
     quantum_seed_name_for_key,
     quantum_source_candidate_by_key,
     quantum_source_key,
@@ -1028,6 +1032,98 @@ def test_newest_completed_structure_id_picks_the_latest_completion(
     assert newest_completed_structure_id(document, [older, newer, unknown]) == newer.structure_id
     assert newest_completed_structure_id(document, [unknown]) is None
     assert newest_completed_structure_id(None, [newer]) is None
+
+
+def test_pristine_displacement_reference_options_and_default_selection(
+    document: ProjectDocument,
+) -> None:
+    from datetime import UTC
+
+    host = document.structures[document.project.host_structure_id]
+
+    def pristine(label: str, completed_at: datetime | None) -> CompletedPristineJob:
+        record = Job(label=label, status=JobStatus.COMPLETED, completed_at=completed_at)
+        document.jobs[record.id] = record
+        return CompletedPristineJob(
+            job_id=record.id,
+            job_label=label,
+            structure_id=uuid4(),
+            supercell_label="Unit cell",
+            status="completed",
+            total_energy=None,
+            lattice_a=None,
+            lattice_b=None,
+            lattice_c=None,
+            parameter_values={},
+        )
+
+    older_fixed = pristine("older_fixed", datetime(2026, 1, 1, tzinfo=UTC))
+    newer_fixed = pristine("newer_fixed", datetime(2026, 3, 1, tzinfo=UTC))
+    free_cell = pristine("free_cell", datetime(2026, 5, 1, tzinfo=UTC))
+    unlisted = pristine("unlisted", datetime(2026, 2, 1, tzinfo=UTC))
+
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="pristine_relaxation",
+        parameters={
+            "configuration": {
+                "rows": [
+                    {"label": "older_fixed", "fix_all_cell": True},
+                    {"label": "newer_fixed", "fix_all_cell": True},
+                    {"label": "free_cell", "fix_all_cell": False},
+                    {"label": "  ", "fix_all_cell": False},
+                ]
+            }
+        },
+    )
+    document.calculations[definition.id] = definition
+    document.ui_state[ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY] = str(definition.id)
+
+    completed = [older_fixed, newer_fixed, free_cell, unlisted]
+    options = pristine_displacement_reference_options(document, completed)
+
+    assert options == [
+        (host.id, f"Host structure - {host.label}", False),
+        (older_fixed.structure_id, "Pristine relaxed - older_fixed", False),
+        (newer_fixed.structure_id, "Pristine relaxed - newer_fixed", False),
+        (free_cell.structure_id, "Pristine relaxed - free_cell (free cell; unavailable)", True),
+        (unlisted.structure_id, "Pristine relaxed - unlisted", False),
+    ]
+    # Newest usable fixed-cell pristine wins; newer blocked free-cell is ignored.
+    assert (
+        default_displacement_reference_id(document, completed, options) == newer_fixed.structure_id
+    )
+    # Fallback to None (host) when only the host or blocked free-cell options exist.
+    assert default_displacement_reference_id(document, completed, options[:1]) is None
+    assert (
+        default_displacement_reference_id(
+            document,
+            [free_cell],
+            pristine_displacement_reference_options(document, [free_cell]),
+        )
+        is None
+    )
+    # Explicit definition override and None document handling.
+    override_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="pristine_relaxation",
+        parameters={"configuration": {"rows": [{"label": "newer_fixed", "fix_all_cell": False}]}},
+    )
+    overridden = pristine_displacement_reference_options(
+        document, [older_fixed, newer_fixed], definition=override_def
+    )
+    assert overridden[1] == (older_fixed.structure_id, "Pristine relaxed - older_fixed", False)
+    assert overridden[2] == (
+        newer_fixed.structure_id,
+        "Pristine relaxed - newer_fixed (free cell; unavailable)",
+        True,
+    )
+    assert (
+        default_displacement_reference_id(document, [older_fixed, newer_fixed], overridden)
+        == older_fixed.structure_id
+    )
+    assert pristine_displacement_reference_options(None, completed) == []
+    assert default_displacement_reference_id(None, completed, options) is None
 
 
 def test_relaxation_sources_for_labels_accepts_keyed_and_bare_labels() -> None:

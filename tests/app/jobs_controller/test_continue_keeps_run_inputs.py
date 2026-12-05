@@ -259,10 +259,12 @@ def _continue_through_dialog(
         "submit_jobs_locally",
         lambda jobs, **_kwargs: seen["submitted"].append(list(jobs)),
     )
-    if ran.workflow == "pristine":
-        ran.window._jobs.on_continue_relaxation_requested_from_pristine_relaxation(ran.key)
-    else:
-        ran.window._jobs.on_continue_relaxation_requested_from_muon_relaxation(ran.key)
+    stage = (
+        WorkflowStage.PRISTINE_RELAXATION
+        if ran.workflow == "pristine"
+        else WorkflowStage.MUON_RELAXATION
+    )
+    ran.window._jobs.on_continue_relaxation_requested(stage, ran.key)
     return seen
 
 

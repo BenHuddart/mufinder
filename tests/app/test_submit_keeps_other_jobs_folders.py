@@ -404,7 +404,9 @@ class TestAProjectAlreadyHoldingBothInOneFolder:
             lambda *args, **kwargs: pytest.fail("continued a refused job"),
         )
 
-        project.window._jobs.on_continue_relaxation_requested_from_muon_relaxation(ROW_KEY)
+        project.window._jobs.on_continue_relaxation_requested(
+            WorkflowStage.MUON_RELAXATION, ROW_KEY
+        )
 
         assert _hashes(project.files) == before
         assert job_status_word(job) == "failed"

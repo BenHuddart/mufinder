@@ -20,8 +20,8 @@ from mufinder.app.main_window import MainWindow
 from mufinder.app.workflow_controllers import analysis_workspaces as controller_module
 from mufinder.app.relaxation_analysis_widget import grouping_out_of_date_note
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
-from mufinder.domain.enums import JobStatus
-from mufinder.domain.models import Job
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.models import CalculationDefinition, Job
 from mufinder.science.relaxation_analysis import cluster_connected_components
 from mufinder.services.analysis_workspaces import analysis_workspaces
 from mufinder.services.analysis_grouping import (
@@ -227,17 +227,41 @@ def test_the_displacement_reference_defaults_to_the_newest_pristine_relaxation(
     older = pristine("older", datetime(2026, 1, 1, tzinfo=UTC))
     newer = pristine("newer", datetime(2026, 3, 1, tzinfo=UTC))
     free_cell = pristine("free", datetime(2026, 5, 1, tzinfo=UTC))
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="pristine_relaxation",
+        parameters={
+            "configuration": {
+                "rows": [
+                    {"label": "older", "fix_all_cell": True},
+                    {"label": "newer", "fix_all_cell": True},
+                    {"label": "free", "fix_all_cell": False},
+                ]
+            }
+        },
+    )
+    document.calculations[definition.id] = definition
+    document.ui_state["active_pristine_relaxation_definition_id"] = str(definition.id)
     monkeypatch.setattr(
         window._pristine_relaxation_controller,
         "completed_jobs",
         lambda: [older, newer, free_cell],
     )
-    options = [
-        (host_id, "Host structure", False),
+
+    window._refresh_relaxation_analysis_context(force=True)
+
+    assert window._relaxation_analysis_view._comparison_options == [
+        (host_id, f"Host structure - {document.structures[host_id].label}", False),
         (older.structure_id, "Pristine relaxed - older", False),
         (newer.structure_id, "Pristine relaxed - newer", False),
         (free_cell.structure_id, "Pristine relaxed - free (free cell; unavailable)", True),
     ]
+    assert window._relaxation_analysis_view._default_comparison_id == newer.structure_id
 
-    assert window._default_displacement_reference_id(options) == newer.structure_id
-    assert window._default_displacement_reference_id(options[:1]) is None
+    monkeypatch.setattr(
+        window._pristine_relaxation_controller,
+        "completed_jobs",
+        lambda: [free_cell],
+    )
+    window._refresh_relaxation_analysis_context(force=True)
+    assert window._relaxation_analysis_view._default_comparison_id is None

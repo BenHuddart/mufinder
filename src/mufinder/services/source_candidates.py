@@ -63,7 +63,12 @@ from mufinder.science.relaxation_analysis import (
 from mufinder.science.supercell import build_supercell_structure
 from mufinder.services.job_paths import job_seed_name
 from mufinder.services.job_results import total_energy_for_job
-from mufinder.services.project_document import ProjectDocument, definitions_for_stage
+from mufinder.services.project_document import (
+    ProjectDocument,
+    active_definition,
+    active_host_structure,
+    definitions_for_stage,
+)
 from mufinder.services.project_summary import (
     latest_run_for_job,
     muon_relaxation_job_for_row,
@@ -78,6 +83,9 @@ from mufinder.workflow.energy_barriers import (
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.workflow.naming import job_name
 from mufinder.workflow.quantum import quantum_source_eligibility
+
+#: ``ui_state`` key naming the active pristine-relaxation definition.
+ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY = "active_pristine_relaxation_definition_id"
 
 #: ``ui_state`` key of the Energy Barriers form, which holds the generated paths.
 ENERGY_BARRIERS_FORM_STATE_KEY = "energy_barriers_form"
@@ -1508,6 +1516,85 @@ def completed_muon_relaxation_sources(
     )
 
 
+def _pristine_fix_all_cell_by_label(definition: CalculationDefinition | None) -> dict[str, bool]:
+    """Return ``{row label: fix_all_cell}`` from a pristine-relaxation definition's stored rows."""
+
+    if definition is None:
+        return {}
+    configuration = definition.parameters.get("configuration", {})
+    if not isinstance(configuration, Mapping):
+        return {}
+    rows = configuration.get("rows", [])
+    if not isinstance(rows, list):
+        return {}
+    fix_all_cell_by_label: dict[str, bool] = {}
+    for entry in rows:
+        if not isinstance(entry, Mapping):
+            continue
+        label = str(entry.get("label", "")).strip()
+        if not label:
+            continue
+        fix_all_cell_by_label[label] = bool(entry.get("fix_all_cell", False))
+    return fix_all_cell_by_label
+
+
+def pristine_displacement_reference_options(
+    document: ProjectDocument | None,
+    completed_jobs: Iterable[CompletedPristineJob],
+    *,
+    definition: CalculationDefinition | None = None,
+) -> list[tuple[UUID, str, bool]]:
+    """Return displacement-analysis reference options as ``(structure_id, label, blocked)``.
+
+    Starts with the active host structure (usable), followed by each job in
+    ``completed_jobs`` (usable when its row in ``definition`` — or the active
+    pristine-relaxation definition when omitted — ran with ``fix_all_cell=True``,
+    blocked with ``"(free cell; unavailable)"`` otherwise). Rows absent from
+    the definition default to fixed-cell (usable).
+    """
+
+    if document is None:
+        return []
+
+    options: list[tuple[UUID, str, bool]] = []
+    host = active_host_structure(document)
+    if host is not None:
+        options.append((host.id, f"Host structure - {host.label}", False))
+
+    resolved_definition = (
+        definition
+        if definition is not None
+        else active_definition(
+            document,
+            WorkflowStage.PRISTINE_RELAXATION,
+            active_key=ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY,
+        )
+    )
+    fix_all_cell_by_label = _pristine_fix_all_cell_by_label(resolved_definition)
+
+    for job in completed_jobs:
+        fixed_cell = fix_all_cell_by_label.get(job.job_label, True)
+        label = f"Pristine relaxed - {job.job_label}"
+        if not fixed_cell:
+            label = f"{label} (free cell; unavailable)"
+        options.append((job.structure_id, label, not fixed_cell))
+    return options
+
+
+def default_displacement_reference_id(
+    document: ProjectDocument | None,
+    completed_jobs: Iterable[CompletedPristineJob],
+    comparison_options: Iterable[tuple[UUID, str, bool]],
+) -> UUID | None:
+    """Return the newest usable completed pristine-relaxation structure id, else ``None`` (the host)."""
+
+    usable = {structure_id for structure_id, _label, blocked in comparison_options if not blocked}
+    return newest_completed_structure_id(
+        document,
+        [job for job in completed_jobs if job.structure_id in usable],
+    )
+
+
 def newest_completed_structure_id(
     document: ProjectDocument | None, jobs: Iterable[CompletedPristineJob]
 ) -> UUID | None:
@@ -1596,6 +1683,7 @@ def completed_pristine_relaxation_jobs(
 
 
 __all__ = [
+    "ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY",
     "CompletedPristineJob",
     "CompletedRelaxationAnalysisSource",
     "ENERGY_BARRIERS_FORM_STATE_KEY",
@@ -1614,6 +1702,7 @@ __all__ = [
     "completed_energy_barrier_neb_candidates",
     "completed_muon_relaxation_sources",
     "completed_pristine_relaxation_jobs",
+    "default_displacement_reference_id",
     "eligible_energy_barrier_source_candidates",
     "eligible_quantum_source_candidates",
     "energy_barrier_form_state",
@@ -1632,6 +1721,7 @@ __all__ = [
     "keep_stored_path_keys",
     "mixes_calculations",
     "newest_completed_structure_id",
+    "pristine_displacement_reference_options",
     "quantum_seed_name_for_key",
     "quantum_source_base_label",
     "quantum_source_candidate_by_key",
