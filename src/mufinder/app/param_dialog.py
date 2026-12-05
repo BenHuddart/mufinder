@@ -479,7 +479,9 @@ class ParameterDialog(QDialog):
         self._rows: dict[str, _DialogRow] = {}
         self._row_default_values: dict[str, object] = {}
         self._exclusive_groups: dict[tuple[str, ...], set[str]] = {}
-        self._exclusive_selection: dict[tuple[str, ...], str] = {}
+        self._exclusive_selection: dict[tuple[str, ...], str | None] = {}
+        self._unseeded_exclusive_groups: set[tuple[str, ...]] = set()
+        self._just_added_advanced: set[str] = set()
         # QButtonGroups handle Qt-level mutual exclusion across radios that
         # live in different parent widgets (each row's radio is parented to
         # its own label container, so Qt's auto-exclusivity does not span
@@ -633,6 +635,7 @@ class ParameterDialog(QDialog):
 
         self._seeded_from_values = True
         self._reset_names.clear()
+        self._unseeded_exclusive_groups.clear()
         for name, value in values.items():
             if name == "task":
                 if self._task_editor is not None:
@@ -1089,7 +1092,7 @@ class ParameterDialog(QDialog):
         if group_key is None:
             return False
         selected = self._exclusive_selection.get(group_key)
-        return selected is not None and selected != name
+        return selected != name
 
     def _detach_layout_item(self, item) -> None:
         widget = item.widget()
@@ -1368,6 +1371,29 @@ class ParameterDialog(QDialog):
             probe_editor.setParent(None)
             probe_editor.deleteLater()
 
+    def _unselect_exclusive_group(self, group_key: tuple[str, ...]) -> None:
+        """Clear selection on an unseeded exclusive group and disable its editors."""
+
+        self._exclusive_selection[group_key] = None
+        for member in group_key:
+            self._values.pop(member, None)
+
+        button_group = self._exclusive_button_groups.get(group_key)
+        if button_group is not None:
+            button_group.setExclusive(False)
+            try:
+                for member in group_key:
+                    member_row = self._rows.get(member)
+                    if member_row is not None and member_row.radio is not None:
+                        member_row.radio.setChecked(False)
+            finally:
+                button_group.setExclusive(True)
+
+        for member in group_key:
+            member_row = self._rows.get(member)
+            if member_row is not None and member_row.editor is not None:
+                member_row.editor.setEnabled(False)
+
     def _reset_parameter(self, name: str) -> None:
         row = self._rows.get(name)
         if row is None or row.editor is None:
@@ -1377,9 +1403,23 @@ class ParameterDialog(QDialog):
             return
         default_value = self._row_default_values[name]
 
+        group_key = self._group_key_for_name(name)
+        selected = self._exclusive_selection.get(group_key) if group_key is not None else None
+        is_inactive_partner = group_key is not None and selected is not None and selected != name
+
         try:
             row.editor.set_value(default_value)
         except (TypeError, ValueError):
+            return
+
+        if (
+            group_key is not None
+            and group_key in self._unseeded_exclusive_groups
+            and not is_inactive_partner
+        ):
+            self._unselect_exclusive_group(group_key)
+            self._reset_names.update(group_key)
+            self._mark_edited(name)
             return
 
         self._values[name] = row.editor.value()
@@ -1388,7 +1428,7 @@ class ParameterDialog(QDialog):
         # inactive member of an either/or pair is the exception: its value is
         # not collected, so resetting it chooses nothing, and treating it as a
         # choice would write the pair's active member to every row.
-        if not self._in_inactive_exclusive_choice(name):
+        if not is_inactive_partner:
             self._reset_names.add(name)
             self._mark_edited(name)
 
@@ -1432,12 +1472,17 @@ class ParameterDialog(QDialog):
             group_key = tuple(sorted(component, key=lambda item: self._order.get(item, 10_000)))
             self._exclusive_groups[group_key] = set(component)
 
-            selected = self._exclusive_selection.get(group_key)
-            if selected not in component:
+            if group_key in self._exclusive_selection:
+                selected = self._exclusive_selection[group_key]
+                if selected is not None and selected not in component:
+                    selected = self._default_selection_for_group(group_key)
+            else:
                 selected = self._default_selection_for_group(group_key)
+                if selected is None:
+                    self._unseeded_exclusive_groups.add(group_key)
             self._exclusive_selection[group_key] = selected
 
-    def _default_selection_for_group(self, group_key: tuple[str, ...]) -> str:
+    def _default_selection_for_group(self, group_key: tuple[str, ...]) -> str | None:
         # Caller-provided hint takes priority. When both halves of a mutually
         # exclusive pair are pre-filled for UX toggling convenience, the caller
         # uses preferred_exclusive to name the true active choice so that the
@@ -1474,6 +1519,12 @@ class ParameterDialog(QDialog):
             ):
                 return name
 
+        if self._seeded_from_values:
+            for name in group_key:
+                if name in self._just_added_advanced:
+                    return name
+            return None
+
         return group_key[0]
 
     @staticmethod
@@ -1483,6 +1534,8 @@ class ParameterDialog(QDialog):
     def _capture_editor_values(self) -> None:
         for name, row in self._rows.items():
             if row.editor is None or self._is_untouched_mixed(name):
+                continue
+            if self._in_inactive_exclusive_choice(name):
                 continue
             self._values[name] = row.editor.value()
 
@@ -1499,13 +1552,14 @@ class ParameterDialog(QDialog):
             return
 
         self._exclusive_selection[group_key] = name
+        self._reset_names.difference_update(group_key)
         # Choosing which member of the group is active is a choice for every row.
         self._mark_edited(name)
         for candidate in self._exclusive_groups.get(group_key, set()):
             row = self._rows.get(candidate)
             if row is None or row.editor is None:
                 continue
-            row.editor.setEnabled(candidate == name)
+            row.editor.setEnabled(candidate == name and self._is_name_editable(candidate))
 
     def _available_advanced_specs(self) -> list[KeywordSpec]:
         shown = set(self._visible_names())
@@ -1572,7 +1626,11 @@ class ParameterDialog(QDialog):
             return
 
         self._added_advanced.update(selected)
-        self._rebuild_rows()
+        self._just_added_advanced = set(selected)
+        try:
+            self._rebuild_rows()
+        finally:
+            self._just_added_advanced.clear()
 
     def _remove_advanced(self, name: str) -> None:
         if self._read_only:

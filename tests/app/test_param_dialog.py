@@ -2889,3 +2889,211 @@ def test_wrapped_label_refits_on_show_after_hidden_font_and_text_changes(qapp) -
         assert label.text().replace(ZERO_WIDTH_SPACE, "") == updated
     finally:
         dialog.close()
+
+
+def _kpoint_exclusive_specs() -> list[KeywordSpec]:
+    return [
+        *_dialog_specs(),
+        KeywordSpec(
+            name="kpoint_mp_grid",
+            file="cell",
+            kind="scalar",
+            value_type="int_triplet",
+            widget_hint="int_triplet",
+            category="kpoints",
+            label="K-Point MP Grid",
+            basic_workflows=("convergence_kpoint",),
+            exclusive_group="kpoints",
+            mutually_exclusive_with=("kpoint_mp_spacing",),
+            default_value=(4, 4, 4),
+        ),
+        KeywordSpec(
+            name="kpoint_mp_spacing",
+            file="cell",
+            kind="scalar",
+            value_type="positive_float_with_optional_unit",
+            widget_hint="unit_float",
+            category="kpoints",
+            label="K-Point MP Spacing",
+            basic_workflows=("convergence_kpoint",),
+            exclusive_group="kpoints",
+            mutually_exclusive_with=("kpoint_mp_grid",),
+            default_value=0.05,
+        ),
+    ]
+
+
+def test_parameter_dialog_seeded_without_exclusive_member_leaves_group_unselected(qapp) -> None:
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={"xc_functional": "PBE"},
+    )
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert grid_row.radio is not None and spacing_row.radio is not None
+    assert grid_row.editor is not None and spacing_row.editor is not None
+
+    assert not grid_row.radio.isChecked()
+    assert not spacing_row.radio.isChecked()
+    assert not grid_row.editor.isEnabled()
+    assert not spacing_row.editor.isEnabled()
+    collected = dialog.collect_values()
+    assert "kpoint_mp_grid" not in collected
+    assert "kpoint_mp_spacing" not in collected
+
+    # Selecting a radio enables its editor and collects its value.
+    grid_row.radio.setChecked(True)
+    assert grid_row.radio.isChecked()
+    assert not spacing_row.radio.isChecked()
+    assert grid_row.editor.isEnabled()
+    assert not spacing_row.editor.isEnabled()
+    assert dialog.collect_values()["kpoint_mp_grid"] == (4, 4, 4)
+    assert "kpoint_mp_spacing" not in dialog.collect_values()
+
+
+def test_parameter_dialog_reset_unseeded_exclusive_group_unchecks_and_records_reset(qapp) -> None:
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={"xc_functional": "PBE"},
+    )
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert grid_row.radio is not None and spacing_row.radio is not None
+    assert grid_row.editor is not None and spacing_row.editor is not None
+
+    grid_row.radio.setChecked(True)
+    grid_row.editor.set_value((2, 2, 2))
+    assert dialog.collect_values()["kpoint_mp_grid"] == (2, 2, 2)
+
+    # Resetting the inactive partner does not uncheck the active choice.
+    dialog._reset_parameter("kpoint_mp_spacing")
+    assert grid_row.radio.isChecked()
+    assert dialog.collect_values()["kpoint_mp_grid"] == (2, 2, 2)
+    assert dialog.reset_names() == frozenset()
+
+    # Resetting the active choice restores its default, unchecks both radios,
+    # disables both editors, omits both keywords, and records the group reset.
+    dialog._reset_parameter("kpoint_mp_grid")
+    assert grid_row.editor.value() == (4, 4, 4)
+    assert not grid_row.radio.isChecked()
+    assert not spacing_row.radio.isChecked()
+    assert not grid_row.editor.isEnabled()
+    assert not spacing_row.editor.isEnabled()
+    collected = dialog.collect_values()
+    assert "kpoint_mp_grid" not in collected
+    assert "kpoint_mp_spacing" not in collected
+    assert dialog.reset_names() == frozenset({"kpoint_mp_grid", "kpoint_mp_spacing"})
+    assert grid_row.radio.focusPolicy() & Qt.FocusPolicy.TabFocus
+    assert spacing_row.radio.focusPolicy() & Qt.FocusPolicy.TabFocus
+
+    # Re-selecting a radio clears the recorded reset for the group.
+    spacing_row.radio.setChecked(True)
+    assert spacing_row.radio.isChecked()
+    assert spacing_row.editor.isEnabled()
+    assert not grid_row.editor.isEnabled()
+    assert dialog.reset_names() == frozenset()
+    assert "kpoint_mp_spacing" in dialog.collect_values()
+
+
+def test_parameter_dialog_read_only_unseeded_exclusive_group_keeps_radios_unchecked(qapp) -> None:
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={"xc_functional": "PBE"},
+        read_only=True,
+    )
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert grid_row.radio is not None and spacing_row.radio is not None
+    assert grid_row.editor is not None and spacing_row.editor is not None
+
+    assert not grid_row.radio.isChecked()
+    assert not spacing_row.radio.isChecked()
+    assert not grid_row.radio.isEnabled()
+    assert not spacing_row.radio.isEnabled()
+    assert not grid_row.editor.isEnabled()
+    assert not spacing_row.editor.isEnabled()
+    collected = dialog.collect_values()
+    assert "kpoint_mp_grid" not in collected
+    assert "kpoint_mp_spacing" not in collected
+
+
+def test_parameter_dialog_unseeded_standalone_without_values_keeps_first_member_selected(
+    qapp,
+) -> None:
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+    )
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert grid_row.radio is not None and spacing_row.radio is not None
+    assert grid_row.editor is not None and spacing_row.editor is not None
+
+    assert grid_row.radio.isChecked()
+    assert not spacing_row.radio.isChecked()
+    assert grid_row.editor.isEnabled()
+    assert not spacing_row.editor.isEnabled()
+    assert dialog.collect_values()["kpoint_mp_grid"] == (4, 4, 4)
+    assert "kpoint_mp_spacing" not in dialog.collect_values()
+
+
+def test_parameter_dialog_unselected_group_stays_unselected_across_edits_and_rebuilds(
+    qapp,
+) -> None:
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={"xc_functional": "PBE"},
+    )
+    # Editing an unrelated parameter and triggering a row rebuild must not
+    # capture or select either unselected k-point member.
+    assert dialog._rows["xc_functional"].editor is not None
+    dialog._rows["xc_functional"].editor.set_value("LDA")
+    dialog.set_advanced_names({"basis_precision"})
+
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert grid_row.radio is not None and spacing_row.radio is not None
+    assert grid_row.editor is not None and spacing_row.editor is not None
+    assert not grid_row.radio.isChecked()
+    assert not spacing_row.radio.isChecked()
+    assert not grid_row.editor.isEnabled()
+    assert not spacing_row.editor.isEnabled()
+    collected = dialog.collect_values()
+    assert collected["xc_functional"] == "LDA"
+    assert "kpoint_mp_grid" not in collected
+    assert "kpoint_mp_spacing" not in collected
+
+
+def test_parameter_dialog_adding_exclusive_member_interactively_selects_it(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        values={"xc_functional": "PBE"},
+    )
+
+    class _PickBoth:
+        def __init__(self, _available, _parent) -> None:
+            pass
+
+        def exec(self) -> int:
+            return int(QDialog.DialogCode.Accepted)
+
+        def selected_names(self) -> tuple[str, ...]:
+            return ("basis_precision", "cut_off_energy")
+
+    monkeypatch.setattr(param_dialog_module, "_AdvancedSelectionDialog", _PickBoth)
+    dialog._open_add_advanced_dialog()
+
+    bp_row = dialog._rows["basis_precision"]
+    ce_row = dialog._rows["cut_off_energy"]
+    assert bp_row.radio is not None and ce_row.radio is not None
+    assert bp_row.radio.isChecked()
+    assert not ce_row.radio.isChecked()
+    assert dialog.collect_values()["basis_precision"] == "FINE"
+    assert "cut_off_energy" not in dialog.collect_values()

@@ -94,6 +94,7 @@ class _ChosenOptionStop(QObject):
             raise ValueError("keep_tab_on_chosen_option needs options that keep click focus")
         # It lives as long as the options, made with or without a parent yet.
         super().__init__(self._options[0])
+        self._initial_policies = [(option, option.focusPolicy()) for option in self._options]
         for option in self._options:
             option.toggled.connect(self.place_stop)
             option.installEventFilter(self)
@@ -108,6 +109,9 @@ class _ChosenOptionStop(QObject):
         options = [option for option in self._options if shiboken6.isValid(option)]
         stop = next((option for option in options if option.isChecked()), None)
         if stop is None:
+            for option, initial in self._initial_policies:
+                if shiboken6.isValid(option):
+                    option.setFocusPolicy(initial)
             return
         shown = [option for option in options if option.isEnabled() and option.isVisible()]
         if shown and not any(option is stop for option in shown):
