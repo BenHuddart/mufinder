@@ -28,6 +28,7 @@ from mufinder.domain.models import (
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.project_summary import latest_run_for_job
 from mufinder.services.source_candidates import (
+    CompletedPristineJob,
     CompletedRelaxationAnalysisSource,
     charge_state_for_job,
     charge_state_label_for_job,
@@ -35,6 +36,7 @@ from mufinder.services.source_candidates import (
     completed_energy_barrier_neb_candidates,
     completed_muon_relaxation_sources,
     completed_pristine_relaxation_jobs,
+    default_displacement_reference_id,
     eligible_energy_barrier_source_candidates,
     eligible_quantum_source_candidates,
     energy_barrier_form_state,
@@ -52,6 +54,7 @@ from mufinder.services.source_candidates import (
     keep_stored_path_keys,
     mixes_calculations,
     newest_completed_structure_id,
+    pristine_displacement_reference_options,
     quantum_seed_name_for_key,
     quantum_source_candidate_by_key,
     quantum_source_key,
@@ -1030,6 +1033,65 @@ def test_newest_completed_structure_id_picks_the_latest_completion(
     assert newest_completed_structure_id(None, [newer]) is None
 
 
+def test_pristine_displacement_reference_options_and_default_selection(
+    document: ProjectDocument,
+) -> None:
+    from datetime import UTC
+
+    host = document.structures[document.project.host_structure_id]
+
+    def pristine(
+        label: str, completed_at: datetime | None, *, fix_all_cell: bool | None = None
+    ) -> CompletedPristineJob:
+        record = Job(label=label, status=JobStatus.COMPLETED, completed_at=completed_at)
+        document.jobs[record.id] = record
+        return CompletedPristineJob(
+            job_id=record.id,
+            job_label=label,
+            structure_id=uuid4(),
+            supercell_label="Unit cell",
+            status="completed",
+            total_energy=None,
+            lattice_a=None,
+            lattice_b=None,
+            lattice_c=None,
+            parameter_values={},
+            fix_all_cell=fix_all_cell,
+        )
+
+    older_fixed = pristine("older_fixed", datetime(2026, 1, 1, tzinfo=UTC), fix_all_cell=True)
+    newer_fixed = pristine("newer_fixed", datetime(2026, 3, 1, tzinfo=UTC), fix_all_cell=True)
+    free_cell = pristine("free_cell", datetime(2026, 5, 1, tzinfo=UTC), fix_all_cell=False)
+    unlisted = pristine("unlisted", datetime(2026, 2, 1, tzinfo=UTC), fix_all_cell=None)
+
+    completed = [older_fixed, newer_fixed, free_cell, unlisted]
+    options = pristine_displacement_reference_options(document, completed)
+
+    assert options == [
+        (host.id, f"Host structure - {host.label}", False),
+        (older_fixed.structure_id, "Pristine relaxed - older_fixed", False),
+        (newer_fixed.structure_id, "Pristine relaxed - newer_fixed", False),
+        (free_cell.structure_id, "Pristine relaxed - free_cell (free cell; unavailable)", True),
+        (unlisted.structure_id, "Pristine relaxed - unlisted", False),
+    ]
+    # Newest usable fixed-cell pristine wins; newer blocked free-cell is ignored.
+    assert (
+        default_displacement_reference_id(document, completed, options) == newer_fixed.structure_id
+    )
+    # Fallback to None (host) when only the host or blocked free-cell options exist.
+    assert default_displacement_reference_id(document, completed, options[:1]) is None
+    assert (
+        default_displacement_reference_id(
+            document,
+            [free_cell],
+            pristine_displacement_reference_options(document, [free_cell]),
+        )
+        is None
+    )
+    assert pristine_displacement_reference_options(None, completed) == []
+    assert default_displacement_reference_id(None, completed, options) is None
+
+
 def test_relaxation_sources_for_labels_accepts_keyed_and_bare_labels() -> None:
     def source(label: str, charge_state: str) -> CompletedRelaxationAnalysisSource:
         return CompletedRelaxationAnalysisSource(
@@ -1056,6 +1118,7 @@ class _Row:
     label: str
     parameter_values: dict = field(default_factory=dict)
     supercell_matrix: tuple | None = None
+    fix_all_cell: bool = False
 
 
 @dataclass
@@ -1073,14 +1136,16 @@ def test_completed_pristine_relaxation_jobs_describe_completed_rows(
 ) -> None:
     job_unit, run_unit = _completed_relaxation(document, muon=None)
     job_super, run_super = _completed_relaxation(document, muon=None)
-    runs = {job_unit.id: run_unit, job_super.id: run_super}
+    job_orphan, run_orphan = _completed_relaxation(document, muon=None)
+    runs = {job_unit.id: run_unit, job_super.id: run_super, job_orphan.id: run_orphan}
     rows = [
-        _Row("unit", {"cut_off_energy": 500}),
-        _Row("super", supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 1))),
+        _Row("unit", {"cut_off_energy": 500}, fix_all_cell=True),
+        _Row("super", supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 1)), fix_all_cell=False),
     ]
     states = {
         "unit": _State(JobStatus.COMPLETED.value, job_unit.id, total_energy=-3.0, lattice_a=5.1),
         "super": _State(JobStatus.COMPLETED.value, job_super.id),
+        "orphan": _State(JobStatus.COMPLETED.value, job_orphan.id),
         "queued": _State("queued", uuid4()),
         "unbound": _State(JobStatus.COMPLETED.value, None),
         "lost": _State(JobStatus.COMPLETED.value, uuid4()),
@@ -1088,10 +1153,13 @@ def test_completed_pristine_relaxation_jobs_describe_completed_rows(
 
     completed = completed_pristine_relaxation_jobs(document, rows, states, run_for_job=runs.get)
 
-    assert [job.job_label for job in completed] == ["super", "unit"]
-    super_job, unit_job = completed
+    assert [job.job_label for job in completed] == ["orphan", "super", "unit"]
+    orphan_job, super_job, unit_job = completed
+    assert orphan_job.fix_all_cell is None
     assert super_job.supercell_label == "[2,0,0; 0,2,0; 0,0,1]"
+    assert super_job.fix_all_cell is False
     assert unit_job.supercell_label == "Unit cell"
+    assert unit_job.fix_all_cell is True
     assert unit_job.parameter_values == {"cut_off_energy": 500}
     assert unit_job.total_energy == -3.0
     assert unit_job.lattice_a == 5.1

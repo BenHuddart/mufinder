@@ -28,6 +28,7 @@ from mufinder.app.workflow_config_codecs import (
 )
 
 from tests.support.jobs import set_job_state
+from tests.support.structures import host_structure
 from tests.support.controllers import (
     FakeRelaxationView,
     FakeRowState,
@@ -1914,3 +1915,25 @@ def test_without_a_project_the_rows_just_leave_the_page() -> None:
     controller.remove_keys(["row_1"])
 
     assert view.dropped == [["row_1"]]
+
+
+def test_pristine_controller_source_structure_returns_active_host(tmp_path: Path) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "source.mufinder", "Source")
+    no_doc_controller = PristineRelaxationController(
+        make_context(document=None), stub_relaxation_deps(), FakeRelaxationView()
+    )
+    assert no_doc_controller.source_structure() is None
+
+    controller = PristineRelaxationController(
+        make_context(document=document, project_service=service),
+        stub_relaxation_deps(),
+        FakeRelaxationView(),
+    )
+    assert controller.source_structure() is None
+
+    host = host_structure()
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+
+    assert controller.source_structure() is host

@@ -142,7 +142,6 @@ from mufinder.app.theme import (
 from mufinder.app.workflow_config_codecs import (
     deserialize_convergence_config,
     deserialize_muon_relaxation_config,
-    deserialize_pristine_relaxation_config,
 )
 from mufinder.app.workflow_parameters import (
     structure_species_options,
@@ -259,7 +258,8 @@ from mufinder.services.source_candidates import (
     CompletedRelaxationAnalysisSource,
     MuonRelaxationRowJob,
     completed_muon_relaxation_sources,
-    newest_completed_structure_id,
+    default_displacement_reference_id,
+    pristine_displacement_reference_options,
     quantum_seed_name_for_key,
 )
 from mufinder.services.structure_export import relaxed_structure_export_for_job_id
@@ -591,7 +591,9 @@ class MainWindow(QMainWindow):
             self._pristine_relaxation_controller.relaxed_structure_export
         )
         self._pristine_relaxation_view.continue_relaxation_requested.connect(
-            self._jobs.on_continue_relaxation_requested_from_pristine_relaxation
+            lambda key: self._jobs.on_continue_relaxation_requested(
+                WorkflowStage.PRISTINE_RELAXATION, key
+            )
         )
         self._uep_view = UEPWidget()
         self._uep_view.row_supercell_edit_requested.connect(self._on_uep_supercell_edit_requested)
@@ -680,7 +682,9 @@ class MainWindow(QMainWindow):
             self._muon_relaxation_controller.relaxed_structure_export
         )
         self._muon_relaxation_view.continue_relaxation_requested.connect(
-            self._jobs.on_continue_relaxation_requested_from_muon_relaxation
+            lambda key: self._jobs.on_continue_relaxation_requested(
+                WorkflowStage.MUON_RELAXATION, key
+            )
         )
         self._imported_relaxations_controller = ImportedRelaxationsController(
             self._build_workflow_controller_context(),
@@ -2760,14 +2764,16 @@ class MainWindow(QMainWindow):
     def _workflow_source_structure(self, view) -> Structure | None:
         """Return the structure a relaxation or UEP view's rows are built on.
 
-        UEP rows run on the selected UEP source structure; the relaxation
-        workflows run on the active host.
+        UEP rows run on the selected UEP source structure; pristine relaxation
+        delegates to its controller; muon relaxation runs on the active host.
         """
 
         if self._document is None:
             return None
         if view is self._uep_view:
             return self._uep_controller.selected_source_structure()
+        if view is self._pristine_relaxation_view:
+            return self._pristine_relaxation_controller.source_structure()
         return self._project_service.active_host_structure(self._document)
 
     def _refresh_workflow_defaults(self, view, *, supercells: bool = True) -> None:
@@ -2869,22 +2875,6 @@ class MainWindow(QMainWindow):
                 details=message.details,
             )
 
-    def _definition_for_pristine_relaxation_label(self, label: str):
-        definition = self._pristine_relaxation_controller.active_definition()
-        if definition is None:
-            return None, None
-
-        self._pristine_relaxation_controller.sync_mappings(definition)
-        config = deserialize_pristine_relaxation_config(
-            definition.parameters.get("configuration", {})
-        )
-        if config is None:
-            return None, None
-        labels = {row.label for row in config.rows}
-        if label in labels:
-            return definition, config
-        return None, None
-
     def _refresh_muon_relaxation_rows(self) -> None:
         self._muon_relaxation_controller.refresh_view()
         self._refresh_relaxation_analysis_context()
@@ -2921,49 +2911,6 @@ class MainWindow(QMainWindow):
             total_energy_for_job=partial(total_energy_for_job, self._document),
         )
 
-    def _comparison_structure_options_for_relaxation_analysis(self) -> list[tuple[UUID, str, bool]]:
-        if self._document is None:
-            return []
-
-        options: list[tuple[UUID, str, bool]] = []
-        host = self._project_service.active_host_structure(self._document)
-        if host is not None:
-            options.append((host.id, f"Host structure - {host.label}", False))
-
-        definition = self._pristine_relaxation_controller.active_definition()
-        fix_all_cell_by_label: dict[str, bool] = {}
-        if definition is not None:
-            config = deserialize_pristine_relaxation_config(
-                definition.parameters.get("configuration", {})
-            )
-            if config is not None:
-                fix_all_cell_by_label = {row.label: bool(row.fix_all_cell) for row in config.rows}
-
-        for job in self._pristine_relaxation_controller.completed_jobs():
-            fixed_cell = fix_all_cell_by_label.get(job.job_label, True)
-            label = f"Pristine relaxed - {job.job_label}"
-            if not fixed_cell:
-                label = f"{label} (free cell; unavailable)"
-            options.append((job.structure_id, label, not fixed_cell))
-        return options
-
-    def _default_displacement_reference_id(
-        self, comparison_options: list[tuple[UUID, str, bool]]
-    ) -> UUID | None:
-        """The newest completed fixed-cell pristine relaxation, else ``None`` (the host)."""
-
-        usable = {
-            structure_id for structure_id, _label, blocked in comparison_options if not blocked
-        }
-        return newest_completed_structure_id(
-            self._document,
-            [
-                job
-                for job in self._pristine_relaxation_controller.completed_jobs()
-                if job.structure_id in usable
-            ],
-        )
-
     def _refresh_relaxation_analysis_context(
         self, *, force: bool = False, current_workspace_id: str | None = None
     ) -> None:
@@ -2997,7 +2944,10 @@ class MainWindow(QMainWindow):
                 comparison_options=[],
             )
             return
-        comparison_options = self._comparison_structure_options_for_relaxation_analysis()
+        completed_pristine = self._pristine_relaxation_controller.completed_jobs()
+        comparison_options = pristine_displacement_reference_options(
+            self._document, completed_pristine
+        )
         view.set_context(
             workspaces=analysis_workspaces(self._document),
             sources=self._completed_muon_relaxation_sources(),
@@ -3005,7 +2955,9 @@ class MainWindow(QMainWindow):
             host_structure=self._project_service.active_host_structure(self._document),
             comparison_options=comparison_options,
             current_workspace_id=current_workspace_id,
-            default_comparison_id=self._default_displacement_reference_id(comparison_options),
+            default_comparison_id=default_displacement_reference_id(
+                self._document, completed_pristine, comparison_options
+            ),
         )
 
     def _refresh_stale_relaxation_analysis_context(
@@ -3028,6 +2980,9 @@ class MainWindow(QMainWindow):
             workflow_name="pristine-relaxation",
             missing_source=(
                 "Load a host structure before configuring pristine-relaxation supercells."
+            ),
+            source_structure=lambda _document: (
+                self._pristine_relaxation_controller.source_structure()
             ),
         )
 

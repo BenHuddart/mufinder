@@ -1076,7 +1076,7 @@ def test_continue_relaxation_pristine_cluster_dismissed_failed_row_end_to_end(
         lambda *_args: pytest.fail("Continue must never ask the run-again question"),
     )
 
-    window._jobs.on_continue_relaxation_requested_from_pristine_relaxation("row_1")
+    window._jobs.on_continue_relaxation_requested(WorkflowStage.PRISTINE_RELAXATION, "row_1")
 
     # Row params mutated in place.
     config = deserialize_pristine_relaxation_config(definition.parameters["configuration"])
@@ -1122,7 +1122,9 @@ def test_continue_relaxation_muon_cluster_completed_row_end_to_end(
     fake_continue_dialog.result_to_return = ({"geom_max_iter": 777}, ())
     submit_calls = _wire_fake_cluster_submission(window, monkeypatch, cluster_name="alpha")
 
-    window._jobs.on_continue_relaxation_requested_from_muon_relaxation("positivemuon:Site 1")
+    window._jobs.on_continue_relaxation_requested(
+        WorkflowStage.MUON_RELAXATION, "positivemuon:Site 1"
+    )
 
     config = deserialize_muon_relaxation_config(definition.parameters["configuration"])
     assert {row.charge_state: row.parameter_values for row in config.rows} == {
@@ -1169,7 +1171,7 @@ def test_continue_relaxation_local_job_round_trip(
         lambda *_a, **_k: pytest.fail("A local job must submit through the local path"),
     )
 
-    window._jobs.on_continue_relaxation_requested_from_pristine_relaxation("row_1")
+    window._jobs.on_continue_relaxation_requested(WorkflowStage.PRISTINE_RELAXATION, "row_1")
 
     probe = fake_continue_dialog.captured_kwargs[-1]["checkpoint_probe"]
     assert probe.status == jobs_controller_module.CheckpointProbeResult.found().status
@@ -1217,16 +1219,38 @@ def test_failed_job_dialog_continues_a_muon_relaxation_by_its_charge_qualified_r
     job.status = JobStatus.ENDED
     job.end_reason = EndReason.UNKNOWN
     window._refresh_ui_after_project_change()
-    continued: list[object] = []
+    continued: list[tuple[WorkflowStage, object]] = []
     monkeypatch.setattr(
-        window._jobs, "on_continue_relaxation_requested_from_muon_relaxation", continued.append
+        window._jobs,
+        "on_continue_relaxation_requested",
+        lambda stage, key: continued.append((stage, key)),
     )
     dialogs = capture_failed_job_dialogs(monkeypatch, action=FailedJobAction.CONTINUE_RELAXATION)
 
     window._jobs.inspect_failed_jobs([job])
 
     assert dialogs[0].continue_button is not None
-    assert continued == ["positivemuon:Site 1"]
+    assert continued == [(WorkflowStage.MUON_RELAXATION, "positivemuon:Site 1")]
+    window.close()
+
+
+def test_on_continue_relaxation_requested_ignores_non_relaxation_stages(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _service, _doc, _definition, _job, _output_root, _param_path = (
+        _pristine_continue_fixture(tmp_path)
+    )
+    called: list[object] = []
+    monkeypatch.setattr(
+        window._jobs,
+        "_continue_relaxation_row",
+        lambda **kwargs: called.append(kwargs),
+    )
+
+    window._jobs.on_continue_relaxation_requested(WorkflowStage.UEP, "row_1")
+    window._jobs.on_continue_relaxation_requested(WorkflowStage.CONVERGENCE_CUTOFF, "400")
+
+    assert called == []
     window.close()
 
 
@@ -1320,7 +1344,7 @@ def test_continue_relaxation_cluster_not_connected_dialog_still_opens_with_unava
     )
     fake_continue_dialog.accept = False  # cancel: no submission wiring needed
 
-    window._jobs.on_continue_relaxation_requested_from_pristine_relaxation("row_1")
+    window._jobs.on_continue_relaxation_requested(WorkflowStage.PRISTINE_RELAXATION, "row_1")
 
     assert len(fake_continue_dialog.captured_kwargs) == 1
     probe = fake_continue_dialog.captured_kwargs[0]["checkpoint_probe"]
@@ -1350,7 +1374,7 @@ def test_continue_relaxation_cancel_leaves_everything_unchanged(
         lambda *_a, **_k: pytest.fail("Cancel must not submit"),
     )
 
-    window._jobs.on_continue_relaxation_requested_from_pristine_relaxation("row_1")
+    window._jobs.on_continue_relaxation_requested(WorkflowStage.PRISTINE_RELAXATION, "row_1")
 
     assert definition.parameters["configuration"] == before_config
     assert job_status_word(job) == "failed"
@@ -1385,7 +1409,7 @@ def test_continue_relaxation_deletes_its_dialogs_after_closing(
         if accept:
             job.status = JobStatus.ENDED
             job.end_reason = EndReason.UNKNOWN
-        window._jobs.on_continue_relaxation_requested_from_pristine_relaxation("row_1")
+        window._jobs.on_continue_relaxation_requested(WorkflowStage.PRISTINE_RELAXATION, "row_1")
     assert len(opened) == 3
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
@@ -1432,7 +1456,9 @@ def _continue_fixture(tmp_path: Path, workflow: str):
         )
 
         def open_dialog() -> None:
-            window._jobs.on_continue_relaxation_requested_from_pristine_relaxation(_PRISTINE_KEY)
+            window._jobs.on_continue_relaxation_requested(
+                WorkflowStage.PRISTINE_RELAXATION, _PRISTINE_KEY
+            )
 
     else:
         window, _service, _doc, _definition, job, _root, param_path = _muon_continue_fixture(
@@ -1440,7 +1466,7 @@ def _continue_fixture(tmp_path: Path, workflow: str):
         )
 
         def open_dialog() -> None:
-            window._jobs.on_continue_relaxation_requested_from_muon_relaxation(_MUON_KEY)
+            window._jobs.on_continue_relaxation_requested(WorkflowStage.MUON_RELAXATION, _MUON_KEY)
 
     job.status = JobStatus.ENDED
     job.end_reason = EndReason.UNKNOWN
@@ -1606,7 +1632,7 @@ def test_continue_relaxation_warns_and_does_not_submit_when_materialize_fails(
         lambda _parent, title, text: warnings.append((title, text)),
     )
 
-    window._jobs.on_continue_relaxation_requested_from_pristine_relaxation("row_1")
+    window._jobs.on_continue_relaxation_requested(WorkflowStage.PRISTINE_RELAXATION, "row_1")
 
     assert len(warnings) == 1
     # The job was still transitioned (prepare_job_continuation ran before the
@@ -1726,7 +1752,7 @@ def test_continue_relaxation_cross_cluster_misroute_guard(
     )
     monkeypatch.setattr(main_window_module.QMessageBox, "information", lambda *_a, **_k: None)
 
-    window._jobs.on_continue_relaxation_requested_from_pristine_relaxation("row_1")
+    window._jobs.on_continue_relaxation_requested(WorkflowStage.PRISTINE_RELAXATION, "row_1")
 
     # The continuation branch was NOT taken: the existence check ran, and the
     # job was submitted with allow_existing_remote_directory=False -- the

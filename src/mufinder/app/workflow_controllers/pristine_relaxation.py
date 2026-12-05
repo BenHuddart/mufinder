@@ -119,6 +119,14 @@ class PristineRelaxationController(RelaxationController):
 
     # --- configuration and completed jobs ---
 
+    def source_structure(self) -> Structure | None:
+        """Return the active host structure pristine-relaxation rows are built on."""
+
+        document = self._context.document()
+        if document is None:
+            return None
+        return self._context.project_service.active_host_structure(document)
+
     def _expand_for_host(
         self,
         document: ProjectDocument,

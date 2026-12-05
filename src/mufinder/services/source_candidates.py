@@ -63,7 +63,11 @@ from mufinder.science.relaxation_analysis import (
 from mufinder.science.supercell import build_supercell_structure
 from mufinder.services.job_paths import job_seed_name
 from mufinder.services.job_results import total_energy_for_job
-from mufinder.services.project_document import ProjectDocument, definitions_for_stage
+from mufinder.services.project_document import (
+    ProjectDocument,
+    active_host_structure,
+    definitions_for_stage,
+)
 from mufinder.services.project_summary import (
     latest_run_for_job,
     muon_relaxation_job_for_row,
@@ -189,6 +193,7 @@ class CompletedPristineJob:
     lattice_b: float | None
     lattice_c: float | None
     parameter_values: dict[str, object]
+    fix_all_cell: bool | None = None
 
 
 class PristineRelaxationRowLike(Protocol):
@@ -197,6 +202,7 @@ class PristineRelaxationRowLike(Protocol):
     label: str
     parameter_values: Mapping[str, object]
     supercell_matrix: Sequence[Sequence[int]] | None
+    fix_all_cell: bool
 
 
 class RelaxationRowStateLike(Protocol):
@@ -1508,6 +1514,48 @@ def completed_muon_relaxation_sources(
     )
 
 
+def pristine_displacement_reference_options(
+    document: ProjectDocument | None,
+    completed_jobs: Iterable[CompletedPristineJob],
+) -> list[tuple[UUID, str, bool]]:
+    """Return displacement-analysis reference options as ``(structure_id, label, blocked)``.
+
+    Starts with the active host structure (usable), followed by each job in
+    ``completed_jobs`` (usable unless ``job.fix_all_cell is False``, in which
+    case it is marked blocked with ``"(free cell; unavailable)"``).
+    """
+
+    if document is None:
+        return []
+
+    options: list[tuple[UUID, str, bool]] = []
+    host = active_host_structure(document)
+    if host is not None:
+        options.append((host.id, f"Host structure - {host.label}", False))
+
+    for job in completed_jobs:
+        fixed_cell = job.fix_all_cell is not False
+        label = f"Pristine relaxed - {job.job_label}"
+        if not fixed_cell:
+            label = f"{label} (free cell; unavailable)"
+        options.append((job.structure_id, label, not fixed_cell))
+    return options
+
+
+def default_displacement_reference_id(
+    document: ProjectDocument | None,
+    completed_jobs: Iterable[CompletedPristineJob],
+    comparison_options: Iterable[tuple[UUID, str, bool]],
+) -> UUID | None:
+    """Return the newest usable completed pristine-relaxation structure id, else ``None`` (the host)."""
+
+    usable = {structure_id for structure_id, _label, blocked in comparison_options if not blocked}
+    return newest_completed_structure_id(
+        document,
+        [job for job in completed_jobs if job.structure_id in usable],
+    )
+
+
 def newest_completed_structure_id(
     document: ProjectDocument | None, jobs: Iterable[CompletedPristineJob]
 ) -> UUID | None:
@@ -1565,6 +1613,7 @@ def completed_pristine_relaxation_jobs(
     row_list = list(rows)
     parameter_values_by_label = {row.label: dict(row.parameter_values) for row in row_list}
     supercell_label_by_row = {row.label: _supercell_label(row.supercell_matrix) for row in row_list}
+    fix_all_cell_by_row = {row.label: bool(row.fix_all_cell) for row in row_list}
 
     completed: list[CompletedPristineJob] = []
     for row_label, state in sorted(states.items()):
@@ -1590,6 +1639,7 @@ def completed_pristine_relaxation_jobs(
                 lattice_b=state.lattice_b,
                 lattice_c=state.lattice_c,
                 parameter_values=parameter_values_by_label.get(row_label, {}),
+                fix_all_cell=fix_all_cell_by_row.get(row_label),
             )
         )
     return completed
@@ -1614,6 +1664,7 @@ __all__ = [
     "completed_energy_barrier_neb_candidates",
     "completed_muon_relaxation_sources",
     "completed_pristine_relaxation_jobs",
+    "default_displacement_reference_id",
     "eligible_energy_barrier_source_candidates",
     "eligible_quantum_source_candidates",
     "energy_barrier_form_state",
@@ -1632,6 +1683,7 @@ __all__ = [
     "keep_stored_path_keys",
     "mixes_calculations",
     "newest_completed_structure_id",
+    "pristine_displacement_reference_options",
     "quantum_seed_name_for_key",
     "quantum_source_base_label",
     "quantum_source_candidate_by_key",

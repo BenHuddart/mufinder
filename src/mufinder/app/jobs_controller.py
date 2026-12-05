@@ -99,8 +99,6 @@ from mufinder.app.workflow_submission import (
     RunAgainPlan,
 )
 from mufinder.app.workflow_controllers import (
-    MuonRelaxationController,
-    PristineRelaxationController,
     RelaxationController,
     WorkflowJobController,
     controller_for_stage,
@@ -1797,25 +1795,20 @@ class JobsController(QObject):
         menu resolves its row's job.
         """
 
-        controller = self._relaxation_controller(job)
+        controller = self._relaxation_controller(job.workflow_stage)
         if controller is None:
             return None
-        handler = (
-            self.on_continue_relaxation_requested_from_pristine_relaxation
-            if job.workflow_stage == WorkflowStage.PRISTINE_RELAXATION
-            else self.on_continue_relaxation_requested_from_muon_relaxation
-        )
         key = self._relaxation_row_key_for_job(job)
         if key is None or not controller.row_is_continuable(key):
             return None
         if controller.continue_relaxation_dialog_seed(key) is None:
             return None
-        return partial(handler, key)
+        return partial(self.on_continue_relaxation_requested, job.workflow_stage, key)
 
     def _relaxation_row_key_for_job(self, job: Job) -> str | None:
         """Return the key of the active relaxation run's row bound to ``job``."""
 
-        controller = self._relaxation_controller(job)
+        controller = self._relaxation_controller(job.workflow_stage)
         if controller is None:
             return None
         return controller.active_row_key_for_job(job)
@@ -1894,8 +1887,8 @@ class JobsController(QObject):
     def _workflow_controller_for_stage(self, stage: WorkflowStage) -> WorkflowJobController | None:
         return controller_for_stage(self._deps.workflow_controllers(), stage)
 
-    def _relaxation_controller(self, job: Job) -> RelaxationController | None:
-        controller = self._workflow_controller_for_stage(job.workflow_stage)
+    def _relaxation_controller(self, stage: WorkflowStage) -> RelaxationController | None:
+        controller = self._workflow_controller_for_stage(stage)
         if isinstance(controller, RelaxationController):
             return controller
         return None
@@ -1937,7 +1930,7 @@ class JobsController(QObject):
         kept: dict[UUID, JobInputTexts] = {}
         unreadable: list[Job] = []
         for job in jobs:
-            controller = self._relaxation_controller(job)
+            controller = self._relaxation_controller(job.workflow_stage)
             key = self._relaxation_row_key_for_job(job) if controller is not None else None
             if controller is None or key is None:
                 continue
@@ -1995,7 +1988,7 @@ class JobsController(QObject):
         for job in jobs:
             inputs = kept.get(job.id)
             output_dir = self._deps.job_output_directory(job)
-            controller = self._relaxation_controller(job)
+            controller = self._relaxation_controller(job.workflow_stage)
             if inputs is None or output_dir is None or controller is None:
                 continue
             if not controller.job_may_write_folder(job, output_dir):
@@ -2067,7 +2060,11 @@ class JobsController(QObject):
 
         count = len(continuable)
         subject = f"'{continuable[0].label}'" if count == 1 else plural(count, "job")
-        relaxations = [job for job in continuable if self._relaxation_controller(job) is not None]
+        relaxations = [
+            job
+            for job in continuable
+            if self._relaxation_controller(job.workflow_stage) is not None
+        ]
         if relaxations:
             inputs_line = (
                 "Continue keeps the previous run's files and inputs and resumes from the "
@@ -2342,22 +2339,9 @@ class JobsController(QObject):
         self._refresh_all_workflow_views()
         self._deps.persist_document_ui_state(failure_message=autosave_failure_message)
 
-    def on_continue_relaxation_requested_from_pristine_relaxation(self, key: object) -> None:
-        controller = self._workflow_controller_for_stage(WorkflowStage.PRISTINE_RELAXATION)
-        if not isinstance(controller, PristineRelaxationController):
-            return
-        run_guarded_action(
-            "continuing relaxation",
-            self._continue_relaxation_row,
-            controller=controller,
-            key=key,
-            autosave_failure_message="Relaxation was continued, but autosave failed.",
-            parent=self._parent,
-        )
-
-    def on_continue_relaxation_requested_from_muon_relaxation(self, key: object) -> None:
-        controller = self._workflow_controller_for_stage(WorkflowStage.MUON_RELAXATION)
-        if not isinstance(controller, MuonRelaxationController):
+    def on_continue_relaxation_requested(self, stage: WorkflowStage, key: object) -> None:
+        controller = self._relaxation_controller(stage)
+        if controller is None:
             return
         run_guarded_action(
             "continuing relaxation",
