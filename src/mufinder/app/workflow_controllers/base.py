@@ -285,6 +285,11 @@ class WorkflowJobController:
     removed_entry_noun: tuple[str, str] = ("row", "rows")
     #: The status shown when the save after a row removal fails.
     removal_autosave_failure: str = "Rows were removed, but autosave failed."
+    #: Whether lightweight Job Dashboard syncs (toggling ``Show dismissed``,
+    #: cluster connection changes) refresh this controller's view. Source-table
+    #: workflows that inspect disk inputs or rebuild downstream site tables set
+    #: this to ``False`` and refresh on full workflow updates instead.
+    refreshes_on_dashboard_sync: bool = True
 
     def __init__(self, context: WorkflowControllerContext) -> None:
         self._context = context

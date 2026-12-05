@@ -250,6 +250,7 @@ class EnergyBarriersController(WorkflowJobController):
 
     calc_types = frozenset({NUDGED_ELASTIC_BAND_CALC_TYPE, TRANSITION_STATE_SEARCH_CALC_TYPE})
     planned_calc_type = NUDGED_ELASTIC_BAND_CALC_TYPE
+    refreshes_on_dashboard_sync = False
     output_folder = "energy_barriers_neb"
     stage = WorkflowStage.ENERGY_BARRIERS
     definition_calc_type = NUDGED_ELASTIC_BAND_SET_CALC_TYPE

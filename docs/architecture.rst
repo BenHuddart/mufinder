@@ -2006,7 +2006,11 @@ overriding these hooks.
      - base property
    * - ``refresh_view()``
      - Push the latest states into the widget (default: no-op). Driven across
-       all registered controllers on job-table refreshes and dashboard flushes.
+       controllers with ``refreshes_on_dashboard_sync = True`` on lightweight
+       Job Dashboard syncs, and across all registered controllers on
+       submissions, job status changes, resets and dashboard flushes (where
+       downstream controllers with ``refreshes_on_dashboard_sync = False`` are
+       timed individually).
      - all
    * - ``clear_runtime_state()``
      - Clear runtime state shown by the view when no project is open. Default

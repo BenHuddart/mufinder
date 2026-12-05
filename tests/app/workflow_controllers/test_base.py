@@ -1656,44 +1656,48 @@ def test_row_task_farming_reads_planned_and_bound_row_settings(tmp_path: Path) -
     assert controller.task_farming_for_job(planned) == (False, None)
 
 
-def test_concrete_controllers_expose_lifecycle_hooks(qapp) -> None:
-    from mufinder.app.main_window import MainWindow
+def test_concrete_controllers_expose_lifecycle_hooks(main_window) -> None:
     from mufinder.domain.workflows import (
         QUANTUM_SINGLEPOINT_CALC_TYPE,
         TRANSITION_STATE_SEARCH_CALC_TYPE,
         stage_spec,
     )
 
-    window = MainWindow()
-    try:
-        assert len(window._workflow_controllers) == 8
-        for controller in window._workflow_controllers:
-            assert controller.stage is not None
-            assert controller.route == stage_spec(controller.stage).route_key
-            assert window._page_registry.has_static_route(controller.route)
+    window = main_window
+    assert len(window._workflow_controllers) == 8
+    for controller in window._workflow_controllers:
+        assert controller.stage is not None
+        assert controller.route == stage_spec(controller.stage).route_key
+        assert window._page_registry.has_static_route(controller.route)
 
-        # Legacy non-farmed calc types stay unfarmed on farm-aware controllers.
-        legacy_sp = make_job(
-            "sp",
-            workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
-            calc_type=QUANTUM_SINGLEPOINT_CALC_TYPE,
-        )
-        legacy_tss = make_job(
-            "tss",
-            workflow_stage=WorkflowStage.ENERGY_BARRIERS,
-            calc_type=TRANSITION_STATE_SEARCH_CALC_TYPE,
-        )
-        assert window._quantum_corrections_controller.task_farming_for_job(legacy_sp) is None
-        assert window._energy_barriers_controller.task_farming_for_job(legacy_tss) is None
+    downstream = {
+        WorkflowStage.HYPERFINE_COUPLING,
+        WorkflowStage.QUANTUM_CORRECTIONS,
+        WorkflowStage.ENERGY_BARRIERS,
+    }
+    for controller in window._workflow_controllers:
+        assert controller.refreshes_on_dashboard_sync is (controller.stage not in downstream)
 
-        # close_dialogs delegates to close_analysis_dialogs on UEP and Quantum Corrections.
-        closed: list[str] = []
-        window._uep_controller.close_analysis_dialogs = lambda: closed.append("uep")  # type: ignore[method-assign]
-        window._quantum_corrections_controller.close_analysis_dialogs = (  # type: ignore[method-assign]
-            lambda: closed.append("quantum")
-        )
-        for controller in window._workflow_controllers:
-            controller.close_dialogs()
-        assert closed == ["uep", "quantum"]
-    finally:
-        window.close()
+    # Legacy non-farmed calc types stay unfarmed on farm-aware controllers.
+    legacy_sp = make_job(
+        "sp",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_SINGLEPOINT_CALC_TYPE,
+    )
+    legacy_tss = make_job(
+        "tss",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=TRANSITION_STATE_SEARCH_CALC_TYPE,
+    )
+    assert window._quantum_corrections_controller.task_farming_for_job(legacy_sp) is None
+    assert window._energy_barriers_controller.task_farming_for_job(legacy_tss) is None
+
+    # close_dialogs delegates to close_analysis_dialogs on UEP and Quantum Corrections.
+    closed: list[str] = []
+    window._uep_controller.close_analysis_dialogs = lambda: closed.append("uep")  # type: ignore[method-assign]
+    window._quantum_corrections_controller.close_analysis_dialogs = (  # type: ignore[method-assign]
+        lambda: closed.append("quantum")
+    )
+    for controller in window._workflow_controllers:
+        controller.close_dialogs()
+    assert closed == ["uep", "quantum"]

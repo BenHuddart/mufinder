@@ -1693,7 +1693,8 @@ class MainWindow(QMainWindow):
 
         self._jobs.sync_cluster_status_widgets()
         for controller in self._workflow_controllers:
-            controller.refresh_view()
+            if controller.refreshes_on_dashboard_sync:
+                controller.refresh_view()
         self._refresh_relaxation_analysis_context()
         self._refresh_navigator()
 
@@ -1772,8 +1773,9 @@ class MainWindow(QMainWindow):
             return
         self._dashboard_last_flush_at = time.monotonic()
         trace = PerfTrace(label="dashboard flush", logger=_LOG)
-        # _refresh_jobs_table refreshes the Job Dashboard and every registered
-        # workflow controller, so only non-controller views follow here.
+        # _refresh_jobs_table refreshes the Job Dashboard and every controller
+        # with refreshes_on_dashboard_sync=True; downstream workflow controllers
+        # are timed individually below.
         with trace.stage("_refresh_jobs_table"):
             self._refresh_jobs_table()
         with trace.stage("_refresh_journal_view"):
@@ -1782,6 +1784,10 @@ class MainWindow(QMainWindow):
             self._refresh_host_structure_view()
         with trace.stage("_refresh_muon_generation_table"):
             self._refresh_muon_generation_table()
+        for controller in self._workflow_controllers:
+            if not controller.refreshes_on_dashboard_sync:
+                with trace.stage(f"refresh_{controller.route}"):
+                    controller.refresh_view()
         with trace.stage("_persist_document_ui_state"):
             self._persist_document_ui_state(
                 failure_message=self._dashboard_autosave_failure_message

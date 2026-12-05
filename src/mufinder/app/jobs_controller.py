@@ -314,6 +314,16 @@ class JobsController(QObject):
     def _parent(self) -> QWidget:
         return self._deps.dialog_parent()
 
+    def _refresh_all_workflow_views(self) -> None:
+        """Refresh the Job Dashboard and every registered workflow controller."""
+
+        self._deps.refresh_jobs_table()
+        if self._document is None:
+            return
+        for controller in self._deps.workflow_controllers():
+            if not controller.refreshes_on_dashboard_sync:
+                controller.refresh_view()
+
     def handle_dashboard_action(self, kind: str, job_ids: list[UUID]) -> None:
         """Carry out an action the Job Dashboard confirmed (all but ``open``)."""
 
@@ -916,7 +926,7 @@ class JobsController(QObject):
                 return
             if setup.mpirun_path:
                 remember_local_cores(self._document.ui_state, config.num_cores)
-            self._deps.refresh_jobs_table()
+            self._refresh_all_workflow_views()
             allowed_statuses.add(JobStatus.DEFINED)
 
         outcome = self._job_execution.submit_local_jobs(
@@ -929,7 +939,7 @@ class JobsController(QObject):
             retrieval_for_job=self.retrieval_flags_for_job,
         )
 
-        self._deps.refresh_jobs_table()
+        self._refresh_all_workflow_views()
         if outcome.journal_changed:
             self._deps.refresh_journal_view()
 
@@ -1096,7 +1106,7 @@ class JobsController(QObject):
                 )
                 if plan.items:
                     self._remember_cluster_submission(eligible_jobs, submission)
-                self._deps.refresh_jobs_table()
+                self._refresh_all_workflow_views()
         submit_items, prepared_by_job = plan.prepare_batch(
             self._job_execution.prepare_cluster_submission
         )
@@ -1108,7 +1118,7 @@ class JobsController(QObject):
             )
             failed_submit.extend(batch_failed)
 
-        self._deps.refresh_jobs_table()
+        self._refresh_all_workflow_views()
 
         self._report_cluster_submission(
             plan,
@@ -2364,7 +2374,7 @@ class JobsController(QObject):
                 [continued_job], default_cluster_name=continued_job.execution_target
             )
 
-        self._deps.refresh_jobs_table()
+        self._refresh_all_workflow_views()
         self._deps.persist_document_ui_state(failure_message=autosave_failure_message)
 
     def on_continue_relaxation_requested_from_pristine_relaxation(self, key: object) -> None:
@@ -2440,7 +2450,7 @@ class JobsController(QObject):
             return
         update = self._job_execution.mark_local_status_changed(job_id, status_value)
         if update.changed:
-            self._deps.refresh_jobs_table()
+            self._refresh_all_workflow_views()
             self._deps.persist_document_ui_state(
                 failure_message="Local job status changed, but autosave failed.",
             )
