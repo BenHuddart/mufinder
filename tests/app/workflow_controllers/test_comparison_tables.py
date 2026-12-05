@@ -403,7 +403,7 @@ def test_delete_confirms_removes_persists_and_returns_to_parent_page(
     ]
     assert list(harness.document.comparison_tables) == [kept.id]
     assert harness.page.tables == [kept]
-    assert harness.calls == ["navigator"]
+    assert harness.calls == ["navigator", "journal"]
     assert harness.routes == ["pristine_relaxation"]
     assert harness.persisted == ["Comparison table was deleted, but autosave failed"]
     assert harness.statuses == ["Deleted comparison table"]

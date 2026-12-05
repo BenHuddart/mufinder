@@ -13,6 +13,7 @@ from mufinder.app.comparison_job_dialog import (
     CompletedPristineJob,
     run_comparison_job_dialog,
 )
+from mufinder.app.workflow_table_utils import table_natural_width
 from tests.support.qt import assert_tab_leaves_table
 
 
@@ -189,6 +190,8 @@ def test_comparison_job_dialog_toggles_include_via_spacebar_and_fills_spare_widt
         assert dialog.selected_job_ids() == [jobs[0].job_id, jobs[1].job_id]
 
         # Columns fill the dialog's viewport width with no blank right-hand gutter.
+        dialog.resize(max(dialog.width(), table_natural_width(table) + 180), dialog.height())
+        qapp.processEvents()
         total_width = sum(table.columnWidth(col) for col in range(table.columnCount()))
         assert total_width == table.viewport().width()
     finally:

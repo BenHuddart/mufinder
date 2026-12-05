@@ -199,6 +199,7 @@ class ComparisonTablesController:
             self._deps.open_route(_PARENT_ROUTE)
         self.sync_view()
         self._deps.refresh_navigator()
+        self._deps.refresh_journal_view()
 
         saved = self._context.persist_ui_state(
             failure_message="Comparison table was deleted, but autosave failed"

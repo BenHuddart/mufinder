@@ -20,7 +20,6 @@ from mufinder.castep_io.input_diff import (
     InputFileKind,
     comparable_block_lines,
     comparable_scalar_value,
-    read_job_inputs,
     split_input_sections,
 )
 from mufinder.castep_io.param_parser import parse_param_value
@@ -75,7 +74,7 @@ class _ExtractedParameter:
 @dataclass(frozen=True, slots=True)
 class _JobParameters:
     entries: dict[tuple[InputFileKind, str], _ExtractedParameter]
-    from_disk: bool
+    disk_files: frozenset[InputFileKind]
 
 
 def _display_unit(unit: str) -> str:
@@ -178,18 +177,71 @@ def _format_block_displays(
 
     # Longer blocks: pick out the row indices that actually differ across present blocks.
     max_rows = max(len(lines) for lines in present_blocks)
-    comparable_per_block = [
-        comparable_block_lines(canonical_name, lines) for lines in present_blocks
+    comparable_by_slot: list[tuple[tuple[object, ...], ...] | None] = [
+        comparable_block_lines(canonical_name, entry.block_lines)
+        if entry is not None and entry.block_lines is not None
+        else None
+        for entry in per_job_entries
     ]
+    present_comparables = [comp for comp in comparable_by_slot if comp is not None]
     differing_indices: list[int] = []
     for index in range(max_rows):
-        row_keys = {comp[index] if index < len(comp) else None for comp in comparable_per_block}
+        row_keys = {comp[index] if index < len(comp) else None for comp in present_comparables}
         if len(row_keys) > 1:
             differing_indices.append(index)
     if not differing_indices:
         differing_indices = list(range(min(max_rows, _MAX_INLINE_BLOCK_LINES)))
 
-    shown_indices = differing_indices[:_MAX_INLINE_BLOCK_LINES]
+    shown_indices = list(differing_indices[:_MAX_INLINE_BLOCK_LINES])
+
+    def _render(lines: tuple[str, ...], indices: Sequence[int]) -> str:
+        parts = [
+            f"row {index + 1}: {lines[index]}"
+            if index < len(lines)
+            else f"row {index + 1}: {UNSET_PARAMETER_TEXT}"
+            for index in indices
+        ]
+        summary = "; ".join(parts)
+        if len(lines) > len(indices) or any(index >= len(lines) for index in indices):
+            summary = f"{summary}; … ({plural(len(lines), 'row')})"
+        return summary
+
+    # Ensure every pair of jobs with distinct block values produces distinct summaries.
+    while True:
+        rendered_by_slot = [
+            _render(entry.block_lines, shown_indices)
+            if entry is not None and entry.block_lines is not None
+            else None
+            for entry in per_job_entries
+        ]
+        added_index: int | None = None
+        for i in range(len(per_job_entries)):
+            comp_i = comparable_by_slot[i]
+            if comp_i is None:
+                continue
+            for j in range(i + 1, len(per_job_entries)):
+                comp_j = comparable_by_slot[j]
+                if comp_j is None or comp_i == comp_j:
+                    continue
+                if rendered_by_slot[i] != rendered_by_slot[j]:
+                    continue
+                for candidate in range(max(len(comp_i), len(comp_j))):
+                    if candidate in shown_indices:
+                        continue
+                    row_i = comp_i[candidate] if candidate < len(comp_i) else None
+                    row_j = comp_j[candidate] if candidate < len(comp_j) else None
+                    if row_i != row_j:
+                        added_index = candidate
+                        break
+                if added_index is not None:
+                    break
+            if added_index is not None:
+                break
+        if added_index is None:
+            break
+        shown_indices.append(added_index)
+        shown_indices.sort()
+
     displays: list[str] = []
     for entry, fallback_text in zip(per_job_entries, fallback_texts, strict=True):
         if entry is None:
@@ -198,67 +250,79 @@ def _format_block_displays(
         if entry.block_lines is None:
             displays.append(entry.display)
             continue
-        lines = entry.block_lines
-        parts = [
-            f"row {index + 1}: {lines[index]}"
-            if index < len(lines)
-            else f"row {index + 1}: {UNSET_PARAMETER_TEXT}"
-            for index in shown_indices
-        ]
-        summary = "; ".join(parts)
-        if len(lines) > len(shown_indices) or len(differing_indices) > len(shown_indices):
-            summary = f"{summary}; … ({plural(len(lines), 'row')})"
-        displays.append(summary)
+        displays.append(_render(entry.block_lines, shown_indices))
     return displays
 
 
-def _extract_parameters_from_disk(
-    job_record: Job,
-    *,
-    output_directory: Callable[[Job], Path | None],
-    seed_name: Callable[[Job], str],
-) -> dict[tuple[InputFileKind, str], _ExtractedParameter] | None:
-    directory = output_directory(job_record)
-    if directory is None:
-        return None
-    texts = read_job_inputs(directory, seed_name(job_record))
-    if texts is None:
+def _read_optional_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
         return None
 
+
+def _extract_file_parameters_from_text(
+    file_kind: InputFileKind,
+    text: str,
+) -> dict[tuple[InputFileKind, str], _ExtractedParameter]:
+    ignored_blocks = GEOMETRY_BLOCKS if file_kind == "cell" else frozenset()
     extracted: dict[tuple[InputFileKind, str], _ExtractedParameter] = {}
-    file_inputs: tuple[tuple[InputFileKind, str, frozenset[str]], ...] = (
-        ("cell", texts.cell, GEOMETRY_BLOCKS),
-        ("param", texts.param, frozenset()),
-    )
-    for file_kind, text, ignored_blocks in file_inputs:
-        sections = split_input_sections(text, file_kind)
-        for name, raw_value in sections.scalars.items():
-            spec = get_keyword_spec(file_kind, name)
-            _label, label_includes_unit = _parameter_label(name, spec)
-            if raw_value == "" and (spec is None or spec.kind == "flag"):
-                parsed: object = True
-            else:
-                try:
-                    parsed = parse_param_value(raw_value, spec)
-                except ValueError:
-                    parsed = raw_value
-                if parsed is None:
-                    parsed = True if (spec is not None and spec.kind == "flag") else raw_value
-            extracted[(file_kind, name)] = _ExtractedParameter(
-                comparable=comparable_scalar_value(file_kind, name, parsed),
-                display=_format_scalar_value(
-                    parsed, spec=spec, label_includes_unit=label_includes_unit
-                ),
-            )
-        for name, lines in sections.blocks.items():
-            if name in ignored_blocks:
-                continue
-            extracted[(file_kind, name)] = _ExtractedParameter(
-                comparable=("block", comparable_block_lines(name, lines)),
-                display=_format_inline_block(lines),
-                block_lines=lines,
-            )
+    sections = split_input_sections(text, file_kind)
+    for name, raw_value in sections.scalars.items():
+        spec = get_keyword_spec(file_kind, name)
+        _label, label_includes_unit = _parameter_label(name, spec)
+        if raw_value == "" and (spec is None or spec.kind == "flag"):
+            parsed: object = True
+        else:
+            try:
+                parsed = parse_param_value(raw_value, spec)
+            except ValueError:
+                parsed = raw_value
+            if parsed is None:
+                parsed = True if (spec is not None and spec.kind == "flag") else raw_value
+        extracted[(file_kind, name)] = _ExtractedParameter(
+            comparable=comparable_scalar_value(file_kind, name, parsed),
+            display=_format_scalar_value(
+                parsed, spec=spec, label_includes_unit=label_includes_unit
+            ),
+        )
+    for name, lines in sections.blocks.items():
+        if name in ignored_blocks:
+            continue
+        extracted[(file_kind, name)] = _ExtractedParameter(
+            comparable=("block", comparable_block_lines(name, lines)),
+            display=_format_inline_block(lines),
+            block_lines=lines,
+        )
     return extracted
+
+
+def _extract_job_parameters(
+    job: CompletedPristineJob,
+    *,
+    document: ProjectDocument | None,
+    output_directory: Callable[[Job], Path | None] | None,
+    seed_name: Callable[[Job], str] | None,
+) -> _JobParameters:
+    entries: dict[tuple[InputFileKind, str], _ExtractedParameter] = {}
+    disk_files: set[InputFileKind] = set()
+    if document is not None and output_directory is not None and seed_name is not None:
+        job_record = document.jobs.get(job.job_id)
+        directory = output_directory(job_record) if job_record is not None else None
+        if job_record is not None and directory is not None:
+            seed = seed_name(job_record)
+            for file_kind in ("cell", "param"):
+                text = _read_optional_text(directory / f"{seed}.{file_kind}")
+                if text is not None:
+                    entries.update(_extract_file_parameters_from_text(file_kind, text))
+                    disk_files.add(file_kind)
+
+    missing_files = frozenset({"cell", "param"}) - disk_files
+    if missing_files:
+        for key, value in _extract_parameters_from_fallback(job).items():
+            if key[0] in missing_files:
+                entries[key] = value
+    return _JobParameters(entries=entries, disk_files=frozenset(disk_files))
 
 
 def _resolve_fallback_keyword(raw_name: str) -> tuple[InputFileKind, str, KeywordSpec | None]:
@@ -364,29 +428,21 @@ def parameter_difference_rows(
 
             seed_name_fn = _default_seed
 
-    per_job: list[_JobParameters] = []
-    for job in jobs:
-        disk_entries: dict[tuple[InputFileKind, str], _ExtractedParameter] | None = None
-        if document is not None and output_dir_fn is not None and seed_name_fn is not None:
-            job_record = document.jobs.get(job.job_id)
-            if job_record is not None:
-                disk_entries = _extract_parameters_from_disk(
-                    job_record,
-                    output_directory=output_dir_fn,
-                    seed_name=seed_name_fn,
-                )
-        if disk_entries is not None:
-            per_job.append(_JobParameters(entries=disk_entries, from_disk=True))
-        else:
-            per_job.append(
-                _JobParameters(entries=_extract_parameters_from_fallback(job), from_disk=False)
-            )
+    per_job = [
+        _extract_job_parameters(
+            job,
+            document=document,
+            output_directory=output_dir_fn,
+            seed_name=seed_name_fn,
+        )
+        for job in jobs
+    ]
 
-    has_disk_jobs = any(job_params.from_disk for job_params in per_job)
     all_keys = {key for job_params in per_job for key in job_params.entries}
     sort_rows: list[tuple[tuple[str, InputFileKind, str], dict[str, object]]] = []
     for file_kind, canonical_name in all_keys:
         key = (file_kind, canonical_name)
+        has_disk_for_file = any(file_kind in job_params.disk_files for job_params in per_job)
         comparables: list[object] = []
         fallback_texts: list[str] = []
         entries_for_key: list[_ExtractedParameter | None] = []
@@ -396,7 +452,7 @@ def parameter_difference_rows(
             if entry is not None:
                 comparables.append(entry.comparable)
                 fallback_texts.append(entry.display)
-            elif has_disk_jobs and not job_params.from_disk:
+            elif has_disk_for_file and file_kind not in job_params.disk_files:
                 comparables.append(_UNAVAILABLE)
                 fallback_texts.append(UNAVAILABLE_PARAMETER_TEXT)
             else:

@@ -67,9 +67,9 @@ def test_main_window_adds_and_deletes_comparison_subtab(
 
 
 def test_navigator_delete_keeps_other_open_comparison_table_and_persists(
-    main_window, tmp_path: Path, confirmed_destructive_actions
+    shown_main_window, tmp_path: Path, confirmed_destructive_actions
 ) -> None:
-    window = main_window
+    window = shown_main_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "comparison_ui_multi.mufinder", "ComparisonUIMulti")
 
@@ -115,51 +115,48 @@ def test_navigator_delete_keeps_other_open_comparison_table_and_persists(
     window._document = doc
     window._refresh_ui_after_project_change()
     window._set_active_route(comparison_route(table_b.id))
-    window.show()
     QApplication.processEvents()
-    try:
-        view = window._project_navigator.view
-        target_index = window._project_navigator.index_of(comparison_route(table_a.id))
-        view.scrollTo(target_index)
-        target_point = view.visualRect(target_index).center()
 
-        # Right-clicking Comparison A while viewing Comparison B must not switch pages.
-        QTest.mousePress(
-            view.viewport(),
-            Qt.MouseButton.RightButton,
-            Qt.KeyboardModifier.NoModifier,
-            target_point,
-        )
-        QTest.mouseRelease(
-            view.viewport(),
-            Qt.MouseButton.RightButton,
-            Qt.KeyboardModifier.NoModifier,
-            target_point,
-        )
-        assert window._project_navigator.active_route() == comparison_route(table_b.id)
-        assert window._comparison_tables_view.currentWidget() is (
-            window._comparison_tables_view.table_widget(table_b.id)
-        )
+    view = window._project_navigator.view
+    target_index = window._project_navigator.index_of(comparison_route(table_a.id))
+    view.scrollTo(target_index)
+    target_point = view.visualRect(target_index).center()
 
-        menu = window._project_navigator.context_menu(
-            view.indexAt(target_point).data(Qt.ItemDataRole.UserRole)
-        )
-        assert menu is not None
-        assert [action.text() for action in menu.actions()] == ["Delete comparison table…"]
-        menu.actions()[0].trigger()
+    # Right-clicking Comparison A while viewing Comparison B must not switch pages.
+    QTest.mousePress(
+        view.viewport(),
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+        target_point,
+    )
+    QTest.mouseRelease(
+        view.viewport(),
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+        target_point,
+    )
+    assert window._project_navigator.active_route() == comparison_route(table_b.id)
+    assert window._comparison_tables_view.currentWidget() is (
+        window._comparison_tables_view.table_widget(table_b.id)
+    )
 
-        assert table_a.id not in doc.comparison_tables
-        assert table_b.id in doc.comparison_tables
-        assert len(confirmed_destructive_actions) == 1
-        assert window._project_navigator.active_route() == comparison_route(table_b.id)
-        assert window._main_stack.currentWidget() is window._comparison_tables_view
-        assert window._comparison_tables_view.currentWidget() is (
-            window._comparison_tables_view.table_widget(table_b.id)
-        )
-        reloaded = service.load_project(doc.project_root)
-        assert list(reloaded.comparison_tables) == [table_b.id]
-    finally:
-        window.hide()
+    menu = window._project_navigator.context_menu(
+        view.indexAt(target_point).data(Qt.ItemDataRole.UserRole)
+    )
+    assert menu is not None
+    assert [action.text() for action in menu.actions()] == ["Delete comparison table…"]
+    menu.actions()[0].trigger()
+
+    assert table_a.id not in doc.comparison_tables
+    assert table_b.id in doc.comparison_tables
+    assert len(confirmed_destructive_actions) == 1
+    assert window._project_navigator.active_route() == comparison_route(table_b.id)
+    assert window._main_stack.currentWidget() is window._comparison_tables_view
+    assert window._comparison_tables_view.currentWidget() is (
+        window._comparison_tables_view.table_widget(table_b.id)
+    )
+    reloaded = service.load_project(doc.project_root)
+    assert list(reloaded.comparison_tables) == [table_b.id]
 
 
 def test_comparison_delete_button_confirms_once_through_the_shared_helper(

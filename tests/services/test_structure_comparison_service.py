@@ -484,6 +484,141 @@ def test_parameter_differences_preserve_case_for_file_references_and_show_block_
     ]
 
 
+def test_parameter_differences_read_surviving_param_when_cell_is_missing(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "partial_files.mufinder", "PartialFiles")
+    relaxed_a = _cubic("Relaxed A", 5.1)
+    relaxed_b = _cubic("Relaxed B", 5.2)
+    service.add_structure(document, relaxed_a)
+    service.add_structure(document, relaxed_b)
+
+    job_a = Job(
+        label="relax_a",
+        calc_type="castep_pristine_relaxation",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        status=JobStatus.COMPLETED,
+    )
+    job_b = Job(
+        label="relax_b",
+        calc_type="castep_pristine_relaxation",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        status=JobStatus.COMPLETED,
+    )
+    document.jobs[job_a.id] = job_a
+    document.jobs[job_b.id] = job_b
+
+    dir_a = tmp_path / "jobs" / "a"
+    dir_b = tmp_path / "jobs" / "b"
+    dir_a.mkdir(parents=True)
+    dir_b.mkdir(parents=True)
+
+    # job_a is missing its .cell file, but keeps its .param with a continued cutoff change.
+    (dir_a / "relax_a.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : 750 eV\n",
+        encoding="utf-8",
+    )
+    # job_b has both .cell and .param on disk.
+    (dir_b / "relax_b.cell").write_text(
+        "FIX_ALL_CELL : FALSE\nSYMMETRY_GENERATE\n",
+        encoding="utf-8",
+    )
+    (dir_b / "relax_b.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : 600 eV\n",
+        encoding="utf-8",
+    )
+
+    directories = {job_a.id: dir_a, job_b.id: dir_b}
+    rows = parameter_difference_rows(
+        [
+            _job("a", relaxed_a, job_id=job_a.id, fix_all_cell=True, cut_off_energy=600),
+            _job("b", relaxed_b, job_id=job_b.id, fix_all_cell=False, cut_off_energy=600),
+        ],
+        document=document,
+        job_output_directory=lambda record: directories.get(record.id),
+        job_seed_name=lambda record: record.label,
+    )
+
+    # Surviving .param cutoff (750 eV) wins over stale fallback (600); missing .cell
+    # falls back to fix_all_cell=True without falsely flagging SYMMETRY_GENERATE.
+    assert rows == [
+        {"name": "Cutoff Energy (eV)", "values": ["750", "600"]},
+        {"name": "Fix All Cell", "values": ["True", "False"]},
+    ]
+
+
+def test_parameter_differences_keep_long_blocks_distinguishable_across_three_jobs(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "three_blocks.mufinder", "ThreeBlocks")
+    structures = [_cubic(f"Relaxed {i}", 5.0 + 0.1 * i) for i in range(3)]
+    jobs = []
+    directories: dict[object, Path] = {}
+    for index, structure in enumerate(structures):
+        service.add_structure(document, structure)
+        record = Job(
+            label=f"relax_{index}",
+            calc_type="castep_pristine_relaxation",
+            workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+            status=JobStatus.COMPLETED,
+        )
+        document.jobs[record.id] = record
+        folder = tmp_path / "jobs" / f"j{index}"
+        folder.mkdir(parents=True)
+        directories[record.id] = folder
+        jobs.append(_job(f"j{index}", structure, job_id=record.id))
+
+    # Jobs 0 and 1 agree on rows 1-5 and differ on row 6; job 2 differs on rows 1-4.
+    base_rows = [
+        "0.0 0.0 0.0 0.1",
+        "0.1 0.0 0.0 0.1",
+        "0.2 0.0 0.0 0.1",
+        "0.3 0.0 0.0 0.1",
+        "0.4 0.0 0.0 0.1",
+    ]
+    kpoints_per_job = [
+        [*base_rows, "0.5 0.0 0.0 0.5"],
+        [*base_rows, "0.5 0.5 0.5 0.5"],
+        [
+            "0.0 0.1 0.0 0.1",
+            "0.1 0.1 0.0 0.1",
+            "0.2 0.1 0.0 0.1",
+            "0.3 0.1 0.0 0.1",
+            "0.4 0.0 0.0 0.1",
+            "0.5 0.0 0.0 0.5",
+        ],
+    ]
+    for job, kpoints in zip(jobs, kpoints_per_job, strict=True):
+        record = document.jobs[job.job_id]
+        folder = directories[record.id]
+        body = "\n".join(kpoints)
+        (folder / f"{record.label}.cell").write_text(
+            f"%BLOCK KPOINTS_LIST\n{body}\n%ENDBLOCK KPOINTS_LIST\n",
+            encoding="utf-8",
+        )
+        (folder / f"{record.label}.param").write_text(
+            "TASK : GEOMETRYOPTIMIZATION\n",
+            encoding="utf-8",
+        )
+
+    rows = parameter_difference_rows(
+        jobs,
+        document=document,
+        job_output_directory=lambda record: directories.get(record.id),
+        job_seed_name=lambda record: record.label,
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["name"] == "K-Points List"
+    values = rows[0]["values"]
+    assert isinstance(values, list)
+    assert len(set(values)) == 3
+    assert "row 6: 0.5 0.0 0.0 0.5" in values[0]
+    assert "row 6: 0.5 0.5 0.5 0.5" in values[1]
+
+
 def test_a_new_table_reloads_without_definitions(tmp_path: Path) -> None:
     service = ProjectService()
     root = tmp_path / "values_only.mufinder"
