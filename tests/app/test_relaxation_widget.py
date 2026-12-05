@@ -293,13 +293,16 @@ def test_relaxation_widget_label_and_supercell_can_be_dragged_and_the_rest_fit_t
     for column in (
         widget._FIX_CELL_COLUMN,
         widget._STATUS_COLUMN,
-        widget._LATTICE_A_COLUMN,
-        widget._LATTICE_B_COLUMN,
-        widget._LATTICE_C_COLUMN,
         widget._CONFIGURE_COLUMN,
     ):
         assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.ResizeToContents
-    assert header.sectionResizeMode(widget._REMOVE_COLUMN) == QHeaderView.ResizeMode.Fixed
+    for column in (
+        widget._LATTICE_A_COLUMN,
+        widget._LATTICE_B_COLUMN,
+        widget._LATTICE_C_COLUMN,
+        widget._REMOVE_COLUMN,
+    ):
+        assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed
 
 
 def test_relaxation_widget_lattice_columns_fit_a_value_and_its_change(qapp) -> None:
@@ -404,11 +407,87 @@ def test_pristine_table_fits_the_default_window_in_its_worst_realistic_row(qapp)
     )
     QApplication.processEvents()
     table = view._table
+    view.resize(view.width() - table.viewport().width() + _DEFAULT_WINDOW_TABLE_WIDTH, 600)
+    QApplication.processEvents()
 
     assert table.item(0, view._LATTICE_C_COLUMN).text() == "23.457 (+12.23 %)"
     assert table.horizontalHeader().length() <= _DEFAULT_WINDOW_TABLE_WIDTH
     assert table.verticalScrollBar().maximum() > 0
     assert table.horizontalScrollBar().maximum() == 0
+    view.close()
+
+
+def test_pristine_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(
+    designed_text_scale,
+) -> None:
+    view = PristineRelaxationWidget()
+    view._add_row()
+    view.resize(1280, 600)
+    view.show()
+    QApplication.processEvents()
+    table = view._table
+
+    # Uncompleted row fills wide viewport with no right-hand gutter.
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+    assert table.horizontalScrollBar().maximum() == 0
+
+    # Populating long lattice changes widens the floors cleanly and keeps the table flush.
+    view.set_runtime_states(
+        {
+            view._label_at_row(0): RelaxationRunState(
+                status="completed",
+                lattice_a=4.7091,
+                lattice_b=12.3456,
+                lattice_c=23.4567,
+                host_lattice_lengths=(4.695, 11.0, 20.9),
+            )
+        }
+    )
+    QApplication.processEvents()
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+    assert table.horizontalScrollBar().maximum() == 0
+    for column in (view._LATTICE_A_COLUMN, view._LATTICE_B_COLUMN, view._LATTICE_C_COLUMN):
+        assert table.columnWidth(column) >= table.sizeHintForColumn(column)
+
+    # Narrow viewport keeps every flex column at or above its floor and scrolls horizontally.
+    view.resize(700, 600)
+    QApplication.processEvents()
+    assert table.columnWidth(view._LABEL_COLUMN) >= view._LABEL_COLUMN_WIDTH
+    assert table.columnWidth(view._SUPERCELL_COLUMN) >= view._SUPERCELL_COLUMN_WIDTH
+    for column in (view._LATTICE_A_COLUMN, view._LATTICE_B_COLUMN, view._LATTICE_C_COLUMN):
+        assert table.columnWidth(column) >= table.sizeHintForColumn(column)
+    assert table.horizontalScrollBar().maximum() > 0
+    view.close()
+
+
+def test_pristine_table_preserves_dragged_label_and_supercell_widths_across_resizes(
+    designed_text_scale,
+) -> None:
+    view = PristineRelaxationWidget()
+    view._add_row()
+    view.resize(1280, 600)
+    view.show()
+    QApplication.processEvents()
+    table = view._table
+
+    table.setColumnWidth(view._LABEL_COLUMN, 190)
+    table.setColumnWidth(view._SUPERCELL_COLUMN, 240)
+    QApplication.processEvents()
+    assert table.columnWidth(view._LABEL_COLUMN) == 190
+    assert table.columnWidth(view._SUPERCELL_COLUMN) == 240
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+
+    view.resize(1400, 600)
+    QApplication.processEvents()
+    assert table.columnWidth(view._LABEL_COLUMN) == 190
+    assert table.columnWidth(view._SUPERCELL_COLUMN) == 240
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+
+    view.resize(700, 600)
+    QApplication.processEvents()
+    assert table.columnWidth(view._LABEL_COLUMN) == 190
+    assert table.columnWidth(view._SUPERCELL_COLUMN) == 240
+    assert table.horizontalScrollBar().maximum() > 0
     view.close()
 
 

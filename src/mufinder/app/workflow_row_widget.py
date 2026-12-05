@@ -109,9 +109,11 @@ from mufinder.app.workflow_table_utils import (
     cancelled_jobs_text,
     confirm_row_removal,
     create_workflow_table,
+    distribute_spare_column_width,
     name_row_control,
     row_display_name,
     selected_table_rows,
+    set_flex_column_base_width,
     set_workflow_table_item,
     standard_row_actions,
     style_workflow_configure_button,
@@ -310,6 +312,10 @@ class RowTableWidget(QWidget):
     _CONFIGURE_COLUMN: int
     _REMOVE_COLUMN: int
     _COLUMN_HEADERS: tuple[str, ...] = ()
+    #: Mapping of column index to positive spare-width weight, expanded via
+    #: :func:`distribute_spare_column_width` when the viewport is wider than
+    #: the table's natural floor.
+    _FLEX_COLUMN_WEIGHTS: Mapping[int, int] = {}
 
     _WORKFLOW_STAGE = ""
     _PINNED_PARAMS: Mapping[str, object] = {}
@@ -567,6 +573,8 @@ class RowTableWidget(QWidget):
             table.setColumnWidth(column, width)
         header.setSectionResizeMode(self._REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
         table.setColumnWidth(self._REMOVE_COLUMN, 34)
+        if self._FLEX_COLUMN_WEIGHTS:
+            distribute_spare_column_width(table, self._FLEX_COLUMN_WEIGHTS)
         return table
 
     def _fit_read_only_labels(self) -> None:
@@ -594,7 +602,7 @@ class RowTableWidget(QWidget):
                     widest = max(widest, table.sizeHintForIndex(table.indexFromItem(item)).width())
             fitted = max(self._LABEL_COLUMN_WIDTH, min(widest, limit))
             if fitted != self._fitted_label_widths.get(table, self._LABEL_COLUMN_WIDTH):
-                table.setColumnWidth(self._LABEL_COLUMN, fitted)
+                set_flex_column_base_width(table, self._LABEL_COLUMN, fitted)
                 self._fitted_label_widths[table] = fitted
 
     def _all_tables(self) -> tuple[QTableWidget, ...]:

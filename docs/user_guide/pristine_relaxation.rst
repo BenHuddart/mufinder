@@ -64,8 +64,10 @@ The Pristine Relaxation page
    (:doc:`/user_guide/examples/cof2`).
 
 In a new project the ``Relaxation Jobs`` group holds a hint to add a job. Once
-there is a job, its table has one row per job. Drag the edge of the ``Label`` or
-``Supercell`` header to widen the column; the other columns fit their contents.
+there is a job, its table has one row per job. The table expands its main
+columns across any spare width while keeping content-sized columns wide enough
+for their values on narrower windows; drag the edge of the ``Label`` or
+``Supercell`` header to set its width.
 
 ``Label``
    The job's name. A row that is ready, or whose job failed, stopped or was
