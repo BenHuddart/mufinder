@@ -148,8 +148,9 @@ def test_muon_table_fits_the_default_window_in_its_worst_realistic_row(qapp) -> 
     view.close()
 
 
-def test_muon_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(qapp) -> None:
-    apply_theme(qapp, THEME_LIGHT)
+def test_muon_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(
+    designed_text_scale,
+) -> None:
     view = MuonRelaxationWidget()
     view.resize(1280, 600)
     view.show()
@@ -202,8 +203,7 @@ def test_muon_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(qapp
     view.close()
 
 
-def test_muon_table_preserves_dragged_supercell_width_across_resizes(qapp) -> None:
-    apply_theme(qapp, THEME_LIGHT)
+def test_muon_table_preserves_dragged_supercell_width_across_resizes(designed_text_scale) -> None:
     view = MuonRelaxationWidget()
     view.resize(1280, 600)
     view.show()

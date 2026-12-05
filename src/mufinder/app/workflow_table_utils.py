@@ -619,6 +619,8 @@ class _SpareColumnWidthDistributor(QObject):
         self._flex_weights = dict(flex_weights)
         self._extra_padding = max(0, int(extra_padding))
         self._interactive_columns: set[int] = set()
+        self._pending_initial_base: set[int] = set()
+        self._original_modes: dict[int, QHeaderView.ResizeMode] = {}
         self._base_widths: dict[int, int] = {}
         self._user_resized: set[int] = set()
         self._applying = False
@@ -628,12 +630,20 @@ class _SpareColumnWidthDistributor(QObject):
 
         header = table.horizontalHeader()
         self._header = header
+        self._original_stretch_last = header.stretchLastSection()
         header.setStretchLastSection(False)
         min_section = header.minimumSectionSize()
         for column in self._flex_weights:
-            if header.sectionResizeMode(column) == QHeaderView.ResizeMode.Interactive:
+            mode = header.sectionResizeMode(column)
+            self._original_modes[column] = mode
+            if mode == QHeaderView.ResizeMode.Interactive:
                 self._interactive_columns.add(column)
-                self._base_widths[column] = max(table.columnWidth(column), min_section)
+                current_width = table.columnWidth(column)
+                if table.isColumnHidden(column) or current_width <= 0:
+                    self._pending_initial_base.add(column)
+                    self._base_widths[column] = min_section
+                else:
+                    self._base_widths[column] = max(current_width, min_section)
             else:
                 header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
 
@@ -681,6 +691,19 @@ class _SpareColumnWidthDistributor(QObject):
         self._connections.clear()
         self._pending = False
         self._pending_after_drag = False
+        if table is not None and shiboken6.isValid(self._header):
+            column_count = table.columnCount()
+            self._header.setStretchLastSection(self._original_stretch_last)
+            for column, mode in self._original_modes.items():
+                if not (0 <= column < column_count):
+                    continue
+                self._header.setSectionResizeMode(column, mode)
+                if (
+                    column in self._interactive_columns
+                    and column not in self._pending_initial_base
+                    and not table.isColumnHidden(column)
+                ):
+                    table.setColumnWidth(column, self._base_widths[column])
         if shiboken6.isValid(self):
             self.setParent(None)
             self.deleteLater()
@@ -713,6 +736,7 @@ class _SpareColumnWidthDistributor(QObject):
             return
         header = table.horizontalHeader()
         self._base_widths[column] = max(int(width), header.minimumSectionSize())
+        self._pending_initial_base.discard(column)
         self._user_resized.discard(column)
         self._redistribute()
 
@@ -726,7 +750,13 @@ class _SpareColumnWidthDistributor(QObject):
         if table is None:
             return
         header = table.horizontalHeader()
-        if (
+        if logical_index in self._pending_initial_base:
+            if old_size == 0 and new_size > 0 and not table.isColumnHidden(logical_index):
+                self._base_widths[logical_index] = max(new_size, header.minimumSectionSize())
+                self._pending_initial_base.discard(logical_index)
+            elif old_size > 0 and new_size == 0:
+                self._base_widths[logical_index] = max(old_size, header.minimumSectionSize())
+        elif (
             logical_index in self._interactive_columns
             and old_size > 0
             and new_size > 0
@@ -740,7 +770,7 @@ class _SpareColumnWidthDistributor(QObject):
         self._schedule_redistribute()
 
     def _schedule_redistribute(self) -> None:
-        if self._pending or not shiboken6.isValid(self):
+        if self._pending or self._pending_after_drag or not shiboken6.isValid(self):
             return
         self._pending = True
         QTimer.singleShot(0, self, self._run_scheduled)
@@ -750,13 +780,20 @@ class _SpareColumnWidthDistributor(QObject):
         self._redistribute()
 
     def _redistribute(self) -> None:
-        if self._applying:
+        if self._applying or self._pending_after_drag:
             return
         table = self._table()
         if table is None:
             return
         header = table.horizontalHeader()
         column_count = table.columnCount()
+        min_section = header.minimumSectionSize()
+        for column in list(self._pending_initial_base):
+            if 0 <= column < column_count and not table.isColumnHidden(column):
+                current_width = table.columnWidth(column)
+                if current_width > 0:
+                    self._base_widths[column] = max(current_width, min_section)
+                    self._pending_initial_base.discard(column)
         floors: dict[int, int] = {}
         for column in range(column_count):
             if table.isColumnHidden(column):
@@ -847,7 +884,8 @@ def distribute_spare_column_width(
     already in ``Interactive`` mode remain user-draggable, keeping their
     starting width (or a user-dragged width) as their floor; other flex columns
     switch to ``Fixed`` with a dynamic floor equal to their natural content
-    width.
+    width. Passing an empty ``flex_columns`` detaches any active distributor and
+    restores the columns' original resize modes and base widths.
 
     When the viewport is wider than the sum of every visible column's floor,
     spare pixels are distributed proportionally across non-user-resized visible
@@ -857,16 +895,10 @@ def distribute_spare_column_width(
     takes over without clipping cell text.
     """
 
-    existing = _spare_width_distributor(table)
-    if existing is not None:
-        existing.detach()
-
     if isinstance(flex_columns, Mapping):
         weights = {int(column): int(weight) for column, weight in flex_columns.items()}
     else:
         weights = {int(column): 1 for column in flex_columns}
-    if not weights:
-        return
 
     column_count = table.columnCount()
     for column, weight in weights.items():
@@ -878,6 +910,12 @@ def distribute_spare_column_width(
             raise ValueError(
                 f"flex column weight for column {column} must be positive, got {weight}"
             )
+
+    existing = _spare_width_distributor(table)
+    if existing is not None:
+        existing.detach()
+    if not weights:
+        return
 
     _SpareColumnWidthDistributor(table, weights, extra_padding=extra_padding)
 

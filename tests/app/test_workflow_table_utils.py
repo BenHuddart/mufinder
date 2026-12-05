@@ -15,7 +15,8 @@ from __future__ import annotations
 import sys
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, Qt
+import shiboken6
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
 from PySide6.QtGui import QContextMenuEvent, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -2100,6 +2101,7 @@ def test_distribute_spare_column_width_expands_proportionally_and_preserves_natu
 
 def test_distribute_spare_column_width_accepts_sequence_and_validates_inputs(qapp) -> None:
     table = _make_flex_test_table()
+    header = table.horizontalHeader()
 
     with pytest.raises(ValueError, match="out of range"):
         workflow_table_utils.distribute_spare_column_width(table, {99: 1})
@@ -2110,11 +2112,87 @@ def test_distribute_spare_column_width_accepts_sequence_and_validates_inputs(qap
     table.resize(800, 200)
     table.show()
     qapp.processEvents()
+    assert header.length() == table.viewport().width()
+    expanded_label = table.columnWidth(0)
+    assert expanded_label > 120
+
+    # Invalid replacement raises without detaching the working distributor.
+    with pytest.raises(ValueError, match="positive"):
+        workflow_table_utils.distribute_spare_column_width(table, {0: -1})
+    table.resize(900, 200)
+    qapp.processEvents()
+    assert header.length() == table.viewport().width()
+
+    # Reinstalling on an expanded table restores base width first instead of
+    # freezing the expanded width as the new minimum floor.
+    workflow_table_utils.distribute_spare_column_width(table, {0: 1, 2: 3})
+    table.resize(220, 200)
+    qapp.processEvents()
+    assert table.columnWidth(0) == 120
+
+    # Empty flex list detaches the distributor and restores original resize modes and base widths.
+    table.resize(900, 200)
+    qapp.processEvents()
+    assert table.columnWidth(0) > 120
+    workflow_table_utils.distribute_spare_column_width(table, ())
+    qapp.processEvents()
+    assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Interactive
+    assert header.sectionResizeMode(2) == QHeaderView.ResizeMode.ResizeToContents
+    assert table.columnWidth(0) == 120
+    table.close()
+
+
+def test_distribute_spare_column_width_defers_model_updates_during_header_drag(
+    qapp, monkeypatch
+) -> None:
+    table = _make_flex_test_table()
+    workflow_table_utils.distribute_spare_column_width(table, {0: 1, 2: 1})
+    table.resize(900, 200)
+    table.show()
+    qapp.processEvents()
+
+    # Simulate an active mouse drag on Label (col 0) followed by a mid-drag model update.
+    monkeypatch.setattr(QApplication, "mouseButtons", lambda: Qt.MouseButton.LeftButton)
+    table.setColumnWidth(0, 210)
+    energy_before_release = table.columnWidth(2)
+    table.item(0, 2).setText("-123456789012345.6789")
+    qapp.processEvents()
+
+    # Redistribution stays deferred while the drag is active.
+    assert table.columnWidth(0) == 210
+    assert table.columnWidth(2) == energy_before_release
+
+    # Releasing the mouse button flushes the deferred redistribution cleanly.
+    monkeypatch.setattr(QApplication, "mouseButtons", lambda: Qt.MouseButton.NoButton)
+    QCoreApplication.sendEvent(
+        table.horizontalHeader().viewport(),
+        QEvent(QEvent.Type.UngrabMouse),
+    )
+    assert pump_until(lambda: table.horizontalHeader().length() == table.viewport().width())
+    assert table.columnWidth(0) == 210
+    assert table.columnWidth(2) >= table.sizeHintForColumn(2)
+    table.close()
+
+
+def test_distribute_spare_column_width_preserves_base_width_of_initially_hidden_interactive_column(
+    qapp,
+) -> None:
+    table = _make_flex_test_table(interactive_widths={0: 150})
+    table.setColumnHidden(0, True)
+    workflow_table_utils.distribute_spare_column_width(table, {0: 1, 2: 1})
+    table.resize(900, 200)
+    table.show()
+    qapp.processEvents()
     assert table.horizontalHeader().length() == table.viewport().width()
 
-    # Empty flex list detaches the distributor cleanly.
-    workflow_table_utils.distribute_spare_column_width(table, ())
-    assert workflow_table_utils._spare_width_distributor(table) is None
+    # Showing column 0 later captures its original 150 px base width without pinning it.
+    table.setColumnHidden(0, False)
+    assert pump_until(lambda: table.horizontalHeader().length() == table.viewport().width())
+    assert table.columnWidth(0) > 150
+
+    table.resize(220, 200)
+    qapp.processEvents()
+    assert table.columnWidth(0) == 150
     table.close()
 
 
@@ -2209,6 +2287,8 @@ def test_distribute_spare_column_width_handles_hidden_columns_and_destroyed_tabl
     table.item(0, 2).setText("-99999.9999")
     table.close()
     table.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not shiboken6.isValid(table)
     qapp.processEvents()
 
 

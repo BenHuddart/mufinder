@@ -1564,7 +1564,10 @@ def test_uep_widget_configure_can_select_kpoint_option_without_project_grid(
     widget.close()
 
 
-def test_uep_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(qapp) -> None:
+def test_uep_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(
+    designed_text_scale,
+) -> None:
+    qapp = designed_text_scale
     widget = UEPWidget()
     widget.resize(1280, 600)
     widget.show()
@@ -1600,7 +1603,8 @@ def test_uep_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(qapp)
     widget.close()
 
 
-def test_uep_table_preserves_dragged_label_width_across_resizes(qapp) -> None:
+def test_uep_table_preserves_dragged_label_width_across_resizes(designed_text_scale) -> None:
+    qapp = designed_text_scale
     widget = UEPWidget()
     widget._add_row()
     widget.resize(1280, 600)
