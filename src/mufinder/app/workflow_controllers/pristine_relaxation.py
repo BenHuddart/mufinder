@@ -11,8 +11,10 @@ parameters to the result payload and creates or refreshes the derived relaxed
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+import copy
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from mufinder.castep_io.output_parser import CastepResult
@@ -64,6 +66,28 @@ from mufinder.app.workflow_controllers.relaxation import (
     RelaxationController,
     RelaxationDeps,
 )
+
+
+def _form_state_from_config(config: PristineRelaxationConfig) -> dict[str, Any]:
+    """Convert a stored :class:`PristineRelaxationConfig` into widget form state."""
+
+    return {
+        "name_prefix": config.name_prefix,
+        "rows": [
+            {
+                "label": row.label,
+                "fix_all_cell": row.fix_all_cell,
+                "supercell_matrix": (
+                    [list(vec) for vec in row.supercell_matrix]
+                    if row.supercell_matrix is not None
+                    else None
+                ),
+                "params": dict(row.parameter_values),
+                "added_advanced": list(row.added_advanced),
+            }
+            for row in config.rows
+        ],
+    }
 
 
 def _source_lattice_lengths(
@@ -120,6 +144,78 @@ class PristineRelaxationController(RelaxationController):
         view: PristineRelaxationWidget,
     ) -> None:
         super().__init__(context, deps, view)
+        self._drafts_document_id: int | None = None
+        self._displayed_host_id: UUID | None = None
+        self._host_drafts: dict[UUID, dict[str, Any]] = {}
+
+    def clear_runtime_state(self) -> None:
+        self._drafts_document_id = None
+        self._displayed_host_id = None
+        self._host_drafts.clear()
+        super().clear_runtime_state()
+
+    def _ensure_drafts_document(self) -> ProjectDocument | None:
+        document = self._context.document()
+        doc_id = id(document) if document is not None else None
+        if doc_id != self._drafts_document_id:
+            self._drafts_document_id = doc_id
+            self._displayed_host_id = None
+            self._host_drafts.clear()
+        return document
+
+    def _track_current_host(self) -> None:
+        self._ensure_drafts_document()
+        if self._displayed_host_id is None and (source := self.source_structure()) is not None:
+            self._displayed_host_id = source.id
+
+    def _destination_form_state(self, host_id: UUID | None) -> dict[str, Any]:
+        if host_id is None:
+            return {}
+        if host_id in self._host_drafts:
+            return copy.deepcopy(self._host_drafts[host_id])
+        active = self.active_definition()
+        if active is not None:
+            config = deserialize_pristine_relaxation_config(
+                active.parameters.get("configuration", {})
+            )
+            if config is not None:
+                return _form_state_from_config(config)
+        return {}
+
+    def sync_to_source_structure(self) -> None:
+        """Swap the form to the active source host's draft or definition, then refresh."""
+
+        document = self._ensure_drafts_document()
+        source = self.source_structure()
+        new_host_id = source.id if source is not None else None
+        if self._displayed_host_id is not None and new_host_id != self._displayed_host_id:
+            self._host_drafts[self._displayed_host_id] = copy.deepcopy(self._view.collect_state())
+            self._displayed_host_id = new_host_id
+            dest_state = self._destination_form_state(new_host_id)
+            previous_handling = self._handling_form_state
+            self._handling_form_state = True
+            try:
+                self._view.set_runtime_states({})
+                self._view.set_form_state(dest_state)
+            finally:
+                self._handling_form_state = previous_handling
+            if document is not None:
+                document.ui_state[self.form_state_key] = self._view.collect_state()
+        else:
+            self._displayed_host_id = new_host_id
+        self.refresh_view()
+
+    def refresh_view(self) -> None:
+        self._track_current_host()
+        super().refresh_view()
+
+    def store_form_state(self, state: dict) -> None:
+        self._track_current_host()
+        super().store_form_state(state)
+
+    def configure(self, config: Any) -> None:
+        self._track_current_host()
+        super().configure(config)
 
     # --- configuration and completed jobs ---
 
@@ -132,6 +228,18 @@ class PristineRelaxationController(RelaxationController):
         """
 
         return pristine_host_structure(self._context.document())
+
+    def row_definitions(self) -> list[CalculationDefinition]:
+        """Return pristine-relaxation definitions scoped to :meth:`source_structure`."""
+
+        source = self.source_structure()
+        if source is None:
+            return []
+        return [
+            definition
+            for definition in self.definitions()
+            if definition.input_structure_ids == [source.id]
+        ]
 
     def active_definition(self) -> CalculationDefinition | None:
         """Return the active pristine-relaxation definition scoped to :meth:`source_structure`."""
@@ -148,8 +256,10 @@ class PristineRelaxationController(RelaxationController):
             input_structure_id=source.id if source is not None else None,
         )
 
-    def _fallback_base_defaults(self, row: PristineRelaxationRow) -> dict[str, object]:
-        return {**super()._fallback_base_defaults(row), "symmetry_generate": True}
+    def _fallback_recorded_row_parameters(self, row: PristineRelaxationRow) -> dict[str, object]:
+        values = super()._fallback_recorded_row_parameters(row)
+        values.setdefault("fix_all_cell", bool(row.fix_all_cell))
+        return values
 
     def _expand_for_host(
         self,

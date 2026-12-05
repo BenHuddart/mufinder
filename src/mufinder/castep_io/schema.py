@@ -779,6 +779,9 @@ PARAM_SERIALIZATION_ORDER: tuple[str, ...] = ()
 SERIALIZATION_INDEX: dict[FileKind, dict[str, int]] = {"cell": {}, "param": {}}
 
 
+_CATALOG_REVISION: int = 0
+
+
 def refresh_keyword_catalog(*, allow_fallback: bool = False) -> CatalogSourceInfo | None:
     """Rebuild the runtime keyword schema from the current environment settings."""
 
@@ -789,6 +792,7 @@ def refresh_keyword_catalog(*, allow_fallback: bool = False) -> CatalogSourceInf
     global CELL_SERIALIZATION_ORDER
     global PARAM_SERIALIZATION_ORDER
     global SERIALIZATION_INDEX
+    global _CATALOG_REVISION
 
     try:
         cell_keywords, param_keywords, source_keywords = _build_schema()
@@ -810,7 +814,14 @@ def refresh_keyword_catalog(*, allow_fallback: bool = False) -> CatalogSourceInf
         "cell": {name: index for index, name in enumerate(CELL_SERIALIZATION_ORDER)},
         "param": {name: index for index, name in enumerate(PARAM_SERIALIZATION_ORDER)},
     }
+    _CATALOG_REVISION += 1
     return CATALOG_SOURCE_INFO
+
+
+def keyword_catalog_revision() -> int:
+    """Return a monotonic counter incremented on every :func:`refresh_keyword_catalog` call."""
+
+    return _CATALOG_REVISION
 
 
 refresh_keyword_catalog(allow_fallback=True)

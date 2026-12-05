@@ -1984,18 +1984,22 @@ class RowTableWidget(QWidget):
                         return None
                 else:
                     seen_seeds[seed_key] = (entry, entry_locked)
-                values = self._effective_params_for_row(entry.row_id)
-                try:
-                    errors = validate_gui_values(values, self._specs_by_name, task=task)
-                except ValueError as exc:
-                    errors = [str(exc)]
-                if errors:
-                    QMessageBox.warning(
-                        self,
-                        "Invalid parameters",
-                        f"Row '{entry.label}':\n" + "\n".join(errors),
-                    )
-                    return None
+                # Locked (active/completed) rows are never submitted, so keep
+                # their recorded on-disk parameters out of submission validation
+                # and validate only runnable rows' draft parameters.
+                if not entry_locked:
+                    values = self._draft_params_for_row(entry.row_id)
+                    try:
+                        errors = validate_gui_values(values, self._specs_by_name, task=task)
+                    except ValueError as exc:
+                        errors = [str(exc)]
+                    if errors:
+                        QMessageBox.warning(
+                            self,
+                            "Invalid parameters",
+                            f"Row '{entry.label}':\n" + "\n".join(errors),
+                        )
+                        return None
             rows.append(entry)
         # Refuse an unlocked row whose restored label collides with a hidden
         # bound job in a definition (no visible row shows that label).

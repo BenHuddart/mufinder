@@ -598,6 +598,7 @@ def test_pristine_row_state_compares_a_supercell_row_with_the_tiled_host(
         fractional_positions=[[0.0, 0.0, 0.0]],
     )
     service.add_structure(doc, new_host)
+    doc.project.host_structure_id = new_host.id
     definition.input_structure_ids[0] = new_host.id
     assert controller.build_states()["unit"].host_lattice_lengths == pytest.approx((4.0, 4.0, 4.0))
 

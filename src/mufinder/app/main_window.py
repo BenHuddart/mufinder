@@ -1518,8 +1518,8 @@ class MainWindow(QMainWindow):
                     self._document.ui_state.get("muon_relaxation_form", {})
                 )
             with trace.stage("relaxation rows"):
-                self._refresh_workflow_defaults(self._pristine_relaxation_view)
                 self._pristine_relaxation_controller.refresh_view()
+                self._refresh_workflow_defaults(self._pristine_relaxation_view)
                 self._refresh_workflow_defaults(self._muon_relaxation_view)
                 self._refresh_muon_relaxation_rows()
             with trace.stage("uep rows"):
@@ -2423,7 +2423,7 @@ class MainWindow(QMainWindow):
 
         self._refresh_host_structure_view()
         self._refresh_sweep_simulation_cells()
-        self._pristine_relaxation_controller.refresh_view()
+        self._pristine_relaxation_controller.sync_to_source_structure()
         self._refresh_workflow_defaults(self._pristine_relaxation_view)
         self._refresh_convergence_overview()
         self._refresh_navigator()
@@ -3194,7 +3194,7 @@ class MainWindow(QMainWindow):
     def _refresh_after_active_host_change(self) -> None:
         self._refresh_host_structure_view()
         self._refresh_sweep_simulation_cells()
-        self._pristine_relaxation_controller.refresh_view()
+        self._pristine_relaxation_controller.sync_to_source_structure()
         self._refresh_muon_generation_table()
         self._refresh_muon_relaxation_rows()
         for view in (self._pristine_relaxation_view, self._muon_relaxation_view):

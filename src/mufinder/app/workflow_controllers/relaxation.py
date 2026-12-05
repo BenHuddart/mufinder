@@ -25,13 +25,20 @@ import os
 from pathlib import Path
 import stat
 from typing import Any, Protocol
+from uuid import UUID
 
 from mufinder.castep_io.cell_parser import CellParseError, parse_cell_file
 from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.castep_io.param_parser import ParamParseError, parse_param_file
-from mufinder.castep_io.schema import canonical_keyword_name, get_keyword_spec
-from mufinder.castep_io.types import BlockSection, ValueWithUnit
+from mufinder.castep_io.schema import (
+    FileKind,
+    canonical_keyword_name,
+    get_keyword_spec,
+    keyword_catalog_revision,
+    keyword_specs,
+)
+from mufinder.castep_io.types import BlockSection
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import (
@@ -49,7 +56,6 @@ from mufinder.workflow import StructureBridgeError, render_job
 from mufinder.workflow.types import JobSpec
 
 from mufinder.app.adapter_common import AdapterExpansion
-from mufinder.app.relaxation_adapter import suggested_grid_for_row
 from mufinder.app.relaxation_types import RelaxationRunState
 from mufinder.app.workflow_controllers.base import (
     WorkflowControllerContext,
@@ -76,20 +82,35 @@ def _stat_regular_file(path: Path) -> os.stat_result | None:
     return st
 
 
-def _parse_param_input_file(param_path: Path) -> dict[str, object] | None:
-    """Parse ``param_path`` into canonical parameter values, or ``None`` on error."""
+def _catalog_fingerprint(file: FileKind) -> tuple[int, int]:
+    """Return a lightweight identity for the active CASTEP keyword catalog."""
+
+    return keyword_catalog_revision(), id(keyword_specs(file))
+
+
+def _parse_param_input_file(param_path: Path) -> tuple[dict[str, object], frozenset[str]] | None:
+    """Parse ``param_path`` into ``(values, errored_names)``, or ``None`` on file error."""
 
     try:
         parsed_param = parse_param_file(param_path, strict=False)
     except (ParamParseError, OSError, ValueError):
         return None
     values: dict[str, object] = {}
+    errored: set[str] = set()
     for item in parsed_param.observations:
-        if item.canonical_name and item.error is None:
+        if not item.canonical_name:
+            continue
+        if item.error is not None:
+            values.pop(item.canonical_name, None)
+            errored.add(item.canonical_name)
+        else:
+            errored.discard(item.canonical_name)
             values[item.canonical_name] = item.value
     for block in parsed_param.param_file.blocks:
-        values[canonical_keyword_name("param", block.name)] = block
-    return values
+        canonical = canonical_keyword_name("param", block.name)
+        errored.discard(canonical)
+        values[canonical] = block
+    return values, frozenset(errored)
 
 
 def _parse_cell_input_file(
@@ -213,13 +234,16 @@ class RelaxationController(LabelledRowController):
         self._deps = deps
         self._view = view
         self._handling_form_state = False
-        # Stat-keyed caches for rendered .param/.cell inputs so repeated
-        # build_states() calls during dashboard syncs avoid re-parsing disk files.
+        # Stat- and catalog-keyed caches for rendered .param/.cell inputs so
+        # repeated build_states() calls during dashboard syncs avoid re-parsing
+        # disk files while invalidating immediately on rewrite or catalog reload.
         self._param_input_cache: dict[
-            tuple[Path, int, int, int, int], dict[str, object] | None
+            tuple[Path, int, int, int, int, tuple[int, int]],
+            tuple[dict[str, object], frozenset[str]] | None,
         ] = {}
         self._cell_input_cache: dict[
-            tuple[Path, int, int, int, int, tuple[str, ...]], dict[str, object] | None
+            tuple[Path, int, int, int, int, tuple[str, ...], tuple[int, int]],
+            dict[str, object] | None,
         ] = {}
 
     # --- subclass template hooks ---
@@ -292,73 +316,40 @@ class RelaxationController(LabelledRowController):
             return None
         return self._context.project_service.active_host_structure(document)
 
-    def _fallback_base_defaults(self, row: Any) -> dict[str, object]:
-        """Return workflow defaults layered beneath ``row`` when disk inputs are absent."""
-
-        del row
-        return {
-            "task": "GEOMETRYOPTIMIZATION",
-            "geom_max_iter": 300,
-            "continuation": "DEFAULT",
-            "write_cell_structure": True,
-        }
-
     def _drop_recorded_cell_blocks(self, row: Any) -> tuple[str, ...]:
         """Return workflow-injected ``.cell`` blocks to omit from recorded parameters."""
 
         del row
         return ()
 
-    def _fallback_recorded_row_parameters(
-        self,
-        document: ProjectDocument,
-        definition: CalculationDefinition,
-        row: Any,
-    ) -> dict[str, object]:
-        """Build effective parameters for ``row`` when its ``.cell``/``.param`` are absent."""
+    def _fallback_recorded_row_parameters(self, row: Any) -> dict[str, object]:
+        """Return only the parameters explicitly stored on ``row`` when disk inputs are absent.
 
-        values = self._fallback_base_defaults(row)
-        row_values = dict(row.parameter_values)
-        project = document.project
-        if project.recommended_xc_functional and "xc_functional" not in row_values:
-            values["xc_functional"] = project.recommended_xc_functional
-        if "cut_off_energy" not in row_values and "basis_precision" not in row_values:
-            if project.recommended_cutoff_energy is not None:
-                values["cut_off_energy"] = ValueWithUnit(
-                    float(project.recommended_cutoff_energy), "eV"
-                )
-            else:
-                values["basis_precision"] = "FINE"
-        if (
-            "kpoint_mp_grid" not in row_values
-            and "kpoint_mp_spacing" not in row_values
-            and project.recommended_kpoint_grid is not None
-            and definition.input_structure_ids
-        ):
-            host = document.structures.get(definition.input_structure_ids[0])
-            if host is not None:
-                suggested = suggested_grid_for_row(
-                    host_lattice=host.lattice_vectors,
-                    row_matrix=row.supercell_matrix,
-                    reference_lattice=project.recommended_kpoint_lattice,
-                    reference_grid=project.recommended_kpoint_grid,
-                )
-                if suggested is not None:
-                    values["kpoint_mp_grid"] = suggested
-        for name, value in row_values.items():
-            if value is None:
-                values.pop(name, None)
-            else:
-                values[name] = value
-        if "cut_off_energy" in row_values:
-            values.pop("basis_precision", None)
-        elif "basis_precision" in row_values:
-            values.pop("cut_off_energy", None)
-        if "kpoint_mp_grid" in row_values:
-            values.pop("kpoint_mp_spacing", None)
-        elif "kpoint_mp_spacing" in row_values:
-            values.pop("kpoint_mp_grid", None)
-        return values
+        Never merges current project defaults, so later-adopted defaults cannot
+        be fabricated onto an older run whose rendered files are missing,
+        unreadable, or overwritten by a newer job.
+        """
+
+        return {name: value for name, value in row.parameter_values.items() if value is not None}
+
+    def _build_folder_seed_owners(
+        self, document: ProjectDocument
+    ) -> dict[tuple[str, str], UUID | None]:
+        """Map ``(normalized_dir, seed)`` to its uniquely newest job id, or ``None`` on a tie."""
+
+        best: dict[tuple[str, str], tuple[tuple[float, float], UUID | None]] = {}
+        for candidate in document.jobs.values():
+            candidate_dir = self._context.job_output_directory(candidate)
+            if candidate_dir is None:
+                continue
+            key = (_normalized_dir_key(candidate_dir), self._context.job_seed_name(candidate))
+            recency = _job_recency_key(candidate)
+            previous = best.get(key)
+            if previous is None or recency > previous[0]:
+                best[key] = (recency, candidate.id)
+            elif recency == previous[0]:
+                best[key] = (recency, None)
+        return {key: owner for key, (_recency, owner) in best.items()}
 
     def _disk_inputs_belong_to_job(
         self,
@@ -366,32 +357,39 @@ class RelaxationController(LabelledRowController):
         job: Job,
         output_dir: Path,
         seed: str,
+        *,
+        folder_seed_owners: Mapping[tuple[str, str], UUID | None] | None = None,
     ) -> bool:
         """Return whether ``output_dir``'s ``seed`` inputs were not overwritten by a newer job."""
 
-        target_dir = _normalized_dir_key(output_dir)
-        job_recency = _job_recency_key(job)
-        for other in document.jobs.values():
-            if other.id == job.id:
-                continue
-            other_dir = self._context.job_output_directory(other)
-            if other_dir is None or _normalized_dir_key(other_dir) != target_dir:
-                continue
-            if self._context.job_seed_name(other) != seed:
-                continue
-            if _job_recency_key(other) >= job_recency:
-                return False
-        return True
+        owners = (
+            folder_seed_owners
+            if folder_seed_owners is not None
+            else self._build_folder_seed_owners(document)
+        )
+        return owners.get((_normalized_dir_key(output_dir), seed)) == job.id
 
-    def _read_cached_param_inputs(self, param_path: Path) -> dict[str, object] | None:
+    def _read_cached_param_inputs(
+        self, param_path: Path
+    ) -> tuple[dict[str, object], frozenset[str]] | None:
         st = _stat_regular_file(param_path)
         if st is None:
             return None
-        cache_key = (param_path, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+        cache_key = (
+            param_path,
+            st.st_mtime_ns,
+            st.st_ctime_ns,
+            st.st_size,
+            st.st_ino,
+            _catalog_fingerprint("param"),
+        )
         if cache_key not in self._param_input_cache:
             self._param_input_cache[cache_key] = _parse_param_input_file(param_path)
         cached = self._param_input_cache[cache_key]
-        return dict(cached) if cached is not None else None
+        if cached is None:
+            return None
+        values, errored = cached
+        return dict(values), errored
 
     def _read_cached_cell_inputs(
         self,
@@ -409,6 +407,7 @@ class RelaxationController(LabelledRowController):
             st.st_size,
             st.st_ino,
             drop_cell_blocks,
+            _catalog_fingerprint("cell"),
         )
         if cache_key not in self._cell_input_cache:
             self._cell_input_cache[cache_key] = _parse_cell_input_file(
@@ -420,38 +419,50 @@ class RelaxationController(LabelledRowController):
     def _recorded_row_parameters(
         self,
         document: ProjectDocument,
-        definition: CalculationDefinition,
         row: Any,
         job: Job,
+        *,
+        folder_seed_owners: Mapping[tuple[str, str], UUID | None] | None = None,
     ) -> dict[str, object]:
         """Return the recorded parameters a locked relaxation row actually ran with.
 
         Reads ``.param`` and ``.cell`` independently from disk (when no newer
-        job shares that folder and seed), falling back per side to the stored
-        definition row with defaults whenever either file is missing or
-        unreadable while preserving deliberate omissions on whichever side was
-        parsed from disk.
+        job shares that folder and seed), falling back per side (and per
+        malformed ``.param`` observation) to the definition row's explicitly
+        stored parameters while preserving genuine omissions on whichever side
+        parsed cleanly from disk.
         """
 
         if getattr(row, "imported", False):
             return dict(row.parameter_values)
 
         param_values: dict[str, object] | None = None
+        param_errors: frozenset[str] = frozenset()
         cell_values: dict[str, object] | None = None
         output_dir = self._context.job_output_directory(job)
         if output_dir is not None:
             seed = self._context.job_seed_name(job)
-            if self._disk_inputs_belong_to_job(document, job, output_dir, seed):
-                param_values = self._read_cached_param_inputs(output_dir / f"{seed}.param")
+            if self._disk_inputs_belong_to_job(
+                document, job, output_dir, seed, folder_seed_owners=folder_seed_owners
+            ):
+                parsed_param = self._read_cached_param_inputs(output_dir / f"{seed}.param")
+                if parsed_param is not None:
+                    param_values, param_errors = parsed_param
                 cell_values = self._read_cached_cell_inputs(
                     output_dir / f"{seed}.cell",
                     drop_cell_blocks=self._drop_recorded_cell_blocks(row),
                 )
 
-        if param_values is not None and cell_values is not None:
+        if param_values is not None and cell_values is not None and not param_errors:
             return {**param_values, **cell_values}
 
-        fallback = self._fallback_recorded_row_parameters(document, definition, row)
+        fallback = self._fallback_recorded_row_parameters(row)
+        if param_values is not None and param_errors:
+            for name in param_errors:
+                if name in fallback:
+                    param_values[name] = fallback[name]
+        if param_values is not None and cell_values is not None:
+            return {**param_values, **cell_values}
         if param_values is not None:
             cell_fallback = {k: v for k, v in fallback.items() if _is_cell_keyword(k)}
             return {**param_values, **cell_fallback}
@@ -635,6 +646,7 @@ class RelaxationController(LabelledRowController):
         else:
             rows_for_status = list(config.rows)
 
+        folder_seed_owners: dict[tuple[str, str], UUID | None] | None = None
         for row in rows_for_status:
             state_key = self.config_row_key(row)
             job = self._job_for_row(definition, row)
@@ -663,6 +675,16 @@ class RelaxationController(LabelledRowController):
                 lattice_c = result.data.get("lattice_c")
 
             locked = workflow_row_is_locked(status_value)
+            ran_parameters: dict[str, object] | None = None
+            if locked:
+                if not getattr(row, "imported", False) and folder_seed_owners is None:
+                    folder_seed_owners = self._build_folder_seed_owners(document)
+                ran_parameters = self._recorded_row_parameters(
+                    document,
+                    row,
+                    job,
+                    folder_seed_owners=folder_seed_owners,
+                )
             base_state = RelaxationRunState(
                 status=status_value,
                 total_energy=self._context.total_energy_for_job(job.id),
@@ -675,11 +697,7 @@ class RelaxationController(LabelledRowController):
                 geom_converged=(run.convergence_achieved if run is not None else None),
                 error_message=job.error_message,
                 ran_supercell_matrix=row.supercell_matrix if locked else None,
-                ran_parameters=(
-                    self._recorded_row_parameters(document, definition, row, job)
-                    if locked
-                    else None
-                ),
+                ran_parameters=ran_parameters,
                 ran_added_advanced=tuple(row.added_advanced) if locked else (),
             )
             states[state_key] = self._enrich_row_state(base_state, document, row, result)

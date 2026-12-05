@@ -3168,12 +3168,22 @@ def test_locked_pristine_row_inspects_recorded_ran_parameters_and_keeps_matrix_f
         kpoint_reference_lattice=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
         xc_functional="PBESOL",
     )
-    widget._add_row()
+    widget.set_form_state(
+        {
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "relax_1",
+                    "fix_all_cell": False,
+                    "supercell_matrix": [list(r) for r in two],
+                    "params": {"geom_max_iter": 100},
+                    "added_advanced": ["smearing_width"],
+                }
+            ],
+        }
+    )
     row_id = widget._row_id_at(0)
     assert row_id is not None
-    widget.set_row_supercell(row_id, two)
-    widget._row_parameter_values[row_id] = {"geom_max_iter": 100}
-    widget._row_added_advanced[row_id] = {"smearing_width"}
 
     widget.set_runtime_states(
         {
@@ -3314,4 +3324,34 @@ def test_completed_pristine_row_stays_completed_and_inspects_disk_inputs_after_d
     assert seen[0]["cut_off_energy"] == ValueWithUnit(500.0, "eV")
     assert seen[0]["kpoint_mp_grid"] == (2, 2, 2)
     assert seen[0]["xc_functional"] == "PBE"
+    widget.close()
+
+
+def test_locked_row_with_invalid_ran_parameters_does_not_block_sibling_submission(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recorded on-disk parameters on a locked row must never block submitting a ready sibling."""
+
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget._add_row()
+    widget.set_runtime_states(
+        {
+            "relax_1": RelaxationRunState(
+                status="completed",
+                ran_parameters={"cut_off_energy": ValueWithUnit(-100.0, "eV")},
+            ),
+            "relax_2": RelaxationRunState(status="ready"),
+        }
+    )
+
+    warnings = record_warnings(monkeypatch)
+    submitted: list[list[str]] = []
+    widget.submit_local_requested.connect(submitted.append)
+
+    widget._table.selectRow(1)
+    widget._run_local_button.click()
+
+    assert warnings == []
+    assert submitted == [["relax_2"]]
     widget.close()

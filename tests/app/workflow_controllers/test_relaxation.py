@@ -884,16 +884,20 @@ def test_build_states_populates_ran_parameters_from_disk_and_fallback(
     assert state.ran_parameters["max_scf_cycles"] == 75
     assert state.ran_parameters["kpoint_mp_grid"] == (2, 2, 2)
 
-    # Without disk files, build_states falls back to the definition row + project defaults.
+    # Without disk files, build_states falls back ONLY to the definition row's
+    # explicitly stored parameters (plus fix_all_cell on pristine) and never
+    # fabricates later-adopted project defaults (700 eV / PBESOL).
     (job_dir / f"{seed}.param").unlink()
     (job_dir / f"{seed}.cell").unlink()
     fallback_state = controller.build_states()[key]
     assert fallback_state.ran_parameters is not None
     assert fallback_state.ran_parameters["geom_max_iter"] == 120
-    assert fallback_state.ran_parameters["cut_off_energy"] == ValueWithUnit(700.0, "eV")
-    assert fallback_state.ran_parameters["xc_functional"] == "PBESOL"
+    assert "cut_off_energy" not in fallback_state.ran_parameters
+    assert "xc_functional" not in fallback_state.ran_parameters
     assert "kpoint_mp_grid" not in fallback_state.ran_parameters
     assert "kpoint_mp_spacing" not in fallback_state.ran_parameters
+    if kind == "pristine":
+        assert fallback_state.ran_parameters["fix_all_cell"] is False
 
 
 @pytest.mark.parametrize("kind", ["pristine", "muon"])
@@ -1207,20 +1211,26 @@ def test_recorded_parameters_fallback_per_file_cache_and_guard_permission_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import mufinder.app.workflow_controllers.relaxation as relaxation_module
+    from mufinder.castep_io.schema import refresh_keyword_catalog
     from mufinder.castep_io.types import ValueWithUnit
 
     service = ProjectService()
     document, host = muon_host_document(service, tmp_path)
-    document.project.recommended_cutoff_energy = 450.0
-    document.project.recommended_kpoint_grid = (3, 3, 3)
+    document.project.recommended_cutoff_energy = 700.0
+    document.project.recommended_kpoint_grid = (5, 5, 5)
     document.project.recommended_kpoint_lattice = [list(v) for v in host.lattice_vectors]
-    document.project.recommended_xc_functional = "PBE"
+    document.project.recommended_xc_functional = "PBESOL"
     output_root = document.project_root / "files" / "pristine_relaxation"
     job_dir = tmp_path / "job_io"
     job_dir.mkdir()
     seed = "seed1"
 
-    row = PristineRelaxationRow(label="row1", parameter_values={"geom_max_iter": 140})
+    explicit_params: dict[str, object] = {
+        "geom_max_iter": 140,
+        "cut_off_energy": ValueWithUnit(410.0, "eV"),
+        "kpoint_mp_grid": (2, 2, 2),
+    }
+    row = PristineRelaxationRow(label="row1", fix_all_cell=True, parameter_values=explicit_params)
     definition = service.register_pristine_relaxation_definition(
         document,
         input_structure_id=host.id,
@@ -1240,7 +1250,13 @@ def test_recorded_parameters_fallback_per_file_cache_and_guard_permission_error(
     view = FakeRelaxationView(
         form_state={
             "name_prefix": "pristine_relax",
-            "rows": [{"label": "row1", "fix_all_cell": False, "params": {"geom_max_iter": 140}}],
+            "rows": [
+                {
+                    "label": "row1",
+                    "fix_all_cell": True,
+                    "params": dict(explicit_params),
+                }
+            ],
         }
     )
     controller = _make_controller(
@@ -1255,7 +1271,8 @@ def test_recorded_parameters_fallback_per_file_cache_and_guard_permission_error(
     param_path = job_dir / f"{seed}.param"
     cell_path = job_dir / f"{seed}.cell"
 
-    # Case 1: Only .param on disk (.cell missing) -> parsed .param + cell-side fallback.
+    # Case 1: Only .param on disk (.cell missing) -> parsed .param + explicit cell-side fallback
+    # (never fabricating current project defaults such as PBESOL or 5x5x5).
     param_path.write_text(
         "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : 380 eV\nGEOM_MAX_ITER : 140\n",
         encoding="utf-8",
@@ -1263,11 +1280,12 @@ def test_recorded_parameters_fallback_per_file_cache_and_guard_permission_error(
     only_param = controller.build_states()["row1"].ran_parameters
     assert only_param is not None
     assert only_param["cut_off_energy"] == ValueWithUnit(380.0, "eV")
-    assert only_param["kpoint_mp_grid"] == (3, 3, 3)
-    assert only_param["symmetry_generate"] is True
+    assert only_param["kpoint_mp_grid"] == (2, 2, 2)
+    assert only_param["fix_all_cell"] is True
+    assert "xc_functional" not in only_param
 
-    # Case 2: Only .cell on disk without k-point keywords (.param missing) ->
-    # parsed .cell (deliberate k-point omission preserved!) + param-side fallback.
+    # Case 2: Only .cell on disk without k-point or fix_all_cell keywords (.param missing) ->
+    # parsed .cell (deliberate omissions preserved!) + explicit param-side fallback.
     param_path.unlink()
     cell_path.write_text(
         "%BLOCK LATTICE_CART\nang\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n"
@@ -1276,13 +1294,16 @@ def test_recorded_parameters_fallback_per_file_cache_and_guard_permission_error(
     )
     only_cell = controller.build_states()["row1"].ran_parameters
     assert only_cell is not None
-    assert only_cell["cut_off_energy"] == ValueWithUnit(450.0, "eV")
+    assert only_cell["cut_off_energy"] == ValueWithUnit(410.0, "eV")
     assert only_cell["geom_max_iter"] == 140
     assert only_cell["symmetry_generate"] is False
+    assert "fix_all_cell" not in only_cell
+    assert "xc_functional" not in only_cell
     assert "kpoint_mp_grid" not in only_cell
     assert "kpoint_mp_spacing" not in only_cell
 
-    # Case 3: Stat-keyed cache avoids reparsing unchanged files and invalidates on rewrite.
+    # Case 3: Stat- and catalog-keyed cache avoids reparsing unchanged files,
+    # invalidates on rewrite, and invalidates on CASTEP catalog refresh.
     param_path.write_text(
         "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : 390 eV\n",
         encoding="utf-8",
@@ -1315,14 +1336,105 @@ def test_recorded_parameters_fallback_per_file_cache_and_guard_permission_error(
     third = controller.build_states()["row1"].ran_parameters
     assert third is not None
     assert third["cut_off_energy"] == ValueWithUnit(510.5, "eV")
-    assert parse_calls["param"] == 2
+    assert parse_calls == {"param": 2, "cell": 0}
 
-    # Case 4: PermissionError from stat() falls back cleanly without raising.
-    def _deny_stat(_self: Path, *args, **kwargs):
-        raise PermissionError("unsearchable directory")
+    # Rebuilding the CASTEP keyword catalog invalidates both input caches immediately.
+    refresh_keyword_catalog(allow_fallback=True)
+    fourth = controller.build_states()["row1"].ran_parameters
+    assert fourth is not None
+    assert fourth["cut_off_energy"] == ValueWithUnit(510.5, "eV")
+    assert parse_calls == {"param": 3, "cell": 1}
+
+    # Case 4: PermissionError from stat() on the job inputs falls back cleanly without raising.
+    real_stat = Path.stat
+    guarded_paths = {param_path, cell_path}
+
+    def _deny_stat(path: Path, *args, **kwargs):
+        if path in guarded_paths:
+            raise PermissionError("unsearchable directory")
+        return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", _deny_stat)
     denied = controller.build_states()["row1"].ran_parameters
     assert denied is not None
-    assert denied["cut_off_energy"] == ValueWithUnit(450.0, "eV")
-    assert denied["kpoint_mp_grid"] == (3, 3, 3)
+    assert denied["cut_off_energy"] == ValueWithUnit(410.0, "eV")
+    assert denied["kpoint_mp_grid"] == (2, 2, 2)
+    assert denied["fix_all_cell"] is True
+    assert "xc_functional" not in denied
+
+
+def test_recorded_parameters_fallback_malformed_param_observation_only(tmp_path: Path) -> None:
+    """Malformed .param lines fall back to the definition row while deliberate omissions stay omitted."""
+
+    from mufinder.castep_io.types import ValueWithUnit
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    output_root = document.project_root / "files" / "pristine_relaxation"
+    job_dir = tmp_path / "malformed_job"
+    job_dir.mkdir()
+    seed = "seed_bad"
+
+    row = PristineRelaxationRow(
+        label="row1",
+        parameter_values={
+            "cut_off_energy": ValueWithUnit(500.0, "eV"),
+            "geom_max_iter": 120,
+            "xc_functional": "PBE",
+        },
+    )
+    definition = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+        ),
+        output_directory=output_root,
+    )
+    job = service.add_job(
+        document,
+        label="pristine_relax_row1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    set_job_state(job, "completed")
+    definition.parameters["job_ids_by_label"] = {"row1": str(job.id)}
+
+    (job_dir / f"{seed}.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : invalid\nGEOM_MAX_ITER : 160\n",
+        encoding="utf-8",
+    )
+    (job_dir / f"{seed}.cell").write_text(
+        "%BLOCK LATTICE_CART\nang\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n"
+        "%BLOCK POSITIONS_FRAC\nSi 0 0 0\n%ENDBLOCK POSITIONS_FRAC\n",
+        encoding="utf-8",
+    )
+
+    view = FakeRelaxationView(
+        form_state={
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "row1",
+                    "fix_all_cell": False,
+                    "params": dict(row.parameter_values),
+                }
+            ],
+        }
+    )
+    controller = _make_controller(
+        "pristine",
+        document=document,
+        service=service,
+        view=view,
+        job_output_directory=lambda _job: job_dir,
+        job_seed_name=lambda _job: seed,
+    )
+
+    ran = controller.build_states()["row1"].ran_parameters
+    assert ran is not None
+    # Malformed CUT_OFF_ENERGY fell back to the stored definition row; valid disk
+    # GEOM_MAX_ITER won; omitted XC_FUNCTIONAL stayed omitted.
+    assert ran["cut_off_energy"] == ValueWithUnit(500.0, "eV")
+    assert ran["geom_max_iter"] == 160
+    assert "xc_functional" not in ran
