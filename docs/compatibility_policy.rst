@@ -2047,6 +2047,16 @@ from there, and none is persisted.
 - ``FormattedDensity``, ``IonicPseudopotential`` and ``castep_total_charge``:
   import them from ``mufinder.castep_io.charge_density``.
 
+The callbacks below were replaced without a deprecation period or a shim.
+``mufinder.app`` is not in the API reference, no project data depends on them,
+and only MuFinder's own code and tests used them.
+
+- ``JobsController.on_continue_relaxation_requested_from_pristine_relaxation``
+  and ``JobsController.on_continue_relaxation_requested_from_muon_relaxation``
+  (``mufinder.app.jobs_controller``): call
+  ``JobsController.on_continue_relaxation_requested(stage, key)`` with
+  ``WorkflowStage.PRISTINE_RELAXATION`` or ``WorkflowStage.MUON_RELAXATION``.
+
 UEP generated-site coordinate frame
 -----------------------------------
 

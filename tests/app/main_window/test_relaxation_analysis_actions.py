@@ -13,15 +13,18 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from PySide6.QtWidgets import QDialog, QLabel
+from PySide6.QtWidgets import QDialog, QLabel, QPushButton
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.main_window import MainWindow
 from mufinder.app.workflow_controllers import analysis_workspaces as controller_module
-from mufinder.app.relaxation_analysis_widget import grouping_out_of_date_note
+from mufinder.app.relaxation_analysis_widget import (
+    DisplacementAnalysisDialog,
+    grouping_out_of_date_note,
+)
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
-from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationDefinition, Job
+from mufinder.domain.enums import JobStatus
+from mufinder.domain.models import Job, Structure
 from mufinder.science.relaxation_analysis import cluster_connected_components
 from mufinder.services.analysis_workspaces import analysis_workspaces
 from mufinder.services.analysis_grouping import (
@@ -207,14 +210,35 @@ def test_the_displacement_reference_defaults_to_the_newest_pristine_relaxation(
 ) -> None:
     document = window._document
     host_id = document.project.host_structure_id
+    host = document.structures[host_id]
 
-    def pristine(label: str, completed_at: datetime) -> CompletedPristineJob:
+    relaxed_muon = Structure(
+        label="Relaxed A",
+        lattice_vectors=host.lattice_vectors,
+        species=[*host.species, "H:mu"],
+        fractional_positions=[*host.fractional_positions, (0.5, 0.25, 0.0)],
+    )
+    document.structures[relaxed_muon.id] = relaxed_muon
+    source = CompletedRelaxationAnalysisSource(
+        job_id=uuid4(),
+        job_label="A",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        structure_id=relaxed_muon.id,
+        site_id=None,
+        folded_fractional_position=(0.5, 0.25, 0.0),
+        total_energy_ev=-10.0,
+        calculation=("Si2H", None, None),
+    )
+
+    def pristine(label: str, completed_at: datetime, *, fix_all_cell: bool) -> CompletedPristineJob:
+        structure = host_structure(label=f"Pristine {label}")
+        document.structures[structure.id] = structure
         job = Job(label=label, status=JobStatus.COMPLETED, completed_at=completed_at)
         document.jobs[job.id] = job
         return CompletedPristineJob(
             job_id=job.id,
             job_label=label,
-            structure_id=uuid4(),
+            structure_id=structure.id,
             supercell_label="Unit cell",
             status="completed",
             total_energy=None,
@@ -222,46 +246,72 @@ def test_the_displacement_reference_defaults_to_the_newest_pristine_relaxation(
             lattice_b=None,
             lattice_c=None,
             parameter_values={},
+            fix_all_cell=fix_all_cell,
         )
 
-    older = pristine("older", datetime(2026, 1, 1, tzinfo=UTC))
-    newer = pristine("newer", datetime(2026, 3, 1, tzinfo=UTC))
-    free_cell = pristine("free", datetime(2026, 5, 1, tzinfo=UTC))
-    definition = CalculationDefinition(
-        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
-        calc_type="pristine_relaxation",
-        parameters={
-            "configuration": {
-                "rows": [
-                    {"label": "older", "fix_all_cell": True},
-                    {"label": "newer", "fix_all_cell": True},
-                    {"label": "free", "fix_all_cell": False},
-                ]
-            }
-        },
-    )
-    document.calculations[definition.id] = definition
-    document.ui_state["active_pristine_relaxation_definition_id"] = str(definition.id)
+    older = pristine("older", datetime(2026, 1, 1, tzinfo=UTC), fix_all_cell=True)
+    newer = pristine("newer", datetime(2026, 3, 1, tzinfo=UTC), fix_all_cell=True)
+    free_cell = pristine("free", datetime(2026, 5, 1, tzinfo=UTC), fix_all_cell=False)
+    completed_jobs: list[CompletedPristineJob] = [older, newer, free_cell]
     monkeypatch.setattr(
         window._pristine_relaxation_controller,
         "completed_jobs",
-        lambda: [older, newer, free_cell],
+        lambda: list(completed_jobs),
     )
 
-    window._refresh_relaxation_analysis_context(force=True)
+    opened: list[tuple[str, list[tuple[str, bool]]]] = []
 
-    assert window._relaxation_analysis_view._comparison_options == [
-        (host_id, f"Host structure - {document.structures[host_id].label}", False),
-        (older.structure_id, "Pristine relaxed - older", False),
-        (newer.structure_id, "Pristine relaxed - newer", False),
-        (free_cell.structure_id, "Pristine relaxed - free (free cell; unavailable)", True),
+    def capture_dialog(dialog: DisplacementAnalysisDialog) -> int:
+        combo = dialog._comparison_combo
+        model = combo.model()
+        items = [
+            (combo.itemText(index), bool(model.item(index).isEnabled()))
+            for index in range(combo.count())
+        ]
+        opened.append((combo.currentText(), items))
+        return int(QDialog.DialogCode.Rejected)
+
+    monkeypatch.setattr(DisplacementAnalysisDialog, "exec", capture_dialog)
+
+    _create(window, [source])
+    workspace_id = str(analysis_workspaces(document)[0]["id"])
+    window._set_active_route(window._relaxation_analysis_workspace_route(workspace_id))
+
+    def click_analyse_displacements() -> None:
+        tab = window._relaxation_analysis_view._workspace_tabs.currentWidget()
+        button = next(
+            btn for btn in tab.findChildren(QPushButton) if btn.text() == "Analyse displacements"
+        )
+        button.click()
+
+    click_analyse_displacements()
+
+    assert opened == [
+        (
+            "Pristine relaxed - newer",
+            [
+                (f"Host structure - {host.label}", True),
+                ("Pristine relaxed - older", True),
+                ("Pristine relaxed - newer", True),
+                ("Pristine relaxed - free (free cell; unavailable)", False),
+            ],
+        )
     ]
-    assert window._relaxation_analysis_view._default_comparison_id == newer.structure_id
 
-    monkeypatch.setattr(
-        window._pristine_relaxation_controller,
-        "completed_jobs",
-        lambda: [free_cell],
-    )
-    window._refresh_relaxation_analysis_context(force=True)
-    assert window._relaxation_analysis_view._default_comparison_id is None
+    # When only a free-cell pristine relaxation is completed, the picker falls back to the host.
+    opened.clear()
+    completed_jobs[:] = [free_cell]
+    window._set_active_route("host_structure")
+    window._refresh_muon_relaxation_rows()
+    window._set_active_route(window._relaxation_analysis_workspace_route(workspace_id))
+    click_analyse_displacements()
+
+    assert opened == [
+        (
+            f"Host structure - {host.label}",
+            [
+                (f"Host structure - {host.label}", True),
+                ("Pristine relaxed - free (free cell; unavailable)", False),
+            ],
+        )
+    ]

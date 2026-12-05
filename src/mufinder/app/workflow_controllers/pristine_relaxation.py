@@ -33,7 +33,6 @@ from mufinder.services.definition_mappings import (
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.source_candidates import (
-    ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY,
     CompletedPristineJob,
     completed_pristine_relaxation_jobs,
 )
@@ -93,7 +92,7 @@ class PristineRelaxationController(RelaxationController):
 
     calc_types = frozenset({"castep_pristine_relaxation"})
     stage = WorkflowStage.PRISTINE_RELAXATION
-    active_key = ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY
+    active_key = "active_pristine_relaxation_definition_id"
     form_state_key = "pristine_relaxation_form"
     output_folder = "pristine_relaxation"
     no_host_message = "Load a host structure before generating pristine-relaxation jobs."

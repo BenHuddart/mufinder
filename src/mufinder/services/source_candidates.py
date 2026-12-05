@@ -65,7 +65,6 @@ from mufinder.services.job_paths import job_seed_name
 from mufinder.services.job_results import total_energy_for_job
 from mufinder.services.project_document import (
     ProjectDocument,
-    active_definition,
     active_host_structure,
     definitions_for_stage,
 )
@@ -83,9 +82,6 @@ from mufinder.workflow.energy_barriers import (
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.workflow.naming import job_name
 from mufinder.workflow.quantum import quantum_source_eligibility
-
-#: ``ui_state`` key naming the active pristine-relaxation definition.
-ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY = "active_pristine_relaxation_definition_id"
 
 #: ``ui_state`` key of the Energy Barriers form, which holds the generated paths.
 ENERGY_BARRIERS_FORM_STATE_KEY = "energy_barriers_form"
@@ -197,6 +193,7 @@ class CompletedPristineJob:
     lattice_b: float | None
     lattice_c: float | None
     parameter_values: dict[str, object]
+    fix_all_cell: bool | None = None
 
 
 class PristineRelaxationRowLike(Protocol):
@@ -205,6 +202,7 @@ class PristineRelaxationRowLike(Protocol):
     label: str
     parameter_values: Mapping[str, object]
     supercell_matrix: Sequence[Sequence[int]] | None
+    fix_all_cell: bool
 
 
 class RelaxationRowStateLike(Protocol):
@@ -1516,41 +1514,15 @@ def completed_muon_relaxation_sources(
     )
 
 
-def _pristine_fix_all_cell_by_label(definition: CalculationDefinition | None) -> dict[str, bool]:
-    """Return ``{row label: fix_all_cell}`` from a pristine-relaxation definition's stored rows."""
-
-    if definition is None:
-        return {}
-    configuration = definition.parameters.get("configuration", {})
-    if not isinstance(configuration, Mapping):
-        return {}
-    rows = configuration.get("rows", [])
-    if not isinstance(rows, list):
-        return {}
-    fix_all_cell_by_label: dict[str, bool] = {}
-    for entry in rows:
-        if not isinstance(entry, Mapping):
-            continue
-        label = str(entry.get("label", "")).strip()
-        if not label:
-            continue
-        fix_all_cell_by_label[label] = bool(entry.get("fix_all_cell", False))
-    return fix_all_cell_by_label
-
-
 def pristine_displacement_reference_options(
     document: ProjectDocument | None,
     completed_jobs: Iterable[CompletedPristineJob],
-    *,
-    definition: CalculationDefinition | None = None,
 ) -> list[tuple[UUID, str, bool]]:
     """Return displacement-analysis reference options as ``(structure_id, label, blocked)``.
 
     Starts with the active host structure (usable), followed by each job in
-    ``completed_jobs`` (usable when its row in ``definition`` — or the active
-    pristine-relaxation definition when omitted — ran with ``fix_all_cell=True``,
-    blocked with ``"(free cell; unavailable)"`` otherwise). Rows absent from
-    the definition default to fixed-cell (usable).
+    ``completed_jobs`` (usable unless ``job.fix_all_cell is False``, in which
+    case it is marked blocked with ``"(free cell; unavailable)"``).
     """
 
     if document is None:
@@ -1561,19 +1533,8 @@ def pristine_displacement_reference_options(
     if host is not None:
         options.append((host.id, f"Host structure - {host.label}", False))
 
-    resolved_definition = (
-        definition
-        if definition is not None
-        else active_definition(
-            document,
-            WorkflowStage.PRISTINE_RELAXATION,
-            active_key=ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY,
-        )
-    )
-    fix_all_cell_by_label = _pristine_fix_all_cell_by_label(resolved_definition)
-
     for job in completed_jobs:
-        fixed_cell = fix_all_cell_by_label.get(job.job_label, True)
+        fixed_cell = job.fix_all_cell is not False
         label = f"Pristine relaxed - {job.job_label}"
         if not fixed_cell:
             label = f"{label} (free cell; unavailable)"
@@ -1652,6 +1613,7 @@ def completed_pristine_relaxation_jobs(
     row_list = list(rows)
     parameter_values_by_label = {row.label: dict(row.parameter_values) for row in row_list}
     supercell_label_by_row = {row.label: _supercell_label(row.supercell_matrix) for row in row_list}
+    fix_all_cell_by_row = {row.label: bool(row.fix_all_cell) for row in row_list}
 
     completed: list[CompletedPristineJob] = []
     for row_label, state in sorted(states.items()):
@@ -1677,13 +1639,13 @@ def completed_pristine_relaxation_jobs(
                 lattice_b=state.lattice_b,
                 lattice_c=state.lattice_c,
                 parameter_values=parameter_values_by_label.get(row_label, {}),
+                fix_all_cell=fix_all_cell_by_row.get(row_label),
             )
         )
     return completed
 
 
 __all__ = [
-    "ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY",
     "CompletedPristineJob",
     "CompletedRelaxationAnalysisSource",
     "ENERGY_BARRIERS_FORM_STATE_KEY",

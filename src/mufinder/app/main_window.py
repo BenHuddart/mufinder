@@ -2946,9 +2946,7 @@ class MainWindow(QMainWindow):
             return
         completed_pristine = self._pristine_relaxation_controller.completed_jobs()
         comparison_options = pristine_displacement_reference_options(
-            self._document,
-            completed_pristine,
-            definition=self._pristine_relaxation_controller.active_definition(),
+            self._document, completed_pristine
         )
         view.set_context(
             workspaces=analysis_workspaces(self._document),

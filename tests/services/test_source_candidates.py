@@ -28,7 +28,6 @@ from mufinder.domain.models import (
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.project_summary import latest_run_for_job
 from mufinder.services.source_candidates import (
-    ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY,
     CompletedPristineJob,
     CompletedRelaxationAnalysisSource,
     charge_state_for_job,
@@ -1041,7 +1040,9 @@ def test_pristine_displacement_reference_options_and_default_selection(
 
     host = document.structures[document.project.host_structure_id]
 
-    def pristine(label: str, completed_at: datetime | None) -> CompletedPristineJob:
+    def pristine(
+        label: str, completed_at: datetime | None, *, fix_all_cell: bool | None = None
+    ) -> CompletedPristineJob:
         record = Job(label=label, status=JobStatus.COMPLETED, completed_at=completed_at)
         document.jobs[record.id] = record
         return CompletedPristineJob(
@@ -1055,29 +1056,13 @@ def test_pristine_displacement_reference_options_and_default_selection(
             lattice_b=None,
             lattice_c=None,
             parameter_values={},
+            fix_all_cell=fix_all_cell,
         )
 
-    older_fixed = pristine("older_fixed", datetime(2026, 1, 1, tzinfo=UTC))
-    newer_fixed = pristine("newer_fixed", datetime(2026, 3, 1, tzinfo=UTC))
-    free_cell = pristine("free_cell", datetime(2026, 5, 1, tzinfo=UTC))
-    unlisted = pristine("unlisted", datetime(2026, 2, 1, tzinfo=UTC))
-
-    definition = CalculationDefinition(
-        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
-        calc_type="pristine_relaxation",
-        parameters={
-            "configuration": {
-                "rows": [
-                    {"label": "older_fixed", "fix_all_cell": True},
-                    {"label": "newer_fixed", "fix_all_cell": True},
-                    {"label": "free_cell", "fix_all_cell": False},
-                    {"label": "  ", "fix_all_cell": False},
-                ]
-            }
-        },
-    )
-    document.calculations[definition.id] = definition
-    document.ui_state[ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY] = str(definition.id)
+    older_fixed = pristine("older_fixed", datetime(2026, 1, 1, tzinfo=UTC), fix_all_cell=True)
+    newer_fixed = pristine("newer_fixed", datetime(2026, 3, 1, tzinfo=UTC), fix_all_cell=True)
+    free_cell = pristine("free_cell", datetime(2026, 5, 1, tzinfo=UTC), fix_all_cell=False)
+    unlisted = pristine("unlisted", datetime(2026, 2, 1, tzinfo=UTC), fix_all_cell=None)
 
     completed = [older_fixed, newer_fixed, free_cell, unlisted]
     options = pristine_displacement_reference_options(document, completed)
@@ -1102,25 +1087,6 @@ def test_pristine_displacement_reference_options_and_default_selection(
             pristine_displacement_reference_options(document, [free_cell]),
         )
         is None
-    )
-    # Explicit definition override and None document handling.
-    override_def = CalculationDefinition(
-        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
-        calc_type="pristine_relaxation",
-        parameters={"configuration": {"rows": [{"label": "newer_fixed", "fix_all_cell": False}]}},
-    )
-    overridden = pristine_displacement_reference_options(
-        document, [older_fixed, newer_fixed], definition=override_def
-    )
-    assert overridden[1] == (older_fixed.structure_id, "Pristine relaxed - older_fixed", False)
-    assert overridden[2] == (
-        newer_fixed.structure_id,
-        "Pristine relaxed - newer_fixed (free cell; unavailable)",
-        True,
-    )
-    assert (
-        default_displacement_reference_id(document, [older_fixed, newer_fixed], overridden)
-        == older_fixed.structure_id
     )
     assert pristine_displacement_reference_options(None, completed) == []
     assert default_displacement_reference_id(None, completed, options) is None
@@ -1152,6 +1118,7 @@ class _Row:
     label: str
     parameter_values: dict = field(default_factory=dict)
     supercell_matrix: tuple | None = None
+    fix_all_cell: bool = False
 
 
 @dataclass
@@ -1169,14 +1136,16 @@ def test_completed_pristine_relaxation_jobs_describe_completed_rows(
 ) -> None:
     job_unit, run_unit = _completed_relaxation(document, muon=None)
     job_super, run_super = _completed_relaxation(document, muon=None)
-    runs = {job_unit.id: run_unit, job_super.id: run_super}
+    job_orphan, run_orphan = _completed_relaxation(document, muon=None)
+    runs = {job_unit.id: run_unit, job_super.id: run_super, job_orphan.id: run_orphan}
     rows = [
-        _Row("unit", {"cut_off_energy": 500}),
-        _Row("super", supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 1))),
+        _Row("unit", {"cut_off_energy": 500}, fix_all_cell=True),
+        _Row("super", supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 1)), fix_all_cell=False),
     ]
     states = {
         "unit": _State(JobStatus.COMPLETED.value, job_unit.id, total_energy=-3.0, lattice_a=5.1),
         "super": _State(JobStatus.COMPLETED.value, job_super.id),
+        "orphan": _State(JobStatus.COMPLETED.value, job_orphan.id),
         "queued": _State("queued", uuid4()),
         "unbound": _State(JobStatus.COMPLETED.value, None),
         "lost": _State(JobStatus.COMPLETED.value, uuid4()),
@@ -1184,10 +1153,13 @@ def test_completed_pristine_relaxation_jobs_describe_completed_rows(
 
     completed = completed_pristine_relaxation_jobs(document, rows, states, run_for_job=runs.get)
 
-    assert [job.job_label for job in completed] == ["super", "unit"]
-    super_job, unit_job = completed
+    assert [job.job_label for job in completed] == ["orphan", "super", "unit"]
+    orphan_job, super_job, unit_job = completed
+    assert orphan_job.fix_all_cell is None
     assert super_job.supercell_label == "[2,0,0; 0,2,0; 0,0,1]"
+    assert super_job.fix_all_cell is False
     assert unit_job.supercell_label == "Unit cell"
+    assert unit_job.fix_all_cell is True
     assert unit_job.parameter_values == {"cut_off_energy": 500}
     assert unit_job.total_energy == -3.0
     assert unit_job.lattice_a == 5.1

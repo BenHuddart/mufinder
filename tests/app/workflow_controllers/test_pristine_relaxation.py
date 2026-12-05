@@ -28,6 +28,7 @@ from mufinder.app.workflow_config_codecs import (
 )
 
 from tests.support.jobs import set_job_state
+from tests.support.structures import host_structure
 from tests.support.controllers import (
     FakeRelaxationView,
     FakeRowState,
@@ -1931,12 +1932,7 @@ def test_pristine_controller_source_structure_returns_active_host(tmp_path: Path
     )
     assert controller.source_structure() is None
 
-    host = Structure(
-        label="Si",
-        lattice_vectors=((5.43, 0.0, 0.0), (0.0, 5.43, 0.0), (0.0, 0.0, 5.43)),
-        species=("Si",),
-        fractional_positions=((0.0, 0.0, 0.0),),
-    )
+    host = host_structure()
     service.add_structure(document, host)
     document.project.host_structure_id = host.id
 
