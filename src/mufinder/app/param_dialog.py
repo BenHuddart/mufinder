@@ -1426,17 +1426,30 @@ class ParameterDialog(QDialog):
             and not is_inactive_partner
         )
 
-        if clears_unseeded_group and self._is_untouched_mixed(name):
+        if clears_unseeded_group and (self._is_untouched_mixed(name) or selected is not None):
             assert group_key is not None
             group_labels = ", ".join(
                 self._specs_by_name[member].label or member.upper() for member in group_key
             )
+            if self._is_untouched_mixed(name):
+                title = "Reset mixed parameters"
+                text = "Reset these parameters for every selected row?"
+                detail = (
+                    f"The selected rows hold different settings for {group_labels}. "
+                    "Resetting clears row overrides for this group so workflow defaults apply."
+                )
+            else:
+                title = "Reset parameter group"
+                text = "Reset these parameters to workflow defaults?"
+                detail = (
+                    f"Resetting clears settings for {group_labels} and restores the workflow "
+                    "default."
+                )
             if not workflow_table_utils.confirm_destructive(
                 self,
-                "Reset mixed parameters",
-                "Reset these parameters for every selected row?",
-                f"The selected rows hold different settings for {group_labels}. "
-                "Resetting leaves them unselected for every selected row.",
+                title,
+                text,
+                detail,
                 accept_label="Reset",
                 reject_label="Keep current values",
             ):
@@ -1523,7 +1536,7 @@ class ParameterDialog(QDialog):
             had_unselected = any(old_sel is None for _old_key, old_sel in overlapping)
             was_unseeded = any(old_key in old_unseeded for old_key, _old_sel in overlapping)
 
-            if preserved is not None and just_added is None:
+            if preserved is not None:
                 selected: str | None = preserved
             elif just_added is not None:
                 selected = just_added

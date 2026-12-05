@@ -2942,6 +2942,31 @@ def _click_reset_button(dialog: ParameterDialog, label: str) -> None:
     button.click()
 
 
+def _add_offered_advanced_parameters(
+    dialog: ParameterDialog, monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]
+) -> None:
+    """Click the real ``+ Add parameter`` button and verify ``names`` were offered."""
+
+    picker = param_dialog_module._AdvancedSelectionDialog
+    offered: list[set[str]] = []
+
+    def _exec(self) -> int:
+        offered.append(
+            {
+                str(item.data(0, Qt.ItemDataRole.UserRole))
+                for item in self._parameter_items()
+                if item.data(0, Qt.ItemDataRole.UserRole) is not None
+            }
+        )
+        return int(QDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(picker, "exec", _exec)
+    monkeypatch.setattr(picker, "selected_names", lambda self: names)
+    dialog._add_advanced_button.click()
+    assert len(offered) == 1
+    assert set(names) <= offered[0]
+
+
 def test_parameter_dialog_seeded_without_exclusive_member_leaves_group_unselected(qapp) -> None:
     dialog = ParameterDialog(
         specs=_kpoint_exclusive_specs(),
@@ -2976,12 +3001,22 @@ def test_parameter_dialog_reset_unseeded_exclusive_group_unchecks_and_records_re
 ) -> None:
     from mufinder.app import workflow_table_utils
 
-    confirmations: list[tuple[object, ...]] = []
-    monkeypatch.setattr(
-        workflow_table_utils,
-        "confirm_destructive",
-        lambda *args, **kwargs: confirmations.append(args) or True,
-    )
+    prompts: list[tuple[str, str, str, str, str]] = []
+    answer = False
+
+    def _confirm(
+        _parent,
+        title: str,
+        text: str,
+        detail: str = "",
+        accept_label: str = "Remove",
+        reject_label: str = "Cancel",
+        **_kwargs,
+    ) -> bool:
+        prompts.append((title, text, detail, accept_label, reject_label))
+        return answer
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm)
     dialog = ParameterDialog(
         specs=_kpoint_exclusive_specs(),
         workflow_stage="convergence_kpoint",
@@ -2992,22 +3027,38 @@ def test_parameter_dialog_reset_unseeded_exclusive_group_unchecks_and_records_re
     assert grid_row.radio is not None and spacing_row.radio is not None
     assert grid_row.editor is not None and spacing_row.editor is not None
 
+    # Clicking Reset while nothing is selected and not mixed does not prompt.
+    _click_reset_button(dialog, "K-Point MP Grid")
+    assert prompts == []
+
     grid_row.radio.setChecked(True)
     grid_row.editor.set_value((2, 2, 2))
     assert dialog.collect_values()["kpoint_mp_grid"] == (2, 2, 2)
 
-    # Resetting the inactive partner does not uncheck the active choice.
+    # Resetting the inactive partner does not prompt or uncheck the active choice.
     _click_reset_button(dialog, "K-Point MP Spacing")
     assert grid_row.radio.isChecked()
     assert dialog.collect_values()["kpoint_mp_grid"] == (2, 2, 2)
     assert dialog.reset_names() == frozenset()
-    assert confirmations == []
+    assert prompts == []
 
-    # Resetting the active choice restores its default, unchecks both radios,
-    # disables both editors, omits both keywords, and records the group reset
-    # without prompting on a non-mixed dialog.
+    # Cancelling the confirmation keeps the active choice and its edited value.
     _click_reset_button(dialog, "K-Point MP Grid")
-    assert confirmations == []
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Reset parameter group"
+    assert prompts[0][1] == "Reset these parameters to workflow defaults?"
+    assert prompts[0][3] == "Reset"
+    assert prompts[0][4] == "Keep current values"
+    assert grid_row.radio.isChecked()
+    assert grid_row.editor.value() == (2, 2, 2)
+    assert dialog.collect_values()["kpoint_mp_grid"] == (2, 2, 2)
+    assert dialog.reset_names() == frozenset()
+
+    # Confirming the prompt restores defaults, unchecks both radios,
+    # disables both editors, omits both keywords, and records the group reset.
+    answer = True
+    _click_reset_button(dialog, "K-Point MP Grid")
+    assert len(prompts) == 2
     assert grid_row.editor.value() == (4, 4, 4)
     assert not grid_row.radio.isChecked()
     assert not spacing_row.radio.isChecked()
@@ -3109,18 +3160,7 @@ def test_parameter_dialog_adding_exclusive_member_interactively_selects_it(
         values={"xc_functional": "PBE"},
     )
 
-    class _PickBoth:
-        def __init__(self, _available, _parent) -> None:
-            pass
-
-        def exec(self) -> int:
-            return int(QDialog.DialogCode.Accepted)
-
-        def selected_names(self) -> tuple[str, ...]:
-            return ("basis_precision", "cut_off_energy")
-
-    monkeypatch.setattr(param_dialog_module, "_AdvancedSelectionDialog", _PickBoth)
-    dialog._open_add_advanced_dialog()
+    _add_offered_advanced_parameters(dialog, monkeypatch, ("basis_precision", "cut_off_energy"))
 
     bp_row = dialog._rows["basis_precision"]
     ce_row = dialog._rows["cut_off_energy"]
@@ -3129,6 +3169,31 @@ def test_parameter_dialog_adding_exclusive_member_interactively_selects_it(
     assert not ce_row.radio.isChecked()
     assert dialog.collect_values()["basis_precision"] == "FINE"
     assert "cut_off_energy" not in dialog.collect_values()
+
+
+def test_parameter_dialog_adding_advanced_exclusive_alternative_preserves_active_selection(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={"xc_functional": "PBE", "kpoint_mp_grid": (3, 3, 3)},
+    )
+    assert dialog._rows["kpoint_mp_grid"].radio is not None
+    assert dialog._rows["kpoint_mp_grid"].radio.isChecked()
+
+    _add_offered_advanced_parameters(dialog, monkeypatch, ("kpoints_list",))
+
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    list_row = dialog._rows["kpoints_list"]
+    assert grid_row.radio is not None and grid_row.editor is not None
+    assert list_row.radio is not None and list_row.editor is not None
+    assert grid_row.radio.isChecked()
+    assert grid_row.editor.isEnabled()
+    assert not list_row.radio.isChecked()
+    assert not list_row.editor.isEnabled()
+    assert dialog.collect_values()["kpoint_mp_grid"] == (3, 3, 3)
+    assert "kpoints_list" not in dialog.collect_values()
 
 
 def test_parameter_dialog_preserves_active_selection_when_exclusive_group_shrinks(
@@ -3142,18 +3207,7 @@ def test_parameter_dialog_preserves_active_selection_when_exclusive_group_shrink
         values={"xc_functional": "PBE"},
     )
 
-    class _PickKpointsList:
-        def __init__(self, _available, _parent) -> None:
-            pass
-
-        def exec(self) -> int:
-            return int(QDialog.DialogCode.Accepted)
-
-        def selected_names(self) -> tuple[str, ...]:
-            return ("kpoints_list",)
-
-    monkeypatch.setattr(param_dialog_module, "_AdvancedSelectionDialog", _PickKpointsList)
-    dialog._open_add_advanced_dialog()
+    _add_offered_advanced_parameters(dialog, monkeypatch, ("kpoints_list",))
 
     # The newly added kpoints_list becomes selected in the 3-member group.
     assert dialog._rows["kpoints_list"].radio is not None
@@ -3218,6 +3272,8 @@ def test_parameter_dialog_mixed_unseeded_group_reset_requires_confirmation(
     _click_reset_button(dialog, "K-Point MP Grid")
     assert len(prompts) == 1
     assert prompts[0][0] == "Reset mixed parameters"
+    assert prompts[0][1] == "Reset these parameters for every selected row?"
+    assert "workflow defaults apply" in prompts[0][2]
     assert prompts[0][3] == "Reset"
     assert prompts[0][4] == "Keep current values"
     assert dialog.untouched_mixed_names() == expected_mixed
@@ -3239,8 +3295,11 @@ def test_parameter_dialog_mixed_unseeded_group_reset_requires_confirmation(
 
 @pytest.mark.parametrize("rebuild_before_reselect", [False, True])
 def test_parameter_dialog_unseeded_group_reset_restores_every_member_editor_default(
-    qapp, rebuild_before_reselect: bool
+    qapp, monkeypatch: pytest.MonkeyPatch, rebuild_before_reselect: bool
 ) -> None:
+    from mufinder.app import workflow_table_utils
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *args, **kwargs: True)
     dialog = ParameterDialog(
         specs=_kpoint_exclusive_specs(),
         workflow_stage="convergence_kpoint",
