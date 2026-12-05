@@ -2917,10 +2917,29 @@ def _kpoint_exclusive_specs() -> list[KeywordSpec]:
             label="K-Point MP Spacing",
             basic_workflows=("convergence_kpoint",),
             exclusive_group="kpoints",
-            mutually_exclusive_with=("kpoint_mp_grid",),
+            mutually_exclusive_with=("kpoint_mp_grid", "kpoints_list"),
             default_value=0.05,
         ),
+        KeywordSpec(
+            name="kpoints_list",
+            file="cell",
+            kind="block",
+            value_type="block",
+            widget_hint="block",
+            category="kpoints",
+            label="K-Points List",
+            advanced_workflows=("convergence_kpoint",),
+            exclusive_group="kpoints",
+            mutually_exclusive_with=("kpoint_mp_grid", "kpoint_mp_spacing"),
+        ),
     ]
+
+
+def _click_reset_button(dialog: ParameterDialog, label: str) -> None:
+    from tests.support.qt import find_control
+
+    button = find_control(dialog, f"Reset {label}", QPushButton)
+    button.click()
 
 
 def test_parameter_dialog_seeded_without_exclusive_member_leaves_group_unselected(qapp) -> None:
@@ -2952,7 +2971,17 @@ def test_parameter_dialog_seeded_without_exclusive_member_leaves_group_unselecte
     assert "kpoint_mp_spacing" not in dialog.collect_values()
 
 
-def test_parameter_dialog_reset_unseeded_exclusive_group_unchecks_and_records_reset(qapp) -> None:
+def test_parameter_dialog_reset_unseeded_exclusive_group_unchecks_and_records_reset(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import workflow_table_utils
+
+    confirmations: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda *args, **kwargs: confirmations.append(args) or True,
+    )
     dialog = ParameterDialog(
         specs=_kpoint_exclusive_specs(),
         workflow_stage="convergence_kpoint",
@@ -2968,14 +2997,17 @@ def test_parameter_dialog_reset_unseeded_exclusive_group_unchecks_and_records_re
     assert dialog.collect_values()["kpoint_mp_grid"] == (2, 2, 2)
 
     # Resetting the inactive partner does not uncheck the active choice.
-    dialog._reset_parameter("kpoint_mp_spacing")
+    _click_reset_button(dialog, "K-Point MP Spacing")
     assert grid_row.radio.isChecked()
     assert dialog.collect_values()["kpoint_mp_grid"] == (2, 2, 2)
     assert dialog.reset_names() == frozenset()
+    assert confirmations == []
 
     # Resetting the active choice restores its default, unchecks both radios,
-    # disables both editors, omits both keywords, and records the group reset.
-    dialog._reset_parameter("kpoint_mp_grid")
+    # disables both editors, omits both keywords, and records the group reset
+    # without prompting on a non-mixed dialog.
+    _click_reset_button(dialog, "K-Point MP Grid")
+    assert confirmations == []
     assert grid_row.editor.value() == (4, 4, 4)
     assert not grid_row.radio.isChecked()
     assert not spacing_row.radio.isChecked()
@@ -3097,3 +3129,139 @@ def test_parameter_dialog_adding_exclusive_member_interactively_selects_it(
     assert not ce_row.radio.isChecked()
     assert dialog.collect_values()["basis_precision"] == "FINE"
     assert "cut_off_energy" not in dialog.collect_values()
+
+
+def test_parameter_dialog_preserves_active_selection_when_exclusive_group_shrinks(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.qt import find_control
+
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={"xc_functional": "PBE"},
+    )
+
+    class _PickKpointsList:
+        def __init__(self, _available, _parent) -> None:
+            pass
+
+        def exec(self) -> int:
+            return int(QDialog.DialogCode.Accepted)
+
+        def selected_names(self) -> tuple[str, ...]:
+            return ("kpoints_list",)
+
+    monkeypatch.setattr(param_dialog_module, "_AdvancedSelectionDialog", _PickKpointsList)
+    dialog._open_add_advanced_dialog()
+
+    # The newly added kpoints_list becomes selected in the 3-member group.
+    assert dialog._rows["kpoints_list"].radio is not None
+    assert dialog._rows["kpoints_list"].radio.isChecked()
+
+    # Switching to kpoint_mp_grid, editing it, then removing kpoints_list must
+    # preserve kpoint_mp_grid and its edited value in the 2-member group.
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    assert grid_row.radio is not None and grid_row.editor is not None
+    grid_row.radio.setChecked(True)
+    grid_row.editor.set_value((2, 3, 4))
+
+    remove_button = find_control(dialog, "Remove K-Points List", QAbstractButton)
+    remove_button.click()
+
+    assert "kpoints_list" not in dialog._rows
+    new_grid_row = dialog._rows["kpoint_mp_grid"]
+    new_spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert new_grid_row.radio is not None and new_grid_row.editor is not None
+    assert new_spacing_row.radio is not None and new_spacing_row.editor is not None
+    assert new_grid_row.radio.isChecked()
+    assert new_grid_row.editor.isEnabled()
+    assert not new_spacing_row.radio.isChecked()
+    assert not new_spacing_row.editor.isEnabled()
+    assert dialog.collect_values()["kpoint_mp_grid"] == (2, 3, 4)
+
+
+def test_parameter_dialog_mixed_unseeded_group_reset_requires_confirmation(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import workflow_table_utils
+
+    prompts: list[tuple[str, str, str, str, str]] = []
+    answer = False
+
+    def _confirm(
+        _parent,
+        title: str,
+        text: str,
+        detail: str = "",
+        accept_label: str = "Remove",
+        reject_label: str = "Cancel",
+        **_kwargs,
+    ) -> bool:
+        prompts.append((title, text, detail, accept_label, reject_label))
+        return answer
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm)
+
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={"xc_functional": "PBE"},
+        mixed_names={"kpoint_mp_grid"},
+    )
+    expected_mixed = {"kpoint_mp_grid", "kpoint_mp_spacing", "kpoints_list"}
+    assert dialog.untouched_mixed_names() == expected_mixed
+    assert not dialog._mixed_markers["kpoint_mp_grid"].isHidden()
+    assert not dialog._mixed_markers["kpoint_mp_spacing"].isHidden()
+
+    # Cancelling the prompt leaves the mixed group untouched.
+    _click_reset_button(dialog, "K-Point MP Grid")
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Reset mixed parameters"
+    assert prompts[0][3] == "Reset"
+    assert prompts[0][4] == "Keep current values"
+    assert dialog.untouched_mixed_names() == expected_mixed
+    assert dialog.reset_names() == frozenset()
+    assert not dialog._mixed_markers["kpoint_mp_grid"].isHidden()
+
+    # Accepting the prompt clears the mixed group and records the reset.
+    answer = True
+    _click_reset_button(dialog, "K-Point MP Grid")
+    assert len(prompts) == 2
+    assert dialog.untouched_mixed_names() == set()
+    assert dialog.reset_names() == frozenset({"kpoint_mp_grid", "kpoint_mp_spacing"})
+    assert dialog._mixed_markers["kpoint_mp_grid"].isHidden()
+    assert dialog._mixed_markers["kpoint_mp_spacing"].isHidden()
+    collected = dialog.collect_values()
+    assert "kpoint_mp_grid" not in collected
+    assert "kpoint_mp_spacing" not in collected
+
+
+@pytest.mark.parametrize("rebuild_before_reselect", [False, True])
+def test_parameter_dialog_unseeded_group_reset_restores_every_member_editor_default(
+    qapp, rebuild_before_reselect: bool
+) -> None:
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={"xc_functional": "PBE"},
+    )
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert grid_row.radio is not None and grid_row.editor is not None
+    assert spacing_row.radio is not None and spacing_row.editor is not None
+
+    # Edit grid, switch to spacing, then reset spacing.
+    grid_row.radio.setChecked(True)
+    grid_row.editor.set_value((2, 2, 2))
+    spacing_row.radio.setChecked(True)
+    _click_reset_button(dialog, "K-Point MP Spacing")
+
+    if rebuild_before_reselect:
+        dialog.set_advanced_names({"basis_precision"})
+
+    rebuilt_grid = dialog._rows["kpoint_mp_grid"]
+    assert rebuilt_grid.radio is not None and rebuilt_grid.editor is not None
+    rebuilt_grid.radio.setChecked(True)
+    assert rebuilt_grid.editor.value() == (4, 4, 4)
+    assert dialog.collect_values()["kpoint_mp_grid"] == (4, 4, 4)

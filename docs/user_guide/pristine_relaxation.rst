@@ -111,10 +111,11 @@ Generated jobs take the project default XC functional, cutoff energy and
 k-point grid. While the project has no default cutoff, rows without their own
 basis choice write ``BASIS_PRECISION : FINE``; clearing the project default
 cutoff restores ``FINE`` for those rows, and a row's own ``Basis Precision`` or
-``Cutoff Energy`` wins over the project default. While the project has no
-adopted k-point grid, both ``K-Point MP Grid`` and ``K-Point MP Spacing`` open
-unselected in ``Configure…``; leaving both unselected writes neither k-point
-keyword to the ``.cell`` file, so CASTEP chooses its own k-point sampling. For a supercell row MuFinder rescales the grid to keep the
+``Cutoff Energy`` wins over the project default. For a row with no k-point
+override while the project has no adopted k-point grid, both ``K-Point MP
+Grid`` and ``K-Point MP Spacing`` open unselected in ``Configure…``; leaving
+both unselected writes neither k-point keyword to the ``.cell`` file, so CASTEP
+chooses its own k-point sampling. For a supercell row MuFinder rescales the grid to keep the
 reciprocal-space sampling density of the reference lattice the grid was
 converged on: each component scales with the change in the matching reciprocal
 axis and always rounds up, so the cell is never undersampled. For example, a

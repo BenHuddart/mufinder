@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app import workflow_table_utils
 from mufinder.app.eliding_label import breakable
 from mufinder.app.help_dialog import ParameterHelpDialog
 from mufinder.app.param_widgets import ParamEditorBase, create_param_editor
@@ -1372,10 +1373,23 @@ class ParameterDialog(QDialog):
             probe_editor.deleteLater()
 
     def _unselect_exclusive_group(self, group_key: tuple[str, ...]) -> None:
-        """Clear selection on an unseeded exclusive group and disable its editors."""
+        """Clear selection on an unseeded exclusive group, restore defaults and disable editors."""
 
         self._exclusive_selection[group_key] = None
         for member in group_key:
+            member_row = self._rows.get(member)
+            if (
+                member_row is not None
+                and member_row.editor is not None
+                and member in self._row_default_values
+            ):
+                previous = member_row.editor.blockSignals(True)
+                try:
+                    member_row.editor.set_value(self._row_default_values[member])
+                except (TypeError, ValueError):
+                    pass
+                finally:
+                    member_row.editor.blockSignals(previous)
             self._values.pop(member, None)
 
         button_group = self._exclusive_button_groups.get(group_key)
@@ -1406,20 +1420,38 @@ class ParameterDialog(QDialog):
         group_key = self._group_key_for_name(name)
         selected = self._exclusive_selection.get(group_key) if group_key is not None else None
         is_inactive_partner = group_key is not None and selected is not None and selected != name
+        clears_unseeded_group = (
+            group_key is not None
+            and group_key in self._unseeded_exclusive_groups
+            and not is_inactive_partner
+        )
+
+        if clears_unseeded_group and self._is_untouched_mixed(name):
+            assert group_key is not None
+            group_labels = ", ".join(
+                self._specs_by_name[member].label or member.upper() for member in group_key
+            )
+            if not workflow_table_utils.confirm_destructive(
+                self,
+                "Reset mixed parameters",
+                "Reset these parameters for every selected row?",
+                f"The selected rows hold different settings for {group_labels}. "
+                "Resetting leaves them unselected for every selected row.",
+                accept_label="Reset",
+                reject_label="Keep current values",
+            ):
+                return
+
+        if clears_unseeded_group:
+            assert group_key is not None
+            self._unselect_exclusive_group(group_key)
+            self._reset_names.update(group_key)
+            self._mark_edited(name)
+            return
 
         try:
             row.editor.set_value(default_value)
         except (TypeError, ValueError):
-            return
-
-        if (
-            group_key is not None
-            and group_key in self._unseeded_exclusive_groups
-            and not is_inactive_partner
-        ):
-            self._unselect_exclusive_group(group_key)
-            self._reset_names.update(group_key)
-            self._mark_edited(name)
             return
 
         self._values[name] = row.editor.value()
@@ -1451,6 +1483,10 @@ class ParameterDialog(QDialog):
                     adjacency[name].add(conflict)
                     adjacency[conflict].add(name)
 
+        old_selection = self._exclusive_selection
+        old_unseeded = self._unseeded_exclusive_groups
+        new_selection: dict[tuple[str, ...], str | None] = {}
+        new_unseeded: set[tuple[str, ...]] = set()
         self._exclusive_groups = {}
         visited: set[str] = set()
         for name in editable_names:
@@ -1472,15 +1508,36 @@ class ParameterDialog(QDialog):
             group_key = tuple(sorted(component, key=lambda item: self._order.get(item, 10_000)))
             self._exclusive_groups[group_key] = set(component)
 
-            if group_key in self._exclusive_selection:
-                selected = self._exclusive_selection[group_key]
-                if selected is not None and selected not in component:
-                    selected = self._default_selection_for_group(group_key)
+            overlapping = [
+                (old_key, old_sel)
+                for old_key, old_sel in old_selection.items()
+                if component & set(old_key)
+            ]
+            just_added = next(
+                (member for member in group_key if member in self._just_added_advanced), None
+            )
+            preserved = next(
+                (old_sel for _old_key, old_sel in overlapping if old_sel in component),
+                None,
+            )
+            had_unselected = any(old_sel is None for _old_key, old_sel in overlapping)
+            was_unseeded = any(old_key in old_unseeded for old_key, _old_sel in overlapping)
+
+            if preserved is not None and just_added is None:
+                selected: str | None = preserved
+            elif just_added is not None:
+                selected = just_added
+            elif had_unselected:
+                selected = None
             else:
                 selected = self._default_selection_for_group(group_key)
-                if selected is None:
-                    self._unseeded_exclusive_groups.add(group_key)
-            self._exclusive_selection[group_key] = selected
+
+            if was_unseeded or selected is None:
+                new_unseeded.add(group_key)
+            new_selection[group_key] = selected
+
+        self._exclusive_selection = new_selection
+        self._unseeded_exclusive_groups = new_unseeded
 
     def _default_selection_for_group(self, group_key: tuple[str, ...]) -> str | None:
         # Caller-provided hint takes priority. When both halves of a mutually
