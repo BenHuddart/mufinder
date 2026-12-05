@@ -793,7 +793,7 @@ class RowTableWidget(QWidget):
         self._refresh_all_rows()
 
     def sync_supercell_matrices(self, ui_state: Mapping[str, Any] | None) -> None:
-        """Apply updated ``supercell_matrix`` values from ``ui_state`` to editable rows."""
+        """Apply updated ``supercell_matrix`` values from ``ui_state`` to draft row matrices."""
 
         if not isinstance(ui_state, Mapping):
             return
@@ -816,7 +816,11 @@ class RowTableWidget(QWidget):
         for entry, raw_row in zip(entries, raw_rows, strict=True):
             if not isinstance(raw_row, Mapping) or "supercell_matrix" not in raw_row:
                 continue
-            if not self._row_is_editable(entry.row_id):
+            if self._row_is_read_only(entry.row_id):
+                continue
+            if not self._row_is_editable(entry.row_id) and not self._row_uses_recorded_settings(
+                entry.row_id
+            ):
                 continue
             matrix = coerce_supercell_matrix(raw_row.get("supercell_matrix"))
             if self._supercells.matrices.get(entry.row_id) != matrix:

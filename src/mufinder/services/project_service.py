@@ -1449,6 +1449,22 @@ class ProjectService:
             document, asset_structure_id=asset_structure_id
         )
 
+    def workflows_affected_by_supercell_asset_change(
+        self,
+        document: ProjectDocument,
+        *,
+        asset_structure_id: UUID,
+        exclude_stage: WorkflowStage | None = None,
+        initiating_row_matrix: Any = None,
+    ) -> list[WorkflowStage]:
+        """Return the workflows whose selections change when ``asset_structure_id`` is edited or deleted."""
+        return supercell_assets.workflows_affected_by_supercell_asset_change(
+            document,
+            asset_structure_id=asset_structure_id,
+            exclude_stage=exclude_stage,
+            initiating_row_matrix=initiating_row_matrix,
+        )
+
     def workflows_with_jobs_using_supercell_asset(
         self, document: ProjectDocument, *, asset_structure_id: UUID
     ) -> list[WorkflowStage]:

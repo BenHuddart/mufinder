@@ -709,18 +709,10 @@ def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mufinder.app.supercell_dialog import SupercellEditorDialog
+    from tests.support.main_window import project_with_host
 
     window = main_window
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "sync_rows.mufinder", "SyncRows")
-    host = Structure(
-        label="Host",
-        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
-        species=["Si"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
+    service, doc, host = project_with_host(tmp_path, "SyncRows")
     site = MuonSite(
         label="Site 1",
         source_structure_id=host.id,
@@ -789,4 +781,60 @@ def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
     assert window._pristine_relaxation_view.row_supercell_matrix(1) is None
     assert window._uep_view.row_supercell_matrix(1) is None
     assert window._muon_relaxation_view.row_supercell_matrix(1) is None
+    window.close()
+
+
+def test_uep_locked_row_syncs_draft_supercell_while_keeping_recorded_display(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.supercell_dialog import SupercellEditorDialog
+    from mufinder.app.uep_types import UepRunState
+    from tests.support.main_window import project_with_host
+
+    window = main_window
+    service, doc, host = project_with_host(tmp_path, "UepLockedDraftSync")
+    two = [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
+    three = [[3, 0, 0], [0, 2, 0], [0, 0, 2]]
+    asset = service.create_workflow_supercell_asset(
+        doc, workflow_stage=None, host_structure_id=host.id, matrix=two, label="Draft 2x2x2"
+    )
+    doc.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "rows": [{"label": "uep_1", "supercell_matrix": two}],
+        "selected_source_structure_id": str(host.id),
+    }
+    service.save_project(doc)
+    assert window.open_project(doc.project_root)
+
+    # Lock uep_1 with a recorded Unit cell run while its shared draft holds 2x2x2.
+    window._uep_view.set_runtime_states(
+        {
+            "uep_1": UepRunState(
+                status="completed",
+                ran_parameters={"cut_off_energy": 500},
+                ran_supercell_matrix=None,
+            )
+        }
+    )
+    combo = window._uep_view._table.cellWidget(0, window._uep_view._SUPERCELL_COLUMN)
+    assert combo.currentText() == "Unit cell"
+    assert window._uep_view.row_supercell_matrix(1) == ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+
+    def fake_exec_update(dialog: SupercellEditorDialog) -> int:
+        service.update_workflow_supercell_asset_matrix(
+            window._document, asset_structure_id=asset.id, matrix=three, label="Draft 3x2x2"
+        )
+        return dialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SupercellEditorDialog, "exec", fake_exec_update)
+    window._open_supercell_editor(
+        source_structure=window._document.structures[host.id],
+        workflow_stage=None,
+        initial_matrix=two,
+    )
+
+    # Draft matrix updated to 3x2x2 while the locked row still displays its recorded Unit cell.
+    assert window._uep_view.row_supercell_matrix(1) == ((3, 0, 0), (0, 2, 0), (0, 0, 2))
+    assert window._uep_view.collect_state()["rows"][0]["supercell_matrix"] == three
+    assert combo.currentText() == "Unit cell"
     window.close()

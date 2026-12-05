@@ -749,14 +749,21 @@ def test_workflows_selecting_asset_includes_row_forms_and_respects_source_struct
         document, asset_structure_id=relaxed_asset.id
     ) == [WorkflowStage.UEP]
 
-    # Promoting the relaxed structure keeps Pristine Relaxation matched to the unrelaxed host.
+    # Promoting the relaxed structure switches Pristine Relaxation, UEP and Muon Relaxations to it.
     document.project.host_structure_id = relaxed.id
-    assert supercell_assets.workflows_selecting_supercell_asset(
-        document, asset_structure_id=host_asset.id
-    ) == [WorkflowStage.PRISTINE_RELAXATION]
+    assert (
+        supercell_assets.workflows_selecting_supercell_asset(
+            document, asset_structure_id=host_asset.id
+        )
+        == []
+    )
     assert supercell_assets.workflows_selecting_supercell_asset(
         document, asset_structure_id=relaxed_asset.id
-    ) == [WorkflowStage.UEP, WorkflowStage.MUON_RELAXATION]
+    ) == [
+        WorkflowStage.PRISTINE_RELAXATION,
+        WorkflowStage.UEP,
+        WorkflowStage.MUON_RELAXATION,
+    ]
 
 
 def test_update_unfrozen_asset_propagates_to_matching_row_forms(tmp_path: Path) -> None:
@@ -917,3 +924,81 @@ def test_supercell_display_label_resolves_unit_saved_diagonal_and_general(tmp_pa
         )
         == "[-2,0,0; 0,2,0; 0,0,1]"
     )
+
+
+def test_supercell_display_label_matches_row_picker_rule_for_duplicate_matrices(
+    tmp_path: Path,
+) -> None:
+    document, host = _document_with_host(tmp_path)
+    # "Beta" is saved earlier than "Alpha", yet sorts last by label — matching SupercellColumn.
+    beta = _dated_asset(document, host, _DOUBLE_A, day=1)
+    beta.label = "Beta"
+    alpha = _dated_asset(document, host, _DOUBLE_A, day=5)
+    alpha.label = "Alpha"
+
+    assert (
+        supercell_assets.supercell_display_label(
+            document, host_structure_id=host.id, matrix=_DOUBLE_A
+        )
+        == "Beta"
+    )
+
+
+def test_workflows_affected_by_change_handles_same_page_rows_imported_rows_and_siblings(
+    tmp_path: Path,
+) -> None:
+    document, host = _document_with_host(tmp_path)
+    asset = supercell_assets.create_workflow_supercell_asset(
+        document, workflow_stage=None, host_structure_id=host.id, matrix=_DOUBLE_A, label="First"
+    )
+    document.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "r1", "supercell_matrix": _DOUBLE_A}]
+    }
+    document.ui_state["muon_relaxation_form"] = {
+        "rows": [{"label": "imp", "supercell_matrix": _DOUBLE_A, "imported": True}]
+    }
+
+    # Only the initiating row uses it (imported muon row is ignored): nothing else is affected.
+    assert (
+        supercell_assets.workflows_affected_by_supercell_asset_change(
+            document,
+            asset_structure_id=asset.id,
+            exclude_stage=WorkflowStage.PRISTINE_RELAXATION,
+            initiating_row_matrix=_DOUBLE_A,
+        )
+        == []
+    )
+    # Editing from a unit-cell row on the same page affects the other row on that page.
+    assert supercell_assets.workflows_affected_by_supercell_asset_change(
+        document,
+        asset_structure_id=asset.id,
+        exclude_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initiating_row_matrix=None,
+    ) == [WorkflowStage.PRISTINE_RELAXATION]
+
+    # A second row on the same page using _DOUBLE_A triggers a same-page warning.
+    document.ui_state["pristine_relaxation_form"]["rows"].append(
+        {"label": "r2", "supercell_matrix": _DOUBLE_A}
+    )
+    assert supercell_assets.workflows_affected_by_supercell_asset_change(
+        document,
+        asset_structure_id=asset.id,
+        exclude_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initiating_row_matrix=_DOUBLE_A,
+    ) == [WorkflowStage.PRISTINE_RELAXATION]
+
+    # Adding a sibling asset with _DOUBLE_A suppresses row workflows while keeping sweep workflows.
+    supercell_assets.create_workflow_supercell_asset(
+        document,
+        workflow_stage=None,
+        host_structure_id=host.id,
+        matrix=_DOUBLE_A,
+        label="Second",
+        reuse_existing=False,
+    )
+    supercell_assets.use_workflow_supercell_asset(
+        document, workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF, asset_structure_id=asset.id
+    )
+    assert supercell_assets.workflows_affected_by_supercell_asset_change(
+        document, asset_structure_id=asset.id
+    ) == [WorkflowStage.CONVERGENCE_CUTOFF]

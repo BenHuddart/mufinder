@@ -67,7 +67,6 @@ from mufinder.services.project_document import (
     ProjectDocument,
     active_host_structure,
     definitions_for_stage,
-    pristine_host_structure,
 )
 from mufinder.services.project_summary import (
     latest_run_for_job,
@@ -1609,7 +1608,7 @@ def completed_pristine_relaxation_jobs(
         return []
     resolved_host_id = host_structure_id
     if resolved_host_id is None:
-        host = pristine_host_structure(document)
+        host = active_host_structure(document)
         resolved_host_id = host.id if host is not None else None
     row_list = list(rows)
     parameter_values_by_label = {row.label: dict(row.parameter_values) for row in row_list}

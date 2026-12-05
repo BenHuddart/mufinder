@@ -33,11 +33,7 @@ from mufinder.domain.magnetic_properties import (
 from mufinder.domain.models import CalculationDefinition, Structure, utc_now
 from mufinder.persistence.codec import parse_datetime
 from mufinder.science.supercell import build_supercell_structure
-from mufinder.services.project_document import (
-    ProjectDocument,
-    active_host_structure,
-    pristine_host_structure,
-)
+from mufinder.services.project_document import ProjectDocument, active_host_structure
 from mufinder.services.uep_sources import selected_uep_source_structure
 
 _WORKFLOW_SUPERCELLS_STATE_KEY = "workflow_supercells"
@@ -499,11 +495,9 @@ def _row_workflow_source_structure_id(
     document: ProjectDocument,
     stage: WorkflowStage,
 ) -> UUID | None:
-    if stage == WorkflowStage.PRISTINE_RELAXATION:
-        source = pristine_host_structure(document)
-    elif stage == WorkflowStage.UEP:
+    if stage == WorkflowStage.UEP:
         source = selected_uep_source_structure(document)
-    elif stage == WorkflowStage.MUON_RELAXATION:
+    elif stage in {WorkflowStage.PRISTINE_RELAXATION, WorkflowStage.MUON_RELAXATION}:
         source = active_host_structure(document)
     else:
         return None
@@ -519,6 +513,34 @@ def _rows_with_matrix(raw_container: Any, matrix: list[list[int]]) -> bool:
     return any(
         isinstance(row, dict) and _coerce_supercell_matrix(row.get("supercell_matrix")) == matrix
         for row in rows
+    )
+
+
+def _matching_editable_row_count(raw_container: Any, matrix: list[list[int]]) -> int:
+    if not isinstance(raw_container, dict):
+        return 0
+    rows = raw_container.get("rows")
+    if not isinstance(rows, list):
+        return 0
+    return sum(
+        1
+        for row in rows
+        if isinstance(row, dict)
+        and not bool(row.get("imported", False))
+        and _coerce_supercell_matrix(row.get("supercell_matrix")) == matrix
+    )
+
+
+def _has_sibling_asset_with_matrix(
+    document: ProjectDocument,
+    *,
+    host_structure_id: UUID | None,
+    matrix: list[list[int]],
+    exclude_structure_id: UUID | None = None,
+) -> bool:
+    return any(
+        asset.structure_id != exclude_structure_id and asset.matrix == matrix
+        for asset in list_workflow_supercell_assets(document, host_structure_id=host_structure_id)
     )
 
 
@@ -550,9 +572,8 @@ def _replace_row_form_supercell_matrix(
 ) -> None:
     if parent_structure_id is None:
         return
-    if any(
-        asset.matrix == old_matrix
-        for asset in list_workflow_supercell_assets(document, host_structure_id=parent_structure_id)
+    if _has_sibling_asset_with_matrix(
+        document, host_structure_id=parent_structure_id, matrix=old_matrix
     ):
         return
     for stage, form_key in ROW_SUPERCELL_FORM_KEYS.items():
@@ -582,7 +603,8 @@ def supercell_display_label(
     """Return a user-facing label for ``matrix`` on ``host_structure_id``.
 
     Returns ``"Unit cell"`` for ``None`` or the identity matrix, the matching
-    saved supercell asset's label on ``host_structure_id`` when one exists,
+    saved supercell asset's label on ``host_structure_id`` when one exists
+    (using the same label-ordered last-match rule as the row supercell picker),
     ``"Nx"x"Ny"x"Nz"`` for positive diagonal scaling, and ``"[r0; r1; r2]"``
     otherwise.
     """
@@ -591,11 +613,15 @@ def supercell_display_label(
     if parsed is None or parsed == _IDENTITY_SUPERCELL:
         return "Unit cell"
     if document is not None and host_structure_id is not None:
-        saved = latest_workflow_supercell_asset(
-            document, host_structure_id=host_structure_id, matrix=parsed
-        )
-        if saved is not None:
-            return saved.label
+        matches = [
+            asset
+            for asset in list_workflow_supercell_assets(
+                document, host_structure_id=host_structure_id
+            )
+            if asset.matrix == parsed
+        ]
+        if matches:
+            return matches[-1].label
     if (
         parsed[0][1] == 0
         and parsed[0][2] == 0
@@ -609,6 +635,68 @@ def supercell_display_label(
     ):
         return f"{parsed[0][0]}x{parsed[1][1]}x{parsed[2][2]}"
     return "[" + "; ".join(",".join(str(value) for value in row) for row in parsed) + "]"
+
+
+def workflows_affected_by_supercell_asset_change(
+    document: ProjectDocument,
+    *,
+    asset_structure_id: UUID,
+    exclude_stage: WorkflowStage | None = None,
+    initiating_row_matrix: Any = None,
+) -> list[WorkflowStage]:
+    """Return workflows whose persisted selections change if ``asset_structure_id`` is edited or deleted.
+
+    Follows the exact rules of :func:`update_workflow_supercell_asset_matrix`
+    and :func:`delete_workflow_supercell_asset`:
+
+    - Sweep selections in ``workflow_supercells`` count when the asset belongs
+      to the active host and ``stage != exclude_stage``.
+    - Row-based forms count only when no sibling saved asset on
+      ``asset.parent_structure_id`` retains ``asset.matrix``, ignoring
+      ``imported`` rows.
+    - When ``exclude_stage`` is a row-based workflow (editing from one row on
+      that page), ``exclude_stage`` is still included if rewriting the asset
+      would change another editable row on that same page.
+    """
+
+    structure = document.structures.get(asset_structure_id)
+    if structure is None:
+        return []
+    asset = supercell_asset(structure)
+    host = active_host_structure(document)
+    stages: set[WorkflowStage] = set()
+    if host is not None and structure.parent_structure_id == host.id:
+        for stage in WorkflowStage:
+            if (
+                stage != exclude_stage
+                and get_workflow_supercell_selection(document, stage).structure_id
+                == asset_structure_id
+            ):
+                stages.add(stage)
+
+    if (
+        asset is not None
+        and asset.parent_structure_id is not None
+        and not _has_sibling_asset_with_matrix(
+            document,
+            host_structure_id=asset.parent_structure_id,
+            matrix=asset.matrix,
+            exclude_structure_id=asset.structure_id,
+        )
+    ):
+        initiating = _coerce_supercell_matrix(initiating_row_matrix)
+        for stage, form_key in ROW_SUPERCELL_FORM_KEYS.items():
+            if _row_workflow_source_structure_id(document, stage) != asset.parent_structure_id:
+                continue
+            count = _matching_editable_row_count(document.ui_state.get(form_key), asset.matrix)
+            if stage == exclude_stage:
+                other_rows = count - (1 if initiating == asset.matrix else 0)
+                if other_rows > 0:
+                    stages.add(stage)
+            elif count > 0:
+                stages.add(stage)
+
+    return [stage for stage in WorkflowStage if stage in stages]
 
 
 def supercell_asset_references(

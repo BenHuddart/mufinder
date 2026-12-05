@@ -98,7 +98,6 @@ from mufinder.app.adapter_common import (
     coerce_supercell_matrix,
     kpoint_adjustment_status,
 )
-from mufinder.app.relaxation_types import SupercellMatrix
 from mufinder.app.relaxation_analysis_widget import (
     RelaxationAnalysisWidget,
 )
@@ -2508,6 +2507,7 @@ class MainWindow(QMainWindow):
         source_structure: Structure,
         workflow_stage: WorkflowStage | None,
         initial_matrix: list[list[int]] | None = None,
+        initiating_row_matrix: Sequence[Sequence[int]] | None = None,
         select_mode: bool = False,
     ) -> SupercellEditorDialog | None:
         if self._document is None:
@@ -2518,6 +2518,7 @@ class MainWindow(QMainWindow):
             source_structure=source_structure,
             workflow_stage=workflow_stage,
             initial_matrix=initial_matrix,
+            initiating_row_matrix=initiating_row_matrix,
             select_mode=select_mode,
             parent=self,
         )
@@ -2549,26 +2550,20 @@ class MainWindow(QMainWindow):
         missing_source: str,
         missing_source_title: str = "No host structure",
         source_structure: Callable[[ProjectDocument], Structure | None] | None = None,
+        initiating_row_matrix: Sequence[Sequence[int]] | None = None,
         select_mode: bool = True,
     ) -> None:
-        """Open the Supercell Editor for one workflow and apply what it returns.
-
-        Every entry point to the editor goes through here: it needs an open
-        project and a source structure (the active host unless
-        ``source_structure`` names another), then opens the editor, whose
-        close refreshes the supercell options, the project tree and autosave.
-        ``initial_matrix`` is read only once both guards pass, and ``apply``
-        runs only when the editor returns (in select mode, when it is accepted).
-        """
+        """Open the Supercell Editor for one workflow and apply what it returns."""
 
         document = self._document
         if document is None:
             QMessageBox.information(self, "No project", "Create or open a project first.")
             return
-        if source_structure is None:
-            source = self._project_service.active_host_structure(document)
-        else:
-            source = source_structure(document)
+        source = (
+            self._project_service.active_host_structure(document)
+            if source_structure is None
+            else source_structure(document)
+        )
         if source is None:
             QMessageBox.warning(self, missing_source_title, missing_source)
             return
@@ -2577,6 +2572,7 @@ class MainWindow(QMainWindow):
             source_structure=source,
             workflow_stage=workflow_stage,
             initial_matrix=None if matrix is None else [list(row) for row in matrix],
+            initiating_row_matrix=initiating_row_matrix,
             select_mode=select_mode,
         )
         if dialog is not None:
@@ -2625,10 +2621,7 @@ class MainWindow(QMainWindow):
             row_id = int(payload)
         except (TypeError, ValueError):
             return
-
-        def row_matrix(_document: ProjectDocument) -> SupercellMatrix:
-            existing = view.row_supercell_matrix(row_id)
-            return existing if existing is not None else IDENTITY_SUPERCELL
+        existing = view.row_supercell_matrix(row_id)
 
         def apply(dialog: SupercellEditorDialog) -> None:
             matrix = coerce_supercell_matrix(dialog.selected_matrix())
@@ -2639,11 +2632,12 @@ class MainWindow(QMainWindow):
 
         self._edit_supercell(
             workflow_stage,
-            initial_matrix=row_matrix,
+            initial_matrix=lambda _doc: existing if existing is not None else IDENTITY_SUPERCELL,
             apply=apply,
             missing_source=missing_source,
             missing_source_title=missing_source_title,
             source_structure=source_structure,
+            initiating_row_matrix=existing,
         )
 
     @staticmethod

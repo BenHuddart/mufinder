@@ -1473,7 +1473,7 @@ def test_supercell_editor_delete_warns_about_row_workflows_and_clears_their_rows
 
 
 def test_supercell_editor_edit_with_sibling_matrix_does_not_prompt_or_mutate_row_workflows(
-    qapp, tmp_path, monkeypatch
+    qapp, tmp_path, confirmed_destructive_actions
 ) -> None:
     dialog_args = _project_with_saved_cells(tmp_path)
     doc, service, host = (
@@ -1482,7 +1482,7 @@ def test_supercell_editor_edit_with_sibling_matrix_does_not_prompt_or_mutate_row
         dialog_args["source_structure"],
     )
     three = [[3, 0, 0], [0, 3, 0], [0, 0, 3]]
-    service.create_workflow_supercell_asset(
+    sibling = service.create_workflow_supercell_asset(
         doc,
         workflow_stage=None,
         host_structure_id=host.id,
@@ -1494,16 +1494,97 @@ def test_supercell_editor_edit_with_sibling_matrix_does_not_prompt_or_mutate_row
         "rows": [{"label": "relax_1", "supercell_matrix": [list(row) for row in three]}]
     }
     dialog = SupercellEditorDialog(**dialog_args, initial_matrix=three)
+    assert dialog._current_asset_id == sibling.id
     dialog._simple_nx.setValue(4)
-    monkeypatch.setattr(
-        workflow_table_utils,
-        "confirm_destructive",
-        lambda *_args, **_kwargs: pytest.fail("sibling still retains matrix"),
-    )
 
     dialog._save_button.click()
 
+    assert confirmed_destructive_actions == []
+    assert _stored_matrix(sibling) == [[4, 0, 0], [0, 3, 0], [0, 0, 3]]
     assert doc.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == three
+    dialog.close()
+
+
+def test_supercell_editor_same_page_row_prompts_only_when_another_row_is_affected(
+    qapp, tmp_path, confirmed_destructive_actions
+) -> None:
+    dialog_args = _project_with_saved_cells(tmp_path)
+    doc = dialog_args["document"]
+    three = [[3, 0, 0], [0, 3, 0], [0, 0, 3]]
+    doc.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "relax_1", "supercell_matrix": [list(row) for row in three]}]
+    }
+    doc.ui_state["muon_relaxation_form"] = {
+        "rows": [
+            {
+                "label": "imported_1",
+                "supercell_matrix": [list(row) for row in three],
+                "imported": True,
+            }
+        ]
+    }
+
+    # Only the initiating row (plus an ignored imported row) uses Three: no prompt on edit.
+    dialog = SupercellEditorDialog(
+        **dialog_args,
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initial_matrix=three,
+        initiating_row_matrix=three,
+    )
+    dialog._simple_nx.setValue(4)
+    dialog._save_button.click()
+    assert confirmed_destructive_actions == []
+    assert doc.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == [
+        [4, 0, 0],
+        [0, 3, 0],
+        [0, 0, 3],
+    ]
+    # A second edit in the same open dialog also skips prompting because initiating row moved to 4x3x3.
+    dialog._simple_nx.setValue(5)
+    dialog._save_button.click()
+    assert confirmed_destructive_actions == []
+    dialog.close()
+
+    # Adding a second row on the same page with 5x3x3 DOES prompt when editing from row 1.
+    five = [[5, 0, 0], [0, 3, 0], [0, 0, 3]]
+    doc.ui_state["pristine_relaxation_form"]["rows"].append(
+        {"label": "relax_2", "supercell_matrix": [list(row) for row in five]}
+    )
+    dialog = SupercellEditorDialog(
+        **dialog_args,
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initial_matrix=five,
+        initiating_row_matrix=five,
+    )
+    dialog._simple_nx.setValue(6)
+    dialog._save_button.click()
+    assert len(confirmed_destructive_actions) == 1
+    assert "Pristine Relaxation" in confirmed_destructive_actions[0]["text"]
+    dialog.close()
+
+    # Editing a cell from a unit-cell initiating row while another row on the same page uses it prompts.
+    confirmed_destructive_actions.clear()
+    six = [[6, 0, 0], [0, 3, 0], [0, 0, 3]]
+    doc.ui_state["pristine_relaxation_form"]["rows"] = [
+        {"label": "relax_unit", "supercell_matrix": None},
+        {"label": "relax_six", "supercell_matrix": [list(row) for row in six]},
+    ]
+    dialog = SupercellEditorDialog(
+        **dialog_args,
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initial_matrix=[[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        initiating_row_matrix=None,
+    )
+    row = next(
+        r
+        for r in range(dialog._asset_table.rowCount())
+        if dialog._asset_table.item(r, dialog._NAME_COLUMN).text() == "Three"
+    )
+    dialog._asset_table.selectRow(row)
+    dialog._simple_nx.setValue(7)
+    dialog._save_button.click()
+    assert len(confirmed_destructive_actions) == 1
+    assert "Pristine Relaxation" in confirmed_destructive_actions[0]["text"]
     dialog.close()
 
 
