@@ -2009,3 +2009,17 @@ def test_pristine_controller_anchors_promoted_relaxed_host_to_parent_and_isolate
     assert controller.source_structure() is cof2
     assert controller.active_definition() is def_cof2
     assert controller.build_states()["relax_1"].status == "completed"
+
+    # A legacy project that already registered a pristine definition directly on the promoted
+    # relaxed structure keeps that definition accessible.
+    legacy_row = PristineRelaxationRow(label="relax_legacy", parameter_values={})
+    def_legacy = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=relaxed.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(legacy_row,))
+        ),
+        output_directory=document.project_root / "files" / "pristine_relaxation",
+    )
+    assert controller.source_structure() is relaxed
+    assert controller.active_definition() is def_legacy

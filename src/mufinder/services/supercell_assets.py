@@ -531,10 +531,12 @@ def _active_relaxation_lock_context(
     """
 
     if stage == WorkflowStage.PRISTINE_RELAXATION:
+        pristine_host = pristine_host_structure(document)
         definition = active_definition(
             document,
             WorkflowStage.PRISTINE_RELAXATION,
             active_key=_ACTIVE_PRISTINE_DEFINITION_KEY,
+            input_structure_id=pristine_host.id if pristine_host is not None else None,
         )
     elif stage == WorkflowStage.MUON_RELAXATION:
         definition = active_definition(

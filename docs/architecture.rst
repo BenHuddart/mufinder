@@ -786,15 +786,16 @@ defined by two of these modules, and a pinned count may only fall.
      - The shared relaxation controller base (``RelaxationController``,
        subclassing ``LabelledRowController``) and its shared window callbacks
        (``RelaxationDeps``): resolving the workflow host (``source_structure``),
-       scoping folder sharing by ``input_structure_ids``
-       (``folder_sharing_definitions``), configuring a definition against the
-       source structure while preserving ``ACTIVE`` rows across rebuilds
-       (``configure``), keeping the page's form in ``ui_state``
+       opting into ``WorkflowJobController.scope_folder_sharing_to_input_structures``
+       to isolate folders by ``input_structure_ids``, configuring a definition
+       against the source structure while preserving ``ACTIVE`` rows across
+       rebuilds (``configure``), keeping the page's form in ``ui_state``
        (``store_form_state``, ``form_config``), projecting row states while
        preserving ``ACTIVE`` jobs across form/definition divergence and
        populating recorded ``ran_parameters``, ``ran_supercell_matrix`` and
-       ``ran_added_advanced`` on locked rows from rendered ``.cell``/``.param``
-       inputs with a definition fallback (``build_states``), resolving a job's
+       ``ran_added_advanced`` on locked rows from stat-cached, job-attributed
+       rendered ``.cell``/``.param`` inputs with independent per-file fallbacks
+       (``build_states``), resolving a job's
        active row key (``active_row_key_for_job``), editing one row's CASTEP
        parameters in place with widget form mirroring
        (``update_row_parameters``), checkpoint continuation preview and

@@ -1104,3 +1104,225 @@ def test_muon_build_states_omits_injected_species_mass_and_keeps_imported_unknow
         "custom_third_party_key": "keep_me",
         "geom_max_iter": 77,
     }
+
+
+def test_recorded_parameters_do_not_attribute_newer_jobs_shared_folder_to_older_job(
+    tmp_path: Path,
+) -> None:
+    from mufinder.castep_io.types import ValueWithUnit
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    output_root = document.project_root / "files" / "pristine_relaxation"
+    shared_dir = output_root / "pristine_relax_row1"
+    shared_dir.mkdir(parents=True)
+
+    row_500 = PristineRelaxationRow(
+        label="row1",
+        parameter_values={"cut_off_energy": ValueWithUnit(500.0, "eV")},
+    )
+    def_500 = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row_500,))
+        ),
+        output_directory=output_root,
+    )
+    job_500 = service.add_job(
+        document,
+        label="pristine_relax_row1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    set_job_state(job_500, "completed")
+    def_500.parameters["job_ids_by_label"] = {"row1": str(job_500.id)}
+
+    # A later 600 eV job overwrote the same folder with 600 eV inputs.
+    row_600 = PristineRelaxationRow(
+        label="row1",
+        parameter_values={"cut_off_energy": ValueWithUnit(600.0, "eV")},
+    )
+    def_600 = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row_600,))
+        ),
+        output_directory=output_root,
+    )
+    job_600 = service.add_job(
+        document,
+        label="pristine_relax_row1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    set_job_state(job_600, "completed")
+    def_600.parameters["job_ids_by_label"] = {"row1": str(job_600.id)}
+    (shared_dir / "pristine_relax_row1.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : 600 eV\n",
+        encoding="utf-8",
+    )
+    (shared_dir / "pristine_relax_row1.cell").write_text(
+        "%BLOCK LATTICE_CART\nang\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n"
+        "%BLOCK POSITIONS_FRAC\nSi 0 0 0\n%ENDBLOCK POSITIONS_FRAC\n",
+        encoding="utf-8",
+    )
+
+    # Point active definition back at the 500 eV definition: must NOT read the 600 eV files.
+    document.ui_state["active_pristine_relaxation_definition_id"] = str(def_500.id)
+    view = FakeRelaxationView(
+        form_state={
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "row1",
+                    "fix_all_cell": False,
+                    "params": {"cut_off_energy": ValueWithUnit(500.0, "eV")},
+                }
+            ],
+        }
+    )
+    controller = _make_controller(
+        "pristine",
+        document=document,
+        service=service,
+        view=view,
+        job_output_directory=lambda _job: shared_dir,
+        job_seed_name=lambda _job: "pristine_relax_row1",
+    )
+    state_500 = controller.build_states()["row1"]
+    assert state_500.ran_parameters is not None
+    assert state_500.ran_parameters["cut_off_energy"] == ValueWithUnit(500.0, "eV")
+
+    # Pointing at the newer 600 eV definition reads the 600 eV disk inputs.
+    document.ui_state["active_pristine_relaxation_definition_id"] = str(def_600.id)
+    view.form_state["rows"][0]["params"] = {"cut_off_energy": ValueWithUnit(600.0, "eV")}
+    state_600 = controller.build_states()["row1"]
+    assert state_600.ran_parameters is not None
+    assert state_600.ran_parameters["cut_off_energy"] == ValueWithUnit(600.0, "eV")
+
+
+def test_recorded_parameters_fallback_per_file_cache_and_guard_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.app.workflow_controllers.relaxation as relaxation_module
+    from mufinder.castep_io.types import ValueWithUnit
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    document.project.recommended_cutoff_energy = 450.0
+    document.project.recommended_kpoint_grid = (3, 3, 3)
+    document.project.recommended_kpoint_lattice = [list(v) for v in host.lattice_vectors]
+    document.project.recommended_xc_functional = "PBE"
+    output_root = document.project_root / "files" / "pristine_relaxation"
+    job_dir = tmp_path / "job_io"
+    job_dir.mkdir()
+    seed = "seed1"
+
+    row = PristineRelaxationRow(label="row1", parameter_values={"geom_max_iter": 140})
+    definition = service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+        ),
+        output_directory=output_root,
+    )
+    job = service.add_job(
+        document,
+        label="pristine_relax_row1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    set_job_state(job, "completed")
+    definition.parameters["job_ids_by_label"] = {"row1": str(job.id)}
+    view = FakeRelaxationView(
+        form_state={
+            "name_prefix": "pristine_relax",
+            "rows": [{"label": "row1", "fix_all_cell": False, "params": {"geom_max_iter": 140}}],
+        }
+    )
+    controller = _make_controller(
+        "pristine",
+        document=document,
+        service=service,
+        view=view,
+        job_output_directory=lambda _job: job_dir,
+        job_seed_name=lambda _job: seed,
+    )
+
+    param_path = job_dir / f"{seed}.param"
+    cell_path = job_dir / f"{seed}.cell"
+
+    # Case 1: Only .param on disk (.cell missing) -> parsed .param + cell-side fallback.
+    param_path.write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : 380 eV\nGEOM_MAX_ITER : 140\n",
+        encoding="utf-8",
+    )
+    only_param = controller.build_states()["row1"].ran_parameters
+    assert only_param is not None
+    assert only_param["cut_off_energy"] == ValueWithUnit(380.0, "eV")
+    assert only_param["kpoint_mp_grid"] == (3, 3, 3)
+    assert only_param["symmetry_generate"] is True
+
+    # Case 2: Only .cell on disk without k-point keywords (.param missing) ->
+    # parsed .cell (deliberate k-point omission preserved!) + param-side fallback.
+    param_path.unlink()
+    cell_path.write_text(
+        "%BLOCK LATTICE_CART\nang\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n"
+        "%BLOCK POSITIONS_FRAC\nSi 0 0 0\n%ENDBLOCK POSITIONS_FRAC\n",
+        encoding="utf-8",
+    )
+    only_cell = controller.build_states()["row1"].ran_parameters
+    assert only_cell is not None
+    assert only_cell["cut_off_energy"] == ValueWithUnit(450.0, "eV")
+    assert only_cell["geom_max_iter"] == 140
+    assert only_cell["symmetry_generate"] is False
+    assert "kpoint_mp_grid" not in only_cell
+    assert "kpoint_mp_spacing" not in only_cell
+
+    # Case 3: Stat-keyed cache avoids reparsing unchanged files and invalidates on rewrite.
+    param_path.write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : 390 eV\n",
+        encoding="utf-8",
+    )
+    parse_calls = {"param": 0, "cell": 0}
+    real_parse_param = relaxation_module._parse_param_input_file
+    real_parse_cell = relaxation_module._parse_cell_input_file
+
+    def _counted_param(path: Path):
+        parse_calls["param"] += 1
+        return real_parse_param(path)
+
+    def _counted_cell(path: Path, **kwargs):
+        parse_calls["cell"] += 1
+        return real_parse_cell(path, **kwargs)
+
+    monkeypatch.setattr(relaxation_module, "_parse_param_input_file", _counted_param)
+    monkeypatch.setattr(relaxation_module, "_parse_cell_input_file", _counted_cell)
+
+    first = controller.build_states()["row1"].ran_parameters
+    second = controller.build_states()["row1"].ran_parameters
+    assert first is not None and second is not None
+    assert first["cut_off_energy"] == ValueWithUnit(390.0, "eV")
+    assert parse_calls == {"param": 1, "cell": 0}  # cell was already cached from Case 2
+
+    param_path.write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : 510.5 eV\n",
+        encoding="utf-8",
+    )
+    third = controller.build_states()["row1"].ran_parameters
+    assert third is not None
+    assert third["cut_off_energy"] == ValueWithUnit(510.5, "eV")
+    assert parse_calls["param"] == 2
+
+    # Case 4: PermissionError from stat() falls back cleanly without raising.
+    def _deny_stat(_self: Path, *args, **kwargs):
+        raise PermissionError("unsearchable directory")
+
+    monkeypatch.setattr(Path, "stat", _deny_stat)
+    denied = controller.build_states()["row1"].ran_parameters
+    assert denied is not None
+    assert denied["cut_off_energy"] == ValueWithUnit(450.0, "eV")
+    assert denied["kpoint_mp_grid"] == (3, 3, 3)

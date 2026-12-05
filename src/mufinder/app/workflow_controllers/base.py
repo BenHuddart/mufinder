@@ -290,6 +290,11 @@ class WorkflowJobController:
     #: workflows that inspect disk inputs or rebuild downstream site tables set
     #: this to ``False`` and refresh on full workflow updates instead.
     refreshes_on_dashboard_sync: bool = True
+    #: Whether :meth:`folder_sharing_definitions` scopes folder sharing to
+    #: definitions with matching ``input_structure_ids`` (preventing jobs run
+    #: on different host or source structures from overwriting each other's
+    #: directories while row removal still spans every definition).
+    scope_folder_sharing_to_input_structures: bool = False
 
     def __init__(self, context: WorkflowControllerContext) -> None:
         self._context = context
@@ -1068,14 +1073,20 @@ class WorkflowJobController:
         """Return the definitions whose row jobs may share a folder with ``definition``.
 
         ``None`` (the default) falls back to :meth:`jobs_for_removed_rows`.
-        Workflows whose definitions span independent contexts (such as UEP
-        source structures) narrow this to definitions in the same context so
-        folder sharing stays isolated while row removal still spans every
-        definition.
+        When :attr:`scope_folder_sharing_to_input_structures` is ``True``, this
+        narrows folder sharing to definitions with the same
+        ``input_structure_ids`` so runs on different host or source structures
+        stay isolated while row removal still spans every definition.
         """
 
-        del definition
-        return None
+        if not self.scope_folder_sharing_to_input_structures:
+            return None
+        if definition is None or not definition.input_structure_ids:
+            return []
+        target = definition.input_structure_ids
+        return [
+            candidate for candidate in self.definitions() if candidate.input_structure_ids == target
+        ]
 
     def folder_sharers(self, job: Job) -> set[UUID]:
         """Return the jobs that may use ``job``'s folder without it being another job's.

@@ -3119,18 +3119,19 @@ def test_locked_pristine_row_keeps_stored_parameters_when_defaults_or_lattice_ch
         kpoint_reference_lattice=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
         xc_functional="PBE",
     )
-    widget._add_row()
-    widget._add_row()
-    locked_id = widget._row_id_at(0)
-    ready_id = widget._row_id_at(1)
-    assert locked_id is not None and ready_id is not None
-
     explicit = {
         "cut_off_energy": ValueWithUnit(500.0, "eV"),
         "kpoint_mp_grid": (4, 4, 4),
     }
-    widget._row_parameter_values[locked_id] = dict(explicit)
-    widget._row_parameter_values[ready_id] = dict(explicit)
+    widget.set_form_state(
+        {
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {"label": "relax_1", "fix_all_cell": False, "params": dict(explicit)},
+                {"label": "relax_2", "fix_all_cell": False, "params": dict(explicit)},
+            ],
+        }
+    )
     widget.set_runtime_states({"relax_1": RelaxationRunState(status="completed")})
 
     # Adopt the exact values stored on the rows as the new project defaults.
@@ -3143,8 +3144,9 @@ def test_locked_pristine_row_keeps_stored_parameters_when_defaults_or_lattice_ch
     widget.set_host_lattice([[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]])
 
     # Locked row keeps its stored diff untouched; unlocked row strips matching defaults.
-    assert widget._row_parameter_values[locked_id] == explicit
-    assert "cut_off_energy" not in widget._row_parameter_values[ready_id]
+    collected = {row["label"]: row["params"] for row in widget.collect_state()["rows"]}
+    assert collected["relax_1"] == explicit
+    assert "cut_off_energy" not in collected["relax_2"]
     widget.close()
 
 
@@ -3257,11 +3259,18 @@ def test_completed_pristine_row_stays_completed_and_inspects_disk_inputs_after_d
         kpoint_reference_lattice=[list(v) for v in host.lattice_vectors],
         xc_functional="PBE",
     )
-    widget._add_row()
-    row_id = widget._row_id_at(0)
-    assert row_id is not None
-    widget._row_parameter_values[row_id] = {"cut_off_energy": ValueWithUnit(500.0, "eV")}
-    widget._refresh_all_rows()
+    widget.set_form_state(
+        {
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "relax_1",
+                    "fix_all_cell": False,
+                    "params": {"cut_off_energy": ValueWithUnit(500.0, "eV")},
+                }
+            ],
+        }
+    )
 
     controller = PristineRelaxationController(
         make_context(

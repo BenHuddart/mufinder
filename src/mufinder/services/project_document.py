@@ -66,12 +66,15 @@ def active_host_structure(document: ProjectDocument) -> Structure | None:
 
 
 def pristine_host_structure(document: ProjectDocument | None) -> Structure | None:
-    """Return the unrelaxed host structure that pristine relaxations run on.
+    """Return the host structure that pristine relaxations run on.
 
     When the active host is a promoted pristine-relaxation result
-    (``origin == "pristine_relaxation"``), walks ``parent_structure_id`` back
+    (``origin == "pristine_relaxation"``) and no ``PRISTINE_RELAXATION``
+    definition already targets it directly, walks ``parent_structure_id`` back
     to its unrelaxed parent structure (with a cycle guard and graceful fallback
-    to the last valid structure if a parent is missing). Otherwise returns
+    to the last valid structure if a parent is missing). If an existing project
+    already has a pristine-relaxation definition targeting a promoted structure
+    directly, stops there so those runs remain accessible. Otherwise returns
     :func:`active_host_structure`.
     """
 
@@ -82,6 +85,12 @@ def pristine_host_structure(document: ProjectDocument | None) -> Structure | Non
         return None
     seen: set[UUID] = {current.id}
     while current.origin == "pristine_relaxation" and current.parent_structure_id is not None:
+        if any(
+            definition.workflow_stage == WorkflowStage.PRISTINE_RELAXATION
+            and current.id in definition.input_structure_ids
+            for definition in document.calculations.values()
+        ):
+            break
         parent = document.structures.get(current.parent_structure_id)
         if parent is None or parent.id in seen:
             break

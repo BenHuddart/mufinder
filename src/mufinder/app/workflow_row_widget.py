@@ -2476,9 +2476,23 @@ class RelaxationRowTableWidget(RowTableWidget):
                     stored[name] = None
         return stored
 
+    def _row_has_locked_job_elsewhere(self, row_id: int) -> bool:
+        """Return whether ``row_id``'s submission key is bound to an active/completed job on any host."""
+
+        remover = self._row_remover
+        check = getattr(remover, "has_locked_job", None)
+        if not callable(check):
+            return False
+        location = self._row_location_for_id(row_id)
+        if location is None:
+            return False
+        table, row = location
+        key = self._labelled_key_at_row(row, table=table)
+        return key is not None and bool(check(key))
+
     def _normalize_all_row_parameter_values(self) -> None:
         for row_id in tuple(self._row_parameter_values):
-            if not self._row_is_editable(row_id):
+            if not self._row_is_editable(row_id) or self._row_has_locked_job_elsewhere(row_id):
                 continue
             self._row_parameter_values[row_id] = self._stored_row_values(
                 row_id,
