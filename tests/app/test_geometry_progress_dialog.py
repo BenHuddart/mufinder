@@ -271,38 +271,63 @@ def test_inspect_on_a_mixed_selection_routes_failed_jobs_to_diagnostics(
         window._document = None
 
 
-def test_progress_dialog_met_colors_and_plot_follow_theme(qapp) -> None:
+def test_progress_dialog_met_colors_and_plot_follow_theme(restore_app_theme) -> None:
     from matplotlib.colors import to_hex
+    import pytest
     from PySide6.QtGui import QColor
 
-    previous_mode = current_palette().mode
+    qapp = restore_app_theme
     progress = parse_geometry_progress(BFGS)
     partial = replace(progress, iterations=progress.iterations[:7], converged=None)
-    dialog = None
+    apply_theme(qapp, THEME_DARK)
+    qapp.processEvents()
+    dialog = GeometryProgressDialog("Si_site_1", partial)
     try:
-        apply_theme(qapp, THEME_DARK)
-        qapp.processEvents()
-        dialog = GeometryProgressDialog("Si_site_1", partial)
         qapp.processEvents()
 
         # Verify fixture has both converged ("Yes") and unconverged ("No") criteria.
         met_texts = [dialog._table.item(row, 3).text() for row in range(dialog._table.rowCount())]
         assert "Yes" in met_texts and "No" in met_texts
 
+        # Zoom the first axis so we verify theme switches restyle in place without resetting limits.
+        axis_before = dialog._figure.axes[0]
+        axis_before.set_xlim(1.5, 4.5)
+        axis_before.set_ylim(1e-4, 1e-1)
+
         for mode in (THEME_LIGHT, THEME_DARK):
             apply_theme(qapp, mode)
             qapp.processEvents()
             palette = current_palette()
+            series = plot_series_colours()
             for row in range(dialog._table.rowCount()):
                 met_item = dialog._table.item(row, 3)
                 assert met_item is not None
                 expected = QColor(palette.success if met_item.text() == "Yes" else palette.danger)
                 assert met_item.foreground().color().name() == expected.name()
             assert to_hex(dialog._figure.get_facecolor()) == palette.bg_surface.lower()
+            assert dialog._figure.axes[0] is axis_before
+            assert axis_before.get_xlim() == pytest.approx((1.5, 4.5))
+            assert axis_before.get_ylim() == pytest.approx((1e-4, 1e-1))
+            assert [to_hex(axis.lines[0].get_color()) for axis in dialog._figure.axes] == [
+                series.energy.lower(),
+                series.force.lower(),
+                series.displacement.lower(),
+                series.stress.lower(),
+            ]
             for axis in dialog._figure.axes:
                 assert to_hex(axis.get_facecolor()) == palette.bg_surface_alt.lower()
+                assert to_hex(axis.lines[1].get_color()) == series.reference.lower()
     finally:
-        if dialog is not None:
-            dialog.close()
-        apply_theme(qapp, previous_mode)
-        qapp.processEvents()
+        dialog.close()
+
+    empty_dialog = GeometryProgressDialog("Si_site_empty", None)
+    try:
+        for mode in (THEME_LIGHT, THEME_DARK):
+            apply_theme(qapp, mode)
+            qapp.processEvents()
+            palette = current_palette()
+            assert to_hex(empty_dialog._figure.get_facecolor()) == palette.bg_surface.lower()
+            assert empty_dialog._empty_text_artist is not None
+            assert to_hex(empty_dialog._empty_text_artist.get_color()) == palette.text_muted.lower()
+    finally:
+        empty_dialog.close()

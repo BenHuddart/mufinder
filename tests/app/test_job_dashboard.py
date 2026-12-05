@@ -47,7 +47,6 @@ from mufinder.app.theme import (
     THEME_LIGHT,
     _FOCUS_RING_NAME,
     apply_theme,
-    current_palette,
     muted_text_brush,
     status_brush,
 )
@@ -3166,9 +3165,9 @@ def test_dashboard_blank_job_cancel_and_dismiss_confirmations_name_row_n(
 
 
 def test_dashboard_status_with_detail_and_dismissed_label_colors_follow_theme(
-    qapp, tmp_path: Path
+    restore_app_theme, tmp_path: Path
 ) -> None:
-    previous_mode = current_palette().mode
+    qapp = restore_app_theme
     window = MainWindow()
     try:
         apply_theme(qapp, THEME_DARK)
@@ -3245,5 +3244,3 @@ def test_dashboard_status_with_detail_and_dismissed_label_colors_follow_theme(
             )
     finally:
         window.close()
-        apply_theme(qapp, previous_mode)
-        qapp.processEvents()

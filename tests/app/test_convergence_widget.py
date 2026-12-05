@@ -56,7 +56,7 @@ from mufinder.app.convergence_widget import CutoffConvergenceWidget, CutoffRange
 from mufinder.app.kpoint_convergence_widget import KPointConvergenceWidget
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.sweep_convergence_widget import SweepConvergenceWidget
-from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, current_palette, status_brush
+from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, status_brush
 
 
 def _table_values(widget: CutoffConvergenceWidget) -> list[float]:
@@ -2876,37 +2876,50 @@ def test_cutoff_saved_project_with_explicit_spin_polarized_roundtrips(qapp) -> N
 
 @pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
 def test_sweep_status_colors_follow_theme_on_inactive_tabs(
-    qapp, widget_type: type[SweepConvergenceWidget]
+    restore_app_theme, widget_type: type[SweepConvergenceWidget]
 ) -> None:
-    previous_mode = current_palette().mode
-    widget = None
+    qapp = restore_app_theme
+    apply_theme(qapp, THEME_DARK)
+    qapp.processEvents()
+    widget = widget_type()
     try:
-        apply_theme(qapp, THEME_DARK)
-        qapp.processEvents()
-        widget = widget_type()
         sweeps = (
             SweepTab(sweep_id=uuid4(), name="Sweep 1"),
             SweepTab(sweep_id=uuid4(), name="Sweep 2"),
         )
-        widget.set_sweeps(sweeps, sweeps[0].sweep_id)
         first_key, second_key = _keys_for(widget_type)
 
-        # Populate both tabs with runtime statuses, leaving Sweep 1 active and Sweep 2 hidden.
-        for tab_index, (first_status, second_status) in enumerate(
-            (("completed", "failed"), ("running", "queued"))
-        ):
-            tab = widget._tab_states[tab_index]
-            with widget._on_tab(tab):
-                widget._add_row(first_key)
-                widget._add_row(second_key)
-                widget.set_runtime_states(
-                    {
-                        first_key: SweepPointRunState(status=first_status),
-                        second_key: SweepPointRunState(status=second_status),
-                    }
-                )
+        # Populate Sweep 2 while active, then switch to Sweep 1 so Sweep 2 is genuinely hidden.
+        widget.set_sweeps(sweeps, sweeps[1].sweep_id)
+        widget._add_row(first_key)
+        widget._add_row(second_key)
+        widget.set_runtime_states(
+            {
+                first_key: SweepPointRunState(status="running"),
+                second_key: SweepPointRunState(status="queued"),
+            }
+        )
+
+        widget.set_sweeps(sweeps, sweeps[0].sweep_id)
+        widget._add_row(first_key)
+        widget._add_row(second_key)
+        widget.set_runtime_states(
+            {
+                first_key: SweepPointRunState(status="completed"),
+                second_key: SweepPointRunState(status="failed"),
+            }
+        )
 
         assert widget.shown_sweep_name() == "Sweep 1"
+        assert [
+            widget._tab_states[0].table.item(row, widget._STATUS_COLUMN).text()
+            for row in range(widget._tab_states[0].table.rowCount())
+        ] == ["completed", "failed"]
+        assert [
+            widget._tab_states[1].table.item(row, widget._STATUS_COLUMN).text()
+            for row in range(widget._tab_states[1].table.rowCount())
+        ] == ["running", "queued"]
+
         tab_changes: list[object] = []
         widget.sweep_shown.connect(tab_changes.append)
 
@@ -2923,7 +2936,4 @@ def test_sweep_status_colors_follow_theme_on_inactive_tabs(
                         item.foreground().color().name() == status_brush(item.text()).color().name()
                     ), (tab.name, mode, row, item.text())
     finally:
-        if widget is not None:
-            widget.close()
-        apply_theme(qapp, previous_mode)
-        qapp.processEvents()
+        widget.close()

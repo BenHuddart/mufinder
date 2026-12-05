@@ -1845,16 +1845,10 @@ def test_tab_reaches_the_graph_pop_out_before_scan_tolerances_once_connected_is_
 
 
 def test_relaxation_analysis_tree_foregrounds_follow_theme_preserving_selection_and_expansion(
-    qapp,
+    restore_app_theme,
 ) -> None:
-    previous_mode = theme_module.current_palette().mode
-    host = Structure(
-        id=uuid4(),
-        label="Host",
-        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
-        species=["Si", "Si"],
-        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
-    )
+    qapp = restore_app_theme
+    host = host_structure()
     job_a1, job_a2 = uuid4(), uuid4()
     job_b1, job_b2 = uuid4(), uuid4()
 
@@ -1914,11 +1908,10 @@ def test_relaxation_analysis_tree_foregrounds_follow_theme_preserving_selection_
         _source(job_b2, "Site B2", (0.0, 0.5, 0.0), -9.9),
     ]
 
-    widget = None
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    qapp.processEvents()
+    widget = RelaxationAnalysisWidget()
     try:
-        theme_module.apply_theme(qapp, theme_module.THEME_DARK)
-        qapp.processEvents()
-        widget = RelaxationAnalysisWidget()
         widget.set_context(
             workspaces=[ws_a, ws_b],
             sources=sources,
@@ -1973,8 +1966,5 @@ def test_relaxation_analysis_tree_foregrounds_follow_theme_preserving_selection_
             assert active_cluster.isExpanded() is False
             assert widget._workspace_tabs.currentIndex() == 0
     finally:
-        if widget is not None:
-            widget.shutdown()
-            widget.close()
-        theme_module.apply_theme(qapp, previous_mode)
-        qapp.processEvents()
+        widget.shutdown()
+        widget.close()

@@ -909,13 +909,12 @@ def test_a_run_whose_muon_block_cannot_be_built_still_opens_and_says_why(
     dialog.close()
 
 
-def test_phonon_mode_muon_dominant_colors_follow_theme(qapp, tmp_path: Path) -> None:
-    previous_mode = current_palette().mode
-    dialog = None
+def test_phonon_mode_muon_dominant_colors_follow_theme(restore_app_theme, tmp_path: Path) -> None:
+    qapp = restore_app_theme
+    apply_theme(qapp, THEME_DARK)
+    qapp.processEvents()
+    dialog = _open_dialog(tmp_path)
     try:
-        apply_theme(qapp, THEME_DARK)
-        qapp.processEvents()
-        dialog = _open_dialog(tmp_path)
         qapp.processEvents()
 
         dominant_rows = [
@@ -934,10 +933,7 @@ def test_phonon_mode_muon_dominant_colors_follow_theme(qapp, tmp_path: Path) -> 
                 assert item.foreground().color().name() == expected
             assert selected_table_rows(dialog._phonon_mode_table) == selected_before
     finally:
-        if dialog is not None:
-            dialog.close()
-        apply_theme(qapp, previous_mode)
-        qapp.processEvents()
+        dialog.close()
 
 
 def _incomplete_toy():

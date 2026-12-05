@@ -322,7 +322,8 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.workflow_table_utils``
      - Workflow row tables (``create_workflow_table``,
        ``set_workflow_table_item``, ``fill_workflow_table`` for a table of
-       display text, ``set_header_tooltips``, ``table_natural_width`` for the
+       display text, ``reapply_status_column_colors`` for refreshing status-cell
+       foregrounds on theme changes, ``set_header_tooltips``, ``table_natural_width`` for the
        width that shows every column, ``fill_with_last_column`` for a last
        column that takes the viewport's spare width without dropping below its
        contents (``table_natural_width`` still counts it at its contents),

@@ -121,6 +121,7 @@ from mufinder.app.workflow_table_utils import (
     create_workflow_table,
     distribute_spare_column_width,
     name_row_control,
+    reapply_status_column_colors,
     row_display_name,
     selected_table_rows,
     set_flex_column_base_width,
@@ -1198,11 +1199,7 @@ class RowTableWidget(QWidget):
         if not getattr(self, "_tables", None):
             return
         for table in self._all_tables():
-            with QSignalBlocker(table):
-                for row in range(table.rowCount()):
-                    item = table.item(row, self._STATUS_COLUMN)
-                    if item is not None:
-                        item.setForeground(status_brush(item.text()))
+            reapply_status_column_colors(table, self._STATUS_COLUMN)
 
     def _locked_runtime(self, runtime: Any) -> Any | None:
         if (

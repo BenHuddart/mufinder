@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from html import escape
 import math
+from typing import Any
 
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor
@@ -169,6 +170,8 @@ class GeometryProgressDialog(QDialog):
 
         self._progress: GeometryProgress | None = None
         self._drawn_palette: MuFinderPalette | None = None
+        self._plotted_criteria: list[tuple[Any, str, Any, Any]] = []
+        self._empty_text_artist: Any | None = None
         self.set_progress(progress)
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
@@ -192,7 +195,25 @@ class GeometryProgressDialog(QDialog):
                         QColor(palette.success if criterion.converged else palette.danger)
                     )
         if palette != self._drawn_palette:
-            self._draw(self._progress)
+            self._restyle_plot()
+
+    def _restyle_plot(self) -> None:
+        """Recolour existing plot axes and artists in place, preserving zoom and history."""
+
+        palette = current_palette()
+        self._drawn_palette = palette
+        self._figure.set_facecolor(palette.bg_surface)
+        if self._empty_text_artist is not None:
+            self._empty_text_artist.set_color(palette.text_muted)
+        else:
+            reference_color = plot_series_colours().reference
+            for index, (axis, name, value_line, tolerance_line) in enumerate(
+                self._plotted_criteria
+            ):
+                style_plot_axes(axis, tick_labelsize=8)
+                value_line.set_color(_criterion_colour(name, index))
+                tolerance_line.set_color(reference_color)
+        self._canvas.draw_idle()
 
     @property
     def progress(self) -> GeometryProgress | None:
@@ -232,6 +253,8 @@ class GeometryProgressDialog(QDialog):
     def _draw(self, progress: GeometryProgress | None) -> None:
         palette = current_palette()
         self._drawn_palette = palette
+        self._plotted_criteria = []
+        self._empty_text_artist = None
         self._figure.set_facecolor(palette.bg_surface)
         self._figure.clear()
         iterations = progress.iterations if progress is not None else ()
@@ -243,7 +266,7 @@ class GeometryProgressDialog(QDialog):
         if not names:
             axis = self._figure.add_subplot(111)
             axis.set_axis_off()
-            axis.text(
+            self._empty_text_artist = axis.text(
                 0.5, 0.5, "No iterations yet", ha="center", va="center", color=palette.text_muted
             )
             self._canvas.draw_idle()
@@ -265,7 +288,7 @@ class GeometryProgressDialog(QDialog):
             # dE/ion is 0 at iteration 0 and a log axis cannot show it, so
             # non-positive values are masked rather than drawn at the axis edge.
             axis.set_yscale("log", nonpositive="mask")
-            axis.plot(
+            (value_line,) = axis.plot(
                 steps,
                 [criterion.value for _step, criterion in points],
                 marker="o",
@@ -273,13 +296,14 @@ class GeometryProgressDialog(QDialog):
                 linewidth=1.4,
                 color=_criterion_colour(name, index),
             )
-            axis.plot(
+            (tolerance_line,) = axis.plot(
                 steps,
                 [criterion.tolerance for _step, criterion in points],
                 linestyle="--",
                 linewidth=1.2,
                 color=plot_series_colours().reference,
             )
+            self._plotted_criteria.append((axis, name, value_line, tolerance_line))
             axis.set_title(f"{name} ({unit})" if unit else name, fontsize=9)
             if index >= len(names) - columns:
                 axis.set_xlabel("Iteration", fontsize=8)

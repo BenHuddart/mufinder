@@ -39,7 +39,6 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QObject,
     QPoint,
-    QSignalBlocker,
     QSize,
     Qt,
     Signal,
@@ -124,6 +123,7 @@ from mufinder.app.workflow_table_utils import (
     create_workflow_table,
     kept_jobs_text,
     name_row_control,
+    reapply_status_column_colors,
     selected_table_rows,
     standard_row_actions,
     style_workflow_configure_button,
@@ -626,12 +626,7 @@ class SweepConvergenceWidget(QWidget):
         if not tabs:
             return
         for tab in tabs:
-            table = tab.table
-            with QSignalBlocker(table):
-                for row in range(table.rowCount()):
-                    item = table.item(row, self._STATUS_COLUMN)
-                    if item is not None:
-                        item.setForeground(status_brush(item.text()))
+            reapply_status_column_colors(tab.table, self._STATUS_COLUMN)
 
     # -- Hooks -----------------------------------------------------------------
 
