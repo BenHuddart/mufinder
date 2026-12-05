@@ -706,7 +706,10 @@ def test_a_host_switch_with_work_goes_ahead_when_accepted(
 
 
 def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    main_window,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    confirmed_destructive_actions,
 ) -> None:
     from mufinder.app.supercell_dialog import SupercellEditorDialog
     from tests.support.main_window import project_with_host
@@ -720,8 +723,7 @@ def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
     )
     doc.sites[site.id] = site
     two = [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
-    three = [[3, 0, 0], [0, 2, 0], [0, 0, 2]]
-    asset = service.create_workflow_supercell_asset(
+    service.create_workflow_supercell_asset(
         doc, workflow_stage=None, host_structure_id=host.id, matrix=two, label="Cell 2x2x2"
     )
     doc.ui_state["pristine_relaxation_form"] = {
@@ -747,37 +749,54 @@ def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
     service.save_project(doc)
     assert window.open_project(doc.project_root)
 
-    # Simulate an in-place supercell matrix edit while the dialog is open.
-    def fake_exec_update(dialog: SupercellEditorDialog) -> int:
-        service.update_workflow_supercell_asset_matrix(
-            window._document, asset_structure_id=asset.id, matrix=three, label="Cell 3x2x2"
-        )
+    # Drive the real SupercellEditorDialog through the Host Structure button to edit in place.
+    def drive_update(dialog: SupercellEditorDialog) -> int:
+        dialog._simple_nx.setValue(3)
+        dialog._name_edit.setText("Cell 3x2x2")
+        dialog._save_button.click()
+        dialog.reject()
         return dialog.DialogCode.Rejected
 
-    monkeypatch.setattr(SupercellEditorDialog, "exec", fake_exec_update)
-    window._open_supercell_editor(
-        source_structure=window._document.structures[host.id],
-        workflow_stage=None,
-        initial_matrix=two,
-    )
+    monkeypatch.setattr(SupercellEditorDialog, "exec", drive_update)
+    window._host_structure_view._supercell_button.click()
 
+    assert len(confirmed_destructive_actions) == 1
+    assert (
+        "Pristine Relaxation, UEP and Muon Relaxations" in confirmed_destructive_actions[0]["text"]
+    )
     expected_tuple = ((3, 0, 0), (0, 2, 0), (0, 0, 2))
     assert window._pristine_relaxation_view.row_supercell_matrix(1) == expected_tuple
     assert window._uep_view.row_supercell_matrix(1) == expected_tuple
     assert window._muon_relaxation_view.row_supercell_matrix(1) == expected_tuple
 
-    # Simulate deleting the unfrozen supercell while the dialog is open.
-    def fake_exec_delete(dialog: SupercellEditorDialog) -> int:
-        service.delete_workflow_supercell_asset(window._document, asset_structure_id=asset.id)
+    # Reopen the persisted project to verify the updated row supercells survived save/load.
+    assert window.open_project(doc.project_root)
+    assert window._pristine_relaxation_view.row_supercell_matrix(1) == expected_tuple
+    assert window._uep_view.row_supercell_matrix(1) == expected_tuple
+    assert window._muon_relaxation_view.row_supercell_matrix(1) == expected_tuple
+
+    # Drive the real SupercellEditorDialog to delete the unfrozen supercell.
+    confirmed_destructive_actions.clear()
+
+    def drive_delete(dialog: SupercellEditorDialog) -> int:
+        dialog._delete_button.click()
+        dialog.reject()
         return dialog.DialogCode.Rejected
 
-    monkeypatch.setattr(SupercellEditorDialog, "exec", fake_exec_delete)
-    window._open_supercell_editor(
-        source_structure=window._document.structures[host.id],
-        workflow_stage=None,
-        initial_matrix=three,
-    )
+    monkeypatch.setattr(SupercellEditorDialog, "exec", drive_delete)
+    window._host_structure_view._supercell_button.click()
 
+    assert len(confirmed_destructive_actions) == 1
+    assert (
+        "Pristine Relaxation, UEP and Muon Relaxations"
+        in (confirmed_destructive_actions[0]["detail"])
+    )
+    assert window._pristine_relaxation_view.row_supercell_matrix(1) is None
+    assert window._uep_view.row_supercell_matrix(1) is None
+    assert window._muon_relaxation_view.row_supercell_matrix(1) is None
+
+    # Reopen again to confirm unit-cell reset survived persistence.
+    assert window.open_project(doc.project_root)
     assert window._pristine_relaxation_view.row_supercell_matrix(1) is None
     assert window._uep_view.row_supercell_matrix(1) is None
     assert window._muon_relaxation_view.row_supercell_matrix(1) is None

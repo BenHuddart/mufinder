@@ -1343,12 +1343,12 @@ defined by two of these modules, and a pinned count may only fall.
        (``discovered_sites_layer``).
    * - ``mufinder.services.project_document``
      - The in-memory project aggregate (``ProjectDocument``), the active host
-       (``active_host_structure``), the unrelaxed pristine-relaxation host
-       (``pristine_host_structure``) and the read-only definition and job
-       lookups (``definitions_for_stage``, ``active_definition``,
-       ``job_for_mapping_key``; see Workflow controllers), and the label of
-       the workflow row that owns a job (``job_row_label``), which job
-       provenance records carry for the Journal.
+       (``active_host_structure``), the ancestor lookup that walks back from a
+       relaxed host to its unrelaxed parent (``pristine_host_structure``) and
+       the read-only definition and job lookups (``definitions_for_stage``,
+       ``active_definition``, ``job_for_mapping_key``; see Workflow
+       controllers), and the label of the workflow row that owns a job
+       (``job_row_label``), which job provenance records carry for the Journal.
        ``mufinder.services.project_service`` re-exports all but
        ``job_row_label``. The mappings a definition binds jobs through
        (``DEFINITION_JOB_MAPPINGS``, ``definition_job_ids``) are imported from
