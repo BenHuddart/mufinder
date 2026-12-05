@@ -2833,3 +2833,196 @@ def test_build_config_refuses_an_unlocked_row_colliding_with_a_hidden_bound_job(
     widget.set_form_state({"rows": [{"label": "relax_1"}]})
     widget.set_runtime_states({"relax_1": RelaxationRunState(status="failed")})
     assert widget._build_config_or_warn() is not None
+
+
+def test_relaxation_widget_configure_ok_untouched_without_project_kpoint_grid_changes_nothing(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_project_defaults(
+        cutoff_energy=None,
+        kpoint_grid=None,
+        kpoint_reference_lattice=None,
+        xc_functional="PBE",
+    )
+    widget._add_row()
+    row_id = widget._row_id_at(0)
+    assert row_id is not None
+
+    before_config = widget.config_for_rows(widget._row_entries())
+    before_cell = write_cell(
+        expand_pristine_relaxation_jobs(
+            host_structure=si_pair_host(),
+            config=before_config,
+            project_cutoff_energy=None,
+            project_kpoint_grid=None,
+            project_kpoint_reference_lattice=None,
+        )
+        .jobs[0]
+        .cell_file
+    )
+    assert "KPOINT_MP_GRID" not in before_cell
+    assert "KPOINT_MP_SPACING" not in before_cell
+
+    inspected: dict[str, bool] = {}
+
+    def _accept_untouched(dialog: ParameterDialog) -> int:
+        grid_row = dialog._rows["kpoint_mp_grid"]
+        spacing_row = dialog._rows["kpoint_mp_spacing"]
+        if (
+            grid_row.radio is not None
+            and spacing_row.radio is not None
+            and grid_row.editor is not None
+            and spacing_row.editor is not None
+        ):
+            inspected["grid_checked"] = grid_row.radio.isChecked()
+            inspected["spacing_checked"] = spacing_row.radio.isChecked()
+            inspected["grid_enabled"] = grid_row.editor.isEnabled()
+            inspected["spacing_enabled"] = spacing_row.editor.isEnabled()
+        return int(QDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(ParameterDialog, "exec", _accept_untouched)
+    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
+    assert isinstance(configure_button, QPushButton)
+    click_button(configure_button)
+
+    assert inspected == {
+        "grid_checked": False,
+        "spacing_checked": False,
+        "grid_enabled": False,
+        "spacing_enabled": False,
+    }
+    assert widget._row_parameter_values.get(row_id, {}) == {}
+    assert configure_button.text() == "Configure…"
+
+    after_config = widget.config_for_rows(widget._row_entries())
+    after_cell = write_cell(
+        expand_pristine_relaxation_jobs(
+            host_structure=si_pair_host(),
+            config=after_config,
+            project_cutoff_energy=None,
+            project_kpoint_grid=None,
+            project_kpoint_reference_lattice=None,
+        )
+        .jobs[0]
+        .cell_file
+    )
+    assert after_cell == before_cell
+
+
+@pytest.mark.parametrize(
+    ("choice", "chosen_value", "expected_keyword", "absent_keyword"),
+    [
+        ("kpoint_mp_grid", (2, 2, 2), "KPOINT_MP_GRID", "KPOINT_MP_SPACING"),
+        (
+            "kpoint_mp_spacing",
+            ValueWithUnit(0.04, "1/ang"),
+            "KPOINT_MP_SPACING",
+            "KPOINT_MP_GRID",
+        ),
+    ],
+)
+def test_relaxation_widget_configure_can_select_kpoint_option_without_project_grid(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+    chosen_value: object,
+    expected_keyword: str,
+    absent_keyword: str,
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_project_defaults(
+        cutoff_energy=None,
+        kpoint_grid=None,
+        kpoint_reference_lattice=None,
+        xc_functional="PBE",
+    )
+    widget._add_row()
+    row_id = widget._row_id_at(0)
+    assert row_id is not None
+    other = "kpoint_mp_spacing" if choice == "kpoint_mp_grid" else "kpoint_mp_grid"
+
+    inspected: dict[str, bool] = {}
+
+    def _select(dialog: ParameterDialog) -> int:
+        chosen_row = dialog._rows[choice]
+        other_row = dialog._rows[other]
+        if (
+            chosen_row.radio is not None
+            and chosen_row.editor is not None
+            and other_row.radio is not None
+            and other_row.editor is not None
+        ):
+            inspected["initially_checked"] = chosen_row.radio.isChecked()
+            inspected["initially_enabled"] = chosen_row.editor.isEnabled()
+
+            chosen_row.radio.setChecked(True)
+            inspected["after_check_chosen_enabled"] = chosen_row.editor.isEnabled()
+            inspected["after_check_other_enabled"] = other_row.editor.isEnabled()
+            chosen_row.editor.set_value(chosen_value)
+        return int(QDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(ParameterDialog, "exec", _select)
+    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
+    assert isinstance(configure_button, QPushButton)
+    click_button(configure_button)
+
+    assert inspected == {
+        "initially_checked": False,
+        "initially_enabled": False,
+        "after_check_chosen_enabled": True,
+        "after_check_other_enabled": False,
+    }
+
+    assert widget._row_parameter_values[row_id][choice] == chosen_value
+    assert other not in widget._row_parameter_values[row_id]
+    assert configure_button.text() == "Configured…"
+
+    rendered_cell = write_cell(
+        expand_pristine_relaxation_jobs(
+            host_structure=si_pair_host(),
+            config=widget.config_for_rows(widget._row_entries()),
+            project_cutoff_energy=None,
+            project_kpoint_grid=None,
+            project_kpoint_reference_lattice=None,
+        )
+        .jobs[0]
+        .cell_file
+    )
+    assert expected_keyword in rendered_cell
+    assert absent_keyword not in rendered_cell
+
+
+def test_relaxation_widget_inspect_completed_row_without_kpoints_leaves_radios_unchecked(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_project_defaults(
+        cutoff_energy=None,
+        kpoint_grid=None,
+        kpoint_reference_lattice=None,
+        xc_functional="PBE",
+    )
+    widget._add_row()
+    label = widget._label_at_row(0)
+    widget.set_runtime_states({label: RelaxationRunState(status="completed")})
+
+    inspected: dict[str, object] = {}
+
+    def _inspect(dialog: ParameterDialog) -> None:
+        grid_row = dialog._rows["kpoint_mp_grid"]
+        spacing_row = dialog._rows["kpoint_mp_spacing"]
+        if grid_row.radio is None or spacing_row.radio is None:
+            return
+        inspected["title"] = dialog.windowTitle()
+        inspected["read_only"] = dialog._read_only
+        inspected["grid_checked"] = grid_row.radio.isChecked()
+        inspected["spacing_checked"] = spacing_row.radio.isChecked()
+
+    answer_parameter_dialogs(monkeypatch, on_open=_inspect, accept=False)
+    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+    assert str(inspected["title"]).startswith("Inspect ")
+    assert inspected["read_only"] is True
+    assert inspected["grid_checked"] is False
+    assert inspected["spacing_checked"] is False

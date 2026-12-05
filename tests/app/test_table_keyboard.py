@@ -1771,3 +1771,21 @@ def test_a_choice_hidden_before_the_window_opens_leaves_the_group_in_reach(
         assert window.stops() == ["B"]
     finally:
         window.close()
+
+
+def test_unchecking_a_chosen_option_restores_tab_stops(qapp) -> None:
+    window = _Options(chosen="B", grouped=True)
+    _show(window)
+    try:
+        assert window.stops() == ["B"]
+        group = window.options["B"].group()
+        assert group is not None
+        group.setExclusive(False)
+        window.options["B"].setChecked(False)
+        group.setExclusive(True)
+        assert all(
+            option.focusPolicy() & Qt.FocusPolicy.TabFocus for option in window.options.values()
+        )
+        assert window.stops() == ["A"]
+    finally:
+        window.close()
