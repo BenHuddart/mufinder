@@ -5,7 +5,8 @@ from __future__ import annotations
 from uuid import uuid4
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QLabel, QMessageBox
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractItemView, QDialog, QLabel, QMessageBox
 
 from mufinder.app.comparison_job_dialog import (
     ComparisonJobDialog,
@@ -15,7 +16,18 @@ from mufinder.app.comparison_job_dialog import (
 from tests.support.qt import assert_tab_leaves_table
 
 
-def _job(label: str) -> CompletedPristineJob:
+def _job(
+    label: str,
+    *,
+    fix_all_cell: bool | None = False,
+    lattice_a: float | None = 5.0,
+    lattice_b: float | None = 5.0,
+    lattice_c: float | None = 5.0,
+    host_lattice_lengths: tuple[float, float, float] | None = None,
+) -> CompletedPristineJob:
+    kwargs: dict[str, object] = {}
+    if host_lattice_lengths is not None:
+        kwargs["host_lattice_lengths"] = host_lattice_lengths
     return CompletedPristineJob(
         job_id=uuid4(),
         job_label=label,
@@ -23,10 +35,12 @@ def _job(label: str) -> CompletedPristineJob:
         supercell_label="Unit cell",
         status="completed",
         total_energy=-10.0,
-        lattice_a=5.0,
-        lattice_b=5.0,
-        lattice_c=5.0,
+        lattice_a=lattice_a,
+        lattice_b=lattice_b,
+        lattice_c=lattice_c,
         parameter_values={"cut_off_energy": 600},
+        fix_all_cell=fix_all_cell,
+        **kwargs,  # type: ignore[arg-type]
     )
 
 
@@ -101,5 +115,81 @@ def test_tab_leaves_the_jobs_table(qapp) -> None:
     dialog = ComparisonJobDialog(jobs=[_job("job-a"), _job("job-b")], default_label="Comparison 1")
     try:
         assert_tab_leaves_table(dialog._table)
+    finally:
+        dialog.close()
+
+
+def test_comparison_job_dialog_shows_cell_constraint_percent_changes_and_readonly_rows(
+    qapp,
+) -> None:
+    jobs = [
+        _job(
+            "free_relax",
+            fix_all_cell=False,
+            lattice_a=5.1,
+            lattice_b=5.0,
+            lattice_c=4.9,
+            host_lattice_lengths=(5.0, 5.0, 5.0),
+        ),
+        _job(
+            "fixed_relax",
+            fix_all_cell=True,
+            lattice_a=5.0,
+            lattice_b=5.0,
+            lattice_c=5.0,
+            host_lattice_lengths=(5.0, 5.0, 5.0),
+        ),
+    ]
+    dialog = ComparisonJobDialog(jobs=jobs, default_label="Comparison 1")
+    try:
+        table = dialog._table
+        headers = [table.horizontalHeaderItem(col).text() for col in range(table.columnCount())]
+        assert headers == [
+            "Include",
+            "Label",
+            "Supercell",
+            "Cell",
+            "Total Energy (eV)",
+            "a (Ang)",
+            "b (Ang)",
+            "c (Ang)",
+        ]
+        assert table.editTriggers() == QAbstractItemView.EditTrigger.NoEditTriggers
+        assert table.selectionBehavior() == QAbstractItemView.SelectionBehavior.SelectRows
+        assert table.item(0, 3).text() == "Free"
+        assert table.item(1, 3).text() == "Fixed"
+        assert table.item(0, 5).text() == "5.1 (+2.00 %)"
+        assert table.item(0, 6).text() == "5 (+0.00 %)"
+        assert table.item(0, 7).text() == "4.9 (-2.00 %)"
+        assert table.item(1, 5).text() == "5 (+0.00 %)"
+    finally:
+        dialog.close()
+
+
+def test_comparison_job_dialog_toggles_include_via_spacebar_and_fills_spare_width(qapp) -> None:
+    jobs = [_job("job-a", fix_all_cell=False), _job("job-b", fix_all_cell=True)]
+    dialog = ComparisonJobDialog(jobs=jobs, default_label="Comparison 1")
+    dialog.show()
+    qapp.processEvents()
+    try:
+        table = dialog._table
+        # Pressing Spacebar while the current cell is a non-checkable text column
+        # still toggles the row's Include checkbox.
+        table.setCurrentCell(0, 1)
+        table.setFocus()
+        qapp.processEvents()
+        QTest.keyClick(table, Qt.Key.Key_Space)
+        assert table.item(0, 0).checkState() == Qt.CheckState.Unchecked
+        assert dialog.selected_job_ids() == [jobs[1].job_id]
+
+        # Pressing Spacebar on column 0 toggles it back on without double-toggling.
+        table.setCurrentCell(0, 0)
+        QTest.keyClick(table, Qt.Key.Key_Space)
+        assert table.item(0, 0).checkState() == Qt.CheckState.Checked
+        assert dialog.selected_job_ids() == [jobs[0].job_id, jobs[1].job_id]
+
+        # Columns fill the dialog's viewport width with no blank right-hand gutter.
+        total_width = sum(table.columnWidth(col) for col in range(table.columnCount()))
+        assert total_width == table.viewport().width()
     finally:
         dialog.close()

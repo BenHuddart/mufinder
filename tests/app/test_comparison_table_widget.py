@@ -654,3 +654,37 @@ def test_tab_leaves_the_comparison_grid(qapp) -> None:
         assert_tab_leaves_table(widget._grid)
     finally:
         widget.close()
+
+
+def test_delete_button_labels_ellipsis_and_emits_without_confirming(qapp, monkeypatch) -> None:
+    from mufinder.app import workflow_table_utils
+
+    table = _table()
+    widget = ComparisonTableWidget(table)
+    prompted: list[object] = []
+    monkeypatch.setattr(
+        workflow_table_utils, "confirm_destructive", lambda *a, **k: prompted.append((a, k)) or True
+    )
+    emitted: list[object] = []
+    widget.delete_requested.connect(emitted.append)
+
+    assert widget._delete_button.text() == "Delete…"
+    widget._delete_button.click()
+
+    assert prompted == []
+    assert emitted == [table.id]
+    widget.close()
+
+
+def test_page_set_tables_preserves_current_table_when_another_is_removed(qapp) -> None:
+    first = ComparisonTable(label="First")
+    second = ComparisonTable(label="Second")
+    third = ComparisonTable(label="Third")
+    page = ComparisonTablesPage()
+    page.set_tables([first, second, third])
+    page.show_table(third.id)
+    assert page.currentWidget() is page.table_widget(third.id)
+
+    page.set_tables([second, third])
+
+    assert page.currentWidget() is page.table_widget(third.id)

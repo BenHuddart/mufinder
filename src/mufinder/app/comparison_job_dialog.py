@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -18,8 +19,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from mufinder.app.workflow_table_utils import create_workflow_table
+from mufinder.app.workflow_table_utils import create_workflow_table, distribute_spare_column_width
+from mufinder.science.structure_metrics import format_with_change
 from mufinder.services.source_candidates import CompletedPristineJob
+
+#: Significant figures of a lattice cell, matching ``PristineRelaxationWidget``.
+_LATTICE_DIGITS = 5
 
 
 class ComparisonJobDialog(QDialog):
@@ -31,11 +36,19 @@ class ComparisonJobDialog(QDialog):
     _CHECK_COLUMN = 0
     _LABEL_COLUMN = 1
     _SUPERCELL_COLUMN = 2
-    _STATUS_COLUMN = 3
+    _CELL_COLUMN = 3
     _ENERGY_COLUMN = 4
     _A_COLUMN = 5
     _B_COLUMN = 6
     _C_COLUMN = 7
+    _FLEX_COLUMNS = (
+        _LABEL_COLUMN,
+        _SUPERCELL_COLUMN,
+        _ENERGY_COLUMN,
+        _A_COLUMN,
+        _B_COLUMN,
+        _C_COLUMN,
+    )
 
     def __init__(
         self,
@@ -50,31 +63,52 @@ class ComparisonJobDialog(QDialog):
 
         self._jobs = list(jobs)
         self._label_input = QLineEdit(default_label)
-        # Preserves the original Qt defaults this table relied on: default
-        # (non-row) selection behavior and standard edit triggers (only the
-        # checkbox column is actually interacted with, but other cells were
-        # always incidentally editable). Columns are sized by
-        # resizeColumnsToContents() in _populate_rows.
         self._table = create_workflow_table(
             (
                 "Include",
                 "Label",
                 "Supercell",
-                "Status",
+                "Cell",
                 "Total Energy (eV)",
                 "a (Ang)",
                 "b (Ang)",
                 "c (Ang)",
             ),
-            selection_behavior=QAbstractItemView.SelectionBehavior.SelectItems,
-            editable=True,
-            default_resize_mode=QHeaderView.ResizeMode.Interactive,
+            selection_behavior=QAbstractItemView.SelectionBehavior.SelectRows,
+            editable=False,
+            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
             stretch_last_section=False,
             accessible_name="Comparison Jobs",
         )
+        self._table.installEventFilter(self)
 
         self._build_layout()
         self._populate_rows()
+        distribute_spare_column_width(self._table, self._FLEX_COLUMNS)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
+        if (
+            watched is self._table
+            and event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and event.key() == Qt.Key.Key_Space
+            and self._table.currentColumn() != self._CHECK_COLUMN
+        ):
+            row = self._table.currentRow()
+            item = self._table.item(row, self._CHECK_COLUMN) if row >= 0 else None
+            if (
+                item is not None
+                and item.flags() & Qt.ItemFlag.ItemIsEnabled
+                and item.flags() & Qt.ItemFlag.ItemIsUserCheckable
+            ):
+                next_state = (
+                    Qt.CheckState.Unchecked
+                    if item.checkState() == Qt.CheckState.Checked
+                    else Qt.CheckState.Checked
+                )
+                item.setCheckState(next_state)
+                return True
+        return super().eventFilter(watched, event)
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
@@ -119,7 +153,11 @@ class ComparisonJobDialog(QDialog):
 
             self._table.setItem(row, self._LABEL_COLUMN, QTableWidgetItem(job.job_label))
             self._table.setItem(row, self._SUPERCELL_COLUMN, QTableWidgetItem(job.supercell_label))
-            self._table.setItem(row, self._STATUS_COLUMN, QTableWidgetItem(job.status))
+            self._table.setItem(
+                row,
+                self._CELL_COLUMN,
+                QTableWidgetItem("Fixed" if job.fix_all_cell is True else "Free"),
+            )
             self._table.setItem(
                 row,
                 self._ENERGY_COLUMN,
@@ -127,23 +165,23 @@ class ComparisonJobDialog(QDialog):
                     "" if job.total_energy is None else f"{float(job.total_energy):.8g}"
                 ),
             )
-            self._table.setItem(
-                row,
-                self._A_COLUMN,
-                QTableWidgetItem("" if job.lattice_a is None else f"{float(job.lattice_a):.8g}"),
+            references = (
+                job.host_lattice_lengths
+                if job.host_lattice_lengths is not None
+                else (None, None, None)
             )
-            self._table.setItem(
-                row,
-                self._B_COLUMN,
-                QTableWidgetItem("" if job.lattice_b is None else f"{float(job.lattice_b):.8g}"),
-            )
-            self._table.setItem(
-                row,
-                self._C_COLUMN,
-                QTableWidgetItem("" if job.lattice_c is None else f"{float(job.lattice_c):.8g}"),
-            )
-
-        self._table.resizeColumnsToContents()
+            for column, value, reference in zip(
+                (self._A_COLUMN, self._B_COLUMN, self._C_COLUMN),
+                (job.lattice_a, job.lattice_b, job.lattice_c),
+                references,
+                strict=True,
+            ):
+                text = (
+                    ""
+                    if value is None
+                    else format_with_change(float(value), reference, digits=_LATTICE_DIGITS)
+                )
+                self._table.setItem(row, column, QTableWidgetItem(text))
 
     def _accept_if_valid(self) -> None:
         if not self.selected_job_ids():

@@ -195,6 +195,7 @@ class CompletedPristineJob:
     lattice_c: float | None
     parameter_values: dict[str, object]
     fix_all_cell: bool | None = None
+    host_lattice_lengths: tuple[float, float, float] | None = None
 
 
 class PristineRelaxationRowLike(Protocol):
@@ -1647,6 +1648,7 @@ def completed_pristine_relaxation_jobs(
                 lattice_c=state.lattice_c,
                 parameter_values=parameter_values_by_label.get(row_label, {}),
                 fix_all_cell=fix_all_cell_by_row.get(row_label),
+                host_lattice_lengths=getattr(state, "host_lattice_lengths", None),
             )
         )
     return completed

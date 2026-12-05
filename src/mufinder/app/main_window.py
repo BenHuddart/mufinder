@@ -570,15 +570,11 @@ class MainWindow(QMainWindow):
             self._build_comparison_tables_deps(),
             self._comparison_tables_view,
         )
-        self._comparison_tables_view.delete_requested.connect(
-            self._comparison_tables_controller.delete_table
-        )
-        self._comparison_tables_view.title_changed.connect(
-            self._comparison_tables_controller.rename_table
-        )
-        self._pristine_relaxation_view.generate_comparison_requested.connect(
-            self._comparison_tables_controller.generate_table
-        )
+        tables = self._comparison_tables_controller
+        self._comparison_tables_view.delete_requested.connect(tables.delete_table)
+        self._comparison_tables_view.title_changed.connect(tables.rename_table)
+        self._project_navigator.delete_comparison_table_requested.connect(tables.delete_table)
+        self._pristine_relaxation_view.generate_comparison_requested.connect(tables.generate_table)
         self._pristine_relaxation_view.set_row_remover(self._pristine_relaxation_controller)
         self._connect_workflow_row_actions(
             self._pristine_relaxation_view, self._pristine_relaxation_controller
@@ -2252,6 +2248,7 @@ class MainWindow(QMainWindow):
         """Build the comparison-table controller's deps; see the dataclass."""
 
         return ComparisonTablesDeps(
+            dialog_parent=lambda: self,
             completed_jobs=lambda: self._pristine_relaxation_controller.completed_jobs(),
             choose_jobs=lambda jobs, default_label: run_comparison_job_dialog(
                 jobs, default_label, parent=self

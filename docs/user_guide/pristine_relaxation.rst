@@ -203,11 +203,12 @@ The comparison table
 --------------------
 
 A comparison table checks how well one or more relaxed structures reproduce the
-project's active host structure. It reads the lattice parameters, the
-displacements of the matched atoms and the space groups, and it works across
-supercells: the atoms of a supercell relaxation are compared with the host tiled
-to the same cell, and its lattice parameters are read per host cell.
-:doc:`/user_guide/comparison_table` gives the method.
+unrelaxed host structure (if a relaxed pristine structure has been promoted to
+the active host, the table compares against its unrelaxed parent host). It reads
+the lattice parameters, the displacements of the matched atoms and the space
+groups, and it works across supercells: the atoms of a supercell relaxation are
+compared with the host tiled to the same cell, and its lattice parameters are
+read per host cell. :doc:`/user_guide/comparison_table` gives the method.
 
 Generating a table
 ~~~~~~~~~~~~~~~~~~
@@ -219,9 +220,11 @@ button.
 1. **Start the comparison.** Click ``Generate comparison table…``.
 2. **Choose the relaxations.** The ``Generate comparison table`` dialog lists
    the completed pristine-relaxation jobs with ``Include`` ticked for each; clear
-   any you want to leave out. Each row shows the job's ``Label``, ``Supercell``,
-   ``Status``, ``Total Energy (eV)``, and relaxed ``a (Ang)``, ``b (Ang)`` and
-   ``c (Ang)`` lengths. Leaving nothing ticked is refused.
+   any you want to leave out (by clicking the checkbox or pressing Space on a
+   selected row). Each row is read-only and shows the job's ``Label``,
+   ``Supercell``, ``Cell`` (``Free`` or ``Fixed``), ``Total Energy (eV)``, and
+   relaxed ``a (Ang)``, ``b (Ang)`` and ``c (Ang)`` lengths with their signed
+   percent changes against the source host. Leaving nothing ticked is refused.
 3. **Name the table.** Edit the ``Comparison table label`` if needed (it
    defaults to ``Comparison <N>``) and click ``OK``.
 
@@ -231,11 +234,15 @@ button.
 
       ``Generate comparison table`` with the CoF₂ pristine relaxation ticked.
 4. **Read the table.** MuFinder opens the new table, listed under ``Pristine
-   Relaxation`` in the project navigator. It is saved with the project.
+   Relaxation`` in the project navigator, and saves it immediately with the
+   project.
 5. **Rename or delete it.** The title at the top of an existing table stays
    editable: editing it updates the table's label in the navigator and is
-   saved with the project. The ``Delete`` button at the top right deletes the
-   table after a confirmation prompt, with ``Cancel`` as the default.
+   saved with the project. Click ``Delete…`` at the top right of the table, or
+   right-click the table's row in the project navigator and choose ``Delete
+   comparison table…``, to delete the table after a confirmation prompt naming
+   the table (with ``Cancel`` as the default); deletion is saved immediately with
+   the project.
 6. **Export it (optional).** Click ``Export CSV…`` to save the displayed values
    for external analysis or record-keeping.
 
@@ -273,10 +280,13 @@ problems found while comparing, such as a failed supercell detection or a partia
 atom matching, and notes each supercell column, for example ``DFT (CoF2 2x2x2): 2
 × 2 × 2 supercell; its lattice parameters are shown per host cell.``
 
-The collapsible ``DFT parameter differences`` section lists only those CASTEP
-input parameters that differ across the table's DFT columns. A selected job
-whose relaxed structure has been removed from the project gets no column and
-is left out of this comparison.
+The collapsible ``DFT parameter differences`` section compares each column's
+rendered ``.cell`` (excluding geometry blocks) and ``.param`` inputs—falling
+back to the row's stored configuration and cell constraint when disk files are
+absent—and lists only the parameters that differ across the table's DFT columns,
+labelled with their readable names and units (showing ``–`` where a job leaves a
+parameter unset). A selected job whose relaxed structure has been removed from
+the project gets no column and is left out of this comparison.
 
 Read a table in this order:
 
@@ -302,7 +312,8 @@ of a table can show different numbers for the same job, because they answer
 different questions:
 
 - **The reference.** A row compares against the structure it relaxed from, and a
-  table against the host that is active when you generate it.
+  table against the unrelaxed host structure (walking back from a promoted
+  relaxed host to its unrelaxed parent).
 - **The cell.** A supercell row shows the lengths of the whole supercell, and a
   table shows them per host cell.
 

@@ -9,12 +9,14 @@ from uuid import uuid4
 import pytest
 
 from mufinder.castep_io.types import BlockSection, ValueWithUnit
-from mufinder.domain.models import ComparisonTable, Structure
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.models import ComparisonTable, Job, Structure
 from mufinder.science.structure_comparison import DftComparisonInput
 from mufinder.science.structure_metrics import metric_definitions
 from mufinder.services.project_service import ProjectService
 from mufinder.services.source_candidates import CompletedPristineJob
 from mufinder.services.structure_comparison import (
+    UNSET_PARAMETER_TEXT,
     build_comparison_table,
     comparison_inputs,
     parameter_difference_rows,
@@ -30,9 +32,16 @@ def _cubic(label: str, a: float) -> Structure:
     )
 
 
-def _job(label: str, structure: Structure, **parameter_values: object) -> CompletedPristineJob:
+def _job(
+    label: str,
+    structure: Structure,
+    *,
+    job_id=None,
+    fix_all_cell: bool | None = None,
+    **parameter_values: object,
+) -> CompletedPristineJob:
     return CompletedPristineJob(
-        job_id=uuid4(),
+        job_id=job_id or uuid4(),
         job_label=label,
         structure_id=structure.id,
         supercell_label="Unit cell",
@@ -42,6 +51,7 @@ def _job(label: str, structure: Structure, **parameter_values: object) -> Comple
         lattice_b=None,
         lattice_c=None,
         parameter_values=dict(parameter_values),
+        fix_all_cell=fix_all_cell,
     )
 
 
@@ -120,7 +130,7 @@ def test_parameter_differences_cover_only_the_jobs_that_have_a_column() -> None:
 
     assert table.dft_labels == ["DFT (first)", "DFT (third)"]
     assert table.result_data["parameter_differences"] == [
-        {"name": "cut_off_energy", "values": ["600", "800"]}
+        {"name": "Cutoff Energy (eV)", "values": ["600", "800"]}
     ]
 
 
@@ -131,21 +141,134 @@ def test_parameter_differences_need_two_jobs_and_list_only_what_differs() -> Non
 
     assert parameter_difference_rows([same]) == []
     assert parameter_difference_rows([same, other]) == [
-        {"name": "cut_off_energy", "values": ["600", "800"]}
+        {"name": "Cutoff Energy (eV)", "values": ["600", "800"]}
+    ]
+
+
+def test_parameter_differences_fallback_includes_fix_all_cell_and_human_labels() -> None:
+    structure = _cubic("Relaxed", 5.1)
+    free = _job(
+        "free",
+        structure,
+        fix_all_cell=False,
+        kpoint_mp_grid=[4, 4, 6],
+        kpoint_mp_spacing=None,
+    )
+    fixed = _job(
+        "fixed",
+        structure,
+        fix_all_cell=True,
+        kpoint_mp_grid=None,
+        kpoint_mp_spacing=ValueWithUnit(0.05, "1/ang"),
+    )
+
+    assert parameter_difference_rows([free, fixed]) == [
+        {"name": "Fix All Cell", "values": ["False", "True"]},
+        {"name": "K-Point MP Grid", "values": ["4×4×6", UNSET_PARAMETER_TEXT]},
+        {"name": "K-Point MP Spacing (Å⁻¹)", "values": [UNSET_PARAMETER_TEXT, "0.05"]},
+    ]
+
+
+def test_parameter_differences_read_rendered_cell_and_param_files_from_disk(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "disk_diffs.mufinder", "DiskDiffs")
+    relaxed_a = _cubic("Relaxed A", 5.1)
+    relaxed_b = _cubic("Relaxed B", 5.2)
+    service.add_structure(document, relaxed_a)
+    service.add_structure(document, relaxed_b)
+
+    job_a = Job(
+        label="pristine_relax_a",
+        calc_type="castep_pristine_relaxation",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        status=JobStatus.COMPLETED,
+    )
+    job_b = Job(
+        label="pristine_relax_b",
+        calc_type="castep_pristine_relaxation",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        status=JobStatus.COMPLETED,
+    )
+    document.jobs[job_a.id] = job_a
+    document.jobs[job_b.id] = job_b
+
+    dir_a = tmp_path / "jobs" / "a"
+    dir_b = tmp_path / "jobs" / "b"
+    dir_a.mkdir(parents=True)
+    dir_b.mkdir(parents=True)
+
+    # Geometry blocks differ (unit cell vs supercell) and must be excluded;
+    # identical formatted values (600 eV vs 600.0 eV) must not appear as diffs.
+    (dir_a / "seed_a.cell").write_text(
+        "%BLOCK LATTICE_CART\nang\n5.0 0 0\n0 5.0 0\n0 0 5.0\n%ENDBLOCK LATTICE_CART\n"
+        "%BLOCK POSITIONS_FRAC\nSi 0 0 0\n%ENDBLOCK POSITIONS_FRAC\n"
+        "FIX_ALL_CELL : FALSE\n"
+        "KPOINT_MP_GRID : 4 4 6\n"
+        "SYMMETRY_GENERATE\n",
+        encoding="utf-8",
+    )
+    (dir_a / "seed_a.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\n"
+        "XC_FUNCTIONAL : PBE\n"
+        "CUT_OFF_ENERGY : 600 eV\n"
+        "ELEC_ENERGY_TOL : 1e-6 eV\n",
+        encoding="utf-8",
+    )
+
+    (dir_b / "seed_b.cell").write_text(
+        "%BLOCK LATTICE_CART\nang\n10.0 0 0\n0 10.0 0\n0 0 10.0\n%ENDBLOCK LATTICE_CART\n"
+        "%BLOCK POSITIONS_FRAC\nSi 0 0 0\nSi 0.5 0 0\n%ENDBLOCK POSITIONS_FRAC\n"
+        "FIX_ALL_CELL : TRUE\n"
+        "KPOINT_MP_GRID : 2 2 3\n",
+        encoding="utf-8",
+    )
+    # Includes a Continue-relaxation edit (GEOM_FORCE_TOL) and different cutoff/basis.
+    (dir_b / "seed_b.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\n"
+        "XC_FUNCTIONAL : PBE\n"
+        "BASIS_PRECISION : FINE\n"
+        "ELEC_ENERGY_TOL : 1.0e-06 eV\n"
+        "GEOM_FORCE_TOL : 0.01 eV/ang\n",
+        encoding="utf-8",
+    )
+
+    directories = {job_a.id: dir_a, job_b.id: dir_b}
+    seeds = {job_a.id: "seed_a", job_b.id: "seed_b"}
+    completed = [
+        _job("unit_free", relaxed_a, job_id=job_a.id, fix_all_cell=False),
+        _job("super_fixed", relaxed_b, job_id=job_b.id, fix_all_cell=True),
+    ]
+
+    rows = parameter_difference_rows(
+        completed,
+        document=document,
+        job_output_directory=lambda record: directories.get(record.id),
+        job_seed_name=lambda record: seeds[record.id],
+    )
+
+    assert rows == [
+        {"name": "Basis Precision", "values": [UNSET_PARAMETER_TEXT, "FINE"]},
+        {"name": "Cutoff Energy (eV)", "values": ["600", UNSET_PARAMETER_TEXT]},
+        {"name": "Fix All Cell", "values": ["False", "True"]},
+        {"name": "Generate Symmetry", "values": ["True", UNSET_PARAMETER_TEXT]},
+        {"name": "Geometry Force Tolerance (eV/Å)", "values": [UNSET_PARAMETER_TEXT, "0.01"]},
+        {"name": "K-Point MP Grid", "values": ["4×4×6", "2×2×3"]},
     ]
 
 
 @pytest.mark.parametrize(
     ("value", "display"),
     [
-        (ValueWithUnit(600.0, "eV"), "600.0 eV"),
+        (ValueWithUnit(600.0, "eV"), "600 eV"),
         (
             BlockSection(name="EXTERNAL_PRESSURE", rows=("0 0 0", "0 0", "0")),
             "%BLOCK EXTERNAL_PRESSURE (3 rows)",
         ),
         ([1, 2, 3], "1, 2, 3"),
         ({"x": 1, "y": 2}, "x=1, y=2"),
-        (None, ""),
+        (None, UNSET_PARAMETER_TEXT),
         (True, "True"),
     ],
 )
@@ -155,7 +278,7 @@ def test_parameter_differences_format_each_kind_of_value(value: object, display:
         [_job("a", structure, keyword=value), _job("b", structure, keyword="other")]
     )
 
-    assert rows == [{"name": "keyword", "values": [display, "other"]}]
+    assert rows == [{"name": "KEYWORD", "values": [display, "other"]}]
 
 
 def test_a_new_table_reloads_without_definitions(tmp_path: Path) -> None:
