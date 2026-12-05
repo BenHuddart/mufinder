@@ -17,8 +17,9 @@ through ``_NavigatorModel`` and paints them with ``_NavigatorDelegate``.
 The panel emits the route the user picks (``route_selected``, or
 ``home_requested`` for the ``Project Home`` row); the main window keeps the
 route-to-page map and tells the panel which row to show as current, which
-emits nothing. Workspace rows have a context menu that asks for their deletion
-(``delete_analysis_requested``, ``delete_magnetic_workspace_requested``).
+emits nothing. Workspace and comparison-table rows have a context menu that asks
+for their deletion (``delete_analysis_requested``,
+``delete_magnetic_workspace_requested``, ``delete_comparison_table_requested``).
 """
 
 from __future__ import annotations
@@ -63,6 +64,7 @@ from mufinder.app.theme import (
 )
 from mufinder.domain.routes import (
     comparison_route,
+    comparison_table_id_from_route,
     magnetic_field_workspace_id_from_route,
     magnetic_field_workspace_route,
     relaxation_analysis_workspace_id_from_route,
@@ -498,6 +500,20 @@ class _NavigatorListView(QListView):
         }
     )
 
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        """Keep the current row and page when right-clicking another row for its menu."""
+
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def selectionCommand(self, index, event=None):  # noqa: N802 - Qt API naming.
         """Select the row that becomes current, whatever the modifier keys.
 
@@ -542,6 +558,7 @@ class ProjectNavigator(QFrame):
     home_requested = Signal()
     delete_analysis_requested = Signal(str)
     delete_magnetic_workspace_requested = Signal(str)
+    delete_comparison_table_requested = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -731,9 +748,9 @@ class ProjectNavigator(QFrame):
     def context_menu(self, route: str) -> QMenu | None:
         """Build the right-click menu for ``route``'s row, if it has one.
 
-        Only user-created workspace rows (structural-relaxation analyses and
-        saved magnetic field workspaces) can be deleted from the navigator;
-        stages, comparison tables and the shell rows have no menu.
+        User-created workspace rows (structural-relaxation analyses, saved
+        magnetic field workspaces and comparison tables) can be deleted from the
+        navigator; stages and the shell rows have no menu.
         """
 
         if not self._has_document or not self.has_route(route):
@@ -749,6 +766,13 @@ class ProjectNavigator(QFrame):
             action.triggered.connect(
                 lambda _checked=False, wid=magnetic_id: (
                     self.delete_magnetic_workspace_requested.emit(wid)
+                )
+            )
+        elif (table_id := comparison_table_id_from_route(route)) is not None:
+            action = menu.addAction("Delete comparison table…")
+            action.triggered.connect(
+                lambda _checked=False, tid=table_id: self.delete_comparison_table_requested.emit(
+                    tid
                 )
             )
         else:

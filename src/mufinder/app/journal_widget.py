@@ -363,6 +363,12 @@ class JournalWidget(QWidget):
         if not self.isHidden():
             self._refresh()
 
+    def _refresh_open_buttons(self) -> None:
+        """Show or hide each card's ``Open in`` button against the current routes."""
+
+        for card in self._cards():
+            card.refresh_open_button()
+
     def setVisible(self, visible: bool) -> None:  # noqa: N802 - Qt API naming.
         # QStackedWidget shows its current page through setVisible, also while
         # the window itself is not shown yet, so the stale build runs here
@@ -370,10 +376,9 @@ class JournalWidget(QWidget):
         super().setVisible(visible)
         if visible and self._stale:
             self._refresh()
-        if visible:
+        elif visible:
             # A table deleted while another page showed takes its link with it.
-            for card in self._cards():
-                card.refresh_open_button()
+            self._refresh_open_buttons()
 
     def _refresh(self) -> None:
         self._stale = False
@@ -389,12 +394,15 @@ class JournalWidget(QWidget):
         if same_stream and count == self._built_count:
             if self._journal.project_name != self._project_name:
                 self._journal = replace(self._journal, project_name=self._project_name)
+            self._refresh_open_buttons()
             return
         journal = build_journal(self._project_name, records)
         updated = same_stream and self._update_cards(journal)
         self._journal = journal
         if not updated:
             self._rebuild_view()
+        else:
+            self._refresh_open_buttons()
         self._mark_built(records)
 
     def _mark_built(self, records: Sequence[ProvenanceRecord]) -> None:

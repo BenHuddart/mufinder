@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app import workflow_table_utils
 from mufinder.app.export_dialogs import (
     CSV_FORMAT,
     ask_save_path,
@@ -31,7 +30,7 @@ from mufinder.app.export_dialogs import (
 )
 from mufinder.app.comparison_export import export_comparison_csv, table_metric_definitions
 from mufinder.app.theme import BEST_AGREEMENT_COLOUR, adjust_font_size
-from mufinder.app.workflow_table_utils import create_workflow_table
+from mufinder.app.workflow_table_utils import NO_VALUE_TEXT, create_workflow_table
 from mufinder.branding import DOCUMENTATION_URL
 from mufinder.domain.models import ComparisonTable
 from mufinder.science.structure_metrics import MetricDefinition
@@ -152,7 +151,7 @@ class ComparisonTableWidget(QWidget):
         self._about_link.setToolTip("Open the user guide's description of the comparison metrics.")
 
         self._export_button = QPushButton("Export CSV…")
-        self._delete_button = QPushButton("Delete")
+        self._delete_button = QPushButton("Delete…")
 
         self._build_layout()
         self._connect_signals()
@@ -189,7 +188,7 @@ class ComparisonTableWidget(QWidget):
     def _connect_signals(self) -> None:
         self._title_edit.editingFinished.connect(self._on_title_edit_finished)
         self._export_button.clicked.connect(self._export_csv)
-        self._delete_button.clicked.connect(self._confirm_delete)
+        self._delete_button.clicked.connect(self._request_delete)
 
     def _on_title_edit_finished(self) -> None:
         normalized = self._title_edit.text().strip() or "Comparison Table"
@@ -243,7 +242,7 @@ class ComparisonTableWidget(QWidget):
                 unit = str(parameter_row.get("unit", ""))
                 label = name if not unit else f"{name} ({unit})"
                 self._grid.setItem(row, 0, QTableWidgetItem(label))
-                self._grid.setItem(row, 1, QTableWidgetItem("-"))
+                self._grid.setItem(row, 1, QTableWidgetItem(NO_VALUE_TEXT))
 
                 values = parameter_row.get("values", [])
                 output_column = 2
@@ -367,14 +366,7 @@ class ComparisonTableWidget(QWidget):
 
         report_export_saved(self, path)
 
-    def _confirm_delete(self) -> None:
-        if not workflow_table_utils.confirm_destructive(
-            self,
-            "Delete comparison table",
-            "Delete this comparison table?",
-            accept_label="Delete table",
-        ):
-            return
+    def _request_delete(self) -> None:
         self.delete_requested.emit(self._table.id)
 
 
@@ -391,6 +383,12 @@ class ComparisonTablesPage(QStackedWidget):
     def set_tables(self, tables: Iterable[ComparisonTable]) -> None:
         """Replace the page's widgets with one for each of ``tables``."""
 
+        current_widget = self.currentWidget()
+        current_id = (
+            current_widget.comparison_table_id
+            if isinstance(current_widget, ComparisonTableWidget)
+            else None
+        )
         for widget in self._table_widgets.values():
             self.removeWidget(widget)
             widget.deleteLater()
@@ -401,6 +399,8 @@ class ComparisonTablesPage(QStackedWidget):
             widget.title_changed.connect(self.title_changed)
             self.addWidget(widget)
             self._table_widgets[table.id] = widget
+        if current_id is not None:
+            self.show_table(current_id)
 
     def table_widget(self, table_id: UUID) -> ComparisonTableWidget | None:
         return self._table_widgets.get(table_id)

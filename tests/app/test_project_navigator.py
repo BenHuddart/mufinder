@@ -372,23 +372,60 @@ def test_workspace_rows_offer_their_deletion_and_other_rows_have_no_menu(
 ) -> None:
     table = _with_workspaces(document)
     navigator.refresh(document, summarize_project(document))
-    deleted: list[tuple[str, str]] = []
+    deleted: list[tuple[str, object]] = []
     navigator.delete_analysis_requested.connect(lambda wid: deleted.append(("analysis", wid)))
     navigator.delete_magnetic_workspace_requested.connect(
         lambda wid: deleted.append(("magnetic", wid))
     )
+    navigator.delete_comparison_table_requested.connect(
+        lambda tid: deleted.append(("comparison", tid))
+    )
 
     analysis_menu = navigator.context_menu(relaxation_analysis_workspace_route("ana1"))
     magnetic_menu = navigator.context_menu(magnetic_field_workspace_route("mag1"))
+    comparison_menu = navigator.context_menu(comparison_route(table.id))
     assert [action.text() for action in analysis_menu.actions()] == ["Delete analysis…"]
     assert [action.text() for action in magnetic_menu.actions()] == ["Delete workspace…"]
+    assert [action.text() for action in comparison_menu.actions()] == ["Delete comparison table…"]
     analysis_menu.actions()[0].trigger()
     magnetic_menu.actions()[0].trigger()
+    comparison_menu.actions()[0].trigger()
 
-    assert deleted == [("analysis", "ana1"), ("magnetic", "mag1")]
-    for route in ("uep", "muon_sites", PROJECT_HOME_ROUTE, comparison_route(table.id)):
+    assert deleted == [("analysis", "ana1"), ("magnetic", "mag1"), ("comparison", table.id)]
+    for route in ("uep", "muon_sites", PROJECT_HOME_ROUTE):
         assert navigator.context_menu(route) is None, route
     assert navigator.context_menu(magnetic_field_workspace_route("gone")) is None
+
+
+def test_right_clicking_another_row_keeps_the_current_route_and_selection(
+    navigator: ProjectNavigator, document: ProjectDocument
+) -> None:
+    table = _with_workspaces(document)
+    navigator.refresh(document, summarize_project(document))
+    _shown(navigator)
+    navigator.set_current_route("uep")
+    announced = _announcements(navigator)
+
+    target_index = navigator.index_of(comparison_route(table.id))
+    navigator.view.scrollTo(target_index)
+    target_point = navigator.view.visualRect(target_index).center()
+    QTest.mousePress(
+        navigator.view.viewport(),
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+        target_point,
+    )
+    QTest.mouseRelease(
+        navigator.view.viewport(),
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+        target_point,
+    )
+
+    assert navigator.current_route() == "uep"
+    assert navigator.active_route() == "uep"
+    assert announced == []
+    assert navigator.view.indexAt(target_point) == target_index
 
 
 def test_a_renamed_workspace_relabels_its_row_and_leaves_the_current_row(

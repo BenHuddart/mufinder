@@ -14,10 +14,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
 
-from mufinder.services.source_candidates import CompletedPristineJob
+from PySide6.QtWidgets import QWidget
+
 from mufinder.domain.routes import comparison_route, comparison_table_id_from_route
+from mufinder.services.project_document import pristine_host_structure
+from mufinder.services.source_candidates import CompletedPristineJob
 from mufinder.services.structure_comparison import build_comparison_table, comparison_inputs
 
+from mufinder.app import workflow_table_utils
+from mufinder.app.action_errors import run_guarded_action
 from mufinder.app.comparison_table_widget import ComparisonTablesPage
 from mufinder.app.workflow_controllers.base import WorkflowControllerContext
 
@@ -28,17 +33,18 @@ _PARENT_ROUTE = "pristine_relaxation"
 class ComparisonTablesDeps:
     """What the controller needs from the window and the Pristine Relaxation page.
 
-    ``completed_jobs`` lists the relaxations a table can compare.
-    ``choose_jobs`` opens the job dialog with these jobs and a default label and
-    returns the chosen job ids and label, or ``None`` when it is cancelled.
-    ``show_warning`` shows a message box. ``refresh_navigator``,
-    ``refresh_journal_view``, ``set_navigator_label``, ``active_route`` and
-    ``open_route`` keep the navigator and journal in step. ``set_navigator_label``
-    relabels one route's row in place, leaving the current row and the page
-    alone. ``shutting_down`` is true while the window closes, when a title edit
-    losing focus must not save the project.
+    ``dialog_parent`` parents confirmation prompts. ``completed_jobs`` lists the
+    relaxations a table can compare. ``choose_jobs`` opens the job dialog with
+    these jobs and a default label and returns the chosen job ids and label, or
+    ``None`` when it is cancelled. ``show_warning`` shows a message box.
+    ``refresh_navigator``, ``refresh_journal_view``, ``set_navigator_label``,
+    ``active_route`` and ``open_route`` keep the navigator and journal in step.
+    ``set_navigator_label`` relabels one route's row in place, leaving the
+    current row and the page alone. ``shutting_down`` is true while the window
+    closes, when a title edit losing focus must not save the project.
     """
 
+    dialog_parent: Callable[[], QWidget]
     completed_jobs: Callable[[], list[CompletedPristineJob]]
     choose_jobs: Callable[[list[CompletedPristineJob], str], tuple[list[UUID], str] | None]
     show_warning: Callable[[str, str], None]
@@ -78,7 +84,7 @@ class ComparisonTablesController:
             return
 
         service = self._context.project_service
-        host = service.active_host_structure(document)
+        host = pristine_host_structure(document)
         if host is None:
             self._deps.show_warning(
                 "No host structure",
@@ -112,7 +118,15 @@ class ComparisonTablesController:
             return
 
         try:
-            table = build_comparison_table(label=label, host=host, inputs=inputs, jobs=jobs)
+            table = build_comparison_table(
+                label=label,
+                host=host,
+                inputs=inputs,
+                jobs=jobs,
+                document=document,
+                job_output_directory=self._context.job_output_directory,
+                job_seed_name=self._context.job_seed_name,
+            )
         except ValueError as exc:
             self._deps.show_warning("Comparison failed", str(exc))
             return
@@ -124,7 +138,11 @@ class ComparisonTablesController:
         self._deps.refresh_navigator()
         self._deps.open_route(comparison_route(table.id))
         self._deps.refresh_journal_view()
-        self._context.status_message(f"Generated comparison table '{table.label}'")
+        saved = self._context.persist_ui_state(
+            failure_message="Comparison table was generated, but autosave failed"
+        )
+        if saved is not False:
+            self._context.status_message(f"Generated comparison table '{table.label}'")
 
     def rename_table(self, table_id: UUID, title: str) -> None:
         """Store a new title, relabel the navigator item and save the project.
@@ -150,25 +168,44 @@ class ComparisonTablesController:
         self._context.status_message(f"Renamed comparison table to '{table.label}'")
 
     def delete_table(self, table_id: UUID) -> None:
-        """Delete a table the user has already confirmed deleting.
+        """Confirm and delete one saved comparison table, persisting the project."""
 
-        The table's own Delete button is the only entry point, and the table
-        widget asks for the confirmation before it emits ``delete_requested``.
-        """
+        run_guarded_action(
+            "deleting comparison table",
+            self._delete_table_impl,
+            table_id,
+            parent=self._deps.dialog_parent,
+        )
 
+    def _delete_table_impl(self, table_id: UUID) -> None:
         document = self._context.document()
-        if document is None or table_id not in document.comparison_tables:
+        if document is None:
+            return
+        table = document.comparison_tables.get(table_id)
+        if table is None:
+            return
+        label = str(table.label).strip() or "Comparison Table"
+        if not workflow_table_utils.confirm_destructive(
+            self._deps.dialog_parent(),
+            "Delete comparison table",
+            f"Delete comparison table '{label}'?",
+            accept_label="Delete table",
+        ):
             return
 
+        was_open = comparison_table_id_from_route(self._deps.active_route()) == table_id
         self._context.project_service.remove_comparison_table(document, table_id)
+        if was_open:
+            self._deps.open_route(_PARENT_ROUTE)
         self.sync_view()
         self._deps.refresh_navigator()
+        self._deps.refresh_journal_view()
 
-        route = self._deps.active_route()
-        if route is None or comparison_table_id_from_route(route) is not None:
-            self._deps.open_route(_PARENT_ROUTE)
-
-        self._context.status_message("Deleted comparison table")
+        saved = self._context.persist_ui_state(
+            failure_message="Comparison table was deleted, but autosave failed"
+        )
+        if saved is not False:
+            self._context.status_message("Deleted comparison table")
 
 
 __all__ = [

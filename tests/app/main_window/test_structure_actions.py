@@ -165,6 +165,9 @@ def test_generate_comparison_uses_selected_job_labels_for_dft_columns(
     tables = list(window._document.comparison_tables.values())
     assert len(tables) == 1
     assert tables[0].dft_labels == ["DFT (pristine_relax_alpha)"]
+    # Creation persists immediately without an explicit manual save.
+    reloaded = service.load_project(window._document.project_root)
+    assert list(reloaded.comparison_tables) == [tables[0].id]
 
     window.close()
 

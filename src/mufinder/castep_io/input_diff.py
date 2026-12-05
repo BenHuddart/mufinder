@@ -112,31 +112,118 @@ def split_input_sections(text: str, file: InputFileKind) -> InputSections:
     return InputSections(scalars=scalars, blocks=blocks)
 
 
-def _comparable_scalar(file: InputFileKind, name: str, value: str) -> object:
-    spec = get_keyword_spec(file, name)
-    try:
-        parsed = parse_param_value(value, spec)
-    except ValueError:
-        return value.casefold()
-    # A value with no unit is in the keyword's default unit, and CASTEP reads
-    # unit names in any case.
-    if isinstance(parsed, ValueWithUnit):
-        return (parsed.value, parsed.unit.casefold())
-    if isinstance(parsed, (int, float)) and not isinstance(parsed, bool):
-        if spec is not None and spec.unit:
-            return (float(parsed), spec.unit.casefold())
-    return parsed
+#: Blocks whose non-numeric tokens carry case-sensitive filesystem paths.
+CASE_SENSITIVE_BLOCKS = frozenset({"species_pot"})
+
+#: Keywords where ``DEFAULT`` is a case-insensitive sentinel but other values are file paths.
+_CONTINUATION_KEYWORDS = frozenset({"continuation", "reuse"})
 
 
-def _comparable_token(token: str) -> object:
+def _comparable_parsed_value(
+    file: InputFileKind,
+    canonical: str,
+    value: object,
+    *,
+    unit: str | None,
+    value_type: str | None,
+) -> object:
+    if isinstance(value, ValueWithUnit):
+        return ("physical", float(value.value), value.unit.strip().casefold())
+    if isinstance(value, bool):
+        return ("bool", value)
+    if isinstance(value, (int, float)):
+        if unit:
+            return ("physical", float(value), unit.strip().casefold())
+        return ("number", float(value))
+    if isinstance(value, str):
+        stripped = value.strip()
+        if canonical in _CONTINUATION_KEYWORDS and stripped.upper() == "DEFAULT":
+            return ("str", "DEFAULT")
+        if value_type == "enum":
+            return ("str", stripped.upper())
+        # Preserve exact case for text/file-reference scalars (e.g. CONTINUATION paths).
+        return ("str", stripped)
+    if isinstance(value, (list, tuple)):
+        if value_type == "int_triplet":
+            try:
+                return ("triplet", tuple(int(entry) for entry in value))
+            except (TypeError, ValueError):
+                pass
+        return (
+            "seq",
+            tuple(
+                _comparable_parsed_value(file, canonical, entry, unit=None, value_type=None)
+                for entry in value
+            ),
+        )
+    if isinstance(value, dict):
+        return (
+            "dict",
+            tuple(
+                sorted(
+                    (
+                        str(k),
+                        _comparable_parsed_value(file, canonical, v, unit=None, value_type=None),
+                    )
+                    for k, v in value.items()
+                )
+            ),
+        )
+    return ("raw", str(value))
+
+
+def comparable_scalar_value(file: InputFileKind, name: str, value: object) -> object:
+    """Return a canonical comparison key for one CASTEP scalar value.
+
+    Numeric formatting (``500 eV`` vs ``500.0 eV``), default units, unit case,
+    booleans and CASTEP enum case are normalised; case-sensitive text values
+    such as ``CONTINUATION`` / ``REUSE`` file references keep their exact case
+    (except the ``DEFAULT`` sentinel).
+    """
+
+    canonical = canonical_keyword_name(file, name)
+    spec = get_keyword_spec(file, canonical)
+    unit = spec.unit if spec is not None else None
+    value_type = str(spec.value_type) if spec is not None else None
+    if isinstance(value, str):
+        try:
+            parsed = parse_param_value(value, spec)
+        except ValueError:
+            parsed = value.strip()
+        if parsed is None:
+            parsed = True if (spec is not None and spec.kind == "flag") else ""
+        return _comparable_parsed_value(file, canonical, parsed, unit=unit, value_type=value_type)
+    return _comparable_parsed_value(file, canonical, value, unit=unit, value_type=value_type)
+
+
+def _comparable_token(token: str, *, case_sensitive: bool = False) -> object:
     try:
         return float(token)
     except ValueError:
-        return token.casefold()
+        return token if case_sensitive else token.casefold()
 
 
-def _comparable_block(lines: tuple[str, ...]) -> tuple[tuple[object, ...], ...]:
-    return tuple(tuple(_comparable_token(token) for token in line.split()) for line in lines)
+def comparable_block_lines(name: str, lines: tuple[str, ...]) -> tuple[tuple[object, ...], ...]:
+    """Return a canonical comparison key for one CASTEP block's lines.
+
+    Numeric tokens compare by float value; non-numeric tokens preserve case in
+    :data:`CASE_SENSITIVE_BLOCKS` (such as ``SPECIES_POT`` pseudopotential
+    filenames) and fold case elsewhere.
+    """
+
+    case_sensitive = name.strip().lower() in CASE_SENSITIVE_BLOCKS
+    return tuple(
+        tuple(_comparable_token(token, case_sensitive=case_sensitive) for token in line.split())
+        for line in lines
+    )
+
+
+def _comparable_scalar(file: InputFileKind, name: str, value: str) -> object:
+    return comparable_scalar_value(file, name, value)
+
+
+def _comparable_block(name: str, lines: tuple[str, ...]) -> tuple[tuple[object, ...], ...]:
+    return comparable_block_lines(name, lines)
 
 
 def diff_input_text(
@@ -166,7 +253,7 @@ def diff_input_text(
             same = (
                 old_lines is not None
                 and new_lines is not None
-                and _comparable_block(old_lines) == _comparable_block(new_lines)
+                and _comparable_block(name, old_lines) == _comparable_block(name, new_lines)
             )
         else:
             old_value = old.scalars.get(name)
@@ -418,9 +505,12 @@ def overlay_job_inputs(
 
 
 __all__ = [
+    "CASE_SENSITIVE_BLOCKS",
     "InputKeywordChange",
     "InputSections",
     "JobInputTexts",
+    "comparable_block_lines",
+    "comparable_scalar_value",
     "diff_input_text",
     "diff_job_inputs",
     "overlay_job_inputs",

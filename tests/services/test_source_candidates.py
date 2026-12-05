@@ -1129,6 +1129,7 @@ class _State:
     lattice_a: float | None = None
     lattice_b: float | None = None
     lattice_c: float | None = None
+    host_lattice_lengths: tuple[float, float, float] | None = None
 
 
 def test_completed_pristine_relaxation_jobs_describe_completed_rows(
@@ -1143,7 +1144,13 @@ def test_completed_pristine_relaxation_jobs_describe_completed_rows(
         _Row("super", supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 1)), fix_all_cell=False),
     ]
     states = {
-        "unit": _State(JobStatus.COMPLETED.value, job_unit.id, total_energy=-3.0, lattice_a=5.1),
+        "unit": _State(
+            JobStatus.COMPLETED.value,
+            job_unit.id,
+            total_energy=-3.0,
+            lattice_a=5.1,
+            host_lattice_lengths=(5.0, 5.0, 5.0),
+        ),
         "super": _State(JobStatus.COMPLETED.value, job_super.id),
         "orphan": _State(JobStatus.COMPLETED.value, job_orphan.id),
         "queued": _State("queued", uuid4()),
@@ -1158,11 +1165,13 @@ def test_completed_pristine_relaxation_jobs_describe_completed_rows(
     assert orphan_job.fix_all_cell is None
     assert super_job.supercell_label == "2x2x1"
     assert super_job.fix_all_cell is False
+    assert super_job.host_lattice_lengths is None
     assert unit_job.supercell_label == "Unit cell"
     assert unit_job.fix_all_cell is True
     assert unit_job.parameter_values == {"cut_off_energy": 500}
     assert unit_job.total_energy == -3.0
     assert unit_job.lattice_a == 5.1
+    assert unit_job.host_lattice_lengths == (5.0, 5.0, 5.0)
     assert unit_job.structure_id == document.results[run_unit.result_id].derived_structure_ids[0]
 
 
