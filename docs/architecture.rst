@@ -322,7 +322,8 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.workflow_table_utils``
      - Workflow row tables (``create_workflow_table``,
        ``set_workflow_table_item``, ``fill_workflow_table`` for a table of
-       display text, ``set_header_tooltips``, ``table_natural_width`` for the
+       display text, ``reapply_status_column_colors`` for refreshing status-cell
+       foregrounds on theme changes, ``set_header_tooltips``, ``table_natural_width`` for the
        width that shows every column, ``fill_with_last_column`` for a last
        column that takes the viewport's spare width without dropping below its
        contents (``table_natural_width`` still counts it at its contents),
@@ -891,7 +892,16 @@ defined by two of these modules, and a pinned count may only fall.
        ``magnetic_structure_builder_stylesheet``) carry no colours that would
        go stale when the theme changes, and their coloured rules are sections
        of the application stylesheet. Painted widgets take their colours from
-       here (``texture_preview_colors`` for the magnetic texture preview). Every
+       here (``texture_preview_colors`` for the magnetic texture preview).
+       Long-lived item views and modeless dialogs that set explicit foreground
+       brushes (``status_brush``, ``muted_text_brush``,
+       ``current_palette().success`` / ``danger``) handle
+       ``is_theme_change_event`` in ``changeEvent`` to re-apply those brushes
+       across every table or tab without rebuilding rows or losing selection
+       and expansion state; ``RowTableWidget``, ``SourceTableWidget``,
+       ``SweepConvergenceWidget``, ``JobDashboard``,
+       ``RelaxationAnalysisWidget``, ``GeometryProgressDialog`` and
+       ``QuantumPhononAnalysisDialog`` follow this contract. Every
        plot but the UEP wizard's own, which the harness allow-lists, takes its
        series colours from ``plot_series_colours``: named roles
        for quantities and marker lines (energy, force, stress, threshold,

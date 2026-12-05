@@ -39,7 +39,16 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 import shiboken6
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QModelIndex,
+    QPersistentModelIndex,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -74,6 +83,7 @@ from mufinder.app.selection_snapshot import (
     select_and_reveal_table_rows,
 )
 from mufinder.app.theme import (
+    is_theme_change_event,
     make_empty_state_label,
     status_brush,
     style_hint_text,
@@ -111,6 +121,7 @@ from mufinder.app.workflow_table_utils import (
     create_workflow_table,
     distribute_spare_column_width,
     name_row_control,
+    reapply_status_column_colors,
     row_display_name,
     selected_table_rows,
     set_flex_column_base_width,
@@ -1174,6 +1185,21 @@ class RowTableWidget(QWidget):
         item = target.item(row, self._STATUS_COLUMN)
         if item is not None:
             item.setForeground(status_brush(status))
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Re-apply palette-derived status colours across every table on a theme change."""
+
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._reapply_row_status_colors()
+
+    def _reapply_row_status_colors(self) -> None:
+        """Colour every Status cell across all tables with the current palette."""
+
+        if not getattr(self, "_tables", None):
+            return
+        for table in self._all_tables():
+            reapply_status_column_colors(table, self._STATUS_COLUMN)
 
     def _locked_runtime(self, runtime: Any) -> Any | None:
         if (
@@ -2698,13 +2724,24 @@ class SourceTableWidget(QWidget):
         finally:
             table.blockSignals(previous)
 
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Re-apply palette-derived status colours on a theme change."""
+
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._reapply_source_status_colors()
+
     def _reapply_source_status_colors(self) -> None:
         """Colour each Status cell with the project-standard per-status palette."""
 
-        for row_index, row in enumerate(self._source_rows):
-            status_item = self._sources_table.item(row_index, self._SOURCE_STATUS_COLUMN)
-            if status_item is not None:
-                status_item.setForeground(status_brush(row.status))
+        table = getattr(self, "_sources_table", None)
+        if table is None:
+            return
+        with QSignalBlocker(table):
+            for row_index, row in enumerate(getattr(self, "_source_rows", ())):
+                status_item = table.item(row_index, self._SOURCE_STATUS_COLUMN)
+                if status_item is not None:
+                    status_item.setForeground(status_brush(row.status))
 
     def _create_source_configure_button(self, row_index: int, row: Any) -> None:
         table = self._sources_table

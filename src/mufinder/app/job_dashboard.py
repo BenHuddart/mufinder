@@ -61,6 +61,7 @@ from mufinder.app.selection_snapshot import (
     resolve_target_keys,
 )
 from mufinder.app.theme import (
+    is_theme_change_event,
     muted_text_brush,
     status_brush,
     use_square_top_table_corners,
@@ -244,6 +245,10 @@ class JobDashboard(QWidget):
     )
     # The status item's record of whether it carries the stale icon.
     _STALE_ROLE = Qt.ItemDataRole.UserRole + 1
+    # The status item's canonical status word (without any " · detail" suffix).
+    _STATUS_WORD_ROLE = Qt.ItemDataRole.UserRole + 2
+    # The label item's record of whether its job is dismissed.
+    _DISMISSED_ROLE = Qt.ItemDataRole.UserRole + 3
 
     #: Context-menu entries, before the final "Open in <stage>".
     MENU_ACTIONS = tuple(
@@ -685,10 +690,38 @@ class JobDashboard(QWidget):
             self._apply_slot_actions(action_cell, job, row=row)
         return changed
 
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Re-apply palette-derived status and dismissed-row foregrounds on a theme change."""
+
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._reapply_dashboard_colors()
+
+    def _reapply_dashboard_colors(self) -> None:
+        """Refresh status and dismissed-label foreground brushes for the active palette."""
+
+        table = getattr(self, "table", None)
+        if table is None:
+            return
+        with QSignalBlocker(table):
+            for row in range(table.rowCount()):
+                label_item = table.item(row, self.LABEL_COLUMN)
+                if label_item is not None:
+                    dismissed = bool(label_item.data(self._DISMISSED_ROLE))
+                    _set_item_foreground(label_item, muted_text_brush() if dismissed else QBrush())
+                status_item = table.item(row, self.STATUS_COLUMN)
+                if status_item is not None:
+                    word = status_item.data(self._STATUS_WORD_ROLE)
+                    if not isinstance(word, str) or not word:
+                        word = status_item.text().split(" · ", 1)[0]
+                    _set_item_foreground(status_item, status_brush(word))
+
     def _apply_label_cell(self, item: QTableWidgetItem, job: Job, *, now) -> None:
         """Grey a dismissed job's label, shown with ``Show dismissed``, and say when."""
 
         dismissed = job.dismissed_at is not None
+        if bool(item.data(self._DISMISSED_ROLE)) != dismissed:
+            item.setData(self._DISMISSED_ROLE, dismissed)
         _set_item_foreground(item, muted_text_brush() if dismissed else QBrush())
         tooltip = (
             f"Dismissed {self.format_relative_age(job.dismissed_at, now=now)}" if dismissed else ""
@@ -768,6 +801,8 @@ class JobDashboard(QWidget):
             )
 
         word = job_status_word(job)
+        if item.data(self._STATUS_WORD_ROLE) != word:
+            item.setData(self._STATUS_WORD_ROLE, word)
         _set_item_text(item, f"{word} · {detail}" if detail else word)
         _set_item_tooltip(item, tooltip)
         _set_item_foreground(item, status_brush(word))

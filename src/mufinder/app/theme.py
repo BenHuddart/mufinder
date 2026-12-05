@@ -1259,6 +1259,21 @@ def muted_text_brush() -> QBrush:
     return QBrush(QColor(current_palette().text_muted))
 
 
+_THEME_CHANGE_EVENT_TYPES = frozenset(
+    {
+        QEvent.Type.PaletteChange,
+        QEvent.Type.ApplicationPaletteChange,
+        QEvent.Type.StyleChange,
+    }
+)
+
+
+def is_theme_change_event(event: QEvent | None) -> bool:
+    """Return whether ``event`` signals a palette or style change requiring re-colouring."""
+
+    return event is not None and event.type() in _THEME_CHANGE_EVENT_TYPES
+
+
 def load_theme_mode(settings: QSettings) -> str:
     """Read persisted appearance mode from settings."""
 

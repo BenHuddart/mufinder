@@ -14,7 +14,13 @@ from mufinder.app.geometry_progress_dialog import (
     progress_tooltip,
 )
 from mufinder.app.main_window import MainWindow
-from mufinder.app.theme import plot_series_colours
+from mufinder.app.theme import (
+    THEME_DARK,
+    THEME_LIGHT,
+    apply_theme,
+    current_palette,
+    plot_series_colours,
+)
 from mufinder.castep_io.geometry_progress import GeometryProgress, parse_geometry_progress
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from tests.support.dashboard import job_row, look_button, row_actions
@@ -263,3 +269,65 @@ def test_inspect_on_a_mixed_selection_routes_failed_jobs_to_diagnostics(
         assert len(window.findChildren(GeometryProgressDialog)) == 1
     finally:
         window._document = None
+
+
+def test_progress_dialog_met_colors_and_plot_follow_theme(restore_app_theme) -> None:
+    from matplotlib.colors import to_hex
+    import pytest
+    from PySide6.QtGui import QColor
+
+    qapp = restore_app_theme
+    progress = parse_geometry_progress(BFGS)
+    partial = replace(progress, iterations=progress.iterations[:7], converged=None)
+    apply_theme(qapp, THEME_DARK)
+    qapp.processEvents()
+    dialog = GeometryProgressDialog("Si_site_1", partial)
+    try:
+        qapp.processEvents()
+
+        # Verify fixture has both converged ("Yes") and unconverged ("No") criteria.
+        met_texts = [dialog._table.item(row, 3).text() for row in range(dialog._table.rowCount())]
+        assert "Yes" in met_texts and "No" in met_texts
+
+        # Zoom the first axis so we verify theme switches restyle in place without resetting limits.
+        axis_before = dialog._figure.axes[0]
+        axis_before.set_xlim(1.5, 4.5)
+        axis_before.set_ylim(1e-4, 1e-1)
+
+        for mode in (THEME_LIGHT, THEME_DARK):
+            apply_theme(qapp, mode)
+            qapp.processEvents()
+            palette = current_palette()
+            series = plot_series_colours()
+            for row in range(dialog._table.rowCount()):
+                met_item = dialog._table.item(row, 3)
+                assert met_item is not None
+                expected = QColor(palette.success if met_item.text() == "Yes" else palette.danger)
+                assert met_item.foreground().color().name() == expected.name()
+            assert to_hex(dialog._figure.get_facecolor()) == palette.bg_surface.lower()
+            assert dialog._figure.axes[0] is axis_before
+            assert axis_before.get_xlim() == pytest.approx((1.5, 4.5))
+            assert axis_before.get_ylim() == pytest.approx((1e-4, 1e-1))
+            assert [to_hex(axis.lines[0].get_color()) for axis in dialog._figure.axes] == [
+                series.energy.lower(),
+                series.force.lower(),
+                series.displacement.lower(),
+                series.stress.lower(),
+            ]
+            for axis in dialog._figure.axes:
+                assert to_hex(axis.get_facecolor()) == palette.bg_surface_alt.lower()
+                assert to_hex(axis.lines[1].get_color()) == series.reference.lower()
+    finally:
+        dialog.close()
+
+    empty_dialog = GeometryProgressDialog("Si_site_empty", None)
+    try:
+        for mode in (THEME_LIGHT, THEME_DARK):
+            apply_theme(qapp, mode)
+            qapp.processEvents()
+            palette = current_palette()
+            assert to_hex(empty_dialog._figure.get_facecolor()) == palette.bg_surface.lower()
+            assert empty_dialog._empty_text_artist is not None
+            assert to_hex(empty_dialog._empty_text_artist.get_color()) == palette.text_muted.lower()
+    finally:
+        empty_dialog.close()

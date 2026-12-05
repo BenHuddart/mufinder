@@ -305,6 +305,49 @@ def fresh_focus_tracker(qapp: QApplication) -> None:
 
 
 @pytest.fixture
+def restore_app_theme(qapp: QApplication) -> Iterator[QApplication]:
+    """Snapshot and restore the QApplication's exact theme and style state around a test.
+
+    On a fresh pytest worker where ``apply_theme`` has not yet run, ``current_palette()``
+    defaults to the light palette while ``qapp`` still carries its native Qt style,
+    palette, font, and an empty stylesheet. Restoring by calling ``apply_theme`` would
+    leave MuFinder's stylesheet, Fusion style, and palette installed for later tests.
+    """
+
+    from PySide6.QtGui import QFont, QPalette
+
+    from mufinder.app import theme as theme_module
+
+    previous_sheet = qapp.styleSheet()
+    previous_palette = QPalette(qapp.palette())
+    previous_font = QFont(qapp.font())
+    previous_style = qapp.style().objectName() if qapp.style() is not None else ""
+    previous_theme_palette = theme_module._CURRENT_PALETTE
+    previous_type_scale = theme_module._CURRENT_TYPE_SCALE
+    try:
+        yield qapp
+    finally:
+        if not previous_sheet:
+            cleanup_theme_runtime(qapp)
+            if previous_style:
+                qapp.setStyle(previous_style)
+            qapp.setStyleSheet("")
+            qapp.setPalette(previous_palette)
+            qapp.setFont(previous_font)
+            theme_module._CURRENT_PALETTE = previous_theme_palette
+            theme_module._CURRENT_TYPE_SCALE = previous_type_scale
+        else:
+            apply_theme(qapp, previous_theme_palette.mode)
+            if qapp.styleSheet() != previous_sheet:
+                qapp.setStyleSheet(previous_sheet)
+            if qapp.font() != previous_font:
+                qapp.setFont(previous_font)
+            theme_module._CURRENT_PALETTE = previous_theme_palette
+            theme_module._CURRENT_TYPE_SCALE = previous_type_scale
+        qapp.processEvents()
+
+
+@pytest.fixture
 def designed_text_scale(qapp: QApplication) -> Iterator[QApplication]:
     """The light theme at the designed text size, for tests of exact page widths.
 

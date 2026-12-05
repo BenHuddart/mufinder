@@ -1842,3 +1842,129 @@ def test_tab_reaches_the_graph_pop_out_before_scan_tolerances_once_connected_is_
         )
     finally:
         dialog.close()
+
+
+def test_relaxation_analysis_tree_foregrounds_follow_theme_preserving_selection_and_expansion(
+    restore_app_theme,
+) -> None:
+    qapp = restore_app_theme
+    host = host_structure()
+    job_a1, job_a2 = uuid4(), uuid4()
+    job_b1, job_b2 = uuid4(), uuid4()
+
+    def _clustered_workspace(name: str, first: UUID, second: UUID) -> dict[str, object]:
+        workspace = default_workspace_state(
+            name=name,
+            charge_state="positive_muon",
+            host_structure_id=host.id,
+            job_ids=[first, second],
+        )
+        workspace["show_shifted_positions"] = True
+        workspace["clustering"] = {
+            "method": "connected",
+            "connected_tolerance_ang": 0.25,
+            "hierarchical_t": 0.3,
+            "kmeans_k": 1,
+            "wyckoff_match_tolerance_ang": 0.25,
+            "tolerance_scan": [],
+            "result": {
+                "cluster_labels": [1, 1],
+                "clusters": [
+                    {
+                        "cluster_index": 1,
+                        "size": 2,
+                        "representative_index": 0,
+                        "representative_job_id": str(first),
+                        "representative_fractional_position": [0.5, 0.0, 0.0],
+                        "representative_cartesian_position_ang": [2.5, 0.0, 0.0],
+                        "minimum_relative_energy_ev": 0.0,
+                        "average_relative_energy_ev": 0.05,
+                        "standard_deviation_ev": 0.05,
+                        "member_indexes": [0, 1],
+                    }
+                ],
+                "wyckoff_assignments": [],
+            },
+        }
+        return workspace
+
+    def _source(job_id: UUID, label: str, frac: tuple[float, float, float], energy: float):
+        return CompletedRelaxationAnalysisSource(
+            job_id=job_id,
+            job_label=label,
+            charge_state="positive_muon",
+            structure_id=uuid4(),
+            site_id=None,
+            folded_fractional_position=frac,
+            total_energy_ev=energy,
+        )
+
+    ws_a = _clustered_workspace("Workspace A", job_a1, job_a2)
+    ws_b = _clustered_workspace("Workspace B", job_b1, job_b2)
+    sources = [
+        _source(job_a1, "Site A1", (0.5, 0.0, 0.0), -10.0),
+        _source(job_a2, "Site A2", (0.0, 0.5, 0.0), -9.9),
+        _source(job_b1, "Site B1", (0.5, 0.0, 0.0), -10.0),
+        _source(job_b2, "Site B2", (0.0, 0.5, 0.0), -9.9),
+    ]
+
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    qapp.processEvents()
+    widget = RelaxationAnalysisWidget()
+    try:
+        widget.set_context(
+            workspaces=[ws_a, ws_b],
+            sources=sources,
+            structures={},
+            host_structure=host,
+            comparison_options=[],
+            current_workspace_id=str(ws_a["id"]),
+        )
+        qapp.processEvents()
+
+        assert widget._workspace_tabs.count() == 2
+        assert widget._workspace_tabs.currentIndex() == 0
+
+        active_tree = widget._workspace_tabs.widget(0).findChild(QTreeWidget)
+        inactive_tree = widget._workspace_tabs.widget(1).findChild(QTreeWidget)
+        assert active_tree is not None and inactive_tree is not None
+
+        active_cluster = active_tree.topLevelItem(0)
+        assert active_cluster is not None and active_cluster.childCount() == 2
+        selected_site = active_cluster.child(1)
+        active_tree.setCurrentItem(selected_site)
+        selected_site.setSelected(True)
+        active_cluster.setExpanded(False)
+
+        for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+            theme_module.apply_theme(qapp, mode)
+            qapp.processEvents()
+
+            expected_cluster = theme_module.status_brush("running").color().name()
+            expected_shifted = theme_module.status_brush("submitting").color().name()
+
+            for tree in (active_tree, inactive_tree):
+                cluster = tree.topLevelItem(0)
+                assert cluster is not None and cluster.childCount() == 2
+                unshifted_row = cluster.child(0)
+                shifted_row = cluster.child(1)
+
+                assert (
+                    unshifted_row.foreground(widget._CLUSTER_COLUMN).color().name()
+                    == expected_cluster
+                )
+                assert (
+                    shifted_row.foreground(widget._CLUSTER_COLUMN).color().name()
+                    == expected_cluster
+                )
+                for col in (widget._FX_COLUMN, widget._FY_COLUMN, widget._FZ_COLUMN):
+                    assert shifted_row.foreground(col).color().name() == expected_shifted
+                    assert unshifted_row.foreground(col).style() == Qt.BrushStyle.NoBrush
+
+            assert active_tree.currentItem() is selected_site
+            assert selected_site.isSelected() is True
+            assert active_cluster.isExpanded() is False
+            assert widget._workspace_tabs.currentIndex() == 0
+    finally:
+        widget.shutdown()
+        widget.close()

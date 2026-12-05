@@ -42,7 +42,14 @@ from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.job_dashboard import JobDashboard
 from mufinder.app.main_window import MainWindow
-from mufinder.app.theme import _FOCUS_RING_NAME, apply_theme, muted_text_brush
+from mufinder.app.theme import (
+    THEME_DARK,
+    THEME_LIGHT,
+    _FOCUS_RING_NAME,
+    apply_theme,
+    muted_text_brush,
+    status_brush,
+)
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.services.cluster_runner import QueueCheckSnapshot
@@ -3153,5 +3160,87 @@ def test_dashboard_blank_job_cancel_and_dismiss_confirmations_name_row_n(
 
         window._job_dashboard.run_menu_action("dismiss", [second.id])
         assert prompts == ["Cancel job row 2?", "Dismiss job row 2 from the dashboard?"]
+    finally:
+        window.close()
+
+
+def test_dashboard_status_with_detail_and_dismissed_label_colors_follow_theme(
+    restore_app_theme, tmp_path: Path
+) -> None:
+    qapp = restore_app_theme
+    window = MainWindow()
+    try:
+        apply_theme(qapp, THEME_DARK)
+        qapp.processEvents()
+        service = ProjectService()
+        doc = service.create_project(tmp_path / "theme_dashboard.mufinder", "ThemeDashboard")
+
+        failed_job = _add_job(service, doc, label="failed_scf")
+        failed_job.status = JobStatus.ENDED
+        failed_job.end_reason = EndReason.CASTEP_ERROR
+        failed_job.error_message = "SCF did not converge"
+
+        running_job = _add_job(service, doc, label="active_run")
+        running_job.status = JobStatus.ACTIVE
+        running_job.activity = JobActivity.RUNNING
+
+        dismissed_job = _add_job(service, doc, label="old_stopped")
+        dismissed_job.status = JobStatus.ENDED
+        dismissed_job.end_reason = EndReason.WALLTIME
+        dismissed_job.dismissed_at = datetime(2026, 4, 20, 12, 0, 0, tzinfo=UTC)
+
+        window._document = doc
+        window._job_dashboard.show_dismissed_box.setChecked(True)
+        window._refresh_jobs_table()
+        qapp.processEvents()
+
+        dashboard = window._job_dashboard
+        failed_row = job_row(window, failed_job.id)
+        running_row = job_row(window, running_job.id)
+        dismissed_row = job_row(window, dismissed_job.id)
+
+        failed_status_item = dashboard.table.item(failed_row, dashboard.STATUS_COLUMN)
+        assert " · " in failed_status_item.text()
+
+        for mode in (THEME_LIGHT, THEME_DARK):
+            apply_theme(qapp, mode)
+            qapp.processEvents()
+
+            assert (
+                dashboard.table.item(failed_row, dashboard.STATUS_COLUMN)
+                .foreground()
+                .color()
+                .name()
+                == status_brush("failed").color().name()
+            )
+            assert (
+                dashboard.table.item(running_row, dashboard.STATUS_COLUMN)
+                .foreground()
+                .color()
+                .name()
+                == status_brush("running").color().name()
+            )
+            assert (
+                dashboard.table.item(dismissed_row, dashboard.STATUS_COLUMN)
+                .foreground()
+                .color()
+                .name()
+                == status_brush("stopped").color().name()
+            )
+            assert (
+                dashboard.table.item(dismissed_row, dashboard.LABEL_COLUMN)
+                .foreground()
+                .color()
+                .name()
+                == muted_text_brush().color().name()
+            )
+            assert (
+                dashboard.table.item(failed_row, dashboard.LABEL_COLUMN).foreground().style()
+                == Qt.BrushStyle.NoBrush
+            )
+            assert (
+                dashboard.table.item(running_row, dashboard.LABEL_COLUMN).foreground().style()
+                == Qt.BrushStyle.NoBrush
+            )
     finally:
         window.close()

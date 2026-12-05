@@ -56,7 +56,7 @@ from mufinder.app.convergence_widget import CutoffConvergenceWidget, CutoffRange
 from mufinder.app.kpoint_convergence_widget import KPointConvergenceWidget
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.sweep_convergence_widget import SweepConvergenceWidget
-from mufinder.app.theme import status_brush
+from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, status_brush
 
 
 def _table_values(widget: CutoffConvergenceWidget) -> list[float]:
@@ -2872,3 +2872,68 @@ def test_cutoff_saved_project_with_explicit_spin_polarized_roundtrips(qapp) -> N
     assert widget._effective_params_for_key(300.0)["spin_polarized"] is False
     assert widget._effective_params_for_key(400.0)["spin_polarized"] is True
     assert widget.collect_state()["cutoff_parameter_rows"] == state["cutoff_parameter_rows"]
+
+
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_sweep_status_colors_follow_theme_on_inactive_tabs(
+    restore_app_theme, widget_type: type[SweepConvergenceWidget]
+) -> None:
+    qapp = restore_app_theme
+    apply_theme(qapp, THEME_DARK)
+    qapp.processEvents()
+    widget = widget_type()
+    try:
+        sweeps = (
+            SweepTab(sweep_id=uuid4(), name="Sweep 1"),
+            SweepTab(sweep_id=uuid4(), name="Sweep 2"),
+        )
+        first_key, second_key = _keys_for(widget_type)
+
+        # Populate Sweep 2 while active, then switch to Sweep 1 so Sweep 2 is genuinely hidden.
+        widget.set_sweeps(sweeps, sweeps[1].sweep_id)
+        widget._add_row(first_key)
+        widget._add_row(second_key)
+        widget.set_runtime_states(
+            {
+                first_key: SweepPointRunState(status="running"),
+                second_key: SweepPointRunState(status="queued"),
+            }
+        )
+
+        widget.set_sweeps(sweeps, sweeps[0].sweep_id)
+        widget._add_row(first_key)
+        widget._add_row(second_key)
+        widget.set_runtime_states(
+            {
+                first_key: SweepPointRunState(status="completed"),
+                second_key: SweepPointRunState(status="failed"),
+            }
+        )
+
+        assert widget.shown_sweep_name() == "Sweep 1"
+        assert [
+            widget._tab_states[0].table.item(row, widget._STATUS_COLUMN).text()
+            for row in range(widget._tab_states[0].table.rowCount())
+        ] == ["completed", "failed"]
+        assert [
+            widget._tab_states[1].table.item(row, widget._STATUS_COLUMN).text()
+            for row in range(widget._tab_states[1].table.rowCount())
+        ] == ["running", "queued"]
+
+        tab_changes: list[object] = []
+        widget.sweep_shown.connect(tab_changes.append)
+
+        for mode in (THEME_LIGHT, THEME_DARK):
+            apply_theme(qapp, mode)
+            qapp.processEvents()
+            assert widget.shown_sweep_name() == "Sweep 1"
+            assert tab_changes == []
+            for tab in widget._tab_states:
+                for row in range(tab.table.rowCount()):
+                    item = tab.table.item(row, widget._STATUS_COLUMN)
+                    assert item is not None
+                    assert (
+                        item.foreground().color().name() == status_brush(item.text()).color().name()
+                    ), (tab.name, mode, row, item.text())
+    finally:
+        widget.close()

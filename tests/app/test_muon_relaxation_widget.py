@@ -25,7 +25,7 @@ from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.relaxation_types import RelaxationRunState
-from mufinder.app.theme import THEME_LIGHT, apply_theme
+from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, status_brush
 from mufinder.castep_io.gui_metadata import keyword_visible_in_workflow
 from mufinder.app.workflow_table_utils import EXPORT_RELAXED_STRUCTURE_ACTION_TEXT
 from mufinder.castep_io.types import ValueWithUnit
@@ -2212,3 +2212,54 @@ def test_locked_muon_row_keeps_stored_parameters_and_inspects_recorded_values(
     assert grid_checked is False
     assert spacing_checked is False
     widget.close()
+
+
+def test_muon_relaxation_status_colors_follow_theme_on_inactive_charge_tabs(
+    restore_app_theme,
+) -> None:
+    qapp = restore_app_theme
+    apply_theme(qapp, THEME_DARK)
+    qapp.processEvents()
+    widget = MuonRelaxationWidget()
+    try:
+        widget.add_staged_sites(
+            [
+                {"id": str(uuid4()), "label": "Site 1", "fractional_position": [0.1, 0.2, 0.3]},
+                {"id": str(uuid4()), "label": "Site 2", "fractional_position": [0.4, 0.5, 0.6]},
+            ],
+            charge_states=(POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE),
+        )
+        pos_table = widget._tables_by_charge_state[POSITIVE_MUON_CHARGE_STATE]
+        mu_table = widget._tables_by_charge_state[MUONIUM_CHARGE_STATE]
+        widget.set_runtime_states(
+            {
+                widget._submission_key_at_row(0, table=pos_table): RelaxationRunState(
+                    status="completed"
+                ),
+                widget._submission_key_at_row(1, table=pos_table): RelaxationRunState(
+                    status="failed"
+                ),
+                widget._submission_key_at_row(0, table=mu_table): RelaxationRunState(
+                    status="running"
+                ),
+                widget._submission_key_at_row(1, table=mu_table): RelaxationRunState(
+                    status="queued"
+                ),
+            }
+        )
+        widget._charge_tabs.setCurrentIndex(0)
+        qapp.processEvents()
+
+        for mode in (THEME_LIGHT, THEME_DARK):
+            apply_theme(qapp, mode)
+            qapp.processEvents()
+            assert widget._charge_tabs.currentIndex() == 0
+            for charge_state, table in widget._tables_by_charge_state.items():
+                for row in range(table.rowCount()):
+                    item = table.item(row, widget._STATUS_COLUMN)
+                    assert item is not None
+                    assert (
+                        item.foreground().color().name() == status_brush(item.text()).color().name()
+                    ), (charge_state, mode, row, item.text())
+    finally:
+        widget.close()

@@ -15,6 +15,7 @@ from PySide6.QtCore import (
     QMetaObject,
     QObject,
     QPoint,
+    QSignalBlocker,
     QSize,
     QTimer,
     SIGNAL,
@@ -55,7 +56,11 @@ from mufinder.app.adapter_common import coerce_supercell_matrix, supercell_label
 from mufinder.app.relaxation_adapter import suggested_grid_for_row
 from mufinder.app.relaxation_types import SupercellMatrix
 from mufinder.app.selection_snapshot import SelectionSnapshotComboBox, resolve_target_keys
-from mufinder.app.theme import use_square_top_table_corners, use_tabbed_table_corners
+from mufinder.app.theme import (
+    status_brush,
+    use_square_top_table_corners,
+    use_tabbed_table_corners,
+)
 from mufinder.app.workflow_submission import (
     CONFIGURABLE_WORKFLOW_ROW_STATUSES,
     READY_WORKFLOW_ROW_STATUSES,
@@ -1017,6 +1022,16 @@ def workflow_row_status_text(table: QTableWidget, row: int, column: int) -> str:
     if item is None:
         return ""
     return item.text().strip().lower()
+
+
+def reapply_status_column_colors(table: QTableWidget, status_column: int) -> None:
+    """Re-apply ``status_brush`` to every populated cell in ``status_column``."""
+
+    with QSignalBlocker(table):
+        for row in range(table.rowCount()):
+            item = table.item(row, status_column)
+            if item is not None:
+                item.setForeground(status_brush(item.text()))
 
 
 def partial_count_suffix(eligible: int, selected: int) -> str:
