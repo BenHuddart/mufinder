@@ -24,16 +24,28 @@ import re
 from typing import Any
 from uuid import UUID
 
-from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.charge_states import (
+    POSITIVE_MUON_CHARGE_STATE,
+    muon_charge_state_prefix,
+)
+from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.magnetic_properties import (
     atomic_spins_from_structure,
     has_nonzero_spins,
     propagation_vector_from_structure,
 )
-from mufinder.domain.models import Structure, utc_now
+from mufinder.domain.models import CalculationDefinition, Structure, utc_now
+from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.persistence.codec import parse_datetime
 from mufinder.science.supercell import build_supercell_structure
-from mufinder.services.project_document import ProjectDocument, active_host_structure
+from mufinder.services.project_document import (
+    ProjectDocument,
+    active_definition,
+    active_host_structure,
+    job_for_mapping_key,
+)
+from mufinder.services.uep_sources import selected_uep_source_structure
+from mufinder.workflow.muon_site import ACTIVE_MUON_RELAXATION_DEFINITION_KEY
 
 _WORKFLOW_SUPERCELLS_STATE_KEY = "workflow_supercells"
 #: Selection mode: simulate the host unit cell.
@@ -42,6 +54,16 @@ WORKFLOW_SUPERCELL_UNIT_CELL = "unit_cell"
 WORKFLOW_SUPERCELL_SAVED = "saved_supercell"
 # Past tense: pages keep showing it after the supercell becomes available again.
 _FALLBACK_STATUS = "Using single unit cell: the saved supercell was not available."
+_IDENTITY_SUPERCELL: list[list[int]] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+_LOCKED_RELAXATION_JOB_STATUSES = frozenset({JobStatus.ACTIVE, JobStatus.COMPLETED})
+_ACTIVE_PRISTINE_DEFINITION_KEY = "active_pristine_relaxation_definition_id"
+
+#: ``ui_state`` form keys for workflows whose rows select a supercell by matrix.
+ROW_SUPERCELL_FORM_KEYS: dict[WorkflowStage, str] = {
+    WorkflowStage.PRISTINE_RELAXATION: "pristine_relaxation_form",
+    WorkflowStage.UEP: "uep_form",
+    WorkflowStage.MUON_RELAXATION: "muon_relaxation_form",
+}
 
 
 @dataclass(slots=True, frozen=True)
@@ -85,13 +107,18 @@ class WorkflowStructureResolution:
 
 
 def _coerce_supercell_matrix(matrix: Any) -> list[list[int]] | None:
-    if not isinstance(matrix, list) or len(matrix) != 3:
+    if not isinstance(matrix, (list, tuple)) or len(matrix) != 3:
         return None
     parsed: list[list[int]] = []
     for row in matrix:
-        if not isinstance(row, list) or len(row) != 3:
+        if not isinstance(row, (list, tuple)) or len(row) != 3:
             return None
-        parsed.append([int(row[0]), int(row[1]), int(row[2])])
+        if any(isinstance(value, bool) for value in row):
+            return None
+        try:
+            parsed.append([int(row[0]), int(row[1]), int(row[2])])
+        except (TypeError, ValueError):
+            return None
     return parsed
 
 
@@ -477,6 +504,324 @@ def create_workflow_supercell_asset(
     return structure
 
 
+def _row_workflow_source_structure_id(
+    document: ProjectDocument,
+    stage: WorkflowStage,
+) -> UUID | None:
+    if stage == WorkflowStage.UEP:
+        source = selected_uep_source_structure(document)
+    elif stage in {WorkflowStage.PRISTINE_RELAXATION, WorkflowStage.MUON_RELAXATION}:
+        source = active_host_structure(document)
+    else:
+        return None
+    return source.id if source is not None else None
+
+
+def _active_relaxation_lock_context(
+    document: ProjectDocument,
+    stage: WorkflowStage,
+) -> tuple[set[str], UUID | None]:
+    """Return ``(locked_row_keys, definition_structure_id)`` for a relaxation stage.
+
+    UEP keeps draft supercell matrices separate from recorded job settings, so
+    its form rows are never locked by this check.
+    """
+
+    if stage == WorkflowStage.PRISTINE_RELAXATION:
+        definition = active_definition(
+            document,
+            WorkflowStage.PRISTINE_RELAXATION,
+            active_key=_ACTIVE_PRISTINE_DEFINITION_KEY,
+        )
+    elif stage == WorkflowStage.MUON_RELAXATION:
+        definition = active_definition(
+            document,
+            WorkflowStage.MUON_RELAXATION,
+            calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+            active_key=ACTIVE_MUON_RELAXATION_DEFINITION_KEY,
+        )
+    else:
+        return set(), None
+    if definition is None:
+        return set(), None
+    mapping = definition.parameters.get("job_ids_by_label")
+    if not isinstance(mapping, dict):
+        return set(), None
+    locked_keys: set[str] = set()
+    for key in mapping:
+        job = job_for_mapping_key(document, definition, str(key))
+        if job is not None and job.status in _LOCKED_RELAXATION_JOB_STATUSES:
+            locked_keys.add(str(key))
+    definition_structure_id = (
+        definition.input_structure_ids[0] if definition.input_structure_ids else None
+    )
+    return locked_keys, definition_structure_id
+
+
+def _row_is_locked(
+    stage: WorkflowStage,
+    row: dict[str, Any],
+    locked_keys: set[str],
+) -> bool:
+    if bool(row.get("imported", False)):
+        return True
+    if not locked_keys:
+        return False
+    label = str(row.get("label", "")).strip()
+    if not label:
+        return False
+    if stage == WorkflowStage.PRISTINE_RELAXATION:
+        return label in locked_keys
+    if stage == WorkflowStage.MUON_RELAXATION:
+        charge_state = str(row.get("charge_state", POSITIVE_MUON_CHARGE_STATE))
+        qualified_key = f"{muon_charge_state_prefix(charge_state)}:{label}"
+        if qualified_key in locked_keys:
+            return True
+        return charge_state == POSITIVE_MUON_CHARGE_STATE and label in locked_keys
+    return False
+
+
+def _form_row_source_structure_id(
+    document: ProjectDocument,
+    stage: WorkflowStage,
+    row: dict[str, Any],
+    *,
+    stage_source_id: UUID | None,
+    row_locked: bool,
+    locked_definition_structure_id: UUID | None,
+) -> UUID | None:
+    if stage == WorkflowStage.MUON_RELAXATION:
+        site_id = _parse_optional_uuid(row.get("site_id"))
+        site = document.sites.get(site_id) if site_id is not None else None
+        if site is not None and site.source_structure_id is not None:
+            return site.source_structure_id
+    if row_locked and locked_definition_structure_id is not None:
+        return locked_definition_structure_id
+    return stage_source_id
+
+
+def _matching_form_rows(
+    document: ProjectDocument,
+    stage: WorkflowStage,
+    *,
+    parent_structure_id: UUID,
+    matrix: list[list[int]],
+    editable_only: bool,
+) -> list[dict[str, Any]]:
+    form = document.ui_state.get(ROW_SUPERCELL_FORM_KEYS[stage])
+    if not isinstance(form, dict):
+        return []
+    rows = form.get("rows")
+    if not isinstance(rows, list):
+        return []
+    stage_source_id = _row_workflow_source_structure_id(document, stage)
+    locked_keys, locked_definition_structure_id = _active_relaxation_lock_context(document, stage)
+    matched: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_locked = _row_is_locked(stage, row, locked_keys)
+        if editable_only and row_locked:
+            continue
+        if _coerce_supercell_matrix(row.get("supercell_matrix")) != matrix:
+            continue
+        row_source_id = _form_row_source_structure_id(
+            document,
+            stage,
+            row,
+            stage_source_id=stage_source_id,
+            row_locked=row_locked,
+            locked_definition_structure_id=locked_definition_structure_id,
+        )
+        if row_source_id == parent_structure_id:
+            matched.append(row)
+    return matched
+
+
+def _rows_with_matrix(raw_container: Any, matrix: list[list[int]]) -> bool:
+    if not isinstance(raw_container, dict):
+        return False
+    rows = raw_container.get("rows")
+    if not isinstance(rows, list):
+        return False
+    return any(
+        isinstance(row, dict) and _coerce_supercell_matrix(row.get("supercell_matrix")) == matrix
+        for row in rows
+    )
+
+
+def _has_sibling_asset_with_matrix(
+    document: ProjectDocument,
+    *,
+    host_structure_id: UUID | None,
+    matrix: list[list[int]],
+    exclude_structure_id: UUID | None = None,
+) -> bool:
+    return any(
+        asset.structure_id != exclude_structure_id and asset.matrix == matrix
+        for asset in list_workflow_supercell_assets(document, host_structure_id=host_structure_id)
+    )
+
+
+def _definition_uses_supercell_asset(
+    definition: CalculationDefinition,
+    *,
+    asset_structure_id: UUID,
+    asset: WorkflowSupercellAsset | None,
+) -> bool:
+    if asset_structure_id in definition.input_structure_ids:
+        return True
+    if (
+        asset is None
+        or asset.parent_structure_id is None
+        or definition.workflow_stage not in ROW_SUPERCELL_FORM_KEYS
+    ):
+        return False
+    if asset.parent_structure_id not in definition.input_structure_ids:
+        return False
+    return _rows_with_matrix(definition.parameters.get("configuration"), asset.matrix)
+
+
+def _replace_row_form_supercell_matrix(
+    document: ProjectDocument,
+    *,
+    parent_structure_id: UUID | None,
+    old_matrix: list[list[int]],
+    new_matrix: list[list[int]] | None,
+) -> None:
+    if parent_structure_id is None:
+        return
+    if _has_sibling_asset_with_matrix(
+        document, host_structure_id=parent_structure_id, matrix=old_matrix
+    ):
+        return
+    for stage in ROW_SUPERCELL_FORM_KEYS:
+        for row in _matching_form_rows(
+            document,
+            stage,
+            parent_structure_id=parent_structure_id,
+            matrix=old_matrix,
+            editable_only=True,
+        ):
+            row["supercell_matrix"] = (
+                [list(vector) for vector in new_matrix] if new_matrix is not None else None
+            )
+
+
+def supercell_display_label(
+    document: ProjectDocument | None,
+    *,
+    host_structure_id: UUID | None,
+    matrix: Any,
+) -> str:
+    """Return a user-facing label for ``matrix`` on ``host_structure_id``.
+
+    Returns ``"Unit cell"`` for ``None`` (or an unreadable matrix). For an
+    explicit 3x3 integer matrix, returns the matching saved supercell asset's
+    label on ``host_structure_id`` when one exists (using the same
+    label-ordered last-match rule as the row supercell picker), ``"Unit cell"``
+    for an unsaved identity matrix, ``"Nx"x"Ny"x"Nz"`` for positive diagonal
+    scaling, and ``"[r0; r1; r2]"`` otherwise.
+    """
+
+    parsed = _coerce_supercell_matrix(matrix)
+    if parsed is None:
+        return "Unit cell"
+    if document is not None and host_structure_id is not None:
+        matches = [
+            asset
+            for asset in list_workflow_supercell_assets(
+                document, host_structure_id=host_structure_id
+            )
+            if asset.matrix == parsed
+        ]
+        if matches:
+            return matches[-1].label
+    if parsed == _IDENTITY_SUPERCELL:
+        return "Unit cell"
+    if (
+        parsed[0][1] == 0
+        and parsed[0][2] == 0
+        and parsed[1][0] == 0
+        and parsed[1][2] == 0
+        and parsed[2][0] == 0
+        and parsed[2][1] == 0
+        and parsed[0][0] > 0
+        and parsed[1][1] > 0
+        and parsed[2][2] > 0
+    ):
+        return f"{parsed[0][0]}x{parsed[1][1]}x{parsed[2][2]}"
+    return "[" + "; ".join(",".join(str(value) for value in row) for row in parsed) + "]"
+
+
+def workflows_affected_by_supercell_asset_change(
+    document: ProjectDocument,
+    *,
+    asset_structure_id: UUID,
+    exclude_stage: WorkflowStage | None = None,
+    initiating_row_matrix: Any = None,
+) -> list[WorkflowStage]:
+    """Return workflows whose persisted selections change if ``asset_structure_id`` is edited or deleted.
+
+    Follows the exact rules of :func:`update_workflow_supercell_asset_matrix`
+    and :func:`delete_workflow_supercell_asset`:
+
+    - Sweep selections in ``workflow_supercells`` count when the asset belongs
+      to the active host and ``stage != exclude_stage``.
+    - Row-based forms count only when no sibling saved asset on
+      ``asset.parent_structure_id`` retains ``asset.matrix``, ignoring
+      ``imported`` rows and locked relaxation rows.
+    - When ``exclude_stage`` is a row-based workflow (editing from one row on
+      that page), ``exclude_stage`` is still included if rewriting the asset
+      would change another editable row on that same page.
+    """
+
+    structure = document.structures.get(asset_structure_id)
+    if structure is None:
+        return []
+    asset = supercell_asset(structure)
+    host = active_host_structure(document)
+    stages: set[WorkflowStage] = set()
+    if host is not None and structure.parent_structure_id == host.id:
+        for stage in WorkflowStage:
+            if (
+                stage != exclude_stage
+                and get_workflow_supercell_selection(document, stage).structure_id
+                == asset_structure_id
+            ):
+                stages.add(stage)
+
+    if (
+        asset is not None
+        and asset.parent_structure_id is not None
+        and not _has_sibling_asset_with_matrix(
+            document,
+            host_structure_id=asset.parent_structure_id,
+            matrix=asset.matrix,
+            exclude_structure_id=asset.structure_id,
+        )
+    ):
+        initiating = _coerce_supercell_matrix(initiating_row_matrix)
+        for stage in ROW_SUPERCELL_FORM_KEYS:
+            count = len(
+                _matching_form_rows(
+                    document,
+                    stage,
+                    parent_structure_id=asset.parent_structure_id,
+                    matrix=asset.matrix,
+                    editable_only=True,
+                )
+            )
+            if stage == exclude_stage:
+                other_rows = count - (1 if initiating == asset.matrix else 0)
+                if other_rows > 0:
+                    stages.add(stage)
+            elif count > 0:
+                stages.add(stage)
+
+    return [stage for stage in WorkflowStage if stage in stages]
+
+
 def supercell_asset_references(
     document: ProjectDocument,
     *,
@@ -484,19 +829,39 @@ def supercell_asset_references(
 ) -> list[str]:
     """Return user-facing references to a saved supercell asset."""
 
+    structure = document.structures.get(asset_structure_id)
+    asset = supercell_asset(structure) if structure is not None else None
     references: list[str] = []
     for definition in document.calculations.values():
-        if asset_structure_id in definition.input_structure_ids:
+        if _definition_uses_supercell_asset(
+            definition, asset_structure_id=asset_structure_id, asset=asset
+        ):
             references.append(
                 f"{definition.workflow_stage.value} calculation '{definition.calc_type}'"
             )
 
+    selected_stages: set[str] = set()
     for stage_value, raw in _workflow_supercells_state(document).items():
         if not isinstance(raw, dict):
             continue
         raw_id = _parse_optional_uuid(raw.get("structure_id"))
         if raw_id == asset_structure_id:
+            selected_stages.add(stage_value)
             references.append(f"{stage_value} active selection")
+
+    if asset is not None and asset.parent_structure_id is not None:
+        for stage in ROW_SUPERCELL_FORM_KEYS:
+            if stage.value in selected_stages:
+                continue
+            if _matching_form_rows(
+                document,
+                stage,
+                parent_structure_id=asset.parent_structure_id,
+                matrix=asset.matrix,
+                editable_only=False,
+            ):
+                selected_stages.add(stage.value)
+                references.append(f"{stage.value} active selection")
 
     return references
 
@@ -508,18 +873,32 @@ def workflows_selecting_supercell_asset(
 ) -> list[WorkflowStage]:
     """Return the workflow stages that simulate the asset, in workflow order.
 
-    A selection of an asset of another host resolves to the unit cell, so it does not count.
+    Includes sweep workflows selecting ``asset_structure_id`` in
+    ``workflow_supercells`` (when it belongs to the active host) and row-based
+    workflows whose form rows select ``(source_structure_id, matrix)``.
     """
 
     structure = document.structures.get(asset_structure_id)
-    host = active_host_structure(document)
-    if structure is None or host is None or structure.parent_structure_id != host.id:
+    if structure is None:
         return []
-    return [
-        stage
-        for stage in WorkflowStage
-        if get_workflow_supercell_selection(document, stage).structure_id == asset_structure_id
-    ]
+    asset = supercell_asset(structure)
+    host = active_host_structure(document)
+    stages: set[WorkflowStage] = set()
+    if host is not None and structure.parent_structure_id == host.id:
+        for stage in WorkflowStage:
+            if get_workflow_supercell_selection(document, stage).structure_id == asset_structure_id:
+                stages.add(stage)
+    if asset is not None and asset.parent_structure_id is not None:
+        for stage in ROW_SUPERCELL_FORM_KEYS:
+            if _matching_form_rows(
+                document,
+                stage,
+                parent_structure_id=asset.parent_structure_id,
+                matrix=asset.matrix,
+                editable_only=False,
+            ):
+                stages.add(stage)
+    return [stage for stage in WorkflowStage if stage in stages]
 
 
 def workflows_with_jobs_using_supercell_asset(
@@ -533,10 +912,14 @@ def workflows_with_jobs_using_supercell_asset(
     list is empty.
     """
 
+    structure = document.structures.get(asset_structure_id)
+    asset = supercell_asset(structure) if structure is not None else None
     stages = {
         definition.workflow_stage
         for definition in document.calculations.values()
-        if asset_structure_id in definition.input_structure_ids
+        if _definition_uses_supercell_asset(
+            definition, asset_structure_id=asset_structure_id, asset=asset
+        )
     }
     return [stage for stage in WorkflowStage if stage in stages]
 
@@ -646,6 +1029,13 @@ def update_workflow_supercell_asset_matrix(
         parsed_matrix, asset.owner_workflow_stage, asset.source_asset_structure_id, utc_now()
     )
     structure.parent_structure_id = host.id
+    if parsed_matrix != asset.matrix:
+        _replace_row_form_supercell_matrix(
+            document,
+            parent_structure_id=host.id,
+            old_matrix=asset.matrix,
+            new_matrix=parsed_matrix,
+        )
     return structure
 
 
@@ -657,7 +1047,8 @@ def delete_workflow_supercell_asset(
     """Delete an unused saved supercell asset and clear stale active selections."""
 
     structure = document.structures.get(asset_structure_id)
-    if structure is None or supercell_asset(structure) is None:
+    asset = supercell_asset(structure) if structure is not None else None
+    if structure is None or asset is None:
         raise ValueError("Selected structure is not a saved supercell asset.")
     if supercell_asset_is_frozen(document, asset_structure_id=asset_structure_id):
         raise ValueError(
@@ -671,6 +1062,12 @@ def delete_workflow_supercell_asset(
             continue
         if _parse_optional_uuid(raw.get("structure_id")) == asset_structure_id:
             state[stage_value] = {"mode": WORKFLOW_SUPERCELL_UNIT_CELL}
+    _replace_row_form_supercell_matrix(
+        document,
+        parent_structure_id=asset.parent_structure_id,
+        old_matrix=asset.matrix,
+        new_matrix=None,
+    )
     return removed
 
 

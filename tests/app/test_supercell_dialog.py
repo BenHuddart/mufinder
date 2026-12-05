@@ -1304,12 +1304,6 @@ def test_supercell_editor_backspace_in_the_name_edits_the_name(qapp, tmp_path, m
 # --- Usage ---------------------------------------------------------------------------------
 
 
-_ROWS_NOT_COUNTED = (
-    "Rows on the Pristine Relaxation, Muon Relaxations and UEP pages pick their cell by its"
-    " matrix and are not counted here."
-)
-
-
 def _usage(dialog: SupercellEditorDialog, name: str) -> tuple[str, str]:
     table = dialog._asset_table
     row = next(
@@ -1328,12 +1322,11 @@ def test_supercell_editor_usage_names_the_workflows(qapp, tmp_path, monkeypatch)
 
     assert _usage(dialog, "Three") == (
         "Selected by K-Point Convergence",
-        "K-Point Convergence has it selected. " + _ROWS_NOT_COUNTED,
+        "K-Point Convergence has it selected.",
     )
     assert _usage(dialog, "Two") == (
         "Not selected",
-        "No workflow's simulation cell is this supercell and no configured calculation uses"
-        " it. " + _ROWS_NOT_COUNTED,
+        "No workflow's simulation cell is this supercell and no configured calculation uses it.",
     )
     dialog.close()
 
@@ -1345,7 +1338,7 @@ def test_supercell_editor_usage_counts_several_workflows_and_names_them_in_the_t
 
     assert _usage(dialog, "Three") == (
         "Selected by 2 workflows",
-        "Cutoff Convergence and K-Point Convergence have it selected. " + _ROWS_NOT_COUNTED,
+        "Cutoff Convergence and K-Point Convergence have it selected.",
     )
     dialog.close()
 
@@ -1366,8 +1359,232 @@ def test_supercell_editor_usage_puts_configured_jobs_first(qapp, tmp_path, monke
     assert _usage(dialog, "Three") == (
         "Used by Cutoff Convergence",
         "Configured calculations of Cutoff Convergence use this supercell, so a changed"
-        " matrix is saved as a copy. K-Point Convergence has it selected. " + _ROWS_NOT_COUNTED,
+        " matrix is saved as a copy. K-Point Convergence has it selected.",
     )
+    dialog.close()
+
+
+def test_supercell_editor_usage_counts_row_workflows_for_selection_and_freezing(
+    qapp, tmp_path
+) -> None:
+    dialog_args = _project_with_saved_cells(tmp_path)
+    doc = dialog_args["document"]
+    host = dialog_args["source_structure"]
+    three = [[3, 0, 0], [0, 3, 0], [0, 0, 3]]
+    two = [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
+    doc.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "relax_1", "supercell_matrix": three}]
+    }
+    doc.ui_state["uep_form"] = {"rows": [{"label": "uep_1", "supercell_matrix": three}]}
+    doc.ui_state["muon_relaxation_form"] = {"rows": [{"label": "Site 1", "supercell_matrix": two}]}
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+        input_structure_ids=[host.id],
+        parameters={"configuration": {"rows": [{"label": "relax_1", "supercell_matrix": two}]}},
+    )
+    doc.calculations[definition.id] = definition
+
+    dialog = SupercellEditorDialog(**dialog_args, initial_matrix=two)
+
+    assert _usage(dialog, "Three") == (
+        "Selected by 2 workflows",
+        "Pristine Relaxation and UEP have it selected.",
+    )
+    assert _usage(dialog, "Two") == (
+        "Used by Pristine Relaxation",
+        "Configured calculations of Pristine Relaxation use this supercell, so a changed"
+        " matrix is saved as a copy. Muon Relaxations has it selected.",
+    )
+    assert not dialog._delete_button.isEnabled()
+
+    # Matrix edit on row-frozen asset saves a new copy rather than editing in place.
+    dialog._simple_nx.setValue(4)
+    saved = dialog._save_current()
+    assert saved is not None
+    assert saved.label == "Two copy"
+    assert doc.ui_state["muon_relaxation_form"]["rows"][0]["supercell_matrix"] == two
+
+    # Removing the row unfreezes the saved supercell.
+    definition.parameters["configuration"]["rows"] = []
+    dialog._refresh_assets(
+        select_id=dialog_args["project_service"]
+        .latest_workflow_supercell_asset(doc, host_structure_id=host.id, matrix=two)
+        .structure_id
+    )
+    assert dialog._delete_button.isEnabled()
+    dialog.close()
+
+
+def test_supercell_editor_shared_edit_prompts_and_updates_row_workflow_forms(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
+    dialog_args = _project_with_saved_cells(tmp_path)
+    doc = dialog_args["document"]
+    three = [[3, 0, 0], [0, 3, 0], [0, 0, 3]]
+    doc.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "relax_1", "supercell_matrix": [list(row) for row in three]}]
+    }
+    doc.ui_state["muon_relaxation_form"] = {
+        "rows": [{"label": "Site 1", "supercell_matrix": [list(row) for row in three]}]
+    }
+    dialog = SupercellEditorDialog(
+        **dialog_args,
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initial_matrix=three,
+    )
+    dialog._simple_nx.setValue(4)
+
+    seen = answer_next_message_box(click="Change supercell")
+    dialog._save_button.click()
+
+    assert "Muon Relaxations" in seen["text"]
+    assert "Pristine Relaxation" not in seen["text"]
+    expected = [[4, 0, 0], [0, 3, 0], [0, 0, 3]]
+    assert doc.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == expected
+    assert doc.ui_state["muon_relaxation_form"]["rows"][0]["supercell_matrix"] == expected
+    dialog.close()
+
+
+def test_supercell_editor_delete_warns_about_row_workflows_and_clears_their_rows(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
+    dialog_args = _project_with_saved_cells(tmp_path)
+    doc = dialog_args["document"]
+    three = [[3, 0, 0], [0, 3, 0], [0, 0, 3]]
+    doc.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "relax_1", "supercell_matrix": [list(row) for row in three]}]
+    }
+    doc.ui_state["uep_form"] = {
+        "rows": [{"label": "uep_1", "supercell_matrix": [list(row) for row in three]}]
+    }
+    dialog = SupercellEditorDialog(**dialog_args, initial_matrix=three)
+
+    seen = answer_next_message_box(click="Delete supercell")
+    dialog._delete_button.click()
+
+    assert seen["text"] == "Delete saved supercell 'Three'?"
+    assert "Pristine Relaxation and UEP" in seen["informative"]
+    assert doc.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] is None
+    assert doc.ui_state["uep_form"]["rows"][0]["supercell_matrix"] is None
+    dialog.close()
+
+
+def test_supercell_editor_edit_with_sibling_matrix_does_not_prompt_or_mutate_row_workflows(
+    qapp, tmp_path, confirmed_destructive_actions
+) -> None:
+    dialog_args = _project_with_saved_cells(tmp_path)
+    doc, service, host = (
+        dialog_args["document"],
+        dialog_args["project_service"],
+        dialog_args["source_structure"],
+    )
+    three = [[3, 0, 0], [0, 3, 0], [0, 0, 3]]
+    sibling = service.create_workflow_supercell_asset(
+        doc,
+        workflow_stage=None,
+        host_structure_id=host.id,
+        matrix=three,
+        label="Three sibling",
+        reuse_existing=False,
+    )
+    doc.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "relax_1", "supercell_matrix": [list(row) for row in three]}]
+    }
+    dialog = SupercellEditorDialog(**dialog_args, initial_matrix=three)
+    assert dialog._current_asset_id == sibling.id
+    dialog._simple_nx.setValue(4)
+
+    dialog._save_button.click()
+
+    assert confirmed_destructive_actions == []
+    assert _stored_matrix(sibling) == [[4, 0, 0], [0, 3, 0], [0, 0, 3]]
+    assert doc.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == three
+    dialog.close()
+
+
+def test_supercell_editor_same_page_row_prompts_only_when_another_row_is_affected(
+    qapp, tmp_path, confirmed_destructive_actions
+) -> None:
+    dialog_args = _project_with_saved_cells(tmp_path)
+    doc = dialog_args["document"]
+    three = [[3, 0, 0], [0, 3, 0], [0, 0, 3]]
+    doc.ui_state["pristine_relaxation_form"] = {
+        "rows": [{"label": "relax_1", "supercell_matrix": [list(row) for row in three]}]
+    }
+    doc.ui_state["muon_relaxation_form"] = {
+        "rows": [
+            {
+                "label": "imported_1",
+                "supercell_matrix": [list(row) for row in three],
+                "imported": True,
+            }
+        ]
+    }
+
+    # Only the initiating row (plus an ignored imported row) uses Three: no prompt on edit.
+    dialog = SupercellEditorDialog(
+        **dialog_args,
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initial_matrix=three,
+        initiating_row_matrix=three,
+    )
+    dialog._simple_nx.setValue(4)
+    dialog._save_button.click()
+    assert confirmed_destructive_actions == []
+    assert doc.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == [
+        [4, 0, 0],
+        [0, 3, 0],
+        [0, 0, 3],
+    ]
+    # A second edit in the same open dialog also skips prompting because initiating row moved to 4x3x3.
+    dialog._simple_nx.setValue(5)
+    dialog._save_button.click()
+    assert confirmed_destructive_actions == []
+    dialog.close()
+
+    # Adding a second row on the same page with 5x3x3 DOES prompt when editing from row 1.
+    five = [[5, 0, 0], [0, 3, 0], [0, 0, 3]]
+    doc.ui_state["pristine_relaxation_form"]["rows"].append(
+        {"label": "relax_2", "supercell_matrix": [list(row) for row in five]}
+    )
+    dialog = SupercellEditorDialog(
+        **dialog_args,
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initial_matrix=five,
+        initiating_row_matrix=five,
+    )
+    dialog._simple_nx.setValue(6)
+    dialog._save_button.click()
+    assert len(confirmed_destructive_actions) == 1
+    assert "Pristine Relaxation" in confirmed_destructive_actions[0]["text"]
+    dialog.close()
+
+    # Editing a cell from a unit-cell initiating row while another row on the same page uses it prompts.
+    confirmed_destructive_actions.clear()
+    six = [[6, 0, 0], [0, 3, 0], [0, 0, 3]]
+    doc.ui_state["pristine_relaxation_form"]["rows"] = [
+        {"label": "relax_unit", "supercell_matrix": None},
+        {"label": "relax_six", "supercell_matrix": [list(row) for row in six]},
+    ]
+    dialog = SupercellEditorDialog(
+        **dialog_args,
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        initial_matrix=[[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        initiating_row_matrix=None,
+    )
+    row = next(
+        r
+        for r in range(dialog._asset_table.rowCount())
+        if dialog._asset_table.item(r, dialog._NAME_COLUMN).text() == "Three"
+    )
+    dialog._asset_table.selectRow(row)
+    dialog._simple_nx.setValue(7)
+    dialog._save_button.click()
+    assert len(confirmed_destructive_actions) == 1
+    assert "Pristine Relaxation" in confirmed_destructive_actions[0]["text"]
     dialog.close()
 
 
