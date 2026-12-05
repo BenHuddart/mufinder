@@ -155,7 +155,7 @@ def test_host_mismatch_switch_refreshes_muon_sites_summary_and_saves_project(
     }
     service.save_project(document)
     window._refresh_muon_sites_summary()
-    window._refresh_hyperfine_coupling_view()
+    window._hyperfine_coupling_controller.refresh_view()
     panel = window._muon_sites_summary_view._panels[POSITIVE_MUON_CHARGE_STATE]
     assert panel._table.rowCount() == 1
 

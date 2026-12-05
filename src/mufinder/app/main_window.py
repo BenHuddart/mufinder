@@ -127,6 +127,7 @@ from mufinder.app.project_defaults_widget import ProjectDefaultsStrip, ProjectDe
 from mufinder.app.file_dialogs import RememberedFileDialogs
 from mufinder.app.home_page import HomePage
 from mufinder.app.navigator_panel import NavigatorPanel
+from mufinder.app.page_registry import PageRegistry
 from mufinder.app.project_navigator import PROJECT_HOME_ROUTE, ProjectNavigator
 from mufinder.app.hyperfine_coupling_widget import HyperfineCouplingWidget
 from mufinder.app.recent_projects import RecentProjects, RecentProjectsMenu
@@ -148,7 +149,6 @@ from mufinder.app.workflow_config_codecs import (
     deserialize_convergence_config,
     deserialize_muon_relaxation_config,
     deserialize_pristine_relaxation_config,
-    muon_relaxation_row_key,
     serialize_muon_relaxation_config,
     serialize_pristine_relaxation_config,
 )
@@ -192,6 +192,7 @@ from mufinder.app.workflow_controllers import (
     WorkflowControllerContext,
     WorkflowJobController,
     all_planned_jobs,
+    controller_for_stage,
     dedupe_jobs,
     job_folder,
 )
@@ -862,6 +863,7 @@ class MainWindow(QMainWindow):
         self._main_stack.addWidget(self._polarisation_view)
         self._main_stack.addWidget(self._quantum_corrections_view)
         self._main_stack.addWidget(self._journal_view)
+        self._page_registry = self._build_page_registry()
 
         self._job_dashboard = JobDashboard(
             JobDashboardDeps(
@@ -1037,10 +1039,7 @@ class MainWindow(QMainWindow):
             # before the autosave coalescing these were already on disk.
             self._flush_dashboard()
         self._shutting_down = True
-        if hasattr(self, "_uep_controller"):
-            self._uep_controller.close_analysis_dialogs()
-        if hasattr(self, "_quantum_corrections_controller"):
-            self._quantum_corrections_controller.close_analysis_dialogs()
+        self._close_workflow_dialogs()
         relaxation_analysis_view = getattr(self, "_relaxation_analysis_view", None)
         if relaxation_analysis_view is not None:
             relaxation_analysis_view.shutdown()
@@ -1301,8 +1300,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Project error", str(exc))
             return
 
-        self._uep_controller.close_analysis_dialogs()
-        self._quantum_corrections_controller.close_analysis_dialogs()
+        self._close_workflow_dialogs()
         self._document = new_document
         self._recent_projects.record(project_root)
         self._refresh_ui_after_project_change()
@@ -1383,8 +1381,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Open failed", str(exc))
             return False
 
-        self._uep_controller.close_analysis_dialogs()
-        self._quantum_corrections_controller.close_analysis_dialogs()
+        self._close_workflow_dialogs()
         self._document = new_document
         self._recent_projects.record(project_root)
         self._file_dialogs.remember(project_root, "open_project")
@@ -1469,12 +1466,17 @@ class MainWindow(QMainWindow):
         self._open_cluster_setup_dialog(cluster_name, parent=parent)
         return load_cluster_configs(self._settings)
 
+    def _close_workflow_dialogs(self) -> None:
+        """Close every non-modal dialog owned by a registered workflow controller."""
+
+        for controller in getattr(self, "_workflow_controllers", ()):
+            controller.close_dialogs()
+
     def _refresh_ui_after_project_change(self) -> None:
         if self._document is None:
             return
 
-        self._uep_controller.close_analysis_dialogs()
-        self._quantum_corrections_controller.close_analysis_dialogs()
+        self._close_workflow_dialogs()
         # Each project opens with its dismissed jobs hidden and every job listed,
         # whatever the last project's state filter; the refresh below redraws.
         self._job_dashboard.hide_dismissed()
@@ -1660,14 +1662,8 @@ class MainWindow(QMainWindow):
     def _magnetic_field_workspace_route(self, workspace_id: str) -> str:
         return magnetic_field_workspace_route(workspace_id)
 
-    def _magnetic_field_workspace_id_from_route(self, route: object) -> str | None:
-        return magnetic_field_workspace_id_from_route(route)
-
     def _relaxation_analysis_workspace_route(self, workspace_id: str) -> str:
         return relaxation_analysis_workspace_route(workspace_id)
-
-    def _relaxation_analysis_workspace_id_from_route(self, route: object) -> str | None:
-        return relaxation_analysis_workspace_id_from_route(route)
 
     def _refresh_navigator(self, *, preserve_selection: bool = True) -> None:
         """Refresh the navigator and project home from one summary; go home if the page is gone."""
@@ -1688,27 +1684,18 @@ class MainWindow(QMainWindow):
         self._job_dashboard.refresh()
         if self._document is None:
             self._jobs.close_progress_dialogs()
-            self._uep_controller.close_analysis_dialogs()
-            self._quantum_corrections_controller.close_analysis_dialogs()
-            self._convergence_view.set_runtime_states({})
-            self._kpoint_convergence_view.set_runtime_states({})
-            self._pristine_relaxation_view.set_runtime_states({})
-            self._muon_relaxation_view.set_runtime_states({})
-            self._uep_view.set_runtime_states({})
-            self._hyperfine_coupling_controller.refresh_view()
-            self._quantum_corrections_controller.refresh_view()
-            self._energy_barriers_controller.refresh_view()
+            self._close_workflow_dialogs()
+            for controller in self._workflow_controllers:
+                controller.clear_runtime_state()
             self._refresh_relaxation_analysis_context()
             self._jobs.sync_cluster_status_widgets()
             return
 
         self._jobs.sync_cluster_status_widgets()
-
-        self._convergence_controller.refresh_view()
-        self._kpoint_convergence_controller.refresh_view()
-        self._pristine_relaxation_controller.refresh_view()
-        self._refresh_muon_relaxation_rows()
-        self._uep_controller.refresh_view()
+        for controller in self._workflow_controllers:
+            if controller.refreshes_on_dashboard_sync:
+                controller.refresh_view()
+        self._refresh_relaxation_analysis_context()
         self._refresh_navigator()
 
     def _persist_document_ui_state(self, *, failure_message: str) -> Literal[False] | None:
@@ -1786,8 +1773,9 @@ class MainWindow(QMainWindow):
             return
         self._dashboard_last_flush_at = time.monotonic()
         trace = PerfTrace(label="dashboard flush", logger=_LOG)
-        # _refresh_jobs_table already refreshes the convergence/kpoint/pristine/
-        # muon-relaxation/uep rows, so only the views it does not cover are added.
+        # _refresh_jobs_table refreshes the Job Dashboard and every controller
+        # with refreshes_on_dashboard_sync=True; downstream workflow controllers
+        # are timed individually below.
         with trace.stage("_refresh_jobs_table"):
             self._refresh_jobs_table()
         with trace.stage("_refresh_journal_view"):
@@ -1796,12 +1784,10 @@ class MainWindow(QMainWindow):
             self._refresh_host_structure_view()
         with trace.stage("_refresh_muon_generation_table"):
             self._refresh_muon_generation_table()
-        with trace.stage("_refresh_hyperfine_coupling_view"):
-            self._refresh_hyperfine_coupling_view()
-        with trace.stage("_refresh_quantum_corrections_view"):
-            self._refresh_quantum_corrections_view()
-        with trace.stage("_refresh_energy_barriers_view"):
-            self._refresh_energy_barriers_view()
+        for controller in self._workflow_controllers:
+            if not controller.refreshes_on_dashboard_sync:
+                with trace.stage(f"refresh_{controller.route}"):
+                    controller.refresh_view()
         with trace.stage("_persist_document_ui_state"):
             self._persist_document_ui_state(
                 failure_message=self._dashboard_autosave_failure_message
@@ -1825,69 +1811,92 @@ class MainWindow(QMainWindow):
         )
         trace.log_summary()
 
+    def _build_page_registry(self) -> PageRegistry:
+        """Build the declarative route-to-page registry for the navigator."""
+
+        registry = PageRegistry(fallback=self._home_page)
+        registry.register("host_structure", self._host_structure_view)
+        registry.register("convergence", self._convergence_overview_view)
+        registry.register(WorkflowStage.CONVERGENCE_CUTOFF, self._convergence_view)
+        registry.register(WorkflowStage.CONVERGENCE_KPOINT, self._kpoint_convergence_view)
+        registry.register(WorkflowStage.PRISTINE_RELAXATION, self._pristine_relaxation_view)
+        registry.register(WorkflowStage.UEP, self._uep_view)
+        registry.register(WorkflowStage.MUON_GENERATION, self._muon_generation_view)
+        registry.register(WorkflowStage.MUON_RELAXATION, self._muon_relaxation_view)
+        registry.register(
+            WorkflowStage.SITE_ANALYSIS,
+            self._relaxation_analysis_view,
+            on_show=self._refresh_stale_relaxation_analysis_context,
+        )
+        registry.register(
+            "muon_sites",
+            self._muon_sites_summary_view,
+            on_show=self._refresh_muon_sites_summary,
+        )
+        registry.register(WorkflowStage.MAGNETIC_FIELD, self._magnetic_field_view)
+        registry.register(
+            "polarisation",
+            self._polarisation_view,
+            on_show=self._polarisation_view.refresh,
+        )
+        registry.register(
+            WorkflowStage.HYPERFINE_COUPLING,
+            self._hyperfine_coupling_view,
+            on_show=self._hyperfine_coupling_controller.refresh_view,
+        )
+        registry.register(
+            WorkflowStage.QUANTUM_CORRECTIONS,
+            self._quantum_corrections_view,
+            on_show=self._quantum_corrections_controller.refresh_view,
+        )
+        registry.register(
+            WorkflowStage.ENERGY_BARRIERS,
+            self._ensure_energy_barriers_view,
+            on_show=self._energy_barriers_controller.refresh_view,
+            lazy=True,
+        )
+        registry.register("provenance_log", self._journal_view)
+
+        def _resolve_analysis_workspace(route: object):
+            workspace_id = relaxation_analysis_workspace_id_from_route(route)
+            if workspace_id is None:
+                return None
+
+            def _on_show() -> None:
+                self._refresh_stale_relaxation_analysis_context(workspace_id)
+                self._relaxation_analysis_view.focus_workspace(workspace_id)
+
+            return self._relaxation_analysis_view, _on_show
+
+        def _resolve_magnetic_workspace(route: object):
+            workspace_id = magnetic_field_workspace_id_from_route(route)
+            if workspace_id is None:
+                return None
+            return (
+                self._magnetic_field_workspace_widgets.get(workspace_id, self._magnetic_field_view),
+                None,
+            )
+
+        def _resolve_comparison_table(route: object):
+            table_id = comparison_table_id_from_route(route)
+            if table_id is None:
+                return None
+            target = (
+                self._comparison_tables_view
+                if self._comparison_tables_view.show_table(table_id)
+                else self._pristine_relaxation_view
+            )
+            return target, None
+
+        registry.register_resolver(_resolve_analysis_workspace)
+        registry.register_resolver(_resolve_magnetic_workspace)
+        registry.register_resolver(_resolve_comparison_table)
+        return registry
+
     def _show_route(self, route: object) -> None:
         """Show the page for the navigator row the user selected."""
 
-        target = self._home_page
-        if route == "host_structure":
-            target = self._host_structure_view
-        elif route == "convergence":
-            target = self._convergence_overview_view
-        elif route == "convergence_cutoff":
-            target = self._convergence_view
-        elif route == "convergence_kpoint":
-            target = self._kpoint_convergence_view
-        elif route == "pristine_relaxation":
-            target = self._pristine_relaxation_view
-        elif route == "uep":
-            target = self._uep_view
-        elif route == "muon_candidates":
-            target = self._muon_generation_view
-        elif route == "muon_relaxations":
-            target = self._muon_relaxation_view
-        elif route == "muon_analysis":
-            self._refresh_stale_relaxation_analysis_context()
-            target = self._relaxation_analysis_view
-        elif (
-            analysis_workspace_id := self._relaxation_analysis_workspace_id_from_route(route)
-        ) is not None:
-            self._refresh_stale_relaxation_analysis_context(analysis_workspace_id)
-            self._relaxation_analysis_view.focus_workspace(analysis_workspace_id)
-            target = self._relaxation_analysis_view
-        elif route == "muon_sites":
-            self._refresh_muon_sites_summary()
-            target = self._muon_sites_summary_view
-        elif route == "magnetic_fields":
-            target = self._magnetic_field_view
-        elif (
-            isinstance(route, str)
-            and self._magnetic_field_workspace_id_from_route(route) is not None
-        ):
-            workspace_id = self._magnetic_field_workspace_id_from_route(route)
-            if workspace_id is not None:
-                target = self._magnetic_field_workspace_widgets.get(
-                    workspace_id, self._magnetic_field_view
-                )
-        elif route == "polarisation":
-            self._polarisation_view.refresh()
-            target = self._polarisation_view
-        elif route == "hyperfine_coupling":
-            self._refresh_hyperfine_coupling_view()
-            target = self._hyperfine_coupling_view
-        elif route == "quantum_corrections":
-            self._refresh_quantum_corrections_view()
-            target = self._quantum_corrections_view
-        elif route == "energy_barriers":
-            target = self._ensure_energy_barriers_view()
-            self._refresh_energy_barriers_view()
-        elif route == "provenance_log":
-            target = self._journal_view
-        elif (comparison_table_id := comparison_table_id_from_route(route)) is not None:
-            target = (
-                self._comparison_tables_view
-                if self._comparison_tables_view.show_table(comparison_table_id)
-                else self._pristine_relaxation_view
-            )
+        target = self._page_registry.activate(route)
         self._main_stack.setCurrentWidget(target)
         # Navigation does not mutate the document, so workflow completion state
         # cannot change here. Stage icons are kept current by tree construction
@@ -2008,23 +2017,11 @@ class MainWindow(QMainWindow):
     def _job_stage_page(self, stage: WorkflowStage) -> tuple[WorkflowJobController, object] | None:
         """Return the controller and view whose table holds jobs of ``stage``, if one does."""
 
-        if stage == WorkflowStage.CONVERGENCE_CUTOFF:
-            return self._convergence_controller, self._convergence_view
-        if stage == WorkflowStage.CONVERGENCE_KPOINT:
-            return self._kpoint_convergence_controller, self._kpoint_convergence_view
-        if stage == WorkflowStage.PRISTINE_RELAXATION:
-            return self._pristine_relaxation_controller, self._pristine_relaxation_view
-        if stage == WorkflowStage.UEP:
-            return self._uep_controller, self._uep_view
-        if stage == WorkflowStage.MUON_RELAXATION:
-            return self._muon_relaxation_controller, self._muon_relaxation_view
-        if stage == WorkflowStage.HYPERFINE_COUPLING:
-            return self._hyperfine_coupling_controller, self._hyperfine_coupling_view
-        if stage == WorkflowStage.QUANTUM_CORRECTIONS:
-            return self._quantum_corrections_controller, self._quantum_corrections_view
-        if stage == WorkflowStage.ENERGY_BARRIERS:
-            return self._energy_barriers_controller, self._ensure_energy_barriers_view()
-        return None
+        controller = controller_for_stage(self._workflow_controllers, stage)
+        if controller is None or controller.route is None:
+            return None
+        widget = self._page_registry.widget_for(controller.route)
+        return None if widget is None else (controller, widget)
 
     def _on_open_in_stage_from_dashboard(self, job_ids: list[UUID]) -> None:
         """Show the page of the jobs' stage with their rows selected."""
@@ -2110,27 +2107,6 @@ class MainWindow(QMainWindow):
 
         return run_blocking_call(self, op, title="Working on files", description=description)
 
-    def _refresh_views_after_job_reset(self) -> None:
-        """Repaint every workflow table that can show a job just prepared to run again.
-
-        Called when a workflow row's Run, or the dashboard's ``Resubmit…``,
-        returns an ended job to ``defined`` (continued or started again), and
-        after ``Continue relaxation…``. ``_refresh_jobs_table`` already
-        re-renders the dashboard plus the convergence, pristine, muon, and UEP
-        tables; the convergence controllers are refreshed explicitly, and the
-        two lazily-created views (energy barriers, quantum corrections) refresh
-        through their own no-op-until-created wrappers. Every workflow runs
-        ended jobs again from its table, so every workflow's table has to
-        repaint.
-        """
-
-        self._refresh_jobs_table()
-        self._convergence_controller.refresh_view()
-        self._kpoint_convergence_controller.refresh_view()
-        self._refresh_energy_barriers_view()
-        self._refresh_hyperfine_coupling_view()
-        self._refresh_quantum_corrections_view()
-
     _dedupe_jobs = staticmethod(dedupe_jobs)
 
     def _build_jobs_controller_deps(self) -> JobsControllerDeps:
@@ -2147,19 +2123,8 @@ class MainWindow(QMainWindow):
             job_output_directory=lambda job: self._job_output_directory(job),
             job_seed_name=lambda job: self._job_seed_name(job),
             workflow_controllers=lambda: self._workflow_controllers,
-            convergence_controller=lambda: self._convergence_controller,
-            kpoint_convergence_controller=lambda: self._kpoint_convergence_controller,
-            pristine_relaxation_controller=lambda: self._pristine_relaxation_controller,
-            muon_relaxation_controller=lambda: self._muon_relaxation_controller,
-            pristine_relaxation_view=lambda: self._pristine_relaxation_view,
-            muon_relaxation_view=lambda: self._muon_relaxation_view,
-            muon_relaxation_row_key=muon_relaxation_row_key,
             refresh_jobs_table=lambda: self._refresh_jobs_table(),
             refresh_journal_view=lambda: self._refresh_journal_view(),
-            refresh_hyperfine_coupling_view=lambda: self._refresh_hyperfine_coupling_view(),
-            refresh_quantum_corrections_view=lambda: self._refresh_quantum_corrections_view(),
-            refresh_energy_barriers_view=lambda: self._refresh_energy_barriers_view(),
-            refresh_views_after_job_reset=lambda: self._refresh_views_after_job_reset(),
             request_dashboard_flush=lambda **kwargs: self._request_dashboard_flush(**kwargs),
             persist_document_ui_state=lambda **kwargs: self._persist_document_ui_state(**kwargs),
             with_kpoint_status_note=lambda message: self._with_kpoint_status_note(message),
@@ -2169,8 +2134,6 @@ class MainWindow(QMainWindow):
                 self._edit_cluster_during_submission(*args, **kwargs)
             ),
             keyword_catalog_guard=lambda: self._keyword_catalog_guard,
-            quantum_corrections_controller=lambda: self._quantum_corrections_controller,
-            energy_barriers_controller=lambda: self._energy_barriers_controller,
             job_dashboard=lambda: self._job_dashboard,
             dashboard_flush_pending=lambda: self._dashboard_flush_pending,
         )
@@ -2430,35 +2393,6 @@ class MainWindow(QMainWindow):
     def _run_for_job(self, job_id: UUID) -> CalculationRun | None:
         return self._job_execution.run_for_job(job_id)
 
-    def _refresh_hyperfine_coupling_view(self) -> None:
-        """Re-render the hyperfine-coupling view via its controller."""
-
-        self._hyperfine_coupling_controller.refresh_view()
-
-    def _refresh_quantum_corrections_view(self) -> None:
-        """Re-render the quantum-corrections view via its controller.
-
-        Thin wrapper (delegates to
-        :meth:`QuantumCorrectionsController.refresh_view`) kept on ``MainWindow``
-        because it has many callers across document/route changes, submission,
-        configuration, rename, and running jobs again.
-        """
-
-        self._quantum_corrections_controller.refresh_view()
-
-    def _refresh_energy_barriers_view(self) -> None:
-        """Re-render the energy-barriers view via its controller.
-
-        Thin wrapper (delegates to
-        :meth:`EnergyBarriersController.refresh_view`) kept on ``MainWindow``
-        because it has many callers across document/route changes, submission, path
-        generation, source removal, and result configuration. The controller
-        no-ops when the lazily-created view does not yet exist, exactly as the
-        former inline body did.
-        """
-
-        self._energy_barriers_controller.refresh_view()
-
     def _job_output_directory(self, job: Job) -> Path | None:
         return job_folder(
             getattr(self, "_workflow_controllers", ()),
@@ -2555,12 +2489,15 @@ class MainWindow(QMainWindow):
             )
 
     def _refresh_pinned_site_consumers(self) -> None:
-        # Quantum corrections and energy barriers list the pinned sites by
-        # default, so a pin change re-renders them; the Magnetic Fields site
-        # dialog reads the pins each time it opens.
-        self._refresh_hyperfine_coupling_view()
-        self._refresh_quantum_corrections_view()
-        self._refresh_energy_barriers_view()
+        # Hyperfine coupling, quantum corrections and energy barriers list the
+        # pinned sites by default, so a pin change re-renders them; the Magnetic
+        # Fields site dialog reads the pins each time it opens.
+        for controller in (
+            self._hyperfine_coupling_controller,
+            self._quantum_corrections_controller,
+            self._energy_barriers_controller,
+        ):
+            controller.refresh_view()
 
     def _on_convergence_form_state_changed(self, state: dict) -> None:
         if self._document is None or self._shutting_down:
@@ -3421,81 +3358,25 @@ class MainWindow(QMainWindow):
             failure_message="Active host changed, but autosave failed.",
         )
 
-    def _handle_site_host_mismatch(self, mismatch: object) -> bool:
-        """Show a dialog when sites were generated for a different host.
+    def _handle_host_mismatch(
+        self,
+        *,
+        offenders: Sequence[tuple[object, object, UUID | None, str]],
+        active_label: str,
+        single_source_lead: str,
+        multi_source_lead: str,
+        multi_source_guidance: str,
+    ) -> bool:
+        """Ask to switch the active host for a single-source mismatch, or warn for multiple."""
 
-        Returns True if the user resolved the mismatch by switching to the
-        source host and the caller should re-run the validation.  Returns
-        False if the user cancelled.
-        """
-        from mufinder.services.project_service import SiteHostMismatch
-
-        if not isinstance(mismatch, SiteHostMismatch):
-            return False
-
-        unique_source_ids = {offender[2] for offender in mismatch.offenders}
-        unique_source_labels = {offender[3] for offender in mismatch.offenders}
-        active_label = mismatch.active_host_label
+        unique_source_ids = {offender[2] for offender in offenders}
+        unique_source_labels = {offender[3] for offender in offenders}
 
         if len(unique_source_ids) == 1:
             source_id = next(iter(unique_source_ids))
             source_label = next(iter(unique_source_labels))
             msg = (
-                f"The selected sites were generated for a different host structure "
-                f"({source_label!r}) than the current active host ({active_label!r}).\n\n"
-                f"Would you like to switch the active host to {source_label!r} "
-                f"and proceed?"
-            )
-            result = workflow_table_utils.confirm_choice(
-                self,
-                "Host structure mismatch",
-                msg,
-                [("switch", "Switch host"), ("cancel", "Cancel")],
-                default="cancel",
-                escape="cancel",
-            )
-            if (
-                result == "switch"
-                and source_id is not None
-                and self._document is not None
-                and not self._site_generation_controller.blocks_host_change()
-            ):
-                try:
-                    self._project_service.set_active_host_structure(self._document, source_id)
-                    self._refresh_after_active_host_change()
-                    return True
-                except ValueError:
-                    pass
-            return False
-
-        source_labels_str = ", ".join(repr(label) for label in sorted(unique_source_labels))
-        QMessageBox.warning(
-            self,
-            "Host structure mismatch",
-            f"The selected sites were generated for multiple different host structures "
-            f"({source_labels_str}), which cannot all match the active host "
-            f"({active_label!r}) simultaneously.\n\n"
-            f"Please regenerate the sites for the current active host, or select only "
-            f"sites that share a single source host.",
-        )
-        return False
-
-    def _handle_structure_host_mismatch(self, mismatch: object) -> bool:
-        """Show a dialog when structures resolve to a different host via their provenance chain."""
-        from mufinder.services.project_service import StructureHostMismatch
-
-        if not isinstance(mismatch, StructureHostMismatch):
-            return False
-
-        unique_source_ids = {offender[2] for offender in mismatch.offenders}
-        unique_source_labels = {offender[3] for offender in mismatch.offenders}
-        active_label = mismatch.active_host_label
-
-        if len(unique_source_ids) == 1:
-            source_id = next(iter(unique_source_ids))
-            source_label = next(iter(unique_source_labels))
-            msg = (
-                f"The selected structures were relaxed in a supercell derived from a different host "
+                f"{single_source_lead} "
                 f"({source_label!r}) than the current active host ({active_label!r}).\n\n"
                 f"Would you like to switch the active host to {source_label!r} and proceed?"
             )
@@ -3525,12 +3406,48 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(
             self,
             "Host structure mismatch",
-            f"The selected structures trace back to multiple different host structures "
-            f"({source_labels_str}), which cannot all match the active host "
+            f"{multi_source_lead} ({source_labels_str}), which cannot all match the active host "
             f"({active_label!r}) simultaneously.\n\n"
-            f"Please select only structures that share a single source host.",
+            f"{multi_source_guidance}",
         )
         return False
+
+    def _handle_site_host_mismatch(self, mismatch: object) -> bool:
+        """Show a dialog when sites were generated for a different host."""
+
+        from mufinder.services.project_service import SiteHostMismatch
+
+        if not isinstance(mismatch, SiteHostMismatch):
+            return False
+        return self._handle_host_mismatch(
+            offenders=mismatch.offenders,
+            active_label=mismatch.active_host_label,
+            single_source_lead="The selected sites were generated for a different host structure",
+            multi_source_lead="The selected sites were generated for multiple different host structures",
+            multi_source_guidance=(
+                "Please regenerate the sites for the current active host, or select only "
+                "sites that share a single source host."
+            ),
+        )
+
+    def _handle_structure_host_mismatch(self, mismatch: object) -> bool:
+        """Show a dialog when structures resolve to a different host via their provenance chain."""
+
+        from mufinder.services.project_service import StructureHostMismatch
+
+        if not isinstance(mismatch, StructureHostMismatch):
+            return False
+        return self._handle_host_mismatch(
+            offenders=mismatch.offenders,
+            active_label=mismatch.active_host_label,
+            single_source_lead=(
+                "The selected structures were relaxed in a supercell derived from a different host"
+            ),
+            multi_source_lead=(
+                "The selected structures trace back to multiple different host structures"
+            ),
+            multi_source_guidance="Please select only structures that share a single source host.",
+        )
 
     def _refresh_magnetic_field_view(self) -> None:
         self._magnetic_field_view.set_document(self._document)
@@ -3753,7 +3670,7 @@ class MainWindow(QMainWindow):
         self._sync_magnetic_field_workspace_views()
         self._refresh_navigator()
         route = self._project_navigator.active_route()  # rebuilt pages are shown again
-        gone = route is None or self._magnetic_field_workspace_id_from_route(route) == workspace_id
+        gone = route is None or magnetic_field_workspace_id_from_route(route) == workspace_id
         self._set_active_route("magnetic_fields" if gone else route)
         self._persist_document_ui_state(
             failure_message="Magnetic field workspace was deleted, but autosave failed."

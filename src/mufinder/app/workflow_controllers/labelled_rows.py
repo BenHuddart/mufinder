@@ -33,7 +33,7 @@ that went, and rebuilds the Generation page (``drop_removed_rows``,
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Protocol
 from uuid import UUID
@@ -52,9 +52,11 @@ from mufinder.app.workflow_controllers.base import WorkflowJobController
 
 
 class LabelledRowView(Protocol):
-    """What row removal needs from a row table."""
+    """What row removal and runtime state clearing need from a row table."""
 
     def remove_rows_for_keys(self, keys: Collection[str]) -> None: ...
+
+    def set_runtime_states(self, states: Mapping[str, Any]) -> None: ...
 
 
 class LabelledRowController(WorkflowJobController):
@@ -76,6 +78,9 @@ class LabelledRowController(WorkflowJobController):
     #: The mappings a row's key binds in: its jobs, and on Muon its seed names.
     row_mapping_names: tuple[str, ...] = (LABEL_MAPPING,)
     _view: LabelledRowView
+
+    def clear_runtime_state(self) -> None:
+        self._view.set_runtime_states({})
 
     def removed_row_label(self, key: str) -> str:
         """Return how a removal's questions and warnings name the row of ``key``."""

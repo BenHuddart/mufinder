@@ -735,24 +735,43 @@ def test_no_workflow_view_offers_a_reset_signal(main_window, view_attr: str) -> 
 
 
 def test_running_jobs_again_refreshes_the_lazily_created_workflow_views(
-    main_window, monkeypatch: pytest.MonkeyPatch
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Energy barriers and quantum corrections are not repainted by
-    # _refresh_jobs_table, so a row run again from either table would leave a
-    # stale "failed" status behind without these two refreshes.
+    """Rerunning a failed Quantum Corrections job repaints its row and downstream views."""
+
+    from tests.support.jobs import set_job_state
+    from tests.support.main_window import open_project_with_host, stage_quantum_row
+
     window = main_window
-    refreshed: list[str] = []
-    monkeypatch.setattr(
-        window, "_refresh_energy_barriers_view", lambda: refreshed.append("energy_barriers")
-    )
-    monkeypatch.setattr(
-        window, "_refresh_quantum_corrections_view", lambda: refreshed.append("quantum")
-    )
+    service, document, host = open_project_with_host(window, tmp_path)
+    _definition, candidate, _singlepoint = stage_quantum_row(window, service, document)
+    candidate.structure.parent_structure_id = host.id
+    candidate.site.source_structure_id = host.id
+    window._quantum_corrections_controller.set_show_every_site(True)
+    (phonon_job,) = window._quantum_corrections_controller.materialize([candidate.key])
+    set_job_state(phonon_job, "failed")
+    window._quantum_corrections_controller.refresh_view()
 
-    window._refresh_views_after_job_reset()
+    table = window._quantum_corrections_view._sources_table
+    status_col = window._quantum_corrections_view._SOURCE_STATUS_COLUMN
+    assert table.rowCount() == 1
+    assert table.item(0, status_col).text() == "failed"
 
-    assert refreshed == ["energy_barriers", "quantum"]
-    window.close()
+    energy_barriers_refreshed: list[bool] = []
+    original_eb_refresh = window._energy_barriers_controller.refresh_view
+    monkeypatch.setattr(
+        window._energy_barriers_controller,
+        "refresh_view",
+        lambda: (energy_barriers_refreshed.append(True), original_eb_refresh())[1],
+    )
+    submitted = fake_local_submission(window, monkeypatch)
+
+    window._jobs.handle_dashboard_action("resubmit", [phonon_job.id])
+
+    assert submitted == [[phonon_job]]
+    assert phonon_job.status == JobStatus.DEFINED
+    assert table.item(0, status_col).text() != "failed"
+    assert energy_barriers_refreshed
 
 
 def test_running_a_failed_row_again_repaints_its_status_for_the_same_job(

@@ -453,6 +453,13 @@ class QuantumCorrectionsController(CompletedRowEditsController):
 
     mapping_name = PHONON_JOB_MAPPING
 
+    def task_farming_for_job(self, job: Job) -> tuple[bool, int | None] | None:
+        """Return ``(farming_enabled, num_farms)`` for a quantum phonon job."""
+
+        if job.calc_type != QUANTUM_PHONON_CALC_TYPE:
+            return None
+        return self.row_task_farming(job, self.definition_and_key_for_job)
+
     def directory_companions(self, job: Job) -> list[Job]:
         """Return the legacy singlepoint that shares a phonon job's directory.
 
@@ -954,6 +961,11 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
+
+    def close_dialogs(self) -> None:
+        """Close every open phonon analysis window."""
+
+        self.close_analysis_dialogs()
 
     def close_analysis_dialogs(self) -> None:
         """Close every phonon analysis window, those tracked and those parented to the window."""

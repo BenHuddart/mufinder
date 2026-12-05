@@ -48,7 +48,7 @@ def _failed_phonon_row(main_window, tmp_path: Path, *, legacy: bool):
     directory.mkdir(parents=True, exist_ok=True)
     for suffix in (".cell", ".param", ".castep", ".check"):
         (directory / f"quantum_siteA{suffix}").write_text("data\n", encoding="utf-8")
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
     return window, doc, definition, candidate, singlepoint, phonon, directory
 
 
@@ -232,7 +232,7 @@ def _completed_quantum_row(window, tmp_path: Path):
     doc.runs[run.id] = run
     doc.results[result.id] = result
     window._refresh_ui_after_project_change()
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
     return result, phonon_path
 
 
@@ -298,7 +298,7 @@ def test_a_result_whose_site_is_gone_still_opens_its_analysis(
     doc = window._document
     for site in doc.sites.values():
         site.clear_relaxation()
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
     constructed: list[dict[str, object]] = []
 
     class _FakeDialog(QDialog):
@@ -589,7 +589,7 @@ def _completed_phonon_run(window, tmp_path: Path):
     directory = window._job_output_directory(phonon)
     result = _complete_with_result(doc, phonon, directory, zpe=0.25)
     window._refresh_ui_after_project_change()
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
     return doc, candidate, phonon, result, directory
 
 
@@ -673,7 +673,7 @@ def test_running_an_edited_row_replaces_its_result_once_the_new_run_completes(
     assert (row.status, row.result_id, row.zpe) == ("ready", "", "–")
 
     new_result = _complete_with_result(doc, phonon, directory, zpe=0.3)
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
 
     row = _row(window, candidate.key)
     assert (row.status, row.result_id, row.zpe) == ("completed", str(new_result.id), "0.300")
@@ -693,7 +693,7 @@ def test_a_failed_rerun_of_an_edited_row_leaves_a_failed_row_without_a_result(
 
     phonon.status = JobStatus.ENDED
     phonon.end_reason = EndReason.UNKNOWN
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
 
     row = _row(window, candidate.key)
     assert (row.status, row.result_id) == ("failed", "")
@@ -717,7 +717,7 @@ def test_quantum_site_rename_refreshes_all_site_pages_including_summary_and_magn
     window._refresh_ui_after_project_change()
     select_route(window, "energy_barriers")
     select_route(window, "quantum_corrections")
-    window._refresh_hyperfine_coupling_view()
+    window._hyperfine_coupling_controller.refresh_view()
 
     summary_refreshes: list[bool] = []
     real_refresh_summary = window._refresh_muon_sites_summary

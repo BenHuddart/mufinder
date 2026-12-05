@@ -1282,6 +1282,11 @@ class MuonRelaxationController(LabelledRowController):
             return False
         return jobs[0].status in CONTINUABLE_JOB_STATUSES
 
+    def continue_relaxation_dialog_seed(self, key: object) -> dict[str, object] | None:
+        """Return the Continue-relaxation dialog seed for row ``key``, if available."""
+
+        return self._view.continue_relaxation_dialog_seed(key)
+
     def row_settings(self, key: object) -> tuple[dict[str, object], tuple[str, ...]] | None:
         """Return the ``(parameter_values, added_advanced)`` the row ``key`` stores.
 

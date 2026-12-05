@@ -72,6 +72,7 @@ class CompletedRowEditsController(WorkflowJobController):
     """A source-row workflow whose completed rows can run again with other parameters."""
 
     #: Keywords the workflow writes on every job itself; a difference in them is never the user's.
+    refreshes_on_dashboard_sync = False
     fixed_keyword_names: tuple[str, ...] = ()
     #: Keywords a row's inputs can lose without the user removing them: the
     #: settings inherited from the source relaxation (gone when its files are),

@@ -74,8 +74,8 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 3761
-PINNED_MAIN_WINDOW_METHODS = 154
+PINNED_MAIN_WINDOW_LINES = 3678
+PINNED_MAIN_WINDOW_METHODS = 151
 
 
 # App modules that still build their matplotlib canvas directly instead of
@@ -3015,3 +3015,103 @@ def test_workflow_controller_calc_types_are_registered_in_domain_workflows() -> 
             )
 
     assert checked >= 8, f"Expected at least 8 workflow job controllers, found {checked}."
+
+
+JOBS_CONTROLLER_PATH = SOURCE_ROOT / "app" / "jobs_controller.py"
+
+
+def _is_calc_type_constant_name(name: str) -> bool:
+    return name.endswith(("_CALC_TYPE", "_CALC_TYPES")) or name == "CALC_TYPE_SPECS"
+
+
+def _references_calc_type_attr(node: ast.AST) -> bool:
+    return any(
+        isinstance(child, ast.Attribute) and child.attr == "calc_type" for child in ast.walk(node)
+    )
+
+
+def _jobs_controller_calc_type_violations(source: str) -> list[str]:
+    """Return violations where ``jobs_controller.py`` switches on workflow ``calc_type`` values.
+
+    ``JobsController`` may forward an opaque ``job.calc_type`` to ``Result`` or
+    ``RetrievalFlags.for_calc_type``, but must dispatch workflow-specific
+    behaviour through ``WorkflowJobController`` hooks rather than importing
+    ``*_CALC_TYPE`` constants, embedding ``castep_*`` literals, or comparing
+    ``job.calc_type`` directly.
+    """
+
+    from mufinder.domain.workflows import CALC_TYPE_SPECS
+
+    tree = ast.parse(source)
+    docstrings: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            first = node.body[0] if node.body else None
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                docstrings.add(id(first.value))
+
+    registered_calc_types = frozenset(CALC_TYPE_SPECS)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if _is_calc_type_constant_name(alias.name):
+                    violations.append(f"line {node.lineno}: imports {alias.name}")
+        elif isinstance(node, ast.Name) and _is_calc_type_constant_name(node.id):
+            violations.append(f"line {node.lineno}: references {node.id}")
+        elif isinstance(node, ast.Attribute) and _is_calc_type_constant_name(node.attr):
+            violations.append(f"line {node.lineno}: references .{node.attr}")
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstrings
+            and (node.value in registered_calc_types or node.value.startswith("castep_"))
+        ):
+            violations.append(f"line {node.lineno}: hardcoded calc_type literal {node.value!r}")
+        elif isinstance(node, ast.Compare) and (
+            _references_calc_type_attr(node.left)
+            or any(_references_calc_type_attr(comp) for comp in node.comparators)
+        ):
+            violations.append(f"line {node.lineno}: compares .calc_type directly")
+        elif isinstance(node, ast.Match) and _references_calc_type_attr(node.subject):
+            violations.append(f"line {node.lineno}: matches on .calc_type directly")
+
+    return sorted(set(violations))
+
+
+def test_jobs_controller_calc_type_guard_catches_switches_and_allows_forwarding() -> None:
+    clean = (
+        '"""Docstring mentioning castep_quantum_phonon."""\n'
+        "def record(job):\n"
+        "    flags = RetrievalFlags.for_calc_type(job.calc_type)\n"
+        "    return Result(result_type=job.calc_type, flags=flags)\n"
+    )
+    assert _jobs_controller_calc_type_violations(clean) == []
+
+    offending = (
+        "from mufinder.domain.workflows import QUANTUM_PHONON_CALC_TYPE\n"
+        "def check(job, other):\n"
+        '    if job.calc_type == "castep_nudged_elastic_band":\n'
+        "        return True\n"
+        "    return job.calc_type in {QUANTUM_PHONON_CALC_TYPE, other.calc_type}\n"
+    )
+    violations = _jobs_controller_calc_type_violations(offending)
+    assert any("imports QUANTUM_PHONON_CALC_TYPE" in item for item in violations)
+    assert any("castep_nudged_elastic_band" in item for item in violations)
+    assert any("compares .calc_type directly" in item for item in violations)
+
+
+def test_jobs_controller_does_not_branch_on_workflow_calc_types() -> None:
+    """``app/jobs_controller.py`` dispatches through ``WorkflowJobController`` hooks, not ``calc_type`` switches."""
+
+    violations = _jobs_controller_calc_type_violations(
+        JOBS_CONTROLLER_PATH.read_text(encoding="utf-8")
+    )
+    assert not violations, (
+        "Hardcoded workflow calc_type switch/literal/constant found in app/jobs_controller.py. "
+        "Dispatch through a WorkflowJobController hook instead:\n" + "\n".join(violations)
+    )

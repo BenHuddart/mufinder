@@ -2000,3 +2000,60 @@ def test_a_run_again_plan_needs_the_accept_step_that_applies_it(main_window, bac
 
     with pytest.raises(ValueError, match="on_accepted"):
         getattr(main_window._jobs, backend)([make_job()], run_again=RunAgainPlan())
+
+
+def test_dashboard_only_sync_does_not_rebuild_downstream_workflow_pages(
+    main_window, qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Toggling Show dismissed or cluster disconnect skips downstream source-table rebuilds."""
+
+    window = main_window
+    open_project_with_host(window, tmp_path)
+
+    downstream_calls: list[str] = []
+    lightweight_calls: list[str] = []
+
+    for name, controller in (
+        ("hyperfine", window._hyperfine_coupling_controller),
+        ("quantum", window._quantum_corrections_controller),
+        ("energy_barriers", window._energy_barriers_controller),
+    ):
+        original = controller.refresh_view
+        monkeypatch.setattr(
+            controller,
+            "refresh_view",
+            lambda _name=name, _orig=original: (downstream_calls.append(_name), _orig())[1],
+        )
+
+    original_cutoff = window._convergence_controller.refresh_view
+    monkeypatch.setattr(
+        window._convergence_controller,
+        "refresh_view",
+        lambda: (lightweight_calls.append("cutoff"), original_cutoff())[1],
+    )
+
+    window._job_dashboard.show_dismissed_toggled.emit(True)
+    window._cluster_runner.connection_status_changed.emit(False)
+
+    assert lightweight_calls == ["cutoff", "cutoff"]
+    assert downstream_calls == []
+
+    # Full dashboard flush still refreshes each downstream workflow with its own trace stage.
+    traced_stages: list[str] = []
+    original_log = window._log_dashboard_flush_trace
+
+    def _capture_trace(trace, handed_back):
+        traced_stages.extend(stage.name for stage in trace.stages)
+        original_log(trace, handed_back)
+
+    monkeypatch.setattr(window, "_log_dashboard_flush_trace", _capture_trace)
+    window._request_dashboard_flush(failure_message="autosave failed")
+    window._flush_dashboard()
+    qapp.processEvents()
+
+    assert downstream_calls == ["hyperfine", "quantum", "energy_barriers"]
+    assert {
+        "refresh_hyperfine_coupling",
+        "refresh_quantum_corrections",
+        "refresh_energy_barriers",
+    } <= set(traced_stages)

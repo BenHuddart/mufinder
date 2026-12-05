@@ -633,7 +633,7 @@ def test_main_window_submit_jobs_locally_refreshes_energy_barriers_view(
     doc = window._document
     select_route(window, "energy_barriers")
     (job,) = window._energy_barriers_controller.materialize(["source-key"])
-    window._refresh_energy_barriers_view()
+    window._energy_barriers_controller.refresh_view()
 
     view = window._energy_barriers_view
     assert view is not None

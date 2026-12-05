@@ -727,6 +727,10 @@ class SweepConvergenceController(WorkflowJobController):
 
     # --- view contract ---
 
+    def clear_runtime_state(self) -> None:
+        self._view.set_runtime_states({})
+        self._dashboard_job_ids = None
+
     def refresh_view(self) -> None:
         document = self._context.document()
         if document is None:

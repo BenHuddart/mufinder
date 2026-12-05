@@ -429,7 +429,8 @@ defined by two of these modules, and a pinned count may only fall.
        is in its tooltip and accessible text. ``refresh`` takes the project and its
        ``ProjectSummary`` and keeps the current row by route. The user's choice
        of row emits its route (``route_selected``, or ``home_requested`` for
-       ``Project Home``); the main window keeps the route-to-page map, shows the
+       ``Project Home``); the main window resolves routes through
+       ``mufinder.app.page_registry``, shows the
        page and sets the current row with ``set_current_route``, which emits
        nothing. Workspace rows have a context menu that asks for their
        deletion.
@@ -452,6 +453,16 @@ defined by two of these modules, and a pinned count may only fall.
        ``QSettings`` key as the user makes it. Hiding the navigator while it has
        focus moves focus to the page; showing it focuses its list. The main
        window builds it and wires it; it holds no other logic for the panel.
+   * - ``mufinder.app.page_registry``
+     - The declarative navigator route-to-page registry (``PageRegistry``,
+       ``PageEntry``): maps static routes (route strings or ``WorkflowStage``
+       values resolved through ``stage_spec`` in ``mufinder.domain.workflows``) and
+       dynamic child-workspace route resolvers (relaxation-analysis workspaces,
+       magnetic-field workspaces, comparison tables) to eager or lazy page
+       widgets and optional ``on_show`` callbacks. ``resolve`` / ``activate``
+       drive navigator selection with a fallback page for unknown routes, and
+       ``widget_for`` looks up static stage widgets without running ``on_show``
+       (for Job Dashboard open-in-stage row selection).
    * - ``mufinder.app.decimal_input``
      - Typed decimal fields (``DecimalLineEdit``): a validated range, decimals
        and notation (``standard_notation`` refuses exponents), and an optional
@@ -687,7 +698,10 @@ defined by two of these modules, and a pinned count may only fall.
        signals, the check of every active job, and the status bar's cluster
        widgets (``ClusterQueueStatus``). Every change of job state goes
        through ``JobExecutionController`` or ``ProjectService``; what it needs
-       from the window comes through ``JobsControllerDeps``.
+       from the window comes through ``JobsControllerDeps``, and workflow-specific
+       queries (task farming, continuation, artifact validation, result building)
+       dispatch through the registered ``WorkflowJobController`` hooks rather
+       than branching on workflow ``calc_type`` strings.
    * - ``mufinder.app.job_dashboard``
      - The Job Dashboard tray's contents (``JobDashboard``): the jobs table,
        its status and runtime cells, each row's three action slots, the
@@ -717,8 +731,13 @@ defined by two of these modules, and a pinned count may only fall.
        ``read_bool_setting``, used wherever a saved flag is read.
    * - ``mufinder.app.workflow_controllers.base``
      - The submit, materialize, result and refresh cycle (see Workflow
-       controllers), ``dedupe_jobs`` for the jobs a ``materialize`` or
-       ``jobs_for_keys`` returns, the save after a ``materialize``
+       controllers), uniform lifecycle and routing hooks (``route``,
+       ``refresh_view``, ``clear_runtime_state``, ``close_dialogs``,
+       ``task_farming_for_job``, ``row_task_farming``, ``row_is_continuable``,
+       ``continue_job``), controller lookup helpers (``owning_controller``,
+       ``controller_for_stage``), ``dedupe_jobs`` for the jobs a
+       ``materialize`` or ``jobs_for_keys`` returns, the save after a
+       ``materialize``
        (``save_materialized``), storing a page's configuration on Run, which
        registers a definition only when it differs from the active one
        (``store_configuration``), the planned jobs of a workflow that creates its
@@ -1980,9 +1999,38 @@ overriding these hooks.
      - Own a completed job's calc types and contribute its
        :class:`~mufinder.app.workflow_controllers.base.ControllerResult`.
      - every controller except the two convergence sweeps
+   * - ``route``
+     - Navigator route key for this workflow's page, derived from
+       ``mufinder.domain.workflows.stage_spec(self.stage).route_key`` when
+       ``stage`` is set (``None`` otherwise).
+     - base property
    * - ``refresh_view()``
-     - Push the latest states into the widget.
+     - Push the latest states into the widget (default: no-op). Driven across
+       controllers with ``refreshes_on_dashboard_sync = True`` on lightweight
+       Job Dashboard syncs, and across all registered controllers on
+       submissions, job status changes, resets and dashboard flushes (where
+       downstream controllers with ``refreshes_on_dashboard_sync = False`` are
+       timed individually).
      - all
+   * - ``clear_runtime_state()``
+     - Clear runtime state shown by the view when no project is open. Default
+       delegates to ``refresh_view``; row-table and sweep controllers reset
+       their table runtime states directly.
+     - ``SweepConvergenceController``, ``LabelledRowController``
+   * - ``close_dialogs()``
+     - Close non-modal floating windows owned by the controller on project
+       change or shutdown (default: no-op).
+     - UEP, quantum corrections
+   * - ``task_farming_for_job(job)``
+     - Return ``(farming_enabled, num_farms)`` for a farm-aware job, or
+       ``None`` when the workflow does not configure task farming for that
+       job (default: ``None``). Shared row-configuration lookup lives in
+       ``row_task_farming``.
+     - quantum corrections, energy barriers
+   * - ``row_is_continuable(key)`` / ``continue_job(...)``
+     - Report whether a row's job can be continued from its checkpoint and
+       prepare the row and job for continuation (defaults: ``False`` / ``None``).
+     - pristine relaxation, muon relaxation
    * - ``update_row_parameters(...)``
      - Edit one submitted row's CASTEP parameters in place (below).
      - pristine relaxation, muon relaxation
@@ -2043,10 +2091,10 @@ and Energy Barriers):
   would leave it (``repaired_supercell_structure``), and repairs the cell's
   asset itself only once accepted (``rows_written``).
 - The window's folder read (``job_folder``, then ``job_output_directory``, and through it
-  ``job_seed_name``), the farm-count read (``JobsController._task_farming_for_job``,
-  and through it ``retrieval_flags_for_job``) and the shared-folder refusal
-  (``JobFileCleanup``, whose folders in use include every planned job's) ask
-  ``planned_job_entry`` first, since a planned job is in no mapping yet. A
+  ``job_seed_name``), the farm-count read (``WorkflowJobController.task_farming_for_job``
+  via ``row_task_farming``, and through it ``retrieval_flags_for_job``) and the shared-folder refusal
+  (``JobFileCleanup``, whose folders in use include every planned job's) consult
+  the active submission plan first (``planned_job_entry`` / ``planned_job``), since a planned job is in no mapping yet. A
   planned job's folder is the spec's own name or, when another job or another
   planned job uses that name, a free one (``free_job_seed`` with the names
   already reserved).

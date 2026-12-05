@@ -1545,7 +1545,7 @@ def test_main_window_materializes_a_configured_quantum_phonon_job_and_shows_its_
         }
     }
 
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
     table = window._quantum_corrections_view._sources_table
     assert "Displacements: 6" in table.item(0, 0).toolTip()
     assert table.item(0, 7).text() == "4"
@@ -1653,7 +1653,7 @@ def test_main_window_applies_quantum_row_configuration_to_materialized_job(
         }
     }
 
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
     jobs = window._quantum_corrections_controller.materialize([str(site.id)])
 
     assert len(jobs) == 1
@@ -1920,7 +1920,7 @@ def test_main_window_quantum_corrections_allows_editing_eligible_site_name(
     site = MuonSite(label="siteA", status="relaxed", relaxation_run_id=run.id, total_energy_eV=-1.0)
     doc.sites[site.id] = site
 
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
     item = window._quantum_corrections_view._sources_table.item(0, 0)
 
     assert item is not None
@@ -2034,7 +2034,7 @@ def test_main_window_applies_energy_barrier_row_configuration_and_shows_the_hop(
     }
 
     window._ensure_energy_barriers_view()
-    window._refresh_energy_barriers_view()
+    window._energy_barriers_controller.refresh_view()
     jobs = window._energy_barriers_controller.materialize([candidate.key])
 
     assert len(jobs) == 1
@@ -2367,7 +2367,7 @@ def test_main_window_energy_barriers_view_loads_with_existing_state(qapp, tmp_pa
 
     # Navigate to energy barriers — this is what happens when the user opens the section.
     window2._ensure_energy_barriers_view()
-    window2._refresh_energy_barriers_view()  # Must not raise
+    window2._energy_barriers_controller.refresh_view()  # Must not raise
 
     # The view should show the generated paths.
     candidates = window2._energy_barriers_controller.candidates()
@@ -3367,7 +3367,7 @@ def test_main_window_records_neb_result_and_loads_preview(
     assert stored.data["num_images"] == 3
 
     window._ensure_energy_barriers_view()
-    window._refresh_energy_barriers_view()
+    window._energy_barriers_controller.refresh_view()
     results_table = window._energy_barriers_view._sources_table
     assert results_table.rowCount() == 1
 
@@ -4131,7 +4131,7 @@ def test_main_window_quantum_sources_show_energy_relative_to_comparable_minimum(
     assert relative[str(muonium.id)] == pytest.approx(0.0)
     assert relative[str(supercell.id)] == pytest.approx(0.0)
 
-    window._refresh_quantum_corrections_view()
+    window._quantum_corrections_controller.refresh_view()
     table = window._quantum_corrections_view._sources_table
     assert table.horizontalHeaderItem(2).text() == "dE (eV)"
     shown = {
