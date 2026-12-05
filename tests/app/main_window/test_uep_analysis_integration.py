@@ -1081,7 +1081,7 @@ def test_a_dashboard_flush_with_a_large_grid_uep_job_serialises_no_grid_mesh_or_
     from mufinder.science.uep import plane_from_fractional_anchor_and_miller
     from tests.support.symmetry_hosts import cof2_host
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
     from docs_screenshots.synthetic import den_fmt_text, uep_castep_text
 
     def _start_inline(thread) -> None:

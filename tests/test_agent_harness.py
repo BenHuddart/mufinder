@@ -489,17 +489,10 @@ HEX_COLOUR_LITERAL = re.compile(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?\b")
 TRANSPARENT_STYLESHEET = re.compile(r"\bbackground(?:-color)?\s*:\s*transparent\b")
 
 #: Hex colours that must stay outside ``theme.py``, per module, with the reason.
-PINNED_HEX_COLOUR_LITERALS: dict[str, tuple[frozenset[str], str]] = {
-    "app/uep_wizard.py": (
-        frozenset({"#dc2626", "#ffffff", "#1f1a17"}),
-        "the UEP code clean-up moves the wizard's styling into theme.py",
-    ),
-}
+PINNED_HEX_COLOUR_LITERALS: dict[str, tuple[frozenset[str], str]] = {}
 
 #: Modules that may still set a transparent stylesheet, with the reason.
-PINNED_TRANSPARENT_STYLESHEETS: dict[str, str] = {
-    "app/uep_wizard.py": "the UEP code clean-up removes this wizard's copies; the rule in theme.py covers the rest",
-}
+PINNED_TRANSPARENT_STYLESHEETS: dict[str, str] = {}
 
 
 def test_styling_stays_in_the_theme_module() -> None:

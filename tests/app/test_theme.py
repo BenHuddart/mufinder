@@ -2274,3 +2274,23 @@ def test_is_theme_change_event_matches_palette_and_style_events() -> None:
         assert theme_module.is_theme_change_event(QEvent(event_type)) is True
     assert theme_module.is_theme_change_event(QEvent(QEvent.Type.Resize)) is False
     assert theme_module.is_theme_change_event(None) is False
+
+
+def test_uep_theme_helpers_follow_current_palette_and_swatch_contrast(restore_app_theme) -> None:
+    qapp = restore_app_theme
+    for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+        theme_module.apply_theme(qapp, mode)
+        palette = theme_module.current_palette()
+        tabs = theme_module.uep_analysis_tabs_stylesheet()
+        buttons = theme_module.uep_isosurface_layer_button_stylesheet()
+        slice_dialog = theme_module.uep_slice_plane_dialog_stylesheet()
+        for sheet in (tabs, buttons, slice_dialog):
+            assert palette.bg_surface in sheet
+            assert palette.bg_surface_alt in sheet
+            assert palette.accent in sheet
+
+    assert theme_module.DEFAULT_UEP_ISOSURFACE_COLOR == "#dc2626"
+    assert theme_module.contrasting_swatch_text_color(QColor("#dc2626")) == QColor("#ffffff")
+    assert theme_module.contrasting_swatch_text_color(QColor("#f5e6a3")) == QColor("#1f1a17")
+    assert "#12ab34" in theme_module.uep_color_swatch_stylesheet("#12ab34")
+    assert "#12ab34" in theme_module.uep_color_button_stylesheet("#12ab34")

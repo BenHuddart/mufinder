@@ -226,7 +226,10 @@ into workflow-layer ``expand_*`` calls. Their shared machinery lives in
   lattice the project grid was converged on (the recorded reference, else the
   host cell). Per row, :func:`~mufinder.app.adapter_common.require_row_label`
   and :func:`~mufinder.app.adapter_common.claim_unique_name` reject empty and
-  duplicate rows, and :func:`~mufinder.app.adapter_common.prepare_row` converts
+  duplicate rows, :func:`~mufinder.app.adapter_common.structure_for_row` builds
+  the row's supercell structure when its matrix is non-identity,
+  :func:`~mufinder.app.adapter_common.template_from_values` parses row values
+  into a template, and :func:`~mufinder.app.adapter_common.prepare_row` converts
   the row structure, drops or forces the workflow-controlled values, builds the
   row template and rescales the project grid unless the row pins its own
   k-points, recording a ``KpointAdjustment`` when the grid changed.

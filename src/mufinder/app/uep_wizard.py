@@ -70,11 +70,12 @@ from mufinder.app.export_dialogs import (
 from mufinder.app.plot_canvas import create_plot_canvas
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
+    DEFAULT_UEP_ISOSURFACE_COLOR,
     MuFinderPalette,
-    cluster_color_map,
     adjust_font_size,
-    body_font_family,
     card_margins,
+    cluster_color_map,
+    contrasting_swatch_text_color,
     controls_scroll_area,
     current_palette,
     form_spacing,
@@ -85,12 +86,19 @@ from mufinder.app.theme import (
     style_plot_axes,
     style_section_subtitle,
     style_section_title,
+    style_transparent_surface,
     style_warning_text,
+    uep_analysis_tabs_stylesheet,
+    uep_color_button_stylesheet,
+    uep_color_swatch_stylesheet,
+    uep_isosurface_layer_button_stylesheet,
+    uep_slice_plane_dialog_stylesheet,
     use_square_top_table_corners,
 )
 from mufinder.app.table_keyboard import keep_tab_on_chosen_option
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
+from mufinder.science.lattice import minimum_image_delta
 from mufinder.science.site_generation import generate_random_sites, lattice_frac_to_cart
 from mufinder.science.uep import (
     DEFAULT_FORCE_TOLERANCE_EV_PER_ANG,
@@ -191,15 +199,6 @@ def _viewer_spin_values(values: Sequence[float]) -> list[float]:
     ]
 
 
-def _periodic_fractional_distance_squared(first: Sequence[float], second: Sequence[float]) -> float:
-    total = 0.0
-    for left, right in zip(first[:3], second[:3], strict=False):
-        delta = float(left) - float(right)
-        delta -= round(delta)
-        total += delta * delta
-    return total
-
-
 def _align_spins_to_fractional_structure_order(
     *,
     target_species: Sequence[str],
@@ -216,15 +215,21 @@ def _align_spins_to_fractional_structure_order(
         return None
 
     tolerance_squared = tolerance * tolerance
+    source_positions = [
+        tuple(float(value) for value in position[:3])
+        for position in source_structure.fractional_positions
+    ]
     unused = set(range(len(source_structure.species)))
     aligned: list[float] = []
     for target_symbol, target_position in zip(
         target_species, target_fractional_positions, strict=True
     ):
+        target_coords = tuple(float(value) for value in target_position[:3])
         candidates = [
             (
-                _periodic_fractional_distance_squared(
-                    target_position, source_structure.fractional_positions[index]
+                sum(
+                    delta * delta
+                    for delta in minimum_image_delta(target_coords, source_positions[index])
                 ),
                 index,
             )
@@ -281,7 +286,7 @@ class _IsosurfaceLayerState:
     key: str = ""
     #: In eV above the grid's minimum.
     level_ev: float | None = None
-    color: str = "#dc2626"
+    color: str = DEFAULT_UEP_ISOSURFACE_COLOR
     mesh: UepIsosurfaceMesh | None = None
     managed_muon_key: str | None = None
 
@@ -529,7 +534,9 @@ class _IsosurfaceLayerTabBar(QTabBar):
         self._layer_colors = []
         for value in colors:
             color = QColor(str(value))
-            self._layer_colors.append(color if color.isValid() else QColor("#dc2626"))
+            self._layer_colors.append(
+                color if color.isValid() else QColor(DEFAULT_UEP_ISOSURFACE_COLOR)
+            )
         self.update()
 
     def tabSizeHint(self, index: int):  # noqa: N802 - Qt API naming.
@@ -550,7 +557,9 @@ class _IsosurfaceLayerTabBar(QTabBar):
             if index == self.currentIndex():
                 rect = rect.adjusted(0, -2, 0, 0)
             color = (
-                self._layer_colors[index] if index < len(self._layer_colors) else QColor("#dc2626")
+                self._layer_colors[index]
+                if index < len(self._layer_colors)
+                else QColor(DEFAULT_UEP_ISOSURFACE_COLOR)
             )
             fill = QColor(color)
             if index != self.currentIndex():
@@ -564,11 +573,7 @@ class _IsosurfaceLayerTabBar(QTabBar):
             painter.setBrush(fill)
             painter.drawRoundedRect(rect, 7, 7)
 
-            text_color = QColor("#ffffff")
-            luminance = (0.2126 * fill.redF()) + (0.7152 * fill.greenF()) + (0.0722 * fill.blueF())
-            if luminance > 0.62:
-                text_color = QColor("#1f1a17")
-            painter.setPen(text_color)
+            painter.setPen(contrasting_swatch_text_color(fill))
             font = painter.font()
             font.setBold(True)
             adjust_font_size(font, -1, minimum=9)
@@ -582,7 +587,7 @@ class _IsosurfaceLegendSwatch(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedSize(16, 16)
-        self._color = "#dc2626"
+        self._color = DEFAULT_UEP_ISOSURFACE_COLOR
         self._apply_style()
 
     def set_color(self, color: str) -> None:
@@ -592,9 +597,7 @@ class _IsosurfaceLegendSwatch(QFrame):
             self._apply_style()
 
     def _apply_style(self) -> None:
-        self.setStyleSheet(
-            f"border-radius: 8px;border: 1px solid rgba(0, 0, 0, 0.14);background: {self._color};"
-        )
+        self.setStyleSheet(uep_color_swatch_stylesheet(self._color))
 
 
 class _AddSlicePlaneDialog(QDialog):
@@ -767,7 +770,6 @@ class _AddSlicePlaneDialog(QDialog):
         button.setParent(card)
         hint.setParent(card)
         hint.setWordWrap(True)
-        hint.setStyleSheet("background: transparent;")
         style_hint_text(hint)
         card_layout.addWidget(button)
         card_layout.addWidget(hint)
@@ -779,109 +781,23 @@ class _AddSlicePlaneDialog(QDialog):
     ) -> QWidget:
         block = QWidget(parent)
         block.setObjectName("slicePlaneGeometryBlock")
-        block.setStyleSheet("background: transparent;")
+        style_transparent_surface(block)
         block_layout = QVBoxLayout(block)
         block_layout.setContentsMargins(0, 0, 0, 0)
         block_layout.setSpacing(6)
         heading = QLabel(title, block)
         heading.setObjectName("slicePlaneFieldHeading")
-        heading.setStyleSheet("background: transparent;")
         helper_label = QLabel(helper, block)
         helper_label.setWordWrap(True)
         helper_label.setObjectName("slicePlaneFieldHint")
         style_hint_text(helper_label)
-        helper_label.setStyleSheet("background: transparent;")
         block_layout.addWidget(heading)
         block_layout.addWidget(helper_label)
         block_layout.addWidget(input_widget)
         return block
 
     def _apply_styles(self) -> None:
-        palette = current_palette()
-        self.setStyleSheet(
-            "QDialog {"
-            f"background: {palette.bg_primary};"
-            "}"
-            "QGroupBox {"
-            f"background: {palette.bg_surface};"
-            f"border: 1px solid {palette.border};"
-            "border-radius: 16px;"
-            "margin-top: 14px;"
-            "padding-top: 16px;"
-            "font-weight: 700;"
-            f"color: {palette.text_primary};"
-            "}"
-            "QGroupBox::title {"
-            "subcontrol-origin: margin;"
-            "left: 14px;"
-            "padding: 0 8px;"
-            f"color: {palette.text_primary};"
-            "}"
-            "QFrame#slicePlaneMethodCard {"
-            f"background: {palette.bg_surface_alt};"
-            f"border: 1px solid {palette.border};"
-            "border-radius: 14px;"
-            "}"
-            'QFrame#slicePlaneMethodCard[selected="true"] {'
-            f"background: {palette.bg_surface};"
-            f"border: 1px solid {palette.accent};"
-            "}"
-            'QFrame#slicePlaneMethodCard[unavailable="true"] {'
-            f"background: {palette.bg_primary};"
-            f"border: 1px solid {palette.border};"
-            "}"
-            "QRadioButton {"
-            "font-size: 15px;"
-            "font-weight: 600;"
-            f"color: {palette.text_primary};"
-            "spacing: 10px;"
-            "padding-top: 4px;"
-            "padding-bottom: 4px;"
-            "min-height: 28px;"
-            "}"
-            "QRadioButton::indicator {"
-            "width: 16px;"
-            "height: 16px;"
-            "border-radius: 8px;"
-            f"border: 1px solid {palette.border};"
-            f"background: {palette.bg_surface};"
-            "}"
-            "QRadioButton::indicator:checked {"
-            f"background: {palette.accent};"
-            f"border: 1px solid {palette.accent_pressed};"
-            "}"
-            "QRadioButton::indicator:disabled {"
-            f"background: {palette.bg_surface_alt};"
-            f"border: 1px solid {palette.border};"
-            "}"
-            "QLabel#slicePlaneFieldHeading {"
-            f"color: {palette.text_primary};"
-            "font-weight: 700;"
-            "}"
-            "QLabel#slicePlaneFieldHint {"
-            "background: transparent;"
-            "}"
-            "QWidget#slicePlaneGeometryBlock {"
-            "background: transparent;"
-            "}"
-            "QWidget#slicePlaneTripleInput {"
-            "background: transparent;"
-            "}"
-            "QPushButton {"
-            "padding: 8px 16px;"
-            "border-radius: 12px;"
-            f"border: 1px solid {palette.border};"
-            f"background: {palette.bg_surface_alt};"
-            f"color: {palette.text_primary};"
-            "font-weight: 600;"
-            "}"
-            "QPushButton:hover {"
-            f"background: {palette.bg_surface};"
-            "}"
-            "QPushButton:pressed {"
-            f"background: {palette.bg_primary};"
-            "}"
-        )
+        self.setStyleSheet(uep_slice_plane_dialog_stylesheet())
 
     def _refresh_enabled_methods(self) -> None:
         selection_count = len(self._selected_positions_ang)
@@ -930,7 +846,6 @@ class _AddSlicePlaneDialog(QDialog):
             card.setProperty("selected", button.isChecked())
             card.setProperty("unavailable", not button.isEnabled())
             hint.setEnabled(button.isEnabled())
-            button.setStyleSheet("background: transparent;")
             style = card.style()
             style.unpolish(card)
             style.polish(card)
@@ -1049,19 +964,17 @@ class _EditSlicePlaneDialog(QDialog):
         self._normal.set_values(normal_components)
         anchor_block = QWidget(geometry_group)
         anchor_block.setObjectName("slicePlaneGeometryBlock")
-        anchor_block.setStyleSheet("background: transparent;")
+        style_transparent_surface(anchor_block)
         anchor_layout = QVBoxLayout(anchor_block)
         anchor_layout.setContentsMargins(0, 0, 0, 0)
         anchor_layout.setSpacing(6)
         anchor_heading = QLabel("Anchor", anchor_block)
         anchor_heading.setObjectName("slicePlaneFieldHeading")
-        anchor_heading.setStyleSheet("background: transparent;")
         anchor_hint = QLabel(
             "Specify the plane anchor in fractional coordinates along a, b, and c.", anchor_block
         )
         anchor_hint.setWordWrap(True)
         style_hint_text(anchor_hint)
-        anchor_hint.setStyleSheet("background: transparent;")
         anchor_layout.addWidget(anchor_heading)
         anchor_layout.addWidget(anchor_hint)
         anchor_layout.addWidget(self._anchor)
@@ -1069,20 +982,18 @@ class _EditSlicePlaneDialog(QDialog):
 
         normal_block = QWidget(geometry_group)
         normal_block.setObjectName("slicePlaneGeometryBlock")
-        normal_block.setStyleSheet("background: transparent;")
+        style_transparent_surface(normal_block)
         normal_layout = QVBoxLayout(normal_block)
         normal_layout.setContentsMargins(0, 0, 0, 0)
         normal_layout.setSpacing(6)
         normal_heading = QLabel("Normal", normal_block)
         normal_heading.setObjectName("slicePlaneFieldHeading")
-        normal_heading.setStyleSheet("background: transparent;")
         normal_hint = QLabel(
             "Specify the crystallographic plane normal using Miller indices (h, k, l).",
             normal_block,
         )
         normal_hint.setWordWrap(True)
         style_hint_text(normal_hint)
-        normal_hint.setStyleSheet("background: transparent;")
         normal_layout.addWidget(normal_heading)
         normal_layout.addWidget(normal_hint)
         normal_layout.addWidget(self._normal)
@@ -1197,7 +1108,6 @@ class _ManageViewerMuonsDialog(QDialog):
         candidate_actions_row.setContentsMargins(0, 0, 0, 0)
         candidate_actions_row.setSpacing(8)
         self._include_isosurfaces = QCheckBox("Include isosurface at total energy", candidate_group)
-        self._include_isosurfaces.setStyleSheet("QCheckBox { background: transparent; }")
         candidate_actions_row.addWidget(self._include_isosurfaces, 0, Qt.AlignmentFlag.AlignLeft)
         candidate_actions_row.addStretch(1)
         self._add_selected_button = QPushButton("Add selected muons", candidate_group)
@@ -1827,64 +1737,10 @@ class UepAnalysisDialog(QDialog):
         return 5.0
 
     def _apply_tab_branding(self) -> None:
-        palette = current_palette()
-        self._tabs.setStyleSheet(
-            f"""
-            QTabWidget#uepAnalysisTabs::pane {{
-                border: 1px solid {palette.border};
-                border-radius: 14px;
-                top: -1px;
-                background: {palette.bg_surface};
-                margin-top: 0px;
-            }}
-            QTabWidget#uepAnalysisTabs QTabBar::tab {{
-                background: {palette.bg_surface_alt};
-                color: {palette.text_muted};
-                border: 1px solid {palette.border};
-                border-bottom: none;
-                border-top-left-radius: 12px;
-                border-top-right-radius: 12px;
-                padding: 10px 18px;
-                margin-right: 6px;
-                min-width: 148px;
-                font-family: "{body_font_family()}";
-                font-weight: 700;
-            }}
-            QTabWidget#uepAnalysisTabs QTabBar::tab:selected {{
-                background: {palette.bg_surface};
-                color: {palette.text_primary};
-                border-color: {palette.accent};
-            }}
-            QTabWidget#uepAnalysisTabs QTabBar::tab:hover:!selected {{
-                background: {palette.bg_surface};
-                color: {palette.text_primary};
-            }}
-            """
-        )
+        self._tabs.setStyleSheet(uep_analysis_tabs_stylesheet())
 
     def _apply_isosurface_layer_button_style(self) -> None:
-        palette = current_palette()
-        layer_button_style = (
-            "QPushButton#uepIsosurfaceLayerButton {"
-            "border: 1px solid rgba(0, 0, 0, 0.14);"
-            f"background: {palette.bg_surface_alt};"
-            f"color: {palette.text_primary};"
-            "border-radius: 7px;"
-            "font-size: 15px;"
-            "font-weight: 700;"
-            "padding: 0px;"
-            "}"
-            "QPushButton#uepIsosurfaceLayerButton:hover:!disabled {"
-            f"border-color: {palette.accent};"
-            "}"
-            "QPushButton#uepIsosurfaceLayerButton:pressed:!disabled {"
-            f"background: {palette.bg_surface};"
-            "}"
-            "QPushButton#uepIsosurfaceLayerButton:disabled {"
-            f"color: {palette.text_muted};"
-            f"background: {palette.bg_surface};"
-            "}"
-        )
+        layer_button_style = uep_isosurface_layer_button_stylesheet()
         self._isosurface_add_button.setStyleSheet(layer_button_style)
         self._isosurface_delete_button.setStyleSheet(layer_button_style)
 
@@ -1969,7 +1825,6 @@ class UepAnalysisDialog(QDialog):
         controls_layout.addWidget(self._isosurface_export_button, 0, Qt.AlignmentFlag.AlignLeft)
 
         self._slice_hide_atoms = QCheckBox("Hide atoms in front of planes", controls)
-        self._slice_hide_atoms.setStyleSheet("QCheckBox { background: transparent; }")
         self._slice_hide_atoms.toggled.connect(self._on_slice_hide_atoms_toggled)
         controls_layout.addWidget(self._slice_hide_atoms)
 
@@ -2078,7 +1933,7 @@ class UepAnalysisDialog(QDialog):
         layout.addLayout(value_row)
 
         self._isosurface_legend_entries = QWidget(card)
-        self._isosurface_legend_entries.setStyleSheet("background: transparent;")
+        style_transparent_surface(self._isosurface_legend_entries)
         self._isosurface_legend_entries_layout = QVBoxLayout(self._isosurface_legend_entries)
         self._isosurface_legend_entries_layout.setContentsMargins(0, 0, 0, 0)
         self._isosurface_legend_entries_layout.setSpacing(5)
@@ -2186,7 +2041,7 @@ class UepAnalysisDialog(QDialog):
         title.setObjectName("uepIsosurfaceLegendTitle")
         layout.addWidget(title)
         self._viewer_muon_legend_entries = QWidget(card)
-        self._viewer_muon_legend_entries.setStyleSheet("background: transparent;")
+        style_transparent_surface(self._viewer_muon_legend_entries)
         self._viewer_muon_legend_entries_layout = QVBoxLayout(self._viewer_muon_legend_entries)
         self._viewer_muon_legend_entries_layout.setContentsMargins(0, 0, 0, 0)
         self._viewer_muon_legend_entries_layout.setSpacing(5)
@@ -3575,13 +3430,12 @@ class UepAnalysisDialog(QDialog):
             empty = QLabel("No muons overlaid.", parent)
             empty.setObjectName("uepIsosurfaceBound")
             empty.setWordWrap(True)
-            empty.setStyleSheet("background: transparent;")
             layout.addWidget(empty)
             return
 
         for entry in self._viewer_muons:
             row = QWidget(parent)
-            row.setStyleSheet("background: transparent;")
+            style_transparent_surface(row)
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
             row_layout.setSpacing(8)
@@ -3598,7 +3452,6 @@ class UepAnalysisDialog(QDialog):
             label = QLabel(" | ".join(label_parts), row)
             label.setObjectName("uepIsosurfaceBound")
             label.setWordWrap(True)
-            label.setStyleSheet("background: transparent;")
             row_layout.addWidget(label, 1, Qt.AlignmentFlag.AlignVCenter)
             layout.addWidget(row)
 
@@ -3756,7 +3609,7 @@ class UepAnalysisDialog(QDialog):
         self._clear_widget_layout(self._isosurface_legend_entries_layout)
         for layer in self._isosurface_layers:
             row = QWidget(self._isosurface_legend_entries)
-            row.setStyleSheet("background: transparent;")
+            style_transparent_surface(row)
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
             row_layout.setSpacing(8)
@@ -3769,7 +3622,6 @@ class UepAnalysisDialog(QDialog):
             level_label = QLabel(level_text, row)
             level_label.setObjectName("uepIsosurfaceBound")
             level_label.setWordWrap(False)
-            level_label.setStyleSheet("background: transparent;")
             row_layout.addWidget(level_label, 1, Qt.AlignmentFlag.AlignVCenter)
             self._isosurface_legend_entries_layout.addWidget(row)
         self._isosurface_legend_entries.adjustSize()
@@ -3844,7 +3696,7 @@ class UepAnalysisDialog(QDialog):
                 label=f"Isosurface {len(self._isosurface_layers) + 1}",
                 key=self._new_isosurface_layer_key(),
                 level_ev=default_level,
-                color="#dc2626",
+                color=DEFAULT_UEP_ISOSURFACE_COLOR,
             )
         )
         self._active_isosurface_index = len(self._isosurface_layers) - 1
@@ -3994,9 +3846,7 @@ class UepAnalysisDialog(QDialog):
     def _update_isosurface_color_button(self) -> None:
         self._isosurface_color_button.setText("")
         self._isosurface_color_button.setStyleSheet(
-            "min-width: 64px; "
-            f"border: 1px solid rgba(0, 0, 0, 0.14); background: {self._active_isosurface_layer().color}; "
-            "color: #ffffff;"
+            uep_color_button_stylesheet(self._active_isosurface_layer().color)
         )
 
     def _set_isosurface_color(self, color: str, *, emit_state: bool) -> None:
@@ -4905,14 +4755,16 @@ class UepAnalysisDialog(QDialog):
                 for index, entry in enumerate(raw_layers):
                     if not isinstance(entry, Mapping):
                         continue
-                    color_raw = entry.get("color", "#dc2626")
+                    color_raw = entry.get("color", DEFAULT_UEP_ISOSURFACE_COLOR)
                     qcolor = QColor(str(color_raw))
                     restored_layers.append(
                         _IsosurfaceLayerState(
                             label=str(entry.get("label", f"Isosurface {index + 1}")),
                             key=str(entry.get("key", self._new_isosurface_layer_key())),
                             level_ev=self._optional_float(entry.get("level_ev")),
-                            color=qcolor.name() if qcolor.isValid() else "#dc2626",
+                            color=(
+                                qcolor.name() if qcolor.isValid() else DEFAULT_UEP_ISOSURFACE_COLOR
+                            ),
                             managed_muon_key=(
                                 None
                                 if entry.get("managed_muon_key") in (None, "")

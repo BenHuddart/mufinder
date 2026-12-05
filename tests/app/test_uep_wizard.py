@@ -1779,6 +1779,29 @@ def test_uep_wizard_viewer_aligns_project_spins_when_castep_reorders_atoms() -> 
     assert viewer_structure.properties["atomic_spins"] == pytest.approx([0.0, 0.0, 1.0, -1.0])
 
 
+def test_uep_wizard_viewer_aligns_project_spins_across_periodic_cell_boundaries(qapp) -> None:
+    source_structure = _source_structure_with_spins()
+    source_structure.fractional_positions = [  # type: ignore[assignment]
+        ["-0.75", "1.25", "0.25"],
+        ["0.99999", "0.0", "0.0"],
+    ]
+    source_structure.properties["atomic_spins"] = [-1.5, 1.5]
+
+    dialog = UepAnalysisDialog(
+        source_job_label="uep_source_row1",
+        source_structure_id=source_structure.id,
+        source_structure=source_structure,
+        den_fmt_path=_fixture_path("Si2.den_fmt"),
+        castep_path=_fixture_path("Si2.castep"),
+        cell_path=_fixture_path("Si2.cell"),
+    )
+
+    assert dialog._viewer_host_structure.properties["atomic_spins"] == pytest.approx([1.5, -1.5])
+    assert dialog._potential_viewer._spins is not None
+    assert dialog._potential_viewer._spins.tolist() == pytest.approx([1.5, -1.5])
+    dialog.close()
+
+
 def test_uep_wizard_viewer_hides_tiny_mulliken_ligand_spins() -> None:
     source_structure = _source_structure_with_spins()
     dialog = UepAnalysisDialog.__new__(UepAnalysisDialog)
