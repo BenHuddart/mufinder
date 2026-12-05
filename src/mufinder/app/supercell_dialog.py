@@ -56,7 +56,11 @@ from mufinder.science.supercell_suggestion import SupercellSuggestionError, sugg
 from mufinder.services.host_structure_facts import supercell_facts
 from mufinder.services.journal import workflow_label
 from mufinder.services.project_service import ProjectDocument, ProjectService, host_entry
-from mufinder.services.supercell_assets import WorkflowSupercellAsset, supercell_asset
+from mufinder.services.supercell_assets import (
+    ROW_SUPERCELL_FORM_KEYS,
+    WorkflowSupercellAsset,
+    supercell_asset,
+)
 
 #: What the propagation-vector warning means, behind its help icon.
 PROPAGATION_FIT_HELP = (
@@ -64,13 +68,6 @@ PROPAGATION_FIT_HELP = (
     " lattice translation of its cell. The spins repeat across the supercell's boundary only"
     " when k·A is a whole number for each supercell vector A, a row of the matrix. For"
     " k = (0.5, 0, 0) a 2x1x1 cell fits and a 3x1x1 cell does not."
-)
-
-
-#: Rows that pick a cell by its matrix are not selections of a saved supercell.
-_ROW_CHOICES_NOT_COUNTED = (
-    "Rows on the Pristine Relaxation, Muon Relaxations and UEP pages pick their cell by its"
-    " matrix and are not counted here."
 )
 
 
@@ -489,7 +486,6 @@ class SupercellEditorDialog(StructureViewerDialog):
                 "No workflow's simulation cell is this supercell and no configured calculation"
                 " uses it."
             )
-        details.append(_ROW_CHOICES_NOT_COUNTED)
         return text, " ".join(details)
 
     def _refresh_assets(self, *, select_id: UUID | None = None) -> None:
@@ -758,14 +754,36 @@ class SupercellEditorDialog(StructureViewerDialog):
 
         return self._store(save, copy_of=asset.label if copied else None)
 
+    def _affected_selecting_workflows(self, asset: WorkflowSupercellAsset) -> list[WorkflowStage]:
+        """Workflows whose selection changes when ``asset`` is edited in place or deleted."""
+
+        selecting = self._project_service.workflows_selecting_supercell_asset(
+            self._document, asset_structure_id=asset.structure_id
+        )
+        other_retains_matrix = any(
+            other.structure_id != asset.structure_id and other.matrix == asset.matrix
+            for other in self._project_service.list_workflow_supercell_assets(
+                self._document, host_structure_id=asset.parent_structure_id
+            )
+        )
+        if not other_retains_matrix:
+            return selecting
+        return [
+            stage
+            for stage in selecting
+            if stage not in ROW_SUPERCELL_FORM_KEYS
+            or self._project_service.get_workflow_supercell_selection(
+                self._document, stage
+            ).structure_id
+            == asset.structure_id
+        ]
+
     def _confirm_shared_change(self, asset: WorkflowSupercellAsset) -> bool:
         """Ask before a matrix change reaches workflows other than the one editing."""
 
         others = [
             stage
-            for stage in self._project_service.workflows_selecting_supercell_asset(
-                self._document, asset_structure_id=asset.structure_id
-            )
+            for stage in self._affected_selecting_workflows(asset)
             if stage != self._workflow_stage
         ]
         if not others:
@@ -794,10 +812,20 @@ class SupercellEditorDialog(StructureViewerDialog):
         structure = self._document.structures.get(self._current_asset_id)
         if structure is None:
             return
+        asset = supercell_asset(structure)
+        selecting = self._affected_selecting_workflows(asset) if asset is not None else []
+        detail = None
+        if selecting:
+            verb = "has" if len(selecting) == 1 else "have"
+            detail = (
+                f"{_names(selecting)} {verb} this supercell selected and will return to the"
+                " single unit cell."
+            )
         if not workflow_table_utils.confirm_destructive(
             self,
             "Delete supercell",
             f"Delete saved supercell '{structure.label}'?",
+            detail=detail,
             accept_label="Delete supercell",
         ):
             return

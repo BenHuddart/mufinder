@@ -2499,9 +2499,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_all_supercell_options(self) -> None:
         self._refresh_sweep_simulation_cells()
-        self._refresh_workflow_supercell_options(self._pristine_relaxation_view)
-        self._refresh_workflow_supercell_options(self._muon_relaxation_view)
-        self._refresh_workflow_supercell_options(self._uep_view)
+        for view in (self._pristine_relaxation_view, self._muon_relaxation_view, self._uep_view):
+            self._refresh_workflow_supercell_options(view, sync_rows=True)
 
     def _open_supercell_editor(
         self,
@@ -2807,7 +2806,7 @@ class MainWindow(QMainWindow):
         if supercells:
             self._refresh_workflow_supercell_options(view)
 
-    def _refresh_workflow_supercell_options(self, view) -> None:
+    def _refresh_workflow_supercell_options(self, view, *, sync_rows: bool = False) -> None:
         """Offer a workflow view the saved supercells of its source structure."""
 
         structure = self._workflow_source_structure(view)
@@ -2815,8 +2814,7 @@ class MainWindow(QMainWindow):
             view.set_supercell_options([])
             return
         assets = self._project_service.list_workflow_supercell_assets(
-            self._document,
-            host_structure_id=structure.id,
+            self._document, host_structure_id=structure.id
         )
         view.set_supercell_options(
             [
@@ -2824,6 +2822,8 @@ class MainWindow(QMainWindow):
                 for asset in assets
             ]
         )
+        if sync_rows:
+            view.sync_supercell_matrices(self._document.ui_state)
 
     def _connect_workflow_row_actions(self, view, controller: WorkflowJobController) -> None:
         """Route a workflow table's row-menu Cancel / Inspect Failure signals.

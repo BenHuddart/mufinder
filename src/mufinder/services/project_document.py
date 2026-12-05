@@ -65,6 +65,31 @@ def active_host_structure(document: ProjectDocument) -> Structure | None:
     return document.structures.get(host_id)
 
 
+def pristine_host_structure(document: ProjectDocument | None) -> Structure | None:
+    """Return the unrelaxed host structure that pristine relaxations run on.
+
+    When the active host is a promoted pristine-relaxation result
+    (``origin == "pristine_relaxation"``), walks ``parent_structure_id`` back
+    to its unrelaxed parent structure (with a cycle guard and graceful fallback
+    to the last valid structure if a parent is missing). Otherwise returns
+    :func:`active_host_structure`.
+    """
+
+    if document is None:
+        return None
+    current = active_host_structure(document)
+    if current is None:
+        return None
+    seen: set[UUID] = {current.id}
+    while current.origin == "pristine_relaxation" and current.parent_structure_id is not None:
+        parent = document.structures.get(current.parent_structure_id)
+        if parent is None or parent.id in seen:
+            break
+        seen.add(parent.id)
+        current = parent
+    return current
+
+
 def append_provenance(document: ProjectDocument, record: ProvenanceRecord) -> None:
     """Append a provenance record to the project's stream on disk, then in memory.
 

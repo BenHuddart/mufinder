@@ -1156,7 +1156,7 @@ def test_completed_pristine_relaxation_jobs_describe_completed_rows(
     assert [job.job_label for job in completed] == ["orphan", "super", "unit"]
     orphan_job, super_job, unit_job = completed
     assert orphan_job.fix_all_cell is None
-    assert super_job.supercell_label == "[2,0,0; 0,2,0; 0,0,1]"
+    assert super_job.supercell_label == "2x2x1"
     assert super_job.fix_all_cell is False
     assert unit_job.supercell_label == "Unit cell"
     assert unit_job.fix_all_cell is True
@@ -1164,6 +1164,40 @@ def test_completed_pristine_relaxation_jobs_describe_completed_rows(
     assert unit_job.total_energy == -3.0
     assert unit_job.lattice_a == 5.1
     assert unit_job.structure_id == document.results[run_unit.result_id].derived_structure_ids[0]
+
+
+def test_completed_pristine_relaxation_jobs_use_saved_supercell_names_and_general_matrices(
+    document: ProjectDocument,
+) -> None:
+    from mufinder.services import supercell_assets
+
+    host = document.structures[document.project.host_structure_id]
+    supercell_assets.create_workflow_supercell_asset(
+        document,
+        workflow_stage=None,
+        host_structure_id=host.id,
+        matrix=[[2, 0, 0], [0, 2, 0], [0, 0, 1]],
+        label="CoF2 2x2x1",
+    )
+    job_named, run_named = _completed_relaxation(document, muon=None)
+    job_general, run_general = _completed_relaxation(document, muon=None)
+    runs = {job_named.id: run_named, job_general.id: run_general}
+    rows = [
+        _Row("named", supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 1))),
+        _Row("general", supercell_matrix=((1, 1, 0), (0, 1, 0), (0, 0, 1))),
+    ]
+    states = {
+        "named": _State(JobStatus.COMPLETED.value, job_named.id),
+        "general": _State(JobStatus.COMPLETED.value, job_general.id),
+    }
+
+    completed = completed_pristine_relaxation_jobs(document, rows, states, run_for_job=runs.get)
+
+    labels = {job.job_label: job.supercell_label for job in completed}
+    assert labels == {
+        "named": "CoF2 2x2x1",
+        "general": "[1,1,0; 0,1,0; 0,0,1]",
+    }
 
 
 # --- one site relaxed in both charge states -----------------------------------

@@ -67,12 +67,14 @@ from mufinder.services.project_document import (
     ProjectDocument,
     active_host_structure,
     definitions_for_stage,
+    pristine_host_structure,
 )
 from mufinder.services.project_summary import (
     latest_run_for_job,
     muon_relaxation_job_for_row,
     muon_relaxation_row_jobs,
 )
+from mufinder.services.supercell_assets import supercell_display_label
 from mufinder.workflow.energy_barriers import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
     TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
@@ -1589,18 +1591,13 @@ def relaxation_sources_for_labels(
     return selected
 
 
-def _supercell_label(matrix: Sequence[Sequence[int]] | None) -> str:
-    if matrix is None:
-        return "Unit cell"
-    return "[" + "; ".join(",".join(str(int(value)) for value in vector) for vector in matrix) + "]"
-
-
 def completed_pristine_relaxation_jobs(
     document: ProjectDocument | None,
     rows: Iterable[PristineRelaxationRowLike],
     states: Mapping[str, RelaxationRowStateLike],
     *,
     run_for_job: Callable[[UUID], CalculationRun | None],
+    host_structure_id: UUID | None = None,
 ) -> list[CompletedPristineJob]:
     """Return the completed pristine relaxations that produced a relaxed structure.
 
@@ -1610,9 +1607,20 @@ def completed_pristine_relaxation_jobs(
 
     if document is None:
         return []
+    resolved_host_id = host_structure_id
+    if resolved_host_id is None:
+        host = pristine_host_structure(document)
+        resolved_host_id = host.id if host is not None else None
     row_list = list(rows)
     parameter_values_by_label = {row.label: dict(row.parameter_values) for row in row_list}
-    supercell_label_by_row = {row.label: _supercell_label(row.supercell_matrix) for row in row_list}
+    supercell_label_by_row = {
+        row.label: supercell_display_label(
+            document,
+            host_structure_id=resolved_host_id,
+            matrix=row.supercell_matrix,
+        )
+        for row in row_list
+    }
     fix_all_cell_by_row = {row.label: bool(row.fix_all_cell) for row in row_list}
 
     completed: list[CompletedPristineJob] = []
