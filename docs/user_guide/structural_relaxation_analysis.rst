@@ -390,18 +390,20 @@ catalogue is modal: close it with ``Close`` or Escape.
 
 The table has one row per site, with the columns ``Site`` (its name),
 ``Charge``, ``Wyckoff``, ``ΔE (meV)`` (its relative energy, as the analysis
-workspace gives it), ``Members`` (how many relaxations the cluster holds),
+workspace gives it), ``Members`` (how many relaxations the grouping put in the cluster),
 ``Analysis`` (the workspace it came from, or ``Not grouped``) and ``Pinned``
 (whether it is on the Muon Sites summary). Rows come positive muon first, then
 muonium; within each, the clusters analysis by analysis in rank order, then the
 sites in no cluster. Click a column heading to sort by it, and again to reverse
-the order; the sort is not kept when the catalogue closes.
+the order; the sort is not kept when the catalogue closes. A long analysis name
+is shortened in its column, and given whole in the cell's tooltip.
 
 Above the table:
 
 - ``Search…`` keeps the sites whose name, Wyckoff label or analysis name
   contains the text;
-- ``Charge`` and ``Analysis`` keep one charge state or one analysis;
+- ``Charge`` and ``Analysis`` keep one charge state or one analysis; a long
+  analysis name is shortened in the box, and given whole in its tooltip;
 - ``Pinned only`` keeps the sites pinned to the Muon Sites summary. It is on
   until you turn it off, and has no effect, greyed out, while no site is pinned;
 - a count (``3 of 11 sites shown``) and ``Clear filters``, available while any
@@ -426,9 +428,13 @@ listed sites, the selected one ringed. Below it the facts panel gives:
 - ``Position``, the fractional coordinates, and ``Wyckoff``, the label with its
   multiplicity;
 - ``Used in``: one link for each workflow row that uses the site, for example
-  ``Hyperfine Coupling: Row A →``, from Hyperfine Coupling, Quantum Corrections,
-  Energy Barriers and Magnetic Fields. A link closes the catalogue and selects
-  that row on its page;
+  ``Hyperfine Coupling: 4c · cluster 1 →``, from Hyperfine Coupling, Quantum
+  Corrections, Energy Barriers and Magnetic Fields. Each link names the row as
+  its page does: a site's name in the Hyperfine Coupling and Quantum Corrections
+  tables, a path's name (``4c · site 1 → 4d · site 2``) in Energy Barriers, and
+  the saved workspace's title in Magnetic Fields. A link too long for the panel
+  is shortened, and given whole in its tooltip. A link closes the catalogue and
+  selects that row on its page;
 - ``Notes``: your own notes on the site, saved as you type.
 
 To rename a site, click ``Rename…`` or double-click its name. A blank name gives the site back its default name (for example ``4c · site 1``).

@@ -1542,7 +1542,7 @@ SCENES: dict[str, Scene] = {
         Dialog(
             lambda window: window._site_catalogue.open(),
             kind="MuonSitesDialog",
-            size=(1180, 720),
+            size=(1240, 860),
             prepare=frame_viewers,
         ),
     ),

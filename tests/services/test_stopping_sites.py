@@ -9,6 +9,9 @@ from uuid import uuid4
 
 import pytest
 
+from mufinder.services import energy_barrier_names
+from mufinder.services.muon_sites_summary import downstream_site_scope
+
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
@@ -25,6 +28,7 @@ from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
 from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
     eligible_quantum_source_candidates,
+    quantum_source_candidate_by_key,
 )
 from mufinder.services.stopping_sites import (
     DELETED_ANALYSIS_TEXT,
@@ -569,6 +573,27 @@ def test_browser_rows_list_every_site_in_catalogue_order_with_their_facts(projec
     assert first.uses == ()
 
 
+def test_members_is_the_size_the_grouping_recorded_for_the_cluster(project) -> None:
+    _service, doc, host = project
+    _low_a, _low_b, _high, workspace = two_site_project(doc, host)
+    # A grouping of five whose stored labels no longer match today's relaxations:
+    # the record keeps its representative alone, the count stays the cluster's.
+    workspace["clustering"]["result"]["clusters"][1]["size"] = 5
+    store_workspaces(doc, workspace)
+    record = next(r for r in stopping_sites(doc) if r.name == "8c · site 1")
+    assert len(record.member_job_ids) == 1
+
+    rows = _rows_by_name(doc)
+    assert rows["8c · site 1"].member_count == 5
+    assert rows["4b · site 2"].member_count == 1
+    assert rows["low_b"].member_count == 1
+
+    # With its cluster gone from the grouping, the record's members count.
+    workspace["clustering"]["result"]["clusters"][1]["cluster_index"] = 9
+    doc.analysis_workspaces[record.workspace_id].clustering = workspace["clustering"]
+    assert _rows_by_name(doc)["8c · site 1"].member_count == len(record.member_job_ids)
+
+
 def test_browser_rows_name_a_deleted_analysis_and_the_stale_reason(project) -> None:
     _service, doc, host = project
     _low_a, _low_b, high, _workspace = two_site_project(doc, host)
@@ -590,7 +615,7 @@ def test_browser_rows_name_a_deleted_analysis_and_the_stale_reason(project) -> N
     assert row.facts[1][0] == ("Found by", "random (1)")
 
 
-def test_browser_rows_link_each_use_to_its_page_and_row(project) -> None:
+def test_browser_rows_link_each_use_to_its_page_and_row(project, monkeypatch) -> None:
     _service, doc, host = project
     low_a, _low_b, high, _workspace = two_site_project(doc, host)
     first = _rows_by_name(doc)["8c · site 1"]
@@ -622,18 +647,30 @@ def test_browser_rows_link_each_use_to_its_page_and_row(project) -> None:
         {"id": "w1", "title": "Pinned field", "form": {"selected_muon_site": site_state}}
     ]
 
+    # Each link names its row as the page does: a site as the Site column gives
+    # it, a path as the Energy Barriers paths table gives it.
+    page_path_name = "8c · site 1 → 4b · site 2 · positive muon"
+    monkeypatch.setattr(
+        energy_barrier_names, "energy_barrier_hop_names", lambda _doc: {"path-1": page_path_name}
+    )
+    candidate = quantum_source_candidate_by_key(doc, key)
+    hyperfine_name = downstream_site_scope(doc, "hyperfine_coupling").site_name(candidate)
+    phonon_name = downstream_site_scope(doc, "quantum_corrections").site_name(candidate)
+    assert hyperfine_name == phonon_name == "low_a"
+    path_label = page_path_name
+
     uses = _rows_by_name(doc)["8c · site 1"].uses
 
     assert [(use.kind, use.route, use.row_key, use.label) for use in uses] == [
-        (SiteUseKind.HYPERFINE_COUPLING, "hyperfine_coupling", key, "Row A"),
-        (SiteUseKind.QUANTUM_CORRECTIONS, "quantum_corrections", key, "Low site"),
+        (SiteUseKind.HYPERFINE_COUPLING, "hyperfine_coupling", key, hyperfine_name),
+        (SiteUseKind.QUANTUM_CORRECTIONS, "quantum_corrections", key, phonon_name),
         (SiteUseKind.ENERGY_BARRIERS, "energy_barriers", "path-1", path_label),
         (SiteUseKind.MAGNETIC_FIELDS, "magnetic_fields", "", "Magnetic fields"),
         (SiteUseKind.MAGNETIC_FIELDS, "magnetic_fields/workspace/w1", "", "Pinned field"),
     ]
     assert [site_use_link_text(use) for use in uses] == [
-        "Hyperfine Coupling: Row A →",
-        "Quantum Corrections: Low site →",
+        "Hyperfine Coupling: low_a →",
+        "Quantum Corrections: low_a →",
         f"Energy Barriers: {path_label} →",
         "Magnetic Fields →",
         "Magnetic Fields: Pinned field →",

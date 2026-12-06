@@ -1155,6 +1155,56 @@ def _row_facts(
     )
 
 
+def _cluster_size(record: StoppingSite, workspace: RelaxationAnalysisWorkspace | None) -> int:
+    """How many relaxations the grouping put in ``record``'s cluster.
+
+    The size the workspace's clustering result recorded for the cluster, so a
+    member started again or removed since leaves the count alone; the
+    record's members when that cluster cannot be found.
+    """
+
+    result = _workspace_result(workspace) if workspace is not None else None
+    cluster = (
+        _clusters_by_index(result).get(record.cluster_index)
+        if result is not None and record.cluster_index is not None
+        else None
+    )
+    if cluster is not None:
+        size = cluster.get("size")
+        if size is None and isinstance(cluster.get("member_indexes"), list):
+            size = len(cluster["member_indexes"])  # type: ignore[arg-type]
+        try:
+            if size is not None and int(size) > 0:  # type: ignore[call-overload]
+                return int(size)  # type: ignore[call-overload]
+        except (TypeError, ValueError):
+            pass
+    return len(record.member_job_ids) or 1
+
+
+def _page_row_names(document: ProjectDocument) -> dict[tuple[SiteUseKind, str], str]:
+    """Each downstream row's name as its page gives it, by kind and row key.
+
+    Hyperfine Coupling and Quantum Corrections name a row by its site as their
+    Site column does; Energy Barriers names a path as its paths table does.
+    """
+
+    # Deferred: these reach this module through the summary and the source candidates.
+    from mufinder.services.energy_barrier_names import energy_barrier_hop_names
+    from mufinder.services.muon_sites_summary import downstream_site_scope
+
+    names: dict[tuple[SiteUseKind, str], str] = {}
+    candidates = eligible_quantum_source_candidates(document)
+    for kind in (SiteUseKind.HYPERFINE_COUPLING, SiteUseKind.QUANTUM_CORRECTIONS):
+        scope = downstream_site_scope(document, kind.value, candidates)
+        for candidate in candidates:
+            name = scope.site_name(candidate).strip()
+            if name:
+                names[(kind, candidate.key)] = name
+    for key, name in energy_barrier_hop_names(document).items():
+        names[(SiteUseKind.ENERGY_BARRIERS, key)] = name
+    return names
+
+
 def site_browser_rows(document: ProjectDocument | None) -> list[SiteBrowserRow]:
     """Return the active host's stopping sites as the Site catalogue lists them.
 
@@ -1170,7 +1220,11 @@ def site_browser_rows(document: ProjectDocument | None) -> list[SiteBrowserRow]:
     if not records:
         return []
     context = _context(document)
-    uses = _downstream_uses(document)
+    page_names = _page_row_names(document)
+    uses = [
+        (replace(use, label=page_names.get((use.kind, use.row_key), use.label)), key, jobs)
+        for use, key, jobs in _downstream_uses(document)
+    ]
     rows: list[SiteBrowserRow] = []
     for record in records:
         workspace = (
@@ -1198,7 +1252,7 @@ def site_browser_rows(document: ProjectDocument | None) -> list[SiteBrowserRow]:
                 charge_label=muon_charge_state_label(record.charge_state).capitalize(),
                 wyckoff_label=record.wyckoff_label,
                 relative_energy_ev=record.relative_energy_ev,
-                member_count=len(record.member_job_ids) or 1,
+                member_count=_cluster_size(record, workspace),
                 analysis_key=analysis_key,
                 analysis_name=analysis_name,
                 pinned=record.pinned,

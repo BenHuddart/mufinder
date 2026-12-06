@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMenu
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMenu, QPushButton
 
 from mufinder.app.muon_sites_dialog import (
     EMPTY_TEXT,
@@ -26,6 +27,7 @@ from mufinder.services.stopping_sites import (
     SITE_CATALOGUE_STATE_KEY,
     STALE_REPRESENTATIVE_REASON,
     reconcile_after_relaxation_change,
+    rename_stopping_site,
     stopping_sites,
 )
 from tests.support.muon_sites import host_project, relaxation_job_id, two_site_project
@@ -214,12 +216,142 @@ def test_a_used_in_link_closes_the_dialog_and_asks_for_its_page_and_row(qapp, pr
     project.doc.calculations[definition.id] = definition
     dialog = _dialog(project.doc, site_id=first.id)
 
-    assert [button.text() for button in dialog.link_buttons] == ["Hyperfine Coupling: Row A →"]
+    # The link names the row as the page's Site column does, not by the stored label.
+    assert [button.text() for button in dialog.link_buttons] == ["Hyperfine Coupling: low_a →"]
     assert dialog.no_use_label.isHidden()
     dialog.link_buttons[0].click()
 
     assert dialog.result() == QDialog.DialogCode.Accepted
-    assert dialog.requested_route == ("hyperfine_coupling", first.source_key, "Row A")
+    assert dialog.requested_route == ("hyperfine_coupling", first.source_key, "low_a")
+
+
+def test_selecting_another_site_leaves_only_its_own_links(qapp, project) -> None:
+    # A modal dialog's event loop runs no deferred delete of a widget made before it
+    # started: the old links must leave the panel at once, not when the dialog closes.
+    first = _record(project.doc, "8c · site 1")
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine_definition",
+        parameters={"configuration": {"sources": [{"key": first.source_key, "label": "Row A"}]}},
+    )
+    project.doc.calculations[definition.id] = definition
+    dialog = MuonSitesDialog(project.doc, site_id=first.id)
+    panel = dialog.facts_area.widget()
+
+    def shown_links() -> list[QPushButton]:
+        return [
+            button
+            for button in panel.findChildren(QPushButton)
+            if button.objectName() == "overviewActionButton" and not button.isHidden()
+        ]
+
+    assert len(shown_links()) == 1
+    dialog.select_site(dialog.shown_rows()[1].site_id)
+    assert shown_links() == []
+    dialog.select_site(first.id)
+    assert shown_links() == dialog.link_buttons
+    assert len(shown_links()) == 1
+    dialog.reject()
+
+
+def test_at_its_smallest_the_catalogue_keeps_its_controls_usable(qapp, project) -> None:
+    dialog = MuonSitesDialog(project.doc)
+    dialog.show()
+    dialog.resize(dialog.minimumSize())
+    qapp.processEvents()
+    average = dialog.search_edit.fontMetrics().averageCharWidth()
+
+    assert dialog.width() == dialog.minimumWidth()
+    assert dialog.minimumWidth() > 2 * dialog.survey.minimumSizeHint().width()
+    assert dialog.search_edit.width() >= 16 * average
+    assert dialog.facts_area.width() >= 20 * average
+    assert dialog.facts_area.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    dialog.reject()
+
+
+def test_a_long_site_name_wraps_and_long_entries_are_shortened(qapp, project) -> None:
+    long_name = " ".join(["A site with a name far longer than the panel is wide"] * 2)
+    rename_stopping_site(project.doc, _record(project.doc, "8c · site 1").id, long_name)
+    dialog = MuonSitesDialog(project.doc, site_id=_record(project.doc, long_name).id)
+    dialog.show()
+    qapp.processEvents()
+    panel = dialog.facts_area.viewport().width()
+
+    assert dialog.site_title.wordWrap()
+    assert dialog.facts_area.widget().width() <= panel
+    analysis = dialog.analysis_combo
+    assert analysis.sizeAdjustPolicy() == (
+        analysis.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+    )
+    assert analysis.toolTip() == analysis.currentText()
+    for index in range(1, analysis.count()):
+        assert analysis.itemData(index, Qt.ItemDataRole.ToolTipRole) == analysis.itemText(index)
+    dialog.reject()
+
+
+def test_a_long_analysis_name_is_shortened_in_the_table_and_whole_in_its_tooltip(
+    qapp, project
+) -> None:
+    title = "An analysis of the relaxed sites with a very long descriptive name"
+    project.doc.analysis_workspaces[UUID(project.workspace["id"])].name = title
+    dialog = MuonSitesDialog(project.doc)
+    dialog.show()
+    qapp.processEvents()
+    item = dialog.table.item(0, 5)
+
+    assert item.text() == title
+    assert title in item.toolTip()
+    assert dialog.table.horizontalHeader().sectionSize(5) < (
+        dialog.table.fontMetrics().horizontalAdvance(title)
+    )
+    assert dialog.table.horizontalScrollBar().maximum() == 0
+    analysis = dialog.analysis_combo
+    assert analysis.width() < analysis.fontMetrics().horizontalAdvance(title)
+    dialog.reject()
+
+
+def test_a_long_link_is_shortened_to_the_panel_and_whole_in_its_tooltip(qapp, project) -> None:
+    first = _record(project.doc, "8c · site 1")
+    long_label = "Row" + " with a long label" * 8
+    project.low_a.label = long_label
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine_definition",
+        parameters={"configuration": {"sources": [{"key": first.source_key, "label": long_label}]}},
+    )
+    project.doc.calculations[definition.id] = definition
+    dialog = MuonSitesDialog(project.doc, site_id=first.id)
+    dialog.show()
+    qapp.processEvents()
+    (button,) = dialog.link_buttons
+    full = button.accessibleName()
+
+    assert full.startswith("Hyperfine Coupling: ")
+    assert "…" in button.text()
+    assert button.toolTip() == full
+    assert button.width() <= dialog.facts_area.viewport().width()
+    dialog.reject()
+
+
+def test_used_in_shows_without_scrolling_at_the_default_size(qapp, project) -> None:
+    first = _record(project.doc, "8c · site 1")
+    for label in ("Row A", "Row B"):
+        definition = CalculationDefinition(
+            workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+            calc_type="hyperfine_definition",
+            parameters={"configuration": {"sources": [{"key": first.source_key, "label": label}]}},
+        )
+        project.doc.calculations[definition.id] = definition
+    dialog = MuonSitesDialog(project.doc, site_id=first.id)
+    dialog.show()
+    qapp.processEvents()
+    viewport = dialog.facts_area.viewport()
+
+    assert dialog.link_buttons
+    for button in dialog.link_buttons:
+        bottom = button.mapTo(viewport, button.rect().bottomLeft()).y()
+        assert bottom <= viewport.height()
+    dialog.reject()
 
 
 def test_a_site_no_workflow_uses_says_so(qapp, project) -> None:
@@ -357,6 +489,7 @@ def test_the_first_site_appears_in_an_open_empty_catalogue(qapp, tmp_path) -> No
 
 def test_an_ampersand_in_a_row_label_is_shown_not_taken_as_a_mnemonic(qapp, project) -> None:
     first = _record(project.doc, "8c · site 1")
+    project.low_a.label = "A & B"
     definition = CalculationDefinition(
         workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
         calc_type="hyperfine_definition",

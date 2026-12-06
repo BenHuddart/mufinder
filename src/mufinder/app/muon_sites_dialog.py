@@ -29,7 +29,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from PySide6.QtCore import QObject, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.action_errors import run_guarded_action
 from mufinder.app.cell_survey_widget import CellSurveyWidget
+from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.fact_card import FactCard
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
@@ -110,7 +111,25 @@ REFRESH_INTERVAL_MS = 1000
 OPEN_SHORTCUT = QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_L)
 
 _SITE_COLUMN = 0
+_ANALYSIS_COLUMN = 5
+_LINK_TEXT_PROPERTY = "siteCatalogueLinkText"
 _SITE_ID_ROLE = int(Qt.ItemDataRole.UserRole) + 51
+#: Characters the search box, the filter combo boxes and the Analysis column keep room
+#: for; a longer entry is shortened with an ellipsis and given whole in its tooltip.
+_SEARCH_CHARACTERS = 16
+_COMBO_CHARACTERS = 12
+_ANALYSIS_CHARACTERS = 22
+#: The smallest the dialog goes, in multiples of the font's line height: enough for the
+#: filter bar, the table, the 3D view's controls and a readable facts panel.
+_MINIMUM_SIZE_LINES = (52, 34)
+#: The size the dialog opens at, in the same unit, and never less than
+#: ``_DEFAULT_SIZE``: the facts panel then shows a site's facts and its first
+#: ``Used in`` links without scrolling.
+_DEFAULT_SIZE_LINES = (64, 44)
+_DEFAULT_SIZE = (1240, 860)
+#: The narrowest the 3D view and the facts panel go, in line heights: room for the
+#: view's controls on one row and for the facts beside their captions.
+_RIGHT_COLUMN_LINES = 26
 
 
 def _cell_texts(row: SiteBrowserRow) -> tuple[str, ...]:
@@ -172,7 +191,12 @@ class MuonSitesDialog(StructureViewerDialog):
         self.close_button.setDefault(True)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        self.resize(1180, 720)
+        line = self.fontMetrics().height()
+        self.setMinimumSize(_MINIMUM_SIZE_LINES[0] * line, _MINIMUM_SIZE_LINES[1] * line)
+        self.resize(
+            max(_DEFAULT_SIZE[0], _DEFAULT_SIZE_LINES[0] * line),
+            max(_DEFAULT_SIZE[1], _DEFAULT_SIZE_LINES[1] * line),
+        )
 
         self._reload_rows()
         self._filter = site_catalogue_filter(document, self._rows)
@@ -211,6 +235,9 @@ class MuonSitesDialog(StructureViewerDialog):
         self.search_edit.setAccessibleName("Search sites")
         self.search_edit.setToolTip("Search the site names, Wyckoff labels and analysis names.")
         self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setMinimumWidth(
+            self.search_edit.fontMetrics().averageCharWidth() * _SEARCH_CHARACTERS
+        )
         self.search_edit.textChanged.connect(self._on_filters_changed)
         filters.addWidget(self.search_edit, 1)
         self.charge_combo = self._labelled_combo(page, filters, "Charge")
@@ -248,6 +275,13 @@ class MuonSitesDialog(StructureViewerDialog):
         )
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(_SITE_COLUMN, QHeaderView.ResizeMode.Stretch)
+        # A long analysis name is shortened in its cell, whole in the tooltip, so the
+        # table never scrolls sideways for it.
+        header.setSectionResizeMode(_ANALYSIS_COLUMN, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(
+            _ANALYSIS_COLUMN, self.table.fontMetrics().averageCharWidth() * _ANALYSIS_CHARACTERS
+        )
+        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(False)
         header.sectionClicked.connect(self._sort_by)
@@ -264,9 +298,15 @@ class MuonSitesDialog(StructureViewerDialog):
         self.hold_viewer(self.survey)
         # The viewer is built after the first paint, last in the Tab chain until reordered.
         self.survey.viewer_created.connect(lambda: set_screen_tab_order(self))
-        right.addWidget(self.survey, 3)
+        right_width = _RIGHT_COLUMN_LINES * self.fontMetrics().height()
+        self.survey.setMinimumWidth(right_width)
+        right.addWidget(self.survey, 1)
         self.facts_area = controls_scroll_area(page)
         self.facts_area.setWidgetResizable(True)
+        # The facts wrap or shorten to the panel's width: it scrolls only up and down.
+        self.facts_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.facts_area.setMinimumWidth(right_width)
+        self.facts_area.viewport().installEventFilter(self)
         facts = QWidget(self.facts_area)
         facts_layout = QVBoxLayout(facts)
         facts_layout.setContentsMargins(0, 0, 0, 0)
@@ -274,6 +314,7 @@ class MuonSitesDialog(StructureViewerDialog):
         self.site_title = QLabel(facts)
         style_section_title(self.site_title)
         self.site_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.site_title.setWordWrap(True)
         facts_layout.addWidget(self.site_title)
         self.stale_label = QLabel(facts)
         style_warning_text(self.stale_label)
@@ -305,14 +346,18 @@ class MuonSitesDialog(StructureViewerDialog):
         facts_layout.addWidget(self.notes_edit)
         facts_layout.addStretch(1)
         self.facts_area.setWidget(facts)
-        right.addWidget(self.facts_area, 2)
+        right.addWidget(self.facts_area, 1)
         row.addLayout(right, 2)
         return page
 
     def _labelled_combo(self, parent: QWidget, layout: QHBoxLayout, caption: str) -> QComboBox:
         label = QLabel(caption, parent)
-        combo = QComboBox(parent)
+        combo = ElidingComboBox(parent)
         combo.setAccessibleName(caption)
+        # A long entry is shortened, not let widen the filter bar; the tooltip has it whole.
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(_COMBO_CHARACTERS)
+        combo.currentTextChanged.connect(combo.setToolTip)
         label.setBuddy(combo)
         combo.currentIndexChanged.connect(self._on_filters_changed)
         layout.addWidget(label)
@@ -413,8 +458,10 @@ class MuonSitesDialog(StructureViewerDialog):
                 combo.addItem("All", "")
                 for value, text in choices:
                     combo.addItem(text, value)
+                    combo.setItemData(combo.count() - 1, text, Qt.ItemDataRole.ToolTipRole)
                 index = combo.findData(current) if current is not None else 0
                 combo.setCurrentIndex(max(index, 0))
+            combo.setToolTip(combo.currentText())
 
     def _any_pinned(self) -> bool:
         return any(row.pinned for row in self._rows)
@@ -443,6 +490,8 @@ class MuonSitesDialog(StructureViewerDialog):
                 max(self.analysis_combo.findData(site_filter.analysis), 0)
             )
             self.pinned_only_box.setChecked(site_filter.pinned_only and any_pinned)
+        for combo in (self.charge_combo, self.analysis_combo):
+            combo.setToolTip(combo.currentText())
         self.pinned_only_box.setEnabled(any_pinned)
         self.pinned_only_box.setToolTip(
             "Show only the sites pinned to the Muon Sites summary."
@@ -512,9 +561,12 @@ class MuonSitesDialog(StructureViewerDialog):
                         if column == _SITE_COLUMN:
                             flags |= Qt.ItemFlag.ItemIsEditable
                         item.setFlags(flags)
+                        tips = [text] if column == _ANALYSIS_COLUMN else []
                         if row.stale_reason:
                             item.setForeground(muted_text_brush())
-                            item.setToolTip(f"Stale: {row.stale_reason}")
+                            tips.append(f"Stale: {row.stale_reason}")
+                        if tips:
+                            item.setToolTip("\n".join(tips))
                         self.table.setItem(index, column, item)
         finally:
             self._filling = False
@@ -538,7 +590,11 @@ class MuonSitesDialog(StructureViewerDialog):
         self.rename_button.setEnabled(row is not None)
         self.notes_edit.setEnabled(row is not None)
         for button in self.link_buttons:
+            # Out of the panel at once: a deferred delete of a button made before a
+            # modal loop started waits until that loop ends.
             self._links_layout.removeWidget(button)
+            button.hide()
+            button.setParent(None)
             button.deleteLater()
         self.link_buttons = []
         if row is None:
@@ -564,10 +620,10 @@ class MuonSitesDialog(StructureViewerDialog):
         groups.insert(2, [("Relaxed with", relaxed_with)])
         self.fact_card.set_groups(groups)
         for use in row.uses:
-            # A literal "&" in a row's label is not a mnemonic.
-            button = QPushButton(
-                site_use_link_text(use).replace("&", "&&"), self.facts_area.widget()
-            )
+            text = site_use_link_text(use)
+            button = QPushButton(self.facts_area.widget())
+            button.setProperty(_LINK_TEXT_PROPERTY, text)
+            button.setAccessibleName(text)
             button.setObjectName("overviewActionButton")
             button.setToolTip("Close the catalogue and open this row on its page.")
             button.clicked.connect(
@@ -577,6 +633,7 @@ class MuonSitesDialog(StructureViewerDialog):
             )
             self._links_layout.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
             self.link_buttons.append(button)
+        self._fit_link_texts()
         self.no_use_label.setVisible(not row.uses)
         record = self._document.stopping_sites.get(row.site_id)
         notes = record.notes if record is not None else ""
@@ -586,6 +643,27 @@ class MuonSitesDialog(StructureViewerDialog):
                 self.notes_edit.setPlainText(notes)
         self._notes_site_id = row.site_id
         set_screen_tab_order(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
+        if watched is self.facts_area.viewport() and event.type() == QEvent.Type.Resize:
+            self._fit_link_texts()
+        return super().eventFilter(watched, event)
+
+    def _fit_link_texts(self) -> None:
+        """Shorten each ``Used in`` link to the facts panel's width, whole in its tooltip."""
+
+        width = self.facts_area.viewport().width()
+        for button in self.link_buttons:
+            text = str(button.property(_LINK_TEXT_PROPERTY) or "")
+            metrics = button.fontMetrics()
+            shown = button.text().replace("&&", "&")
+            chrome = button.sizeHint().width() - metrics.horizontalAdvance(shown)
+            fitted = metrics.elidedText(text, Qt.TextElideMode.ElideMiddle, max(width - chrome, 0))
+            # A literal "&" in a row's label is not a mnemonic.
+            button.setText(fitted.replace("&", "&&"))
+            button.setToolTip(
+                text if fitted != text else "Close the catalogue and open this row on its page."
+            )
 
     def _on_notes_changed(self) -> None:
         row = self.selected_row()

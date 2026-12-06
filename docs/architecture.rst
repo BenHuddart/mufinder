@@ -1312,6 +1312,13 @@ defined by two of these modules, and a pinned count may only fall.
        ``ui_state["muon_sites_dialog"]`` (``site_catalogue_filter``,
        ``store_site_catalogue_filter``), dropping a stored value that names
        nothing listed.
+   * - ``mufinder.services.energy_barrier_names``
+     - How the Energy Barriers page names its generated paths
+       (``energy_barrier_hop_names``): the endpoints' site names joined by an
+       arrow, the charge state where the page lists more than one, and the hop
+       direction where it tells same-named paths apart. The Energy Barriers
+       controller titles its rows with it and the Site catalogue names its links
+       to those rows with it (``site_browser_rows``).
    * - ``mufinder.services.analysis_workspaces``
      - The relaxation analysis workspaces stored as durable
        ``RelaxationAnalysisWorkspace`` entities in

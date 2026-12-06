@@ -225,7 +225,6 @@ class ProjectHomeWidget(QWidget):
         layout.addWidget(self.sites_progress)
         # Rows open the Site catalogue; this link opens the Muon Sites page.
         self.go_to_muon_sites_button = QPushButton(GO_TO_MUON_SITES_TEXT, card)
-        self.go_to_muon_sites_button.setObjectName("overviewActionButton")
         self.go_to_muon_sites_button.setAccessibleName("Go to Muon Sites")
         self.go_to_muon_sites_button.setToolTip("Open the Muon Sites summary.")
         self.go_to_muon_sites_button.clicked.connect(

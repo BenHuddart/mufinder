@@ -66,6 +66,11 @@ from mufinder.services.definition_mappings import (
     remove_generated_sources,
     remove_source_keys_from_definition,
 )
+from mufinder.services.energy_barrier_names import (
+    charged_label,
+    energy_barrier_hop_names,
+    more_than_one_charge_state,
+)
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import job_status_word
@@ -81,7 +86,6 @@ from mufinder.services.source_candidates import (
     EnergyBarrierCompletedNebCandidate,
     EnergyBarrierNebCandidate,
     EnergyBarrierSourceCandidate,
-    QuantumSourceCandidate,
     charge_state_for_job,
     charge_state_label_for_job,
     completed_energy_barrier_neb_candidates,
@@ -115,7 +119,6 @@ from mufinder.science.energy_barriers import (
     EnergyBarrierError,
     band_distances_ang,
     hop_cartesian_vector,
-    hop_direction_label,
     idpp_intermediate_structure,
     prepare_transition_state_structures,
 )
@@ -331,11 +334,9 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
         relative = quantum_source_relative_energies(candidates)
         scoped = scope.scoped_candidates(candidates)
-        show_charge = _more_than_one_charge_state(scoped)
+        show_charge = more_than_one_charge_state(scoped)
         names = {
-            candidate.key: _charged_label(
-                scope.hop_site_name(candidate), candidate.job, show_charge
-            )
+            candidate.key: charged_label(scope.hop_site_name(candidate), candidate.job, show_charge)
             for candidate in scoped
         }
         name_counts = Counter(names.values())
@@ -648,41 +649,11 @@ class EnergyBarriersController(CompletedRowEditsController):
         return bands
 
     def _hop_names(self) -> dict[str, str]:
-        """Return each eligible path's name, as the page's rows and inspector give it.
+        """Return each eligible path's name, as the page's rows and inspector give it."""
 
-        The endpoints use the endpoint pickers' site labels. Rows that would share
-        a name also give the hop direction when it tells them apart.
-        """
-
-        document = self._context.document()
-        candidates = self.candidates()
-        scope = self.site_scope()
-        show_charge = _more_than_one_charge_state(
-            [
-                *scope.scoped_candidates(eligible_quantum_source_candidates(document)),
-                *(candidate.reactant for candidate in candidates),
-            ]
+        return energy_barrier_hop_names(
+            self._context.document(), self.candidates(), self.site_scope()
         )
-        names = {
-            candidate.key: _charged_label(
-                f"{scope.hop_site_name(candidate.reactant)} → "
-                f"{scope.hop_site_name(candidate.product)}",
-                candidate.reactant.job,
-                show_charge,
-            )
-            for candidate in candidates
-        }
-        same_named: dict[str, list[EnergyBarrierSourceCandidate]] = {}
-        for candidate in candidates:
-            same_named.setdefault(names[candidate.key], []).append(candidate)
-        for name, group in same_named.items():
-            if len(group) < 2:
-                continue
-            directions = {candidate.key: _hop_direction(document, candidate) for candidate in group}
-            if len(set(directions.values())) > 1:
-                for key, direction in directions.items():
-                    names[key] = f"{name} {direction}"
-        return names
 
     def _image_structure(self, job_label: str, image: TransitionStateImage) -> Structure:
         # The parser already converts the ``.ts`` geometry from Bohr to Å, so the
@@ -1699,31 +1670,6 @@ def _band_hop_name(
     name = energy_barrier_neb_result_path_label(document, band, source)
     charge_state = str(source.get("charge_state", "")).strip() if source is not None else ""
     return f"{name} · {muon_charge_state_label(charge_state)}" if charge_state else name
-
-
-def _more_than_one_charge_state(candidates: Iterable[QuantumSourceCandidate]) -> bool:
-    return len({charge_state_for_job(candidate.job) for candidate in candidates}) > 1
-
-
-def _charged_label(label: str, job: Job, show_charge: bool) -> str:
-    """Return ``label``, naming ``job``'s charge state when the page holds more than one."""
-
-    return f"{label} · {charge_state_label_for_job(job)}" if show_charge else label
-
-
-def _hop_direction(document: ProjectDocument, candidate: EnergyBarrierSourceCandidate) -> str:
-    """Name a hop's direction in the host's axes, or its endpoint cell's without a host."""
-
-    host_id = document.project.host_structure_id
-    host = document.structures.get(host_id) if host_id is not None else None
-    lattice = candidate.reactant.structure.lattice_vectors
-    return hop_direction_label(
-        hop_cartesian_vector(
-            candidate.path.start_fractional, candidate.path.end_fractional, lattice
-        ),
-        host.lattice_vectors if host is not None else lattice,
-        either_sense=candidate.reactant.key == candidate.product.key,
-    )
 
 
 def _hop_heading(
