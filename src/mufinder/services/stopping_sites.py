@@ -1155,18 +1155,19 @@ def _row_facts(
     )
 
 
-def _cluster_size(record: StoppingSite, workspace: RelaxationAnalysisWorkspace | None) -> int:
+def _cluster_size(record: StoppingSite, clusters: Mapping[int, Mapping[str, object]] | None) -> int:
     """How many relaxations the grouping put in ``record``'s cluster.
 
-    The size the workspace's clustering result recorded for the cluster, so a
-    member started again or removed since leaves the count alone; the
-    record's members when that cluster cannot be found.
+    The size the workspace's clustering result recorded for the cluster
+    (``clusters``, its clusters by index), so a member started again or removed
+    since leaves the count alone; the record's members when that cluster cannot
+    be found, or when the record is stale: a regrouping may have given its index
+    to another cluster.
     """
 
-    result = _workspace_result(workspace) if workspace is not None else None
     cluster = (
-        _clusters_by_index(result).get(record.cluster_index)
-        if result is not None and record.cluster_index is not None
+        clusters.get(record.cluster_index)
+        if clusters is not None and record.cluster_index is not None and not record.stale_reason
         else None
     )
     if cluster is not None:
@@ -1226,12 +1227,20 @@ def site_browser_rows(document: ProjectDocument | None) -> list[SiteBrowserRow]:
         for use, key, jobs in _downstream_uses(document)
     ]
     rows: list[SiteBrowserRow] = []
+    # Each workspace's clusters by index, read once however many of its sites are listed.
+    clusters_by_workspace: dict[UUID, dict[int, Mapping[str, object]] | None] = {}
     for record in records:
         workspace = (
             document.analysis_workspaces.get(record.workspace_id)
             if record.workspace_id is not None
             else None
         )
+        if workspace is not None and record.workspace_id not in clusters_by_workspace:
+            result = _workspace_result(workspace)
+            clusters_by_workspace[record.workspace_id] = (
+                _clusters_by_index(result) if result is not None else None
+            )
+        clusters = clusters_by_workspace.get(record.workspace_id) if workspace is not None else None
         if record.origin_kind != STOPPING_SITE_CLUSTER_ORIGIN:
             analysis_key, analysis_name = NOT_GROUPED_ANALYSIS, NOT_GROUPED_TEXT
         else:
@@ -1252,7 +1261,7 @@ def site_browser_rows(document: ProjectDocument | None) -> list[SiteBrowserRow]:
                 charge_label=muon_charge_state_label(record.charge_state).capitalize(),
                 wyckoff_label=record.wyckoff_label,
                 relative_energy_ev=record.relative_energy_ev,
-                member_count=_cluster_size(record, workspace),
+                member_count=_cluster_size(record, clusters),
                 analysis_key=analysis_key,
                 analysis_name=analysis_name,
                 pinned=record.pinned,

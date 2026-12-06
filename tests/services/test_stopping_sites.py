@@ -594,6 +594,41 @@ def test_members_is_the_size_the_grouping_recorded_for_the_cluster(project) -> N
     assert _rows_by_name(doc)["8c · site 1"].member_count == len(record.member_job_ids)
 
 
+def test_a_stale_record_does_not_take_the_size_of_a_cluster_that_reuses_its_index(
+    project,
+) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, workspace = two_site_project(doc, host)
+    workspace["job_ids"] = sorted(
+        str(relaxation_job_id(doc, site)) for site in (low_a, low_b, high)
+    )
+    store_workspaces(doc, workspace)
+    high_record = next(
+        r for r in _clusters(doc) if r.representative_job_id == relaxation_job_id(doc, high)
+    )
+    assert high_record.cluster_index == 2
+    _use_in_hyperfine(doc, high_record.source_key)
+
+    # Regrouped: index 2 now names another cluster, of seven, at another place.
+    _regroup(
+        doc,
+        workspace,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_a)),
+            ClusterSpec(2, relaxation_job_id(doc, low_b), (0.1, 0.2, 0.3), 0.2),
+        ],
+    )
+    workspace["clustering"]["result"]["clusters"][1]["size"] = 7
+    doc.analysis_workspaces[high_record.workspace_id].clustering = workspace["clustering"]
+    kept = doc.stopping_sites[high_record.id]
+    assert kept.stale_reason == STALE_REGROUPED_REASON
+
+    (row,) = [row for row in site_browser_rows(doc) if row.site_id == kept.id]
+
+    assert row.member_count == (len(kept.member_job_ids) or 1)
+    assert row.member_count != 7
+
+
 def test_browser_rows_name_a_deleted_analysis_and_the_stale_reason(project) -> None:
     _service, doc, host = project
     _low_a, _low_b, high, _workspace = two_site_project(doc, host)
