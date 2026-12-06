@@ -56,12 +56,8 @@ from mufinder.services.project_document import (
 )
 from mufinder.workflow.muon_site import ACTIVE_MUON_RELAXATION_DEFINITION_KEY
 
-#: ``ui_state`` key holding the relaxation-analysis workspaces.
-RELAXATION_ANALYSIS_WORKSPACES_KEY = "relaxation_analysis_workspaces"
 #: ``ui_state`` key holding the magnetic-field workspaces.
 MAGNETIC_FIELD_WORKSPACES_KEY = "magnetic_field_workspaces"
-#: ``ui_state`` key holding the pinned Muon Sites summary, one snapshot per charge state.
-MUON_SITES_SUMMARY_SNAPSHOTS_KEY = "muon_sites_summary_snapshots"
 
 
 class StageStatus(StrEnum):
@@ -381,7 +377,10 @@ def muon_relaxations_complete(document: ProjectDocument) -> bool:
 
 
 def relaxation_analysis_complete(document: ProjectDocument) -> bool:
-    return bool(relaxation_analysis_workspaces(document))
+    # Deferred: ``muon_sites_summary`` imports ``source_candidates``, which imports this module.
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+
+    return bool(analysis_workspaces(document))
 
 
 def magnetic_fields_complete(document: ProjectDocument) -> bool:
@@ -533,10 +532,6 @@ def muon_relaxation_row_jobs(
 def latest_run_for_job(document: ProjectDocument, job_id: UUID) -> CalculationRun | None:
     runs = [run for run in document.runs.values() if run.job_id == job_id]
     return max(runs, key=lambda run: run.run_index) if runs else None
-
-
-def relaxation_analysis_workspaces(document: ProjectDocument) -> list[dict[str, object]]:
-    return _dict_list(document.ui_state.get(RELAXATION_ANALYSIS_WORKSPACES_KEY))
 
 
 def magnetic_field_workspaces(document: ProjectDocument) -> list[dict[str, object]]:
@@ -897,17 +892,20 @@ def _relaxation_facts(document: ProjectDocument) -> tuple[str, ...]:
 
 
 def _analysis_facts(document: ProjectDocument) -> tuple[str, ...]:
-    workspaces = relaxation_analysis_workspaces(document)
+    # Deferred: ``muon_sites_summary`` imports ``source_candidates``, which imports this module.
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+
+    workspaces = analysis_workspaces(document)
     if not workspaces:
         return ("No analysis workspaces yet",)
     facts = [plural(len(workspaces), "analysis workspace")]
-    snapshots = document.ui_state.get(MUON_SITES_SUMMARY_SNAPSHOTS_KEY)
-    if isinstance(snapshots, Mapping):
-        for charge_state, snapshot in snapshots.items():
-            sites = snapshot.get("sites") if isinstance(snapshot, Mapping) else None
-            if isinstance(sites, list) and sites:
-                label = muon_charge_state_label(str(charge_state)).capitalize()
-                facts.append(f"{label}: {plural(len(sites), 'distinct site')} pinned")
+    snapshots = muon_sites_summary_snapshots(document)
+    for charge_state, snapshot in snapshots.items():
+        sites = snapshot.get("sites") if isinstance(snapshot, Mapping) else None
+        if isinstance(sites, list) and sites:
+            label = muon_charge_state_label(str(charge_state)).capitalize()
+            facts.append(f"{label}: {plural(len(sites), 'distinct site')} pinned")
     return tuple(facts)
 
 
@@ -1014,8 +1012,6 @@ __all__: Iterable[str] = (
     "COMPLETION_CHECKS",
     "OTHER_RESULT_STAGES",
     "MAGNETIC_FIELD_WORKSPACES_KEY",
-    "MUON_SITES_SUMMARY_SNAPSHOTS_KEY",
-    "RELAXATION_ANALYSIS_WORKSPACES_KEY",
     "STAGE_GROUPS",
     "STAGE_PHASES",
     "WORKFLOW_STAGES",

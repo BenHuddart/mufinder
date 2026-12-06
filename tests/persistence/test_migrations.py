@@ -9,13 +9,19 @@ import pytest
 
 from mufinder.domain.models import PROJECT_SCHEMA_VERSION, Project
 from mufinder.persistence.migrations import (
+    ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY,
+    LEGACY_ANALYSIS_WORKSPACES_KEY,
+    LEGACY_MUON_SITES_SUMMARY_KEY,
+    RELAXATION_ANALYSIS_VIEW_STATES_KEY,
     RETIRED_UI_STATE_KEYS,
     UI_STATE_KEY,
     drop_retired_ui_state_keys,
     legacy_job_state,
     migrate_project_payloads,
+    move_analysis_workspaces_and_summary,
     move_uep_searches_to_results,
     stored_schema_version,
+    workspace_uuid_from_raw,
 )
 from mufinder.science.magnetic_fields import DIPOLAR_TENSOR_T_PER_MUB_PER_ANGSTROM_MINUS3
 
@@ -31,7 +37,7 @@ def _definition(
 
 
 def test_new_projects_are_written_at_the_current_schema_version() -> None:
-    assert PROJECT_SCHEMA_VERSION == 8
+    assert PROJECT_SCHEMA_VERSION == 9
     assert Project().schema_version == PROJECT_SCHEMA_VERSION
 
 
@@ -746,3 +752,155 @@ def test_a_project_without_uep_states_only_loses_its_stored_grids() -> None:
     assert entities["results"] == []
     assert ui_state == {"uep_analysis_states": "not a mapping"}
     assert changed == set()
+
+
+# --- Schema 8 to 9: durable analysis workspaces and Muon Sites summary --------
+
+
+def test_schema_8_analysis_workspaces_and_summary_move_to_durable_storage() -> None:
+    ws_id = "11111111-1111-4111-8111-111111111111"
+    host_id = "22222222-2222-4222-8222-222222222222"
+    job_id = "33333333-3333-4333-8333-333333333333"
+    manifest: dict[str, object] = {"schema_version": 8}
+    entities: dict[str, list[dict[str, object]]] = {}
+    ui_state: dict[str, object] = {
+        LEGACY_ANALYSIS_WORKSPACES_KEY: [
+            {
+                "id": ws_id,
+                "name": "Positive muon",
+                "charge_state": "positive_muon",
+                "host_structure_id": host_id,
+                "job_ids": [job_id, "not-a-uuid"],
+                "clustering": {"method": "connected", "result": {"clusters": []}},
+                "show_shifted_positions": True,
+                "viewer_state": {"zoom": 1.5},
+                "displacement_state": {"mode": "abs"},
+            },
+            {
+                "id": "ws-legacy-muonium",
+                "name": "Muonium",
+                "charge_state": "muonium",
+                "host_structure_id": host_id,
+                "job_ids": [],
+                "clustering": {},
+                "show_shifted_positions": False,
+                "viewer_state": {},
+                "displacement_state": {},
+            },
+            "junk",
+        ],
+        LEGACY_MUON_SITES_SUMMARY_KEY: {
+            "positive_muon": {"workspace_id": ws_id, "host_structure_id": host_id, "sites": []},
+            "muonium": {
+                "workspace_id": "ws-legacy-muonium",
+                "host_structure_id": host_id,
+                "sites": [],
+            },
+        },
+        ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY: "ws-legacy-muonium",
+        "downstream_show_every_relaxed_site": {"quantum_corrections": True},
+    }
+
+    changed = migrate_project_payloads(manifest, entities, ui_state)
+
+    expected_remapped = str(workspace_uuid_from_raw("ws-legacy-muonium"))
+    assert manifest["schema_version"] == PROJECT_SCHEMA_VERSION
+    assert LEGACY_ANALYSIS_WORKSPACES_KEY not in ui_state
+    assert LEGACY_MUON_SITES_SUMMARY_KEY not in ui_state
+    assert ui_state["downstream_show_every_relaxed_site"] == {"quantum_corrections": True}
+    assert ui_state[ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY] == expected_remapped
+    assert ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY] == {
+        ws_id: {
+            "show_shifted_positions": True,
+            "viewer_state": {"zoom": 1.5},
+            "displacement_state": {"mode": "abs"},
+        }
+    }
+    moved = entities["analysis_workspaces"]
+    assert [(item["id"], item["position"], item["name"]) for item in moved] == [
+        (ws_id, 0, "Positive muon"),
+        (expected_remapped, 1, "Muonium"),
+    ]
+    assert moved[0]["job_ids"] == [job_id]
+    assert moved[0]["clustering"] == {"method": "connected", "result": {"clusters": []}}
+    assert manifest["muon_sites_summary"] == {
+        "positive_muon": {"workspace_id": ws_id, "host_structure_id": host_id, "sites": []},
+        "muonium": {
+            "workspace_id": expected_remapped,
+            "host_structure_id": host_id,
+            "sites": [],
+        },
+    }
+    assert changed == {
+        UI_STATE_KEY,
+        ("analysis_workspaces", ws_id),
+        ("analysis_workspaces", expected_remapped),
+    }
+
+
+def test_schema_8_migration_is_idempotent_and_preserves_existing_durable_data() -> None:
+    ws_id = "11111111-1111-4111-8111-111111111111"
+    existing_ws = {
+        "id": ws_id,
+        "name": "Durable",
+        "charge_state": "positive_muon",
+        "host_structure_id": None,
+        "job_ids": [],
+        "clustering": {},
+        "position": 0,
+        "created_at": "2026-12-01T00:00:00+00:00",
+    }
+    manifest: dict[str, object] = {
+        "schema_version": PROJECT_SCHEMA_VERSION,
+        "muon_sites_summary": {
+            "positive_muon": {"workspace_id": ws_id, "sites": [{"cluster_index": 1}]}
+        },
+    }
+    entities: dict[str, list[dict[str, object]]] = {
+        "analysis_workspaces": [copy.deepcopy(existing_ws)]
+    }
+    ui_state: dict[str, object] = {
+        LEGACY_ANALYSIS_WORKSPACES_KEY: [],
+        LEGACY_MUON_SITES_SUMMARY_KEY: {
+            "positive_muon": {"workspace_id": "stale", "sites": []},
+            "muonium": {"workspace_id": "ws-mu", "sites": [{"cluster_index": 2}]},
+        },
+    }
+
+    changed = move_analysis_workspaces_and_summary(manifest, entities, ui_state)
+
+    assert changed == {UI_STATE_KEY}
+    # Empty legacy list never deletes existing durable workspaces.
+    assert entities["analysis_workspaces"] == [existing_ws]
+    # Existing charge-state key in manifest is never overwritten; missing ones merge in.
+    assert manifest["muon_sites_summary"]["positive_muon"] == {
+        "workspace_id": ws_id,
+        "sites": [{"cluster_index": 1}],
+    }
+    assert manifest["muon_sites_summary"]["muonium"] == {
+        "workspace_id": "ws-mu",
+        "sites": [{"cluster_index": 2}],
+    }
+
+    before = (copy.deepcopy(manifest), copy.deepcopy(entities), copy.deepcopy(ui_state))
+    assert move_analysis_workspaces_and_summary(manifest, entities, ui_state) == set()
+    assert (manifest, entities, ui_state) == before
+
+
+def test_schema_8_migration_leaves_malformed_legacy_containers_untouched() -> None:
+    manifest: dict[str, object] = {"schema_version": 8}
+    entities: dict[str, list[dict[str, object]]] = {}
+    ui_state: dict[str, object] = {
+        LEGACY_ANALYSIS_WORKSPACES_KEY: "not a list",
+        LEGACY_MUON_SITES_SUMMARY_KEY: ["not a dict"],
+    }
+
+    changed = migrate_project_payloads(manifest, entities, ui_state)
+
+    assert manifest["schema_version"] == PROJECT_SCHEMA_VERSION
+    assert changed == set()
+    assert entities == {}
+    assert ui_state == {
+        LEGACY_ANALYSIS_WORKSPACES_KEY: "not a list",
+        LEGACY_MUON_SITES_SUMMARY_KEY: ["not a dict"],
+    }

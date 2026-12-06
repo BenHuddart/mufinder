@@ -24,6 +24,7 @@ from mufinder.domain.models import (
     MuonSite,
     Project,
     ProvenanceRecord,
+    RelaxationAnalysisWorkspace,
     Result,
     Structure,
 )
@@ -50,6 +51,7 @@ class ProjectDocument:
     results: dict[UUID, Result] = field(default_factory=dict)
     comparison_tables: dict[UUID, ComparisonTable] = field(default_factory=dict)
     generation_runs: dict[UUID, GenerationRun] = field(default_factory=dict)
+    analysis_workspaces: dict[UUID, RelaxationAnalysisWorkspace] = field(default_factory=dict)
     jobs: dict[UUID, Job] = field(default_factory=dict)
     provenance: list[ProvenanceRecord] = field(default_factory=list)
     ui_state: dict[str, Any] = field(default_factory=dict)

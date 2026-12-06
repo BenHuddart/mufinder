@@ -328,27 +328,37 @@ class TestReferencesBlockRemoval:
     def test_a_relaxation_analysis_workspace_blocks_removal(self, imported) -> None:
         """Workspaces reference jobs, not sites or structures."""
 
+        from mufinder.services.analysis_workspaces import set_analysis_workspaces
+
         document, outcome = imported
-        document.ui_state["relaxation_analysis_workspaces"] = [
-            {
-                "id": str(uuid4()),
-                "name": "positive muon analysis",
-                "job_ids": [str(outcome.imported[0].job_id)],
-            }
-        ]
+        set_analysis_workspaces(
+            document,
+            [
+                {
+                    "id": str(uuid4()),
+                    "name": "positive muon analysis",
+                    "job_ids": [str(outcome.imported[0].job_id)],
+                }
+            ],
+        )
         refs = imported_relaxations_in_batch(document, outcome.batch_id)
 
         assert any("workspace" in item for item in find_references(document, refs))
 
     def test_references_are_reported_once_each(self, imported) -> None:
+        from mufinder.services.analysis_workspaces import set_analysis_workspaces
+
         document, outcome = imported
-        document.ui_state["relaxation_analysis_workspaces"] = [
-            {
-                "id": str(uuid4()),
-                "name": "analysis",
-                "job_ids": [str(item.job_id) for item in outcome.imported],
-            }
-        ]
+        set_analysis_workspaces(
+            document,
+            [
+                {
+                    "id": str(uuid4()),
+                    "name": "analysis",
+                    "job_ids": [str(item.job_id) for item in outcome.imported],
+                }
+            ],
+        )
         refs = imported_relaxations_in_batch(document, outcome.batch_id)
 
         assert len(find_references(document, refs)) == 1

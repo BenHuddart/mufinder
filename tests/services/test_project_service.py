@@ -49,6 +49,7 @@ from mufinder.services.project_service import (
     ProjectService,
     SiteHostMismatch,
     StructureHostMismatch,
+    UnsavedChanges,
     WorkflowSupercellSelection,
     active_definition,
     HostWork,
@@ -2523,7 +2524,9 @@ def test_schema_7_uep_searches_survive_save_and_reload_and_a_second_save_changes
 
     service.save_project(migrated)
 
-    assert json.loads((root / "project.json").read_text())["schema_version"] == 8
+    assert (
+        json.loads((root / "project.json").read_text())["schema_version"] == PROJECT_SCHEMA_VERSION
+    )
     assert not (
         root / "entities" / "results" / "6d0c4c1e-0000-4000-8000-000000000031.json"
     ).exists()
@@ -2538,6 +2541,181 @@ def test_schema_7_uep_searches_survive_save_and_reload_and_a_second_save_changes
         if path.name != "project.json" and path.read_bytes() != files[path]
     ]
     assert changed == []
+
+
+_SCHEMA_8_ANALYSIS_FIXTURE = (
+    Path(__file__).parents[1] / "fixtures" / "projects" / "schema_v8_analysis_workspaces"
+)
+_SCHEMA_8_FIRST_WS_ID = "8a1b2c3d-0000-4000-8000-000000000011"
+
+
+def test_schema_8_analysis_workspaces_and_summary_migrate_on_load(tmp_path: Path) -> None:
+    from mufinder.persistence.migrations import (
+        ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY,
+        LEGACY_ANALYSIS_WORKSPACES_KEY,
+        LEGACY_MUON_SITES_SUMMARY_KEY,
+        RELAXATION_ANALYSIS_VIEW_STATES_KEY,
+        workspace_uuid_from_raw,
+    )
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+
+    root = tmp_path / "schema_v8.mufinder"
+    shutil.copytree(_SCHEMA_8_ANALYSIS_FIXTURE, root)
+    service = ProjectService()
+
+    loaded = service.load_project(root)
+
+    remapped_id = str(workspace_uuid_from_raw("ws-legacy-muonium"))
+    assert loaded.project.schema_version == PROJECT_SCHEMA_VERSION
+    assert service.unsaved_changes(loaded) is UnsavedChanges.TIDYING
+    assert LEGACY_ANALYSIS_WORKSPACES_KEY not in loaded.ui_state
+    assert LEGACY_MUON_SITES_SUMMARY_KEY not in loaded.ui_state
+    assert loaded.ui_state[ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY] == remapped_id
+    assert loaded.ui_state["downstream_show_every_relaxed_site"] == {"quantum_corrections": True}
+    assert loaded.ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY] == {
+        _SCHEMA_8_FIRST_WS_ID: {
+            "show_shifted_positions": True,
+            "viewer_state": {"zoom": 1.25},
+            "displacement_state": {"mode": "radial"},
+        }
+    }
+    workspaces = analysis_workspaces(loaded)
+    assert [(ws["id"], ws["name"]) for ws in workspaces] == [
+        (_SCHEMA_8_FIRST_WS_ID, "Positive muon analysis"),
+        (remapped_id, "Muonium analysis"),
+    ]
+    assert workspaces[0]["show_shifted_positions"] is True
+    assert workspaces[0]["viewer_state"] == {"zoom": 1.25}
+    assert workspaces[0]["displacement_state"] == {"mode": "radial"}
+    assert workspaces[1]["show_shifted_positions"] is False
+    snapshots = muon_sites_summary_snapshots(loaded)
+    assert snapshots["positive_muon"]["workspace_id"] == _SCHEMA_8_FIRST_WS_ID
+    assert snapshots["muonium"]["workspace_id"] == remapped_id
+
+
+def test_schema_8_analysis_workspaces_survive_save_reload_and_clean_second_save(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+
+    root = tmp_path / "schema_v8.mufinder"
+    shutil.copytree(_SCHEMA_8_ANALYSIS_FIXTURE, root)
+    service = ProjectService()
+    migrated = service.load_project(root)
+
+    service.save_project(migrated)
+
+    assert (
+        json.loads((root / "project.json").read_text())["schema_version"] == PROJECT_SCHEMA_VERSION
+    )
+    assert (root / "entities" / "analysis_workspaces" / f"{_SCHEMA_8_FIRST_WS_ID}.json").exists()
+    state_on_disk = json.loads((root / "state.json").read_text())
+    assert "relaxation_analysis_workspaces" not in state_on_disk
+    assert "muon_sites_summary_snapshots" not in state_on_disk
+    files = {path: path.read_bytes() for path in [root / "state.json", *root.rglob("*.json")]}
+
+    reloaded = service.load_project(root)
+    assert service.unsaved_changes(reloaded) is UnsavedChanges.NONE
+    assert analysis_workspaces(reloaded) == analysis_workspaces(migrated)
+    assert muon_sites_summary_snapshots(reloaded) == muon_sites_summary_snapshots(migrated)
+    assert reloaded.ui_state == migrated.ui_state
+
+    service.save_project(reloaded)
+    changed = [
+        path.name
+        for path in files
+        if path.name != "project.json" and path.read_bytes() != files[path]
+    ]
+    assert changed == []
+
+
+def test_schema_9_project_with_legacy_ui_state_fallback_merges_and_cleans_on_save(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.analysis_workspaces import (
+        analysis_workspaces,
+        default_workspace_state,
+        set_analysis_workspaces,
+    )
+    from mufinder.services.muon_sites_summary import (
+        muon_sites_summary_snapshots,
+        store_muon_sites_summary_snapshot,
+    )
+
+    service, doc, host = _document_with_host(tmp_path)
+    existing_ws = default_workspace_state(
+        name="Durable positive",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        host_structure_id=host.id,
+        job_ids=[],
+    )
+    set_analysis_workspaces(doc, [existing_ws])
+    store_muon_sites_summary_snapshot(
+        doc,
+        POSITIVE_MUON_CHARGE_STATE,
+        {"workspace_id": existing_ws["id"], "host_structure_id": str(host.id), "sites": []},
+    )
+    service.save_project(doc)
+    assert service.unsaved_changes(doc) is UnsavedChanges.NONE
+
+    # Editing muon_sites_summary dirties the manifest hash directly.
+    store_muon_sites_summary_snapshot(
+        doc,
+        POSITIVE_MUON_CHARGE_STATE,
+        {
+            "workspace_id": existing_ws["id"],
+            "host_structure_id": str(host.id),
+            "sites": [{"cluster_index": 1}],
+        },
+    )
+    assert service.unsaved_changes(doc) is UnsavedChanges.ROUTINE
+    service.save_project(doc)
+
+    # Simulate an older pre-schema-9 build writing legacy ui_state keys on top of schema 9.
+    extra_ws = default_workspace_state(
+        name="Legacy muonium",
+        charge_state=MUONIUM_CHARGE_STATE,
+        host_structure_id=host.id,
+        job_ids=[],
+    )
+    state_path = doc.project_root / "state.json"
+    state_payload = json.loads(state_path.read_text())
+    state_payload["relaxation_analysis_workspaces"] = [extra_ws]
+    state_payload["muon_sites_summary_snapshots"] = {
+        POSITIVE_MUON_CHARGE_STATE: {"workspace_id": "stale", "sites": []},
+        MUONIUM_CHARGE_STATE: {
+            "workspace_id": extra_ws["id"],
+            "host_structure_id": str(host.id),
+            "sites": [{"cluster_index": 2}],
+        },
+    }
+    state_path.write_text(json.dumps(state_payload))
+
+    loaded = service.load_project(doc.project_root)
+    assert service.unsaved_changes(loaded) is UnsavedChanges.TIDYING
+    assert [ws["name"] for ws in analysis_workspaces(loaded)] == [
+        "Durable positive",
+        "Legacy muonium",
+    ]
+    snapshots = muon_sites_summary_snapshots(loaded)
+    # Existing manifest key was preserved; missing charge-state key was merged.
+    assert snapshots[POSITIVE_MUON_CHARGE_STATE]["workspace_id"] == existing_ws["id"]
+    assert snapshots[MUONIUM_CHARGE_STATE]["workspace_id"] == extra_ws["id"]
+
+    service.save_project(loaded)
+    reloaded = service.load_project(doc.project_root)
+    assert service.unsaved_changes(reloaded) is UnsavedChanges.NONE
+    assert [ws["name"] for ws in analysis_workspaces(reloaded)] == [
+        "Durable positive",
+        "Legacy muonium",
+    ]
+    assert set(muon_sites_summary_snapshots(reloaded)) == {
+        POSITIVE_MUON_CHARGE_STATE,
+        MUONIUM_CHARGE_STATE,
+    }
 
 
 def test_register_convergence_kpoint_definition_records_the_simulation_cell(tmp_path: Path) -> None:

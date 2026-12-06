@@ -21,9 +21,9 @@ from mufinder.science.magnetic_structure import (
     build_collinear_component,
 )
 from mufinder.science.uep_clustering import group_uep_minima
+from mufinder.services.analysis_workspaces import set_analysis_workspaces
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_service import ProjectService
-from mufinder.services.project_summary import RELAXATION_ANALYSIS_WORKSPACES_KEY
 from tests.support.structures import host_structure, relaxed_muon_supercell
 from tests.support.uep_results import fake_optimization, store_search
 
@@ -194,24 +194,28 @@ def relaxation_cluster_document(tmp_path: Path, relaxed_structure: Structure) ->
     run = CalculationRun(job_id=job_id, result_id=result.id)
     document.results[result.id] = result
     document.runs[run.id] = run
-    document.ui_state[RELAXATION_ANALYSIS_WORKSPACES_KEY] = [
-        {
-            "name": RELAXATION_WORKSPACE_NAME,
-            "clustering": {
-                "result": {
-                    "clusters": [
-                        {
-                            "cluster_index": 1,
-                            "size": 3,
-                            "representative_job_id": str(job_id),
-                            "representative_fractional_position": list(RELAXED_SITE),
-                            "representative_cartesian_position_ang": [1.5, 0.0, 0.0],
-                        }
-                    ]
-                }
-            },
-        }
-    ]
+    set_analysis_workspaces(
+        document,
+        [
+            {
+                "id": str(uuid4()),
+                "name": RELAXATION_WORKSPACE_NAME,
+                "clustering": {
+                    "result": {
+                        "clusters": [
+                            {
+                                "cluster_index": 1,
+                                "size": 3,
+                                "representative_job_id": str(job_id),
+                                "representative_fractional_position": list(RELAXED_SITE),
+                                "representative_cartesian_position_ang": [1.5, 0.0, 0.0],
+                            }
+                        ]
+                    }
+                },
+            }
+        ],
+    )
     return document
 
 

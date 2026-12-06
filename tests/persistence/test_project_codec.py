@@ -17,6 +17,7 @@ from mufinder.domain.models import (
     Job,
     MuonSite,
     ProvenanceRecord,
+    RelaxationAnalysisWorkspace,
     Structure,
 )
 from mufinder.persistence import project_codec
@@ -344,3 +345,60 @@ def test_a_generation_run_with_malformed_moves_and_site_ids_still_loads() -> Non
     assert run.site_ids == [good]
     assert run.moves[0].anchor_fractional == [0.0, 0.0, 0.0]
     assert run.moves[0].original_positions == {"a": [0.1, 0.2, 0.3]}
+
+
+def test_an_analysis_workspace_round_trips_and_tolerates_malformed_optional_fields() -> None:
+    host_id = uuid4()
+    job_id = uuid4()
+    workspace = RelaxationAnalysisWorkspace(
+        name="Positive muon analysis",
+        charge_state="positive_muon",
+        host_structure_id=host_id,
+        job_ids=[job_id],
+        clustering={"method": "connected", "result": {"clusters": []}},
+        position=2,
+    )
+
+    assert project_codec.analysis_workspace_from_dict(to_jsonable(workspace)) == workspace
+    assert project_codec.ENTITY_DECODERS["analysis_workspaces"](to_jsonable(workspace)) == workspace
+
+    sparse = project_codec.analysis_workspace_from_dict(
+        {
+            "id": str(uuid4()),
+            "name": "   ",
+            "host_structure_id": "bad",
+            "job_ids": [str(job_id), "bad", None],
+            "clustering": "not a dict",
+            "position": "not an int",
+            "created_at": "not a date",
+        }
+    )
+    assert sparse.name == "Relaxation analysis"
+    assert sparse.charge_state == ""
+    assert sparse.host_structure_id is None
+    assert sparse.job_ids == [job_id]
+    assert sparse.clustering == {}
+    assert sparse.position == 0
+
+
+def test_project_from_dict_decodes_muon_sites_summary_and_ignores_malformed_entries() -> None:
+    payload = {
+        "id": str(uuid4()),
+        "name": "Summary",
+        "schema_version": 9,
+        "created_at": datetime(2026, 1, 1, tzinfo=UTC).isoformat(),
+        "modified_at": datetime(2026, 1, 2, tzinfo=UTC).isoformat(),
+        "muon_sites_summary": {
+            "positive_muon": {"workspace_id": str(uuid4()), "sites": []},
+            "junk": "not a dict",
+        },
+    }
+
+    project = project_codec.project_from_dict(payload)
+    assert list(project.muon_sites_summary) == ["positive_muon"]
+    assert project_codec.project_from_dict(to_jsonable(project)).muon_sites_summary == (
+        project.muon_sites_summary
+    )
+
+    bad = project_codec.project_from_dict({**payload, "muon_sites_summary": "bad"})
+    assert bad.muon_sites_summary == {}

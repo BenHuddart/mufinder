@@ -11,6 +11,7 @@ from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CH
 from mufinder.persistence.json_store import ProjectStore
 from mufinder.services.analysis_grouping import DEFAULT_GROUPING_SETTINGS
 from mufinder.services.analysis_workspaces import (
+    RELAXATION_ANALYSIS_VIEW_STATES_KEY,
     WORKSPACE_SCHEMA_VERSION,
     PinRefusal,
     add_analysis_workspace,
@@ -26,14 +27,12 @@ from mufinder.services.analysis_workspaces import (
     workspace_name,
 )
 from mufinder.services.muon_sites_summary import (
-    MUON_SITES_SUMMARY_SNAPSHOTS_KEY,
     muon_sites_summary_snapshots,
     store_muon_sites_summary_snapshot,
     unpin_muon_sites,
     workspace_job_ids,
 )
 from mufinder.services.project_service import ProjectService
-from mufinder.services.project_summary import RELAXATION_ANALYSIS_WORKSPACES_KEY
 from tests.support.muon_sites import ClusterSpec, clustered_workspace, store_workspaces
 from tests.support.structures import host_structure
 
@@ -60,29 +59,61 @@ def _workspace(host, *, charge_state: str = POSITIVE_MUON_CHARGE_STATE, name: st
 # --- the stored list --------------------------------------------------------------
 
 
-def test_reading_skips_entries_that_are_not_workspaces_and_returns_copies(project) -> None:
+def test_reading_returns_copies_and_storing_skips_entries_that_are_not_workspaces(project) -> None:
     _service, doc, host = project
     workspace = _workspace(host)
-    doc.ui_state[RELAXATION_ANALYSIS_WORKSPACES_KEY] = [workspace, "junk", 3]
+    set_analysis_workspaces(doc, [workspace, "junk", 3])  # type: ignore[list-item]
 
     (read,) = analysis_workspaces(doc)
     read["name"] = "Changed"
+    read["clustering"]["result"]["clusters"].clear()
 
-    assert workspace["name"] == "Analysis"
+    (again,) = analysis_workspaces(doc)
+    assert again["name"] == "Analysis"
+    assert len(again["clustering"]["result"]["clusters"]) == 1
     assert analysis_workspaces(None) == []
-    doc.ui_state[RELAXATION_ANALYSIS_WORKSPACES_KEY] = {"not": "a list"}
-    assert analysis_workspaces(doc) == []
 
 
-def test_storing_copies_each_workspace(project) -> None:
+def test_storing_copies_each_workspace_and_splits_view_state(project) -> None:
     _service, doc, host = project
-    workspace = _workspace(host)
+    workspace = {
+        **_workspace(host),
+        "show_shifted_positions": True,
+        "viewer_state": {"zoom": 1.5},
+        "displacement_state": {"mode": "abs"},
+    }
 
     set_analysis_workspaces(doc, [workspace])
     workspace["name"] = "Changed"
 
-    assert doc.ui_state[RELAXATION_ANALYSIS_WORKSPACES_KEY][0]["name"] == "Analysis"
+    (stored_entity,) = doc.analysis_workspaces.values()
+    assert stored_entity.name == "Analysis"
+    assert "relaxation_analysis_workspaces" not in doc.ui_state
+    assert doc.ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY][str(stored_entity.id)] == {
+        "show_shifted_positions": True,
+        "viewer_state": {"zoom": 1.5},
+        "displacement_state": {"mode": "abs"},
+    }
+    (read,) = analysis_workspaces(doc)
+    assert read["show_shifted_positions"] is True
+    assert read["viewer_state"] == {"zoom": 1.5}
+    assert read["displacement_state"] == {"mode": "abs"}
     set_analysis_workspaces(None, [workspace])  # no project: nothing to store
+
+
+def test_deleting_removes_durable_entity_and_its_view_state(project) -> None:
+    _service, doc, host = project
+    first = {**_workspace(host, name="First"), "show_shifted_positions": True}
+    second = {**_workspace(host, name="Second"), "viewer_state": {"zoom": 2.0}}
+    set_analysis_workspaces(doc, [first, second])
+
+    assert delete_analysis_workspace(doc, first["id"]) == []
+    assert [str(ws_id) for ws_id in doc.analysis_workspaces] == [second["id"]]
+    assert set(doc.ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY]) == {second["id"]}
+
+    assert delete_analysis_workspace(doc, second["id"]) == []
+    assert doc.analysis_workspaces == {}
+    assert RELAXATION_ANALYSIS_VIEW_STATES_KEY not in doc.ui_state
 
 
 def test_finding_a_workspace_by_id(project) -> None:
@@ -236,7 +267,7 @@ def test_pinning_stores_the_snapshot_under_its_charge_state(project) -> None:
 
     assert result.charge_state == POSITIVE_MUON_CHARGE_STATE
     assert result.refusal is None
-    stored = doc.ui_state[MUON_SITES_SUMMARY_SNAPSHOTS_KEY][POSITIVE_MUON_CHARGE_STATE]
+    stored = doc.project.muon_sites_summary[POSITIVE_MUON_CHARGE_STATE]
     assert stored["workspace_id"] == workspace["id"]
     assert stored["host_structure_id"] == str(host.id)
 
@@ -315,3 +346,29 @@ def test_default_workspace_state_builds_schema_versioned_payload() -> None:
     }
     assert workspace["viewer_state"] == {}
     assert workspace["displacement_state"] == {}
+
+
+def test_tab_order_and_view_state_survive_save_and_reload_without_rewriting_created_at(
+    project,
+) -> None:
+    service, doc, host = project
+    first = {**_workspace(host, name="Second tab"), "show_shifted_positions": True}
+    second = {**_workspace(host, name="First tab"), "viewer_state": {"zoom": 2.0}}
+    set_analysis_workspaces(doc, [first, second])
+    created_before = {ws.id: ws.created_at for ws in doc.analysis_workspaces.values()}
+
+    # Reorder and toggle view state; created_at stays stable while position updates.
+    second["displacement_state"] = {"mode": "xyz"}
+    set_analysis_workspaces(doc, [second, first])
+    assert {ws.id: ws.created_at for ws in doc.analysis_workspaces.values()} == created_before
+    service.save_project(doc)
+
+    reloaded = service.load_project(doc.project_root)
+    restored = analysis_workspaces(reloaded)
+    assert [(ws["id"], ws["name"]) for ws in restored] == [
+        (second["id"], "First tab"),
+        (first["id"], "Second tab"),
+    ]
+    assert restored[0]["viewer_state"] == {"zoom": 2.0}
+    assert restored[0]["displacement_state"] == {"mode": "xyz"}
+    assert restored[1]["show_shifted_positions"] is True

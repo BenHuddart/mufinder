@@ -164,9 +164,14 @@ def pin_muon_sites(
 ) -> None:
     """Pin ``sites`` (snapshot site records) to the Muon Sites summary for ``charge_state``."""
 
-    snapshots = document.ui_state.setdefault("muon_sites_summary_snapshots", {})
-    snapshots[charge_state] = {
-        "workspace_id": f"ws-{charge_state}",
-        "host_structure_id": str(host_id),
-        "sites": sites,
-    }
+    from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
+
+    store_muon_sites_summary_snapshot(
+        document,
+        charge_state,
+        {
+            "workspace_id": f"ws-{charge_state}",
+            "host_structure_id": str(host_id),
+            "sites": sites,
+        },
+    )

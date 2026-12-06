@@ -9,13 +9,13 @@ from uuid import UUID, uuid4
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, muon_charge_state_prefix
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, MuonSite, Result, Structure
+from mufinder.services.analysis_workspaces import set_analysis_workspaces
 from mufinder.services.muon_sites_summary import (
     build_muon_sites_summary_snapshot,
     store_muon_sites_summary_snapshot,
 )
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_service import ProjectService
-from mufinder.services.project_summary import RELAXATION_ANALYSIS_WORKSPACES_KEY
 
 POSITIVE_RELAXATION_CALC_TYPE = "castep_positivemuon_relaxation"
 MUONIUM_RELAXATION_CALC_TYPE = "castep_muonium_relaxation"
@@ -158,7 +158,7 @@ def clustered_workspace(
 def store_workspaces(doc: ProjectDocument, *workspaces: dict[str, object]) -> None:
     """Store ``workspaces`` as the project's relaxation-analysis workspaces."""
 
-    doc.ui_state[RELAXATION_ANALYSIS_WORKSPACES_KEY] = list(workspaces)
+    set_analysis_workspaces(doc, list(workspaces))
 
 
 def pin_workspace(doc: ProjectDocument, workspace: dict[str, object]) -> None:

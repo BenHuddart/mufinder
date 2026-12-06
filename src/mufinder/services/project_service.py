@@ -59,6 +59,7 @@ from mufinder.persistence.migration_save import (
 from mufinder.persistence.migrations import (
     drop_retired_ui_state_keys,
     migrate_project_payloads,
+    move_analysis_workspaces_and_summary,
     move_uep_searches_to_results,
     stored_schema_version,
 )
@@ -554,6 +555,10 @@ class ProjectService:
             ("results", [(str(r.id), r) for r in document.results.values()]),
             ("comparison_tables", [(str(t.id), t) for t in document.comparison_tables.values()]),
             ("generation_runs", [(str(r.id), r) for r in document.generation_runs.values()]),
+            (
+                "analysis_workspaces",
+                [(str(w.id), w) for w in document.analysis_workspaces.values()],
+            ),
             ("jobs", [(str(j.id), j) for j in document.jobs.values()]),
         ]
 
@@ -618,6 +623,7 @@ class ProjectService:
                 "results",
                 "comparison_tables",
                 "generation_runs",
+                "analysis_workspaces",
                 "jobs",
             )
         }
@@ -633,6 +639,9 @@ class ProjectService:
         # A build from before schema 8 keeps the manifest's version and saves UEP
         # searches in ``ui_state``, so they are moved into results at any version.
         migrated_keys |= move_uep_searches_to_results(payloads, ui_state)
+        # Likewise, a build from before schema 9 keeps the manifest's version and
+        # writes relaxation-analysis workspaces and summary pins in ``ui_state``.
+        migrated_keys |= move_analysis_workspaces_and_summary(manifest, payloads, ui_state)
 
         project = project_codec.project_from_dict(manifest)
         # Each entity directory is named after the ``ProjectDocument`` mapping it fills.

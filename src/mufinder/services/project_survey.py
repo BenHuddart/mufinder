@@ -25,19 +25,21 @@ from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Job, Structure
 from mufinder.science.lattice import LatticeError, lattice_cart_to_frac, wrap_fractional
+from mufinder.services.analysis_workspaces import analysis_workspaces
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.job_results import total_energy_for_job
-from mufinder.services.muon_sites_summary import all_pinned_muon_sites
+from mufinder.services.muon_sites_summary import (
+    all_pinned_muon_sites,
+    muon_sites_summary_snapshots,
+)
 from mufinder.services.project_document import (
     ProjectDocument,
     active_host_structure,
     definitions_for_stage,
 )
 from mufinder.services.project_summary import (
-    MUON_SITES_SUMMARY_SNAPSHOTS_KEY,
     latest_run_for_job,
     muon_relaxation_row_jobs,
-    relaxation_analysis_workspaces,
 )
 from mufinder.services.uep_grouping import uep_source_structure_id
 from mufinder.services.uep_results import uep_batch_searches
@@ -254,7 +256,7 @@ def _relaxation_layers(document: ProjectDocument, host: Structure) -> list[Surve
 def _analysis_layers(document: ProjectDocument, host: Structure) -> list[SurveyLayer]:
     pinned_ids = _pinned_workspace_ids(document, host)
     layers = []
-    for workspace in relaxation_analysis_workspaces(document):
+    for workspace in analysis_workspaces(document):
         if str(workspace.get("host_structure_id", "")) != str(host.id):
             continue
         clustering = workspace.get("clustering")
@@ -290,9 +292,7 @@ def _analysis_layers(document: ProjectDocument, host: Structure) -> list[SurveyL
 
 
 def _pinned_workspace_ids(document: ProjectDocument, host: Structure) -> set[str]:
-    snapshots = document.ui_state.get(MUON_SITES_SUMMARY_SNAPSHOTS_KEY)
-    if not isinstance(snapshots, Mapping):
-        return set()
+    snapshots = muon_sites_summary_snapshots(document)
     return {
         str(snapshot.get("workspace_id", ""))
         for snapshot in snapshots.values()

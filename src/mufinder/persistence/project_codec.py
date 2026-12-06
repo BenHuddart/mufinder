@@ -28,6 +28,7 @@ from mufinder.domain.models import (
     MuonSite,
     Project,
     ProvenanceRecord,
+    RelaxationAnalysisWorkspace,
     Result,
     Structure,
     normalize_default_method,
@@ -196,6 +197,17 @@ def project_from_dict(payload: dict[str, Any]) -> Project:
     if isinstance(raw_recommended_kpoint_cell_id, str) and raw_recommended_kpoint_cell_id.strip():
         recommended_kpoint_cell_id = raw_recommended_kpoint_cell_id.strip()
 
+    raw_muon_sites_summary = payload.get("muon_sites_summary")
+    muon_sites_summary: dict[str, dict[str, Any]] = (
+        {
+            str(charge_state): dict(snapshot)
+            for charge_state, snapshot in raw_muon_sites_summary.items()
+            if isinstance(snapshot, dict)
+        }
+        if isinstance(raw_muon_sites_summary, dict)
+        else {}
+    )
+
     return Project(
         recommended_cutoff_xc_functional=normalized_xc_functional(
             payload.get("recommended_cutoff_xc_functional")
@@ -228,6 +240,7 @@ def project_from_dict(payload: dict[str, Any]) -> Project:
         recommended_kpoint_force_threshold=recommended_kpoint_force_threshold,
         recommended_kpoint_stress_threshold=recommended_kpoint_stress_threshold,
         recommended_kpoint_cell_id=recommended_kpoint_cell_id,
+        muon_sites_summary=muon_sites_summary,
         notes=payload.get("notes", ""),
     )
 
@@ -344,6 +357,29 @@ def generation_run_from_dict(payload: dict[str, Any]) -> GenerationRun:
             for move in (raw_moves if isinstance(raw_moves, list) else [])
             if isinstance(move, dict)
         ],
+    )
+
+
+def analysis_workspace_from_dict(payload: dict[str, Any]) -> RelaxationAnalysisWorkspace:
+    """Decode one relaxation-analysis workspace; malformed optional values use safe defaults."""
+
+    raw_clustering = payload.get("clustering")
+    raw_name = payload.get("name")
+    name = raw_name.strip() if isinstance(raw_name, str) else ""
+    position = int_or_none(payload.get("position"))
+    return RelaxationAnalysisWorkspace(
+        id=UUID(payload["id"]),
+        name=name or "Relaxation analysis",
+        charge_state=str(payload.get("charge_state", "") or ""),
+        host_structure_id=uuid_or_none(payload.get("host_structure_id")),
+        job_ids=[
+            job_id
+            for job_id in map(uuid_or_none, _list_or_empty(payload.get("job_ids")))
+            if job_id is not None
+        ],
+        clustering=dict(raw_clustering) if isinstance(raw_clustering, dict) else {},
+        position=position if position is not None else 0,
+        created_at=as_aware_utc(_datetime_or_now(payload.get("created_at"))),
     )
 
 
@@ -560,4 +596,5 @@ ENTITY_DECODERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "results": result_from_dict,
     "comparison_tables": comparison_table_from_dict,
     "generation_runs": generation_run_from_dict,
+    "analysis_workspaces": analysis_workspace_from_dict,
 }

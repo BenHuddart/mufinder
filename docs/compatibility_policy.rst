@@ -400,7 +400,7 @@ Compatibility ledger
        generated paths are stored under these keys, so the bare-id form may
        not change without a schema migration that rewrites them.
    * - Pinned sites without ``representative_job_id``
-     - ``muon_sites_summary_snapshots`` UI state, read by
+     - ``Project.muon_sites_summary`` (``project.json``), read by
        ``mufinder.services.muon_sites_summary`` (``pinned_muon_sites``)
      - A Muon Sites summary snapshot pinned before sites recorded their
        cluster's representative relaxation job has no ``representative_job_id``
@@ -410,6 +410,46 @@ Compatibility ledger
        key. A site whose key is present but ``null`` is never repaired this way.
      - Read-side repair. Keep until a saved-project schema version bump
        includes a migration that adds the key to stored snapshots.
+   * - ``analysis_workspaces`` entities, ``Project.muon_sites_summary`` and
+       ``relaxation_analysis_view_states`` UI state
+     - ``entities/analysis_workspaces/*.json`` (``mufinder.persistence.project_codec``,
+       ``analysis_workspace_from_dict``), ``Project.muon_sites_summary`` in
+       ``project.json`` (``project_from_dict``), and
+       ``ui_state["relaxation_analysis_view_states"]``
+       (``mufinder.services.analysis_workspaces``)
+     - Each relaxation-analysis workspace's scientific fields (``id``, ``name``,
+       ``charge_state``, ``host_structure_id``, ``job_ids``, ``clustering``,
+       ``position``, ``created_at``) are stored as a durable
+       ``RelaxationAnalysisWorkspace`` entity, and pinned Muon Sites summary
+       snapshots are stored per charge state on ``Project.muon_sites_summary``.
+       Display-only per-workspace view state (``show_shifted_positions``,
+       ``viewer_state``, ``displacement_state``) lives in
+       ``ui_state["relaxation_analysis_view_states"][str(workspace_id)]`` when
+       non-default. Malformed optional entity or manifest entries fall back to
+       empty defaults on decode rather than failing project load.
+     - Current project data, not deprecated. Deleting a workspace removes both
+       its entity file and its ``relaxation_analysis_view_states`` entry along
+       with any summary pin taken from it.
+   * - Retired ``relaxation_analysis_workspaces`` and
+       ``muon_sites_summary_snapshots`` UI state keys
+     - ``ui_state`` (``state.json``); migrated by
+       ``mufinder.persistence.migrations.move_analysis_workspaces_and_summary``
+       (schema 8 to 9 and load-time fallback at every schema version)
+     - Schema 8 stored relaxation-analysis workspaces under
+       ``ui_state["relaxation_analysis_workspaces"]`` and pinned Muon Sites
+       summary snapshots under ``ui_state["muon_sites_summary_snapshots"]``.
+       Loading moves those workspaces into ``entities/analysis_workspaces`` (and
+       non-default display fields into ``ui_state["relaxation_analysis_view_states"]``)
+       and merges snapshots into ``manifest["muon_sites_summary"]`` without
+       overwriting already-present charge-state keys, then removes both legacy
+       keys from ``ui_state``. Non-UUID workspace ids map deterministically via
+       ``uuid5`` with matching references updated in ``muon_sites_summary``,
+       ``relaxation_analysis_view_states`` and
+       ``active_relaxation_analysis_workspace_id``. An empty legacy workspace
+       list never removes existing durable workspaces.
+     - Schema 8 to 9 migration plus idempotent load-time fallback for projects
+       re-saved by pre-schema-9 builds; keep the load-time helper while schema 8
+       builds may still touch schema 9 projects.
    * - ``generation_runs`` entities and generated sites without a run
      - ``entities/generation_runs`` (``mufinder.persistence.project_codec``,
        ``generation_run_from_dict``); ``MuonSite.source_generation_batch_id``;
@@ -1508,6 +1548,41 @@ their per-file atomic-write behaviour.
        The analysis window, Generation, Magnetic Fields, the project survey
        and the project summary read the records. A build from before schema 8
        loads a schema 8 project without its searches; see the ledger.
+   * - 8 to 9
+     - Relaxation-analysis workspaces (new ``analysis_workspaces`` entities
+       under ``entities/analysis_workspaces/*.json``), pinned Muon Sites
+       summary snapshots (``Project.muon_sites_summary`` in ``project.json``),
+       and display-only workspace view state
+       (``ui_state["relaxation_analysis_view_states"]``). Each workspace mapping
+       in ``ui_state["relaxation_analysis_workspaces"]`` becomes one durable
+       entity carrying ``id``, ``name``, ``charge_state``, ``host_structure_id``,
+       ``job_ids``, ``clustering``, ``position`` (preserving tab order) and
+       ``created_at``, while non-default ``show_shifted_positions``,
+       ``viewer_state`` and ``displacement_state`` move to
+       ``ui_state["relaxation_analysis_view_states"][id]``. Non-UUID legacy
+       workspace ids map deterministically via ``uuid5`` (blank/missing ids get
+       ``uuid4``), and matching ``workspace_id`` references in
+       ``muon_sites_summary``, ``relaxation_analysis_view_states`` and
+       ``active_relaxation_analysis_workspace_id`` are updated together. Each
+       mapping in ``ui_state["muon_sites_summary_snapshots"]`` moves into
+       ``manifest["muon_sites_summary"]`` without overwriting any charge-state
+       key already present there. Both legacy ``ui_state`` keys are removed when
+       they hold a list or mapping; malformed containers of other types are left
+       as they are. Loading runs ``move_analysis_workspaces_and_summary`` at
+       every schema version too, as a pre-schema-9 build keeps the manifest's
+       version when saving to ``ui_state``; an empty legacy workspace list never
+       removes existing durable workspaces. The whole move happens in memory and
+       persists on the first save through the migration journal.
+     - ``mufinder.services.analysis_workspaces`` assembles and splits durable
+       ``ProjectDocument.analysis_workspaces`` entities and
+       ``ui_state["relaxation_analysis_view_states"]`` behind the workspace dict
+       shape; ``mufinder.services.muon_sites_summary`` reads and writes
+       ``Project.muon_sites_summary`` while keeping
+       ``downstream_show_every_relaxed_site`` in ``ui_state``. Project summary,
+       project survey, magnetic-field site options and imported-relaxation
+       removal all read through those services rather than ``ui_state``. A build
+       from before schema 9 loads a schema 9 project without its workspaces or
+       summary pins.
 
 A schema bump adds ``PROJECT_SCHEMA_VERSION + 1``, one entry in
 ``_MIGRATIONS`` keyed by the version it upgrades from, a row in the table
@@ -2155,6 +2230,14 @@ MuFinder's own code and tests imported them from there.
 - ``DisplacementAnalysisDialog``: ``mufinder.app.displacement_analysis_dialog``.
 - ``default_workspace_state`` and ``WORKSPACE_SCHEMA_VERSION``:
   ``mufinder.services.analysis_workspaces``.
+
+``RELAXATION_ANALYSIS_WORKSPACES_KEY``, ``MUON_SITES_SUMMARY_SNAPSHOTS_KEY``
+and ``relaxation_analysis_workspaces`` (``mufinder.services.project_summary`` /
+``mufinder.services.muon_sites_summary``) were internal ``ui_state`` key
+constants and a direct ``ui_state`` reader removed when schema 9 moved
+relaxation-analysis workspaces and summary pins into durable storage; read them
+through ``mufinder.services.analysis_workspaces.analysis_workspaces`` and
+``mufinder.services.muon_sites_summary.muon_sites_summary_snapshots``.
 
 UEP generated-site coordinate frame
 -----------------------------------

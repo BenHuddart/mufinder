@@ -31,10 +31,6 @@ from mufinder.persistence.codec import to_jsonable, uuid_or_none
 from mufinder.science.spglib_compat import SYMMETRY_TOLERANCE_ANG, host_symmetry
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.study_findings import FINGERPRINT_KEY, SUBJECT_KEY, input_fingerprint
-from mufinder.services.project_summary import (
-    MUON_SITES_SUMMARY_SNAPSHOTS_KEY,
-    relaxation_analysis_workspaces,
-)
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
     charge_state_for_job,
@@ -68,7 +64,7 @@ def muon_sites_summary_snapshots(document: ProjectDocument | None) -> dict[str, 
 
     if document is None:
         return {}
-    raw = document.ui_state.get(MUON_SITES_SUMMARY_SNAPSHOTS_KEY, {})
+    raw = document.project.muon_sites_summary
     return raw if isinstance(raw, dict) else {}
 
 
@@ -88,7 +84,7 @@ def store_muon_sites_summary_snapshot(
         serialized = to_jsonable(dict(snapshot))
         if isinstance(serialized, dict):
             snapshots[charge_state] = serialized
-    document.ui_state[MUON_SITES_SUMMARY_SNAPSHOTS_KEY] = snapshots
+    document.project.muon_sites_summary = snapshots
 
 
 def unpin_muon_sites(document: ProjectDocument | None, charge_state: str) -> bool:
@@ -804,25 +800,27 @@ def downstream_site_scope(
 def _workspace_representative_job_ids(
     document: ProjectDocument, workspace_id: str
 ) -> dict[int, UUID]:
-    for workspace in relaxation_analysis_workspaces(document):
-        if str(workspace.get("id", "")) != workspace_id:
+    workspace_uuid = uuid_or_none(workspace_id)
+    workspace = (
+        document.analysis_workspaces.get(workspace_uuid) if workspace_uuid is not None else None
+    )
+    if workspace is None:
+        return {}
+    clustering = workspace.clustering
+    result = clustering.get("result") if isinstance(clustering, Mapping) else None
+    clusters = result.get("clusters") if isinstance(result, Mapping) else None
+    job_ids: dict[int, UUID] = {}
+    for cluster in clusters if isinstance(clusters, list) else []:
+        if not isinstance(cluster, Mapping):
             continue
-        clustering = workspace.get("clustering")
-        result = clustering.get("result") if isinstance(clustering, Mapping) else None
-        clusters = result.get("clusters") if isinstance(result, Mapping) else None
-        job_ids: dict[int, UUID] = {}
-        for cluster in clusters if isinstance(clusters, list) else []:
-            if not isinstance(cluster, Mapping):
-                continue
-            try:
-                cluster_index = int(cluster.get("cluster_index", 0))
-            except (TypeError, ValueError):
-                continue
-            job_id = uuid_or_none(cluster.get("representative_job_id"))
-            if job_id is not None:
-                job_ids[cluster_index] = job_id
-        return job_ids
-    return {}
+        try:
+            cluster_index = int(cluster.get("cluster_index", 0))
+        except (TypeError, ValueError):
+            continue
+        job_id = uuid_or_none(cluster.get("representative_job_id"))
+        if job_id is not None:
+            job_ids[cluster_index] = job_id
+    return job_ids
 
 
 def _candidate_charge_state(candidate: QuantumSourceCandidate) -> str | None:
@@ -835,7 +833,6 @@ __all__ = [
     "ENERGY_BARRIERS_SCOPE",
     "HYPERFINE_COUPLING_SCOPE",
     "MAGNETIC_FIELDS_SCOPE",
-    "MUON_SITES_SUMMARY_SNAPSHOTS_KEY",
     "NO_PINNED_SITES_NOTICE",
     "QUANTUM_CORRECTIONS_SCOPE",
     "SHOW_EVERY_RELAXED_SITE_KEY",

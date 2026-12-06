@@ -11,7 +11,6 @@ from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CH
 from mufinder.domain.enums import JobStatus
 from mufinder.services.muon_sites_summary import (
     ENERGY_BARRIERS_SCOPE,
-    MUON_SITES_SUMMARY_SNAPSHOTS_KEY,
     NO_PINNED_SITES_NOTICE,
     QUANTUM_CORRECTIONS_SCOPE,
     analysis_workspace_created_record,
@@ -126,7 +125,7 @@ def test_unpinning_removes_the_snapshot(project) -> None:
 
     store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, None)
 
-    assert doc.ui_state[MUON_SITES_SUMMARY_SNAPSHOTS_KEY] == {}
+    assert doc.project.muon_sites_summary == {}
 
 
 # --- resolving pinned sites --------------------------------------------------

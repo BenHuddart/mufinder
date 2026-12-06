@@ -31,7 +31,7 @@ from mufinder.services.muon_sites_summary import (
     MAGNETIC_FIELDS_SCOPE,
     set_show_every_relaxed_site,
 )
-from mufinder.services.project_summary import RELAXATION_ANALYSIS_WORKSPACES_KEY
+from mufinder.services.analysis_workspaces import analysis_workspaces, set_analysis_workspaces
 from mufinder.services.uep_results import UEP_BATCH_SEARCH_RESULT_TYPE
 from mufinder.services.site_generation_service import generate_candidate_sites
 from tests.support.magnetic_field_sites import (
@@ -408,10 +408,10 @@ def test_pinned_only_lists_no_relaxation_cluster_without_a_pin(tmp_path) -> None
     )
 
 
-@pytest.mark.parametrize("workspaces", [None, "not a list", ["not a workspace"], [{"name": "x"}]])
+@pytest.mark.parametrize("workspaces", [[], ["not a workspace"], [{"name": "x"}]])
 def test_relaxation_clusters_tolerate_malformed_workspaces(tmp_path, workspaces) -> None:
     document = relaxation_cluster_document(tmp_path, displaced_iron_supercell())
-    document.ui_state[RELAXATION_ANALYSIS_WORKSPACES_KEY] = workspaces
+    set_analysis_workspaces(document, workspaces)  # type: ignore[arg-type]
 
     assert relaxation_cluster_muon_site_options(document, feo_host_structure()) == []
 
@@ -440,7 +440,7 @@ def test_default_site_prefers_relaxation_clusters_to_uep_sites(tmp_path) -> None
 
     assert default is not None
     assert default.source == RELAXATION_SITE_SOURCE
-    document.ui_state.pop(RELAXATION_ANALYSIS_WORKSPACES_KEY)
+    set_analysis_workspaces(document, [])
     assert default_muon_site(document, host).source == UEP_SITE_SOURCE
     _remove_searches(document)
     assert default_muon_site(document, host) is None
@@ -475,10 +475,11 @@ def test_site_cartesian_position_in_a_skewed_cell() -> None:
 
 def test_relaxation_cluster_uses_its_workspace_name_or_a_default(tmp_path) -> None:
     document = relaxation_cluster_document(tmp_path, displaced_iron_supercell())
-    (workspace,) = document.ui_state[RELAXATION_ANALYSIS_WORKSPACES_KEY]
+    (workspace,) = analysis_workspaces(document)
     workspace["name"] = "   "
     workspace["clustering"]["result"]["clusters"][0].pop("cluster_index")
     workspace["clustering"]["result"]["clusters"][0]["representative_job_id"] = str(uuid4())
+    set_analysis_workspaces(document, [workspace])
 
     (option,) = relaxation_cluster_muon_site_options(document, feo_host_structure())
 

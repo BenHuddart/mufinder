@@ -104,10 +104,12 @@ def test_scope_bar_shows_the_notice_only_for_the_pinned_list(qapp) -> None:
 
 
 def test_quantum_corrections_lists_the_pinned_sites_by_default(qapp, tmp_path: Path) -> None:
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+
     window, _service, doc, host = _window_with_host(tmp_path)
     try:
         _relaxed_copies(doc, host)
-        _pin(doc, doc.ui_state["relaxation_analysis_workspaces"][0])
+        _pin(doc, analysis_workspaces(doc)[0])
 
         window._quantum_corrections_controller.refresh_view()
 
@@ -118,10 +120,12 @@ def test_quantum_corrections_lists_the_pinned_sites_by_default(qapp, tmp_path: P
 
 
 def test_quantum_corrections_show_every_relaxed_site_toggle_persists(qapp, tmp_path: Path) -> None:
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+
     window, _service, doc, host = _window_with_host(tmp_path)
     try:
         _relaxed_copies(doc, host)
-        _pin(doc, doc.ui_state["relaxation_analysis_workspaces"][0])
+        _pin(doc, analysis_workspaces(doc)[0])
         window._quantum_corrections_controller.refresh_view()
 
         _scope_checkbox(window._quantum_corrections_view).click()

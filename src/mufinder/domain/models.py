@@ -285,6 +285,27 @@ def next_definition_created_at(existing_definitions: Iterable[CalculationDefinit
 
 
 @dataclass(slots=True)
+class RelaxationAnalysisWorkspace:
+    """A durable relaxation-analysis workspace grouping completed muon relaxations.
+
+    Scientific fields (identity, charge state, host structure, included
+    relaxation jobs, clustering configuration/results, tab position and
+    creation time) live in ``entities/analysis_workspaces/<id>.json``;
+    display-only view state (``show_shifted_positions``, ``viewer_state``,
+    ``displacement_state``) stays in ``ui_state["relaxation_analysis_view_states"]``.
+    """
+
+    id: UUID = field(default_factory=uuid4)
+    name: str = "Relaxation analysis"
+    charge_state: str = ""
+    host_structure_id: UUID | None = None
+    job_ids: list[UUID] = field(default_factory=list)
+    clustering: dict[str, Any] = field(default_factory=dict)
+    position: int = 0
+    created_at: datetime = field(default_factory=utc_now)
+
+
+@dataclass(slots=True)
 class ProvenanceRecord:
     """Structured provenance event for reproducibility."""
 
@@ -327,7 +348,7 @@ def normalize_default_method(value: object) -> str | None:
 
 #: Saved-project schema version this code writes. Older projects are upgraded
 #: on load by ``mufinder.persistence.migrations``.
-PROJECT_SCHEMA_VERSION = 8
+PROJECT_SCHEMA_VERSION = 9
 
 
 @dataclass(slots=True)
@@ -361,4 +382,5 @@ class Project:
     recommended_kpoint_cell_id: str | None = None
     recommended_kpoint_xc_functional: str | None = None
     recommended_xc_functional: str | None = None
+    muon_sites_summary: dict[str, dict[str, Any]] = field(default_factory=dict)
     notes: str = ""
