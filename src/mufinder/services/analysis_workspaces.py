@@ -426,11 +426,13 @@ def _remove_relaxations(
         current_ids = workspace_job_ids(workspace)
         removed: list[UUID] = []
         kept: list[UUID] = []
+        seen_removed: set[UUID] = set()
         for job_id in current_ids:
             if job_id not in remove_set:
                 kept.append(job_id)
-            elif job_id not in removed:
+            elif job_id not in seen_removed:
                 removed.append(job_id)
+                seen_removed.add(job_id)
         if not removed:
             if workspace_ids is not None:
                 results[workspace_id] = WorkspaceRemovalResult(

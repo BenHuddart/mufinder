@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -715,6 +716,36 @@ def test_removing_jobs_across_two_analyses_clears_both_and_survives_reload(proje
         assert _cluster_records(reloaded, workspace_id) == []
     assert muon_sites_summary_snapshots(reloaded) == {}
     assert not any(record.pinned for record in stopping_sites(reloaded))
+
+
+def test_a_job_whose_removal_is_refused_keeps_its_analysis_grouping_and_pin(project) -> None:
+    _service, doc, host = project
+    _low_a, _low_b, high, positive = two_site_project(doc, host)
+    _mu_low, mu_high, muonium = _muonium_project(doc, host)
+    store_workspaces(doc, positive, muonium)
+    pin_analysis_workspace(doc, positive["id"])
+    pin_analysis_workspace(doc, muonium["id"])
+    muonium_before = find_analysis_workspace(doc, muonium["id"])
+    cleanup = JobFileCleanup(
+        document_getter=lambda: doc,
+        job_output_directory=lambda _job: None,
+        job_seed_name=lambda job: job.label,
+    )
+    going = cleanup.plan_item([doc.jobs[relaxation_job_id(doc, high)]])
+    refused = replace(
+        cleanup.plan_item([doc.jobs[relaxation_job_id(doc, mu_high)]]),
+        refusal="- mu_high: its folder is a link",
+    )
+
+    outcome = cleanup.execute([going, refused], choose_disposition=pytest.fail, stop_on_error=False)
+
+    assert outcome.cleaned == (going,)
+    assert relaxation_job_id(doc, mu_high) in doc.jobs
+    assert find_analysis_workspace(doc, positive["id"])["clustering"]["result"] is None
+    assert find_analysis_workspace(doc, muonium["id"]) == muonium_before
+    assert list(muon_sites_summary_snapshots(doc)) == [MUONIUM_CHARGE_STATE]
+    assert len(_cluster_records(doc, muonium["id"])) == 2
+    assert all(record.pinned for record in _cluster_records(doc, muonium["id"]))
 
 
 def test_the_removal_note_names_each_grouped_analysis_and_each_pin(project) -> None:
