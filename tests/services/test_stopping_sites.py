@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -760,8 +761,20 @@ def test_relaxed_with_reads_the_row_s_cell_and_the_relaxation_s_files(project, t
         encoding="utf-8",
     )
 
-    text = site_relaxed_with_text(doc, first, lambda _job: folder)
+    def own_folder(candidate):
+        return folder if candidate.id == job.id else None
 
-    assert text == "Host cell · PBE · 700 eV · 4×4×4 k-points"
-    assert site_relaxed_with_text(doc, first, lambda _job: None) == "Host cell"
-    assert site_relaxed_with_text(None, first, lambda _job: folder) == "—"
+    text = site_relaxed_with_text(doc, first, own_folder)
+
+    assert text == "Unit cell · PBE · 700 eV · 4×4×4 k-points"
+    assert site_relaxed_with_text(doc, first, lambda _job: None) == "Unit cell"
+    assert site_relaxed_with_text(None, first, own_folder) == "—"
+
+    # A newer job that wrote the same seed in that folder owns the files now.
+    newer = replace(job, id=uuid4(), created_at=job.created_at + timedelta(hours=1))
+    doc.jobs[newer.id] = newer
+
+    def shared_folder(candidate):
+        return folder if candidate.id in {job.id, newer.id} else None
+
+    assert site_relaxed_with_text(doc, first, shared_folder) == "Unit cell"

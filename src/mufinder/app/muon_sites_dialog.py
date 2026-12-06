@@ -154,6 +154,7 @@ class MuonSitesDialog(StructureViewerDialog):
         self._shown: list[SiteBrowserRow] = []
         self._sort: tuple[int, bool] | None = None
         self._filling = False
+        self._notes_site_id: UUID | None = None
         self.changed = False
         self.requested_route: tuple[str, str, str] | None = None
 
@@ -182,6 +183,7 @@ class MuonSitesDialog(StructureViewerDialog):
             self._filter = self._filter.cleared()
         # Only a filter the user changes is stored, so a visit that changes nothing saves nothing.
         self._opening_filter = self._filter
+        self._filter_edited = False
         self._show_filter(self._filter)
         self._apply_filters(select=site_id)
 
@@ -381,10 +383,12 @@ class MuonSitesDialog(StructureViewerDialog):
         had_rows = bool(self._rows)
         self._relaxed_with_cache.clear()
         self._reload_rows()
-        if not had_rows and self._rows:
+        if not had_rows and self._rows and not self._filter_edited:
             # The first sites: the stored filters were never read against any.
             self._filter = site_catalogue_filter(self._document, self._rows)
             self._opening_filter = self._filter
+        # A charge state or analysis whose last site went shows "All", and filters as it.
+        self._filter = self._filter.fitted_to(self._rows)
         self._show_filter(self._filter)
         self._apply_filters(select=selected.site_id if selected is not None else None)
         return True
@@ -450,6 +454,7 @@ class MuonSitesDialog(StructureViewerDialog):
             analysis=str(self.analysis_combo.currentData() or ""),
             pinned_only=pinned_only,
         )
+        self._filter_edited = True
         self._apply_filters()
 
     def _filter_is_active(self) -> bool:
@@ -463,6 +468,7 @@ class MuonSitesDialog(StructureViewerDialog):
 
     def _clear_filters(self) -> None:
         self._filter = self._filter.cleared()
+        self._filter_edited = True
         self._show_filter(self._filter)
         self._apply_filters()
 
@@ -534,6 +540,7 @@ class MuonSitesDialog(StructureViewerDialog):
             self.no_use_label.hide()
             with QSignalBlocker(self.notes_edit):
                 self.notes_edit.setPlainText("")
+            self._notes_site_id = None
             set_screen_tab_order(self)
             return
         self.site_title.setText(row.name)
@@ -564,8 +571,12 @@ class MuonSitesDialog(StructureViewerDialog):
             self.link_buttons.append(button)
         self.no_use_label.setVisible(not row.uses)
         record = self._document.stopping_sites.get(row.site_id)
-        with QSignalBlocker(self.notes_edit):
-            self.notes_edit.setPlainText(record.notes if record is not None else "")
+        notes = record.notes if record is not None else ""
+        if self._notes_site_id != row.site_id or self.notes_edit.toPlainText() != notes:
+            # The same site's unchanged notes are left alone, keeping an edit's caret and undo.
+            with QSignalBlocker(self.notes_edit):
+                self.notes_edit.setPlainText(notes)
+        self._notes_site_id = row.site_id
         set_screen_tab_order(self)
 
     def _on_notes_changed(self) -> None:
@@ -619,7 +630,7 @@ class MuonSitesDialog(StructureViewerDialog):
 
         self._refresh_timer.stop()
         if (
-            self._rows
+            self._filter_edited
             and self._filter != self._opening_filter
             and store_site_catalogue_filter(self._document, self._filter)
         ):

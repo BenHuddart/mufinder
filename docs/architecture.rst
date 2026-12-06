@@ -1035,6 +1035,11 @@ defined by two of these modules, and a pinned count may only fall.
        job folders), ``job_directory_foreign`` (a muon relaxation's folder not in
        its workflow and charge folder) and ``job_directory_on_disk``, and
        ``free_job_seed``, the name a job takes when the one it would have had is in use.
+       ``folder_seed_owners`` maps each folder and seed (``normalized_dir_key``)
+       to the newest job that wrote its inputs, so a reader of a job's
+       ``.cell`` and ``.param`` (the relaxation controllers' recorded
+       parameters, the Site catalogue's ``Relaxed with``) knows whether they
+       are still that job's.
    * - ``mufinder.services.job_file_cleanup``
      - Cleaning up jobs' files and records when rows are removed, and a job's
        output when it starts again

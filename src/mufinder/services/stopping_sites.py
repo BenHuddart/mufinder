@@ -32,7 +32,7 @@ representative relaxation job.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 import logging
 from pathlib import Path
@@ -63,6 +63,7 @@ from mufinder.persistence.migrations import SUMMARY_PIN_KEYS
 from mufinder.persistence.project_codec import stopping_site_from_dict
 from mufinder.science.lattice import nearest_image_distance
 from mufinder.services.analysis_grouping import grouping_settings
+from mufinder.services.job_paths import folder_seed_owners, job_seed_name, normalized_dir_key
 from mufinder.services.job_results import extract_total_energy
 from mufinder.services.muon_sites_summary import (
     SUMMARY_CHARGE_STATES,
@@ -1067,6 +1068,21 @@ class SiteCatalogueFilter:
 
         return SiteCatalogueFilter(pinned_only=False)
 
+    def fitted_to(self, rows: Sequence[SiteBrowserRow]) -> SiteCatalogueFilter:
+        """These filters with a charge state or analysis that names no row of ``rows`` reset."""
+
+        return replace(
+            self,
+            charge_state=(
+                self.charge_state
+                if any(row.charge_state == self.charge_state for row in rows)
+                else ""
+            ),
+            analysis=(
+                self.analysis if any(row.analysis_key == self.analysis for row in rows) else ""
+            ),
+        )
+
 
 def _charge_order(charge_state: str) -> int:
     order = {state: index for index, state in enumerate(SUMMARY_CHARGE_STATES)}
@@ -1224,10 +1240,13 @@ def site_relaxed_with_text(
 ) -> str:
     """Return what the site's representative relaxation ran with, on one line.
 
-    The supercell its row stores, then the functional, cut-off energy,
-    k-point grid and spin treatment read from the relaxation's own ``.param``
-    and ``.cell`` (``"Supercell 2×2×2 · PBE · 700 eV · 4×4×4 k-points"``).
-    A setting the files do not give is left out; ``"—"`` when none is known.
+    The simulation cell its row stores, named by ``supercell_display_label``,
+    then the functional, cut-off energy, k-point grid and spin treatment read
+    from the relaxation's own ``.param`` and ``.cell``
+    (``"Supercell 2x2x2 · PBE · 700 eV · 4×4×4 k-points"``). The files are
+    read only while they are still the relaxation's: when a newer job wrote
+    the same seed in its folder they are not. A setting the files do not give
+    is left out; ``"—"`` when none is known.
     """
 
     job = (
@@ -1240,26 +1259,21 @@ def site_relaxed_with_text(
     parts: list[str] = []
     entry = muon_relaxation_rows_by_job(document).get(job.id)
     if entry is not None:
-        matrix = entry.get("supercell_matrix")
-        if isinstance(matrix, list) and len(matrix) == 3:
-            try:
-                diagonal = all(
-                    float(matrix[i][j]) == 0 for i in range(3) for j in range(3) if i != j
-                )
-                if diagonal:
-                    parts.append(
-                        "Supercell " + "×".join(f"{float(matrix[i][i]):g}" for i in range(3))
-                    )
-                else:
-                    parts.append("Supercell (not diagonal)")
-            except (TypeError, ValueError, IndexError):
-                pass
-        else:
-            parts.append("Host cell")
-    try:
-        values = source_relaxation_parameter_values(job, output_directory, observed_only=True)
-    except OSError:
-        values = {}
+        # Deferred: ``supercell_assets`` reaches the UEP sources, which reach this module.
+        from mufinder.services.supercell_assets import supercell_display_label
+
+        label = supercell_display_label(
+            document,
+            host_structure_id=document.project.host_structure_id,
+            matrix=entry.get("supercell_matrix"),
+        )
+        parts.append(label if label == "Unit cell" else f"Supercell {label}")
+    values: dict[str, object] = {}
+    if _inputs_are_the_jobs(document, job, output_directory):
+        try:
+            values = source_relaxation_parameter_values(job, output_directory, observed_only=True)
+        except OSError:
+            values = {}
     functional = _settings_value_text(values.get("xc_functional"))
     cutoff = _settings_value_text(values.get("cut_off_energy"), "eV")
     grid = _settings_value_text(values.get("kpoint_mp_grid"))
@@ -1270,6 +1284,22 @@ def site_relaxed_with_text(
     if isinstance(spin, bool) and spin:
         parts.append("spin polarised")
     return " · ".join(parts) or "—"
+
+
+def _inputs_are_the_jobs(
+    document: ProjectDocument, job: Job, output_directory: Callable[[Job], Path | None]
+) -> bool:
+    """Whether ``job``'s folder still holds its own inputs: no newer job wrote that seed there."""
+
+    output_dir = output_directory(job)
+    if output_dir is None:
+        return False
+
+    def seed(candidate: Job) -> str:
+        return job_seed_name(candidate, output_directory)
+
+    owners = folder_seed_owners(document.jobs.values(), output_directory, seed)
+    return owners.get((normalized_dir_key(output_dir), seed(job))) == job.id
 
 
 def site_catalogue_filter(
@@ -1283,15 +1313,13 @@ def site_catalogue_filter(
 
     raw = document.ui_state.get(SITE_CATALOGUE_STATE_KEY) if document is not None else None
     state = raw if isinstance(raw, Mapping) else {}
-    charge_state = str(state.get("charge_state") or "")
-    analysis = str(state.get("analysis") or "")
     pinned_only = state.get("pinned_only", True)
     return SiteCatalogueFilter(
         search=str(state.get("search") or ""),
-        charge_state=charge_state if any(r.charge_state == charge_state for r in rows) else "",
-        analysis=analysis if any(r.analysis_key == analysis for r in rows) else "",
+        charge_state=str(state.get("charge_state") or ""),
+        analysis=str(state.get("analysis") or ""),
         pinned_only=pinned_only if isinstance(pinned_only, bool) else True,
-    )
+    ).fitted_to(rows)
 
 
 def store_site_catalogue_filter(

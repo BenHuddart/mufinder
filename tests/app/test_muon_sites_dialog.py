@@ -282,6 +282,55 @@ def test_the_open_catalogue_follows_a_relaxation_reset_while_it_is_open(qapp, pr
     dialog.reject()
 
 
+def test_a_refresh_resets_an_analysis_filter_whose_sites_went(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+    dialog.analysis_combo.setCurrentIndex(dialog.analysis_combo.findData(project.workspace["id"]))
+    assert len(dialog.shown_rows()) == 2
+
+    project.doc.analysis_workspaces.clear()
+    project.doc.stopping_sites = {
+        key: record
+        for key, record in project.doc.stopping_sites.items()
+        if record.workspace_id is None
+    }
+
+    assert dialog.refresh_if_changed()
+    assert dialog.analysis_combo.currentIndex() == 0
+    assert dialog.current_filter().analysis == ""
+    assert _names(dialog) == ["low_b"]
+    dialog.reject()
+
+
+def test_a_refresh_leaves_the_notes_being_typed_alone(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+    dialog.notes_edit.setPlainText("Typed so far")
+    cursor = dialog.notes_edit.textCursor()
+    cursor.setPosition(5)
+    dialog.notes_edit.setTextCursor(cursor)
+
+    job = project.doc.jobs[relaxation_job_id(project.doc, project.high)]
+    job.status = JobStatus.DEFINED
+    reconcile_after_relaxation_change(project.doc, [job])
+
+    assert dialog.refresh_if_changed()
+    assert dialog.notes_edit.toPlainText() == "Typed so far"
+    assert dialog.notes_edit.textCursor().position() == 5
+    dialog.reject()
+
+
+def test_a_filter_set_before_the_sites_go_is_still_stored(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+    dialog.search_edit.setText("site")
+    project.doc.analysis_workspaces.clear()
+    project.doc.stopping_sites = {}
+
+    assert dialog.refresh_if_changed()
+    assert dialog.go_to_muon_sites_button.isVisible()
+    dialog.reject()
+
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["search"] == "site"
+
+
 def test_the_first_site_appears_in_an_open_empty_catalogue(qapp, tmp_path) -> None:
     _service, doc, host = host_project(tmp_path, "Filling")
     dialog = _dialog(doc)
@@ -436,11 +485,17 @@ def window_with_sites(shown_main_window, tmp_path, monkeypatch):
     window = shown_main_window
     _service, doc, host = open_project_with_host(window, tmp_path)
     two_site_project(doc, host)
-    opened: list[MuonSitesDialog] = []
+    # What each opened dialog showed, read while it is open: it is deleted once it closes.
+    opened: list[SimpleNamespace] = []
     steps: list = []
 
     def fake_exec(dialog) -> int:
-        opened.append(dialog)
+        row = dialog.selected_row()
+        opened.append(
+            SimpleNamespace(
+                parent=dialog.parent(), selected=row.site_id if row is not None else None
+            )
+        )
         for step in steps:
             step(dialog)
         return 0
@@ -460,7 +515,7 @@ def test_ctrl_l_and_the_view_menu_open_the_catalogue(qapp, window_with_sites) ->
     QTest.keyClick(window, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
 
     assert len(window_with_sites.opened) == 1
-    assert window_with_sites.opened[0].parent() is window
+    assert window_with_sites.opened[0].parent is window
 
 
 def test_the_navigator_button_and_the_home_table_open_the_catalogue(
@@ -473,7 +528,7 @@ def test_the_navigator_button_and_the_home_table_open_the_catalogue(
     window._home_page.site_catalogue_requested.emit(single.id)
 
     assert len(opened) == 2
-    assert opened[1].selected_row().site_id == single.id
+    assert opened[1].selected == single.id
 
 
 def test_what_the_catalogue_changed_is_saved_and_a_link_opens_its_page(

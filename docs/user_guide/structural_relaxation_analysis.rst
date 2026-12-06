@@ -419,8 +419,10 @@ listed sites, the selected one ringed. Below it the facts panel gives:
   ``Single relaxation``;
 - ``Found by``, how the starting positions of its relaxations were generated,
   and ``Representative``, the relaxation that stands for the site;
-- ``Relaxed with``: the supercell, functional, cut-off energy, k-point grid and
-  spin polarisation of the representative relaxation;
+- ``Relaxed with``: the simulation cell, functional, cut-off energy, k-point
+  grid and spin polarisation of the representative relaxation, read from its
+  input files; a setting they do not give, or files a later job has since
+  replaced, is left out;
 - ``Position``, the fractional coordinates, and ``Wyckoff``, the label with its
   multiplicity;
 - ``Used in``: one link for each workflow row that uses the site, for example
