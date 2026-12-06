@@ -1,8 +1,8 @@
-"""Running a completed source row again with other parameters.
+"""Running a completed row again with other parameters.
 
 :class:`CompletedRowEditsController` is the shared home of the route a
-source-row workflow (one job per relaxed muon site) takes when the user changes
-a completed row's parameters:
+workflow with one job per row takes when the user changes a completed row's
+parameters:
 
 - **Configure stays available.** A completed row is configurable while its
   job's ``.cell`` and ``.param`` are there to compare it with
@@ -21,29 +21,26 @@ a completed row's parameters:
   unchanged completed rows stops with one notice
   (:meth:`CompletedRowEditsController.nothing_to_run`).
 
-A workflow subclass supplies the hooks: its row's job, the inputs a row would
-write now, the keywords it fixes, and the words its messages use.
+A workflow subclass supplies the hooks: which keys name rows and how a message
+names one, its row's job, the inputs a row would write now, the keywords it
+fixes, and the words its messages use. It knows nothing of what a row stands
+for: the rows of Quantum Corrections and Hyperfine Coupling are relaxed muon
+sites (:class:`~mufinder.app.workflow_controllers.relaxed_site_sources.RelaxedSiteSourceController`),
+those of Energy Barriers paths between two sites.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from uuid import UUID
 
 from mufinder.castep_io.gui_metadata import is_optional_bool_spec
 from mufinder.castep_io.input_diff import JobInputTexts, diff_job_inputs, read_job_inputs
 from mufinder.castep_io.schema import KeywordSpec, canonical_keyword_name, get_keyword_spec
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationDefinition, Job
-from mufinder.workflow.types import JobSpec
 from mufinder.domain.text import plural
-from mufinder.services.muon_sites_summary import DownstreamSiteScope, downstream_site_scope
-from mufinder.services.source_candidates import (
-    QuantumSourceCandidate,
-    charge_state_label_for_job,
-)
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_config_codecs import (
@@ -52,7 +49,6 @@ from mufinder.app.workflow_config_codecs import (
     row_settings_payload,
     store_workflow_row_configuration,
     workflow_row_configuration,
-    workflow_row_configuration_exists,
 )
 from mufinder.app.workflow_controllers.base import (
     WorkflowControllerContext,
@@ -64,12 +60,11 @@ from mufinder.app.workflow_submission import (
     EDITED_ROW_STATUS,
     WorkflowSubmissionPlan,
     workflow_row_state_is_configurable,
-    workflow_row_state_is_ready,
 )
 
 
 class CompletedRowEditsController(WorkflowJobController):
-    """A source-row workflow whose completed rows can run again with other parameters."""
+    """A workflow whose completed rows can run again with other parameters."""
 
     #: Keywords the workflow writes on every job itself; a difference in them is never the user's.
     refreshes_on_dashboard_sync = False
@@ -81,84 +76,67 @@ class CompletedRowEditsController(WorkflowJobController):
     not_user_removed_names: frozenset[str] = frozenset(
         {*workflow_basic_parameter_names(), "xc_functional", "spin_polarized", "spin", "num_farms"}
     )
-    #: The pinned-site scope whose labels name the workflow's rows.
-    site_scope: str = ""
     #: What running a changed completed row again replaces, singular and plural.
     result_noun: str = "result"
     result_noun_plural: str = "results"
     #: The question's detail: what running again deletes, and when.
     replaced_result_detail: str = ""
+    #: What the question and the notice call a row when they count rows.
+    completed_row_noun: str = "row"
+    #: The definition mappings that bind a row's jobs, searched in this order
+    #: by :meth:`definition_and_key_for_job`.
+    job_mapping_names: tuple[str, ...] = ("job_ids_by_label",)
 
     def __init__(self, context: WorkflowControllerContext) -> None:
         super().__init__(context)
         #: :meth:`parameters_changed_since_run`'s answers, by what they depend on.
         self._changed_since_run: dict[tuple[object, ...], bool | None] = {}
 
-    # --- workflow hooks ---
+    # --- rows and their jobs ---
 
-    def describe_source_rows(
-        self,
-        keys: list[object],
-        *,
-        also: Collection[UUID],
-        job_for_row: Callable[[CalculationDefinition | None, str], Job | None],
-        job_config: Callable[[CalculationDefinition | None, str], object | None],
-        expand: Callable[[list[object]], Sequence[JobSpec]],
-    ) -> tuple[CalculationDefinition | None, Path, list[tuple[str, JobSpec, Job | None]]] | None:
-        """Return the active definition (``None`` before the first), the output folder and each row.
+    def normalize(self, value: object) -> str:
+        return str(value)
 
-        Each row is ``(key, spec, job_for_row(...))`` for a selected row that is
-        ready, or whose job ``also`` names (an ended or edited row running
-        again), and whose ``job_config`` builds. Changes nothing: the definition
-        gains the selected sources only once a submission is accepted. ``None``
-        when no selected row is an eligible source. A ``ValueError`` or
-        ``StructureBridgeError`` from ``expand`` reaches the caller.
+    def definition_and_key_for_job(
+        self, job: Job
+    ) -> tuple[CalculationDefinition, str] | tuple[None, None]:
+        """Return the definition and row key whose job mappings bind ``job``.
+
+        The mappings are :attr:`job_mapping_names`, in that order, in each of
+        the workflow's definitions in turn.
         """
 
-        if self._context.document() is None:
-            return None
-        str_keys = [str(key) for key in keys]
-        if not any(self.candidate_by_key(key) is not None for key in str_keys):
-            return None
-        definition = self.active_definition()
-        output_root = self.planned_output_root(definition)
-        if output_root is None:
-            return None
-        states = self.build_states()
-        configs: list[object] = []
-        config_keys: list[str] = []
-        for key in str_keys:
-            existing = job_for_row(definition, key)
-            if not workflow_row_state_is_ready(states, key) and (
-                existing is None or existing.id not in also
-            ):
-                continue
-            config = job_config(definition, key)
-            if config is None:
-                continue
-            configs.append(config)
-            config_keys.append(key)
-        if not configs:
-            return definition, output_root, []
-        specs = expand(configs)
-        return (
-            definition,
-            output_root,
-            [
-                (key, spec, job_for_row(definition, key))
-                for key, spec in zip(config_keys, specs, strict=True)
-            ],
-        )
+        for definition in self.definitions():
+            for mapping_name in self.job_mapping_names:
+                mapping = definition.parameters.get(mapping_name, {})
+                if not isinstance(mapping, dict):
+                    continue
+                for key, value in mapping.items():
+                    if str(value) == str(job.id):
+                        return definition, str(key)
+        return None, None
 
-    def candidates(self) -> list[QuantumSourceCandidate]:
-        """Return the eligible relaxed muon sources, in table order."""
+    # --- workflow hooks ---
+
+    def row_exists(self, key: str) -> bool:
+        """Return whether ``key`` names one of the workflow's rows."""
 
         raise NotImplementedError
 
-    def candidate_by_key(self, key: str) -> QuantumSourceCandidate | None:
-        """Return the eligible source row ``key`` names, if any."""
+    def row_phrase(self, key: str, *, capitalize: bool = False) -> str:
+        """Name row ``key`` for a confirmation or notice without exposing its internal key."""
 
         raise NotImplementedError
+
+    def row_source_stamp(self, key: str) -> object:
+        """Return what row ``key``'s inputs come from besides its settings, ``None`` without it.
+
+        :meth:`parameters_changed_since_run` asks again once it changes.
+        Default: ``None``.
+        """
+
+        del key
+        return None
 
     def result_job_for_key(self, definition: CalculationDefinition | None, key: str) -> Job | None:
         """Return the job whose result running row ``key`` again replaces."""
@@ -183,103 +161,6 @@ class CompletedRowEditsController(WorkflowJobController):
         """Return row ``key``'s effective parameter values."""
 
         raise NotImplementedError
-
-    def tracked_row_keys(
-        self,
-        definition: CalculationDefinition | None,
-        candidates: Sequence[QuantumSourceCandidate],
-    ) -> list[str]:
-        """Return keys of ``candidates`` that stay listed in pinned-sites mode."""
-
-        return [
-            candidate.key
-            for candidate in candidates
-            if self.row_job(definition, candidate.key) is not None
-            or workflow_row_configuration_exists(definition, candidate.key)
-        ]
-
-    def listed_candidates_and_scope(
-        self,
-        candidates: Sequence[QuantumSourceCandidate] | None = None,
-        definition: CalculationDefinition | None = None,
-    ) -> tuple[DownstreamSiteScope, list[QuantumSourceCandidate]]:
-        """Return the page's site scope and the candidates shown in its table, in table order."""
-
-        all_candidates = list(self.candidates()) if candidates is None else list(candidates)
-        active = self.active_definition() if definition is None else definition
-        scope = downstream_site_scope(self._context.document(), self.site_scope, all_candidates)
-        tracked = self.tracked_row_keys(active, all_candidates)
-        return scope, scope.scoped_candidates(all_candidates, keep_keys=tracked)
-
-    def site_title(self, key: str) -> str:
-        """Return how the row ``key`` names its site and charge state, ``""`` for no such row.
-
-        The site's :meth:`~mufinder.services.muon_sites_summary.DownstreamSiteScope.site_name`
-        in :attr:`site_scope`, or its 1-based table place (``row N``) when blank
-        and listed in the visible table. An unlisted blank source returns ``""``
-        so callers fall back to its job label rather than inventing a row number.
-        """
-
-        candidate = self.candidate_by_key(key)
-        if candidate is None:
-            return ""
-        ((row_index, label, charge),) = self._sites_and_charges([candidate])
-        if label.strip():
-            name = label.strip()
-        elif row_index is not None:
-            name = workflow_table_utils.blank_row_name(row_index)
-        else:
-            return ""
-        return f"{name}, {charge}" if charge else name
-
-    def _single_site_phrase(self, key: str, *, capitalize: bool = False) -> str:
-        """Name one row for a confirmation or notice without exposing its internal key."""
-
-        candidate = self.candidate_by_key(key)
-        if candidate is None:
-            return "This site" if capitalize else "this site"
-        ((row_index, label, charge),) = self._sites_and_charges([candidate])
-        if label.strip():
-            titled = f"{label}, {charge}" if charge else label
-            return f"'{titled}'"
-        if row_index is None:
-            return "This site" if capitalize else "this site"
-        placeholder = workflow_table_utils.blank_row_name(row_index)
-        if capitalize:
-            placeholder = placeholder.capitalize()
-        return f"{placeholder} ({charge})" if charge else placeholder
-
-    def site_names(self, candidates: Sequence[QuantumSourceCandidate]) -> list[str]:
-        """Return how a list names each of ``candidates``' rows: its site, then its charge state.
-
-        ``'siteA' (positive muon)``, as the Site and Charge columns give it, so one
-        site's two charge states read apart; the site, a name the user can
-        choose, is in single quotes, and a blank site name falls back to its
-        1-based place in the visible table (``row 2 (positive muon)``).
-        """
-
-        names: list[str] = []
-        for index, (row_index, label, charge) in enumerate(self._sites_and_charges(candidates)):
-            place = index if row_index is None else row_index
-            name = workflow_table_utils.row_display_name(label, place, quoted=True)
-            names.append(f"{name} ({charge})" if charge else name)
-        return names
-
-    def _sites_and_charges(
-        self, candidates: Sequence[QuantumSourceCandidate]
-    ) -> list[tuple[int | None, str, str]]:
-        """Return each candidate's visible table index (or ``None``), site name and charge label."""
-
-        scope, listed = self.listed_candidates_and_scope()
-        row_by_key = {candidate.key: index for index, candidate in enumerate(listed)}
-        return [
-            (
-                row_by_key.get(candidate.key),
-                scope.site_name(candidate),
-                charge_state_label_for_job(candidate.job),
-            )
-            for candidate in candidates
-        ]
 
     def dialog_parent(self) -> object:
         """Return the window the workflow's dialogs and questions open over."""
@@ -407,12 +288,13 @@ class CompletedRowEditsController(WorkflowJobController):
 
         if len(keys) == 1:
             text = (
-                f"Change the parameters of {self._single_site_phrase(keys[0])}? Running "
+                f"Change the parameters of {self.row_phrase(keys[0])}? Running "
                 f"the row again replaces its {self.result_noun}."
             )
         else:
+            completed = plural(len(keys), f"completed {self.completed_row_noun}")
             text = (
-                f"Change the parameters of {plural(len(keys), 'completed site')}? Running "
+                f"Change the parameters of {completed}? Running "
                 f"the rows again replaces their {self.result_noun_plural}."
             )
         return workflow_table_utils.confirm_destructive(
@@ -588,7 +470,6 @@ class CompletedRowEditsController(WorkflowJobController):
         files = self._job_input_paths(job)
         if files is None:
             return None
-        candidate = self.candidate_by_key(key)
         # Every page refresh asks this of every completed row, so the answer is
         # kept until the job's inputs, the row's settings or its source change.
         cache_key = (
@@ -596,7 +477,7 @@ class CompletedRowEditsController(WorkflowJobController):
             key,
             *(_file_stamp(path) for path in files),
             _settings_fingerprint(definition, key),
-            None if candidate is None else candidate.run.id,
+            self.row_source_stamp(key),
         )
         if cache_key in self._changed_since_run:
             return self._changed_since_run[cache_key]
@@ -665,7 +546,7 @@ class CompletedRowEditsController(WorkflowJobController):
         backends' generic "No eligible jobs".
         """
 
-        listed = [str(key) for key in keys if self.candidate_by_key(str(key)) is not None]
+        listed = [str(key) for key in keys if self.row_exists(str(key))]
         states = self.build_states()
         if not listed or not all(row_status(states, key) == "completed" for key in listed):
             return False
@@ -676,10 +557,10 @@ class CompletedRowEditsController(WorkflowJobController):
         """Return the notice for a run whose rows have all completed with their parameters unchanged."""
 
         if len(keys) == 1:
-            subject = f"{self._single_site_phrase(keys[0], capitalize=True)} has"
+            subject = f"{self.row_phrase(keys[0], capitalize=True)} has"
             pronoun, owner = "it", "its"
         else:
-            subject = f"These {len(keys)} sites have"
+            subject = f"These {len(keys)} {self.completed_row_noun}s have"
             pronoun, owner = "one", "its"
         return (
             "Nothing to run",

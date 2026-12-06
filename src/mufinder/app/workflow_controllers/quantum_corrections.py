@@ -8,7 +8,9 @@ Gamma-point phonons in the same run.
   :mod:`mufinder.services.source_candidates`. A row is bound to its phonon job
   through the definition's ``phonon_job_ids_by_label`` (aliased as
   ``job_ids_by_label``), and its state is that job's projected status, or
-  ``ready`` without one.
+  ``ready`` without one. Listing, storing, naming and renaming the sources is
+  the shared work of
+  :class:`~mufinder.app.workflow_controllers.relaxed_site_sources.RelaxedSiteSourceController`.
 - **Materialize.** :meth:`QuantumCorrectionsController.materialize` builds a
   config per ready row, expands them through ``expand_quantum_phonon_jobs``
   and writes each job into the row's seed directory. A new job whose seed
@@ -58,7 +60,6 @@ import os
 from pathlib import Path
 from uuid import UUID
 
-from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
@@ -87,18 +88,14 @@ from mufinder.services.job_paths import (
 )
 from mufinder.services.muon_sites_summary import (
     QUANTUM_CORRECTIONS_SCOPE,
-    set_show_every_relaxed_site,
 )
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
     charge_state_for_job,
     charge_state_label_for_job,
-    eligible_quantum_source_candidates,
     quantum_seed_name_for_key,
-    quantum_source_candidate_by_key,
     quantum_source_label,
     quantum_source_relative_energies,
-    serialize_quantum_sources,
     source_relaxation_parameter_values,
 )
 from mufinder.services.zpe_ranking import (
@@ -126,7 +123,6 @@ from mufinder.workflow.quantum import (
 )
 from mufinder.workflow.naming import (
     JobNameTooLongError,
-    job_name_length_problem,
     validate_job_folder_name,
 )
 from mufinder.workflow.types import JobSpec
@@ -138,11 +134,9 @@ from mufinder.app.quantum_corrections_widget import (
     QuantumCorrectionsWidget,
     QuantumSourceRow,
 )
-from mufinder.app.relaxation_types import RelaxationRunState
 from mufinder.app.workflow_config_codecs import (
     num_farms_from_extras,
     source_row_parameter_values,
-    store_workflow_row_configuration,
     workflow_row_configuration,
     workflow_row_configuration_exists,
 )
@@ -151,13 +145,10 @@ from mufinder.app.workflow_controllers.base import (
     PlannedJob,
     WorkflowControllerContext,
     close_tracked_dialogs,
-    confirm_active_host,
     dedupe_jobs,
     locked_configuration_reason,
 )
-from mufinder.app.workflow_controllers.completed_row_edits import (
-    CompletedRowEditsController,
-)
+from mufinder.app.workflow_controllers.relaxed_site_sources import RelaxedSiteSourceController
 from mufinder.app.workflow_dialogs import (
     QuantumCorrectionsConfigDialog,
     SourceConfigureRequest,
@@ -176,7 +167,6 @@ from mufinder.app.workflow_parameters import (
 from mufinder.app.workflow_submission import (
     CONFIGURABLE_WORKFLOW_ROW_STATUSES,
     EDITED_ROW_STATUS,
-    effective_row_status,
     workflow_row_state_is_ready,
 )
 
@@ -345,7 +335,7 @@ class QuantumConfigureRequest(SourceConfigureRequest):
     locked_reason: str
 
 
-class QuantumCorrectionsController(CompletedRowEditsController):
+class QuantumCorrectionsController(RelaxedSiteSourceController):
     """Controller for the quantum-corrections workflow: one phonon job per row."""
 
     calc_types = frozenset({QUANTUM_SINGLEPOINT_CALC_TYPE, QUANTUM_PHONON_CALC_TYPE})
@@ -357,6 +347,9 @@ class QuantumCorrectionsController(CompletedRowEditsController):
     )
     fixed_keyword_names = _EXCLUDED_KEYWORD_NAMES
     site_scope = QUANTUM_CORRECTIONS_SCOPE
+    page_title = "Quantum Corrections"
+    site_label_job_prefix = "quantum"
+    job_mapping_names = (QUANTUM_SINGLEPOINT_JOB_MAPPING, PHONON_JOB_MAPPING, "job_ids_by_label")
     result_noun = "phonon result"
     result_noun_plural = "phonon results"
     replaced_result_detail = (
@@ -372,20 +365,13 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         deps: QuantumCorrectionsDeps,
         view: QuantumCorrectionsWidget,
     ) -> None:
-        super().__init__(context)
-        self._deps = deps
-        self._view = view
+        super().__init__(context, deps, view)
         self._analysis_dialogs: dict[UUID, QuantumPhononAnalysisDialog] = {}
 
+    _deps: QuantumCorrectionsDeps
+    _view: QuantumCorrectionsWidget
+
     # --- sources and jobs ---
-
-    def candidates(self) -> list[QuantumSourceCandidate]:
-        """Return the eligible relaxed muon sources, in table order."""
-
-        return eligible_quantum_source_candidates(self._context.document())
-
-    def candidate_by_key(self, key: str) -> QuantumSourceCandidate | None:
-        return quantum_source_candidate_by_key(self._context.document(), key)
 
     def source_label(self, candidate: QuantumSourceCandidate) -> str:
         return quantum_source_label(self._context.document(), candidate)
@@ -431,25 +417,6 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         if singlepoint is not None and singlepoint.status == JobStatus.ACTIVE:
             return singlepoint
         return None
-
-    def definition_and_key_for_job(
-        self, job: Job
-    ) -> tuple[CalculationDefinition, str] | tuple[None, None]:
-        """Return the definition and row key whose job mappings bind ``job``."""
-
-        for definition in self.definitions():
-            for mapping_name in (
-                QUANTUM_SINGLEPOINT_JOB_MAPPING,
-                PHONON_JOB_MAPPING,
-                "job_ids_by_label",
-            ):
-                mapping = definition.parameters.get(mapping_name, {})
-                if not isinstance(mapping, dict):
-                    continue
-                for key, value in mapping.items():
-                    if str(value) == str(job.id):
-                        return definition, str(key)
-        return None, None
 
     mapping_name = PHONON_JOB_MAPPING
 
@@ -572,62 +539,40 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             return None if method == QUANTUM_PHONON_METHOD else method
         return None
 
-    def ensure_definition(
-        self, source_keys: Sequence[str], *, hold_record: bool = False
-    ) -> CalculationDefinition | None:
-        """Return the active definition with the selected sources added, creating one if needed.
+    def register_definition(self, document, **kwargs: object) -> CalculationDefinition:
+        """Register the first quantum-phonon definition, with its job mappings."""
 
-        Returns ``None`` when there is no document or none of ``source_keys`` is
-        an eligible source. With ``hold_record`` a new definition's "Configured …"
-        record is held until the submission is accepted, as a Run's is.
-        """
+        definition = self._context.project_service.register_quantum_phonon_definition(
+            document, **kwargs
+        )
+        self.ensure_job_mappings(definition)
+        return definition
 
-        document = self._context.document()
-        if document is None:
-            return None
-        candidates = [
-            candidate
-            for key in source_keys
-            if (candidate := self.candidate_by_key(key)) is not None
-        ]
-        if not candidates:
-            return None
-        definition = self.active_definition()
-        if definition is not None:
-            for candidate in candidates:
-                if candidate.structure.id not in definition.input_structure_ids:
-                    definition.input_structure_ids.append(candidate.structure.id)
-                if candidate.site.id not in definition.input_site_ids:
-                    definition.input_site_ids.append(candidate.site.id)
-            config = definition.parameters.setdefault("configuration", {})
-            if isinstance(config, dict):
-                config["sources"] = serialize_quantum_sources(
-                    document,
-                    [
-                        *_stored_source_keys(config, definition),
-                        *(candidate.key for candidate in candidates),
-                    ],
-                )
-        else:
-            definition = self._context.project_service.register_quantum_phonon_definition(
-                document,
-                input_structure_ids=list(
-                    dict.fromkeys(candidate.structure.id for candidate in candidates)
-                ),
-                input_site_ids=list(dict.fromkeys(candidate.site.id for candidate in candidates)),
-                parameters={
-                    "sources": serialize_quantum_sources(
-                        document, [candidate.key for candidate in candidates]
-                    ),
-                    "phonon_job_ids_by_label": {},
-                    "job_seed_names_by_label": {},
-                },
-                output_directory=document.project_root / "files" / "quantum_corrections",
-                **({"hold_record": self._held_records.append} if hold_record else {}),
-            )
+    def new_definition_parameters(self) -> dict[str, object]:
+        return {"phonon_job_ids_by_label": {}, "job_seed_names_by_label": {}}
+
+    def ensure_job_mappings(self, definition: CalculationDefinition) -> None:
         definition.parameters.setdefault("phonon_job_ids_by_label", {})
         definition.parameters.setdefault("job_seed_names_by_label", {})
-        return definition
+
+    def stored_source_keys(
+        self, config: Mapping[str, object], definition: CalculationDefinition
+    ) -> list[str]:
+        """Return the source keys a definition's stored ``sources`` already select.
+
+        An entry names its ``key``; an entry saved before entries carried one is
+        keyed by its ``site_id``. A definition with no stored ``sources`` list falls
+        back to its input site ids.
+        """
+
+        stored = config.get("sources")
+        if not isinstance(stored, list):
+            return [str(site_id) for site_id in definition.input_site_ids]
+        return [
+            str(entry.get("key") or entry.get("site_id") or "")
+            for entry in stored
+            if isinstance(entry, dict) and (entry.get("key") or entry.get("site_id"))
+        ]
 
     def configure_request(self, keys: Sequence[str]) -> QuantumConfigureRequest | None:
         """Return what the Configure dialog opens with for the rows ``keys`` name.
@@ -708,43 +653,6 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             locked_reason=locked_reason,
         )
 
-    def apply_configuration(
-        self,
-        keys: Sequence[str],
-        result: SourceConfigureResult,
-        extras: Mapping[str, object],
-    ) -> None:
-        """Store an accepted Configure dialog on every row ``keys`` name.
-
-        ``extras`` are the dialog's workflow values; without ``num_farms``, the farm
-        count was left alone and each row keeps its own. A mixed parameter the user left
-        alone keeps each row's own stored value. A completed row the dialog leaves as it
-        was stores nothing; when no row changes, nothing is saved either.
-        """
-
-        unchanged = self.rows_unchanged_by(keys, result, extras)
-        if unchanged >= set(keys):
-            # Nothing to store, so nothing is written: the project stays byte for byte.
-            return
-        definition = self.ensure_definition(keys)
-        if definition is None:
-            return
-        for key in keys:
-            if key in unchanged:
-                continue
-            store_workflow_row_configuration(
-                definition, key, self._row_payload(definition, key, result, extras)
-            )
-        self.refresh_view()
-        self._context.persist_ui_state(
-            failure_message="Quantum Corrections configuration was updated, but autosave failed."
-        )
-
-    def dialog_parent(self) -> object:
-        """Return the window the Configure dialog and its question open over."""
-
-        return self._view.window()
-
     def run_configure_dialog(self, request: SourceConfigureRequest) -> SourceConfigureResult | None:
         """Run the Quantum Corrections Configure dialog, with its farm count, on ``request``."""
 
@@ -772,54 +680,8 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         own_farms = num_farms_from_extras(workflow_row_configuration(definition, key)[2])
         return {"num_farms": own_farms, **extras}
 
-    def row_inputs(
-        self, definition: CalculationDefinition | None, key: str
-    ) -> JobInputTexts | None:
-        """Render the ``.cell`` and ``.param`` row ``key``'s job would be written with now.
-
-        A pure preview of :meth:`materialize` for one row: nothing is stored or
-        written. ``None`` without an eligible source or when the row's settings
-        do not build.
-        """
-
-        config = self._phonon_job_config(definition, key)
-        if config is None:
-            return None
-        try:
-            (spec,) = expand_quantum_phonon_jobs(jobs=[config], name_prefix="quantum_phonon")
-        except (ValueError, StructureBridgeError):
-            return None
-        cell_text, param_text = render_job(spec)
-        return JobInputTexts(cell=cell_text, param=param_text)
-
-    def rename_source(self, key: str, label: str) -> bool:
-        """Rename a source's muon site from its editable label cell.
-
-        Returns whether the label changed. A blank or unchanged label restores
-        the cell; an unknown key does nothing. A new label also reaches the other
-        pages that list the site, and is saved.
-        """
-
-        if self._deps.shutting_down():
-            return False
-        candidate = self.candidate_by_key(key)
-        if candidate is None:
-            return False
-        normalized = str(label).strip()
-        if not normalized or normalized == candidate.site.label:
-            self.refresh_view()
-            return False
-        if (problem := job_name_length_problem("quantum", normalized)) is not None:
-            self._context.show_warning("Label too long", f"{problem} Choose a shorter site label.")
-            self.refresh_view()
-            return False
-        candidate.site.label = normalized
-        self.refresh_view()
-        self._deps.refresh_site_label_views()
-        self._context.persist_ui_state(
-            failure_message="Quantum Corrections site label was updated, but autosave failed."
-        )
-        return True
+    def expand_row_jobs(self, configs: list[object]) -> list[JobSpec]:
+        return expand_quantum_phonon_jobs(jobs=configs, name_prefix="quantum_phonon")
 
     def phonon_result(self, result_id: str) -> Result | None:
         """Return the completed quantum-phonon result ``result_id`` names, if any."""
@@ -987,9 +849,6 @@ class QuantumCorrectionsController(CompletedRowEditsController):
     # apply. There is no submission_groups override: the rows submit as one
     # group, and task farming is applied by the shared submit backend.
 
-    def normalize(self, value: object) -> str:
-        return str(value)
-
     def pre_submit_check(self, keys: list[object]) -> bool:
         """Validate the selection before anything is materialized.
 
@@ -1013,23 +872,7 @@ class QuantumCorrectionsController(CompletedRowEditsController):
           older version wrote with another method is always announced.
         """
 
-        if self.nothing_to_run(keys):
-            return False
-
-        document = self._context.document()
-        definition = self.active_definition()
-        if (
-            document is not None
-            and definition is not None
-            and not confirm_active_host(
-                self._context.project_service,
-                document,
-                structure_ids=definition.input_structure_ids,
-                site_ids=definition.input_site_ids,
-                handle_structure_mismatch=self._deps.handle_structure_host_mismatch,
-                handle_site_mismatch=self._deps.handle_site_host_mismatch,
-            )
-        ):
+        if not super().pre_submit_check(keys):
             return False
 
         active_legacy = self._rows_with_active_legacy_singlepoint(keys)
@@ -1109,65 +952,13 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         method = assignments.get("phonon_method")
         return method is not None and _legacy_method_value(method) == QUANTUM_PHONON_METHOD
 
-    def build_states(self) -> dict[str, RelaxationRunState]:
-        """Return each eligible row's state: its job's projected status, else ``ready``.
+    def completed_row_is_edited(
+        self, definition: CalculationDefinition | None, key: str, job: Job
+    ) -> bool:
+        """Return whether completed ``job``'s row ``key`` reads ``edited``; never a singlepoint's."""
 
-        A completed row whose parameters changed since its run
-        (:meth:`parameters_changed_since_run`) reads ``edited``.
-        """
-
-        states: dict[str, RelaxationRunState] = {}
-        definition = self.active_definition()
-        for candidate in self.candidates():
-            job = self.row_job(definition, candidate.key)
-            if job is None:
-                states[candidate.key] = RelaxationRunState(status="ready")
-                continue
-            edited = job.calc_type == QUANTUM_PHONON_CALC_TYPE and self.completed_row_is_edited(
-                definition, candidate.key, job
-            )
-            states[candidate.key] = RelaxationRunState(
-                status=EDITED_ROW_STATUS if edited else effective_row_status(job),
-                job_id=job.id,
-                job_label=job.label,
-                error_message=job.error_message,
-            )
-        return states
-
-    def jobs_for_keys(self, keys: list[object]) -> list[Job]:
-        """Return each row's job (see :meth:`row_job`) across every definition, once each."""
-
-        if self._context.document() is None:
-            return []
-        selected: list[Job] = []
-        seen: set[UUID] = set()
-        str_keys = [str(key) for key in keys]
-        for definition in self.definitions():
-            for key in str_keys:
-                job = self.row_job(definition, key)
-                if job is None or job.id in seen:
-                    continue
-                selected.append(job)
-                seen.add(job.id)
-        return selected
-
-    def describe_rows(
-        self, keys: list[object], *, also: Collection[UUID] = ()
-    ) -> tuple[CalculationDefinition | None, Path, list[tuple[str, JobSpec, Job | None]]] | None:
-        """Return the active definition (``None`` before the first), the output folder and each row.
-
-        Each row is ``(key, spec, phonon job)``; see
-        :meth:`~mufinder.app.workflow_controllers.completed_row_edits.CompletedRowEditsController.describe_source_rows`.
-        """
-
-        return self.describe_source_rows(
-            keys,
-            also=also,
-            job_for_row=self.phonon_job_for_key,
-            job_config=self._phonon_job_config,
-            expand=lambda configs: expand_quantum_phonon_jobs(
-                jobs=configs, name_prefix="quantum_phonon"
-            ),
+        return job.calc_type == QUANTUM_PHONON_CALC_TYPE and super().completed_row_is_edited(
+            definition, key, job
         )
 
     def _planned_seed(
@@ -1327,7 +1118,7 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         )
         return jobs
 
-    def _phonon_job_config(
+    def row_job_config(
         self, definition: CalculationDefinition | None, key: str
     ) -> QuantumPhononJobConfig | None:
         """Return the phonon job config row ``key`` builds from its settings, if it builds."""
@@ -1453,18 +1244,6 @@ class QuantumCorrectionsController(CompletedRowEditsController):
         mass_warning = muon_mass_warning(phonon)
         warnings = [] if mass_warning is None else [mass_warning]
         return ControllerResult(payload=payload, warnings=warnings)
-
-    def set_show_every_site(self, enabled: bool) -> None:
-        """List every eligible relaxed site (``True``) or only the pinned ones."""
-
-        document = self._context.document()
-        if document is None:
-            return
-        set_show_every_relaxed_site(document, QUANTUM_CORRECTIONS_SCOPE, enabled)
-        self.refresh_view()
-        self._context.persist_ui_state(
-            failure_message="The Quantum Corrections site list was updated, but autosave failed."
-        )
 
     # --- view contract ---
 
@@ -1593,24 +1372,6 @@ class QuantumCorrectionsController(CompletedRowEditsController):
             )
             rows.append(((job is None, natural_sort_key(label), str(result.id)), row))
         return [row for _order, row in sorted(rows, key=lambda pair: pair[0])]
-
-
-def _stored_source_keys(config: dict, definition: CalculationDefinition) -> list[str]:
-    """Return the source keys a definition's stored ``sources`` already select.
-
-    An entry names its ``key``; an entry saved before entries carried one is
-    keyed by its ``site_id``. A definition with no stored ``sources`` list falls
-    back to its input site ids.
-    """
-
-    stored = config.get("sources")
-    if not isinstance(stored, list):
-        return [str(site_id) for site_id in definition.input_site_ids]
-    return [
-        str(entry.get("key") or entry.get("site_id") or "")
-        for entry in stored
-        if isinstance(entry, dict) and (entry.get("key") or entry.get("site_id"))
-    ]
 
 
 def _definition_mapping(definition: CalculationDefinition, name: str) -> dict[str, object]:

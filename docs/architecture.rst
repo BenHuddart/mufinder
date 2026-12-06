@@ -784,16 +784,35 @@ defined by two of these modules, and a pinned count may only fall.
        new key (``rename_row``). Pristine Relaxation, Muon Relaxations and UEP
        use it.
    * - ``mufinder.app.workflow_controllers.completed_row_edits``
-     - Running a completed source row again with other parameters
-       (``CompletedRowEditsController``): Configure on a completed row whose
-       job's inputs are there, the one question before a change replaces a
-       result, the ``edited`` status derived from the row's stored parameters
-       against its job's ``.cell`` and ``.param``, the completed jobs an
-       ``edited`` row starts again, the ``Nothing to run`` notice and how a
-       row names its site (``site_title``). Quantum Corrections and Hyperfine
-       Coupling use it; a workflow names its row's job, its pinned-site scope,
-       the inputs a row writes now, the keywords it fixes, its dialog and the
-       words its messages use.
+     - Running a completed row again with other parameters
+       (``CompletedRowEditsController``): the Configure route
+       (``configure_sources``), Configure on a completed row whose job's
+       inputs are there, the one question before a change replaces a result,
+       the ``edited`` status derived from the row's stored parameters against
+       its job's ``.cell`` and ``.param``, the completed jobs an ``edited`` row
+       starts again and the ``Nothing to run`` notice; also the row a job is
+       bound to through the workflow's job mappings
+       (``definition_and_key_for_job``). It knows nothing of what a row stands
+       for: a workflow says which keys name rows and how a message names one,
+       its row's job, the inputs a row writes now, the keywords it fixes, its
+       dialog and the words its messages use. Quantum Corrections and
+       Hyperfine Coupling use it through ``RelaxedSiteSourceController``;
+       Energy Barriers uses it for its paths.
+   * - ``mufinder.app.workflow_controllers.relaxed_site_sources``
+     - Rows that are relaxed muon sites (``RelaxedSiteSourceController``,
+       subclassing ``CompletedRowEditsController``): listing the eligible
+       sources in the page's pinned-site scope with the sources it already
+       tracks (``listed_candidates_and_scope``) and switching that scope
+       (``set_show_every_site``); storing the sources on the workflow's
+       definition (``ensure_definition``, which writes an existing
+       definition's ``sources`` in ``store_sources``); naming a row's site
+       (``site_title``, ``site_names``) and renaming it (``rename_source``);
+       the row states, the jobs of a set of rows, what a row would write and
+       the active-host check before a submission. Quantum Corrections and
+       Hyperfine Coupling use it; a workflow names its pinned-site scope, its
+       page title, its row's job, how a row's job config is built and
+       expanded, and how its definition is registered and which stored
+       sources it reads back.
    * - ``mufinder.app.workflow_controllers.sweep_convergence``
      - The cycle the two convergence sweeps share
        (``SweepConvergenceController``), including storing a configured
@@ -2215,7 +2234,8 @@ and Energy Barriers):
   ``plan_new_job``, avoiding ``reserved_names``). Quantum Corrections,
   Hyperfine Coupling and Energy Barriers plan on their active definition, or on
   none before their first submission, under ``files/`` ``output_folder``
-  (``planned_output_root``); the first two share ``describe_source_rows``. A
+  (``planned_output_root``); the first two share
+  ``RelaxedSiteSourceController.describe_rows``. A
   convergence sweep plans on its cell as ``repair_supercell_asset_if_needed``
   would leave it (``repaired_supercell_structure``), and repairs the cell's
   asset itself only once accepted (``rows_written``).
@@ -2683,19 +2703,20 @@ Controller summary
        Its source rows come from :mod:`mufinder.services.source_candidates`.
        A failed row runs again from its row; ``directory_companions`` names
        a row's legacy singlepoint so starting the phonon job again may clean
-       the directory they share. It also owns the Configure dialog
-       (``configure_sources``, with its lock explanation from
-       ``configure_request``), the site rename and the analysis window
+       the directory they share. It also owns the Configure dialog's seed,
+       with its lock explanation (``configure_request``), and the analysis window
        (``open_analysis``, ``close_analysis_dialogs``). ``refresh_view`` builds one row per site from
        ``services.zpe_ranking``, whose stale-ZPE rule reads the run ``materialize``
        records in ``phonon_source_run_ids_by_label`` (a job
        without a record is settled by its timestamps where they prove it). A completed result
        that no listed site's job stands behind gets a read-only row with an empty
-       key, outside the ranking. It subclasses ``CompletedRowEditsController``
-       (``mufinder.app.workflow_controllers.completed_row_edits``), which runs a
-       completed row again with other parameters; it names the row's phonon
-       job, the ``TASK`` and ``PHONON_METHOD`` it fixes, its farm count and the
-       phonon result the question and notice speak of.
+       key, outside the ranking. It subclasses ``RelaxedSiteSourceController``
+       (``mufinder.app.workflow_controllers.relaxed_site_sources``), which
+       lists, stores and names its source rows and, through
+       ``CompletedRowEditsController``, runs a completed row again with other
+       parameters; it names the row's phonon job, the ``TASK`` and
+       ``PHONON_METHOD`` it fixes, its farm count and the phonon result the
+       question and notice speak of.
    * - ``HyperfineCouplingController``
      - One magres job per relaxed-site source, bound through
        ``job_ids_by_label`` and written to ``<output>/<job label>``; row
@@ -2707,9 +2728,10 @@ Controller summary
        sign-corrected tensor, contact field and pseudo spin density, and the
        contact-shell inputs from the source relaxation's Mulliken spins
        (:mod:`mufinder.services.hyperfine_results`, which also owns the
-       hand-off to the Magnetic Fields forms). It also owns the site rename
-       (``rename_source``) and subclasses ``CompletedRowEditsController``, which also owns its Configure dialog
-       (``configure_sources``); it names the row's magres job, the parameters
+       hand-off to the Magnetic Fields forms). It subclasses
+       ``RelaxedSiteSourceController``, which owns the site rename
+       (``rename_source``) and, through ``CompletedRowEditsController``, its
+       Configure dialog (``configure_sources``); it names the row's magres job, the parameters
        the workflow sets itself and the hyperfine result the question and
        notice speak of. A coupling the hand-off already wrote into a Magnetic
        Fields form is left as it is when the row runs again.
@@ -2732,7 +2754,10 @@ Controller summary
        (``remove_rows``, called by its ``drop_removed_rows`` hook once
        ``remove_keys`` has dealt with the paths' jobs and files), opens the NEB dialog (``configure_paths``) and fills
        the inspector for the selected path (``show_path``, ``path_preview``). A
-       finished band without an eligible path keeps a row of its own.
+       finished band without an eligible path keeps a row of its own. It
+       subclasses ``CompletedRowEditsController``, whose ``configure_sources``
+       route ``configure_paths`` takes; a completed path's dialog opens
+       read-only and its row never reads ``edited``.
 
 Source table controllers
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2748,9 +2773,8 @@ hooks above:
 - ``configure_request(keys)`` returns the Configure dialog's seed, a
   ``SourceConfigureRequest`` (each row's effective parameters, the dialog's
   title and intro text, whether it opens read-only, the agreed farm count and
-  the species options); the controller (``run_configure_dialog`` in Quantum
-  Corrections and Hyperfine Coupling, ``configure_paths`` in Energy Barriers)
-  hands ``run_source_configure_dialog`` a builder for the workflow's dialog and
+  the species options); the controller's ``run_configure_dialog``, which
+  ``CompletedRowEditsController.configure_sources`` calls, hands ``run_source_configure_dialog`` a builder for the workflow's dialog and
   a reader for its own controls (the farm count). The runner passes the shared
   values, advanced names and mixed names to the dialog's constructor, so the
   rows are built once per open, records the values the dialog opened with
