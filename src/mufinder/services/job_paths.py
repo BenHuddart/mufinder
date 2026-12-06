@@ -12,12 +12,13 @@ Layering: this lives in ``mufinder.services`` and imports ``domain`` and
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 import errno
 import os
 from pathlib import Path
 import posixpath
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from mufinder.domain.charge_states import (
     MUON_RELAXATION_CALC_TYPES,
@@ -416,6 +417,52 @@ def job_seed_name(job: Job, output_directory: Callable[[Job], Path | None]) -> s
     if output_dir is not None:
         return output_dir.name
     return job.label
+
+
+def _job_recency_key(job: Job) -> tuple[float, float]:
+    """Return ``(latest_event_timestamp, created_timestamp)`` for folder-ownership ordering."""
+
+    timestamps = [
+        stamp.timestamp()
+        for stamp in (job.created_at, job.submitted_at, job.started_at, job.completed_at)
+        if stamp is not None
+    ]
+    latest = max(timestamps, default=0.0)
+    created = job.created_at.timestamp() if job.created_at is not None else 0.0
+    return latest, created
+
+
+def normalized_dir_key(path: Path) -> str:
+    """Return ``path`` as a folder-ownership key: absolute and case-normalized."""
+
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def folder_seed_owners(
+    jobs: Iterable[Job],
+    output_directory: Callable[[Job], Path | None],
+    seed_name: Callable[[Job], str],
+) -> dict[tuple[str, str], UUID | None]:
+    """Map ``(normalized_dir, seed)`` to its uniquely newest job id, or ``None`` on a tie.
+
+    The newest job to use a folder and seed wrote the ``.cell`` and ``.param``
+    there, so those inputs are that job's; with two equally new jobs they are
+    no one's.
+    """
+
+    best: dict[tuple[str, str], tuple[tuple[float, float], UUID | None]] = {}
+    for candidate in jobs:
+        candidate_dir = output_directory(candidate)
+        if candidate_dir is None:
+            continue
+        key = (normalized_dir_key(candidate_dir), seed_name(candidate))
+        recency = _job_recency_key(candidate)
+        previous = best.get(key)
+        if previous is None or recency > previous[0]:
+            best[key] = (recency, candidate.id)
+        elif recency == previous[0]:
+            best[key] = (recency, None)
+    return {key: owner for key, (_recency, owner) in best.items()}
 
 
 def job_output_files(project_root: Path, output_dir: Path | None, seed_name: str) -> list[str]:

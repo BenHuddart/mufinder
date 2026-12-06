@@ -50,6 +50,7 @@ from mufinder.domain.models import (
 )
 from mufinder.domain.text import plural
 from mufinder.services.job_artifacts import ParsedJobArtifacts
+from mufinder.services.job_paths import folder_seed_owners, normalized_dir_key
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_service import CONTINUABLE_JOB_STATUSES
 from mufinder.services.stopping_sites import reconcile_after_relaxation_change
@@ -150,23 +151,6 @@ def _is_cell_keyword(name: str) -> bool:
     """Return whether ``name`` belongs to CASTEP ``.cell`` rather than ``.param``."""
 
     return get_keyword_spec("cell", name) is not None and get_keyword_spec("param", name) is None
-
-
-def _job_recency_key(job: Job) -> tuple[float, float]:
-    """Return ``(latest_event_timestamp, created_timestamp)`` for folder-ownership ordering."""
-
-    timestamps = [
-        stamp.timestamp()
-        for stamp in (job.created_at, job.submitted_at, job.started_at, job.completed_at)
-        if stamp is not None
-    ]
-    latest = max(timestamps, default=0.0)
-    created = job.created_at.timestamp() if job.created_at is not None else 0.0
-    return latest, created
-
-
-def _normalized_dir_key(path: Path) -> str:
-    return os.path.normcase(os.path.abspath(str(path)))
 
 
 def _noop() -> None:
@@ -345,19 +329,11 @@ class RelaxationController(LabelledRowController):
     ) -> dict[tuple[str, str], UUID | None]:
         """Map ``(normalized_dir, seed)`` to its uniquely newest job id, or ``None`` on a tie."""
 
-        best: dict[tuple[str, str], tuple[tuple[float, float], UUID | None]] = {}
-        for candidate in document.jobs.values():
-            candidate_dir = self._context.job_output_directory(candidate)
-            if candidate_dir is None:
-                continue
-            key = (_normalized_dir_key(candidate_dir), self._context.job_seed_name(candidate))
-            recency = _job_recency_key(candidate)
-            previous = best.get(key)
-            if previous is None or recency > previous[0]:
-                best[key] = (recency, candidate.id)
-            elif recency == previous[0]:
-                best[key] = (recency, None)
-        return {key: owner for key, (_recency, owner) in best.items()}
+        return folder_seed_owners(
+            document.jobs.values(),
+            self._context.job_output_directory,
+            self._context.job_seed_name,
+        )
 
     def _disk_inputs_belong_to_job(
         self,
@@ -375,7 +351,7 @@ class RelaxationController(LabelledRowController):
             if folder_seed_owners is not None
             else self._build_folder_seed_owners(document)
         )
-        return owners.get((_normalized_dir_key(output_dir), seed)) == job.id
+        return owners.get((normalized_dir_key(output_dir), seed)) == job.id
 
     def _read_cached_param_inputs(
         self, param_path: Path

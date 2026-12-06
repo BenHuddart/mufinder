@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import sys
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer, MUON_VIEWER_RADIUS_ANG
@@ -79,11 +79,26 @@ class _ViewArea(QWidget):
 
 
 class CellSurveyWidget(QFrame):
-    """The cell survey card: a caption, the 3D view and the layer's title and note."""
+    """The cell survey card: a caption, the 3D view and the layer's title and note.
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    ``caption`` is the line over the view and ``viewer_name`` the view's
+    accessible name; the Site catalogue shows its sites in one as well. A
+    layer with no title shows no title line.
+    """
+
+    #: The 3D viewer was created and shown; its controls now join the Tab chain.
+    viewer_created = Signal()
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        caption: str = "Survey of the cell",
+        viewer_name: str = "Cell Survey",
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("overviewCard")
+        self._viewer_name = viewer_name
         self._host: Structure | None = None
         self._layer: SurveyLayer | None = None
         self._highlighted: int | None = None
@@ -99,9 +114,9 @@ class CellSurveyWidget(QFrame):
         layout.setContentsMargins(card_margins())
         layout.setSpacing(form_spacing())
 
-        caption = QLabel("Survey of the cell", self)
-        style_hint_text(caption)
-        layout.addWidget(caption)
+        caption_label = QLabel(caption, self)
+        style_hint_text(caption_label)
+        layout.addWidget(caption_label)
 
         self.view_area = _ViewArea(self)
         self.view_area.setObjectName("cellSurveyViewArea")
@@ -190,7 +205,7 @@ class CellSurveyWidget(QFrame):
         except Exception:  # noqa: BLE001 - any backend failure means no 3D view.
             self._viewer_unavailable(None)
             return None
-        viewer.setAccessibleName("Cell Survey")
+        viewer.setAccessibleName(self._viewer_name)
         viewer.set_compact_chrome(True)
         # An inset of the page colour, which the viewer's controls and 3D area paint.
         frame = QFrame()
@@ -215,7 +230,20 @@ class CellSurveyWidget(QFrame):
             self._viewer_unavailable(viewer)
             return None
         self._sync()
+        self.viewer_created.emit()
         return viewer
+
+    def shutdown(self) -> None:
+        """Release the 3D viewer, if one was created, and create none afterwards.
+
+        A dialog that holds a survey calls this when it finishes, before its
+        widgets are destroyed.
+        """
+
+        self._viewer_failed = True
+        viewer, self._viewer = self._viewer, None
+        if viewer is not None:
+            viewer.shutdown()
 
     # --- internals ------------------------------------------------------------------
 
@@ -237,7 +265,7 @@ class CellSurveyWidget(QFrame):
 
     def _viewer_unavailable(self, viewer: AtomicStructureViewer | None) -> None:
         _LOGGER.warning(
-            "The project home's 3D view could not be created",
+            "The cell survey's 3D view could not be created",
             exc_info=sys.exc_info()[0] is not None,
         )
         self._viewer_failed = True
@@ -262,7 +290,7 @@ class CellSurveyWidget(QFrame):
     def _sync(self) -> None:
         layer = self._layer
         self.layer_label.setText(layer.title if layer is not None else "")
-        self.layer_label.setVisible(layer is not None)
+        self.layer_label.setVisible(layer is not None and bool(layer.title))
         if layer is not None:
             self.note_label.setText(layer.note)
         else:

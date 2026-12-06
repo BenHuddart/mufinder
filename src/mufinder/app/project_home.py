@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.cell_survey_widget import CellSurveyWidget
+from mufinder.app.muon_sites_dialog import GO_TO_MUON_SITES_TEXT, MUON_SITES_ROUTE
 from mufinder.app.theme import (
     SPACING,
     card_margins,
@@ -55,8 +56,6 @@ if TYPE_CHECKING:
 #: How many Journal entries ``Recent activity`` lists.
 RECENT_ACTIVITY_ENTRIES = 5
 
-#: The page that holds the pinned sites, which a site row opens.
-MUON_SITES_ROUTE = "muon_sites"
 JOURNAL_ROUTE = "provenance_log"
 
 SITE_HEADERS = ("Site", "Charge state", "Wyckoff", "dE (eV)")
@@ -99,6 +98,8 @@ class ProjectHomeWidget(QWidget):
     """
 
     route_requested = Signal(str)
+    #: Asks for the Site catalogue at a site: the id of its record.
+    site_catalogue_requested = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -112,6 +113,7 @@ class ProjectHomeWidget(QWidget):
         # A summary the caller already built for the document, used once.
         self._given_summary: ProjectSummary | None = None
         self._site_keys: list[tuple[str, int]] = []
+        self._site_ids: list[object] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -207,20 +209,28 @@ class ProjectHomeWidget(QWidget):
         self.sites_table.setParent(card)
         self.sites_table.setToolTip(
             "Select a site to find it in the survey; double-click it or press Return to "
-            "open the Muon Sites summary."
+            "open it in the Site catalogue."
         )
         self.sites_table.itemSelectionChanged.connect(self._highlight_selected_site)
-        self.sites_table.doubleClicked.connect(lambda _index: self._open_sites())
+        self.sites_table.doubleClicked.connect(lambda _index: self._open_site())
         for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             shortcut = QShortcut(QKeySequence(key), self.sites_table)
             shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-            shortcut.activated.connect(self._open_sites)
+            shortcut.activated.connect(self._open_site)
         layout.addWidget(self.sites_table)
         self.sites_progress = make_empty_state_label(
             alignment=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, parent=card
         )
         self.sites_progress.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.sites_progress)
+        # Rows open the Site catalogue; this link opens the Muon Sites page.
+        self.go_to_muon_sites_button = QPushButton(GO_TO_MUON_SITES_TEXT, card)
+        self.go_to_muon_sites_button.setAccessibleName("Go to Muon Sites")
+        self.go_to_muon_sites_button.setToolTip("Open the Muon Sites summary.")
+        self.go_to_muon_sites_button.clicked.connect(
+            lambda: self.route_requested.emit(MUON_SITES_ROUTE)
+        )
+        layout.addWidget(self.go_to_muon_sites_button, 0, Qt.AlignmentFlag.AlignLeft)
         return card
 
     def _build_activity(self, parent: QWidget) -> QFrame:
@@ -325,6 +335,7 @@ class ProjectHomeWidget(QWidget):
         row = self._selected_row() if keep_selection else None
         kept = self._site_keys[row] if row is not None and row < len(self._site_keys) else None
         self._site_keys = [(site.charge_state, site.cluster_index) for site in sites]
+        self._site_ids = [site.site_id for site in sites]
         selected = self._site_keys.index(kept) if kept in self._site_keys else None
         self.sites_table.blockSignals(True)
         fill_workflow_table(self.sites_table, [_site_row(site) for site in sites])
@@ -371,6 +382,7 @@ class ProjectHomeWidget(QWidget):
         if self._stage_key is not None:
             self.route_requested.emit(self._stage_key)
 
-    def _open_sites(self) -> None:
-        if self.sites_table.rowCount():
-            self.route_requested.emit(MUON_SITES_ROUTE)
+    def _open_site(self) -> None:
+        row = self._selected_row()
+        if row is not None and row < len(self._site_ids):
+            self.site_catalogue_requested.emit(self._site_ids[row])

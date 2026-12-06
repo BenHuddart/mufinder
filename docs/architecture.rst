@@ -327,7 +327,8 @@ defined by two of these modules, and a pinned count may only fall.
        ``set_workflow_table_item``, ``fill_workflow_table`` for a table of
        display text, ``reapply_status_column_colors`` for refreshing status-cell
        foregrounds on theme changes, ``set_header_tooltips``, ``table_natural_width`` for the
-       width that shows every column, ``fill_with_last_column`` for a last
+       width that shows every column (``shortened`` counts a stretched, eliding column at a
+       given width), ``fill_with_last_column`` for a last
        column that takes the viewport's spare width without dropping below its
        contents (``table_natural_width`` still counts it at its contents),
        ``distribute_spare_column_width`` for expanding designated flex columns
@@ -422,7 +423,8 @@ defined by two of these modules, and a pinned count may only fall.
      - The page shown when no workflow page is (``HomePage``): the welcome
        page's cards and its five newest recent projects with no project open,
        the project home (``ProjectHomeWidget``) with one. It asks the main
-       window for a new, existing or recent project and for a stage's page.
+       window for a new, existing or recent project, for a stage's page and
+       for the Site catalogue at a site.
    * - ``mufinder.app.project_navigator``
      - The navigator panel (``ProjectNavigator``): the project's name,
        elided, over a flat list view with one delegate. ``navigator_rows``
@@ -445,7 +447,30 @@ defined by two of these modules, and a pinned count may only fall.
        ``mufinder.app.page_registry``, shows the
        page and sets the current row with ``set_current_route``, which emits
        nothing. Workspace rows have a context menu that asks for their
-       deletion.
+       deletion. ``Site catalogue…``, fixed below the list and enabled with a
+       project open, emits ``site_catalogue_requested``.
+   * - ``mufinder.app.muon_sites_dialog``
+     - The Site catalogue (``MuonSitesDialog``, a ``StructureViewerDialog``)
+       and its opener (``SiteCatalogueController``). The dialog lays out what
+       ``mufinder.services.stopping_sites`` returns: the rows
+       (``site_browser_rows``), the filter and its stored state, the choices,
+       sort keys, count text, use links and the survey layer it hands its
+       ``CellSurveyWidget``; renames and notes go through
+       ``rename_stopping_site`` and ``set_site_notes``. It is modal and records
+       what it changed (``changed``) and the page a ``Used in`` link asked for
+       (``requested_route``). The controller owns ``View > Site catalogue…``
+       (Ctrl+L), opens the dialog from it, the navigator's button and the
+       project home's ``Muon sites found`` table through ``run_guarded_action``,
+       persists the project's ``ui_state`` when the dialog changed something,
+       and then shows the requested page and selects the row
+       (``select_rows_for_keys``), or says on the status bar that the row is
+       gone. While open, the dialog compares ``stopping_sites_state`` once a
+       second and reloads its rows when a record changed, keeping the filters
+       and selection; it stores the filters only when the user changed them,
+       so a visit that changes nothing saves nothing. The survey's viewer is
+       built after the dialog's first paint
+       (``CellSurveyWidget.viewer_created``) and the dialog then resets its Tab
+       order.
    * - ``mufinder.app.host_switch``
      - The question asked before the active host changes
        (``confirm_host_switch``, through ``confirm_choice``), only when
@@ -1011,6 +1036,11 @@ defined by two of these modules, and a pinned count may only fall.
        job folders), ``job_directory_foreign`` (a muon relaxation's folder not in
        its workflow and charge folder) and ``job_directory_on_disk``, and
        ``free_job_seed``, the name a job takes when the one it would have had is in use.
+       ``folder_seed_owners`` maps each folder and seed (``normalized_dir_key``)
+       to the newest job that wrote its inputs, so a reader of a job's
+       ``.cell`` and ``.param`` (the relaxation controllers' recorded
+       parameters, the Site catalogue's ``Relaxed with``) knows whether they
+       are still that job's.
    * - ``mufinder.services.job_file_cleanup``
      - Cleaning up jobs' files and records when rows are removed, and a job's
        output when it starts again
@@ -1269,9 +1299,27 @@ defined by two of these modules, and a pinned count may only fall.
        ``magnetic_field_results.magnetic_field_owner_forms``.
        The module also reads the records (``stopping_sites``,
        ``stopping_site_by_key``, ``pinned_stopping_sites``,
-       ``pinned_sites_state``), renames them and stores notes
+       ``pinned_sites_state``, ``stopping_sites_state``), renames them and stores notes
        (``rename_stopping_site``, ``set_site_notes``) and finds the downstream
-       rows that use one (``site_usage``).
+       rows that use one (``site_usage``; each ``SiteUse`` names the page route
+       and row key a link opens). For the Site catalogue it builds the browsing
+       rows (``site_browser_rows``, ``SiteBrowserRow``, with grouped facts),
+       reads the representative relaxation's settings lazily
+       (``site_relaxed_with_text``), filters, sorts and counts the rows
+       (``SiteCatalogueFilter``, ``site_catalogue_choices``,
+       ``site_catalogue_sort_key``, ``site_catalogue_count_text``), names the
+       links (``site_use_link_text``), builds the survey layer
+       (``site_catalogue_survey_layer``) and keeps the filter in
+       ``ui_state["muon_sites_dialog"]`` (``site_catalogue_filter``,
+       ``store_site_catalogue_filter``), dropping a stored value that names
+       nothing listed.
+   * - ``mufinder.services.energy_barrier_names``
+     - How the Energy Barriers page names its generated paths
+       (``energy_barrier_hop_names``): the endpoints' site names joined by an
+       arrow, the charge state where the page lists more than one, and the hop
+       direction where it tells same-named paths apart. The Energy Barriers
+       controller titles its rows with it and the Site catalogue names its links
+       to those rows with it (``site_browser_rows``).
    * - ``mufinder.services.analysis_workspaces``
      - The relaxation analysis workspaces stored as durable
        ``RelaxationAnalysisWorkspace`` entities in

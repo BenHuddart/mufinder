@@ -473,6 +473,30 @@ def test_the_header_shows_the_name_alone_with_the_full_name_as_tooltip(
     assert navigator.title() == name
 
 
+def test_the_site_catalogue_button_sits_below_the_list_and_follows_it_in_the_tab_order(
+    navigator: ProjectNavigator,
+) -> None:
+    button = navigator.site_catalogue_button
+    asked: list[bool] = []
+    navigator.site_catalogue_requested.connect(lambda: asked.append(True))
+    _shown(navigator)
+
+    assert button.text() == "Site catalogue…"
+    assert button.accessibleName() == "Site catalogue"
+    assert button.isEnabled()
+    assert button.geometry().top() >= navigator.view.mapTo(navigator, QPoint(0, 0)).y() + (
+        navigator.view.height()
+    )
+    navigator.focus_list()
+    QTest.keyClick(navigator.view, Qt.Key.Key_Tab)
+    assert QApplication.focusWidget() is button
+    QTest.keyClick(button, Qt.Key.Key_Space)
+    assert asked == [True]
+
+    navigator.refresh(None, None)
+    assert not button.isEnabled()
+
+
 def _painted_texts(navigator: ProjectNavigator, route: str, monkeypatch) -> list[str]:
     """The texts the delegate draws for ``route``'s row, in the order drawn."""
 

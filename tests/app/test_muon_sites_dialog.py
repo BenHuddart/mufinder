@@ -1,0 +1,804 @@
+"""Behaviour tests for the ``Site catalogue`` (:mod:`mufinder.app.muon_sites_dialog`)."""
+
+from __future__ import annotations
+
+import itertools
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import UUID
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QInputDialog,
+    QLayout,
+    QMenu,
+    QPushButton,
+    QWidget,
+)
+
+from mufinder.app.muon_sites_dialog import (
+    EMPTY_TEXT,
+    NO_SITE_SHOWN_TEXT,
+    MuonSitesDialog,
+    SiteCatalogueController,
+)
+from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.models import CalculationDefinition
+from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
+from mufinder.services.stopping_sites import (
+    NOT_GROUPED_ANALYSIS,
+    SITE_CATALOGUE_STATE_KEY,
+    STALE_REPRESENTATIVE_REASON,
+    reconcile_after_relaxation_change,
+    rename_stopping_site,
+    stopping_sites,
+)
+from tests.support.muon_sites import host_project, relaxation_job_id, two_site_project
+from tests.support.qt import open_and_take_focus, pump_until
+
+
+@pytest.fixture
+def project(tmp_path: Path):
+    _service, doc, host = host_project(tmp_path, "Catalogue")
+    low_a, low_b, high, workspace = two_site_project(doc, host)
+    return SimpleNamespace(
+        doc=doc, host=host, low_a=low_a, low_b=low_b, high=high, workspace=workspace
+    )
+
+
+def _pin(project) -> None:
+    store_muon_sites_summary_snapshot(
+        project.doc,
+        POSITIVE_MUON_CHARGE_STATE,
+        {
+            "workspace_id": project.workspace["id"],
+            "host_structure_id": project.workspace["host_structure_id"],
+        },
+    )
+
+
+def _dialog(doc, **kwargs) -> MuonSitesDialog:
+    dialog = MuonSitesDialog(doc, **kwargs)
+    dialog.show()
+    QApplication.processEvents()
+    return dialog
+
+
+def _names(dialog: MuonSitesDialog) -> list[str]:
+    return [dialog.table.item(row, 0).text() for row in range(dialog.table.rowCount())]
+
+
+def _record(doc, name: str):
+    return next(record for record in stopping_sites(doc) if record.name == name)
+
+
+def test_rows_list_every_site_in_order_with_its_columns(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+
+    assert dialog.windowTitle() == "Site catalogue"
+    assert _names(dialog) == ["8c · site 1", "4b · site 2", "low_b"]
+    assert [dialog.table.item(1, column).text() for column in range(7)] == [
+        "4b · site 2",
+        "Positive muon",
+        "4b",
+        "500",
+        "1",
+        "Analysis",
+        "No",
+    ]
+    assert dialog.table.item(2, 2).text() == "—"
+    assert dialog.table.item(2, 5).text() == "Not grouped"
+    assert dialog.count_label.text() == "3 of 3 sites shown"
+    assert dialog.selected_row().name == "8c · site 1"
+    assert dialog.site_title.text() == "8c · site 1"
+    assert dialog.fact_card.facts()[0] == [
+        ("Origin", "Analysis, cluster 1"),
+        ("Grouped by", "Connected components"),
+    ]
+    assert dialog.fact_card.facts()[2] == [("Relaxed with", "—")]
+    dialog.reject()
+
+
+def test_pinned_only_is_on_by_default_with_pins_and_off_without(qapp, project) -> None:
+    unpinned = _dialog(project.doc)
+    assert not unpinned.pinned_only_box.isChecked()
+    assert not unpinned.pinned_only_box.isEnabled()
+    assert len(unpinned.shown_rows()) == 3
+    unpinned.reject()
+    # A visit that changed nothing stores nothing, and asks for no save.
+    assert SITE_CATALOGUE_STATE_KEY not in project.doc.ui_state
+    assert not unpinned.changed
+
+    _pin(project)
+    pinned = _dialog(project.doc)
+    assert pinned.pinned_only_box.isChecked() and pinned.pinned_only_box.isEnabled()
+    assert _names(pinned) == ["8c · site 1", "4b · site 2"]
+    assert [pinned.table.item(row, 6).text() for row in range(2)] == ["Yes", "Yes"]
+    assert pinned.count_label.text() == "2 of 3 sites shown"
+
+    pinned.pinned_only_box.setChecked(False)
+    assert len(pinned.shown_rows()) == 3
+    pinned.reject()
+
+
+def test_each_filter_narrows_the_table_and_clear_filters_shows_every_site(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+
+    dialog.search_edit.setText("4B")
+    assert _names(dialog) == ["4b · site 2"]
+    dialog.search_edit.setText("")
+
+    dialog.analysis_combo.setCurrentIndex(dialog.analysis_combo.findData(NOT_GROUPED_ANALYSIS))
+    assert _names(dialog) == ["low_b"]
+    assert dialog.count_label.text() == "1 of 3 sites shown"
+    assert dialog.clear_filters_button.isEnabled()
+
+    dialog.analysis_combo.setCurrentIndex(0)
+    charge = dialog.charge_combo
+    assert [charge.itemText(index) for index in range(charge.count())] == ["All", "Positive muon"]
+    charge.setCurrentIndex(1)
+    assert len(dialog.shown_rows()) == 3
+    # The charge filter hides nothing now, but it is set, so it can be cleared.
+    assert dialog.clear_filters_button.isEnabled()
+
+    dialog.search_edit.setText("nothing like it")
+    assert dialog.shown_rows() == []
+    assert dialog.fact_card.message() == NO_SITE_SHOWN_TEXT
+    assert not dialog.rename_button.isEnabled()
+
+    dialog.clear_filters_button.click()
+    assert dialog.search_edit.text() == ""
+    assert dialog.charge_combo.currentIndex() == 0
+    assert len(dialog.shown_rows()) == 3
+    assert not dialog.clear_filters_button.isEnabled()
+    dialog.reject()
+
+
+def test_a_column_header_sorts_the_rows_and_a_second_click_reverses_them(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+
+    dialog.table.horizontalHeader().sectionClicked.emit(0)
+    assert _names(dialog) == ["4b · site 2", "8c · site 1", "low_b"]
+    dialog.table.horizontalHeader().sectionClicked.emit(0)
+    assert _names(dialog) == ["low_b", "8c · site 1", "4b · site 2"]
+    assert dialog.table.horizontalHeader().isSortIndicatorShown()
+    dialog.reject()
+
+
+def test_rename_by_button_and_by_cell_edit_persists_on_the_record(
+    qapp, project, monkeypatch
+) -> None:
+    dialog = _dialog(project.doc)
+    first = _record(project.doc, "8c · site 1")
+    monkeypatch.setattr(
+        QInputDialog, "getText", staticmethod(lambda *args, **kwargs: ("Interstitial", True))
+    )
+
+    dialog.rename_button.click()
+
+    assert project.doc.stopping_sites[first.id].name == "Interstitial"
+    assert project.doc.stopping_sites[first.id].name_is_custom
+    assert dialog.selected_row().site_id == first.id
+    assert dialog.site_title.text() == "Interstitial"
+    assert dialog.changed
+
+    row = next(index for index, r in enumerate(dialog.shown_rows()) if r.site_id == first.id)
+    dialog.table.item(row, 0).setText("")
+    assert project.doc.stopping_sites[first.id].name == "8c · site 1"
+    assert not project.doc.stopping_sites[first.id].name_is_custom
+
+    second = _record(project.doc, "4b · site 2")
+    row = next(index for index, r in enumerate(dialog.shown_rows()) if r.site_id == second.id)
+    dialog.table.item(row, 0).setText("Octahedral")
+    assert project.doc.stopping_sites[second.id].name == "Octahedral"
+    dialog.reject()
+
+
+def test_notes_are_stored_on_the_selected_site(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+    first = dialog.selected_row()
+
+    dialog.notes_edit.setPlainText("Near the oxygen plane")
+
+    assert project.doc.stopping_sites[first.site_id].notes == "Near the oxygen plane"
+    assert dialog.changed
+    dialog.select_site(dialog.shown_rows()[1].site_id)
+    assert dialog.notes_edit.toPlainText() == ""
+    dialog.select_site(first.site_id)
+    assert dialog.notes_edit.toPlainText() == "Near the oxygen plane"
+    dialog.reject()
+
+
+def test_a_used_in_link_closes_the_dialog_and_asks_for_its_page_and_row(qapp, project) -> None:
+    first = _record(project.doc, "8c · site 1")
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine_definition",
+        parameters={"configuration": {"sources": [{"key": first.source_key, "label": "Row A"}]}},
+    )
+    project.doc.calculations[definition.id] = definition
+    dialog = _dialog(project.doc, site_id=first.id)
+
+    # The link names the row as the page's Site column does, not by the stored label.
+    assert [button.text() for button in dialog.link_buttons] == ["Hyperfine Coupling: low_a →"]
+    assert dialog.no_use_label.isHidden()
+    dialog.link_buttons[0].click()
+
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.requested_route == ("hyperfine_coupling", first.source_key, "low_a")
+
+
+def test_selecting_another_site_leaves_only_its_own_links(qapp, project) -> None:
+    # A modal dialog's event loop runs no deferred delete of a widget made before it
+    # started: the old links must leave the panel at once, not when the dialog closes.
+    first = _record(project.doc, "8c · site 1")
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine_definition",
+        parameters={"configuration": {"sources": [{"key": first.source_key, "label": "Row A"}]}},
+    )
+    project.doc.calculations[definition.id] = definition
+    dialog = MuonSitesDialog(project.doc, site_id=first.id)
+    panel = dialog.facts_area.widget()
+
+    def shown_links() -> list[QPushButton]:
+        return [
+            button
+            for button in panel.findChildren(QPushButton)
+            if button.objectName() == "overviewActionButton" and not button.isHidden()
+        ]
+
+    assert len(shown_links()) == 1
+    dialog.select_site(dialog.shown_rows()[1].site_id)
+    assert shown_links() == []
+    dialog.select_site(first.id)
+    assert shown_links() == dialog.link_buttons
+    assert len(shown_links()) == 1
+    dialog.reject()
+
+
+def _layout_holding(layout: QLayout, widget: QWidget) -> QLayout | None:
+    """The layout, at any depth under ``layout``, that holds ``widget`` directly."""
+    if layout.indexOf(widget) >= 0:
+        return layout
+    for index in range(layout.count()):
+        item = layout.itemAt(index)
+        inner = item.layout() or (item.widget().layout() if item.widget() else None)
+        found = _layout_holding(inner, widget) if inner is not None else None
+        if found is not None:
+            return found
+    return None
+
+
+def _shrunk(doc) -> MuonSitesDialog:
+    """The catalogue shown and then shrunk as far as Qt lets it go."""
+    dialog = MuonSitesDialog(doc)
+    dialog.show()
+    QApplication.processEvents()
+    dialog.resize(1, 1)
+    QApplication.processEvents()
+    return dialog
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
+)
+def test_the_catalogue_never_goes_below_its_layouts_minimum(
+    qapp, project, light_theme_at_text_scale
+) -> None:
+    dialog = _shrunk(project.doc)
+    needed = dialog.layout().totalMinimumSize()
+
+    assert dialog.minimumWidth() >= needed.width()
+    assert dialog.minimumHeight() >= needed.height()
+    assert dialog.width() >= needed.width()
+    assert dialog.height() >= needed.height()
+    if light_theme_at_text_scale == 1.0:
+        # At the designed text size the smallest catalogue fits a 1366×768 screen,
+        # with room for the window frame and a desktop panel.
+        assert dialog.minimumWidth() <= 1300
+        assert dialog.minimumHeight() <= 700
+    dialog.reject()
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
+)
+def test_at_its_smallest_the_filter_bar_keeps_every_control_whole(
+    qapp, project, light_theme_at_text_scale
+) -> None:
+    dialog = _shrunk(project.doc)
+    bar = _layout_holding(dialog.layout(), dialog.search_edit)
+    controls = [bar.itemAt(index).widget() for index in range(bar.count())]
+    controls = [control for control in controls if control is not None and control.isVisible()]
+
+    assert dialog.charge_combo in controls and dialog.analysis_combo in controls
+    for control in controls:
+        least = max(control.minimumWidth(), control.minimumSizeHint().width())
+        assert control.width() >= least, control.accessibleName() or control.objectName()
+    for before, after in itertools.pairwise(controls):
+        assert not before.geometry().intersects(after.geometry())
+    average = dialog.search_edit.fontMetrics().averageCharWidth()
+    assert dialog.search_edit.width() >= 16 * average
+    dialog.reject()
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
+)
+def test_at_its_smallest_the_3d_view_facts_and_table_keep_their_room(
+    qapp, project, light_theme_at_text_scale
+) -> None:
+    dialog = _shrunk(project.doc)
+    line = dialog.fontMetrics().height()
+    survey = dialog.survey
+    facts = dialog.facts_area
+
+    assert survey.width() >= max(survey.minimumWidth(), survey.minimumSizeHint().width())
+    assert survey.height() >= max(survey.minimumHeight(), survey.minimumSizeHint().height())
+    assert facts.width() >= facts.minimumWidth()
+    # A readable facts panel: the site's title and several facts, not a sliver.
+    assert facts.minimumHeight() >= 10 * line
+    assert facts.height() >= facts.minimumHeight()
+    assert facts.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert not survey.geometry().intersects(facts.geometry())
+    # Every column fits beside the shortened Site column, so the table does not scroll sideways.
+    assert dialog.table.horizontalScrollBar().maximum() == 0
+    dialog.reject()
+
+
+def test_a_long_site_name_wraps_and_long_entries_are_shortened(qapp, project) -> None:
+    long_name = " ".join(["A site with a name far longer than the panel is wide"] * 2)
+    rename_stopping_site(project.doc, _record(project.doc, "8c · site 1").id, long_name)
+    dialog = MuonSitesDialog(project.doc, site_id=_record(project.doc, long_name).id)
+    dialog.show()
+    qapp.processEvents()
+    panel = dialog.facts_area.viewport().width()
+
+    assert dialog.site_title.wordWrap()
+    assert dialog.facts_area.widget().width() <= panel
+    analysis = dialog.analysis_combo
+    assert analysis.sizeAdjustPolicy() == (
+        analysis.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+    )
+    assert analysis.toolTip() == analysis.currentText()
+    for index in range(1, analysis.count()):
+        assert analysis.itemData(index, Qt.ItemDataRole.ToolTipRole) == analysis.itemText(index)
+    dialog.reject()
+
+
+def test_a_long_site_name_without_spaces_does_not_widen_the_facts_panel(qapp, project) -> None:
+    long_name = "site" * 80
+    rename_stopping_site(project.doc, _record(project.doc, "8c · site 1").id, long_name)
+    dialog = _dialog(project.doc, site_id=_record(project.doc, long_name).id)
+    panel = dialog.facts_area.viewport().width()
+
+    assert dialog.facts_area.widget().width() <= panel
+    assert dialog.notes_edit.width() <= panel
+    dialog.reject()
+
+
+def test_a_long_analysis_name_is_shortened_in_the_table_and_whole_in_its_tooltip(
+    qapp, project
+) -> None:
+    title = "An analysis of the relaxed sites with a very long descriptive name"
+    project.doc.analysis_workspaces[UUID(project.workspace["id"])].name = title
+    dialog = MuonSitesDialog(project.doc)
+    dialog.show()
+    qapp.processEvents()
+    item = dialog.table.item(0, 5)
+
+    assert item.text() == title
+    assert title in item.toolTip()
+    assert dialog.table.horizontalHeader().sectionSize(5) < (
+        dialog.table.fontMetrics().horizontalAdvance(title)
+    )
+    assert dialog.table.horizontalScrollBar().maximum() == 0
+    analysis = dialog.analysis_combo
+    assert analysis.width() < analysis.fontMetrics().horizontalAdvance(title)
+    dialog.reject()
+
+
+def test_a_long_link_is_shortened_to_the_panel_and_whole_in_its_tooltip(qapp, project) -> None:
+    first = _record(project.doc, "8c · site 1")
+    long_label = "Row" + " with a long label" * 8
+    project.low_a.label = long_label
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine_definition",
+        parameters={"configuration": {"sources": [{"key": first.source_key, "label": long_label}]}},
+    )
+    project.doc.calculations[definition.id] = definition
+    dialog = MuonSitesDialog(project.doc, site_id=first.id)
+    dialog.show()
+    qapp.processEvents()
+    (button,) = dialog.link_buttons
+    full = button.accessibleName()
+
+    assert full.startswith("Hyperfine Coupling: ")
+    assert "…" in button.text()
+    assert button.toolTip() == full
+    assert button.width() <= dialog.facts_area.viewport().width()
+    dialog.reject()
+
+
+def test_used_in_shows_without_scrolling_at_the_default_size(qapp, project) -> None:
+    first = _record(project.doc, "8c · site 1")
+    for label in ("Row A", "Row B"):
+        definition = CalculationDefinition(
+            workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+            calc_type="hyperfine_definition",
+            parameters={"configuration": {"sources": [{"key": first.source_key, "label": label}]}},
+        )
+        project.doc.calculations[definition.id] = definition
+    dialog = MuonSitesDialog(project.doc, site_id=first.id)
+    dialog.show()
+    qapp.processEvents()
+    viewport = dialog.facts_area.viewport()
+
+    assert dialog.link_buttons
+    for button in dialog.link_buttons:
+        bottom = button.mapTo(viewport, button.rect().bottomLeft()).y()
+        assert bottom <= viewport.height()
+    dialog.reject()
+
+
+def test_a_site_no_workflow_uses_says_so(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+
+    assert dialog.link_buttons == []
+    assert not dialog.no_use_label.isHidden()
+    dialog.reject()
+
+
+def test_with_no_sites_the_empty_state_links_to_muon_sites(qapp, tmp_path) -> None:
+    _service, doc, _host = host_project(tmp_path, "Empty")
+    dialog = _dialog(doc)
+
+    assert dialog.empty_label.text() == EMPTY_TEXT
+    assert dialog.go_to_muon_sites_button.isVisible()
+    assert not dialog.rename_button.isVisible()
+    dialog.go_to_muon_sites_button.click()
+
+    assert dialog.requested_route == ("muon_sites", "", "")
+    assert SITE_CATALOGUE_STATE_KEY not in doc.ui_state
+
+
+def test_a_stale_site_is_greyed_with_its_reason_in_the_facts(qapp, project) -> None:
+    job = project.doc.jobs[relaxation_job_id(project.doc, project.low_a)]
+    job.status = JobStatus.DEFINED
+    reconcile_after_relaxation_change(project.doc, [job])
+    stale = _record(project.doc, "8c · site 1")
+    assert stale.stale_reason == STALE_REPRESENTATIVE_REASON
+
+    dialog = _dialog(project.doc, site_id=stale.id)
+
+    item = dialog.table.item(0, 0)
+    assert item.toolTip() == f"Stale: {STALE_REPRESENTATIVE_REASON}"
+    assert item.foreground().color() != dialog.table.item(1, 0).foreground().color()
+    assert dialog.stale_label.isVisible()
+    assert dialog.stale_label.text() == f"This site is stale. {STALE_REPRESENTATIVE_REASON}"
+    dialog.select_site(dialog.shown_rows()[1].site_id)
+    assert dialog.stale_label.isHidden()
+    dialog.reject()
+
+
+def test_the_open_catalogue_follows_a_relaxation_reset_while_it_is_open(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+    selected = dialog.selected_row()
+    dialog.search_edit.setText("site")
+    assert not dialog.refresh_if_changed()
+
+    job = project.doc.jobs[relaxation_job_id(project.doc, project.low_a)]
+    job.status = JobStatus.DEFINED
+    reconcile_after_relaxation_change(project.doc, [job])
+
+    assert dialog.refresh_if_changed()
+    assert dialog.search_edit.text() == "site"
+    assert dialog.selected_row().site_id == selected.site_id
+    assert dialog.stale_label.isVisible()
+    # Typing notes changes no row, so it reloads nothing.
+    dialog.notes_edit.setPlainText("Still here")
+    assert not dialog.refresh_if_changed()
+    dialog.reject()
+
+
+def test_only_a_shown_catalogue_looks_for_changed_sites(qapp, project) -> None:
+    dialog = MuonSitesDialog(project.doc)
+    assert not dialog._refresh_timer.isActive()
+
+    dialog.show()
+    assert dialog._refresh_timer.isActive()
+    dialog.reject()
+
+    assert not dialog._refresh_timer.isActive()
+
+
+def test_a_refresh_resets_an_analysis_filter_whose_sites_went(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+    dialog.analysis_combo.setCurrentIndex(dialog.analysis_combo.findData(project.workspace["id"]))
+    assert len(dialog.shown_rows()) == 2
+
+    project.doc.analysis_workspaces.clear()
+    project.doc.stopping_sites = {
+        key: record
+        for key, record in project.doc.stopping_sites.items()
+        if record.workspace_id is None
+    }
+
+    assert dialog.refresh_if_changed()
+    assert dialog.analysis_combo.currentIndex() == 0
+    assert dialog.current_filter().analysis == ""
+    assert _names(dialog) == ["low_b"]
+    dialog.reject()
+
+
+def test_a_refresh_leaves_the_notes_being_typed_alone(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+    dialog.notes_edit.setPlainText("Typed so far")
+    cursor = dialog.notes_edit.textCursor()
+    cursor.setPosition(5)
+    dialog.notes_edit.setTextCursor(cursor)
+
+    job = project.doc.jobs[relaxation_job_id(project.doc, project.high)]
+    job.status = JobStatus.DEFINED
+    reconcile_after_relaxation_change(project.doc, [job])
+
+    assert dialog.refresh_if_changed()
+    assert dialog.notes_edit.toPlainText() == "Typed so far"
+    assert dialog.notes_edit.textCursor().position() == 5
+    dialog.reject()
+
+
+def test_a_filter_set_before_the_sites_go_is_still_stored(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+    dialog.search_edit.setText("site")
+    project.doc.analysis_workspaces.clear()
+    project.doc.stopping_sites = {}
+
+    assert dialog.refresh_if_changed()
+    assert dialog.go_to_muon_sites_button.isVisible()
+    dialog.reject()
+
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["search"] == "site"
+
+
+def test_the_first_site_appears_in_an_open_empty_catalogue(qapp, tmp_path) -> None:
+    _service, doc, host = host_project(tmp_path, "Filling")
+    dialog = _dialog(doc)
+    assert dialog.go_to_muon_sites_button.isVisible()
+
+    two_site_project(doc, host)
+
+    assert dialog.refresh_if_changed()
+    assert not dialog.go_to_muon_sites_button.isVisible()
+    assert len(dialog.shown_rows()) == 3
+    dialog.reject()
+
+
+def test_an_ampersand_in_a_row_label_is_shown_not_taken_as_a_mnemonic(qapp, project) -> None:
+    first = _record(project.doc, "8c · site 1")
+    project.low_a.label = "A & B"
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine_definition",
+        parameters={"configuration": {"sources": [{"key": first.source_key, "label": "A & B"}]}},
+    )
+    project.doc.calculations[definition.id] = definition
+    dialog = _dialog(project.doc, site_id=first.id)
+
+    assert [button.text() for button in dialog.link_buttons] == ["Hyperfine Coupling: A && B →"]
+    dialog.reject()
+
+
+def test_the_filters_are_stored_when_the_dialog_closes_and_restored_next_time(
+    qapp, project
+) -> None:
+    dialog = _dialog(project.doc)
+    dialog.search_edit.setText("site")
+    dialog.analysis_combo.setCurrentIndex(dialog.analysis_combo.findData(project.workspace["id"]))
+    dialog.reject()
+
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY] == {
+        "search": "site",
+        "charge_state": "",
+        "analysis": project.workspace["id"],
+        "pinned_only": True,
+    }
+    again = _dialog(project.doc)
+    assert again.search_edit.text() == "site"
+    assert again.analysis_combo.currentData() == project.workspace["id"]
+    assert _names(again) == ["8c · site 1", "4b · site 2"]
+    again.reject()
+
+
+def test_opening_at_a_site_the_filters_hide_clears_the_filters(qapp, project) -> None:
+    project.doc.ui_state[SITE_CATALOGUE_STATE_KEY] = {"search": "8c", "pinned_only": True}
+    single = _record(project.doc, "low_b")
+
+    dialog = _dialog(project.doc, site_id=single.id)
+
+    assert dialog.search_edit.text() == ""
+    assert dialog.selected_row().site_id == single.id
+    dialog.reject()
+    # The cleared filters were for that visit only.
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["search"] == "8c"
+
+
+def test_clearing_the_filters_after_opening_at_a_hidden_site_is_stored(qapp, project) -> None:
+    project.doc.ui_state[SITE_CATALOGUE_STATE_KEY] = {"search": "8c", "pinned_only": True}
+    dialog = _dialog(project.doc, site_id=_record(project.doc, "low_b").id)
+
+    dialog.search_edit.setText("4b")
+    dialog.clear_filters_button.click()
+    dialog.reject()
+
+    assert dialog.changed
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["search"] == ""
+
+
+def test_enter_closes_and_escape_cancels(qapp, project) -> None:
+    dialog = MuonSitesDialog(project.doc)
+    open_and_take_focus(dialog)
+    assert dialog.close_button.isDefault()
+
+    QTest.keyClick(dialog.search_edit, Qt.Key.Key_Escape)
+
+    assert not dialog.isVisible()
+    assert dialog.result() == QDialog.DialogCode.Rejected
+
+
+def test_the_3d_view_is_made_only_once_the_dialog_is_shown(qapp, project) -> None:
+    dialog = MuonSitesDialog(project.doc)
+    assert dialog.survey.viewer is None
+
+    dialog.show()
+
+    assert pump_until(lambda: dialog.survey.viewer is not None)
+    assert dialog.survey.highlighted_marker() == 0
+    dialog.reject()
+    assert dialog.viewers_shut_down()
+
+
+# --- the controller ---------------------------------------------------------------
+
+
+class _Page:
+    def __init__(self, found: bool) -> None:
+        self.found = found
+        self.asked: list[list[object]] = []
+
+    def select_rows_for_keys(self, keys) -> bool:
+        self.asked.append(list(keys))
+        return self.found
+
+
+def _controller(qapp, page, shown: list[str], messages: list[str]) -> SiteCatalogueController:
+    from PySide6.QtWidgets import QWidget
+
+    context = SimpleNamespace(status_message=messages.append, document=lambda: None)
+    pages = SimpleNamespace(widget_for=lambda route: page)
+    window = QWidget()
+
+    def show_page(route: str) -> bool:
+        shown.append(route)
+        return True
+
+    return SiteCatalogueController(window, context, show_page, pages)  # type: ignore[arg-type]
+
+
+def test_a_link_opens_its_page_and_selects_its_row(qapp) -> None:
+    page, shown, messages = _Page(found=True), [], []
+    controller = _controller(qapp, page, shown, messages)
+
+    controller.open_route("hyperfine_coupling", "site-key", "Row A")
+
+    assert shown == ["hyperfine_coupling"]
+    assert page.asked == [["site-key"]]
+    assert messages == []
+
+
+def test_a_link_whose_row_is_not_listed_says_so(qapp) -> None:
+    page, shown, messages = _Page(found=False), [], []
+    controller = _controller(qapp, page, shown, messages)
+
+    controller.open_route("hyperfine_coupling", "site-key", "Row A")
+    controller.open_route("magnetic_fields", "", "Magnetic fields")
+
+    assert shown == ["hyperfine_coupling", "magnetic_fields"]
+    assert page.asked == [["site-key"]]
+    assert messages == ["Row A has no row on this page now"]
+
+
+def test_the_action_has_ctrl_l_and_is_enabled_only_with_a_project(qapp) -> None:
+    controller = _controller(qapp, _Page(found=True), [], [])
+
+    assert controller.open_action.text() == "&Site catalogue…"
+    assert controller.open_action.shortcut() == QKeySequence("Ctrl+L")
+    assert not controller.open_action.isEnabled()
+    controller.set_project_open(True)
+    assert controller.open_action.isEnabled()
+    # With no project the action does nothing.
+    controller.open_action.trigger()
+
+
+# --- in the main window -----------------------------------------------------------
+
+
+@pytest.fixture
+def window_with_sites(shown_main_window, tmp_path, monkeypatch):
+    from tests.support.main_window import open_project_with_host
+
+    window = shown_main_window
+    _service, doc, host = open_project_with_host(window, tmp_path)
+    two_site_project(doc, host)
+    # What each opened dialog showed, read while it is open: it is deleted once it closes.
+    opened: list[SimpleNamespace] = []
+    steps: list = []
+
+    def fake_exec(dialog) -> int:
+        row = dialog.selected_row()
+        opened.append(
+            SimpleNamespace(
+                parent=dialog.parent(), selected=row.site_id if row is not None else None
+            )
+        )
+        for step in steps:
+            step(dialog)
+        return 0
+
+    monkeypatch.setattr(MuonSitesDialog, "exec", fake_exec)
+    return SimpleNamespace(window=window, doc=doc, opened=opened, steps=steps)
+
+
+def test_ctrl_l_and_the_view_menu_open_the_catalogue(qapp, window_with_sites) -> None:
+    window = window_with_sites.window
+    open_and_take_focus(window)
+    action = window._site_catalogue.open_action
+    (view_menu,) = [menu for menu in window.findChildren(QMenu) if menu.title() == "&View"]
+
+    assert action in view_menu.actions()
+    assert action.isEnabled()
+    QTest.keyClick(window, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
+
+    assert len(window_with_sites.opened) == 1
+    assert window_with_sites.opened[0].parent is window
+
+
+def test_the_navigator_button_and_the_home_table_open_the_catalogue(
+    qapp, window_with_sites
+) -> None:
+    window, doc, opened = window_with_sites.window, window_with_sites.doc, window_with_sites.opened
+    single = _record(doc, "low_b")
+
+    window._project_navigator.site_catalogue_button.click()
+    window._home_page.site_catalogue_requested.emit(single.id)
+
+    assert len(opened) == 2
+    assert opened[1].selected == single.id
+
+
+def test_what_the_catalogue_changed_is_saved_and_a_link_opens_its_page(
+    qapp, window_with_sites, monkeypatch
+) -> None:
+    window, doc = window_with_sites.window, window_with_sites.doc
+    saved: list[object] = []
+    monkeypatch.setattr(window._project_service, "save_project", saved.append)
+    window_with_sites.steps.extend(
+        [
+            lambda dialog: dialog.rename(dialog.shown_rows()[0].site_id, "Saved name"),
+            lambda dialog: dialog.go_to_muon_sites_button.click(),
+        ]
+    )
+
+    window._site_catalogue.open()
+
+    assert saved == [doc]
+    assert _record(doc, "Saved name") is not None
+    assert window._project_navigator.current_route() == "muon_sites"

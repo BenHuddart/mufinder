@@ -672,6 +672,8 @@ def serialize_quantum_sources(
 def source_relaxation_parameter_values(
     job: Job,
     output_directory: Callable[[Job], Path | None],
+    *,
+    observed_only: bool = False,
 ) -> dict[str, object]:
     """Return the settings a follow-on row inherits from its source relaxation.
 
@@ -680,7 +682,8 @@ def source_relaxation_parameter_values(
     treatment, so the follow-on calculation stays comparable with the
     relaxation. A file that is missing or does not parse contributes nothing,
     except that a muonium source without a readable ``.param`` is taken to be
-    spin-polarised, the default its relaxation is written with.
+    spin-polarised, the default its relaxation is written with, unless
+    ``observed_only`` asks for what the files show alone.
     """
 
     values: dict[str, object] = {}
@@ -719,7 +722,7 @@ def source_relaxation_parameter_values(
             assignments,
             parsed_cell.atomic_spins if parsed_cell is not None else None,
         )
-    elif charge_state_for_job(job) == MUONIUM_CHARGE_STATE:
+    elif not observed_only and charge_state_for_job(job) == MUONIUM_CHARGE_STATE:
         # Seed Spin Polarized to True so the dialog reflects the workflow's
         # open-shell default when the source .param is unavailable.
         values["spin_polarized"] = True
@@ -1337,7 +1340,7 @@ RELAXATION_ENERGY_PARAMETERS = (
 )
 
 
-def _muon_relaxation_rows_by_job(document: ProjectDocument) -> dict[UUID, Mapping[str, object]]:
+def muon_relaxation_rows_by_job(document: ProjectDocument) -> dict[UUID, Mapping[str, object]]:
     """Map each bound muon-relaxation job to the row it ran, from the newest definition."""
 
     rows_by_job: dict[UUID, Mapping[str, object]] = {}
@@ -1470,7 +1473,7 @@ def completed_muon_relaxation_sources(
         return []
     sources: list[CompletedRelaxationAnalysisSource] = []
     seen: set[UUID] = set()
-    rows_by_job = _muon_relaxation_rows_by_job(document)
+    rows_by_job = muon_relaxation_rows_by_job(document)
     for label, charge_state, site_id, job in rows:
         if job is None or job.status != JobStatus.COMPLETED or job.id in seen:
             continue
@@ -1691,6 +1694,7 @@ __all__ = [
     "fractional_triplet_from_source",
     "keep_stored_path_keys",
     "mixes_calculations",
+    "muon_relaxation_rows_by_job",
     "newest_completed_structure_id",
     "pristine_displacement_reference_options",
     "quantum_seed_name_for_key",

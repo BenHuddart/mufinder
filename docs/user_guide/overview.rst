@@ -61,6 +61,10 @@ Application shell
   remembers the choice across projects and restarts, and the navigator's width.
 - ``View > Job Dashboard`` shows or hides the ``Job Dashboard``. It is
   available with a project open.
+- ``View > Site catalogue…`` (Ctrl+L, Cmd+L on macOS) opens the ``Site
+  catalogue``, which lists the project's muon sites (see
+  :ref:`Browsing the sites <browsing-the-sites>`). It is available with a
+  project open.
 - ``View > Appearance`` switches between ``Light``, ``Dark`` and ``System``
   themes. MuFinder bundles its own fonts, icons and control styling, so it looks
   the same on macOS, Windows and Linux.
@@ -90,6 +94,8 @@ Application shell
   with the full name in its tooltip. Analysis-workspace and saved
   magnetic-field-workspace rows have a right-click delete action; no other row
   has a context menu.
+  Below the list, ``Site catalogue…`` opens the ``Site catalogue``, as
+  ``View > Site catalogue…`` does; Tab reaches it after the list.
 - The ``Job Dashboard`` tray at the bottom of the window lists the jobs that
   need attention (see `Jobs and execution`_). Its header strip collapses and
   expands it (Ctrl+J, Cmd+J on macOS) and counts the listed jobs by state;

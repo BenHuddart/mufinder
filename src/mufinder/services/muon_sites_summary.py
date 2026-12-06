@@ -645,6 +645,8 @@ class PinnedMuonSite:
     workspace_id: str
     workspace_name: str
     representative_job_id: UUID | None
+    #: The id of the site's :class:`~mufinder.domain.models.StoppingSite` record.
+    site_id: UUID | None = None
 
     @property
     def label(self) -> str:
@@ -772,6 +774,7 @@ def pinned_muon_sites(document: ProjectDocument | None, charge_state: str) -> li
             workspace_id=workspace_id,
             workspace_name=workspace_name,
             representative_job_id=record.representative_job_id,
+            site_id=record.id,
         )
         for record in pinned_stopping_sites(document, charge_state, workspace_id)
     ]

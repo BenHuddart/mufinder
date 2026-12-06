@@ -23,16 +23,18 @@ from mufinder.app.cell_survey_widget import (
     CellSurveyWidget,
 )
 from mufinder.app.main_window import MainWindow
+from mufinder.app.muon_sites_dialog import GO_TO_MUON_SITES_TEXT
 from mufinder.app.project_home import ProjectHomeWidget
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import MuonSite, ProvenanceRecord, Result, utc_now
 from mufinder.services.journal import short_day_label
+from mufinder.services.muon_sites_summary import all_pinned_muon_sites
 from mufinder.services.project_service import ProjectService
 from mufinder.services.project_survey import discovered_sites_layer
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 from tests.support.project_home import muon_project, pin_muon_sites
 from tests.support.pyvista_fakes import count_created_interactors, count_scene_renders
-from tests.support.qt import pump_until
+from tests.support.qt import open_and_take_focus, pump_until
 
 _POSITIVE_SITES = [
     {
@@ -216,14 +218,17 @@ def test_a_refresh_keeps_the_selected_site_not_its_row(qapp, tmp_path: Path) -> 
     home.close()
 
 
-def test_return_and_double_click_on_a_site_open_the_muon_sites_summary(
+def test_return_and_double_click_on_a_site_open_the_site_catalogue_at_it(
     qapp, tmp_path: Path
 ) -> None:
-    home = _home(_pinned_project(tmp_path).document)
+    document = _pinned_project(tmp_path).document
+    home = _home(document)
     home.show()
     qapp.processEvents()
     routes: list[str] = []
+    asked: list[object] = []
     home.route_requested.connect(routes.append)
+    home.site_catalogue_requested.connect(asked.append)
 
     home.sites_table.setFocus()
     home.sites_table.selectRow(0)
@@ -233,7 +238,40 @@ def test_return_and_double_click_on_a_site_open_the_muon_sites_summary(
     QTest.mouseClick(home.sites_table.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
     QTest.mouseDClick(home.sites_table.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
 
-    assert routes == ["muon_sites", "muon_sites", "muon_sites"]
+    first, second = (site.site_id for site in all_pinned_muon_sites(document)[:2])
+    assert asked == [first, first, second]
+    assert all(document.stopping_sites[site_id].pinned for site_id in asked)
+    assert routes == []
+    home.close()
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["with-sites", "without-sites"])
+def test_the_sites_card_links_to_the_muon_sites_page_after_its_table(
+    qapp, tmp_path: Path, pinned: bool
+) -> None:
+    document = (
+        _pinned_project(tmp_path).document
+        if pinned
+        else ProjectService().create_project(tmp_path / "empty.mufinder", "Empty")
+    )
+    home = _home(document)
+    home.show()
+    qapp.processEvents()
+    routes: list[str] = []
+    home.route_requested.connect(routes.append)
+    link = home.go_to_muon_sites_button
+
+    assert link.isVisible()
+    assert link.text() == GO_TO_MUON_SITES_TEXT
+    assert link.accessibleName() == "Go to Muon Sites"
+    if pinned:
+        open_and_take_focus(home)
+        home.sites_table.setFocus()
+        QTest.keyClick(home.sites_table, Qt.Key.Key_Tab)
+        assert QApplication.focusWidget() is link
+    link.click()
+
+    assert routes == ["muon_sites"]
     home.close()
 
 
@@ -431,6 +469,8 @@ def test_the_viewer_is_created_after_the_page_first_paints(
     created = count_created_interactors(monkeypatch)
     home = _home(_pinned_project(tmp_path).document)
     home.show()
+    announced: list[bool] = []
+    home.survey.viewer_created.connect(lambda: announced.append(True))
 
     # Shown but not yet painted: no viewer and no render window.
     assert home.survey.viewer is None
@@ -439,15 +479,17 @@ def test_the_viewer_is_created_after_the_page_first_paints(
     viewer = home.survey.create_viewer()
 
     assert viewer is home.survey.viewer
+    assert announced == [True]
     assert home.survey.isAncestorOf(viewer)
     assert len(created) == 2  # the scene and the axes triad
     assert viewer._interaction_hint.isHidden()
     assert viewer._selection_label.isHidden()
     assert viewer.accessibleName() == "Cell Survey"
     assert home.survey.placeholder_label.isHidden()
-    # A second call keeps the viewer it has.
+    # A second call keeps the viewer it has, and announces nothing.
     assert home.survey.create_viewer() is viewer
     assert len(created) == 2
+    assert announced == [True]
     home.close()
 
 

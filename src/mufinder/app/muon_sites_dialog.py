@@ -1,0 +1,825 @@
+"""The ``Site catalogue``: every muon stopping site of the project, with where it came from.
+
+:class:`MuonSitesDialog` lists the active host's
+:class:`~mufinder.domain.models.StoppingSite` records in a sortable table, with
+filters above it (a search box, ``Charge``, ``Analysis`` and ``Pinned only``),
+a count line and ``Clear filters``. Beside the table the selected site is
+shown in the host cell, with a facts panel: where the site came from, how its
+relaxations were found, what its representative relaxation ran with, its
+position, the downstream rows that use it (each a link that closes the dialog
+and opens that page at the row) and its notes. ``Rename…``, or editing the
+``Site`` cell, renames a site. A stale site is greyed, with the reason in the
+facts panel. With no sites the dialog says so and offers ``Go to Muon Sites →``.
+
+The rows, the filter predicate and the stored filters come from
+:mod:`mufinder.services.stopping_sites`; this module lays them out. The dialog
+browses: it neither pins nor unpins. The 3D view is created after the dialog's
+first paint. While open it follows site records that finishing jobs change, and
+it stores the filters only when the user changed them.
+
+:class:`SiteCatalogueController` opens the dialog from ``View > Site
+catalogue…`` (Ctrl+L), the navigator's ``Site catalogue…`` button and the
+project home's ``Muon sites found`` table, saves what the dialog changed and
+opens the page a link names.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialogButtonBox,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QSizePolicy,
+    QStackedWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mufinder.app.action_errors import run_guarded_action
+from mufinder.app.cell_survey_widget import CellSurveyWidget
+from mufinder.app.eliding_label import ElidingComboBox
+from mufinder.app.fact_card import FactCard
+from mufinder.app.table_keyboard import set_screen_tab_order
+from mufinder.app.theme import (
+    SPACING,
+    controls_scroll_area,
+    form_spacing,
+    make_empty_state_label,
+    muted_text_brush,
+    style_hint_text,
+    style_section_title,
+    style_warning_text,
+)
+from mufinder.app.viewer_dialog import StructureViewerDialog
+from mufinder.app.workflow_table_utils import create_workflow_table, table_natural_width
+from mufinder.domain.text import format_whole_mev
+from mufinder.services.project_document import ProjectDocument, active_host_structure
+from mufinder.services.stopping_sites import (
+    SITE_CATALOGUE_COLUMNS,
+    SiteBrowserRow,
+    SiteCatalogueFilter,
+    rename_stopping_site,
+    set_site_notes,
+    site_browser_rows,
+    site_catalogue_choices,
+    site_catalogue_count_text,
+    site_catalogue_filter,
+    site_catalogue_sort_key,
+    site_catalogue_survey_layer,
+    site_relaxed_with_text,
+    site_use_link_text,
+    stopping_sites_state,
+    store_site_catalogue_filter,
+)
+
+if TYPE_CHECKING:
+    from mufinder.app.page_registry import PageRegistry
+    from mufinder.app.workflow_controllers.base import WorkflowControllerContext
+
+#: The dialog's title.
+SITE_CATALOGUE_TITLE = "Site catalogue"
+#: What the dialog says when the project has no sites.
+EMPTY_TEXT = (
+    "This project has no muon sites yet. A site is listed here once a muon relaxation "
+    "completes, and each distinct site once the relaxations are grouped."
+)
+GO_TO_MUON_SITES_TEXT = "Go to Muon Sites →"
+#: The route of the Muon Sites page the empty state links to.
+MUON_SITES_ROUTE = "muon_sites"
+#: What the facts panel says when no site is shown.
+NO_SITE_SHOWN_TEXT = "No site matches the filters."
+NO_USE_TEXT = "No workflow uses this site yet."
+PINNED_ONLY_TEXT = "Pinned only"
+NOTHING_PINNED_TIP = "No site is pinned to the Muon Sites summary, so every site is shown."
+#: How often, in milliseconds, the open catalogue looks for sites changed by finishing jobs.
+REFRESH_INTERVAL_MS = 1000
+#: The key that opens the catalogue (Cmd+L on macOS).
+OPEN_SHORTCUT = QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_L)
+
+_SITE_COLUMN = 0
+_ANALYSIS_COLUMN = 5
+_LINK_TEXT_PROPERTY = "siteCatalogueLinkText"
+_SITE_ID_ROLE = int(Qt.ItemDataRole.UserRole) + 51
+#: Characters the search box, the filter combo boxes and the Analysis column keep room
+#: for; a longer entry is shortened with an ellipsis and given whole in its tooltip.
+_SEARCH_CHARACTERS = 16
+_COMBO_CHARACTERS = 12
+_ANALYSIS_CHARACTERS = 22
+#: Characters the Site column keeps when the table is at its narrowest; a longer name
+#: is shortened with an ellipsis.
+_SITE_CHARACTERS = 12
+#: The size the dialog opens at, in the same unit, and never less than
+#: ``_DEFAULT_SIZE``: the facts panel then shows a site's facts and its first
+#: ``Used in`` links without scrolling.
+_DEFAULT_SIZE_LINES = (64, 44)
+_DEFAULT_SIZE = (1240, 860)
+#: The narrowest the 3D view and the facts panel go, in line heights: room for the
+#: view's controls on one row and for the facts beside their captions.
+_RIGHT_COLUMN_LINES = 26
+#: The shortest the facts panel goes, in line heights: the site's title and several facts.
+_FACTS_MINIMUM_LINES = 12
+
+
+def _cell_texts(row: SiteBrowserRow) -> tuple[str, ...]:
+    return (
+        row.name,
+        row.charge_label,
+        row.wyckoff_label or "—",
+        # The column header carries the unit.
+        format_whole_mev(row.relative_energy_ev, missing="—").removesuffix(" meV"),
+        str(row.member_count),
+        row.analysis_name,
+        "Yes" if row.pinned else "No",
+    )
+
+
+class MuonSitesDialog(StructureViewerDialog):
+    """The ``Site catalogue`` in browse mode.
+
+    ``relaxed_with`` returns the ``Relaxed with`` fact of a row (it reads the
+    relaxation's files, so it is asked only for the row shown). After the
+    dialog finishes, :attr:`changed` says whether a name, notes or the filters
+    changed, and :attr:`requested_route` names the page a link asked for, as
+    ``(route, row key, row label)``.
+    """
+
+    def __init__(
+        self,
+        document: ProjectDocument,
+        *,
+        site_id: UUID | None = None,
+        relaxed_with: Callable[[SiteBrowserRow], str] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(SITE_CATALOGUE_TITLE)
+        self.setObjectName("siteCatalogueDialog")
+        self._document = document
+        self._relaxed_with = relaxed_with or (lambda _row: "—")
+        self._relaxed_with_cache: dict[UUID, str] = {}
+        self._rows: list[SiteBrowserRow] = []
+        self._shown: list[SiteBrowserRow] = []
+        self._sort: tuple[int, bool] | None = None
+        self._filling = False
+        self._notes_site_id: UUID | None = None
+        self.changed = False
+        self.requested_route: tuple[str, str, str] | None = None
+
+        layout = QVBoxLayout(self)
+        self._stack = QStackedWidget(self)
+        layout.addWidget(self._stack, 1)
+        self._stack.addWidget(self._build_catalogue())
+        self._stack.addWidget(self._build_empty_state())
+
+        buttons = QDialogButtonBox(self)
+        self.rename_button = buttons.addButton("Rename…", QDialogButtonBox.ButtonRole.ActionRole)
+        self.rename_button.setToolTip("Give the selected site a name of your own.")
+        self.rename_button.clicked.connect(self._rename_selected)
+        self.close_button = buttons.addButton(QDialogButtonBox.StandardButton.Close)
+        self.close_button.setDefault(True)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        # No explicit minimum size: the layout sets it from what its widgets need, so
+        # it follows the font in use and the dialog can never squeeze a control.
+        line = self.fontMetrics().height()
+        self.resize(
+            max(_DEFAULT_SIZE[0], _DEFAULT_SIZE_LINES[0] * line),
+            max(_DEFAULT_SIZE[1], _DEFAULT_SIZE_LINES[1] * line),
+        )
+
+        self._reload_rows()
+        self._filter = site_catalogue_filter(document, self._rows)
+        # Only a filter the user changes is stored, so a visit that changes nothing saves
+        # nothing; an edit is compared with the stored filter, not this visit's opening one.
+        self._opening_filter = self._filter
+        if site_id is not None and not any(
+            row.site_id == site_id for row in self._filtered(self._filter)
+        ):
+            # Opened at a site the filters hide: show every site, so it is there.
+            self._filter = self._filter.cleared()
+        self._filter_edited = False
+        self._show_filter(self._filter)
+        self._apply_filters(select=site_id)
+
+        # A relaxation that completes, resets or is removed while the catalogue is open
+        # changes the sites; the catalogue follows, keeping the filters and selection.
+        self._sites_state = stopping_sites_state(document)
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setInterval(REFRESH_INTERVAL_MS)
+        self._refresh_timer.timeout.connect(self.refresh_if_changed)
+
+    # --- building -------------------------------------------------------------------
+
+    def _build_catalogue(self) -> QWidget:
+        page = QWidget(self)
+        row = QHBoxLayout(page)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(SPACING.lg)
+
+        left = QVBoxLayout()
+        left.setSpacing(form_spacing())
+        filters = QHBoxLayout()
+        filters.setSpacing(form_spacing())
+        self.search_edit = QLineEdit(page)
+        self.search_edit.setPlaceholderText("Search…")
+        self.search_edit.setAccessibleName("Search sites")
+        self.search_edit.setToolTip("Search the site names, Wyckoff labels and analysis names.")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setMinimumWidth(
+            self.search_edit.fontMetrics().averageCharWidth() * _SEARCH_CHARACTERS
+        )
+        self.search_edit.textChanged.connect(self._on_filters_changed)
+        filters.addWidget(self.search_edit, 1)
+        self.charge_combo = self._labelled_combo(page, filters, "Charge")
+        self.analysis_combo = self._labelled_combo(page, filters, "Analysis")
+        left.addLayout(filters)
+
+        counts = QHBoxLayout()
+        counts.setSpacing(form_spacing())
+        self.pinned_only_box = QCheckBox(PINNED_ONLY_TEXT, page)
+        self.pinned_only_box.setToolTip("Show only the sites pinned to the Muon Sites summary.")
+        self.pinned_only_box.toggled.connect(self._on_filters_changed)
+        counts.addWidget(self.pinned_only_box)
+        counts.addStretch(1)
+        self.count_label = QLabel(page)
+        style_hint_text(self.count_label)
+        counts.addWidget(self.count_label)
+        self.clear_filters_button = QPushButton("Clear filters", page)
+        self.clear_filters_button.setToolTip("Show every site.")
+        self.clear_filters_button.clicked.connect(self._clear_filters)
+        counts.addWidget(self.clear_filters_button)
+        left.addLayout(counts)
+
+        self.table = create_workflow_table(
+            SITE_CATALOGUE_COLUMNS,
+            selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
+            editable=True,
+            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
+            stretch_last_section=False,
+            accessible_name="Site Catalogue",
+        )
+        self.table.setParent(page)
+        self.table.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(_SITE_COLUMN, QHeaderView.ResizeMode.Stretch)
+        # A long analysis name is shortened in its cell, whole in the tooltip, so the
+        # table never scrolls sideways for it.
+        header.setSectionResizeMode(_ANALYSIS_COLUMN, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(
+            _ANALYSIS_COLUMN, self.table.fontMetrics().averageCharWidth() * _ANALYSIS_CHARACTERS
+        )
+        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(False)
+        header.sectionClicked.connect(self._sort_by)
+        self.table.itemSelectionChanged.connect(self._show_selected)
+        self.table.itemChanged.connect(self._on_item_changed)
+        left.addWidget(self.table, 1)
+        row.addLayout(left, 3)
+
+        right = QVBoxLayout()
+        right.setSpacing(form_spacing())
+        self.survey = CellSurveyWidget(
+            page, caption="The site in the host cell", viewer_name="Site Catalogue Structure"
+        )
+        self.hold_viewer(self.survey)
+        # The viewer is built after the first paint, last in the Tab chain until reordered.
+        self.survey.viewer_created.connect(lambda: set_screen_tab_order(self))
+        right_width = _RIGHT_COLUMN_LINES * self.fontMetrics().height()
+        self.survey.setMinimumWidth(right_width)
+        right.addWidget(self.survey, 1)
+        self.facts_area = controls_scroll_area(page)
+        self.facts_area.setWidgetResizable(True)
+        # The facts wrap or shorten to the panel's width: it scrolls only up and down.
+        self.facts_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.facts_area.setMinimumWidth(right_width)
+        self.facts_area.setMinimumHeight(_FACTS_MINIMUM_LINES * self.fontMetrics().height())
+        self.facts_area.viewport().installEventFilter(self)
+        facts = QWidget(self.facts_area)
+        facts_layout = QVBoxLayout(facts)
+        facts_layout.setContentsMargins(0, 0, 0, 0)
+        facts_layout.setSpacing(form_spacing())
+        self.site_title = QLabel(facts)
+        style_section_title(self.site_title)
+        self.site_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.site_title.setWordWrap(True)
+        # A word longer than the panel is cut at its edge rather than widening the panel.
+        self.site_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        facts_layout.addWidget(self.site_title)
+        self.stale_label = QLabel(facts)
+        style_warning_text(self.stale_label)
+        self.stale_label.setWordWrap(True)
+        self.stale_label.setTextFormat(Qt.TextFormat.PlainText)
+        facts_layout.addWidget(self.stale_label)
+        self.fact_card = FactCard(accessible_name="Site Facts", parent=facts)
+        facts_layout.addWidget(self.fact_card)
+        used_in = QLabel("Used in", facts)
+        style_hint_text(used_in)
+        facts_layout.addWidget(used_in)
+        self._links_layout = QVBoxLayout()
+        self._links_layout.setSpacing(SPACING.xs)
+        facts_layout.addLayout(self._links_layout)
+        self.no_use_label = QLabel(NO_USE_TEXT, facts)
+        self.no_use_label.setObjectName("cardBody")
+        facts_layout.addWidget(self.no_use_label)
+        self.link_buttons: list[QPushButton] = []
+        notes_label = QLabel("Notes", facts)
+        style_hint_text(notes_label)
+        facts_layout.addWidget(notes_label)
+        self.notes_edit = QPlainTextEdit(facts)
+        self.notes_edit.setAccessibleName("Site notes")
+        self.notes_edit.setPlaceholderText("Notes on this site")
+        self.notes_edit.setTabChangesFocus(True)
+        self.notes_edit.setFixedHeight(self.notes_edit.fontMetrics().lineSpacing() * 5)
+        self.notes_edit.textChanged.connect(self._on_notes_changed)
+        notes_label.setBuddy(self.notes_edit)
+        facts_layout.addWidget(self.notes_edit)
+        facts_layout.addStretch(1)
+        self.facts_area.setWidget(facts)
+        right.addWidget(self.facts_area, 1)
+        row.addLayout(right, 2)
+        return page
+
+    def _labelled_combo(self, parent: QWidget, layout: QHBoxLayout, caption: str) -> QComboBox:
+        label = QLabel(caption, parent)
+        combo = ElidingComboBox(parent)
+        combo.setAccessibleName(caption)
+        # A long entry is shortened, not let widen the filter bar; the tooltip has it whole.
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(_COMBO_CHARACTERS)
+        combo.currentTextChanged.connect(combo.setToolTip)
+        label.setBuddy(combo)
+        combo.currentIndexChanged.connect(self._on_filters_changed)
+        layout.addWidget(label)
+        layout.addWidget(combo)
+        return combo
+
+    def _build_empty_state(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.addStretch(1)
+        self.empty_label = make_empty_state_label(EMPTY_TEXT, parent=page)
+        layout.addWidget(self.empty_label)
+        self.go_to_muon_sites_button = QPushButton(GO_TO_MUON_SITES_TEXT, page)
+        self.go_to_muon_sites_button.setObjectName("overviewActionButton")
+        self.go_to_muon_sites_button.clicked.connect(
+            lambda: self._request_route(MUON_SITES_ROUTE, "", "")
+        )
+        layout.addWidget(self.go_to_muon_sites_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+        return page
+
+    # --- rows -----------------------------------------------------------------------
+
+    def rows(self) -> list[SiteBrowserRow]:
+        """Every site listed, shown or not, in the catalogue's order."""
+
+        return list(self._rows)
+
+    def shown_rows(self) -> list[SiteBrowserRow]:
+        """The sites the table shows, top to bottom."""
+
+        return list(self._shown)
+
+    def selected_row(self) -> SiteBrowserRow | None:
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        index = rows[0].row()
+        return self._shown[index] if 0 <= index < len(self._shown) else None
+
+    def select_site(self, site_id: UUID) -> bool:
+        """Select the shown site ``site_id``; ``False`` when it is not shown."""
+
+        for index, row in enumerate(self._shown):
+            if row.site_id == site_id:
+                self.table.selectRow(index)
+                self.table.scrollToItem(self.table.item(index, _SITE_COLUMN))
+                return True
+        return False
+
+    def current_filter(self) -> SiteCatalogueFilter:
+        return self._filter
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().showEvent(event)
+        # Only a shown catalogue follows the sites.
+        self._refresh_timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        self._refresh_timer.stop()
+        super().hideEvent(event)
+
+    def refresh_if_changed(self) -> bool:
+        """Reload the rows when a site record changed since they were read; ``True`` if so.
+
+        Nothing reloads while a name is being edited in the table.
+        """
+
+        state = stopping_sites_state(self._document)
+        if state == self._sites_state:
+            return False
+        if self.table.state() == QAbstractItemView.State.EditingState:
+            return False
+        self._sites_state = state
+        selected = self.selected_row()
+        had_rows = bool(self._rows)
+        self._relaxed_with_cache.clear()
+        self._reload_rows()
+        if not had_rows and self._rows and not self._filter_edited:
+            # The first sites: the stored filters were never read against any.
+            self._filter = site_catalogue_filter(self._document, self._rows)
+            self._opening_filter = self._filter
+        # A charge state or analysis whose last site went shows "All", and filters as it.
+        self._filter = self._filter.fitted_to(self._rows)
+        self._show_filter(self._filter)
+        self._apply_filters(select=selected.site_id if selected is not None else None)
+        return True
+
+    def _reload_rows(self) -> None:
+        self._rows = site_browser_rows(self._document)
+        self._stack.setCurrentIndex(0 if self._rows else 1)
+        self.rename_button.setVisible(bool(self._rows))
+        charges, analyses = site_catalogue_choices(self._rows)
+        for combo, choices in ((self.charge_combo, charges), (self.analysis_combo, analyses)):
+            current = combo.currentData()
+            with QSignalBlocker(combo):
+                combo.clear()
+                combo.addItem("All", "")
+                for value, text in choices:
+                    combo.addItem(text, value)
+                    combo.setItemData(combo.count() - 1, text, Qt.ItemDataRole.ToolTipRole)
+                index = combo.findData(current) if current is not None else 0
+                combo.setCurrentIndex(max(index, 0))
+            combo.setToolTip(combo.currentText())
+
+    def _any_pinned(self) -> bool:
+        return any(row.pinned for row in self._rows)
+
+    def _filtered(self, site_filter: SiteCatalogueFilter) -> list[SiteBrowserRow]:
+        any_pinned = self._any_pinned()
+        return [row for row in self._rows if site_filter.matches(row, any_pinned=any_pinned)]
+
+    # --- filters --------------------------------------------------------------------
+
+    def _show_filter(self, site_filter: SiteCatalogueFilter) -> None:
+        """Put ``site_filter`` in the controls without announcing it."""
+
+        any_pinned = self._any_pinned()
+        with (
+            QSignalBlocker(self.search_edit),
+            QSignalBlocker(self.charge_combo),
+            QSignalBlocker(self.analysis_combo),
+            QSignalBlocker(self.pinned_only_box),
+        ):
+            self.search_edit.setText(site_filter.search)
+            self.charge_combo.setCurrentIndex(
+                max(self.charge_combo.findData(site_filter.charge_state), 0)
+            )
+            self.analysis_combo.setCurrentIndex(
+                max(self.analysis_combo.findData(site_filter.analysis), 0)
+            )
+            self.pinned_only_box.setChecked(site_filter.pinned_only and any_pinned)
+        for combo in (self.charge_combo, self.analysis_combo):
+            combo.setToolTip(combo.currentText())
+        self.pinned_only_box.setEnabled(any_pinned)
+        self.pinned_only_box.setToolTip(
+            "Show only the sites pinned to the Muon Sites summary."
+            if any_pinned
+            else NOTHING_PINNED_TIP
+        )
+
+    def _on_filters_changed(self, *_args: object) -> None:
+        pinned_only = (
+            self.pinned_only_box.isChecked()
+            if self.pinned_only_box.isEnabled()
+            else self._filter.pinned_only
+        )
+        self._filter = SiteCatalogueFilter(
+            search=self.search_edit.text(),
+            charge_state=str(self.charge_combo.currentData() or ""),
+            analysis=str(self.analysis_combo.currentData() or ""),
+            pinned_only=pinned_only,
+        )
+        self._filter_edited = True
+        self._apply_filters()
+
+    def _filter_is_active(self) -> bool:
+        site_filter = self._filter
+        return bool(
+            site_filter.search.strip()
+            or site_filter.charge_state
+            or site_filter.analysis
+            or (site_filter.pinned_only and self._any_pinned())
+        )
+
+    def _clear_filters(self) -> None:
+        self._filter = self._filter.cleared()
+        self._filter_edited = True
+        self._show_filter(self._filter)
+        self._apply_filters()
+
+    def _apply_filters(self, *, select: UUID | None = None) -> None:
+        selected = self.selected_row()
+        keep = select if select is not None else (selected.site_id if selected else None)
+        shown = self._filtered(self._filter)
+        if self._sort is not None:
+            column, descending = self._sort
+            shown.sort(key=lambda row: site_catalogue_sort_key(row, column), reverse=descending)
+        self._shown = shown
+        self._fill_table()
+        self.count_label.setText(site_catalogue_count_text(len(shown), len(self._rows)))
+        self.clear_filters_button.setEnabled(self._filter_is_active())
+        self.survey.set_survey(
+            active_host_structure(self._document), site_catalogue_survey_layer(shown)
+        )
+        if not (keep is not None and self.select_site(keep)) and shown:
+            self.table.selectRow(0)
+        self._show_selected()
+
+    def _fill_table(self) -> None:
+        self._filling = True
+        try:
+            with QSignalBlocker(self.table):
+                self.table.clearSelection()
+                self.table.setRowCount(len(self._shown))
+                for index, row in enumerate(self._shown):
+                    for column, text in enumerate(_cell_texts(row)):
+                        item = QTableWidgetItem(text)
+                        item.setData(_SITE_ID_ROLE, row.site_id)
+                        flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                        if column == _SITE_COLUMN:
+                            flags |= Qt.ItemFlag.ItemIsEditable
+                        item.setFlags(flags)
+                        tips = [text] if column == _ANALYSIS_COLUMN else []
+                        if row.stale_reason:
+                            item.setForeground(muted_text_brush())
+                            tips.append(f"Stale: {row.stale_reason}")
+                        if tips:
+                            item.setToolTip("\n".join(tips))
+                        self.table.setItem(index, column, item)
+        finally:
+            self._filling = False
+        self._fit_table_width()
+
+    def _fit_table_width(self) -> None:
+        """Keep the table wide enough for every column, the Site column shortened.
+
+        The table then never scrolls sideways, however small the dialog.
+        """
+
+        site = self.table.fontMetrics().averageCharWidth() * _SITE_CHARACTERS
+        site = max(site, self.table.horizontalHeader().minimumSectionSize())
+        self.table.setMinimumWidth(table_natural_width(self.table, shortened={_SITE_COLUMN: site}))
+
+    def _sort_by(self, column: int) -> None:
+        descending = self._sort is not None and self._sort == (column, False)
+        self._sort = (column, descending)
+        header = self.table.horizontalHeader()
+        header.setSortIndicatorShown(True)
+        header.setSortIndicator(
+            column, Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder
+        )
+        self._apply_filters()
+
+    # --- the selected site ----------------------------------------------------------
+
+    def _show_selected(self) -> None:
+        row = self.selected_row()
+        index = self._shown.index(row) if row is not None else None
+        self.survey.highlight_marker(index)
+        self.rename_button.setEnabled(row is not None)
+        self.notes_edit.setEnabled(row is not None)
+        for button in self.link_buttons:
+            # Out of the panel at once: a deferred delete of a button made before a
+            # modal loop started waits until that loop ends.
+            self._links_layout.removeWidget(button)
+            button.hide()
+            button.setParent(None)
+            button.deleteLater()
+        self.link_buttons = []
+        if row is None:
+            self.site_title.setText("")
+            self.stale_label.hide()
+            self.fact_card.set_message(NO_SITE_SHOWN_TEXT)
+            self.no_use_label.hide()
+            with QSignalBlocker(self.notes_edit):
+                self.notes_edit.setPlainText("")
+            self._notes_site_id = None
+            set_screen_tab_order(self)
+            return
+        self.site_title.setText(row.name)
+        self.stale_label.setText(
+            f"This site is stale. {row.stale_reason}" if row.stale_reason else ""
+        )
+        self.stale_label.setVisible(bool(row.stale_reason))
+        relaxed_with = self._relaxed_with_cache.get(row.site_id)
+        if relaxed_with is None:
+            relaxed_with = self._relaxed_with(row)
+            self._relaxed_with_cache[row.site_id] = relaxed_with
+        groups = [list(group) for group in row.facts]
+        groups.insert(2, [("Relaxed with", relaxed_with)])
+        self.fact_card.set_groups(groups)
+        for use in row.uses:
+            text = site_use_link_text(use)
+            button = QPushButton(self.facts_area.widget())
+            button.setProperty(_LINK_TEXT_PROPERTY, text)
+            button.setAccessibleName(text)
+            button.setObjectName("overviewActionButton")
+            button.setToolTip("Close the catalogue and open this row on its page.")
+            button.clicked.connect(
+                lambda _checked=False, use=use: self._request_route(
+                    use.route, use.row_key, use.label
+                )
+            )
+            self._links_layout.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
+            self.link_buttons.append(button)
+        self._fit_link_texts()
+        self.no_use_label.setVisible(not row.uses)
+        record = self._document.stopping_sites.get(row.site_id)
+        notes = record.notes if record is not None else ""
+        if self._notes_site_id != row.site_id or self.notes_edit.toPlainText() != notes:
+            # The same site's unchanged notes are left alone, keeping an edit's caret and undo.
+            with QSignalBlocker(self.notes_edit):
+                self.notes_edit.setPlainText(notes)
+        self._notes_site_id = row.site_id
+        set_screen_tab_order(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
+        if watched is self.facts_area.viewport() and event.type() == QEvent.Type.Resize:
+            self._fit_link_texts()
+        return super().eventFilter(watched, event)
+
+    def _fit_link_texts(self) -> None:
+        """Shorten each ``Used in`` link to the facts panel's width, whole in its tooltip."""
+
+        width = self.facts_area.viewport().width()
+        for button in self.link_buttons:
+            text = str(button.property(_LINK_TEXT_PROPERTY) or "")
+            metrics = button.fontMetrics()
+            shown = button.text().replace("&&", "&")
+            chrome = button.sizeHint().width() - metrics.horizontalAdvance(shown)
+            fitted = metrics.elidedText(text, Qt.TextElideMode.ElideMiddle, max(width - chrome, 0))
+            # A literal "&" in a row's label is not a mnemonic.
+            button.setText(fitted.replace("&", "&&"))
+            button.setToolTip(
+                text if fitted != text else "Close the catalogue and open this row on its page."
+            )
+
+    def _on_notes_changed(self) -> None:
+        row = self.selected_row()
+        if row is not None and set_site_notes(
+            self._document, row.site_id, self.notes_edit.toPlainText()
+        ):
+            self.changed = True
+
+    # --- renaming -------------------------------------------------------------------
+
+    def _rename_selected(self) -> None:
+        row = self.selected_row()
+        if row is None:
+            return
+        name, accepted = QInputDialog.getText(
+            self,
+            "Rename site",
+            "Name (leave empty for the default name):",
+            QLineEdit.EchoMode.Normal,
+            row.name,
+        )
+        if accepted:
+            self.rename(row.site_id, name)
+
+    def rename(self, site_id: UUID, name: str) -> None:
+        """Rename site ``site_id``; an empty name restores its default name."""
+
+        if rename_stopping_site(self._document, site_id, name):
+            self.changed = True
+        self._relaxed_with_cache.pop(site_id, None)
+        self._sites_state = stopping_sites_state(self._document)
+        self._reload_rows()
+        self._apply_filters(select=site_id)
+
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._filling or item.column() != _SITE_COLUMN:
+            return
+        site_id = item.data(_SITE_ID_ROLE)
+        if isinstance(site_id, UUID):
+            self.rename(site_id, item.text())
+
+    # --- leaving --------------------------------------------------------------------
+
+    def _request_route(self, route: str, row_key: str, label: str) -> None:
+        self.requested_route = (route, row_key, label)
+        self.accept()
+
+    def done(self, result: int) -> None:  # noqa: D401 - Qt API override.
+        """Store the filters, then finish."""
+
+        self._refresh_timer.stop()
+        if (
+            self._filter_edited
+            and self._filter != self._opening_filter
+            and store_site_catalogue_filter(self._document, self._filter)
+        ):
+            self.changed = True
+        super().done(result)
+
+
+class SiteCatalogueController(QObject):
+    """Open the Site catalogue, save what it changed and open the page a link asks for.
+
+    ``open_action`` is ``View > Site catalogue…`` (Ctrl+L), enabled while a
+    project is open. ``context`` gives the open project, saves it, reports in
+    the status bar and finds a relaxation's files. ``show_page`` opens a
+    navigator route, and the page ``pages.widget_for`` returns for it selects
+    a link's row (``select_rows_for_keys``).
+    """
+
+    def __init__(
+        self,
+        window: QWidget,
+        context: WorkflowControllerContext,
+        show_page: Callable[[str], bool],
+        pages: PageRegistry,
+    ) -> None:
+        super().__init__(window)
+        self._window = window
+        self._context = context
+        self._show_page = show_page
+        self._pages = pages
+        self.open_action = QAction("&Site catalogue…", window)
+        self.open_action.setShortcut(OPEN_SHORTCUT)
+        self.open_action.setToolTip("Browse every muon site of the project.")
+        self.open_action.setEnabled(False)
+        self.open_action.triggered.connect(lambda: self.open())
+
+    def set_project_open(self, project_open: bool) -> None:
+        self.open_action.setEnabled(project_open)
+
+    def open(self, site_id: object = None) -> None:
+        """Open the catalogue, at ``site_id`` when it is a site's id."""
+
+        run_guarded_action("opening the Site catalogue", self._open, site_id, parent=self._window)
+
+    def _open(self, site_id: object) -> None:
+        document = self._context.document()
+        if document is None:
+            return
+        dialog = MuonSitesDialog(
+            document,
+            site_id=site_id if isinstance(site_id, UUID) else None,
+            relaxed_with=lambda row: site_relaxed_with_text(
+                document, row, self._context.job_output_directory
+            ),
+            parent=self._window,
+        )
+        try:
+            dialog.exec()
+            changed, requested = dialog.changed, dialog.requested_route
+        finally:
+            dialog.deleteLater()
+        if changed:
+            self._context.persist_ui_state(
+                failure_message="The Site catalogue's changes were not saved"
+            )
+        if requested is not None:
+            self.open_route(*requested)
+
+    def open_route(self, route: str, row_key: str, label: str) -> None:
+        """Open ``route``'s page, with the row ``row_key`` selected when it has one."""
+
+        if not self._show_page(route) or not row_key:
+            return
+        select: Callable[[Sequence[object]], bool] | None = getattr(
+            self._pages.widget_for(route), "select_rows_for_keys", None
+        )
+        if select is None or not select([row_key]):
+            self._context.status_message(f"{label or 'The site'} has no row on this page now")
+
+
+__all__ = [
+    "EMPTY_TEXT",
+    "GO_TO_MUON_SITES_TEXT",
+    "MuonSitesDialog",
+    "OPEN_SHORTCUT",
+    "SITE_CATALOGUE_TITLE",
+    "SiteCatalogueController",
+]

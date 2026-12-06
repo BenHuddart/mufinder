@@ -546,7 +546,7 @@ def fit_table_height_to_rows(table: QTableWidget, *, minimum_rows: int, maximum_
     table.setMaximumHeight(chrome + min(rows, maximum_rows) * row_height)
 
 
-def table_natural_width(table: QTableWidget) -> int:
+def table_natural_width(table: QTableWidget, *, shortened: Mapping[int, int] | None = None) -> int:
     """Return the width that shows every column in full, without a horizontal scrollbar.
 
     It measures the contents, so it holds for a table that has not been shown yet and
@@ -555,15 +555,19 @@ def table_natural_width(table: QTableWidget) -> int:
     shorter window must not then clip the last column. A last column that
     ``fill_with_last_column`` widened counts at its content width, and flex columns
     managed by :func:`distribute_spare_column_width` count at their base/content
-    floor rather than their spare-expanded width.
+    floor rather than their spare-expanded width. A column in ``shortened`` (column
+    to width) counts at that width: a stretched column whose text elides below it.
     """
 
     header = table.horizontalHeader()
+    shortened = shortened or {}
     filled = table.property(_FILLED_LAST_COLUMN_WIDTH)
     distributor = _spare_width_distributor(table)
     last = table.columnCount() - 1
     width = sum(
-        distributor.column_floor(column)
+        shortened[column]
+        if column in shortened
+        else distributor.column_floor(column)
         if distributor is not None and distributor.manages(column)
         else int(filled)
         if column == last and filled
