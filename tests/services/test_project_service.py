@@ -3712,6 +3712,28 @@ def test_host_structure_source_names_the_file_the_relaxation_row_or_the_label(
     assert service.host_structure_source(doc, None) is None
 
 
+def test_promotable_keeps_current_active_promoted_host_after_relaxation_removed(
+    tmp_path: Path,
+) -> None:
+    service, doc = _make_doc(tmp_path)
+    original = silicon_oxide_host()
+    service.add_structure(doc, original)
+    relaxed = _relaxed_host_of_row(service, doc, "relax_1")
+    service.set_active_host_structure(doc, relaxed.id)
+
+    # Removing the relaxation's run/result leaves relaxed as the active host;
+    # promotable_host_structures keeps it selectable until the user switches away.
+    doc.runs.clear()
+    doc.results.clear()
+    promotable = service.list_promotable_host_structures(doc)
+    assert relaxed.id in {entry.structure_id for entry in promotable}
+
+    # Switching back to the original host drops the removed relaxation from promotable choices.
+    service.set_active_host_structure(doc, original.id)
+    promotable_after = service.list_promotable_host_structures(doc)
+    assert relaxed.id not in {entry.structure_id for entry in promotable_after}
+
+
 # --- set_active_host_structure ---
 
 

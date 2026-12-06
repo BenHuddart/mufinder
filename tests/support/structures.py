@@ -192,6 +192,35 @@ def relaxed_muon_supercell(
     )
 
 
+def attach_pristine_relaxation_result(
+    document: Any,
+    structure: Structure,
+    *,
+    job: Job | None = None,
+    status: JobStatus = JobStatus.COMPLETED,
+    convergence_achieved: bool | None = True,
+    created_at: datetime | None = None,
+) -> tuple[CalculationRun, Result]:
+    """Record a pristine-relaxation run and result deriving ``structure`` on ``document``."""
+
+    run = CalculationRun(
+        job_id=None if job is None else job.id,
+        status=status,
+        convergence_achieved=convergence_achieved,
+    )
+    result = Result(
+        calculation_run_id=run.id,
+        result_type="castep_pristine_relaxation",
+        derived_structure_ids=[structure.id],
+    )
+    run.result_id = result.id
+    if created_at is not None:
+        result.created_at = created_at
+    document.runs[run.id] = run
+    document.results[result.id] = result
+    return run, result
+
+
 def add_relaxed_host(
     document: Any,
     row_label: str = "relax_1",
@@ -230,17 +259,7 @@ def add_relaxed_host(
         properties={"source_job_id": str(job.id)},
     )
     document.structures[relaxed.id] = relaxed
-    run = CalculationRun(status=JobStatus.COMPLETED, convergence_achieved=True)
-    result = Result(
-        calculation_run_id=run.id,
-        result_type="castep_pristine_relaxation",
-        derived_structure_ids=[relaxed.id],
-    )
-    run.result_id = result.id
-    if created_at is not None:
-        result.created_at = created_at
-    document.runs[run.id] = run
-    document.results[result.id] = result
+    attach_pristine_relaxation_result(document, relaxed, created_at=created_at)
     return relaxed
 
 

@@ -10,7 +10,7 @@ parameters to the result payload and creates or refreshes the derived relaxed
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 import copy
 from dataclasses import replace
 from pathlib import Path
@@ -33,6 +33,7 @@ from mufinder.services.definition_mappings import (
     sync_equivalent_mappings,
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
+from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.project_document import (
     ProjectDocument,
     active_definition as resolve_active_definition,
@@ -353,6 +354,20 @@ class PristineRelaxationController(RelaxationController):
             serialize=serialize_pristine_relaxation_config,
             active_key=self.active_key,
         )
+
+    def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
+        """Drop removed rows, refreshing downstream views before any autosave when jobs went."""
+
+        if any(item.jobs for item in removed):
+            self._deps.refresh_after_removal()
+        super().drop_removed_rows(removed)
+
+    def rows_kept_partly(self, cleaned: Sequence[JobCleanupItem]) -> None:
+        """Refresh downstream views before saving when a kept row lost some of its jobs."""
+
+        if any(item.jobs for item in cleaned):
+            self._deps.refresh_after_removal()
+        super().rows_kept_partly(cleaned)
 
     # --- submission contract ---
 

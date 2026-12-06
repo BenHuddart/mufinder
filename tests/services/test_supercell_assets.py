@@ -694,11 +694,14 @@ def test_row_workflow_definition_for_another_source_structure_does_not_freeze_ho
 def test_workflows_selecting_asset_includes_row_forms_and_respects_source_structures(
     tmp_path: Path,
 ) -> None:
+    from tests.support.structures import attach_pristine_relaxation_result
+
     document, host = _document_with_host(tmp_path)
     relaxed = silicon_oxide_host(
         label="Relaxed", origin="pristine_relaxation", parent_structure_id=host.id
     )
     document.structures[relaxed.id] = relaxed
+    attach_pristine_relaxation_result(document, relaxed)
     host_asset = supercell_assets.create_workflow_supercell_asset(
         document, workflow_stage=None, host_structure_id=host.id, matrix=_DOUBLE_A
     )

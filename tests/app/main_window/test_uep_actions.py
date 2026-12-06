@@ -13,6 +13,10 @@ from mufinder.services.project_service import ProjectService
 from mufinder.app.workflow_config_codecs import serialize_uep_config
 
 from tests.support.jobs import set_job_state
+from tests.support.structures import (
+    attach_pristine_relaxation_result as _attach_pristine_result,
+    host_structure as _host_structure,
+)
 from tests.support.job_tables import (
     JOB_TABLES,
     answer_questions,
@@ -439,6 +443,10 @@ def _multi_source_uep_project(tmp_path: Path):
     for structure in (host, relaxed_a, relaxed_b):
         service.add_structure(doc, structure)
     doc.project.host_structure_id = host.id
+    for relaxed_structure in (relaxed_a, relaxed_b):
+        _attach_pristine_result(
+            doc, relaxed_structure, status=JobStatus.COMPLETED, convergence_achieved=True
+        )
 
     root = doc.project_root / "files" / "uep"
     rows = (UepSourceRow(label="source_02"), UepSourceRow(label="source_03"))
@@ -1161,5 +1169,753 @@ def test_uep_scope_remove_prompt_discloses_hidden_jobs_across_source_structures(
         assert host_completed.id in window._document.jobs
         assert host_running.id in window._document.jobs
         assert relaxed_failed.id in window._document.jobs
+    finally:
+        window.close()
+
+
+def _uep_source_option_ids(view) -> list[str]:
+    combo = view._source_structure_combo
+    return [str(combo.itemData(i)) for i in range(combo.count())]
+
+
+def _choose_active_host(window, structure_id, monkeypatch: pytest.MonkeyPatch, qapp) -> None:
+    from mufinder.app import workflow_table_utils
+
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda *_args, **_kwargs: "switch",
+    )
+    combo = window._host_structure_view._active_host_combo
+    index = combo.findData(str(structure_id))
+    assert index >= 0
+    combo.setCurrentIndex(index)
+    qapp.processEvents()
+
+
+def test_importing_second_host_refreshes_uep_live_and_isolates_new_job_folder(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import file_dialogs as file_dialogs_module
+    from mufinder.domain.models import CalculationRun, Result
+    from tests.support.main_window import fake_local_submission
+    from tests.support.qt import click_button, select_table_rows
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "uep_import_host.mufinder", "UepImportHost")
+    host_a = _host_structure(
+        label="Host A",
+        lattice=4.0,
+        species=("Si",),
+        positions=((0.0, 0.0, 0.0),),
+        origin="imported",
+    )
+    service.add_structure(doc, host_a)
+    doc.project.host_structure_id = host_a.id
+    service.create_workflow_supercell_asset(
+        doc,
+        workflow_stage=None,
+        host_structure_id=host_a.id,
+        matrix=[[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+        label="Host A 2x2x2",
+    )
+
+    root = doc.project_root / "files" / "uep"
+    job_a = service.add_job(
+        doc,
+        label="uep_source_01",
+        workflow_stage=WorkflowStage.UEP,
+        calc_type="castep_uep_source",
+    )
+    set_job_state(job_a, JobStatus.COMPLETED)
+    run_a = CalculationRun(job_id=job_a.id, status=JobStatus.COMPLETED)
+    result_a = Result(
+        calculation_run_id=run_a.id,
+        data={"total_energy": -15.5, "density_available": True},
+    )
+    run_a.result_id = result_a.id
+    doc.runs[run_a.id] = run_a
+    doc.results[result_a.id] = result_a
+
+    folder_a = root / job_a.label
+    folder_a.mkdir(parents=True)
+    host_a_files = {
+        folder_a / f"{job_a.label}.cell": "HOST A CELL",
+        folder_a / f"{job_a.label}.param": "HOST A PARAM",
+        folder_a / f"{job_a.label}.castep": "HOST A CASTEP",
+        folder_a / f"{job_a.label}.den_fmt": "HOST A DEN_FMT",
+    }
+    for path, content in host_a_files.items():
+        path.write_text(content, encoding="utf-8")
+
+    config_payload = serialize_uep_config(
+        UepConfig(name_prefix="uep", rows=(UepSourceRow(label="source_01"),))
+    )
+    definition_a = service.register_uep_definition(
+        doc,
+        input_structure_id=host_a.id,
+        parameters=config_payload,
+        output_directory=root,
+        job_ids_by_label={"source_01": str(job_a.id)},
+    )
+    doc.ui_state["active_uep_definition_id"] = str(definition_a.id)
+    doc.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "selected_source_structure_id": str(host_a.id),
+        "rows": [{"label": "source_01", "parameter_values": {}, "added_advanced": []}],
+    }
+    service.save_project(doc)
+
+    # Second host .cell file (MgO) to import through the GUI load flow.
+    mgo_cell = tmp_path / "MgO.cell"
+    mgo_cell.write_text(
+        "\n".join(
+            [
+                "%BLOCK LATTICE_CART",
+                "4.21 0.0 0.0",
+                "0.0 4.21 0.0",
+                "0.0 0.0 4.21",
+                "%ENDBLOCK LATTICE_CART",
+                "%BLOCK POSITIONS_FRAC",
+                "Mg 0.0 0.0 0.0",
+                "O  0.5 0.5 0.5",
+                "%ENDBLOCK POSITIONS_FRAC",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        assert _uep_source_option_ids(view) == [str(host_a.id)]
+        assert _uep_row_statuses(view) == ["completed"]
+        assert view._parameter_species_options == ("Si",)
+        assert any(label == "Host A 2x2x2" for label, _matrix in view._supercells.options)
+
+        # Import MgO as a second host through the public load-structure path.
+        monkeypatch.setattr(
+            file_dialogs_module.QFileDialog,
+            "getOpenFileName",
+            lambda *_args, **_kwargs: (str(mgo_cell), "Structure Files"),
+        )
+        window._host_structure_view.load_requested.emit()
+        qapp.processEvents()
+
+        host_b_id = window._document.project.host_structure_id
+        assert host_b_id is not None and host_b_id != host_a.id
+        host_b = window._document.structures[host_b_id]
+
+        # UEP page updated live without reopening: options, species, supercells, row states.
+        assert _uep_source_option_ids(view) == [str(host_b.id)]
+        assert view.selected_source_structure_id() == str(host_b.id)
+        assert view._source_structure_summary.text() == f"Using source structure: {host_b.label}"
+        assert view._parameter_species_options == ("Mg", "O")
+        assert view._supercells.options == []
+        assert _uep_row_statuses(view) == ["ready"]
+        assert view._table.item(0, view._TOTAL_ENERGY_COLUMN).text() == ""
+        assert view._table.cellWidget(0, view._WIZARD_COLUMN).isEnabled() is False
+        assert view._run_local_button.isEnabled() is True
+
+        # Running source_01 on the new host creates uep_source_01_2 without touching Host A's files.
+        assert window.show_page("uep")
+        qapp.processEvents()
+        submitted = fake_local_submission(window, monkeypatch)
+        select_table_rows(view._table, [0])
+        click_button(view._run_local_button)
+        qapp.processEvents()
+
+        assert len(submitted) == 1
+        (job_b,) = submitted[0]
+        assert job_b.id != job_a.id
+        assert job_b.label == "uep_source_01_2"
+        folder_b = root / job_b.label
+        assert (folder_b / f"{job_b.label}.cell").is_file()
+        assert (folder_b / f"{job_b.label}.param").is_file()
+        for path, content in host_a_files.items():
+            assert path.read_text(encoding="utf-8") == content
+    finally:
+        window.close()
+
+
+def test_switching_active_host_clears_stale_uep_source_before_saving(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "uep_switch_host.mufinder", "UepSwitchHost")
+    host_a = _host_structure(
+        label="Host A",
+        lattice=4.0,
+        species=("Si",),
+        positions=((0.0, 0.0, 0.0),),
+        origin="imported",
+    )
+    relaxed_a = _host_structure(
+        label="Relaxed A",
+        lattice=4.05,
+        species=("Si",),
+        positions=((0.0, 0.0, 0.0),),
+        origin="pristine_relaxation",
+        parent_structure_id=host_a.id,
+    )
+    host_b = _host_structure(
+        label="Host B",
+        lattice=5.0,
+        species=("Ge",),
+        positions=((0.0, 0.0, 0.0),),
+        origin="imported",
+    )
+    for structure in (host_a, relaxed_a, host_b):
+        service.add_structure(doc, structure)
+    doc.project.host_structure_id = host_a.id
+    _attach_pristine_result(doc, relaxed_a, status=JobStatus.COMPLETED, convergence_achieved=True)
+
+    root = doc.project_root / "files" / "uep"
+    job_a = service.add_job(
+        doc, label="uep_source_01", workflow_stage=WorkflowStage.UEP, calc_type="castep_uep_source"
+    )
+    set_job_state(job_a, "failed")
+    def_a = service.register_uep_definition(
+        doc,
+        input_structure_id=relaxed_a.id,
+        parameters=serialize_uep_config(
+            UepConfig(name_prefix="uep", rows=(UepSourceRow(label="source_01"),))
+        ),
+        output_directory=root,
+        job_ids_by_label={"source_01": str(job_a.id)},
+    )
+    doc.ui_state["active_uep_definition_id"] = str(def_a.id)
+    doc.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "selected_source_structure_id": str(relaxed_a.id),
+        "rows": [{"label": "source_01", "parameter_values": {}, "added_advanced": []}],
+    }
+    service.save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        assert view.selected_source_structure_id() == str(relaxed_a.id)
+        assert _uep_row_statuses(view) == ["failed"]
+
+        from PySide6.QtWidgets import QPushButton
+
+        def _resubmit_enabled(job_id) -> bool:
+            dashboard = window._job_dashboard
+            table = dashboard.table
+            for row in range(table.rowCount()):
+                if dashboard.row_job_id(table.item(row, 0)) != job_id:
+                    continue
+                cell = table.cellWidget(row, dashboard.ACTION_COLUMN)
+                assert cell is not None
+                (button,) = [
+                    btn for btn in cell.findChildren(QPushButton) if btn.text() == "Resubmit…"
+                ]
+                return button.isEnabled()
+            raise AssertionError(f"Job {job_id} not found in dashboard")
+
+        assert _resubmit_enabled(job_a.id) is True
+
+        # Switch Active host to Host B: Dashboard Resubmit… updates immediately, and saving writes no stale id.
+        _choose_active_host(window, host_b.id, monkeypatch, qapp)
+        assert _resubmit_enabled(job_a.id) is False
+        window._save_project()
+
+        assert _uep_source_option_ids(view) == [str(host_b.id)]
+        assert view.selected_source_structure_id() == str(host_b.id)
+        assert _uep_row_statuses(view) == ["ready"]
+        assert view._parameter_species_options == ("Ge",)
+
+        # state.json on disk must never contain the former host's relaxed structure id.
+        saved_state = json.loads((doc.project_root / "state.json").read_text(encoding="utf-8"))
+        assert "uep_form" in saved_state
+        saved_uep_form = saved_state["uep_form"]
+        assert "selected_source_structure_id" not in saved_uep_form
+    finally:
+        window.close()
+
+
+def _finish_running_pristine_job(window, live_doc, host, monkeypatch: pytest.MonkeyPatch):
+    """Run a pristine relaxation through the real local completion handler (leaving flush pending)."""
+
+    from types import SimpleNamespace
+
+    from mufinder.app.relaxation_types import PristineRelaxationConfig, PristineRelaxationRow
+    from mufinder.app.workflow_config_codecs import serialize_pristine_relaxation_config
+    from mufinder.castep_io.output_parser import CastepResult
+    from mufinder.domain.models import CalculationRun
+    from mufinder.services import job_artifacts as job_artifacts_module
+
+    service = window._project_service
+    pristine_root = live_doc.project_root / "files" / "pristine_relaxation"
+    job = service.add_job(
+        live_doc,
+        label="pristine_relax_relax_1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    job.status = JobStatus.ACTIVE
+    job.activity = JobActivity.RUNNING
+    run = CalculationRun(job_id=job.id, run_index=1, status=JobStatus.ACTIVE)
+    live_doc.runs[run.id] = run
+    window._active_run_by_job[job.id] = run.id
+    service.register_pristine_relaxation_definition(
+        live_doc,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(
+                name_prefix="pristine_relax",
+                rows=(PristineRelaxationRow(label="relax_1"),),
+            )
+        ),
+        output_directory=pristine_root,
+        job_ids_by_label={"relax_1": str(job.id)},
+    )
+    output_dir = pristine_root / job.label
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / f"{job.label}-out.cell").write_text("dummy", encoding="utf-8")
+
+    monkeypatch.setattr(
+        job_artifacts_module,
+        "parse_cell_file",
+        lambda _path, **_kwargs: SimpleNamespace(
+            lattice_vectors=((4.02, 0.0, 0.0), (0.0, 4.02, 0.0), (0.0, 0.0, 4.02)),
+            species=("Si",),
+            fractional_positions=((0.0, 0.0, 0.0),),
+            atomic_spins=None,
+        ),
+    )
+    monkeypatch.setattr(
+        job_artifacts_module,
+        "lattice_parameters",
+        lambda _vectors: (4.02, 4.02, 4.02, 90.0, 90.0, 90.0),
+    )
+
+    parsed = CastepResult(completed=True, total_energy=-11.0, warnings=(), geom_converged=True)
+    window._local_runner.job_finished.emit(job.id, parsed, None)
+    assert job.status == JobStatus.COMPLETED
+    assert run.result_id is not None
+    result = live_doc.results[run.result_id]
+    (derived_id,) = result.derived_structure_ids
+    return job, live_doc.structures[derived_id]
+
+
+def test_completing_pristine_relaxation_updates_uep_sources_live_and_excludes_unconverged(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.main_window import flush_dashboard
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "uep_pristine_complete.mufinder", "UepPristineLive")
+    host = _host_structure(
+        label="Host", lattice=4.0, species=("Si",), positions=((0.0, 0.0, 0.0),), origin="imported"
+    )
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    service.save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+        live_doc = window._document
+        assert live_doc is not None
+
+        assert _uep_source_option_ids(view) == [str(host.id)]
+
+        # Non-converged, failed, and incomplete pristine relaxations must NOT be offered.
+        unconverged = Structure(
+            label="Relaxed unconverged",
+            lattice_vectors=host.lattice_vectors,
+            species=list(host.species),
+            fractional_positions=[list(pos) for pos in host.fractional_positions],
+            origin="pristine_relaxation",
+            parent_structure_id=host.id,
+        )
+        failed = Structure(
+            label="Relaxed failed",
+            lattice_vectors=host.lattice_vectors,
+            species=list(host.species),
+            fractional_positions=[list(pos) for pos in host.fractional_positions],
+            origin="pristine_relaxation",
+            parent_structure_id=host.id,
+        )
+        active = Structure(
+            label="Relaxed active",
+            lattice_vectors=host.lattice_vectors,
+            species=list(host.species),
+            fractional_positions=[list(pos) for pos in host.fractional_positions],
+            origin="pristine_relaxation",
+            parent_structure_id=host.id,
+        )
+        for structure in (unconverged, failed, active):
+            service.add_structure(live_doc, structure)
+        _attach_pristine_result(
+            live_doc, unconverged, status=JobStatus.COMPLETED, convergence_achieved=False
+        )
+        _attach_pristine_result(
+            live_doc, failed, status=JobStatus.ENDED, convergence_achieved=False
+        )
+        _attach_pristine_result(
+            live_doc, active, status=JobStatus.ACTIVE, convergence_achieved=None
+        )
+
+        flush_dashboard(window)
+        qapp.processEvents()
+        assert _uep_source_option_ids(view) == [str(host.id)]
+
+        # Completing a converged pristine relaxation via the real handler schedules a flush
+        # that updates the UEP source picker live without reopening.
+        _job, converged = _finish_running_pristine_job(window, live_doc, host, monkeypatch)
+        assert window._dashboard_flush_pending is True
+
+        flush_dashboard(window)
+        qapp.processEvents()
+        assert _uep_source_option_ids(view) == [str(host.id), str(converged.id)]
+    finally:
+        window.close()
+
+
+def test_manual_save_during_pending_dashboard_flush_refreshes_uep_and_host_views(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from uuid import uuid4
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "uep_save_pending_flush.mufinder", "UepSaveFlush")
+    host = _host_structure(
+        label="Host", lattice=4.0, species=("Si",), positions=((0.0, 0.0, 0.0),), origin="imported"
+    )
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    service.save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+        live_doc = window._document
+        assert live_doc is not None
+
+        # Finish a pristine relaxation through the real completion handler, leaving the
+        # debounced dashboard flush pending; also seed a stale UEP selection to verify
+        # manual Save normalizes ui_state before writing state.json.
+        stale_id = str(uuid4())
+        live_doc.ui_state["uep_form"] = {
+            "name_prefix": "uep",
+            "selected_source_structure_id": stale_id,
+            "rows": [],
+        }
+        job, converged = _finish_running_pristine_job(window, live_doc, host, monkeypatch)
+        assert window._dashboard_flush_pending is True
+        # Before manual Save (and before the flush timer fires), UEP and Host views are stale.
+        assert _uep_source_option_ids(view) == [str(host.id)]
+
+        # Manual Save before the flush timer fires must NOT drop the pending view refreshes.
+        window._save_project()
+        qapp.processEvents()
+
+        assert window._dashboard_flush_pending is False
+        assert _uep_source_option_ids(view) == [str(host.id), str(converged.id)]
+        assert view.selected_source_structure_id() == str(host.id)
+        host_combo = window._host_structure_view._active_host_combo
+        host_option_ids = [str(host_combo.itemData(i)) for i in range(host_combo.count())]
+        assert str(converged.id) in host_option_ids
+        # Job Dashboard refreshed too (the completed job is counted, not left stuck active).
+        assert window._job_dashboard.table.rowCount() == 0
+        assert any(
+            record.parameters.get("job_label") == job.label
+            for record in window._journal_view._records
+        )
+
+        saved_state = json.loads((doc.project_root / "state.json").read_text(encoding="utf-8"))
+        assert "uep_form" in saved_state
+        saved_uep_form = saved_state["uep_form"]
+        assert "selected_source_structure_id" not in saved_uep_form
+    finally:
+        window.close()
+
+
+def test_removing_pristine_relaxation_row_drops_selected_uep_source_live(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from PySide6.QtWidgets import QPushButton
+
+    from mufinder.app import workflow_table_utils
+    from mufinder.app.relaxation_types import PristineRelaxationConfig, PristineRelaxationRow
+    from mufinder.app.workflow_config_codecs import serialize_pristine_relaxation_config
+    from tests.support.qt import click_button, select_table_rows
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "uep_pristine_remove.mufinder", "UepPristineRemove")
+    host = _host_structure(
+        label="Host", lattice=4.0, species=("Si",), positions=((0.0, 0.0, 0.0),), origin="imported"
+    )
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+
+    pristine_root = doc.project_root / "files" / "pristine_relaxation"
+    pristine_job = service.add_job(
+        doc,
+        label="pristine_relax_relax_1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    set_job_state(pristine_job, JobStatus.COMPLETED)
+    pristine_folder = pristine_root / pristine_job.label
+    pristine_folder.mkdir(parents=True)
+    (pristine_folder / f"{pristine_job.label}.cell").write_text("cell", encoding="utf-8")
+
+    relaxed = Structure(
+        label="pristine_relax_relax_1 relaxed",
+        lattice_vectors=[[4.04, 0.0, 0.0], [0.0, 4.04, 0.0], [0.0, 0.0, 4.04]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+        origin="pristine_relaxation",
+        parent_structure_id=host.id,
+        properties={"source_job_id": str(pristine_job.id)},
+    )
+    service.add_structure(doc, relaxed)
+    _attach_pristine_result(
+        doc, relaxed, job=pristine_job, status=JobStatus.COMPLETED, convergence_achieved=True
+    )
+
+    pristine_def = service.register_pristine_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(
+                name_prefix="pristine_relax",
+                rows=(PristineRelaxationRow(label="relax_1"),),
+            )
+        ),
+        output_directory=pristine_root,
+        job_ids_by_label={"relax_1": str(pristine_job.id)},
+    )
+    doc.ui_state["active_pristine_relaxation_definition_id"] = str(pristine_def.id)
+    doc.ui_state["pristine_relaxation_form"] = {
+        "name_prefix": "pristine_relax",
+        "rows": [{"label": "relax_1", "fix_all_cell": False, "params": {}, "added_advanced": []}],
+    }
+    doc.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "selected_source_structure_id": str(relaxed.id),
+        "rows": [{"label": "source_01", "parameter_values": {}, "added_advanced": []}],
+    }
+    service.save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        uep_view = window._uep_view
+
+        assert _uep_source_option_ids(uep_view) == [str(host.id), str(relaxed.id)]
+        assert uep_view.selected_source_structure_id() == str(relaxed.id)
+
+        # Remove relax_1 on Pristine Relaxation through the UI button.
+        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_kw: True)
+        monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_kw: "delete")
+
+        assert window.show_page("pristine_relaxation")
+        qapp.processEvents()
+        pristine_view = window._pristine_relaxation_view
+        select_table_rows(pristine_view._table, [0])
+        (remove_button,) = [
+            button
+            for button in pristine_view.findChildren(QPushButton)
+            if button.text() == "Remove selected"
+        ]
+        click_button(remove_button)
+        qapp.processEvents()
+
+        # Immediately reflected on the UEP page and in saved state.json without reopening.
+        assert _uep_source_option_ids(uep_view) == [str(host.id)]
+        assert uep_view.selected_source_structure_id() == str(host.id)
+        assert window._document.ui_state["uep_form"].get("selected_source_structure_id") is None
+
+        saved_state = json.loads((doc.project_root / "state.json").read_text(encoding="utf-8"))
+        assert "uep_form" in saved_state
+        saved_uep_form = saved_state["uep_form"]
+        assert "selected_source_structure_id" not in saved_uep_form
+    finally:
+        window.close()
+
+
+def test_promoting_relaxed_host_offers_promoted_host_as_uep_source(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "uep_promote_relaxed.mufinder", "UepPromoteRelaxed")
+    host = _host_structure(
+        label="Host", lattice=4.0, species=("Si",), positions=((0.0, 0.0, 0.0),), origin="imported"
+    )
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+
+    pristine_job = service.add_job(
+        doc,
+        label="pristine_relax_relax_1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    set_job_state(pristine_job, JobStatus.COMPLETED)
+    relaxed = Structure(
+        label="Relaxed — relax_1",
+        lattice_vectors=[[4.03, 0.0, 0.0], [0.0, 4.03, 0.0], [0.0, 0.0, 4.03]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+        origin="pristine_relaxation",
+        parent_structure_id=host.id,
+        properties={"source_job_id": str(pristine_job.id)},
+    )
+    service.add_structure(doc, relaxed)
+    _attach_pristine_result(
+        doc, relaxed, job=pristine_job, status=JobStatus.COMPLETED, convergence_achieved=True
+    )
+    doc.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "selected_source_structure_id": str(host.id),
+        "rows": [{"label": "source_01", "parameter_values": {}, "added_advanced": []}],
+    }
+    service.save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        assert window.show_page("uep")
+        qapp.processEvents()
+        view = window._uep_view
+
+        assert _uep_source_option_ids(view) == [str(host.id), str(relaxed.id)]
+
+        # Promote Relaxed — relax_1 to Active host (Decision A2): UEP offers [Relaxed — relax_1].
+        _choose_active_host(window, relaxed.id, monkeypatch, qapp)
+
+        assert _uep_source_option_ids(view) == [str(relaxed.id)]
+        assert view.selected_source_structure_id() == str(relaxed.id)
+        assert view._source_structure_summary.text() == f"Using source structure: {relaxed.label}"
+
+        saved_state = json.loads((doc.project_root / "state.json").read_text(encoding="utf-8"))
+        assert "uep_form" in saved_state
+        saved_uep_form = saved_state["uep_form"]
+        assert "selected_source_structure_id" not in saved_uep_form
+    finally:
+        window.close()
+
+
+def test_removing_pristine_row_of_promoted_active_host_keeps_active_host_selector_aligned(
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QPushButton
+
+    from mufinder.app import workflow_table_utils
+    from mufinder.app.relaxation_types import PristineRelaxationConfig, PristineRelaxationRow
+    from mufinder.app.workflow_config_codecs import serialize_pristine_relaxation_config
+    from tests.support.qt import click_button, select_table_rows
+
+    service = ProjectService()
+    doc = service.create_project(
+        tmp_path / "uep_remove_promoted_pristine.mufinder", "UepRemovePromoted"
+    )
+    host = _host_structure(
+        label="Host", lattice=4.0, species=("Si",), positions=((0.0, 0.0, 0.0),), origin="imported"
+    )
+    service.add_structure(doc, host)
+
+    pristine_root = doc.project_root / "files" / "pristine_relaxation"
+    pristine_job = service.add_job(
+        doc,
+        label="pristine_relax_relax_1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    set_job_state(pristine_job, JobStatus.COMPLETED)
+    pristine_folder = pristine_root / pristine_job.label
+    pristine_folder.mkdir(parents=True)
+    (pristine_folder / f"{pristine_job.label}.cell").write_text("cell", encoding="utf-8")
+
+    relaxed = _host_structure(
+        label="pristine_relax_relax_1 relaxed",
+        lattice=4.03,
+        species=("Si",),
+        positions=((0.0, 0.0, 0.0),),
+        origin="pristine_relaxation",
+        parent_structure_id=host.id,
+        properties={"source_job_id": str(pristine_job.id)},
+    )
+    service.add_structure(doc, relaxed)
+    _attach_pristine_result(
+        doc, relaxed, job=pristine_job, status=JobStatus.COMPLETED, convergence_achieved=True
+    )
+    # Promote relaxed to Active host before removing its Pristine Relaxation row.
+    doc.project.host_structure_id = relaxed.id
+
+    pristine_def = service.register_pristine_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(
+                name_prefix="pristine_relax",
+                rows=(PristineRelaxationRow(label="relax_1"),),
+            )
+        ),
+        output_directory=pristine_root,
+        job_ids_by_label={"relax_1": str(pristine_job.id)},
+    )
+    doc.ui_state["active_pristine_relaxation_definition_id"] = str(pristine_def.id)
+    doc.ui_state["pristine_relaxation_form"] = {
+        "name_prefix": "pristine_relax",
+        "rows": [{"label": "relax_1", "fix_all_cell": False, "params": {}, "added_advanced": []}],
+    }
+    service.save_project(doc)
+
+    window = main_window
+    try:
+        assert window.open_project(doc.project_root)
+        qapp.processEvents()
+
+        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_kw: True)
+        monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_kw: "delete")
+
+        assert window.show_page("pristine_relaxation")
+        qapp.processEvents()
+        pristine_view = window._pristine_relaxation_view
+        select_table_rows(pristine_view._table, [0])
+        (remove_button,) = [
+            button
+            for button in pristine_view.findChildren(QPushButton)
+            if button.text() == "Remove selected"
+        ]
+        click_button(remove_button)
+        qapp.processEvents()
+
+        # Active host stays on relaxed, Host Structure selector stays aligned, and UEP keeps it.
+        assert window._document.project.host_structure_id == relaxed.id
+        host_combo = window._host_structure_view._active_host_combo
+        assert str(host_combo.currentData()) == str(relaxed.id)
+        assert _uep_source_option_ids(window._uep_view) == [str(relaxed.id)]
+        assert window._uep_view.selected_source_structure_id() == str(relaxed.id)
     finally:
         window.close()

@@ -53,6 +53,7 @@ from mufinder.services.definition_mappings import (
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
+from mufinder.services.project_document import ProjectDocument
 from mufinder.services.uep_results import (
     forget_uep_source_jobs,
     store_uep_analysis_state,
@@ -61,6 +62,7 @@ from mufinder.services.uep_results import (
     uep_batch_search,
 )
 from mufinder.services.uep_sources import (
+    normalize_uep_source_selection,
     select_uep_source_structure,
     selected_uep_source_structure,
     store_uep_form_state,
@@ -89,6 +91,33 @@ from mufinder.app.workflow_controllers.labelled_rows import LabelledRowControlle
 from mufinder.app.workflow_parameters import structure_species_options
 from mufinder.app.workflow_submission import effective_row_status
 from mufinder.app.workflow_table_utils import workflow_row_is_locked
+
+
+_UNSYNCED = object()
+
+
+def _source_signature(
+    document: ProjectDocument | None,
+    structures: Sequence[Structure],
+    selected: Structure | None,
+    active: CalculationDefinition | None,
+) -> object:
+    if document is None:
+        return None
+    return (
+        id(document),
+        tuple(
+            (
+                structure.id,
+                structure.label,
+                tuple(tuple(row) for row in structure.lattice_vectors),
+                tuple(structure.species),
+            )
+            for structure in structures
+        ),
+        None if selected is None else selected.id,
+        None if active is None else active.id,
+    )
 
 
 @dataclass(frozen=True)
@@ -142,6 +171,11 @@ class UepController(LabelledRowController):
         self._view = view
         self._analysis_dialogs: dict[UUID, UepAnalysisDialog] = {}
         self._handling_form_state = False
+        self._last_source_signature: object = _UNSYNCED
+
+    def clear_runtime_state(self) -> None:
+        self._last_source_signature = _UNSYNCED
+        super().clear_runtime_state()
 
     # --- definition maintenance ---
 
@@ -412,6 +446,7 @@ class UepController(LabelledRowController):
     def refresh_source_structures(self) -> None:
         """Offer the page the structures a UEP job can run on, with the one selected."""
 
+        self._last_source_signature = _UNSYNCED
         document = self._context.document()
         if document is None:
             self._view.set_source_structure_options(
@@ -444,6 +479,42 @@ class UepController(LabelledRowController):
         )
         self._view.set_parameter_species_options(structure_species_options(selected))
 
+    def sync_to_source_structures(
+        self, *, refresh_rows: bool = True, only_if_changed: bool = False
+    ) -> None:
+        """Align the UEP selection, active definition, options and rows to the offered sources.
+
+        With ``only_if_changed``, skips rebuilding the source picker and workflow
+        defaults when the offered structures, resolved selection and active
+        definition match the last synced state. With ``refresh_rows=False``,
+        leaves row-state rendering to a caller that refreshes views right after.
+        """
+
+        document = self._context.document()
+        if document is None:
+            signature: object = None
+            if not only_if_changed or signature != self._last_source_signature:
+                self.refresh_source_structures()
+                self._deps.refresh_workflow_defaults()
+                self._last_source_signature = signature
+            if refresh_rows:
+                self.refresh_view()
+            return
+        selected = normalize_uep_source_selection(document)
+        active = self.active_definition()
+        if active is not None:
+            document.ui_state[self.active_key] = str(active.id)
+        else:
+            document.ui_state.pop(self.active_key, None)
+        structures = uep_source_structures(document)
+        signature = _source_signature(document, structures, selected, active)
+        if not only_if_changed or signature != self._last_source_signature:
+            self.refresh_source_structures()
+            self._deps.refresh_workflow_defaults()
+            self._last_source_signature = signature
+        if refresh_rows:
+            self.refresh_view()
+
     def select_source_structure(self, payload: object) -> None:
         """Select the source structure the page asked for; an empty id clears the choice."""
 
@@ -451,14 +522,7 @@ class UepController(LabelledRowController):
         if document is None:
             return
         select_uep_source_structure(document, str(payload).strip())
-        active = self.active_definition()
-        if active is not None:
-            document.ui_state[self.active_key] = str(active.id)
-        else:
-            document.ui_state.pop(self.active_key, None)
-        self.refresh_source_structures()
-        self._deps.refresh_workflow_defaults()
-        self.refresh_view()
+        self.sync_to_source_structures()
         self._context.refresh_jobs_table()
 
     def reveal_job(self, job_id: UUID) -> None:

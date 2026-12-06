@@ -571,7 +571,10 @@ def test_row_supercell_editor_guards_the_source_and_sets_the_chosen_matrix(
             origin="pristine_relaxation",
             parent_structure_id=host.id,
         )
+        from tests.support.structures import attach_pristine_relaxation_result
+
         service.add_structure(doc, expected_source)
+        attach_pristine_relaxation_result(doc, expected_source)
         doc.ui_state["uep_form"] = {"selected_source_structure_id": str(expected_source.id)}
 
     handler("not a row")

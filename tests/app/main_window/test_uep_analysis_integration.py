@@ -19,6 +19,7 @@ from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun
 from mufinder.services.project_service import ProjectService
 from mufinder.services.uep_results import uep_batch_search, uep_cluster_source_rows
+from tests.support.structures import attach_pristine_relaxation_result
 from tests.support.uep_results import store_search
 from tests.support.uep_sources import (
     completed_uep_job_with_grid as _completed_uep_job_with_grid,
@@ -1205,6 +1206,7 @@ def _project_with_a_relaxed_source(
         label="Relaxed host", origin="pristine_relaxation", parent_structure_id=host.id
     )
     service.add_structure(doc, relaxed)
+    attach_pristine_relaxation_result(doc, relaxed)
     if chosen_id is not None:
         doc.ui_state["uep_form"] = {"selected_source_structure_id": chosen_id}
     service.save_project(doc)

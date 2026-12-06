@@ -45,6 +45,7 @@ from tests.support.controllers import (
     stub_relaxation_deps,
 )
 from tests.support.jobs import set_job_state
+from tests.support.structures import attach_pristine_relaxation_result
 from tests.support.uep_results import fake_optimization, store_search
 
 
@@ -482,6 +483,7 @@ def test_refresh_source_structures_offers_the_host_and_its_relaxations(tmp_path:
         parent_structure_id=host.id,
     )
     service.add_structure(document, relaxed)
+    attach_pristine_relaxation_result(document, relaxed)
     view = _FakeUepView()
     controller = UepController(make_context(document=document), _stub_uep_deps(), view)
 
@@ -1021,8 +1023,14 @@ def test_active_job_ids_spans_all_source_structures_and_excludes_superseded_defi
     assert controller.active_job_ids() == {active_host_job, relaxed_job}
 
 
-def _relaxed_source(host: Structure, label: str, *, lattice: float = 4.2) -> Structure:
-    return Structure(
+def _relaxed_source(
+    host: Structure,
+    label: str,
+    *,
+    lattice: float = 4.2,
+    document: ProjectDocument | None = None,
+) -> Structure:
+    relaxed = Structure(
         label=label,
         lattice_vectors=[[lattice, 0.0, 0.0], [0.0, lattice, 0.0], [0.0, 0.0, lattice]],
         species=list(host.species),
@@ -1030,13 +1038,16 @@ def _relaxed_source(host: Structure, label: str, *, lattice: float = 4.2) -> Str
         origin="pristine_relaxation",
         parent_structure_id=host.id,
     )
+    if document is not None:
+        attach_pristine_relaxation_result(document, relaxed)
+    return relaxed
 
 
 def test_switching_source_structure_shows_each_structures_own_row_states(tmp_path: Path) -> None:
     service = ProjectService()
     document, host = muon_host_document(service, tmp_path)
-    relaxed = _relaxed_source(host, "Relaxed A")
-    relaxed_empty = _relaxed_source(host, "Relaxed Empty", lattice=4.3)
+    relaxed = _relaxed_source(host, "Relaxed A", document=document)
+    relaxed_empty = _relaxed_source(host, "Relaxed Empty", lattice=4.3, document=document)
     service.add_structure(document, relaxed)
     service.add_structure(document, relaxed_empty)
     root = document.project_root / "files" / "uep"
@@ -1183,7 +1194,7 @@ def test_same_row_on_second_source_structure_uses_its_own_folder_and_removal_tak
 ) -> None:
     service = ProjectService()
     document, host = muon_host_document(service, tmp_path)
-    relaxed = _relaxed_source(host, "Relaxed")
+    relaxed = _relaxed_source(host, "Relaxed", document=document)
     service.add_structure(document, relaxed)
     root = document.project_root / "files" / "uep"
 
@@ -1233,7 +1244,7 @@ def test_same_row_on_second_source_structure_uses_its_own_folder_and_removal_tak
 def test_reveal_job_switches_to_the_source_structure_holding_the_job(tmp_path: Path) -> None:
     service = ProjectService()
     document, host = muon_host_document(service, tmp_path)
-    relaxed = _relaxed_source(host, "Relaxed")
+    relaxed = _relaxed_source(host, "Relaxed", document=document)
     service.add_structure(document, relaxed)
     root = document.project_root / "files" / "uep"
 
@@ -1419,8 +1430,8 @@ def test_plan_new_job_avoids_other_structures_claimed_folders_even_when_missing_
 ) -> None:
     service = ProjectService()
     document, host = muon_host_document(service, tmp_path)
-    relaxed_a = _relaxed_source(host, "Relaxed A")
-    relaxed_b = _relaxed_source(host, "Relaxed B", lattice=4.3)
+    relaxed_a = _relaxed_source(host, "Relaxed A", document=document)
+    relaxed_b = _relaxed_source(host, "Relaxed B", lattice=4.3, document=document)
     service.add_structure(document, relaxed_a)
     service.add_structure(document, relaxed_b)
     root = document.project_root / "files" / "uep"
@@ -1473,7 +1484,7 @@ def test_same_structure_retry_and_reconfigure_do_not_overwrite_other_structure_j
 ) -> None:
     service = ProjectService()
     document, host = muon_host_document(service, tmp_path)
-    relaxed = _relaxed_source(host, "Relaxed")
+    relaxed = _relaxed_source(host, "Relaxed", document=document)
     service.add_structure(document, relaxed)
     root = document.project_root / "files" / "uep"
 
@@ -1550,7 +1561,7 @@ def test_removing_row_from_unconfigured_structure_counts_and_cancels_hidden_host
 ) -> None:
     service = ProjectService()
     document, host = muon_host_document(service, tmp_path)
-    relaxed_empty = _relaxed_source(host, "Relaxed Empty")
+    relaxed_empty = _relaxed_source(host, "Relaxed Empty", document=document)
     service.add_structure(document, relaxed_empty)
     root = document.project_root / "files" / "uep"
 
@@ -1703,3 +1714,120 @@ def test_flush_and_close_reach_every_analysis_window(
     assert controller.analysis_dialogs == {}
     child.deleteLater()
     parent.deleteLater()
+
+
+def test_sync_to_source_structures_normalizes_selection_active_key_defaults_and_rows(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host_a = muon_host_document(service, tmp_path)
+    relaxed_a = _relaxed_source(host_a, "Relaxed A", document=document)
+    service.add_structure(document, relaxed_a)
+
+    job_a = _uep_job(service, document, "uep_row_1")
+    set_job_state(job_a, JobStatus.COMPLETED)
+    def_a = _uep_sync_definition(service, document, relaxed_a, {"row_1": str(job_a.id)})
+    document.ui_state[UepController.active_key] = str(def_a.id)
+    document.ui_state["uep_form"] = {
+        "name_prefix": "uep",
+        "selected_source_structure_id": str(relaxed_a.id),
+    }
+
+    host_b = Structure(
+        label="Host B",
+        lattice_vectors=[[4.2, 0.0, 0.0], [0.0, 4.2, 0.0], [0.0, 0.0, 4.2]],
+        species=["Mg", "O"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+        origin="imported",
+    )
+    service.add_structure(document, host_b)
+    document.project.host_structure_id = host_b.id
+
+    refreshes: list[str] = []
+    view = _FakeUepView()
+    controller = UepController(
+        make_context(document=document),
+        _stub_uep_deps(refresh_workflow_defaults=lambda: refreshes.append("defaults")),
+        view,
+    )
+
+    controller.sync_to_source_structures()
+
+    assert document.ui_state["uep_form"] == {"name_prefix": "uep"}
+    assert UepController.active_key not in document.ui_state
+    assert view.source_options[-1] == (
+        [{"id": str(host_b.id), "label": "Host B"}],
+        str(host_b.id),
+        "Using source structure: Host B",
+    )
+    assert view.species_options[-1] == ("Mg", "O")
+    assert refreshes == ["defaults"]
+    assert view.runtime_states[-1] == {}
+
+    # When the active host DOES have a UEP definition, sync_to_source_structures binds it.
+    job_b = _uep_job(service, document, "uep_row_1_2")
+    set_job_state(job_b, "failed")
+    def_b = _uep_sync_definition(service, document, host_b, {"row_1": str(job_b.id)})
+    document.ui_state.pop(UepController.active_key, None)
+
+    controller.sync_to_source_structures()
+
+    assert document.ui_state[UepController.active_key] == str(def_b.id)
+    assert view.runtime_states[-1]["row_1"].status == "failed"
+    assert refreshes == ["defaults", "defaults"]
+
+    # Without an open document, sync clears options, defaults and rows cleanly.
+    no_doc_view = _FakeUepView()
+    no_doc_refreshes: list[str] = []
+    UepController(
+        make_context(document=None),
+        _stub_uep_deps(refresh_workflow_defaults=lambda: no_doc_refreshes.append("defaults")),
+        no_doc_view,
+    ).sync_to_source_structures()
+    assert no_doc_view.source_options == [([], None, "Create or open a project first.")]
+    assert no_doc_refreshes == ["defaults"]
+    assert no_doc_view.runtime_states == [{}]
+
+
+def test_sync_to_source_structures_only_if_changed_skips_redundant_rebuilds(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    refreshes: list[str] = []
+    view = _FakeUepView()
+    controller = UepController(
+        make_context(document=document),
+        _stub_uep_deps(refresh_workflow_defaults=lambda: refreshes.append("defaults")),
+        view,
+    )
+
+    # First sync populates options and defaults; refresh_rows=False skips runtime state refresh.
+    controller.sync_to_source_structures(refresh_rows=False, only_if_changed=True)
+    assert len(view.source_options) == 1
+    assert refreshes == ["defaults"]
+    assert view.runtime_states == []
+
+    # Repeated unchanged sync with only_if_changed=True is a no-op for picker and defaults.
+    controller.sync_to_source_structures(refresh_rows=False, only_if_changed=True)
+    assert len(view.source_options) == 1
+    assert refreshes == ["defaults"]
+
+    # Adding a completed pristine relaxation changes the signature and rebuilds options/defaults.
+    relaxed = _relaxed_source(host, "Relaxed A", document=document)
+    service.add_structure(document, relaxed)
+    controller.sync_to_source_structures(refresh_rows=False, only_if_changed=True)
+    assert len(view.source_options) == 2
+    assert refreshes == ["defaults", "defaults"]
+
+    # In-place lattice update (continued relaxation) also invalidates the signature.
+    relaxed.lattice_vectors = [[4.5, 0.0, 0.0], [0.0, 4.5, 0.0], [0.0, 0.0, 4.5]]
+    controller.sync_to_source_structures(refresh_rows=False, only_if_changed=True)
+    assert len(view.source_options) == 3
+    assert refreshes == ["defaults", "defaults", "defaults"]
+
+    # Direct refresh_source_structures or clear_runtime_state invalidates the cache.
+    controller.clear_runtime_state()
+    controller.sync_to_source_structures(refresh_rows=False, only_if_changed=True)
+    assert len(view.source_options) == 4
+    assert refreshes == ["defaults", "defaults", "defaults", "defaults"]

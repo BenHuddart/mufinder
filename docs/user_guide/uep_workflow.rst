@@ -57,9 +57,12 @@ Running the workflow
 Open ``UEP`` in the project navigator, then:
 
 1. **Pick the source structure.** In the ``Source Structure`` group, choose the
-   ``Structure`` to run on (the active host by default). The choice is saved
-   with the project. If the chosen structure is gone, or is a relaxation of a
-   host that is no longer the active host, the page uses the active host.
+   ``Structure`` to run on: the active host (default) or one of its completed,
+   converged pristine relaxations. The choice is saved with the project, and
+   the selector updates live when the active host changes or a pristine
+   relaxation finishes or is removed. If the chosen structure is gone, or is a
+   relaxation of a host that is no longer the active host, the page uses the
+   active host.
    Switching the ``Structure`` shows each row's status, total energy and
    ``Open wizard`` button for the jobs run on that structure, or ``ready`` when
    no UEP source job has been configured on it yet. A queued, running or

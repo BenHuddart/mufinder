@@ -20,7 +20,7 @@ state fields.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import os
 from pathlib import Path
 import stat
@@ -168,6 +168,10 @@ def _normalized_dir_key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(str(path)))
 
 
+def _noop() -> None:
+    return None
+
+
 @dataclass(frozen=True)
 class RelaxationDeps:
     """Window callbacks shared by pristine and muon relaxation controllers.
@@ -176,12 +180,15 @@ class RelaxationDeps:
     rescaled so the next submission's status note can report them.
     ``refresh_journal_view`` rebuilds the Journal after a configuration is
     stored. ``shutting_down`` reports whether the window is closing, when
-    form-state changes are ignored.
+    form-state changes are ignored. ``refresh_after_removal`` notifies
+    downstream pages (such as Host Structure and UEP) after a row removal drops
+    jobs and their derived results, before the removal autosaves.
     """
 
     note_kpoint_adjustments: Callable[[AdapterExpansion], None]
     refresh_journal_view: Callable[[], None]
     shutting_down: Callable[[], bool]
+    refresh_after_removal: Callable[[], None] = field(default=_noop, kw_only=True)
 
 
 class RelaxationView(LabelledRowView, Protocol):
