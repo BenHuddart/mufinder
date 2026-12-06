@@ -2261,3 +2261,146 @@ def test_main_window_staging_inherits_supercell_per_host_and_stages_unstaged_all
     assert relax_view._table.rowCount() == 4
     assert relax_view.row_supercell_matrix(relax_view._row_id_at(3)) is None
     window.close()
+
+
+def test_analysis_workspace_button_stays_enabled_for_eligible_completed_host_a_row_after_host_b_configure(
+    main_window, tmp_path: Path
+) -> None:
+    """Completing on Host A, configuring on Host B, and switching back to Host A keeps the
+    Create analysis workspace button enabled for Host A's eligible completed row even when
+    the table displays ``ready``."""
+
+    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+    from mufinder.domain.enums import JobStatus, WorkflowStage
+    from mufinder.domain.models import CalculationRun, Job, Result
+
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "host_switch_analysis.mufinder", "HostSwitchAnalysis")
+    host_a = Structure(
+        label="Host A",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+        origin="imported",
+    )
+    host_b = Structure(
+        label="Host B",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+        origin="imported",
+    )
+    doc.structures[host_a.id] = host_a
+    doc.structures[host_b.id] = host_b
+    doc.project.host_structure_id = host_a.id
+
+    site_a = MuonSite(
+        label="Site A",
+        status="staged",
+        initial_fractional_position=[0.25, 0.25, 0.25],
+        source_structure_id=host_a.id,
+        generation_method="random",
+    )
+    site_b = MuonSite(
+        label="Site B",
+        status="staged",
+        initial_fractional_position=[0.5, 0.5, 0.5],
+        source_structure_id=host_b.id,
+        generation_method="random",
+    )
+    doc.sites[site_a.id] = site_a
+    doc.sites[site_b.id] = site_b
+
+    # Register Host A's definition with a completed, converged relaxation job + derived structure.
+    row_a = MuonRelaxationRow(
+        site_id=site_a.id,
+        label="Site A",
+        initial_fractional_position=(0.25, 0.25, 0.25),
+        charge_state="positive_muon",
+    )
+    config_a = MuonRelaxationConfig(rows=(row_a,))
+    def_a = service.register_muon_relaxation_definition(
+        doc,
+        input_structure_id=host_a.id,
+        parameters=serialize_muon_relaxation_config(config_a),
+        output_directory=doc.project_root / "files" / "muon_relaxation",
+    )
+    relaxed_a = Structure(
+        label="Site A relaxed",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
+        origin="muon_relaxation",
+        parent_structure_id=host_a.id,
+    )
+    doc.structures[relaxed_a.id] = relaxed_a
+    job_a = Job(
+        label="Site A",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_positivemuon_relaxation",
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[job_a.id] = job_a
+    result_a = Result(
+        result_type="muon_relaxation",
+        data={
+            "total_energy": -100.5,
+            "muon_final_fractional_position_host": [0.25, 0.25, 0.25],
+        },
+        derived_structure_ids=[relaxed_a.id],
+    )
+    doc.results[result_a.id] = result_a
+    run_a = CalculationRun(
+        job_id=job_a.id,
+        result_id=result_a.id,
+        convergence_achieved=True,
+    )
+    doc.runs[run_a.id] = run_a
+    def_a.parameters["job_ids_by_label"] = {"positivemuon:Site A": str(job_a.id)}
+
+    # Now register a newer definition on Host B as the active muon-relaxation definition.
+    row_b = MuonRelaxationRow(
+        site_id=site_b.id,
+        label="Site B",
+        initial_fractional_position=(0.5, 0.5, 0.5),
+        charge_state="positive_muon",
+    )
+    config_b = MuonRelaxationConfig(rows=(row_b,))
+    def_b = service.register_muon_relaxation_definition(
+        doc,
+        input_structure_id=host_b.id,
+        parameters=serialize_muon_relaxation_config(config_b),
+        output_directory=doc.project_root / "files" / "muon_relaxation",
+    )
+    doc.ui_state["active_muon_relaxation_definition_id"] = str(def_b.id)
+    doc.ui_state["muon_relaxation_form"] = {
+        "rows": [
+            {
+                "site_id": str(site_a.id),
+                "label": "Site A",
+                "fractional_position": [0.25, 0.25, 0.25],
+                "charge_state": "positive_muon",
+            },
+            {
+                "site_id": str(site_b.id),
+                "label": "Site B",
+                "fractional_position": [0.5, 0.5, 0.5],
+                "charge_state": "positive_muon",
+            },
+        ]
+    }
+    service.save_project(doc)
+    assert window.open_project(doc.project_root)
+
+    # Host A is active while def_b is the active definition -> Site A renders "ready"
+    # yet still has an eligible completed relaxation on Host A.
+    relax_view = window._muon_relaxation_view
+    assert relax_view._row_status(0) == "ready"
+    relax_view._table.selectRow(0)
+    assert relax_view._create_analysis_button.isEnabled()
+
+    # Selecting Site B (no completed job) disables the button.
+    relax_view._table.selectRow(1)
+    assert not relax_view._create_analysis_button.isEnabled()
+    window.close()

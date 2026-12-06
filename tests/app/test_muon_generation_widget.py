@@ -1684,3 +1684,72 @@ def test_widget_create_jobs_button_is_selection_aware_and_targets_unstaged_activ
     assert not widget._create_jobs_btn.isEnabled()
     assert "already staged" in widget._create_jobs_btn.toolTip().lower()
     widget.close()
+
+
+def test_widget_bulk_staging_excludes_starts_without_matching_host_id(qapp) -> None:
+    host_a = Structure(
+        label="Host A",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    widget = MuonGenerationWidget()
+    widget.set_active_host(host_a)
+    widget.set_host_structure(host_a)
+    widget.set_sites(
+        [
+            {
+                "id": "valid-a",
+                "label": "Valid A",
+                "method": "random",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.1, 0.2, 0.3],
+                "source_structure_id": str(host_a.id),
+            },
+            {
+                "id": "missing-host",
+                "label": "Missing Host",
+                "method": "manual",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.4, 0.5, 0.6],
+                "source_structure_id": "",
+            },
+            {
+                "id": "none-host",
+                "label": "None Host",
+                "method": "manual",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.7, 0.8, 0.9],
+                "source_structure_id": None,
+            },
+        ]
+    )
+
+    emitted: list[list[str]] = []
+    widget.create_jobs_requested.connect(lambda site_ids: emitted.append(list(site_ids)))
+
+    assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
+    assert widget._create_jobs_btn.isEnabled()
+    widget._create_jobs_btn.click()
+
+    assert emitted == [["valid-a"]]
+
+    # If only unhosted starts remain, bulk staging is disabled.
+    widget.set_sites(
+        [
+            {
+                "id": "none-host",
+                "label": "None Host",
+                "method": "manual",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.7, 0.8, 0.9],
+                "source_structure_id": None,
+            }
+        ]
+    )
+    assert not widget._create_jobs_btn.isEnabled()
+    widget.close()

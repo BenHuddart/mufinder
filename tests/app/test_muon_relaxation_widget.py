@@ -2433,6 +2433,7 @@ def test_muon_relaxation_inherits_last_supercell_per_host_and_validates_persiste
             "last_supercell_matrix": {
                 str(host_a): [[2, 0, 0], [0, 2, 0], [0, 0, 2]],
                 "singular": [[1, 0, 0], [1, 0, 0], [0, 0, 1]],
+                "negative_det": [[-1, 0, 0], [0, 1, 0], [0, 0, 1]],
                 "bools": [[True, 0, 0], [0, 1, 0], [0, 0, 1]],
                 "floats": [[1.5, 0, 0], [0, 1, 0], [0, 0, 1]],
             },
@@ -2440,8 +2441,9 @@ def test_muon_relaxation_inherits_last_supercell_per_host_and_validates_persiste
     )
     restored.set_active_host_id(host_a, host_site_ids=set())
     assert restored.default_supercell_matrix() == supercell_2x2x2
-    restored.set_active_host_id("singular", host_site_ids=set())
-    assert restored.default_supercell_matrix() == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    for invalid_host in ("singular", "negative_det", "bools", "floats"):
+        restored.set_active_host_id(invalid_host, host_site_ids=set())
+        assert restored.default_supercell_matrix() == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
 
     # Legacy fallback without last_supercell_matrix uses the last existing row on the active host.
     legacy_site = uuid4()
@@ -2467,3 +2469,63 @@ def test_muon_relaxation_inherits_last_supercell_per_host_and_validates_persiste
     widget.close()
     restored.close()
     legacy.close()
+
+
+def test_editing_host_a_row_while_host_b_is_active_keeps_host_b_supercell_default(qapp) -> None:
+    host_a = uuid4()
+    host_b = uuid4()
+    site_a = uuid4()
+    site_b = uuid4()
+    supercell_2x2x2 = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+    supercell_3x3x3 = ((3, 0, 0), (0, 3, 0), (0, 0, 3))
+    site_host_ids = {str(site_a): str(host_a), str(site_b): str(host_b)}
+
+    widget = MuonRelaxationWidget()
+    widget.set_supercell_options(
+        [
+            {"label": "2x2x2", "matrix": [list(r) for r in supercell_2x2x2]},
+            {"label": "3x3x3", "matrix": [list(r) for r in supercell_3x3x3]},
+        ]
+    )
+    widget.set_active_host_id(host_a, host_site_ids={site_a}, site_host_ids=site_host_ids)
+    widget.add_staged_sites(
+        [{"id": str(site_a), "label": "Site A", "fractional_position": [0.1, 0.2, 0.3]}]
+    )
+    row_id_a = widget._row_id_at(0)
+    assert row_id_a is not None
+
+    # Switch active host to Host B and establish Host B's remembered supercell (Unit cell).
+    widget.set_active_host_id(host_b, host_site_ids={site_b}, site_host_ids=site_host_ids)
+    widget.add_staged_sites(
+        [{"id": str(site_b), "label": "Site B", "fractional_position": [0.4, 0.5, 0.6]}]
+    )
+    assert widget.default_supercell_matrix() == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+
+    # Edit Host A's row via set_row_supercell while Host B is active -> updates Host A only.
+    widget.set_row_supercell(row_id_a, supercell_2x2x2)
+    assert widget.default_supercell_matrix() == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    assert widget.collect_state()["last_supercell_matrix"][str(host_a)] == [
+        [2, 0, 0],
+        [0, 2, 0],
+        [0, 0, 2],
+    ]
+
+    # Edit Host A's row via inline combo while Host B is active -> still leaves Host B untouched.
+    combo_a = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
+    assert isinstance(combo_a, QComboBox)
+    idx_3x3x3 = combo_a.findText("3x3x3")
+    assert idx_3x3x3 >= 0
+    combo_a.setCurrentIndex(idx_3x3x3)
+    qapp.processEvents()
+    assert widget.default_supercell_matrix() == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    assert widget.collect_state()["last_supercell_matrix"][str(host_a)] == [
+        [3, 0, 0],
+        [0, 3, 0],
+        [0, 0, 3],
+    ]
+    assert widget.collect_state()["last_supercell_matrix"][str(host_b)] == [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+    ]
+    widget.close()

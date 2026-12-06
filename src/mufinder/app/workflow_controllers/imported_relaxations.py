@@ -873,9 +873,15 @@ class ImportedRelaxationsController:
         """Return the widget's form state with ``targets``' rows dropped."""
 
         state = self._view.collect_state()
-        rows = state.get("rows", []) if isinstance(state, dict) else []
+        base = dict(state) if isinstance(state, dict) else {}
+        rows = base.get("rows", [])
         removed = {str(ref.site_id) for ref in targets}
-        return {"rows": [row for row in rows if str(row.get("site_id", "")) not in removed]}
+        base["rows"] = [
+            row
+            for row in (rows if isinstance(rows, list) else [])
+            if str(row.get("site_id", "")) not in removed
+        ]
+        return base
 
     def merge_imported_relaxation_rows(
         self,
@@ -987,14 +993,17 @@ class ImportedRelaxationsController:
         if document is None:
             return None
         state = self._view.collect_state()
-        rows = list(state.get("rows", [])) if isinstance(state, dict) else []
+        base = dict(state) if isinstance(state, dict) else {}
+        existing_rows = base.get("rows", [])
+        rows = list(existing_rows) if isinstance(existing_rows, list) else []
         for payload in payloads:
             entry = dict(payload)
             entry["fractional_position"] = list(
                 entry.pop("initial_fractional_position", [0.0, 0.0, 0.0])
             )
             rows.append(entry)
-        self._view.set_form_state({"rows": rows})
+        base["rows"] = rows
+        self._view.set_form_state(base)
         normalized = self._view.collect_state()
         if not isinstance(normalized, dict):
             return None

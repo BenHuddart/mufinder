@@ -48,6 +48,7 @@ from mufinder.app.workflow_table_utils import (
 )
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.text import plural
+from mufinder.science.supercell import normalize_supercell_matrix
 
 
 _IMPORTED_ROW_TOOLTIP = (
@@ -65,13 +66,8 @@ _ANALYSIS_WORKSPACE_DISABLED_TOOLTIP = (
 )
 
 
-def _matrix_determinant_3x3(matrix: SupercellMatrix) -> int:
-    (a, b, c), (d, e, f), (g, h, i) = matrix
-    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
-
-
 def _validated_supercell_matrix(value: object) -> SupercellMatrix | None:
-    """Return a valid 3x3 integer supercell matrix with non-zero determinant, or ``None``."""
+    """Return a valid 3x3 integer supercell matrix with positive determinant, or ``None``."""
 
     if not isinstance(value, (list, tuple)) or len(value) != 3:
         return None
@@ -85,10 +81,15 @@ def _validated_supercell_matrix(value: object) -> SupercellMatrix | None:
                 return None
             parsed_entries.append(entry)
         parsed_rows.append((parsed_entries[0], parsed_entries[1], parsed_entries[2]))
-    matrix: SupercellMatrix = (parsed_rows[0], parsed_rows[1], parsed_rows[2])
-    if _matrix_determinant_3x3(matrix) == 0:
+    try:
+        normalized = normalize_supercell_matrix(parsed_rows)
+    except (TypeError, ValueError):
         return None
-    return matrix
+    return (
+        (int(normalized[0, 0]), int(normalized[0, 1]), int(normalized[0, 2])),
+        (int(normalized[1, 0]), int(normalized[1, 1]), int(normalized[1, 2])),
+        (int(normalized[2, 0]), int(normalized[2, 1]), int(normalized[2, 2])),
+    )
 
 
 class _GroupedCoordinateHeader(QHeaderView):
@@ -239,6 +240,8 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._row_import_batch_ids: dict[int, UUID] = {}
         self._active_host_structure_id: str | None = None
         self._active_host_site_ids: frozenset[UUID] | None = None
+        self._site_host_ids: dict[str, str] | None = None
+        self._completed_analysis_row_keys: frozenset[str] = frozenset()
         self._last_supercell_matrices: dict[str, SupercellMatrix] = {}
         self._last_seen_row_matrices: dict[int, SupercellMatrix | None] = {}
 
@@ -289,12 +292,20 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._charge_tabs.setVisible(has_rows)
         self._empty_rows_label.setVisible(not has_rows)
 
+    def set_completed_analysis_row_keys(self, keys: Collection[str]) -> None:
+        """Record row keys backed by eligible completed results for the active host."""
+
+        self._completed_analysis_row_keys = frozenset(str(key) for key in keys)
+        self._refresh_create_analysis_button_state()
+
     def _has_selected_completed_row(self) -> bool:
         table = self._active_table()
-        return any(
-            self._row_status(row, table=table).strip().casefold() == JobStatus.COMPLETED.value
-            for row in selected_table_rows(table)
-        )
+        for row in selected_table_rows(table):
+            if self._row_status(row, table=table).strip().casefold() == JobStatus.COMPLETED.value:
+                return True
+            if self._submission_key_at_row(row, table=table) in self._completed_analysis_row_keys:
+                return True
+        return False
 
     def _refresh_create_analysis_button_state(self) -> None:
         if not hasattr(self, "_create_analysis_button"):
@@ -318,20 +329,45 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         host_id: UUID | str | None,
         *,
         host_site_ids: Collection[UUID] | None = None,
+        site_host_ids: Mapping[str, str] | None = None,
     ) -> None:
-        """Track the active host id so supercell inheritance stays scoped per host."""
+        """Track the active host id and per-site host mapping for supercell inheritance."""
 
         self._active_host_structure_id = str(host_id) if host_id is not None else None
         self._active_host_site_ids = frozenset(host_site_ids) if host_site_ids is not None else None
+        self._site_host_ids = (
+            {str(site_id): str(source_id) for site_id, source_id in site_host_ids.items()}
+            if site_host_ids is not None
+            else None
+        )
 
     def _active_host_key(self) -> str:
         return self._active_host_structure_id or ""
 
-    def _record_last_supercell_matrix(self, matrix: SupercellMatrix | None) -> None:
+    def _host_key_for_row(self, row_id: int) -> str | None:
+        """Return the host key owning ``row_id``, or ``None`` if its host is unknown."""
+
+        if self._site_host_ids is not None:
+            site_id = self._row_site_ids.get(row_id)
+            if site_id is not None:
+                owner = self._site_host_ids.get(str(site_id))
+                if owner is not None:
+                    return owner
+            return None if self._active_host_structure_id is not None else ""
+        if self._active_host_site_ids is not None:
+            site_id = self._row_site_ids.get(row_id)
+            if site_id is not None and site_id not in self._active_host_site_ids:
+                return None
+        return self._active_host_key()
+
+    def _record_last_supercell_matrix(
+        self, matrix: SupercellMatrix | None, *, host_key: str | None = None
+    ) -> None:
         resolved = IDENTITY_SUPERCELL if matrix is None else _validated_supercell_matrix(matrix)
         if resolved is None:
             return
-        self._last_supercell_matrices[self._active_host_key()] = resolved
+        target_key = self._active_host_key() if host_key is None else host_key
+        self._last_supercell_matrices[target_key] = resolved
 
     def default_supercell_matrix(self) -> SupercellMatrix:
         """Return the default 3x3 supercell matrix for newly staged rows on the active host.
@@ -362,7 +398,9 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 row_id in self._last_seen_row_matrices
                 and self._last_seen_row_matrices[row_id] != matrix
             ):
-                self._record_last_supercell_matrix(matrix)
+                owner_key = self._host_key_for_row(row_id)
+                if owner_key is not None:
+                    self._record_last_supercell_matrix(matrix, host_key=owner_key)
         self._last_seen_row_matrices = dict(self._supercells.matrices)
 
     def set_row_supercell(
@@ -372,7 +410,10 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         *,
         message: str | None = None,
     ) -> None:
-        self._record_last_supercell_matrix(matrix)
+        owner_key = self._host_key_for_row(int(row_id))
+        if owner_key is not None:
+            self._record_last_supercell_matrix(matrix, host_key=owner_key)
+        self._last_seen_row_matrices[int(row_id)] = matrix
         super().set_row_supercell(row_id, matrix, message=message)
 
     def _emit_state(self) -> None:
@@ -420,6 +461,11 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 )
                 self._supercells.matrices[row_id] = row_matrix
                 self._last_seen_row_matrices[row_id] = row_matrix
+                if self._active_host_structure_id is not None:
+                    if self._active_host_site_ids is not None:
+                        self._active_host_site_ids = self._active_host_site_ids | {site_id}
+                    if self._site_host_ids is not None:
+                        self._site_host_ids[str(site_id)] = self._active_host_structure_id
                 self._insert_row(row_id, self._unique_label(base_label, table=table), table=table)
                 added_any = True
         if added_any:

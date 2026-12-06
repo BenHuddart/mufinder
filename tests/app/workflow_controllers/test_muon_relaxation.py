@@ -2075,6 +2075,169 @@ def test_staging_duplicate_prompt_skip_existing_vs_create_duplicate_rows(
     ]
 
 
+def test_staging_preserves_exact_pairs_when_a_site_becomes_unstageable_during_prompt(
+    tmp_path: Path, charge_dialog, monkeypatch
+) -> None:
+    from mufinder.app import workflow_table_utils
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    site_a = _generated_site(document, host, label="Site A", status="staged")
+    site_b = _generated_site(document, host, label="Site B", status="staged")
+    existing_form = {
+        "rows": [
+            {
+                "site_id": str(site_a.id),
+                "label": "Site A",
+                "fractional_position": [0.1, 0.2, 0.3],
+                "charge_state": "positive_muon",
+            },
+            {
+                "site_id": str(site_b.id),
+                "label": "Site B",
+                "fractional_position": [0.4, 0.5, 0.6],
+                "charge_state": "muonium",
+            },
+        ]
+    }
+    view = _StagingView()
+    view.form_state = copy.deepcopy(existing_form)
+    document.ui_state["muon_relaxation_form"] = copy.deepcopy(existing_form)
+
+    def skip_while_b_relaxes(*_args, **_kwargs) -> str:
+        # Site B completes/becomes unstageable while the duplicate prompt is open.
+        site_b.status = "relaxed"
+        return "skip"
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", skip_while_b_relaxes)
+    statuses: list[str] = []
+    _ChargeDialog.charge_states = ("positive_muon", "muonium")
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service, statuses=statuses),
+        _stub_muon_deps(),
+        view,
+    )
+
+    controller.stage_sites([str(site_a.id), str(site_b.id)])
+
+    # Only (Site A, muonium) is staged; (Site A, positive_muon) is NOT duplicated.
+    assert view.staged == [
+        (
+            [
+                {
+                    "id": str(site_a.id),
+                    "label": "Site A",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                    "method": "random",
+                }
+            ],
+            ("muonium",),
+        )
+    ]
+    assert statuses == ["Staged 1 muon relaxation row; skipped 2 existing rows"]
+
+
+def test_staging_detects_duplicates_present_in_non_active_definitions(
+    tmp_path: Path, charge_dialog, monkeypatch
+) -> None:
+    from mufinder.app import workflow_table_utils
+    from mufinder.domain.models import CalculationDefinition
+    from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
+    from mufinder.workflow.muon_site import ACTIVE_MUON_RELAXATION_DEFINITION_KEY
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    site = _generated_site(document, host, label="Site 1", status="staged")
+
+    older = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        input_structure_ids=[host.id],
+        parameters={
+            "configuration": {
+                "rows": [
+                    {
+                        "site_id": str(site.id),
+                        "label": "Site 1",
+                        "initial_fractional_position": [0.1, 0.2, 0.3],
+                        "charge_state": "positive_muon",
+                    }
+                ]
+            }
+        },
+    )
+    active = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        input_structure_ids=[host.id],
+        parameters={"configuration": {"rows": []}},
+    )
+    document.calculations[older.id] = older
+    document.calculations[active.id] = active
+    document.ui_state[ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(active.id)
+
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda _p, title, *_a, **_kw: prompts.append(title) or "skip",
+    )
+    view = _StagingView()
+    _ChargeDialog.charge_states = ("positive_muon",)
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        view,
+    )
+
+    controller.stage_sites([str(site.id)])
+
+    assert prompts == ["Already staged"]
+    assert view.staged == []
+
+
+def test_removal_finishes_generation_refresh_and_save_when_journal_write_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    site = _generated_site(document, host, label="Site 1", status="staged")
+    service.save_project(document)
+    document.ui_state["muon_relaxation_form"] = {
+        "rows": [{"site_id": str(site.id), "label": "Site 1", "charge_state": "positive_muon"}]
+    }
+
+    def fail_append(_doc, _record) -> None:
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(service, "append_provenance", fail_append)
+
+    refreshes: list[str] = []
+    persisted: list[str] = []
+    window = RecordingSweepWindow()
+    view = FakeRelaxationView()
+    controller = MuonRelaxationController(
+        make_context(
+            document=document,
+            project_service=service,
+            window=window,
+            persisted=persisted,
+        ),
+        _stub_muon_deps(refresh_generation_table=lambda: refreshes.append(site.status)),
+        view,
+    )
+
+    controller.remove_keys(["positivemuon:Site 1"])
+
+    assert site.status == "generated"
+    assert refreshes == ["generated"]
+    assert view.dropped == [["positivemuon:Site 1"]]
+    assert persisted == ["Muon relaxation rows were removed, but autosave failed."]
+    assert len(window.warnings) == 1
+    assert window.warnings[0][0] == "Journal update failed"
+    assert "permission denied" in window.warnings[0][1]
+
+
 def test_form_config_reads_the_live_form_then_the_saved_one(tmp_path: Path) -> None:
     from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
 

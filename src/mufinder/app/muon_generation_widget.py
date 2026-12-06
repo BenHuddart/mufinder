@@ -1464,8 +1464,8 @@ class MuonGenerationWidget(QWidget):
             payload = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
             if not isinstance(payload, dict):
                 continue
-            source_id = str(payload.get("source_structure_id", "")).strip()
-            if active_host_id is not None and source_id and source_id != active_host_id:
+            source_id = str(payload.get("source_structure_id", "") or "").strip()
+            if active_host_id is not None and source_id != active_host_id:
                 continue
             rows.append(payload)
         return rows
