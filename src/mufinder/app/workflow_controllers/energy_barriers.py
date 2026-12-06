@@ -840,10 +840,25 @@ class EnergyBarriersController(CompletedRowEditsController):
 
         See :meth:`~mufinder.app.workflow_controllers.completed_row_edits.CompletedRowEditsController.configure_sources`.
         A completed path opens the dialog read-only (:meth:`configure_request`),
-        so the question before replacing a result is never asked here.
+        and an accepted dialog is stored without the question before replacing a
+        result (:meth:`confirm_configuration_change`).
         """
 
         self.configure_sources(list(dict.fromkeys(str(key) for key in keys)))
+
+    def confirm_configuration_change(
+        self,
+        keys: Sequence[str],
+        result: SourceConfigureResult,
+        extras: Mapping[str, object],
+    ) -> bool:
+        """Return ``True``: a path's completed result is never replaced by running it again.
+
+        A path's job can complete while its dialog is open; what it accepts is
+        stored all the same, and the path stays ``completed``.
+        """
+
+        return True
 
     def dialog_parent(self) -> object:
         """Return the window the NEB dialog opens over."""

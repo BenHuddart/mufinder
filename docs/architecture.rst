@@ -2234,7 +2234,8 @@ and Energy Barriers):
   ``plan_new_job``, avoiding ``reserved_names``). Quantum Corrections,
   Hyperfine Coupling and Energy Barriers plan on their active definition, or on
   none before their first submission, under ``files/`` ``output_folder``
-  (``planned_output_root``); the first two share ``describe_source_rows``. A
+  (``planned_output_root``); the first two share
+  ``RelaxedSiteSourceController.describe_rows``. A
   convergence sweep plans on its cell as ``repair_supercell_asset_if_needed``
   would leave it (``repaired_supercell_structure``), and repairs the cell's
   asset itself only once accepted (``rows_written``).

@@ -1640,6 +1640,38 @@ def test_neb_spin_polarized_reset_prefers_reactant_param_over_structural_spins(
     assert params["spin_polarized"] is False
 
 
+def test_neb_dialog_accepted_after_its_job_completes_stores_without_asking(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.workflow_config_codecs import workflow_row_configuration
+    from mufinder.app.workflow_dialogs import NudgedElasticBandConfigDialog
+
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    controller = _neb_controller(service, document, output_root)
+    (job,) = controller.materialize(["source-key"])
+    set_job_state(job, "failed")
+    asked: list[object] = []
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive",
+        lambda *args, **kwargs: asked.append(args) or False,
+    )
+
+    def _complete_then_accept(dialog: NudgedElasticBandConfigDialog) -> int:
+        # A check of the job finds its output while the editable dialog is open.
+        set_job_state(job, "completed")
+        dialog.set_values({"tssearch_max_path_points": 13})
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NudgedElasticBandConfigDialog, "exec", _complete_then_accept)
+    controller.configure_paths(["source-key"])
+
+    params, _advanced, _extras = workflow_row_configuration(definition, "source-key")
+    assert params["tssearch_max_path_points"] == 13
+    assert asked == []
+    assert controller.build_states()["source-key"].status == "completed"
+
+
 def test_neb_batch_reset_restores_each_paths_own_spin_default(
     tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
