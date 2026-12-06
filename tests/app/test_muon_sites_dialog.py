@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
@@ -10,7 +11,15 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMenu, QPushButton
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QInputDialog,
+    QLayout,
+    QMenu,
+    QPushButton,
+    QWidget,
+)
 
 from mufinder.app.muon_sites_dialog import (
     EMPTY_TEXT,
@@ -254,18 +263,93 @@ def test_selecting_another_site_leaves_only_its_own_links(qapp, project) -> None
     dialog.reject()
 
 
-def test_at_its_smallest_the_catalogue_keeps_its_controls_usable(qapp, project) -> None:
-    dialog = MuonSitesDialog(project.doc)
-    dialog.show()
-    dialog.resize(dialog.minimumSize())
-    qapp.processEvents()
-    average = dialog.search_edit.fontMetrics().averageCharWidth()
+def _layout_holding(layout: QLayout, widget: QWidget) -> QLayout | None:
+    """The layout, at any depth under ``layout``, that holds ``widget`` directly."""
+    if layout.indexOf(widget) >= 0:
+        return layout
+    for index in range(layout.count()):
+        item = layout.itemAt(index)
+        inner = item.layout() or (item.widget().layout() if item.widget() else None)
+        found = _layout_holding(inner, widget) if inner is not None else None
+        if found is not None:
+            return found
+    return None
 
-    assert dialog.width() == dialog.minimumWidth()
-    assert dialog.minimumWidth() > 2 * dialog.survey.minimumSizeHint().width()
+
+def _shrunk(doc) -> MuonSitesDialog:
+    """The catalogue shown and then shrunk as far as Qt lets it go."""
+    dialog = MuonSitesDialog(doc)
+    dialog.show()
+    QApplication.processEvents()
+    dialog.resize(1, 1)
+    QApplication.processEvents()
+    return dialog
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
+)
+def test_the_catalogue_never_goes_below_its_layouts_minimum(
+    qapp, project, light_theme_at_text_scale
+) -> None:
+    dialog = _shrunk(project.doc)
+    needed = dialog.layout().totalMinimumSize()
+
+    assert dialog.minimumWidth() >= needed.width()
+    assert dialog.minimumHeight() >= needed.height()
+    assert dialog.width() >= needed.width()
+    assert dialog.height() >= needed.height()
+    if light_theme_at_text_scale == 1.0:
+        # At the designed text size the smallest catalogue fits a 1366×768 screen,
+        # with room for the window frame and a desktop panel.
+        assert dialog.minimumWidth() <= 1300
+        assert dialog.minimumHeight() <= 700
+    dialog.reject()
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
+)
+def test_at_its_smallest_the_filter_bar_keeps_every_control_whole(
+    qapp, project, light_theme_at_text_scale
+) -> None:
+    dialog = _shrunk(project.doc)
+    bar = _layout_holding(dialog.layout(), dialog.search_edit)
+    controls = [bar.itemAt(index).widget() for index in range(bar.count())]
+    controls = [control for control in controls if control is not None and control.isVisible()]
+
+    assert dialog.charge_combo in controls and dialog.analysis_combo in controls
+    for control in controls:
+        least = max(control.minimumWidth(), control.minimumSizeHint().width())
+        assert control.width() >= least, control.accessibleName() or control.objectName()
+    for before, after in itertools.pairwise(controls):
+        assert not before.geometry().intersects(after.geometry())
+    average = dialog.search_edit.fontMetrics().averageCharWidth()
     assert dialog.search_edit.width() >= 16 * average
-    assert dialog.facts_area.width() >= 20 * average
-    assert dialog.facts_area.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    dialog.reject()
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
+)
+def test_at_its_smallest_the_3d_view_facts_and_table_keep_their_room(
+    qapp, project, light_theme_at_text_scale
+) -> None:
+    dialog = _shrunk(project.doc)
+    line = dialog.fontMetrics().height()
+    survey = dialog.survey
+    facts = dialog.facts_area
+
+    assert survey.width() >= max(survey.minimumWidth(), survey.minimumSizeHint().width())
+    assert survey.height() >= max(survey.minimumHeight(), survey.minimumSizeHint().height())
+    assert facts.width() >= facts.minimumWidth()
+    # A readable facts panel: the site's title and several facts, not a sliver.
+    assert facts.minimumHeight() >= 10 * line
+    assert facts.height() >= facts.minimumHeight()
+    assert facts.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert not survey.geometry().intersects(facts.geometry())
+    # Every column fits beside the shortened Site column, so the table does not scroll sideways.
+    assert dialog.table.horizontalScrollBar().maximum() == 0
     dialog.reject()
 
 

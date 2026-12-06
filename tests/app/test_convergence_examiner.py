@@ -1744,18 +1744,6 @@ def test_convergence_examiner_pop_out_at_its_smallest_keeps_usable_panels(
         dialog.close()
 
 
-@pytest.fixture
-def light_theme_at_text_scale(qapp, request):
-    """The light theme at the desktop text scale given as the test's parameter."""
-
-    scale = request.param
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(theme_module, "text_scale", lambda: scale)
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
-        yield scale
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
-
-
 @pytest.mark.parametrize(
     "light_theme_at_text_scale", [1.0, 1.5], ids=["designed-text", "large-text"], indirect=True
 )

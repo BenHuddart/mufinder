@@ -1980,6 +1980,21 @@ def test_table_natural_width_shows_every_column_before_the_table_is_shown(qapp) 
     table.close()
 
 
+def test_table_natural_width_counts_a_shortened_column_at_the_width_given(qapp) -> None:
+    table = create_workflow_table(
+        ("Name", "Charge"),
+        default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
+        stretch_last_section=False,
+    )
+    table.setRowCount(1)
+    table.setItem(0, 0, QTableWidgetItem("A rather long name in this cell"))
+    table.setItem(0, 1, QTableWidgetItem("Positive muon"))
+    full = table_natural_width(table)
+    name = max(table.horizontalHeader().sectionSizeHint(0), table.sizeHintForColumn(0))
+
+    assert table_natural_width(table, shortened={0: 40}) == full - name + 40
+
+
 @pytest.mark.parametrize(
     ("energy_ev", "signed", "text"),
     [

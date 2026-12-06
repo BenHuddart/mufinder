@@ -365,6 +365,19 @@ def designed_text_scale(qapp: QApplication) -> Iterator[QApplication]:
 
 
 @pytest.fixture
+def light_theme_at_text_scale(qapp: QApplication, request) -> Iterator[float]:
+    """The light theme at the desktop text scale given as the test's (indirect) parameter."""
+    from mufinder.app import theme as theme_module
+
+    scale = request.param
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(theme_module, "text_scale", lambda: scale)
+        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+        yield scale
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+
+
+@pytest.fixture
 def without_session_garbage_collector(qapp: QApplication) -> Iterator[None]:
     """Stop the session's garbage collector for one test, which turns automatic collection back on."""
 

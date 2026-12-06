@@ -65,7 +65,7 @@ from mufinder.app.theme import (
     style_warning_text,
 )
 from mufinder.app.viewer_dialog import StructureViewerDialog
-from mufinder.app.workflow_table_utils import create_workflow_table
+from mufinder.app.workflow_table_utils import create_workflow_table, table_natural_width
 from mufinder.domain.text import format_whole_mev
 from mufinder.services.project_document import ProjectDocument, active_host_structure
 from mufinder.services.stopping_sites import (
@@ -119,9 +119,9 @@ _SITE_ID_ROLE = int(Qt.ItemDataRole.UserRole) + 51
 _SEARCH_CHARACTERS = 16
 _COMBO_CHARACTERS = 12
 _ANALYSIS_CHARACTERS = 22
-#: The smallest the dialog goes, in multiples of the font's line height: enough for the
-#: filter bar, the table, the 3D view's controls and a readable facts panel.
-_MINIMUM_SIZE_LINES = (52, 34)
+#: Characters the Site column keeps when the table is at its narrowest; a longer name
+#: is shortened with an ellipsis.
+_SITE_CHARACTERS = 12
 #: The size the dialog opens at, in the same unit, and never less than
 #: ``_DEFAULT_SIZE``: the facts panel then shows a site's facts and its first
 #: ``Used in`` links without scrolling.
@@ -130,6 +130,8 @@ _DEFAULT_SIZE = (1240, 860)
 #: The narrowest the 3D view and the facts panel go, in line heights: room for the
 #: view's controls on one row and for the facts beside their captions.
 _RIGHT_COLUMN_LINES = 26
+#: The shortest the facts panel goes, in line heights: the site's title and several facts.
+_FACTS_MINIMUM_LINES = 12
 
 
 def _cell_texts(row: SiteBrowserRow) -> tuple[str, ...]:
@@ -191,8 +193,9 @@ class MuonSitesDialog(StructureViewerDialog):
         self.close_button.setDefault(True)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        # No explicit minimum size: the layout sets it from what its widgets need, so
+        # it follows the font in use and the dialog can never squeeze a control.
         line = self.fontMetrics().height()
-        self.setMinimumSize(_MINIMUM_SIZE_LINES[0] * line, _MINIMUM_SIZE_LINES[1] * line)
         self.resize(
             max(_DEFAULT_SIZE[0], _DEFAULT_SIZE_LINES[0] * line),
             max(_DEFAULT_SIZE[1], _DEFAULT_SIZE_LINES[1] * line),
@@ -306,6 +309,7 @@ class MuonSitesDialog(StructureViewerDialog):
         # The facts wrap or shorten to the panel's width: it scrolls only up and down.
         self.facts_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.facts_area.setMinimumWidth(right_width)
+        self.facts_area.setMinimumHeight(_FACTS_MINIMUM_LINES * self.fontMetrics().height())
         self.facts_area.viewport().installEventFilter(self)
         facts = QWidget(self.facts_area)
         facts_layout = QVBoxLayout(facts)
@@ -570,6 +574,17 @@ class MuonSitesDialog(StructureViewerDialog):
                         self.table.setItem(index, column, item)
         finally:
             self._filling = False
+        self._fit_table_width()
+
+    def _fit_table_width(self) -> None:
+        """Keep the table wide enough for every column, the Site column shortened.
+
+        The table then never scrolls sideways, however small the dialog.
+        """
+
+        site = self.table.fontMetrics().averageCharWidth() * _SITE_CHARACTERS
+        site = max(site, self.table.horizontalHeader().minimumSectionSize())
+        self.table.setMinimumWidth(table_natural_width(self.table, shortened={_SITE_COLUMN: site}))
 
     def _sort_by(self, column: int) -> None:
         descending = self._sort is not None and self._sort == (column, False)
