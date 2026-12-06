@@ -6,7 +6,6 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 from uuid import UUID
@@ -24,7 +23,7 @@ from mufinder.domain.models import (
     ProvenanceRecord,
 )
 from mufinder.domain.routes import comparison_route, magnetic_field_workspace_route
-from mufinder.domain.text import execution_target_text, folder_phrase, plural
+from mufinder.domain.text import execution_target_text, folder_phrase, format_whole_mev, plural
 from mufinder.domain.workflows import CONFIGURE_ACTIONS, STAGE_SPECS
 from mufinder.services.failure_diagnosis import FAILURE_REASON_SUMMARIES
 from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
@@ -985,11 +984,8 @@ def _meV_text(value: float | None) -> str:
 
 
 def _barrier_meV_text(value: object, *, signed: bool = False) -> str | None:
-    number = _number(value)
-    if number is None or not math.isfinite(number):
-        return None
-    rounded = round(number * MEV_PER_EV)
-    return f"{rounded:+d} meV" if signed and rounded else f"{rounded:d} meV"
+    formatted = format_whole_mev(_number(value), signed=signed, missing="")
+    return formatted or None
 
 
 def _eV_text(value: object) -> str:

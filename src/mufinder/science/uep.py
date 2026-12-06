@@ -191,7 +191,9 @@ class UepGridSliceSample:
     maximum_potential_ev: float
 
 
-def _finite_float(value: object) -> float | None:
+def finite_float(value: object) -> float | None:
+    """Parse ``value`` as a finite ``float`` (rejecting booleans, NaN and infinities)."""
+
     if isinstance(value, bool):
         return None
     try:
@@ -204,9 +206,9 @@ def _finite_float(value: object) -> float | None:
 def triple_from_payload(values: object) -> tuple[float, float, float] | None:
     if not isinstance(values, (list, tuple)) or len(values) != 3:
         return None
-    first = _finite_float(values[0])
-    second = _finite_float(values[1])
-    third = _finite_float(values[2])
+    first = finite_float(values[0])
+    second = finite_float(values[1])
+    third = finite_float(values[2])
     if first is None or second is None or third is None:
         return None
     return (first, second, third)
@@ -243,15 +245,15 @@ def optimization_result_from_dict(payload: object) -> UepOptimizationResult | No
     classification = classification_from_dict(payload.get("classification"))
     if start is None or optimized is None or fractional is None or classification is None:
         return None
-    classical = _finite_float(payload.get("classical_energy_ev", 0.0))
+    classical = finite_float(payload.get("classical_energy_ev", 0.0))
     if classical is None:
         return None
     raw_zero_point = payload.get("zero_point_energy_ev")
-    zero_point = None if raw_zero_point is None else _finite_float(raw_zero_point)
+    zero_point = None if raw_zero_point is None else finite_float(raw_zero_point)
     if raw_zero_point is not None and zero_point is None:
         return None
     raw_total = payload.get("total_energy_ev")
-    total = None if raw_total is None else _finite_float(raw_total)
+    total = None if raw_total is None else finite_float(raw_total)
     if raw_total is not None and total is None:
         return None
     try:

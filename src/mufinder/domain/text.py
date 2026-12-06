@@ -9,8 +9,23 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import errno
+import math
 import re
 from typing import NamedTuple
+
+from mufinder.domain.constants import MEV_PER_EV
+
+
+def format_whole_mev(energy_ev: float | None, *, signed: bool = False, missing: str = "—") -> str:
+    """Format an energy in eV as whole meV, returning ``missing`` for ``None`` or non-finite values.
+
+    Zero has no sign even when ``signed`` is true.
+    """
+
+    if energy_ev is None or not math.isfinite(energy_ev):
+        return missing
+    rounded = round(float(energy_ev) * MEV_PER_EV)
+    return f"{rounded:+d} meV" if signed and rounded else f"{rounded:d} meV"
 
 
 def plural(n: int, singular: str, plural: str | None = None) -> str:

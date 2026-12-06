@@ -1060,6 +1060,8 @@ class MagneticFieldWidget(QWidget):
         dialog.open_muon_sites_requested.connect(self.open_muon_sites_requested)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if dialog.kept_unmatched_site():
+            return
         self._selected_muon_site = dialog.accepted_site()
         self._sync_enabled_state()
         self._refresh_site_summary()

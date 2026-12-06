@@ -810,3 +810,31 @@ def test_matching_muon_site_index_handles_exact_renumbered_and_unmatched_uep_sit
         matching_muon_site_index(options, replace(renumbered, fractional_position=(0.0, 0.5, 0.26)))
         is None
     )
+
+    # Saved UEP Site 2 from job A must match job A's renumbered UEP site 1 rather than
+    # job B's UEP site 2 sitting at the same fractional position.
+    two_job_options = [
+        MagneticMuonSiteOption(
+            source=UEP_SITE_SOURCE,
+            label="UEP site 2",
+            source_label="Search B",
+            fractional_position=(0.1, 0.2, 0.3),
+            properties={"source_job_id": other_job_id},
+        ),
+        MagneticMuonSiteOption(
+            source=UEP_SITE_SOURCE,
+            label="UEP site 1",
+            source_label="Search A",
+            fractional_position=(0.1, 0.2, 0.3),
+            properties={"source_job_id": job_id},
+        ),
+    ]
+    saved_from_a = MagneticMuonSiteOption(
+        source=UEP_SITE_SOURCE,
+        label="UEP Site 2",
+        source_label="Generated UEP site",
+        fractional_position=(0.1, 0.2, 0.3),
+        properties={"source_job_id": job_id},
+    )
+    assert matching_muon_site_index(two_job_options, saved_from_a) == 1
+    assert matching_muon_site_index(two_job_options[:1], saved_from_a) is None

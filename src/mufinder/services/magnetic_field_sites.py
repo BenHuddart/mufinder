@@ -175,7 +175,8 @@ def matching_muon_site_index(
 ) -> int | None:
     """Return the index in ``options`` matching ``target``, or ``None`` when none matches.
 
-    Matches by exact source, normalised label and position first; if no exact match
+    Matches by exact source, normalised label and position first (requiring the same
+    ``source_job_id`` when a saved UEP selection records one); if no exact match
     exists for a saved UEP selection (for example after regrouping renumbered the
     site), falls back to matching by source job and periodic-equivalent host-cell
     fractional position within ``1e-6``.
@@ -183,21 +184,25 @@ def matching_muon_site_index(
 
     if target is None:
         return None
+    target_job_id = (
+        _uep_source_job_id(target.properties) if target.source == UEP_SITE_SOURCE else None
+    )
     for index, option in enumerate(options):
-        if same_muon_site(option, target):
-            return index
-    if target.source == UEP_SITE_SOURCE:
-        target_job_id = _uep_source_job_id(target.properties)
-        if target_job_id is not None:
-            for index, option in enumerate(options):
-                if (
-                    option.source == UEP_SITE_SOURCE
-                    and _uep_source_job_id(option.properties) == target_job_id
-                    and _periodic_positions_close(
-                        option.fractional_position, target.fractional_position
-                    )
-                ):
-                    return index
+        if not same_muon_site(option, target):
+            continue
+        if target_job_id is not None and _uep_source_job_id(option.properties) != target_job_id:
+            continue
+        return index
+    if target.source == UEP_SITE_SOURCE and target_job_id is not None:
+        for index, option in enumerate(options):
+            if (
+                option.source == UEP_SITE_SOURCE
+                and _uep_source_job_id(option.properties) == target_job_id
+                and _periodic_positions_close(
+                    option.fractional_position, target.fractional_position
+                )
+            ):
+                return index
     return None
 
 

@@ -80,6 +80,7 @@ class MuonSiteSelectionDialog(QDialog):
         self._host_structure = host_structure
         self._site_options: list[MagneticMuonSiteOption] = []
         self._accepted_site: MagneticMuonSiteOption | None = None
+        self._accepted_kept_unmatched = False
         self._current_site = current_site
         self._keeping_unmatched_current_site = False
 
@@ -177,11 +178,22 @@ class MuonSiteSelectionDialog(QDialog):
             if clearance_error is not None:
                 QMessageBox.warning(self, "Invalid muon site", clearance_error)
                 return
+        kept_unmatched = (
+            self._keeping_unmatched_current_site
+            and self._site_source() != CUSTOM_SITE_SOURCE
+            and self._selected_site_option() is None
+        )
         self._accepted_site = site
+        self._accepted_kept_unmatched = kept_unmatched
         super().accept()
 
     def accepted_site(self) -> MagneticMuonSiteOption | None:
         return self._accepted_site
+
+    def kept_unmatched_site(self) -> bool:
+        """Whether accepting the dialog left an unmatched saved selection untouched."""
+
+        return self._accepted_kept_unmatched
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)

@@ -4475,3 +4475,67 @@ def test_saved_legacy_uep_cluster_selection_summary_normalises_to_uep_site(qapp,
         assert "(Cluster 1)" not in summary
     finally:
         widget.close()
+
+
+def test_accepting_unmatched_saved_site_preserves_existing_field_results(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QDialog, QMessageBox
+
+    from tests.support.magnetic_field_sites import uep_cluster_document
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, title, body: pytest.fail(
+            f"Unexpected QMessageBox.warning({title!r}, {body!r})"
+        ),
+    )
+    monkeypatch.setattr(
+        MuonSiteSelectionDialog,
+        "exec",
+        lambda dialog: (dialog.accept(), QDialog.DialogCode.Accepted)[1],
+    )
+    document = uep_cluster_document(tmp_path)
+    stored_results = {
+        "kind": "commensurate",
+        "site_source": "uep_clustering",
+        "results": [
+            {
+                "site_label": "UEP site 9",
+                "muon_position": [0.25, 0.5, 0.75],
+                "total_T": [0.0, 0.0, 0.42],
+                "magnitude_T": 0.42,
+            }
+        ],
+    }
+    widget = MagneticFieldWidget()
+    emitted: list[dict[str, object]] = []
+    widget.form_state_changed.connect(emitted.append)
+    try:
+        widget.set_document(document)
+        widget.set_form_state(
+            {
+                "selected_muon_site": {
+                    "source": "uep_clustering",
+                    "label": "UEP cluster 9",
+                    "cluster_label": "Cluster 9",
+                    "source_label": "UEP batch",
+                    "fractional_position": [0.25, 0.5, 0.75],
+                    "properties": {"source_job_id": "00000000-0000-0000-0000-000000000099"},
+                },
+                "magnetic_field_results": stored_results,
+            }
+        )
+        saved_before = widget.selected_muon_site()
+        assert widget._result_table.rowCount() == 1
+        assert emitted == []
+
+        widget._select_site_button.click()
+
+        assert widget.selected_muon_site() == saved_before
+        assert widget._field_results_state == stored_results
+        assert widget._result_table.rowCount() == 1
+        assert emitted == []
+    finally:
+        widget.close()

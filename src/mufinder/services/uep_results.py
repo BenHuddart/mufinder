@@ -25,7 +25,6 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, dataclass
 import logging
-import math
 from typing import Any
 from uuid import UUID
 
@@ -36,7 +35,7 @@ from mufinder.persistence.migrations import (
     UEP_BATCH_SEARCH_RESULT_TYPE,
 )
 from mufinder.science.site_generation import SiteGenerationError
-from mufinder.science.uep import optimization_result_from_dict, triple_from_payload
+from mufinder.science.uep import finite_float, optimization_result_from_dict, triple_from_payload
 from mufinder.science.uep_clustering import (
     UEP_GROUPING_METHOD,
     group_uep_minima,
@@ -297,13 +296,8 @@ def _group_row(
         if raw is None:
             energies[key] = None
             continue
-        if isinstance(raw, bool):
-            return None
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            return None
-        if not math.isfinite(value):
+        value = finite_float(raw)
+        if value is None:
             return None
         energies[key] = value
     properties = {

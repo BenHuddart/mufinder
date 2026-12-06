@@ -98,8 +98,8 @@ Open ``UEP`` in the project navigator, then:
    zero-point energy of every minimum and groups the minima. The table lists the
    sites as soon as the search ends (see `How sites are grouped`_).
 7. **Commit sites for relaxation.** Open ``Muon Sites -> Generation``, choose
-   the ``UEP clusters`` method and generate sites from the UEP sites
-   (see `Using UEP clusters for relaxation starts`_).
+   the ``UEP sites`` method and generate sites from the UEP sites
+   (see `Using UEP sites for relaxation starts`_).
 
 The UEP page
 ------------
@@ -328,12 +328,12 @@ A project saved with an earlier clustering of a search is regrouped this way fro
 its stored results when it opens.
 
 
-Using UEP clusters for relaxation starts
-----------------------------------------
+Using UEP sites for relaxation starts
+-------------------------------------
 
 The analysis window does not write muon sites directly. After running a batch
 search, open ``Muon Sites -> Generation``
-and choose the ``UEP clusters`` method. That table lists one
+and choose the ``UEP sites`` method. That table lists one
 representative per group from the stored UEP search, including source job,
 site number and size, stationary classification, classical energy ``E (eV)``, and
 fractional coordinates.
@@ -347,7 +347,7 @@ of the generation table to keep the relaxation-start list compact.
 Selecting rows in the generation tab previews the corresponding muon positions
 over the host structure. Clicking ``Generate sites`` then records the selected
 UEP rows as normal generated muon sites for the full structural-relaxation
-workflow, labelled ``UEP Site <n>``. MuFinder keeps the source job, site number,
+workflow, labelled ``UEP site <n>``. MuFinder keeps the source job, site number,
 representative member
 index, grouping settings, energies, and classification with each created site,
 and protects against adding the same UEP site twice.

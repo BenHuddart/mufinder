@@ -270,10 +270,19 @@ def test_dialog_matches_renumbered_uep_selection_by_source_and_position(qapp, tm
         dialog.close()
 
 
-def test_dialog_keeps_unmatched_saved_selection_untouched_when_accepted(qapp, tmp_path) -> None:
+def test_dialog_keeps_unmatched_saved_selection_untouched_when_accepted(
+    qapp, tmp_path, monkeypatch
+) -> None:
     from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE
     from mufinder.services.magnetic_field_sites import MagneticMuonSiteOption
 
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, title, body: pytest.fail(
+            f"Unexpected QMessageBox.warning({title!r}, {body!r})"
+        ),
+    )
     document = uep_cluster_document(tmp_path)
     host = feo_host_structure()
     saved = MagneticMuonSiteOption(
@@ -293,6 +302,7 @@ def test_dialog_keeps_unmatched_saved_selection_untouched_when_accepted(qapp, tm
         assert "UEP site 9" in dialog._site_status.text()
         dialog.accept()
         assert dialog.result() == QDialog.DialogCode.Accepted
+        assert dialog.kept_unmatched_site() is True
         assert dialog.accepted_site() == saved
     finally:
         dialog.close()
@@ -301,6 +311,7 @@ def test_dialog_keeps_unmatched_saved_selection_untouched_when_accepted(qapp, tm
     try:
         replace_dialog._site_table.selectRow(0)
         replace_dialog.accept()
+        assert replace_dialog.kept_unmatched_site() is False
         assert replace_dialog.accepted_site().label == "UEP site 2"
     finally:
         replace_dialog.close()
