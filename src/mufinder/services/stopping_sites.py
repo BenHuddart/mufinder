@@ -1267,7 +1267,9 @@ def site_relaxed_with_text(
             host_structure_id=document.project.host_structure_id,
             matrix=entry.get("supercell_matrix"),
         )
-        parts.append(label if label == "Unit cell" else f"Supercell {label}")
+        # A saved supercell's own name stands alone; a bare matrix says what it is.
+        bare = label[:1].isdigit() or label.startswith("[")
+        parts.append(f"Supercell {label}" if bare else label)
     values: dict[str, object] = {}
     if _inputs_are_the_jobs(document, job, output_directory):
         try:
