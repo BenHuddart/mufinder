@@ -25,6 +25,11 @@ whose endpoints are those sites.
   ``image_labels``, ``reaction_coordinates`` and ``image_energies_eV``. Both the
   NEB and the transition-state-search calc types are registered on
   :attr:`calc_types`, so :meth:`handles_job` covers the ``.ts``-producing pair.
+- **Configure.** :meth:`EnergyBarriersController.configure_paths` takes the
+  Configure route of
+  :class:`~mufinder.app.workflow_controllers.completed_row_edits.CompletedRowEditsController`
+  with the NEB dialog. A path that is not ready, a completed one included,
+  opens the dialog read-only, so a path never reads ``edited``.
 - **One page.** :meth:`EnergyBarriersController.refresh_view` lists every path with
   its barriers, and :meth:`EnergyBarriersController.show_path` fills the inspector
   for the selected one. A finished band whose path is no longer eligible, or that no
@@ -152,10 +157,10 @@ from mufinder.app.workflow_config_codecs import (
 from mufinder.app.workflow_controllers.base import (
     ControllerResult,
     WorkflowControllerContext,
-    WorkflowJobController,
     confirm_active_host,
     dedupe_jobs,
 )
+from mufinder.app.workflow_controllers.completed_row_edits import CompletedRowEditsController
 from mufinder.app.workflow_controllers.labelled_rows import removed_row_keys
 from mufinder.app.workflow_dialogs import (
     NudgedElasticBandConfigDialog,
@@ -245,12 +250,11 @@ class PathPreview:
     summary: str
 
 
-class EnergyBarriersController(WorkflowJobController):
+class EnergyBarriersController(CompletedRowEditsController):
     """Controller for the energy-barriers (NEB) diffusion-path workflow."""
 
     calc_types = frozenset({NUDGED_ELASTIC_BAND_CALC_TYPE, TRANSITION_STATE_SEARCH_CALC_TYPE})
     planned_calc_type = NUDGED_ELASTIC_BAND_CALC_TYPE
-    refreshes_on_dashboard_sync = False
     output_folder = "energy_barriers_neb"
     stage = WorkflowStage.ENERGY_BARRIERS
     definition_calc_type = NUDGED_ELASTIC_BAND_SET_CALC_TYPE
@@ -258,6 +262,7 @@ class EnergyBarriersController(WorkflowJobController):
         "Only NEB paths that are ready, failed, stopped or cancelled can be submitted."
     )
     row_noun = "path"
+    completed_row_noun = "path"
     removed_entry_noun = ("energy-barrier path", "energy-barrier paths")
     removal_autosave_failure = "Energy Barriers paths were removed, but autosave failed."
 
@@ -705,20 +710,6 @@ class EnergyBarriersController(WorkflowJobController):
 
     # --- definitions and rows ---
 
-    def definition_and_key_for_job(
-        self, job: Job
-    ) -> tuple[CalculationDefinition, str] | tuple[None, None]:
-        """Return the NEB definition and path key whose job mapping binds ``job``."""
-
-        for definition in self.definitions():
-            mapping = definition.parameters.get("job_ids_by_label", {})
-            if not isinstance(mapping, dict):
-                continue
-            for key, value in mapping.items():
-                if str(value) == str(job.id):
-                    return definition, str(key)
-        return None, None
-
     def task_farming_for_job(self, job: Job) -> tuple[bool, int | None] | None:
         """Return ``(farming_enabled, num_farms)`` for a NEB job."""
 
@@ -845,12 +836,24 @@ class EnergyBarriersController(WorkflowJobController):
     # --- configuration ---
 
     def configure_paths(self, keys: Iterable[object]) -> None:
-        """Open the NEB dialog for the paths ``keys`` name and store what it accepts."""
+        """Open the NEB dialog for the paths ``keys`` name, once each, and store what it accepts.
 
-        request = self.configure_request(list(dict.fromkeys(str(key) for key in keys)))
-        if request is None:
-            return
-        result = run_source_configure_dialog(
+        See :meth:`~mufinder.app.workflow_controllers.completed_row_edits.CompletedRowEditsController.configure_sources`.
+        A completed path opens the dialog read-only (:meth:`configure_request`),
+        so the question before replacing a result is never asked here.
+        """
+
+        self.configure_sources(list(dict.fromkeys(str(key) for key in keys)))
+
+    def dialog_parent(self) -> object:
+        """Return the window the NEB dialog opens over."""
+
+        return self._deps.dialog_parent()
+
+    def run_configure_dialog(self, request: SourceConfigureRequest) -> SourceConfigureResult | None:
+        """Run the NEB Configure dialog, with its farm count, on ``request``."""
+
+        return run_source_configure_dialog(
             partial(
                 NudgedElasticBandConfigDialog,
                 specs=with_parameter_defaults(self.parameter_specs(), request.default_overrides),
@@ -858,13 +861,11 @@ class EnergyBarriersController(WorkflowJobController):
                 intro_text=request.intro_text,
                 read_only=request.read_only,
                 species_options=request.species_options,
-                parent=self._deps.dialog_parent(),
+                parent=self.dialog_parent(),
             ),
             request,
             extras=lambda dialog: {"num_farms": dialog.num_farms()},
         )
-        if result is not None:
-            self.apply_configuration(request.keys, result, result.extras)
 
     @staticmethod
     def parameter_specs() -> list[KeywordSpec]:
@@ -1191,12 +1192,9 @@ class EnergyBarriersController(WorkflowJobController):
 
     # --- submission contract ---
     #
-    # normalize=str and the base-default ``is_ready`` (workflow_row_state_is_ready)
-    # apply. There is no submission_groups override: NEB jobs submit as a single
-    # group.
-
-    def normalize(self, value: object) -> str:
-        return str(value)
+    # normalize=str (CompletedRowEditsController) and the base-default ``is_ready``
+    # (workflow_row_state_is_ready) apply. There is no submission_groups override:
+    # NEB jobs submit as a single group.
 
     def pre_submit_check(self, keys: list[object]) -> bool:
         """Validate the selected paths' endpoint structures and sites against the host.

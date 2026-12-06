@@ -7,6 +7,8 @@ Owns the hyperfine workflow: each relaxed muon source runs as one CASTEP
   :mod:`mufinder.services.source_candidates`, scoped to the pinned sites like
   Quantum Corrections. A row is bound to its job through the definition's
   ``job_ids_by_label``; its state is that job's projected status, or ``ready``.
+  Listing, storing, naming and renaming the sources is the shared work of
+  :class:`~mufinder.app.workflow_controllers.relaxed_site_sources.RelaxedSiteSourceController`.
 - **Materialize.** :meth:`HyperfineCouplingController.materialize` builds a
   config per ready row, expands them through ``expand_hyperfine_jobs`` and
   writes each job into ``<output>/<job label>``.
@@ -37,8 +39,6 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID
 
-from mufinder.castep_io.input_diff import JobInputTexts
-
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
@@ -58,20 +58,16 @@ from mufinder.services.job_results import parse_numeric
 from mufinder.services.muon_sites_summary import (
     HYPERFINE_COUPLING_SCOPE,
     DownstreamSiteScope,
-    set_show_every_relaxed_site,
 )
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
     charge_state_for_job,
     charge_state_label_for_job,
-    eligible_quantum_source_candidates,
-    quantum_source_candidate_by_key,
     quantum_source_key,
     quantum_source_label,
-    serialize_quantum_sources,
     source_relaxation_parameter_values,
 )
-from mufinder.workflow import StructureBridgeError, render_job, structure_to_spec
+from mufinder.workflow import StructureBridgeError, structure_to_spec
 from mufinder.workflow.hyperfine import (
     HYPERFINE_CALC_TYPE,
     HYPERFINE_CONTROLLED_PARAM_KEYWORDS,
@@ -79,7 +75,6 @@ from mufinder.workflow.hyperfine import (
     HyperfineJobConfig,
     expand_hyperfine_jobs,
 )
-from mufinder.workflow.naming import job_name_length_problem
 from mufinder.workflow.quantum import QuantumPhononSource
 from mufinder.workflow.types import JobSpec
 
@@ -89,22 +84,18 @@ from mufinder.app.hyperfine_coupling_widget import (
     HyperfineResultRow,
     HyperfineSourceRow,
 )
-from mufinder.app.relaxation_types import RelaxationRunState
 from mufinder.app.workflow_config_codecs import (
     source_row_parameter_values,
-    store_workflow_row_configuration,
     workflow_row_configuration,
     workflow_row_configuration_exists,
 )
 from mufinder.app.workflow_controllers.base import (
     ControllerResult,
-    WorkflowControllerContext,
-    confirm_active_host,
     dedupe_jobs,
     output_predates_run,
     locked_configuration_reason,
 )
-from mufinder.app.workflow_controllers.completed_row_edits import CompletedRowEditsController
+from mufinder.app.workflow_controllers.relaxed_site_sources import RelaxedSiteSourceController
 from mufinder.app.workflow_dialogs import (
     HyperfineCouplingConfigDialog,
     SourceConfigureRequest,
@@ -116,10 +107,6 @@ from mufinder.app.workflow_parameters import (
     build_workflow_parameter_surface,
     merge_species_options,
     workflow_basic_parameter_names,
-)
-from mufinder.app.workflow_submission import (
-    EDITED_ROW_STATUS,
-    effective_row_status,
 )
 
 _CONFIG_KEYWORD_NAMES = workflow_basic_parameter_names()
@@ -144,7 +131,7 @@ class HyperfineCouplingDeps:
     shutting_down: Callable[[], bool]
 
 
-class HyperfineCouplingController(CompletedRowEditsController):
+class HyperfineCouplingController(RelaxedSiteSourceController):
     """Controller for the Hyperfine Coupling workflow: one magres job per row."""
 
     calc_types = frozenset({HYPERFINE_CALC_TYPE})
@@ -157,6 +144,8 @@ class HyperfineCouplingController(CompletedRowEditsController):
     )
     fixed_keyword_names = HYPERFINE_CONTROLLED_PARAM_KEYWORDS
     site_scope = HYPERFINE_COUPLING_SCOPE
+    page_title = "Hyperfine Coupling"
+    site_label_job_prefix = _JOB_NAME_PREFIX
     result_noun = "hyperfine result"
     result_noun_plural = "hyperfine results"
     replaced_result_detail = (
@@ -167,25 +156,10 @@ class HyperfineCouplingController(CompletedRowEditsController):
         "the new result."
     )
 
-    def __init__(
-        self,
-        context: WorkflowControllerContext,
-        deps: HyperfineCouplingDeps,
-        view: HyperfineCouplingWidget,
-    ) -> None:
-        super().__init__(context)
-        self._deps = deps
-        self._view = view
+    _deps: HyperfineCouplingDeps
+    _view: HyperfineCouplingWidget
 
     # --- sources and jobs ---
-
-    def candidates(self) -> list[QuantumSourceCandidate]:
-        """Return the eligible relaxed muon sources, in table order."""
-
-        return eligible_quantum_source_candidates(self._context.document())
-
-    def candidate_by_key(self, key: str) -> QuantumSourceCandidate | None:
-        return quantum_source_candidate_by_key(self._context.document(), key)
 
     def row_job(self, definition: CalculationDefinition | None, key: str) -> Job | None:
         """Return the row's magres job, if it has one."""
@@ -196,20 +170,6 @@ class HyperfineCouplingController(CompletedRowEditsController):
         """Return the row's magres job: running the row again replaces its result."""
 
         return self.row_job(definition, key)
-
-    def definition_and_key_for_job(
-        self, job: Job
-    ) -> tuple[CalculationDefinition, str] | tuple[None, None]:
-        """Return the definition and row key whose job mapping binds ``job``."""
-
-        for definition in self.definitions():
-            mapping = definition.parameters.get(_JOB_MAPPING, {})
-            if not isinstance(mapping, dict):
-                continue
-            for key, value in mapping.items():
-                if str(value) == str(job.id):
-                    return definition, str(key)
-        return None, None
 
     # --- configuration ---
 
@@ -249,59 +209,25 @@ class HyperfineCouplingController(CompletedRowEditsController):
             defaults={"elec_energy_tol": _DEFAULT_ELEC_ENERGY_TOL},
         )
 
-    def ensure_definition(
-        self, source_keys: Sequence[str], *, hold_record: bool = False
-    ) -> CalculationDefinition | None:
-        """Return the active definition with the selected sources added, creating one if needed.
+    def register_definition(self, document, **kwargs: object) -> CalculationDefinition:
+        """Register the first hyperfine definition."""
 
-        With ``hold_record`` a new definition's "Configured …" record is held
-        until the submission is accepted, as a Run's is.
-        """
+        return self._context.project_service.register_hyperfine_definition(document, **kwargs)
 
-        document = self._context.document()
-        if document is None:
-            return None
-        candidates = [
-            candidate
-            for key in source_keys
-            if (candidate := self.candidate_by_key(key)) is not None
-        ]
-        if not candidates:
-            return None
-        definition = self.active_definition()
-        if definition is None:
-            return self._context.project_service.register_hyperfine_definition(
-                document,
-                input_structure_ids=list(
-                    dict.fromkeys(candidate.structure.id for candidate in candidates)
-                ),
-                input_site_ids=list(dict.fromkeys(candidate.site.id for candidate in candidates)),
-                parameters={
-                    "sources": serialize_quantum_sources(
-                        document, [candidate.key for candidate in candidates]
-                    )
-                },
-                output_directory=document.project_root / "files" / "hyperfine_coupling",
-                **({"hold_record": self._held_records.append} if hold_record else {}),
-            )
-        for candidate in candidates:
-            if candidate.structure.id not in definition.input_structure_ids:
-                definition.input_structure_ids.append(candidate.structure.id)
-            if candidate.site.id not in definition.input_site_ids:
-                definition.input_site_ids.append(candidate.site.id)
-        config = definition.parameters.setdefault("configuration", {})
-        if isinstance(config, dict):
-            stored = config.get("sources")
-            stored_keys = [
-                str(entry.get("key"))
-                for entry in (stored if isinstance(stored, list) else [])
-                if isinstance(entry, dict) and entry.get("key")
-            ]
-            config["sources"] = serialize_quantum_sources(
-                document, [*stored_keys, *(candidate.key for candidate in candidates)]
-            )
+    def ensure_job_mappings(self, definition: CalculationDefinition) -> None:
         definition.parameters.setdefault(_JOB_MAPPING, {})
-        return definition
+
+    def stored_source_keys(
+        self, config: Mapping[str, object], definition: CalculationDefinition
+    ) -> list[str]:
+        """Return the keys of the stored ``sources`` entries that name one."""
+
+        stored = config.get("sources")
+        return [
+            str(entry.get("key"))
+            for entry in (stored if isinstance(stored, list) else [])
+            if isinstance(entry, dict) and entry.get("key")
+        ]
 
     def configure_request(self, keys: Sequence[str]) -> SourceConfigureRequest | None:
         """Return what the Configure dialog opens with for the rows ``keys`` name."""
@@ -364,11 +290,6 @@ class HyperfineCouplingController(CompletedRowEditsController):
             species_options=merge_species_options(candidate.structure for candidate in candidates),
         )
 
-    def dialog_parent(self) -> object:
-        """Return the window the Configure dialog and its question open over."""
-
-        return self._view.window()
-
     def run_configure_dialog(self, request: SourceConfigureRequest) -> SourceConfigureResult | None:
         """Run the Hyperfine Coupling Configure dialog on ``request``."""
 
@@ -383,65 +304,6 @@ class HyperfineCouplingController(CompletedRowEditsController):
             ),
             request,
         )
-
-    def apply_configuration(
-        self,
-        keys: Sequence[str],
-        result: SourceConfigureResult,
-        extras: Mapping[str, object],
-    ) -> None:
-        """Store an accepted Configure dialog on every row ``keys`` name.
-
-        A completed row the dialog leaves as it was stores nothing; when no row
-        changes, nothing is saved either.
-        """
-
-        unchanged = self.rows_unchanged_by(keys, result, extras)
-        if unchanged >= set(keys):
-            # Nothing to store, so nothing is written: the project stays byte for byte.
-            return
-        definition = self.ensure_definition(keys)
-        if definition is None:
-            return
-        for key in keys:
-            if key in unchanged:
-                continue
-            store_workflow_row_configuration(
-                definition, key, self._row_payload(definition, key, result, extras)
-            )
-        self.refresh_view()
-        self._context.persist_ui_state(
-            failure_message="Hyperfine Coupling configuration was updated, but autosave failed."
-        )
-
-    def rename_source(self, key: str, label: str) -> bool:
-        """Rename a source's muon site from its editable label cell.
-
-        Returns whether the label changed. A blank or unchanged label restores
-        the cell; an unknown key does nothing. A new label also reaches the other
-        pages that list the site, and is saved.
-        """
-
-        if self._deps.shutting_down():
-            return False
-        candidate = self.candidate_by_key(key)
-        if candidate is None:
-            return False
-        normalized = str(label).strip()
-        if not normalized or normalized == candidate.site.label:
-            self.refresh_view()
-            return False
-        if (problem := job_name_length_problem("hyperfine", normalized)) is not None:
-            self._context.show_warning("Label too long", f"{problem} Choose a shorter site label.")
-            self.refresh_view()
-            return False
-        candidate.site.label = normalized
-        self.refresh_view()
-        self._deps.refresh_site_label_views()
-        self._context.persist_ui_state(
-            failure_message="Hyperfine Coupling site label was updated, but autosave failed."
-        )
-        return True
 
     def hyperfine_result(self, result_id: str) -> Result | None:
         """Return the completed hyperfine result ``result_id`` names, if any."""
@@ -458,104 +320,7 @@ class HyperfineCouplingController(CompletedRowEditsController):
             return None
         return result
 
-    def set_show_every_site(self, enabled: bool) -> None:
-        """List every eligible relaxed site (``True``) or only the pinned ones."""
-
-        document = self._context.document()
-        if document is None:
-            return
-        set_show_every_relaxed_site(document, HYPERFINE_COUPLING_SCOPE, enabled)
-        self.refresh_view()
-        self._context.persist_ui_state(
-            failure_message="The Hyperfine Coupling site list was updated, but autosave failed."
-        )
-
     # --- submission contract ---
-
-    def normalize(self, value: object) -> str:
-        return str(value)
-
-    def pre_submit_check(self, keys: list[object]) -> bool:
-        """Validate the selection before anything is materialized.
-
-        A selection of only ``completed`` rows has nothing to run, and one
-        notice says how to run such a row again (:meth:`nothing_to_run`).
-        Otherwise the active definition's structures and sites must belong to
-        the active host.
-        """
-
-        if self.nothing_to_run(keys):
-            return False
-        document = self._context.document()
-        definition = self.active_definition()
-        if document is None or definition is None:
-            return True
-        return confirm_active_host(
-            self._context.project_service,
-            document,
-            structure_ids=definition.input_structure_ids,
-            site_ids=definition.input_site_ids,
-            handle_structure_mismatch=self._deps.handle_structure_host_mismatch,
-            handle_site_mismatch=self._deps.handle_site_host_mismatch,
-        )
-
-    def build_states(self) -> dict[str, RelaxationRunState]:
-        """Return each eligible row's state: its job's projected status, else ``ready``.
-
-        A completed row whose parameters changed since its run
-        (:meth:`parameters_changed_since_run`) reads ``edited``.
-        """
-
-        states: dict[str, RelaxationRunState] = {}
-        definition = self.active_definition()
-        for candidate in self.candidates():
-            job = self.row_job(definition, candidate.key)
-            if job is None:
-                states[candidate.key] = RelaxationRunState(status="ready")
-                continue
-            edited = self.completed_row_is_edited(definition, candidate.key, job)
-            states[candidate.key] = RelaxationRunState(
-                status=EDITED_ROW_STATUS if edited else effective_row_status(job),
-                job_id=job.id,
-                job_label=job.label,
-                error_message=job.error_message,
-            )
-        return states
-
-    def jobs_for_keys(self, keys: list[object]) -> list[Job]:
-        """Return each row's job across every definition, once each."""
-
-        if self._context.document() is None:
-            return []
-        selected: list[Job] = []
-        seen: set[UUID] = set()
-        for definition in self.definitions():
-            for key in (str(key) for key in keys):
-                job = self.row_job(definition, key)
-                if job is None or job.id in seen:
-                    continue
-                selected.append(job)
-                seen.add(job.id)
-        return selected
-
-    def describe_rows(
-        self, keys: list[object], *, also: Collection[UUID] = ()
-    ) -> tuple[CalculationDefinition | None, Path, list[tuple[str, JobSpec, Job | None]]] | None:
-        """Return the active definition (``None`` before the first), the output folder and each row.
-
-        Each row is ``(key, spec, magres job)``; see
-        :meth:`~mufinder.app.workflow_controllers.completed_row_edits.CompletedRowEditsController.describe_source_rows`.
-        """
-
-        return self.describe_source_rows(
-            keys,
-            also=also,
-            job_for_row=self.row_job,
-            job_config=self._hyperfine_job_config,
-            expand=lambda configs: expand_hyperfine_jobs(
-                jobs=configs, name_prefix=_JOB_NAME_PREFIX
-            ),
-        )
 
     def plan_existing(self, job: Job, spec: JobSpec | None, output_root: Path) -> None:
         """Plan where a defined job is rewritten: under its source's label when that is free.
@@ -615,7 +380,7 @@ class HyperfineCouplingController(CompletedRowEditsController):
         )
         return jobs
 
-    def _hyperfine_job_config(
+    def row_job_config(
         self, definition: CalculationDefinition | None, key: str
     ) -> HyperfineJobConfig | None:
         """Return the magres job config row ``key`` builds from its settings, if it builds."""
@@ -650,25 +415,8 @@ class HyperfineCouplingController(CompletedRowEditsController):
             param_overrides=overrides.param,
         )
 
-    def row_inputs(
-        self, definition: CalculationDefinition | None, key: str
-    ) -> JobInputTexts | None:
-        """Render the ``.cell`` and ``.param`` row ``key``'s job would be written with now.
-
-        A pure preview of :meth:`materialize` for one row: nothing is stored or
-        written. ``None`` without an eligible source or when the row's settings
-        do not build.
-        """
-
-        config = self._hyperfine_job_config(definition, key)
-        if config is None:
-            return None
-        try:
-            (spec,) = expand_hyperfine_jobs(jobs=[config], name_prefix=_JOB_NAME_PREFIX)
-        except (ValueError, StructureBridgeError):
-            return None
-        cell_text, param_text = render_job(spec)
-        return JobInputTexts(cell=cell_text, param=param_text)
+    def expand_row_jobs(self, configs: list[object]) -> list[JobSpec]:
+        return expand_hyperfine_jobs(jobs=configs, name_prefix=_JOB_NAME_PREFIX)
 
     # --- result contract ---
 
