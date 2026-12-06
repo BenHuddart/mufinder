@@ -36,6 +36,7 @@ from tests.support.controllers import StubRowRemover
 from tests.support.parameter_dialogs import check_dialog_names_rows
 from tests.support.qt import (
     answer_next_message_box,
+    click_button,
     open_and_take_focus,
     pump_until,
     record_warnings,
@@ -2614,9 +2615,7 @@ def test_every_removal_entry_point_says_which_grouping_it_clears(
     elif entry == "row-menu":
         trigger(open_row_menu(widget._table, row=0), "Remove")
     else:
-        button = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
-        button.selection_snapshot_rows = (0,)
-        button.clicked.emit()
+        click_button(widget._table.cellWidget(0, widget._REMOVE_COLUMN))
 
     assert [(prompt["text"], prompt["detail"]) for prompt in confirmed_destructive_actions] == [
         ("Remove 1 row?", _GROUPING_NOTE)
@@ -2653,9 +2652,7 @@ def test_the_scope_question_says_which_choice_clears_a_grouping(qapp) -> None:
     select_table_rows(widget._table, (0, 1))
     seen = answer_next_message_box()
 
-    button = widget._table.cellWidget(1, widget._REMOVE_COLUMN)
-    button.selection_snapshot_rows = (0, 1)
-    button.clicked.emit()
+    click_button(widget._table.cellWidget(1, widget._REMOVE_COLUMN))
     pump_until(lambda: "informative" in seen)
 
     assert seen["text"] == "Remove all 2 selected rows?"
@@ -2665,4 +2662,48 @@ def test_the_scope_question_says_which_choice_clears_a_grouping(qapp) -> None:
     )
     assert seen["default"] == seen["escape"] == "Cancel"
     assert removed == []
+    widget.close()
+
+
+def test_the_confirmation_names_no_grouping_for_an_imported_row_the_removal_leaves(
+    qapp, monkeypatch, confirmed_destructive_actions
+) -> None:
+    import mufinder.app.muon_relaxation_widget as widget_module
+
+    widget = MuonRelaxationWidget()
+    widget.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(uuid4()),
+                    "label": label,
+                    "fractional_position": [x, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                    "imported": imported,
+                }
+                for x, label, imported in (
+                    (0.1, "Imported Site", True),
+                    (0.4, "Staged Site", False),
+                )
+            ]
+        }
+    )
+    imported_key = "positivemuon:Imported Site"
+    removed: list[list[str]] = []
+    widget.set_row_remover(
+        StubRowRemover(
+            lambda keys: removed.append(list(keys)),
+            note=lambda keys: _GROUPING_NOTE if imported_key in keys else "",
+        )
+    )
+    monkeypatch.setattr(widget_module.QMessageBox, "information", lambda *_args: None)
+    open_and_take_focus(widget)
+    select_table_rows(widget._table, (0, 1))
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    # The imported row leaves through File > Remove imported relaxations…, so its grouping stays.
+    assert [prompt["detail"] for prompt in confirmed_destructive_actions] == [""]
+    assert removed == [["positivemuon:Staged Site"]]
     widget.close()

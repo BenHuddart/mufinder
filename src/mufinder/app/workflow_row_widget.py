@@ -1659,7 +1659,14 @@ class RowTableWidget(QWidget):
             statuses,
             self._row_remover.cancelled_job_count(keys),
             submitted_jobs=self._row_remover.submitted_job_count(keys),
-            note=self._row_remover.removal_note(keys),
+            # A read-only row stays (it leaves through its own route), and so do its jobs.
+            note=self._row_remover.removal_note(
+                list(
+                    self._first_row_per_key(
+                        [row_id for row_id in row_ids if not self._row_is_read_only(row_id)]
+                    )
+                )
+            ),
         )
 
     def _removal_consequence(self, row_ids: Sequence[int]) -> str:

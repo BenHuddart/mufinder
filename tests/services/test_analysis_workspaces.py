@@ -8,7 +8,8 @@ from uuid import uuid4
 import pytest
 
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
-from mufinder.domain.models import STOPPING_SITE_CLUSTER_ORIGIN
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.models import STOPPING_SITE_CLUSTER_ORIGIN, CalculationDefinition
 from mufinder.persistence.json_store import ProjectStore
 from mufinder.services.analysis_grouping import DEFAULT_GROUPING_SETTINGS
 from mufinder.services.analysis_workspaces import (
@@ -41,7 +42,13 @@ from mufinder.services.muon_sites_summary import (
 )
 from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.project_service import ProjectService
-from mufinder.services.stopping_sites import stopping_sites
+from mufinder.services.source_candidates import eligible_quantum_source_candidates
+from mufinder.services.stopping_sites import (
+    STALE_GROUPING_CLEARED_REASON,
+    rename_stopping_site,
+    set_site_notes,
+    stopping_sites,
+)
 from tests.support.muon_sites import (
     MUONIUM_RELAXATION_CALC_TYPE,
     ClusterSpec,
@@ -738,3 +745,48 @@ def test_the_removal_note_names_each_grouped_analysis_and_each_pin(project) -> N
     )
     assert relaxation_removal_note(doc, [relaxation_job_id(doc, low_b)]) == ""
     assert relaxation_removal_note(None, [high_job]) == ""
+
+
+def test_the_removal_note_names_two_unpinned_analyses_of_one_relaxation(project) -> None:
+    _service, doc, host = project
+    _low_a, _low_b, high, first = two_site_project(doc, host)
+    second = clustered_workspace(host, [ClusterSpec(1, relaxation_job_id(doc, high))], name="Copy")
+    store_workspaces(doc, first, second)
+
+    assert relaxation_removal_note(doc, [relaxation_job_id(doc, high)]) == (
+        "The groupings of analyses 'Analysis' and 'Copy' will be cleared."
+    )
+
+
+def test_a_job_in_two_analyses_keeps_the_first_record_a_downstream_row_uses(project) -> None:
+    _service, doc, host = project
+    _low_a, _low_b, high, first = two_site_project(doc, host)
+    second = clustered_workspace(host, [ClusterSpec(1, relaxation_job_id(doc, high))], name="Copy")
+    store_workspaces(doc, first, second)
+    (key,) = [
+        candidate.key
+        for candidate in eligible_quantum_source_candidates(doc)
+        if candidate.job.id == relaxation_job_id(doc, high)
+    ]
+    hyperfine = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine_definition",
+        parameters={"configuration": {"sources": [{"key": key, "label": "Row A"}]}},
+    )
+    doc.calculations[hyperfine.id] = hyperfine
+    (named,) = [
+        record
+        for record in _cluster_records(doc, first["id"])
+        if record.representative_job_id == relaxation_job_id(doc, high)
+    ]
+    rename_stopping_site(doc, named.id, "Interstitial")
+    set_site_notes(doc, named.id, "Seen at 5 K.")
+
+    _remove_jobs(doc, high)
+
+    # Both groupings are cleared together, so the named record is the one kept, stale.
+    (kept,) = [record for record in stopping_sites(doc) if record.source_key == key]
+    assert (kept.id, kept.name, kept.notes) == (named.id, "Interstitial", "Seen at 5 K.")
+    assert kept.stale_reason == STALE_GROUPING_CLEARED_REASON
+    for workspace in (first, second):
+        assert find_analysis_workspace(doc, workspace["id"])["clustering"]["result"] is None
