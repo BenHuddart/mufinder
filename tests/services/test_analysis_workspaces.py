@@ -15,10 +15,12 @@ from mufinder.services.analysis_workspaces import (
     WORKSPACE_SCHEMA_VERSION,
     PinRefusal,
     add_analysis_workspace,
+    analysis_workspace_count,
     analysis_workspaces,
     default_workspace_state,
     delete_analysis_workspace,
     find_analysis_workspace,
+    has_analysis_workspaces,
     pin_analysis_workspace,
     pinned_charge_states,
     record_grouping_applied,
@@ -372,3 +374,60 @@ def test_tab_order_and_view_state_survive_save_and_reload_without_rewriting_crea
     assert restored[0]["viewer_state"] == {"zoom": 2.0}
     assert restored[0]["displacement_state"] == {"mode": "xyz"}
     assert restored[1]["show_shifted_positions"] is True
+
+
+def test_absent_charge_state_defaults_to_positive_muon(project) -> None:
+    _service, doc, host = project
+    ws_id = str(uuid4())
+    set_analysis_workspaces(
+        doc, [{"id": ws_id, "name": "No charge", "host_structure_id": str(host.id)}]
+    )
+
+    (stored,) = doc.analysis_workspaces.values()
+    assert stored.charge_state == POSITIVE_MUON_CHARGE_STATE
+    assert analysis_workspaces(doc)[0]["charge_state"] == POSITIVE_MUON_CHARGE_STATE
+
+
+def test_add_analysis_workspace_resolves_ids_before_journal_and_rejects_blank(project) -> None:
+    from mufinder.persistence.migrations import workspace_uuid_from_raw
+
+    _service, doc, host = project
+    with pytest.raises(ValueError, match="non-empty"):
+        add_analysis_workspace(doc, {"id": "   ", "name": "Blank"})
+    assert doc.analysis_workspaces == {}
+    assert doc.provenance == []
+
+    # Non-UUID string resolves deterministically before both entity creation and provenance.
+    assert add_analysis_workspace(
+        doc, {"id": "custom-ws", "name": "Custom", "host_structure_id": str(host.id)}
+    )
+    expected_id = str(workspace_uuid_from_raw("custom-ws"))
+    assert [ws["id"] for ws in analysis_workspaces(doc)] == [expected_id]
+    assert doc.provenance[-1].parameters["workspace_id"] == expected_id
+    assert doc.provenance[-1].parameters["charge_state"] == POSITIVE_MUON_CHARGE_STATE
+
+    # Omitted id mints one UUID shared by entity and Journal record.
+    assert add_analysis_workspace(doc, {"name": "Minted", "host_structure_id": str(host.id)})
+    minted_id = analysis_workspaces(doc)[-1]["id"]
+    assert doc.provenance[-1].parameters["workspace_id"] == minted_id
+
+
+def test_has_analysis_workspaces_and_count_avoid_copying_workspaces(
+    project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import copy as copy_module
+
+    _service, doc, host = project
+    assert not has_analysis_workspaces(None)
+    assert analysis_workspace_count(None) == 0
+    assert not has_analysis_workspaces(doc)
+    assert analysis_workspace_count(doc) == 0
+
+    set_analysis_workspaces(doc, [_workspace(host), _workspace(host, name="Second")])
+
+    def forbid_deepcopy(*_args, **_kwargs):
+        raise AssertionError("deepcopy must not be called for presence/count checks")
+
+    monkeypatch.setattr(copy_module, "deepcopy", forbid_deepcopy)
+    assert has_analysis_workspaces(doc) is True
+    assert analysis_workspace_count(doc) == 2

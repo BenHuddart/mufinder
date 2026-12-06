@@ -449,7 +449,13 @@ Compatibility ledger
        list never removes existing durable workspaces.
      - Schema 8 to 9 migration plus idempotent load-time fallback for projects
        re-saved by pre-schema-9 builds; keep the load-time helper while schema 8
-       builds may still touch schema 9 projects.
+       builds may still touch schema 9 projects. Note that opening and saving a
+       schema 9 project in a schema 8 build permanently drops
+       ``Project.muon_sites_summary`` pins, because schema 8 decodes
+       ``project.json`` without that field and rewrites ``project.json`` on
+       every save (whereas unknown ``entities/analysis_workspaces/*.json`` files
+       remain on disk). Do not save a migrated schema 9 project in an older
+       build without a backup.
    * - ``generation_runs`` entities and generated sites without a run
      - ``entities/generation_runs`` (``mufinder.persistence.project_codec``,
        ``generation_run_from_dict``); ``MuonSite.source_generation_batch_id``;
@@ -1582,7 +1588,12 @@ their per-file atomic-write behaviour.
        project survey, magnetic-field site options and imported-relaxation
        removal all read through those services rather than ``ui_state``. A build
        from before schema 9 loads a schema 9 project without its workspaces or
-       summary pins.
+       summary pins, and saving in that older build permanently drops
+       ``Project.muon_sites_summary`` from ``project.json`` (because schema 8
+       decodes the manifest without that field and rewrites ``project.json`` on
+       save, unlike unknown ``entities/analysis_workspaces/*.json`` files which
+       stay on disk); do not save a schema 9 project in an older build without a
+       backup.
 
 A schema bump adds ``PROJECT_SCHEMA_VERSION + 1``, one entry in
 ``_MIGRATIONS`` keyed by the version it upgrades from, a row in the table

@@ -57,6 +57,8 @@ from mufinder.persistence.migration_save import (
     save_migration_snapshot,
 )
 from mufinder.persistence.migrations import (
+    LEGACY_ANALYSIS_WORKSPACES_KEY,
+    LEGACY_MUON_SITES_SUMMARY_KEY,
     drop_retired_ui_state_keys,
     migrate_project_payloads,
     move_analysis_workspaces_and_summary,
@@ -531,6 +533,10 @@ class ProjectService:
         # key with its hash as loaded, and the schema version it was loaded from.
         self._upgraded_entities: dict[str, dict[tuple[str, str, str], str]] = {}
         self._upgraded_from_schema: dict[str, int] = {}
+        # project_root -> load performed a cross-file legacy move that must be
+        # persisted atomically through ``.migration-save.json`` even when the
+        # manifest already carries the current schema version.
+        self._pending_migration_save: set[str] = set()
         # (project_root, entity_type, entity_id) -> hash of the canonical
         # serialized payload last persisted for that entity. "entity_id" is the
         # entity UUID string for real entities, and a sentinel ("ui_state") for
@@ -599,6 +605,7 @@ class ProjectService:
         self._manifest_hashes.pop(root_key, None)
         self._upgraded_entities.pop(root_key, None)
         self._upgraded_from_schema.pop(root_key, None)
+        self._pending_migration_save.discard(root_key)
 
     def create_project(self, project_root: Path, name: str) -> ProjectDocument:
         """Create a new project document and persist baseline files."""
@@ -638,10 +645,13 @@ class ProjectService:
         migrated_keys |= drop_retired_ui_state_keys(ui_state)
         # A build from before schema 8 keeps the manifest's version and saves UEP
         # searches in ``ui_state``, so they are moved into results at any version.
-        migrated_keys |= move_uep_searches_to_results(payloads, ui_state)
+        manifest_before_moves = copy.deepcopy(manifest)
+        moved_keys = move_uep_searches_to_results(payloads, ui_state)
         # Likewise, a build from before schema 9 keeps the manifest's version and
         # writes relaxation-analysis workspaces and summary pins in ``ui_state``.
-        migrated_keys |= move_analysis_workspaces_and_summary(manifest, payloads, ui_state)
+        moved_keys |= move_analysis_workspaces_and_summary(manifest, payloads, ui_state)
+        migrated_keys |= moved_keys
+        needs_migration_journal = bool(moved_keys) or manifest != manifest_before_moves
 
         project = project_codec.project_from_dict(manifest)
         # Each entity directory is named after the ``ProjectDocument`` mapping it fills.
@@ -652,12 +662,26 @@ class ProjectService:
         provenance = [project_codec.provenance_from_dict(p) for p in store.load_provenance()]
         job_payloads = payloads["jobs"]
         jobs = project_codec.jobs_in_creation_order(job_payloads, provenance)
-        # Jobs saved before ``created_at`` existed carry a backfilled value that
-        # is not on disk yet; leaving them out of the cache makes the next save
-        # write it, so later loads use the persisted value.
-        unsaved_keys = migrated_keys | {
-            ("jobs", payload["id"]) for payload in job_payloads if payload.get("created_at") is None
-        }
+        workspace_payloads = payloads["analysis_workspaces"]
+        # Jobs saved before ``created_at`` existed and workspaces with missing
+        # or invalid ``created_at`` carry a backfilled value that is not on disk
+        # yet; leaving them out of the cache makes the next save write it, so
+        # later loads use the persisted value.
+        unsaved_keys = (
+            migrated_keys
+            | {
+                ("jobs", payload["id"])
+                for payload in job_payloads
+                if payload.get("created_at") is None
+            }
+            | {
+                ("analysis_workspaces", str(payload["id"]))
+                for payload in workspace_payloads
+                if isinstance(payload, dict)
+                and payload.get("id")
+                and not project_codec.has_valid_created_at(payload)
+            }
+        )
 
         document = ProjectDocument(
             project_root=project_root,
@@ -730,6 +754,8 @@ class ProjectService:
         self._manifest_hashes[root_key] = self._manifest_hash(document)
         if stored_version != stored_schema_version(manifest):
             self._upgraded_from_schema[root_key] = stored_version
+        if needs_migration_journal:
+            self._pending_migration_save.add(root_key)
         self._upgraded_entities[root_key] = {
             (root_key, entity_type, entity_id): self._payload_hash(to_jsonable(entity))
             for entity_type, entities in self._entity_groups(document)
@@ -771,12 +797,16 @@ class ProjectService:
             self._reset_content_hashes(document.project_root)
 
         # Also protect documents passed to a fresh service, whose migration
-        # bookkeeping was populated by a different service on load.
+        # bookkeeping was populated by a different service on load, and any
+        # cross-file legacy move performed on load even at the current schema.
+        if root_key in self._pending_migration_save:
+            self._save_migrated_project(document, store, root_key)
+            return
         if root_key in self._upgraded_from_schema or root_key not in self._manifest_hashes:
-            if (
-                store.project_manifest_path.exists()
-                and stored_schema_version(store.read_json(store.project_manifest_path))
+            if store.project_manifest_path.exists() and (
+                stored_schema_version(store.read_json(store.project_manifest_path))
                 < document.project.schema_version
+                or self._on_disk_has_unpersisted_legacy_move(store, document)
             ):
                 self._save_migrated_project(document, store, root_key)
                 return
@@ -836,8 +866,28 @@ class ProjectService:
         self._manifest_hashes[root_key] = self._manifest_hash(document)
         self._upgraded_entities.pop(root_key, None)
         self._upgraded_from_schema.pop(root_key, None)
+        self._pending_migration_save.discard(root_key)
 
         trace.log_summary(extra=f"entity_files_written={written} entity_files_skipped={skipped}")
+
+    @staticmethod
+    def _on_disk_has_unpersisted_legacy_move(
+        store: ProjectStore, document: ProjectDocument
+    ) -> bool:
+        """Whether ``state.json`` on disk still holds legacy keys moved out of ``document``."""
+
+        if not store.state_path.exists():
+            return False
+        try:
+            on_disk = store.read_json(store.state_path)
+        except (OSError, ValueError):
+            return False
+        if not isinstance(on_disk, dict):
+            return False
+        return any(
+            key in on_disk and key not in document.ui_state
+            for key in (LEGACY_ANALYSIS_WORKSPACES_KEY, LEGACY_MUON_SITES_SUMMARY_KEY)
+        )
 
     def _save_migrated_project(
         self, document: ProjectDocument, store: ProjectStore, root_key: str
@@ -914,6 +964,7 @@ class ProjectService:
         if (
             ui_key not in self._content_hashes
             or root_key in self._upgraded_from_schema
+            or root_key in self._pending_migration_save
             or self._upgraded_entities.get(root_key)
         ):
             return UnsavedChanges.TIDYING

@@ -904,3 +904,138 @@ def test_schema_8_migration_leaves_malformed_legacy_containers_untouched() -> No
         LEGACY_ANALYSIS_WORKSPACES_KEY: "not a list",
         LEGACY_MUON_SITES_SUMMARY_KEY: ["not a dict"],
     }
+
+
+def test_partial_legacy_workspace_preserves_existing_durable_fields_and_view_state() -> None:
+    ws_id = "11111111-1111-4111-8111-111111111111"
+    host_id = "22222222-2222-4222-8222-222222222222"
+    job_id = "33333333-3333-4333-8333-333333333333"
+    existing_ws = {
+        "id": ws_id,
+        "name": "Original",
+        "charge_state": "muonium",
+        "host_structure_id": host_id,
+        "job_ids": [job_id],
+        "clustering": {"method": "connected", "result": {"clusters": [{"cluster_index": 1}]}},
+        "position": 3,
+        "created_at": "2026-12-01T00:00:00+00:00",
+    }
+    existing_view = {
+        "show_shifted_positions": True,
+        "viewer_state": {"zoom": 1.5},
+        "displacement_state": {"mode": "radial"},
+    }
+    manifest: dict[str, object] = {"schema_version": PROJECT_SCHEMA_VERSION}
+    entities: dict[str, list[dict[str, object]]] = {
+        "analysis_workspaces": [copy.deepcopy(existing_ws)]
+    }
+    ui_state: dict[str, object] = {
+        LEGACY_ANALYSIS_WORKSPACES_KEY: [
+            {
+                "id": ws_id,
+                "name": "Renamed",
+                "host_structure_id": "not-a-uuid",
+                "job_ids": "not-a-list",
+                "clustering": "not-a-dict",
+                "show_shifted_positions": "not-a-bool",
+                "viewer_state": "not-a-dict",
+            }
+        ],
+        RELAXATION_ANALYSIS_VIEW_STATES_KEY: {ws_id: copy.deepcopy(existing_view)},
+    }
+
+    changed = move_analysis_workspaces_and_summary(manifest, entities, ui_state)
+
+    assert changed == {UI_STATE_KEY, ("analysis_workspaces", ws_id)}
+    (merged,) = entities["analysis_workspaces"]
+    assert merged == {**existing_ws, "name": "Renamed"}
+    assert ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY] == {ws_id: existing_view}
+
+
+def test_malformed_manifest_summary_entry_is_recovered_from_legacy_pin() -> None:
+    manifest: dict[str, object] = {
+        "schema_version": PROJECT_SCHEMA_VERSION,
+        "muon_sites_summary": {
+            "positive_muon": None,
+            "muonium": "corrupt",
+        },
+    }
+    entities: dict[str, list[dict[str, object]]] = {}
+    recovered_pos = {
+        "workspace_id": "11111111-1111-4111-8111-111111111111",
+        "sites": [{"cluster_index": 1}],
+    }
+    recovered_mu = {
+        "workspace_id": "22222222-2222-4222-8222-222222222222",
+        "sites": [{"cluster_index": 2}],
+    }
+    ui_state: dict[str, object] = {
+        LEGACY_MUON_SITES_SUMMARY_KEY: {
+            "positive_muon": recovered_pos,
+            "muonium": recovered_mu,
+        }
+    }
+
+    changed = move_analysis_workspaces_and_summary(manifest, entities, ui_state)
+
+    assert changed == {UI_STATE_KEY}
+    assert LEGACY_MUON_SITES_SUMMARY_KEY not in ui_state
+    assert manifest["muon_sites_summary"] == {
+        "positive_muon": recovered_pos,
+        "muonium": recovered_mu,
+    }
+
+
+def test_partially_migrated_project_rewrites_legacy_refs_against_existing_uuid5_workspace() -> None:
+    canonical_id = str(workspace_uuid_from_raw("ws-mu"))
+    manifest: dict[str, object] = {
+        "schema_version": PROJECT_SCHEMA_VERSION,
+        "muon_sites_summary": {
+            "muonium": {"workspace_id": "ws-mu", "sites": [{"cluster_index": 1}]}
+        },
+    }
+    entities: dict[str, list[dict[str, object]]] = {
+        "analysis_workspaces": [
+            {
+                "id": canonical_id,
+                "name": "Muonium",
+                "charge_state": "muonium",
+                "host_structure_id": None,
+                "job_ids": [],
+                "clustering": {},
+                "position": 0,
+                "created_at": "2026-12-01T00:00:00+00:00",
+            }
+        ]
+    }
+    ui_state: dict[str, object] = {
+        RELAXATION_ANALYSIS_VIEW_STATES_KEY: {
+            "ws-mu": {"show_shifted_positions": True, "viewer_state": {}, "displacement_state": {}}
+        },
+        ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY: "ws-mu",
+    }
+
+    changed = move_analysis_workspaces_and_summary(manifest, entities, ui_state)
+
+    assert changed == {UI_STATE_KEY}
+    assert manifest["muon_sites_summary"]["muonium"]["workspace_id"] == canonical_id
+    assert ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY] == {
+        canonical_id: {"show_shifted_positions": True, "viewer_state": {}, "displacement_state": {}}
+    }
+    assert ui_state[ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY] == canonical_id
+    # Running again on the resolved state is a no-op.
+    assert move_analysis_workspaces_and_summary(manifest, entities, ui_state) == set()
+
+
+def test_legacy_workspace_without_charge_state_defaults_to_positive_muon() -> None:
+    ws_id = "11111111-1111-4111-8111-111111111111"
+    manifest: dict[str, object] = {"schema_version": 8}
+    entities: dict[str, list[dict[str, object]]] = {}
+    ui_state: dict[str, object] = {
+        LEGACY_ANALYSIS_WORKSPACES_KEY: [{"id": ws_id, "name": "Legacy"}]
+    }
+
+    migrate_project_payloads(manifest, entities, ui_state)
+
+    (moved,) = entities["analysis_workspaces"]
+    assert moved["charge_state"] == "positive_muon"

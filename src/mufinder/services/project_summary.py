@@ -378,9 +378,9 @@ def muon_relaxations_complete(document: ProjectDocument) -> bool:
 
 def relaxation_analysis_complete(document: ProjectDocument) -> bool:
     # Deferred: ``muon_sites_summary`` imports ``source_candidates``, which imports this module.
-    from mufinder.services.analysis_workspaces import analysis_workspaces
+    from mufinder.services.analysis_workspaces import has_analysis_workspaces
 
-    return bool(analysis_workspaces(document))
+    return has_analysis_workspaces(document)
 
 
 def magnetic_fields_complete(document: ProjectDocument) -> bool:
@@ -893,13 +893,13 @@ def _relaxation_facts(document: ProjectDocument) -> tuple[str, ...]:
 
 def _analysis_facts(document: ProjectDocument) -> tuple[str, ...]:
     # Deferred: ``muon_sites_summary`` imports ``source_candidates``, which imports this module.
-    from mufinder.services.analysis_workspaces import analysis_workspaces
+    from mufinder.services.analysis_workspaces import analysis_workspace_count
     from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
 
-    workspaces = analysis_workspaces(document)
-    if not workspaces:
+    count = analysis_workspace_count(document)
+    if not count:
         return ("No analysis workspaces yet",)
-    facts = [plural(len(workspaces), "analysis workspace")]
+    facts = [plural(count, "analysis workspace")]
     snapshots = muon_sites_summary_snapshots(document)
     for charge_state, snapshot in snapshots.items():
         sites = snapshot.get("sites") if isinstance(snapshot, Mapping) else None

@@ -10,12 +10,13 @@ timestamps); each repair has an entry in the compatibility ledger
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from mufinder._version import current_version
+from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import (
     as_aware_utc,
@@ -360,17 +361,35 @@ def generation_run_from_dict(payload: dict[str, Any]) -> GenerationRun:
     )
 
 
+def has_valid_created_at(payload: Mapping[str, Any]) -> bool:
+    """Return whether ``payload['created_at']`` parses as an ISO-8601 datetime."""
+
+    raw = payload.get("created_at")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        return parse_datetime(raw) is not None
+    except ValueError:
+        return False
+
+
 def analysis_workspace_from_dict(payload: dict[str, Any]) -> RelaxationAnalysisWorkspace:
     """Decode one relaxation-analysis workspace; malformed optional values use safe defaults."""
 
     raw_clustering = payload.get("clustering")
     raw_name = payload.get("name")
     name = raw_name.strip() if isinstance(raw_name, str) else ""
+    raw_charge = payload.get("charge_state")
+    charge_state = (
+        raw_charge.strip()
+        if isinstance(raw_charge, str) and raw_charge.strip()
+        else POSITIVE_MUON_CHARGE_STATE
+    )
     position = int_or_none(payload.get("position"))
     return RelaxationAnalysisWorkspace(
         id=UUID(payload["id"]),
         name=name or "Relaxation analysis",
-        charge_state=str(payload.get("charge_state", "") or ""),
+        charge_state=charge_state,
         host_structure_id=uuid_or_none(payload.get("host_structure_id")),
         job_ids=[
             job_id

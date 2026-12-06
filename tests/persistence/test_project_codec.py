@@ -374,7 +374,7 @@ def test_an_analysis_workspace_round_trips_and_tolerates_malformed_optional_fiel
         }
     )
     assert sparse.name == "Relaxation analysis"
-    assert sparse.charge_state == ""
+    assert sparse.charge_state == "positive_muon"
     assert sparse.host_structure_id is None
     assert sparse.job_ids == [job_id]
     assert sparse.clustering == {}

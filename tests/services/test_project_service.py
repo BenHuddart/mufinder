@@ -2595,8 +2595,9 @@ def test_schema_8_analysis_workspaces_and_summary_migrate_on_load(tmp_path: Path
 
 
 def test_schema_8_analysis_workspaces_survive_save_reload_and_clean_second_save(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from mufinder.persistence.json_store import ProjectStore
     from mufinder.services.analysis_workspaces import analysis_workspaces
     from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
 
@@ -2622,7 +2623,26 @@ def test_schema_8_analysis_workspaces_survive_save_reload_and_clean_second_save(
     assert muon_sites_summary_snapshots(reloaded) == muon_sites_summary_snapshots(migrated)
     assert reloaded.ui_state == migrated.ui_state
 
+    written_entities: list[tuple[str, str]] = []
+    written_json_paths: list[Path] = []
+    original_write_entity = ProjectStore.write_entity
+    original_write_json = ProjectStore.write_json
+
+    def spy_write_entity(self, entity_type: str, entity_id: str, payload: dict):
+        written_entities.append((entity_type, entity_id))
+        return original_write_entity(self, entity_type, entity_id, payload)
+
+    def spy_write_json(self, path: Path, payload: dict):
+        written_json_paths.append(path)
+        return original_write_json(self, path, payload)
+
+    monkeypatch.setattr(ProjectStore, "write_entity", spy_write_entity)
+    monkeypatch.setattr(ProjectStore, "write_json", spy_write_json)
+
     service.save_project(reloaded)
+
+    assert written_entities == []
+    assert written_json_paths == [root / "project.json"]
     changed = [
         path.name
         for path in files
@@ -2716,6 +2736,115 @@ def test_schema_9_project_with_legacy_ui_state_fallback_merges_and_cleans_on_sav
         POSITIVE_MUON_CHARGE_STATE,
         MUONIUM_CHARGE_STATE,
     }
+
+
+def test_already_v9_project_with_legacy_ui_state_uses_migration_journal_on_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.services.project_service as project_service_module
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.analysis_workspaces import default_workspace_state
+
+    service, doc, host = _document_with_host(tmp_path)
+    service.save_project(doc)
+    assert json.loads((doc.project_root / "project.json").read_text())["schema_version"] == (
+        PROJECT_SCHEMA_VERSION
+    )
+
+    legacy_ws = default_workspace_state(
+        name="Legacy on v9",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        host_structure_id=host.id,
+        job_ids=[],
+    )
+    state_path = doc.project_root / "state.json"
+    state_path.write_text(json.dumps({"relaxation_analysis_workspaces": [legacy_ws]}))
+
+    journal_calls: list[dict] = []
+    original_snapshot = project_service_module.save_migration_snapshot
+
+    def spy_snapshot(store, plan):
+        journal_calls.append(plan)
+        return original_snapshot(store, plan)
+
+    monkeypatch.setattr(project_service_module, "save_migration_snapshot", spy_snapshot)
+
+    loaded = service.load_project(doc.project_root)
+    assert service.unsaved_changes(loaded) is UnsavedChanges.TIDYING
+    service.save_project(loaded)
+
+    assert len(journal_calls) == 1
+    assert legacy_ws["id"] in journal_calls[0]["entities"]["analysis_workspaces"]
+    assert journal_calls[0]["state"] is not None
+    assert "relaxation_analysis_workspaces" not in journal_calls[0]["state"]
+    assert not (doc.project_root / JOURNAL_NAME).exists()
+
+    # Also verify a fresh ProjectService saving a migrated-on-load document uses the journal.
+    state_path.write_text(
+        json.dumps(
+            {
+                "muon_sites_summary_snapshots": {
+                    POSITIVE_MUON_CHARGE_STATE: {
+                        "workspace_id": legacy_ws["id"],
+                        "host_structure_id": str(host.id),
+                        "sites": [],
+                    }
+                }
+            }
+        )
+    )
+    loaded_again = ProjectService().load_project(doc.project_root)
+    ProjectService().save_project(loaded_again)
+    assert len(journal_calls) == 2
+
+
+def test_analysis_workspace_with_missing_or_invalid_created_at_persists_backfill_on_save(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.analysis_workspaces import (
+        default_workspace_state,
+        set_analysis_workspaces,
+    )
+
+    service, doc, host = _document_with_host(tmp_path)
+    first = default_workspace_state(
+        name="Missing timestamp",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        host_structure_id=host.id,
+        job_ids=[],
+    )
+    second = default_workspace_state(
+        name="Invalid timestamp",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        host_structure_id=host.id,
+        job_ids=[],
+    )
+    set_analysis_workspaces(doc, [first, second])
+    service.save_project(doc)
+
+    first_path = doc.project_root / "entities" / "analysis_workspaces" / f"{first['id']}.json"
+    second_path = doc.project_root / "entities" / "analysis_workspaces" / f"{second['id']}.json"
+    first_payload = json.loads(first_path.read_text())
+    first_payload.pop("created_at", None)
+    first_path.write_text(json.dumps(first_payload))
+    second_payload = json.loads(second_path.read_text())
+    second_payload["created_at"] = "not-a-date"
+    second_path.write_text(json.dumps(second_payload))
+
+    loaded = service.load_project(doc.project_root)
+    assert service.unsaved_changes(loaded) is UnsavedChanges.TIDYING
+    backfilled = {ws_id: ws.created_at for ws_id, ws in loaded.analysis_workspaces.items()}
+
+    service.save_project(loaded)
+    assert "created_at" in json.loads(first_path.read_text())
+    assert json.loads(second_path.read_text())["created_at"] != "not-a-date"
+
+    reloaded = service.load_project(doc.project_root)
+    assert service.unsaved_changes(reloaded) is UnsavedChanges.NONE
+    assert {
+        ws_id: ws.created_at for ws_id, ws in reloaded.analysis_workspaces.items()
+    } == backfilled
 
 
 def test_register_convergence_kpoint_definition_records_the_simulation_cell(tmp_path: Path) -> None:

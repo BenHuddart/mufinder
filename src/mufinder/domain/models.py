@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from mufinder._version import current_version
+from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 
 
@@ -297,7 +298,7 @@ class RelaxationAnalysisWorkspace:
 
     id: UUID = field(default_factory=uuid4)
     name: str = "Relaxation analysis"
-    charge_state: str = ""
+    charge_state: str = POSITIVE_MUON_CHARGE_STATE
     host_structure_id: UUID | None = None
     job_ids: list[UUID] = field(default_factory=list)
     clustering: dict[str, Any] = field(default_factory=dict)
