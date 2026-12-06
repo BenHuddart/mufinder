@@ -870,17 +870,6 @@ Compatibility ledger
        ``converged_cutoff`` when ``converged_value`` is absent.
      - Keep until the next saved-project schema version bump, whose migration
        can rename the key to ``converged_value``.
-   * - ``fractional_position`` / ``cartesian_position`` attributes
-     - ``MuonSite`` (``mufinder.domain.models``)
-     - Read-write attribute aliases of ``initial_fractional_position`` /
-       ``initial_cartesian_position``, the names those fields had before the
-       relaxed position was stored beside them. They are properties, not
-       dataclass fields: the constructor takes only the new names and the
-       site entity file stores only the new keys (the 2 to 3 schema step
-       below renames stored keys). No MuFinder code reads them; one test
-       checks that they still resolve.
-     - Public attribute alias. Keep for one minor release (through 0.6.x);
-       then drop both properties.
    * - ``task_farming_for_job`` / ``retrieve_flags_for_job`` keywords
      - ``JobExecutionController.submit_local_jobs``
      - The two-callback form of ``retrieval_for_job``: one callback returns
@@ -1295,6 +1284,71 @@ Compatibility ledger
        library as an ordinary cell, with its ``source_asset_structure_id``.
      - Current project data, not deprecated. Additive with defaults, so no
        migration.
+   * - Site-generation method aliases (``random_generation``,
+       ``attach_muon_to_element``, ``attach_to_element``,
+       ``custom_coordinates``, ``custom``, ``uep_cluster``)
+     - Generation page form state (``method`` in ``ui_state``); read by
+       ``MuonGenerationWidget._normalize_method_key``
+       (``mufinder.app.muon_generation_widget``)
+     - The form writes ``random``, ``near_element``, ``manual`` or
+       ``uep_clusters``. Saved form states carrying one of the older method
+       names normalise to the canonical key on restore and save the canonical
+       key on the next edit.
+     - Read-side alias. Keep until a saved-project schema version bump
+       rewrites saved Generation form states.
+   * - Random-generation mode aliases (``mode`` key; ``distance``, ``spacing``,
+       ``number`` and ``target_count`` values)
+     - Site-generation request parameters; read by
+       ``mufinder.services.site_generation_service``
+       (``_random_selection_mode``)
+     - Canonical requests pass ``selection_mode`` as ``separation`` or
+       ``count``. ``_random_selection_mode`` also accepts ``mode``, maps
+       ``distance`` and ``spacing`` to ``separation`` and ``number`` and
+       ``target_count`` to ``count``, and defaults to ``count`` when ``count``
+       is present without a mode key.
+     - Read-side parameter alias. Keep while external scripts or saved
+       parameter payloads may pass the older names.
+   * - Element-attachment parameter aliases (``max_candidates_per_atom`` and
+       ``count`` for ``muons_per_atom``; ``shell_min`` for ``bond_distance``
+       in saved forms)
+     - Site-generation request parameters and Generation form state; read by
+       ``mufinder.services.site_generation_service`` (``_muons_per_atom``) and
+       ``MuonGenerationWidget.set_form_state``
+       (``mufinder.app.muon_generation_widget``)
+     - Current payloads write ``muons_per_atom`` and ``bond_distance``. Both
+       ``_muons_per_atom`` and ``set_form_state`` accept
+       ``max_candidates_per_atom`` and ``count`` as fallbacks for
+       ``muons_per_atom``. ``shell_min`` is a saved-form fallback read only by
+       ``set_form_state`` (``site_generation_service._generate_attached_element_sites``
+       reads ``bond_distance`` only). Saved forms write the current keys on the
+       next save.
+     - Read-side alias. Keep until a saved-project schema version bump
+       rewrites saved Generation form states.
+   * - ``uep_batch_cluster`` site generation method
+     - ``MuonSite.generation_method``; read by
+       ``mufinder.services.site_generation_service``
+       (``uep_site_coordinate_warning`` and duplicate-site detection),
+       ``mufinder.services.generation_runs`` (``_UEP_SITE_METHODS``),
+       ``mufinder.services.project_survey`` and
+       ``MuonGenerationWidget._display_generation_method``
+     - Early UEP-generated sites recorded ``generation_method`` as
+       ``uep_batch_cluster`` where new sites record ``uep_cluster`` or
+       ``uep_cluster_member``. Such sites still load, group under ``UEP sites``,
+       display as ``UEP`` and participate in duplicate-site and coordinate-frame
+       checks (see also the note below on Magnetic Fields).
+     - Read-side alias. Keep while projects with early UEP starts may be
+       opened, or until a saved-project schema migration rewrites the method.
+   * - ``fractional`` / ``cartesian`` fallback keys alongside
+       ``fractional_position`` / ``cartesian_position``
+     - UEP cluster selection and Generation table row dicts; read by
+       ``mufinder.services.site_generation_service`` and
+       ``mufinder.app.muon_generation_widget``
+     - Generation rows carry ``fractional`` / ``cartesian``, while UEP cluster
+       selections carry ``fractional_position`` / ``cartesian_position`` (with
+       fallback to ``fractional`` / ``cartesian``). Both readers accept either
+       pair so saved or scripted selections and table rows continue to resolve.
+     - Read-side payload alias. Keep until selection and row dicts share one
+       typed contract.
 
 Saved-project schema migrations
 -------------------------------
@@ -2080,6 +2134,27 @@ and only MuFinder's own code and tests used them.
   (``mufinder.app.jobs_controller``): call
   ``JobsController.on_continue_relaxation_requested(stage, key)`` with
   ``WorkflowStage.PRISTINE_RELAXATION`` or ``WorkflowStage.MUON_RELAXATION``.
+
+``MuonSite.fractional_position`` and ``MuonSite.cartesian_position``
+(``mufinder.domain.models``) are no longer attributes of ``MuonSite``. Their
+one minor release of grace ended with 0.6.x, and stored site files already use
+the renamed keys through the schema 2 to 3 step above. Use
+``initial_fractional_position`` and ``initial_cartesian_position``, or
+``current_fractional_position()`` for the relaxed-or-initial host-cell
+position.
+
+The Relaxation Analysis names below live in the module named and keep no import
+alias in ``mufinder.app.relaxation_analysis_widget``, which holds the page
+(``RelaxationAnalysisWidget``) and its job picker
+(``RelaxationAnalysisJobDialog``). ``mufinder.app`` is not in the API
+reference, no project data depends on where a class is defined, and only
+MuFinder's own code and tests imported them from there.
+
+- ``RelaxationClusteringDialog``, ``pack_graph_components``, ``GRAPH_NODE_GID``
+  and ``GRAPH_NODE_MAX_RADIUS_PT``: ``mufinder.app.relaxation_clustering_dialog``.
+- ``DisplacementAnalysisDialog``: ``mufinder.app.displacement_analysis_dialog``.
+- ``default_workspace_state`` and ``WORKSPACE_SCHEMA_VERSION``:
+  ``mufinder.services.analysis_workspaces``.
 
 UEP generated-site coordinate frame
 -----------------------------------

@@ -2038,8 +2038,8 @@ def test_muon_row_rename_and_configure_invalidate_relaxation_analysis(
 ) -> None:
     """Renaming a completed muon row or re-configuring invalidates Relaxation Analysis."""
 
-    from mufinder.app.relaxation_analysis_widget import default_workspace_state
     from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.analysis_workspaces import default_workspace_state
 
     window = main_window
     service = ProjectService()

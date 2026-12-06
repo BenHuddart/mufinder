@@ -200,3 +200,48 @@ def test_earlier_starts_for_different_hosts_get_their_own_groups(tmp_path: Path)
 
     assert len(groups) == 2
     assert sorted(" in CoF2 supercell" in group.description for group in groups) == [False, True]
+
+
+def test_generation_site_rows_follow_group_order_with_expected_keys(tmp_path: Path) -> None:
+    document = _document(tmp_path)
+    host_id = document.project.host_structure_id
+    ambiguous_uep = MuonSite(
+        label="UEP site 1",
+        status="generated",
+        generation_method="uep_cluster",
+        initial_fractional_position=[0.2, 0.3, 0.4],
+        initial_cartesian_position=[0.8, 1.2, 1.6],
+    )
+    document.sites[ambiguous_uep.id] = ambiguous_uep
+    manual = site_generation_service.generate_candidate_sites(
+        document,
+        method="manual",
+        parameters={"coord_system": "fractional", "x": 0.25, "y": 0.5, "z": 0.75},
+    )
+    manual_site = manual.sites[0]
+
+    groups = generation_runs.generation_run_groups(document, document.sites.values())
+    rows = generation_runs.generation_site_rows(groups, document.sites.values())
+
+    assert [row["id"] for row in rows] == [str(ambiguous_uep.id), str(manual_site.id)]
+    assert rows[0] == {
+        "id": str(ambiguous_uep.id),
+        "label": "UEP site 1",
+        "method": "uep_cluster",
+        "coordinate_warning": site_generation_service.uep_site_coordinate_warning(ambiguous_uep),
+        "status": "generated",
+        "fractional": [0.2, 0.3, 0.4],
+        "cartesian": [0.8, 1.2, 1.6],
+        "source_structure_id": "",
+    }
+    assert rows[0]["coordinate_warning"]
+    assert rows[1] == {
+        "id": str(manual_site.id),
+        "label": manual_site.label,
+        "method": "manual",
+        "coordinate_warning": "",
+        "status": "generated",
+        "fractional": manual_site.initial_fractional_position,
+        "cartesian": manual_site.initial_cartesian_position,
+        "source_structure_id": str(host_id),
+    }

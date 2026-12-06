@@ -14,7 +14,7 @@ from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QPushButton, QWidget
 
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
-from mufinder.app.relaxation_analysis_widget import RelaxationClusteringDialog
+from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
 from mufinder.app.workflow_table_utils import table_natural_width
 from mufinder.domain.models import Structure
 from mufinder.science.relaxation_analysis import RelaxedMuonSite

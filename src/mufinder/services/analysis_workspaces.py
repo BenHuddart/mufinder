@@ -1,12 +1,13 @@
 """The relaxation analysis workspaces of a project, and pinning one to the Muon Sites summary.
 
 A workspace groups completed muon relaxations of one charge state for clustering.
-The project keeps them in ``ui_state["relaxation_analysis_workspaces"]`` as the
-dicts the Relaxation Analysis page builds and edits. This module reads and
-writes that list, adds a workspace with its Journal record, deletes one with
-any Muon Sites summary pin taken from it, records an applied grouping as a
-finding, and pins a workspace's distinct sites to the summary after checking
-that it can be shown there. Removing a pin is
+The project keeps them in ``ui_state["relaxation_analysis_workspaces"]`` as
+schema-versioned dicts (:func:`default_workspace_state`,
+:data:`WORKSPACE_SCHEMA_VERSION`) that the Relaxation Analysis page edits. This
+module creates, reads and writes that list, adds a workspace with its Journal
+record, deletes one with any Muon Sites summary pin taken from it, records an
+applied grouping as a finding, and pins a workspace's distinct sites to the
+summary after checking that it can be shown there. Removing a pin is
 :func:`~mufinder.services.muon_sites_summary.unpin_muon_sites`.
 """
 
@@ -16,10 +17,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 import logging
+from uuid import UUID, uuid4
 
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.models import Structure
 from mufinder.persistence.codec import uuid_or_none
+from mufinder.services.analysis_grouping import DEFAULT_GROUPING_SETTINGS
 from mufinder.services.muon_sites_summary import (
     analysis_workspace_created_record,
     build_muon_sites_summary_snapshot,
@@ -32,6 +35,37 @@ from mufinder.services.project_summary import RELAXATION_ANALYSIS_WORKSPACES_KEY
 from mufinder.services.study_findings import record_finding
 
 LOGGER = logging.getLogger(__name__)
+
+WORKSPACE_SCHEMA_VERSION = 1
+
+
+def workspace_name(workspace: Mapping[str, object]) -> str:
+    """Return a workspace's display name, defaulting to ``Relaxation analysis``."""
+
+    return str(workspace.get("name", "Relaxation analysis")).strip() or "Relaxation analysis"
+
+
+def default_workspace_state(
+    *,
+    name: str,
+    charge_state: str,
+    host_structure_id: UUID,
+    job_ids: Sequence[UUID],
+) -> dict[str, object]:
+    """Return a persisted workspace state dict."""
+
+    return {
+        "schema_version": WORKSPACE_SCHEMA_VERSION,
+        "id": str(uuid4()),
+        "name": str(name).strip() or "Relaxation analysis",
+        "charge_state": str(charge_state),
+        "host_structure_id": str(host_structure_id),
+        "job_ids": [str(job_id) for job_id in job_ids],
+        "show_shifted_positions": False,
+        "clustering": {**DEFAULT_GROUPING_SETTINGS, "tolerance_scan": [], "result": None},
+        "viewer_state": {},
+        "displacement_state": {},
+    }
 
 
 def analysis_workspaces(document: ProjectDocument | None) -> list[dict[str, object]]:
@@ -212,8 +246,10 @@ def pin_analysis_workspace(document: ProjectDocument, workspace_id: object) -> P
 __all__ = [
     "PinRefusal",
     "PinResult",
+    "WORKSPACE_SCHEMA_VERSION",
     "add_analysis_workspace",
     "analysis_workspaces",
+    "default_workspace_state",
     "delete_analysis_workspace",
     "find_analysis_workspace",
     "pin_analysis_workspace",
@@ -221,4 +257,5 @@ __all__ = [
     "record_grouping_applied",
     "set_analysis_workspaces",
     "workspace_host",
+    "workspace_name",
 ]

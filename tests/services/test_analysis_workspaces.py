@@ -9,10 +9,13 @@ import pytest
 
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.persistence.json_store import ProjectStore
+from mufinder.services.analysis_grouping import DEFAULT_GROUPING_SETTINGS
 from mufinder.services.analysis_workspaces import (
+    WORKSPACE_SCHEMA_VERSION,
     PinRefusal,
     add_analysis_workspace,
     analysis_workspaces,
+    default_workspace_state,
     delete_analysis_workspace,
     find_analysis_workspace,
     pin_analysis_workspace,
@@ -20,6 +23,7 @@ from mufinder.services.analysis_workspaces import (
     record_grouping_applied,
     set_analysis_workspaces,
     workspace_host,
+    workspace_name,
 )
 from mufinder.services.muon_sites_summary import (
     MUON_SITES_SUMMARY_SNAPSHOTS_KEY,
@@ -283,3 +287,31 @@ def test_unpinning_reports_whether_there_was_a_pin(project) -> None:
     assert unpin_muon_sites(doc, POSITIVE_MUON_CHARGE_STATE)
     assert muon_sites_summary_snapshots(doc) == {}
     assert not unpin_muon_sites(doc, POSITIVE_MUON_CHARGE_STATE)
+
+
+def test_default_workspace_state_builds_schema_versioned_payload() -> None:
+    host_id = uuid4()
+    job_ids = [uuid4(), uuid4()]
+
+    workspace = default_workspace_state(
+        name="  ",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        host_structure_id=host_id,
+        job_ids=job_ids,
+    )
+
+    assert workspace["schema_version"] == WORKSPACE_SCHEMA_VERSION
+    assert workspace["name"] == "Relaxation analysis"
+    assert workspace_name(workspace) == "Relaxation analysis"
+    assert workspace_name({"name": "  Positive muon  "}) == "Positive muon"
+    assert workspace["charge_state"] == POSITIVE_MUON_CHARGE_STATE
+    assert workspace["host_structure_id"] == str(host_id)
+    assert workspace["job_ids"] == [str(job_id) for job_id in job_ids]
+    assert workspace["show_shifted_positions"] is False
+    assert workspace["clustering"] == {
+        **DEFAULT_GROUPING_SETTINGS,
+        "tolerance_scan": [],
+        "result": None,
+    }
+    assert workspace["viewer_state"] == {}
+    assert workspace["displacement_state"] == {}

@@ -159,28 +159,6 @@ class MuonSite:
         if self.status == "relaxed":
             self.status = "staged"
 
-    # Attribute aliases for the names the initial position had before it was
-    # renamed; see the compatibility ledger. Constructors take the new names.
-    @property
-    def fractional_position(self) -> list[float]:
-        """Alias of :attr:`initial_fractional_position`."""
-
-        return self.initial_fractional_position
-
-    @fractional_position.setter
-    def fractional_position(self, value: list[float]) -> None:
-        self.initial_fractional_position = value
-
-    @property
-    def cartesian_position(self) -> list[float]:
-        """Alias of :attr:`initial_cartesian_position`."""
-
-        return self.initial_cartesian_position
-
-    @cartesian_position.setter
-    def cartesian_position(self, value: list[float]) -> None:
-        self.initial_cartesian_position = value
-
 
 @dataclass(slots=True)
 class GenerationRunMove:

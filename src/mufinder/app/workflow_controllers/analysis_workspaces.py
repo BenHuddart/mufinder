@@ -29,6 +29,7 @@ from mufinder.domain.text import plural
 from mufinder.services.analysis_workspaces import (
     PinRefusal,
     add_analysis_workspace,
+    default_workspace_state,
     delete_analysis_workspace,
     find_analysis_workspace,
     pin_analysis_workspace,
@@ -47,7 +48,6 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.relaxation_analysis_widget import (
     RelaxationAnalysisJobDialog,
     RelaxationAnalysisWidget,
-    default_workspace_state,
 )
 from mufinder.app.workflow_controllers.base import WorkflowControllerContext
 

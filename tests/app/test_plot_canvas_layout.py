@@ -23,6 +23,7 @@ import pytest
 
 from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
 from mufinder.app.convergence_types import SweepPointRunState
+from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
 from mufinder.app.energy_barriers_widget import (
     EnergyBarrierPreviewImageRow,
     EnergyBarriersWidget,
@@ -32,10 +33,9 @@ from mufinder.app.magnetic_field_distribution_dialog import MagneticFieldDistrib
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
 from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, create_plot_canvas
 from mufinder.app.polarisation_widget import PolarisationWidget
-from mufinder.app.relaxation_analysis_widget import (
+from mufinder.app.relaxation_clustering_dialog import (
     GRAPH_NODE_GID,
     GRAPH_NODE_MAX_RADIUS_PT,
-    DisplacementAnalysisDialog,
     RelaxationClusteringDialog,
 )
 from mufinder.castep_io.geometry_progress import parse_geometry_progress

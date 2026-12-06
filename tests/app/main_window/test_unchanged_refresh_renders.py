@@ -19,16 +19,14 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QDialog, QMessageBox, QPushButton, QWidget
 
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
+from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
 from mufinder.app.magnetic_structure_builder import MagneticStructureBuilderDialog
 from mufinder.app.main_window import MainWindow
-from mufinder.app.relaxation_analysis_widget import (
-    DisplacementAnalysisDialog,
-    RelaxationClusteringDialog,
-    default_workspace_state,
-)
+from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
 from mufinder.app.supercell_dialog import SupercellEditorDialog
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus
+from mufinder.services.analysis_workspaces import default_workspace_state
 from mufinder.services.project_service import ProjectService
 from tests.support.energy_barriers import (
     NEB_TS_FIXTURE,
