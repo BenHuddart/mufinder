@@ -779,11 +779,13 @@ class RelaxationAnalysisWidget(QWidget):
         return True
 
     @staticmethod
-    def _selected_site_job_ids_in_table(table: QTreeWidget) -> list[UUID]:
+    def _selected_site_job_ids_in_table(
+        table: QTreeWidget, *, visible_only: bool = False
+    ) -> list[UUID]:
         job_ids: list[UUID] = []
         seen: set[UUID] = set()
         for item in table.selectedItems():
-            if not RelaxationAnalysisWidget._is_item_visible_in_tree(item):
+            if visible_only and not RelaxationAnalysisWidget._is_item_visible_in_tree(item):
                 continue
             raw = item.data(0, _JOB_ID_ROLE)
             if not raw:
@@ -797,15 +799,17 @@ class RelaxationAnalysisWidget(QWidget):
                 seen.add(job_id)
         return job_ids
 
-    def _selected_site_job_ids(self, workspace_id: str) -> list[UUID]:
+    def _selected_site_job_ids(
+        self, workspace_id: str, *, visible_only: bool = False
+    ) -> list[UUID]:
         page = self._workspace_page(workspace_id)
         table = page.findChild(QTreeWidget) if page is not None else None
         if table is None:
             return []
-        return self._selected_site_job_ids_in_table(table)
+        return self._selected_site_job_ids_in_table(table, visible_only=visible_only)
 
     def _request_remove_selected(self, workspace_id: str) -> None:
-        job_ids = self._selected_site_job_ids(workspace_id)
+        job_ids = self._selected_site_job_ids(workspace_id, visible_only=True)
         if not job_ids:
             return
         self.remove_sites_requested.emit(workspace_id, job_ids)
@@ -820,7 +824,11 @@ class RelaxationAnalysisWidget(QWidget):
         remove_button = page.findChild(QPushButton, "analysisRemoveSelectedButton")
         if remove_button is not None:
             remove_button.setEnabled(
-                bool(RelaxationAnalysisWidget._selected_site_job_ids_in_table(table))
+                bool(
+                    RelaxationAnalysisWidget._selected_site_job_ids_in_table(
+                        table, visible_only=True
+                    )
+                )
             )
 
     def _build_site_tree_menu(
@@ -833,7 +841,7 @@ class RelaxationAnalysisWidget(QWidget):
             table.clearSelection()
             item.setSelected(True)
             table.setCurrentItem(item)
-        job_ids = self._selected_site_job_ids_in_table(table)
+        job_ids = self._selected_site_job_ids_in_table(table, visible_only=True)
         if not job_ids:
             return None
         menu = QMenu(table)

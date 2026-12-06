@@ -193,7 +193,15 @@ def has_applied_grouping(clustering: object) -> bool:
     if isinstance(clusters, list) and bool(clusters):
         return True
     labels = result.get("cluster_labels")
-    return isinstance(labels, list) and any(int(label) for label in labels)
+    if not isinstance(labels, list):
+        return False
+    for label in labels:
+        try:
+            if int(label):
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 def cleared_clustering_state(clustering: object) -> dict[str, object]:

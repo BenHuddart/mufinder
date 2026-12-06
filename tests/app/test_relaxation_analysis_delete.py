@@ -452,13 +452,15 @@ def test_collapsing_cluster_excludes_hidden_members_from_removal(qapp) -> None:
         member_b = cluster_2.child(0)
         assert member_a is not None and member_b is not None
 
-        # Selecting member A then collapsing Cluster 1 disables Remove selected and ignores Delete.
+        # Selecting member A then collapsing Cluster 1 disables Remove selected and ignores Delete,
+        # while default selection lookup (used by Export relaxed structures) still sees member A.
         member_a.setSelected(True)
         qapp.processEvents()
         assert remove_btn.isEnabled()
         tree.collapseItem(cluster_1)
         qapp.processEvents()
         assert not remove_btn.isEnabled()
+        assert widget._selected_site_job_ids(str(workspace["id"])) == [src_a.job_id]
         tree.setFocus(Qt.FocusReason.TabFocusReason)
         QTest.keyClick(tree, Qt.Key.Key_Delete)
         assert captured == []

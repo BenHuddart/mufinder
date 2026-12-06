@@ -952,6 +952,66 @@ def test_summary_empty_card_updates_live_when_relaxation_completes(qapp, tmp_pat
         window.close()
 
 
+def test_summary_updates_live_on_generation_and_skips_empty_query_for_pinned_or_hidden(
+    qapp, tmp_path: Path, monkeypatch
+) -> None:
+    from mufinder.app import main_window as main_window_module
+
+    window, _service, doc, host = _window_with_host(tmp_path)
+    try:
+        window._set_active_route("muon_sites")
+        pos_panel = window._muon_sites_summary_view._panels[POSITIVE_MUON_CHARGE_STATE]
+        mu_panel = window._muon_sites_summary_view._panels[MUONIUM_CHARGE_STATE]
+        assert pos_panel._open_button.text() == "Go to Generation →"
+        assert mu_panel._open_button.text() == "Go to Generation →"
+
+        # Background generation finishes while Muon Sites is visible -> advances to Relaxations.
+        start = MuonSite(
+            label="Start 1",
+            status="generated",
+            source_structure_id=host.id,
+            initial_fractional_position=(0.25, 0.25, 0.25),
+        )
+        doc.sites[start.id] = start
+        window._refresh_muon_generation_table()
+        assert pos_panel._open_button.text() == "Go to Relaxations →"
+        assert mu_panel._open_button.text() == "Go to Relaxations →"
+
+        # Empty-state queries are skipped for charge states that already have a valid pin.
+        queried: list[list[str]] = []
+        original_empty_states = main_window_module.muon_sites_summary_empty_states
+
+        def tracked_empty_states(document, charge_states):
+            queried.append(list(charge_states))
+            return original_empty_states(document, charge_states)
+
+        monkeypatch.setattr(
+            main_window_module, "muon_sites_summary_empty_states", tracked_empty_states
+        )
+        store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, _snapshot("ws-1", host))
+        window._refresh_muon_sites_summary()
+        assert queried == [[MUONIUM_CHARGE_STATE]]
+
+        # When both cards are pinned, empty-state query is not called at all.
+        queried.clear()
+        store_muon_sites_summary_snapshot(
+            doc,
+            MUONIUM_CHARGE_STATE,
+            _snapshot("ws-2", host, charge_state=MUONIUM_CHARGE_STATE),
+        )
+        window._refresh_muon_sites_summary()
+        assert queried == []
+
+        # When Muon Sites is hidden, _refresh_jobs_table does not refresh the summary.
+        refreshes: list[bool] = []
+        monkeypatch.setattr(window, "_refresh_muon_sites_summary", lambda: refreshes.append(True))
+        window._set_active_route("host_structure")
+        window._refresh_jobs_table()
+        assert refreshes == []
+    finally:
+        window.close()
+
+
 def test_unpin_confirmation_cancel_keeps_pin_in_window(qapp, tmp_path: Path, monkeypatch) -> None:
     window, _service, doc, host = _window_with_host(tmp_path)
     try:

@@ -156,3 +156,8 @@ def test_cleared_clustering_state_drops_result_and_scan_while_preserving_setting
     assert cleared["method"] == "hier"
     assert cleared["hierarchical_t"] == pytest.approx(0.45)
     assert cleared["wyckoff_match_tolerance_ang"] == pytest.approx(0.15)
+
+
+def test_has_applied_grouping_handles_malformed_cluster_labels() -> None:
+    assert has_applied_grouping({"result": {"cluster_labels": [None, "bad", {}, 0]}}) is False
+    assert has_applied_grouping({"result": {"cluster_labels": [None, "bad", 2]}}) is True

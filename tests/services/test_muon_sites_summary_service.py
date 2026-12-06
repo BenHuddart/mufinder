@@ -18,6 +18,7 @@ from mufinder.services.muon_sites_summary import (
     grouping_method_text,
     grouping_symmetry_text,
     muon_sites_summary_empty_state,
+    muon_sites_summary_empty_states,
     relaxed_site_grouping,
     relaxed_sites_grouped_record,
     summary_export_header_lines,
@@ -524,3 +525,33 @@ def test_empty_state_tracks_generation_relaxations_and_analysis_per_charge_state
         empty = muon_sites_summary_empty_state(doc, state)
         assert empty.route == "muon_candidates"
         assert empty.button_label == "Go to Generation →"
+
+
+def test_empty_states_stops_early_after_first_usable_relaxation(
+    project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.services import muon_sites_summary as summary_module
+    from tests.support.muon_sites import bind_muon_relaxation_row
+
+    _service, doc, host = project
+    for idx in range(5):
+        site = add_relaxed_muon_site(doc, label=f"pos_{idx}", total_energy=-100.0 + idx)
+        site.source_structure_id = host.id
+        bind_muon_relaxation_row(
+            doc, site, doc.jobs[relaxation_job_id(doc, site)], POSITIVE_MUON_CHARGE_STATE
+        )
+
+    calls = 0
+    original = summary_module.host_muon_position_from_relaxed_structure
+
+    def counted(structure, entry):
+        nonlocal calls
+        calls += 1
+        return original(structure, entry)
+
+    monkeypatch.setattr(summary_module, "host_muon_position_from_relaxed_structure", counted)
+
+    states = muon_sites_summary_empty_states(doc, (POSITIVE_MUON_CHARGE_STATE,))
+    assert states[POSITIVE_MUON_CHARGE_STATE].route == "muon_analysis"
+    assert calls == 1
+    assert muon_sites_summary_empty_states(doc, ()) == {}

@@ -24,20 +24,21 @@ from mufinder.domain.charge_states import (
     canonical_charge_state,
     muon_charge_state_label,
 )
-from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import ProvenanceRecord, Structure
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.models import CalculationRun, ProvenanceRecord, Structure
 from mufinder.domain.text import space_group_text
 from mufinder.domain.workflows import stage_spec
 from mufinder.persistence.codec import to_jsonable, uuid_or_none
 from mufinder.science.spglib_compat import SYMMETRY_TOLERANCE_ANG, host_symmetry
 from mufinder.services.project_document import ProjectDocument
-from mufinder.services.project_summary import latest_run_for_job, muon_relaxation_row_jobs
+from mufinder.services.project_summary import muon_relaxation_job_for_row
 from mufinder.services.study_findings import FINGERPRINT_KEY, SUBJECT_KEY, input_fingerprint
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
     charge_state_for_job,
-    completed_muon_relaxation_sources,
+    coerce_fractional_triplet,
     eligible_quantum_source_candidates,
+    host_muon_position_from_relaxed_structure,
 )
 
 #: Charge states the summary keeps a panel (and a snapshot) for, in display order.
@@ -68,41 +69,157 @@ class MuonSitesEmptyState:
     placeholder: str
 
 
-def _has_completed_relaxations_for_host(
+def _latest_runs_by_job(document: ProjectDocument) -> dict[UUID, CalculationRun]:
+    latest: dict[UUID, CalculationRun] = {}
+    for run in document.runs.values():
+        if run.job_id is None:
+            continue
+        previous = latest.get(run.job_id)
+        if previous is None or run.run_index > previous.run_index:
+            latest[run.job_id] = run
+    return latest
+
+
+def _row_has_usable_completed_relaxation(
     document: ProjectDocument,
-    host_id: UUID,
-    charge_state: str,
+    latest_runs: Mapping[UUID, CalculationRun],
+    job_id: UUID,
+    entry: Mapping[str, object],
 ) -> bool:
-    rows = [
-        row
-        for definition in document.calculations.values()
-        if definition.workflow_stage == WorkflowStage.MUON_RELAXATION
-        and host_id in definition.input_structure_ids
-        for row in muon_relaxation_row_jobs(document, definition)
-    ]
-    if not rows:
+    run = latest_runs.get(job_id)
+    if run is None or run.result_id is None or run.convergence_achieved is False:
         return False
-    sources = completed_muon_relaxation_sources(
-        document,
-        rows,
-        run_for_job=lambda job_id: latest_run_for_job(document, job_id),
-        total_energy_for_job=lambda _job_id: None,
+    result = document.results.get(run.result_id)
+    if result is None or not result.derived_structure_ids:
+        return False
+    structure = document.structures.get(result.derived_structure_ids[0])
+    if structure is None:
+        return False
+    if (
+        isinstance(result.data, dict)
+        and coerce_fractional_triplet(result.data.get("muon_final_fractional_position_host"))
+        is not None
+    ):
+        return True
+    return host_muon_position_from_relaxed_structure(structure, entry) is not None
+
+
+def _build_empty_state(
+    charge_state: str,
+    *,
+    has_completed: bool,
+    has_starts: bool,
+    generation_route: str,
+    relaxations_route: str,
+    analysis_route: str,
+) -> MuonSitesEmptyState:
+    label = muon_charge_state_label(charge_state)
+    if has_completed:
+        return MuonSitesEmptyState(
+            route=analysis_route,
+            button_label="Go to Analysis →",
+            placeholder=(
+                f"No {label} analysis is pinned yet. Group completed {label} "
+                "relaxations under Muon Sites > Analysis, then choose 'Pin to summary'."
+            ),
+        )
+    if has_starts:
+        return MuonSitesEmptyState(
+            route=relaxations_route,
+            button_label="Go to Relaxations →",
+            placeholder=(
+                f"No completed {label} relaxations exist yet. Stage and run {label} "
+                "relaxations under Muon Sites > Relaxations."
+            ),
+        )
+    return MuonSitesEmptyState(
+        route=generation_route,
+        button_label="Go to Generation →",
+        placeholder=(
+            "No starting positions exist for this host yet. Generate candidate sites "
+            f"under Muon Sites > Generation, then stage {label} relaxations."
+        ),
     )
-    return any(source.charge_state == charge_state for source in sources)
 
 
-def _has_starts_for_host(document: ProjectDocument, host_id: UUID) -> bool:
-    for site in document.sites.values():
-        if site.source_structure_id is None or site.source_structure_id == host_id:
-            return True
-    for definition in document.calculations.values():
-        if definition.workflow_stage != WorkflowStage.MUON_RELAXATION:
-            continue
-        if host_id not in definition.input_structure_ids:
-            continue
-        if muon_relaxation_row_jobs(document, definition):
-            return True
-    return False
+def muon_sites_summary_empty_states(
+    document: ProjectDocument | None,
+    charge_states: Sequence[str] = SUMMARY_CHARGE_STATES,
+) -> dict[str, MuonSitesEmptyState]:
+    """Return the next-step empty-card state for each charge state in ``charge_states``.
+
+    Indexes latest runs once in O(N) and stops checking a charge state as soon as
+    the first usable completed relaxation (matching Analysis eligibility) is found.
+    """
+
+    requested = list(charge_states)
+    if not requested:
+        return {}
+    generation_route = stage_spec(WorkflowStage.MUON_GENERATION).route_key
+    relaxations_route = stage_spec(WorkflowStage.MUON_RELAXATION).route_key
+    analysis_route = stage_spec(WorkflowStage.SITE_ANALYSIS).route_key
+    canonical_for = {
+        state: canonical_charge_state(state) or POSITIVE_MUON_CHARGE_STATE for state in requested
+    }
+
+    host_id = document.project.host_structure_id if document is not None else None
+    completed_states: set[str] = set()
+    has_starts = False
+
+    if document is not None and host_id is not None:
+        pending = set(canonical_for.values())
+        latest_runs: dict[UUID, CalculationRun] | None = None
+        for definition in document.calculations.values():
+            if definition.workflow_stage != WorkflowStage.MUON_RELAXATION:
+                continue
+            if host_id not in definition.input_structure_ids:
+                continue
+            configuration = definition.parameters.get("configuration")
+            rows = configuration.get("rows") if isinstance(configuration, Mapping) else None
+            if not isinstance(rows, list):
+                continue
+            for entry in rows:
+                if not isinstance(entry, Mapping):
+                    continue
+                label = str(entry.get("label", "")).strip()
+                if not label:
+                    continue
+                has_starts = True
+                row_charge_state = (
+                    canonical_charge_state(str(entry.get("charge_state") or ""))
+                    or POSITIVE_MUON_CHARGE_STATE
+                )
+                if row_charge_state not in pending:
+                    continue
+                job = muon_relaxation_job_for_row(document, definition, label, row_charge_state)
+                if job is None or job.status != JobStatus.COMPLETED:
+                    continue
+                if latest_runs is None:
+                    latest_runs = _latest_runs_by_job(document)
+                if _row_has_usable_completed_relaxation(document, latest_runs, job.id, entry):
+                    completed_states.add(row_charge_state)
+                    pending.discard(row_charge_state)
+                    if not pending:
+                        break
+            if not pending:
+                break
+        if pending and not has_starts:
+            has_starts = any(
+                site.source_structure_id is None or site.source_structure_id == host_id
+                for site in document.sites.values()
+            )
+
+    return {
+        state: _build_empty_state(
+            canonical,
+            has_completed=canonical in completed_states,
+            has_starts=has_starts,
+            generation_route=generation_route,
+            relaxations_route=relaxations_route,
+            analysis_route=analysis_route,
+        )
+        for state, canonical in canonical_for.items()
+    }
 
 
 def muon_sites_summary_empty_state(
@@ -112,44 +229,11 @@ def muon_sites_summary_empty_state(
     """Return the next-step empty-card action and placeholder for ``charge_state``.
 
     Routes to ``Generation`` when no starting positions exist on the active host,
-    to ``Relaxations`` when starts exist without completed relaxations for
-    ``charge_state``, and to ``Analysis`` once completed relaxations exist.
+    to ``Relaxations`` when starts exist without usable completed relaxations for
+    ``charge_state``, and to ``Analysis`` once a usable completed relaxation exists.
     """
 
-    canonical = canonical_charge_state(charge_state) or POSITIVE_MUON_CHARGE_STATE
-    label = muon_charge_state_label(canonical)
-    generation_route = stage_spec(WorkflowStage.MUON_GENERATION).route_key
-    relaxations_route = stage_spec(WorkflowStage.MUON_RELAXATION).route_key
-    analysis_route = stage_spec(WorkflowStage.SITE_ANALYSIS).route_key
-
-    host_id = document.project.host_structure_id if document is not None else None
-    if document is not None and host_id is not None:
-        if _has_completed_relaxations_for_host(document, host_id, canonical):
-            return MuonSitesEmptyState(
-                route=analysis_route,
-                button_label="Go to Analysis →",
-                placeholder=(
-                    f"No {label} analysis is pinned yet. Group completed {label} "
-                    "relaxations under Muon Sites > Analysis, then choose 'Pin to summary'."
-                ),
-            )
-        if _has_starts_for_host(document, host_id):
-            return MuonSitesEmptyState(
-                route=relaxations_route,
-                button_label="Go to Relaxations →",
-                placeholder=(
-                    f"No completed {label} relaxations exist yet. Stage and run {label} "
-                    "relaxations under Muon Sites > Relaxations."
-                ),
-            )
-    return MuonSitesEmptyState(
-        route=generation_route,
-        button_label="Go to Generation →",
-        placeholder=(
-            "No starting positions exist for this host yet. Generate candidate sites "
-            f"under Muon Sites > Generation, then stage {label} relaxations."
-        ),
-    )
+    return muon_sites_summary_empty_states(document, (charge_state,))[charge_state]
 
 
 # --- snapshots ------------------------------------------------------------------
@@ -949,6 +1033,7 @@ __all__ = [
     "summary_export_header_lines",
     "muon_site_wyckoff_labels",
     "muon_sites_summary_empty_state",
+    "muon_sites_summary_empty_states",
     "muon_sites_summary_snapshots",
     "has_pinned_sites",
     "pinned_sites_by_representative",
