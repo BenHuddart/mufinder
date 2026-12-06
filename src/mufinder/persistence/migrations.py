@@ -742,11 +742,21 @@ def _resolve_legacy_workspace_ref(
     return canonical if canonical in entity_ids and canonical != value else None
 
 
+def _has_grouping(workspace: Mapping[str, Any]) -> bool:
+    """Return whether an ``analysis_workspaces`` payload holds clusters."""
+
+    clustering = workspace.get("clustering")
+    result = clustering.get("result") if isinstance(clustering, Mapping) else None
+    clusters = result.get("clusters") if isinstance(result, Mapping) else None
+    return isinstance(clusters, list) and bool(clusters)
+
+
 def _is_usable_summary_snapshot(value: object, workspace_ids: Collection[str] = ()) -> bool:
     """Return whether ``value`` has the minimal mapping structure of a summary pin.
 
     A schema 9 pin holds its ``sites`` list; from schema 10 a pin holds no
-    sites and is usable while it names one of ``workspace_ids``.
+    sites and is usable while it names one of ``workspace_ids``, the grouped
+    analyses.
     """
 
     if not isinstance(value, dict):
@@ -1030,10 +1040,11 @@ def move_analysis_workspaces_and_summary(
             manifest_summary = manifest.get("muon_sites_summary")
             merged = dict(manifest_summary) if isinstance(manifest_summary, dict) else {}
             summary_changed = False
+            # A pin without sites shows nothing unless its analysis holds a grouping.
             known_workspaces = {
                 str(payload["id"]).strip()
                 for payload in entities.get("analysis_workspaces", [])
-                if isinstance(payload, dict) and payload.get("id")
+                if isinstance(payload, dict) and payload.get("id") and _has_grouping(payload)
             }
             for charge_state, snapshot in raw_snapshots.items():
                 key = str(charge_state)

@@ -37,6 +37,7 @@ from mufinder.services.stopping_sites import (
 from tests.support.muon_sites import (
     host_project,
     ClusterSpec,
+    add_relaxed_muon_site,
     bind_muon_relaxation_row,
     clustered_workspace,
     relaxation_job_id,
@@ -434,3 +435,76 @@ def test_a_zero_tolerance_matches_only_the_same_position(project) -> None:
     store_workspaces(doc, workspace)
 
     assert first.id not in {record.id for record in _clusters(doc)}
+
+
+def test_a_relaxation_added_after_grouping_keeps_its_own_record(project) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, workspace = _bound_project(doc, host)
+    # ``low_b`` joined after the grouping was applied: label 0, in no cluster.
+    result = workspace["clustering"]["result"]
+    result["cluster_labels"] = [1, 0, 2]
+    store_workspaces(doc, workspace)
+    (single,) = _singles(doc)
+    rename_stopping_site(doc, single.id, "Late arrival")
+
+    store_workspaces(doc, workspace)
+
+    (kept,) = _singles(doc)
+    assert (kept.id, kept.name) == (single.id, "Late arrival")
+    assert kept.representative_site_id == low_b.id
+    first, second = _clusters(doc)
+    assert first.member_job_ids == [relaxation_job_id(doc, low_a)]
+    assert second.member_job_ids == [relaxation_job_id(doc, high)]
+
+
+def test_a_current_record_wins_a_match_over_a_kept_stale_one(project) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, workspace = two_site_project(doc, host)
+    workspace["job_ids"] = sorted(
+        str(relaxation_job_id(doc, site)) for site in (low_a, low_b, high)
+    )
+    store_workspaces(doc, workspace)
+    first = _clusters(doc)[0]
+    _use_in_hyperfine(doc, first.source_key)
+    _regroup(
+        doc,
+        workspace,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_b), (0.29, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+    assert stopping_site_by_key(doc, _key(doc, low_a)).id != first.id
+
+    # A third representative nearer the stale record's position than the current one's.
+    extra = add_relaxed_muon_site(doc, label="low_c", total_energy=-99.99)
+    workspace["job_ids"].append(str(relaxation_job_id(doc, extra)))
+    _regroup(
+        doc,
+        workspace,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, extra), (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+
+    assert doc.stopping_sites[first.id].representative_job_id == relaxation_job_id(doc, extra)
+
+
+def test_clearing_a_custom_name_restores_the_default_on_a_kept_stale_record(project) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, workspace = two_site_project(doc, host)
+    workspace["job_ids"] = sorted(
+        str(relaxation_job_id(doc, site)) for site in (low_a, low_b, high)
+    )
+    store_workspaces(doc, workspace)
+    high_record = next(
+        r for r in _clusters(doc) if r.representative_job_id == relaxation_job_id(doc, high)
+    )
+    _use_in_hyperfine(doc, high_record.source_key)
+    rename_stopping_site(doc, high_record.id, "Custom")
+    _regroup(doc, workspace, [ClusterSpec(1, relaxation_job_id(doc, low_a))])
+    assert doc.stopping_sites[high_record.id].name == "Custom"
+
+    assert rename_stopping_site(doc, high_record.id, "")
+    assert doc.stopping_sites[high_record.id].name == "4b · site 2"

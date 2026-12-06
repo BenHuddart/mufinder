@@ -760,6 +760,8 @@ class ProjectService:
         # Deferred: ``stopping_sites`` reaches this module through ``source_candidates``.
         from mufinder.services.stopping_sites import reconcile_stopping_sites
 
+        pins_before = to_jsonable(document.project.muon_sites_summary)
+        manifest_before = self._manifest_hash(document)
         try:
             reconciled = reconcile_stopping_sites(document)
         except Exception:  # noqa: BLE001 - reconciling the sites must not stop a project opening.
@@ -775,6 +777,10 @@ class ProjectService:
             self._content_hashes.pop(ui_key, None)
         self._manifest_hashes[root_key] = self._manifest_hash(document)
         schema_upgraded = stored_version != stored_schema_version(manifest)
+        repaired_pins = to_jsonable(document.project.muon_sites_summary) != pins_before
+        if repaired_pins and not (schema_upgraded or needs_migration_journal):
+            # A pin the reconcile dropped is a routine change, saved quietly on close.
+            self._manifest_hashes[root_key] = manifest_before
         if schema_upgraded:
             self._upgraded_from_schema[root_key] = stored_version
         if needs_migration_journal:

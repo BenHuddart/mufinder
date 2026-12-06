@@ -431,6 +431,21 @@ def test_imported_relaxations_get_their_stopping_sites(project: _Project, tmp_pa
     assert {record.representative_site_id for record in records} <= imported
 
 
+def test_removing_an_import_removes_its_stopping_sites(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project.commit(build_folder(tmp_path / "runs", sites=(1, 2)))
+    assert len(project.document.stopping_sites) == 2
+    monkeypatch.setattr(f"{_CONTROLLER}.choose_import_batch", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive", lambda *_args, **_kwargs: True
+    )
+
+    project.controller.remove_imported_relaxations()
+
+    assert project.document.stopping_sites == {}
+
+
 @_needs_permissions
 def test_a_run_file_that_cannot_be_read_is_named(project: _Project, tmp_path: Path) -> None:
     folder = build_folder(tmp_path / "runs", sites=(1, 2))

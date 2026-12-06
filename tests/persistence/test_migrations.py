@@ -1153,26 +1153,33 @@ def test_schema_9_summary_pins_keep_their_header_and_drop_the_frozen_sites() -> 
     assert entities == {}
 
 
-def test_a_legacy_pin_replaces_a_manifest_pin_naming_no_analysis() -> None:
+def test_a_legacy_pin_replaces_a_manifest_pin_naming_no_grouped_analysis() -> None:
     ws_id = "11111111-1111-4111-8111-111111111111"
+    ungrouped_id = "44444444-4444-4444-8444-444444444444"
     manifest: dict[str, object] = {
         "schema_version": PROJECT_SCHEMA_VERSION,
         "muon_sites_summary": {
             "positive_muon": {"workspace_id": "33333333-3333-4333-8333-333333333333"},
             "muonium": {"workspace_id": ws_id},
+            "other": {"workspace_id": ungrouped_id},
         },
     }
-    entities: dict[str, list[dict[str, object]]] = {"analysis_workspaces": [{"id": ws_id}]}
+    grouped = {"id": ws_id, "clustering": {"result": {"clusters": [{"cluster_index": 1}]}}}
+    entities: dict[str, list[dict[str, object]]] = {
+        "analysis_workspaces": [grouped, {"id": ungrouped_id, "clustering": {}}]
+    }
     legacy = {"workspace_id": ws_id, "sites": [{"cluster_index": 1}]}
     ui_state: dict[str, object] = {
-        LEGACY_MUON_SITES_SUMMARY_KEY: {"positive_muon": legacy, "muonium": legacy}
+        LEGACY_MUON_SITES_SUMMARY_KEY: {"positive_muon": legacy, "muonium": legacy, "other": legacy}
     }
 
     move_analysis_workspaces_and_summary(manifest, entities, ui_state)
 
+    # A pin naming a missing or ungrouped analysis gives way; one naming a grouped one stays.
     assert manifest["muon_sites_summary"] == {
         "positive_muon": legacy,
         "muonium": {"workspace_id": ws_id},
+        "other": legacy,
     }
 
 

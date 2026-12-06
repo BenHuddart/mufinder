@@ -340,21 +340,13 @@ def _magnetic_field_forms(
     document: ProjectDocument,
 ) -> list[tuple[str, str, Mapping[str, object]]]:
     # Deferred: ``magnetic_field_results`` reaches this module through the summary.
-    from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
+    from mufinder.services.magnetic_field_results import magnetic_field_owner_forms
 
-    forms: list[tuple[str, str, Mapping[str, object]]] = []
-    page_form = document.ui_state.get("magnetic_field_form")
-    if isinstance(page_form, Mapping):
-        forms.append((MAGNETIC_FIELD_PAGE_OWNER, "Magnetic fields", page_form))
-    workspaces = document.ui_state.get("magnetic_field_workspaces")
-    for workspace in workspaces if isinstance(workspaces, list) else ():
-        if not isinstance(workspace, Mapping):
-            continue
-        form = workspace.get("form")
-        owner = str(workspace.get("id", "")).strip()
-        if owner and isinstance(form, Mapping):
-            forms.append((owner, str(workspace.get("name", "")).strip() or owner, form))
-    return forms
+    return [
+        (owner, name, form)
+        for owner, name, form in magnetic_field_owner_forms(document)
+        if owner and form is not None
+    ]
 
 
 def _field_site_job_ids(properties: object) -> tuple[UUID, ...]:
@@ -521,8 +513,8 @@ def _member_job_ids(
     workspace: RelaxationAnalysisWorkspace,
     result: Mapping[str, object],
     context: _Context,
-) -> dict[int, list[UUID]]:
-    """Return each cluster's member relaxation jobs, by cluster index.
+) -> tuple[dict[int, list[UUID]], set[UUID]]:
+    """Return each cluster's member relaxation jobs by cluster index, and the ungrouped jobs.
 
     A clustering result indexes the workspace's relaxed sites in energy order,
     the order :func:`completed_muon_relaxation_sources` gives, and stores no
@@ -531,7 +523,9 @@ def _member_job_ids(
     labels, and every cluster's stored representative a member of that cluster
     at its stored ``representative_index``. Otherwise (a member was started
     again, removed or re-relaxed to another energy) each cluster lists its
-    representative only.
+    representative only. A relaxation added after the grouping was applied has
+    label 0 and is ungrouped; when the labels cannot be trusted no job is
+    reported ungrouped.
     """
 
     workspace_jobs = set(workspace.job_ids)
@@ -544,15 +538,18 @@ def _member_job_ids(
         if job_id is not None:
             representatives_only[cluster_index] = [job_id]
     if not isinstance(labels, list) or len(labels) != len(ordered):
-        return representatives_only
+        return representatives_only, set()
     members: dict[int, list[UUID]] = {}
+    ungrouped: set[UUID] = set()
     for job_id, label in zip(ordered, labels, strict=True):
         try:
             cluster_index = int(label)
         except (TypeError, ValueError):
-            return representatives_only
+            return representatives_only, set()
         if cluster_index > 0:
             members.setdefault(cluster_index, []).append(job_id)
+        else:
+            ungrouped.add(job_id)
     for cluster_index, cluster in clusters.items():
         job_id = uuid_or_none(cluster.get("representative_job_id"))
         try:
@@ -564,8 +561,8 @@ def _member_job_ids(
         if job_id not in members.get(cluster_index, ()) or (
             index is not None and not (0 <= index < len(ordered) and ordered[index] == job_id)
         ):
-            return representatives_only
-    return members
+            return representatives_only, set()
+    return members, ungrouped
 
 
 def _position_spread(
@@ -594,14 +591,19 @@ def _match_records(
 
     By representative relaxation job first; then the remaining pairs nearest
     first, within ``tolerance`` (nearest-image distance in ångström), each
-    record and cluster used once.
+    record and cluster used once. A record of a current cluster is always
+    preferred to one kept only because a downstream row uses it.
     """
+
+    def orphan(record: StoppingSite) -> bool:
+        return record.stale_reason in _ORPHAN_REASONS
 
     matched: dict[int, StoppingSite] = {}
     used: set[UUID] = set()
+    # Orphans first, so a current record with the same job replaces them.
     by_job = {
         record.representative_job_id: record
-        for record in previous
+        for record in sorted(previous, key=lambda item: not orphan(item))
         if record.representative_job_id is not None
     }
     for index, cluster in enumerate(clusters):
@@ -624,8 +626,8 @@ def _match_records(
                 lattice,
             )
             if distance <= tolerance:
-                pairs.append((distance, index, record_index))
-    for _distance, index, record_index in sorted(pairs):
+                pairs.append((orphan(record), distance, index, record_index))
+    for _orphan, _distance, index, record_index in sorted(pairs):
         record = previous[record_index]
         if index in matched or record.id in used:
             continue
@@ -645,10 +647,12 @@ def _cluster_records(
     result: Mapping[str, object],
     previous: Sequence[StoppingSite],
     context: _Context,
-) -> list[StoppingSite]:
+) -> tuple[list[StoppingSite], set[UUID]]:
+    """Return the records of ``workspace``'s clusters and its ungrouped relaxation jobs."""
+
     ranked = ranked_distinct_sites(result)
     if not ranked:
-        return []
+        return [], set()
     lattice = _lattice(document, workspace.host_structure_id)
     host = (
         document.structures.get(workspace.host_structure_id)
@@ -657,7 +661,7 @@ def _cluster_records(
     )
     grouping = relaxed_site_grouping(workspace.clustering, host)
     multiplicities = _wyckoff_multiplicities(result)
-    members = _member_job_ids(workspace, result, context)
+    members, ungrouped = _member_job_ids(workspace, result, context)
     matched = _match_records(previous, ranked, lattice, _match_tolerance_ang(workspace.clustering))
     charge_state = canonical_charge_state(workspace.charge_state) or POSITIVE_MUON_CHARGE_STATE
     records: list[StoppingSite] = []
@@ -708,7 +712,7 @@ def _cluster_records(
             stale_reason="" if candidate is not None else STALE_REPRESENTATIVE_REASON,
         )
         records.append(record)
-    return records
+    return records, ungrouped
 
 
 def _single_records(
@@ -871,12 +875,13 @@ def reconcile_stopping_sites(document: ProjectDocument | None) -> set[UUID]:
         result = _workspace_result(workspace)
         if result is None:
             continue
-        records = _cluster_records(
+        records, ungrouped = _cluster_records(
             document, workspace, result, previous_by_workspace.get(workspace.id, []), context
         )
         if records:
             grouped[workspace.id] = workspace
-            grouped_job_ids |= set(workspace.job_ids)
+            # A relaxation added after the grouping was applied keeps its own record.
+            grouped_job_ids |= set(workspace.job_ids) - ungrouped
             live.extend(records)
     live.extend(_single_records(document, grouped_job_ids, previous_singles, context))
 
@@ -901,6 +906,8 @@ def reconcile_stopping_sites(document: ProjectDocument | None) -> set[UUID]:
             continue
         record.stale_reason = _orphan_reason(document, record, grouped_job_ids)
         record.pinned = False
+        if not record.name_is_custom and record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN:
+            record.name = default_cluster_site_name(record.wyckoff_label, record.rank)
         if record.source_key:
             live_keys.add(record.source_key)
         kept.append(record)

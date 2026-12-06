@@ -5303,3 +5303,26 @@ def test_a_stopping_site_removed_on_load_is_pruned_by_the_next_save(tmp_path: Pa
     service.save_project(loaded)
     assert not path.exists()
     assert service.unsaved_changes(service.load_project(doc.project_root)) is UnsavedChanges.NONE
+
+
+def test_a_pin_dropped_on_load_is_saved_quietly(tmp_path: Path) -> None:
+    from tests.support.muon_sites import two_site_project
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "pin.mufinder", "Pin")
+    host = silicon_oxide_host()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    two_site_project(doc, host)
+    service.save_project(doc)
+    manifest_path = doc.project_root / "project.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["muon_sites_summary"] = {"muonium": {"workspace_id": str(uuid4())}}
+    manifest_path.write_text(json.dumps(manifest))
+
+    loaded = service.load_project(doc.project_root)
+
+    assert loaded.project.muon_sites_summary == {}
+    assert service.unsaved_changes(loaded) is UnsavedChanges.ROUTINE
+    service.save_project(loaded)
+    assert json.loads(manifest_path.read_text())["muon_sites_summary"] == {}

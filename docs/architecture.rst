@@ -1238,12 +1238,16 @@ defined by two of these modules, and a pinned count may only fall.
      - The project's distinct muon stopping sites, stored as durable
        ``StoppingSite`` entities in ``ProjectDocument.stopping_sites``
        (``entities/stopping_sites/*.json``): one record per cluster of every
-       grouped analysis workspace and one per eligible relaxed site no grouped
-       workspace includes. ``reconcile_stopping_sites`` is the one code path that
+       grouped analysis workspace and one per eligible relaxed site in no
+       cluster (including one added to a grouped workspace after its grouping
+       was applied). ``reconcile_stopping_sites`` is the one code path that
        builds and updates them, and drops a summary pin whose analysis is gone or
        holds no grouping; it runs when a project loads, when workspaces are
-       stored, when a pin is stored or removed, and when a muon relaxation
-       completes, is reset or is removed (``reconcile_after_relaxation_change``).
+       stored, when a pin is stored or removed, when relaxations are imported or
+       an import is removed, and when a muon relaxation completes, is continued,
+       is reset or is removed (``reconcile_after_relaxation_change``). Downstream
+       use is read from the stored rows, and for Magnetic Fields through
+       ``magnetic_field_results.magnetic_field_owner_forms``.
        The module also reads the records (``stopping_sites``,
        ``stopping_site_by_key``, ``pinned_stopping_sites``,
        ``pinned_sites_state``), renames them and stores notes
@@ -3283,13 +3287,17 @@ save.
 
 A ``StoppingSite`` is one distinct muon stopping site: a cluster of a grouped
 relaxation analysis (origin ``cluster``, with its ``workspace_id`` and
-``cluster_index``) or a relaxed site no grouped analysis includes (origin
+``cluster_index``) or a relaxed site in no cluster (origin
 ``single_relaxation``). Its id outlives regrouping: the reconcile matches a
 record to its cluster by representative relaxation job, then by nearest-image
-position within the grouping's tolerance, so a custom name and notes survive. A
-record carries its representative relaxation's source key; downstream rows keep
-the source keys they store, and a record they still use stays, marked stale
-(``stale_reason``), after its cluster is gone. The default name is
+position within the grouping's tolerance, preferring a current record to a
+stale one, so a custom name and notes survive. A record carries its
+representative relaxation's source key; downstream rows keep the source keys
+they store, and a record they still use stays, marked stale (``stale_reason``),
+after its cluster is gone, as does a stale copy of a key a record left behind
+when its cluster took a new representative. A cluster's members are read from
+the grouping's labels while they still agree with its stored representatives,
+and are otherwise its representative alone. The default name is
 ``"<Wyckoff label> · site <rank>"``, or ``"Site <rank>"`` without a Wyckoff
 label, where the rank is the energy rank within the analysis. Building the
 records needs jobs, runs and site eligibility, which persistence cannot read, so
