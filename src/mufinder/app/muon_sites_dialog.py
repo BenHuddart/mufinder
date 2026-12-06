@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -203,13 +204,14 @@ class MuonSitesDialog(StructureViewerDialog):
 
         self._reload_rows()
         self._filter = site_catalogue_filter(document, self._rows)
+        # Only a filter the user changes is stored, so a visit that changes nothing saves
+        # nothing; an edit is compared with the stored filter, not this visit's opening one.
+        self._opening_filter = self._filter
         if site_id is not None and not any(
             row.site_id == site_id for row in self._filtered(self._filter)
         ):
             # Opened at a site the filters hide: show every site, so it is there.
             self._filter = self._filter.cleared()
-        # Only a filter the user changes is stored, so a visit that changes nothing saves nothing.
-        self._opening_filter = self._filter
         self._filter_edited = False
         self._show_filter(self._filter)
         self._apply_filters(select=site_id)
@@ -319,6 +321,8 @@ class MuonSitesDialog(StructureViewerDialog):
         style_section_title(self.site_title)
         self.site_title.setTextFormat(Qt.TextFormat.PlainText)
         self.site_title.setWordWrap(True)
+        # A word longer than the panel is cut at its edge rather than widening the panel.
+        self.site_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         facts_layout.addWidget(self.site_title)
         self.stale_label = QLabel(facts)
         style_warning_text(self.stale_label)

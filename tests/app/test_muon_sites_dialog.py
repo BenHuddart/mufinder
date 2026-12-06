@@ -373,6 +373,17 @@ def test_a_long_site_name_wraps_and_long_entries_are_shortened(qapp, project) ->
     dialog.reject()
 
 
+def test_a_long_site_name_without_spaces_does_not_widen_the_facts_panel(qapp, project) -> None:
+    long_name = "site" * 80
+    rename_stopping_site(project.doc, _record(project.doc, "8c · site 1").id, long_name)
+    dialog = _dialog(project.doc, site_id=_record(project.doc, long_name).id)
+    panel = dialog.facts_area.viewport().width()
+
+    assert dialog.facts_area.widget().width() <= panel
+    assert dialog.notes_edit.width() <= panel
+    dialog.reject()
+
+
 def test_a_long_analysis_name_is_shortened_in_the_table_and_whole_in_its_tooltip(
     qapp, project
 ) -> None:
@@ -616,6 +627,20 @@ def test_opening_at_a_site_the_filters_hide_clears_the_filters(qapp, project) ->
     assert dialog.search_edit.text() == ""
     assert dialog.selected_row().site_id == single.id
     dialog.reject()
+    # The cleared filters were for that visit only.
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["search"] == "8c"
+
+
+def test_clearing_the_filters_after_opening_at_a_hidden_site_is_stored(qapp, project) -> None:
+    project.doc.ui_state[SITE_CATALOGUE_STATE_KEY] = {"search": "8c", "pinned_only": True}
+    dialog = _dialog(project.doc, site_id=_record(project.doc, "low_b").id)
+
+    dialog.search_edit.setText("4b")
+    dialog.clear_filters_button.click()
+    dialog.reject()
+
+    assert dialog.changed
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["search"] == ""
 
 
 def test_enter_closes_and_escape_cancels(qapp, project) -> None:

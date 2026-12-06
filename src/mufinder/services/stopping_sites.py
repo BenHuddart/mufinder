@@ -1316,13 +1316,14 @@ def site_relaxed_with_text(
         # Deferred: ``supercell_assets`` reaches the UEP sources, which reach this module.
         from mufinder.services.supercell_assets import supercell_display_label
 
+        matrix = entry.get("supercell_matrix")
         label = supercell_display_label(
-            document,
-            host_structure_id=document.project.host_structure_id,
-            matrix=entry.get("supercell_matrix"),
+            document, host_structure_id=document.project.host_structure_id, matrix=matrix
         )
-        # A saved supercell's own name stands alone; a bare matrix says what it is.
-        bare = label[:1].isdigit() or label.startswith("[")
+        # A saved supercell's own name stands alone, even one starting with a digit; an
+        # unsaved matrix (its generated label, ``2x2x2`` or ``[…]``) says what it is.
+        generated = supercell_display_label(None, host_structure_id=None, matrix=matrix)
+        bare = label == generated and (label[:1].isdigit() or label.startswith("["))
         parts.append(f"Supercell {label}" if bare else label)
     values: dict[str, object] = {}
     if _inputs_are_the_jobs(document, job, output_directory):

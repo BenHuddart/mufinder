@@ -815,3 +815,26 @@ def test_relaxed_with_reads_the_row_s_cell_and_the_relaxation_s_files(project, t
         return folder if candidate.id in {job.id, newer.id} else None
 
     assert site_relaxed_with_text(doc, first, shared_folder) == "Unit cell"
+
+
+@pytest.mark.parametrize(
+    ("saved_name", "shown"),
+    [("2x2x2 supercell", "2x2x2 supercell"), (None, "Supercell 2x2x2")],
+    ids=["saved name starting with a digit", "unsaved matrix"],
+)
+def test_relaxed_with_names_a_saved_supercell_by_its_own_name(
+    project, monkeypatch, saved_name, shown
+) -> None:
+    from mufinder.services import supercell_assets
+
+    _service, doc, host = project
+    workspace = _bound_project(doc, host)[3]
+    store_workspaces(doc, workspace)
+    first = site_browser_rows(doc)[0]
+
+    def label(document, *, host_structure_id, matrix):  # noqa: ANN001, ANN202
+        return saved_name if document is not None and saved_name else "2x2x2"
+
+    monkeypatch.setattr(supercell_assets, "supercell_display_label", label)
+
+    assert site_relaxed_with_text(doc, first, lambda _job: None) == shown

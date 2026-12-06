@@ -34,7 +34,7 @@ from mufinder.services.project_survey import discovered_sites_layer
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 from tests.support.project_home import muon_project, pin_muon_sites
 from tests.support.pyvista_fakes import count_created_interactors, count_scene_renders
-from tests.support.qt import pump_until
+from tests.support.qt import open_and_take_focus, pump_until
 
 _POSITIVE_SITES = [
     {
@@ -265,7 +265,7 @@ def test_the_sites_card_links_to_the_muon_sites_page_after_its_table(
     assert link.text() == GO_TO_MUON_SITES_TEXT
     assert link.accessibleName() == "Go to Muon Sites"
     if pinned:
-        home.activateWindow()
+        open_and_take_focus(home)
         home.sites_table.setFocus()
         QTest.keyClick(home.sites_table, Qt.Key.Key_Tab)
         assert QApplication.focusWidget() is link
