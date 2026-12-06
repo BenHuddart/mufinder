@@ -39,6 +39,7 @@ from mufinder.services.stopping_sites import (
     SITE_CATALOGUE_COLUMNS,
     SITE_CATALOGUE_STATE_KEY,
     STALE_ANALYSIS_DELETED_REASON,
+    STALE_GROUPING_CLEARED_REASON,
     STALE_REGROUPED_REASON,
     STALE_REPRESENTATIVE_REASON,
     SiteBrowserRow,
@@ -667,6 +668,55 @@ def test_browser_rows_name_a_deleted_analysis_and_the_stale_reason(project) -> N
     assert row.stale_reason == STALE_ANALYSIS_DELETED_REASON
     # The reset representative still names the site it relaxed.
     assert row.facts[1][0] == ("Found by", "random (1)")
+
+
+def test_removing_member_jobs_leaves_the_catalogue_agreeing_with_the_cleared_grouping(
+    project,
+) -> None:
+    from mufinder.services.job_file_cleanup import JobFileCleanup
+
+    _service, doc, host = project
+    low_a, low_b, high, workspace = _bound_project(doc, host)
+    next(c for c in workspace["clustering"]["result"]["clusters"] if c["cluster_index"] == 1)[
+        "size"
+    ] = 2
+    store_workspaces(doc, workspace)
+    _pin(doc, workspace)
+    high_record = next(
+        r for r in _clusters(doc) if r.representative_job_id == relaxation_job_id(doc, high)
+    )
+    _use_in_hyperfine(doc, high_record.source_key)
+    before = _rows_by_name(doc)
+    assert (before["8c · site 1"].member_count, before["8c · site 1"].pinned) == (2, True)
+    low_b_job, high_job = relaxation_job_id(doc, low_b), relaxation_job_id(doc, high)
+    removed = {low_b_job, high_job}
+
+    cleanup = JobFileCleanup(
+        document_getter=lambda: doc,
+        job_output_directory=lambda _job: None,
+        job_seed_name=lambda job: job.label,
+    )
+    outcome = cleanup.execute(
+        [cleanup.plan_item([doc.jobs[job_id]]) for job_id in sorted(removed, key=str)],
+        choose_disposition=pytest.fail,
+        stop_on_error=True,
+    )
+    assert outcome.completed
+
+    rows = site_browser_rows(doc)
+    assert not any(row.pinned for row in rows)
+    live = [row for row in rows if not row.stale_reason]
+    # The relaxation left is its own site now; no live row counts a removed relaxation.
+    assert [(row.analysis_key, row.member_count) for row in live] == [(NOT_GROUPED_ANALYSIS, 1)]
+    assert live[0].representative_job_id == relaxation_job_id(doc, low_a)
+    # The removed representative's record stays, stale, for the Hyperfine row that uses it,
+    # counting the one member it kept: the removed relaxation itself.
+    (stale,) = [row for row in rows if row.stale_reason]
+    assert stale.site_id == high_record.id
+    assert stale.stale_reason == STALE_GROUPING_CLEARED_REASON
+    assert stale.member_count == 1
+    assert doc.stopping_sites[stale.site_id].member_job_ids == [high_job]
+    assert not any(low_b_job in record.member_job_ids for record in doc.stopping_sites.values())
 
 
 def test_browser_rows_link_each_use_to_its_page_and_row(project, monkeypatch) -> None:
