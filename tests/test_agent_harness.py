@@ -74,8 +74,8 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 3501
-PINNED_MAIN_WINDOW_METHODS = 144
+PINNED_MAIN_WINDOW_LINES = 3496
+PINNED_MAIN_WINDOW_METHODS = 143
 
 
 # App modules that still build their matplotlib canvas directly instead of
@@ -2226,8 +2226,16 @@ JOB_TABLE_WIRING_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
         "A fact card's Copy menu; not a table.",
     ),
     "app/relaxation_analysis_widget.py": (
-        frozenset({"RelaxationAnalysisWidget._build_workspace_tab: QMenu("}),
-        "The Export Relaxed button's menu; not a row menu.",
+        frozenset(
+            {
+                "RelaxationAnalysisWidget._build_workspace_tab: QMenu(",
+                "RelaxationAnalysisWidget._build_workspace_tab: CustomContextMenu",
+                "RelaxationAnalysisWidget._build_workspace_tab: customContextMenuRequested",
+                "RelaxationAnalysisWidget._build_site_tree_menu: QMenu(",
+            }
+        ),
+        "The Export Relaxed button's menu and the workspace site tree's Remove menu; "
+        "the workspace tree is a QTreeWidget of analysis members, not a job table.",
     ),
     "app/magnetic_structure_builder.py": (
         frozenset({"MagneticStructureBuilderDialog.__init__: QMenu("}),

@@ -25,7 +25,9 @@ from mufinder.services.analysis_workspaces import (
     pin_analysis_workspace,
     pinned_charge_states,
     record_grouping_applied,
+    remove_relaxations_from_workspace,
     set_analysis_workspaces,
+    validate_pin_analysis_workspace,
     workspace_host,
     workspace_name,
 )
@@ -434,3 +436,94 @@ def test_has_analysis_workspaces_and_count_avoid_copying_workspaces(
     assert analysis_workspace_count(doc) == 2
     assert [label for _ws_id, label in analysis_workspace_labels(doc)] == ["Analysis", "Second"]
     assert analysis_workspace_labels(None) == []
+
+
+def test_removing_relaxations_clears_grouping_preserves_settings_and_unpins(project) -> None:
+    service, doc, host = project
+    job_a, job_b = uuid4(), uuid4()
+    workspace = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, job_a, (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, job_b, (0.5, 0.0, 0.0), 0.2, "6b"),
+        ],
+        name="Grouped",
+    )
+    workspace["clustering"].update(
+        {
+            "method": "hier",
+            "hierarchical_t": 0.42,
+            "wyckoff_match_tolerance_ang": 0.18,
+            "tolerance_scan": [[0.1, 2], [0.25, 2]],
+        }
+    )
+    muonium = _workspace(host, charge_state=MUONIUM_CHARGE_STATE, name="Muonium")
+    store_workspaces(doc, workspace, muonium)
+    assert pin_analysis_workspace(doc, workspace["id"]).charge_state == POSITIVE_MUON_CHARGE_STATE
+    assert pin_analysis_workspace(doc, muonium["id"]).charge_state == MUONIUM_CHARGE_STATE
+
+    result = remove_relaxations_from_workspace(doc, workspace["id"], [job_a])
+
+    assert result is not None
+    assert result.removed_job_ids == (job_a,)
+    assert result.remaining_job_count == 1
+    assert result.grouping_cleared is True
+    assert result.unpinned_charge_states == (POSITIVE_MUON_CHARGE_STATE,)
+    updated = find_analysis_workspace(doc, workspace["id"])
+    assert updated is not None
+    assert updated["job_ids"] == [str(job_b)]
+    assert updated["clustering"]["result"] is None
+    assert updated["clustering"]["tolerance_scan"] == []
+    assert "grouping" not in updated["clustering"]
+    assert updated["clustering"]["method"] == "hier"
+    assert updated["clustering"]["hierarchical_t"] == pytest.approx(0.42)
+    assert updated["clustering"]["wyckoff_match_tolerance_ang"] == pytest.approx(0.18)
+    assert list(muon_sites_summary_snapshots(doc)) == [MUONIUM_CHARGE_STATE]
+
+    # Persists cleanly across save and reload.
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+    reloaded_ws = find_analysis_workspace(reloaded, workspace["id"])
+    assert reloaded_ws is not None
+    assert reloaded_ws["job_ids"] == [str(job_b)]
+    assert reloaded_ws["clustering"]["method"] == "hier"
+    assert list(muon_sites_summary_snapshots(reloaded)) == [MUONIUM_CHARGE_STATE]
+
+
+def test_removing_all_relaxations_and_noop_cases(project) -> None:
+    _service, doc, host = project
+    job_a = uuid4()
+    workspace = default_workspace_state(
+        name="Ungrouped",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        host_structure_id=host.id,
+        job_ids=[job_a],
+    )
+    store_workspaces(doc, workspace)
+
+    assert remove_relaxations_from_workspace(doc, "missing", [job_a]) is None
+    noop = remove_relaxations_from_workspace(doc, workspace["id"], [uuid4()])
+    assert noop is not None
+    assert noop.removed_job_ids == ()
+    assert noop.remaining_job_count == 1
+
+    emptied = remove_relaxations_from_workspace(doc, workspace["id"], [job_a])
+    assert emptied is not None
+    assert emptied.removed_job_ids == (job_a,)
+    assert emptied.remaining_job_count == 0
+    assert emptied.grouping_cleared is False
+    assert emptied.unpinned_charge_states == ()
+    assert find_analysis_workspace(doc, workspace["id"])["job_ids"] == []
+
+
+def test_validate_pin_checks_without_storing_snapshot(project) -> None:
+    _service, doc, host = project
+    workspace = _workspace(host)
+    store_workspaces(doc, workspace)
+
+    checked = validate_pin_analysis_workspace(doc, workspace["id"])
+    assert checked is not None
+    assert checked.charge_state == POSITIVE_MUON_CHARGE_STATE
+    assert checked.refusal is None
+    assert muon_sites_summary_snapshots(doc) == {}
+    assert validate_pin_analysis_workspace(doc, "missing") is None

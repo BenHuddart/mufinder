@@ -3,7 +3,7 @@ Structural Relaxation Analysis
 
 This page covers the stage that takes completed muon relaxations to a short list
 of candidate muon stopping sites. After the relaxations have run under ``Muon
-Sites -> Relaxations``, an analysis workspace in ``Muon Sites -> Analysis`` groups
+Sites > Relaxations``, an analysis workspace in ``Muon Sites > Analysis`` groups
 their final muon positions into distinct sites, assigns each site a Wyckoff
 position, and pins the result to the ``Muon Sites`` summary, which later workflows
 read. A fixed-cell relaxation from :doc:`/user_guide/pristine_relaxation` can be
@@ -37,7 +37,7 @@ An analysis workspace needs:
 Running the workflow
 ~~~~~~~~~~~~~~~~~~~~
 
-1. **Select the relaxations.** In ``Muon Sites -> Relaxations``, open the
+1. **Select the relaxations.** In ``Muon Sites > Relaxations``, open the
    charge-state tab you want and select completed, converged rows.
 2. **Create the workspace.** Click ``Create analysis workspace from
    selection``. In ``Create analysis workspace``, enter the ``Workspace name``
@@ -46,13 +46,17 @@ Running the workflow
    not grouped yet. The Journal records its creation; if that record cannot
    be written to disk, a ``Journal not updated`` message says so, and the
    workspace is still created, opened and saved with the project.
-3. **Add more structures if needed.** The workspace opens as a tab in ``Muon
-   Sites -> Analysis`` and appears as a node under ``Analysis`` in the project
-   tree. Click ``Add structure to analysis`` to add further completed
+3. **Add or remove structures if needed.** The workspace opens as a tab in
+   ``Muon Sites > Analysis`` and appears as a node under ``Analysis`` in the
+   project tree. Click ``Add structure to analysis`` to add further completed
    relaxations of the same charge state, ticking ``Add`` for each. The dialog
    reports each relaxation's energy as ``dE vs workspace min (eV)``, so a
    negative value means that adding it would reset the workspace zero. Adding
-   relaxations never regroups the workspace (see `Clustering`_).
+   relaxations never regroups the workspace (see `Clustering`_). To take one
+   or more relaxations out of the workspace, select their site rows and click
+   ``Remove selected``, right-click a site row and choose ``Remove from
+   analysis``, or press ``Delete`` (``Backspace`` on macOS) in the workspace
+   table (see `Removing relaxations from a workspace`_).
 4. **Group the sites.** Click ``Clustering…``, choose a ``Method`` and click
    ``Apply clustering`` (see `Clustering`_).
 5. **Inspect distortions (optional).** Click ``Analyse displacements`` (see
@@ -63,8 +67,9 @@ Running the workflow
    muon position (see `Exporting to CIF`_), or ``Export relaxed structures``
    for the relaxed supercells themselves (see `Exporting relaxed structures`_).
 
-An analysis made before every relaxation has finished goes stale once the full
-set is available; delete it and make a new one (see `Deleting a workspace`_).
+An analysis made before every relaxation has finished can either be updated by
+adding or removing relaxations, or deleted in favour of a new one (see
+`Deleting a workspace`_).
 
 The workspace page
 ~~~~~~~~~~~~~~~~~~
@@ -76,7 +81,7 @@ The workspace page
    Synthetic CoF₂ relaxations clustered into the three sites of
    :doc:`/user_guide/examples/cof2`.
 
-Each workspace is a tab on the ``Muon Sites -> Analysis`` page, and a row
+Each workspace is a tab on the ``Muon Sites > Analysis`` page, and a row
 under ``Analysis`` in the project navigator. Selecting a workspace's row opens
 its tab, and switching tabs selects the matching row. A tab draws its 3D preview the first time you open it, so a project
 with many workspaces opens without waiting for previews you have not looked
@@ -94,14 +99,18 @@ The header of each workspace has:
    Removes the workspace (see `Deleting a workspace`_).
 ``Add structure to analysis``, ``Clustering…``, ``Analyse displacements``, ``Pin to summary``, ``Export CIF…``
    The steps above.
+``Remove selected``
+   Removes the selected site rows from this workspace without touching the
+   underlying relaxation jobs (see `Removing relaxations from a workspace`_).
+   Enabled when one or more member site rows are selected.
 ``Export relaxed structures``
    A drop-down that saves the relaxed supercells of the selected sites (see `Exporting
    relaxed structures`_). Select site rows in the table with Ctrl or Shift
    click.
 
-Workspaces are saved with the project. Creating a workspace, applying a
-grouping and deleting a workspace save the project straight away; other edits
-are saved with the next project save.
+Workspaces are saved with the project. Creating a workspace, removing
+relaxations from a workspace, applying a grouping and deleting a workspace save
+the project straight away; other edits are saved with the next project save.
 
 Clustering
 ~~~~~~~~~~
@@ -245,6 +254,24 @@ clear of the corner button that opens the plot in its own window.
 
    The F–μ–F distortion around the CoF₂ 4c site.
 
+Removing relaxations from a workspace
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Select one or more member site rows in a workspace table and click ``Remove
+selected``, right-click a selected site row and choose ``Remove from
+analysis``, or press ``Delete`` (``Backspace`` on macOS). MuFinder asks for
+confirmation first (``Remove from analysis``, with ``Cancel`` as the default).
+
+Removing a relaxation only drops it from that workspace: the underlying
+relaxation job and its result stay in the project and can be added back through
+``Add structure to analysis``. Because the member set changed, any applied
+clustering and tolerance scan are cleared while your chosen clustering method
+and tolerances are kept so ``Clustering…`` reopens on the same settings. If the
+workspace's grouping was pinned to the ``Muon Sites`` summary page, that pin is
+removed as well, and the confirmation says so. Removing every relaxation leaves
+an empty workspace that you can repopulate with ``Add structure to analysis``
+or delete.
+
 Deleting a workspace
 ~~~~~~~~~~~~~~~~~~~~
 
@@ -282,18 +309,27 @@ Wyckoff label. A 3D preview renders the host structure with the pinned muon
 sites. Pinning requires that clustering has been run, that the workspace was
 built on the active host structure, and that its charge state is supported; the
 button reports if there is nothing to summarise yet or the host does not match.
-Click ``Unpin`` to clear a card. A pinned card is a snapshot, independent of the
-live workspaces, and each pinned site remembers the relaxation that represents
-its cluster.
+When that charge state already has a pinned snapshot (from another workspace,
+from an earlier grouping of the same workspace, or from another host
+structure), MuFinder asks to confirm replacing it (``Replace pinned sites``,
+with ``Cancel`` as the default).
 
-The card also states how the sites were grouped, ready to quote: ``Grouping``
-gives the clustering method with its setting (the distance tolerance for
-``Connected Components``, ``t`` for ``Hierarchical``, ``k`` for ``K-means``) and
-the Wyckoff tolerance, and ``Symmetry`` gives the host's space group, its number
-of symmetry operations and the 0.001 Å tolerance spglib detected it at, for
-example ``P4₂/mnm (16 ops), tolerance 0.001 Å``, as recorded when the grouping was
-applied. A card pinned before MuFinder
-recorded these shows neither line; pin the analysis again to add them.
+Click ``Unpin`` — or press ``Delete`` (``Backspace`` on macOS) while focus is
+inside a pinned card — to clear a card after confirmation (``Unpin``, with
+``Cancel`` as the default). Unpinning clears only the summary card; the
+analysis workspace and its relaxations stay in the project. A pinned card is a
+snapshot, independent of the live workspaces, and each pinned site remembers
+the relaxation that represents its cluster.
+
+Once at least one card is pinned, the page header shows a concise summary
+subtitle rather than the pin-guidance hint. Each card also states how its sites
+were grouped, ready to quote: ``Grouping`` gives the clustering method with its
+setting (the distance tolerance for ``Connected Components``, ``t`` for
+``Hierarchical``, ``k`` for ``K-means``) and the Wyckoff tolerance, and
+``Symmetry`` gives the host's space group, its number of symmetry operations
+and the 0.001 Å tolerance spglib detected it at, for example
+``P4₂/mnm (16 ops), tolerance 0.001 Å``, as recorded when the grouping was
+applied.
 
 Quantum Corrections, Energy Barriers and the Magnetic Fields muon-site dialog
 list the pinned sites by default, labelled by Wyckoff label and cluster and
@@ -302,11 +338,15 @@ relaxed site`` option that lists every eligible relaxed site instead; the
 choice is saved per workflow. Pinning or unpinning updates those pages straight
 away.
 
-You can navigate from the summary straight into the live analysis:
+You can navigate from the summary straight into the workflow:
 
-- ``Open in Analysis →`` jumps to the workspace the card was pinned from. When
-  a card is empty, this button instead reads ``Go to Analysis →`` and takes you
-  to the Analysis tab so you can create and cluster a workspace.
+- When a card is populated, ``Open in Analysis →`` jumps to the workspace the
+  card was pinned from.
+- When a card is empty, its action button and placeholder adapt to the active
+  host's next step: ``Go to Generation →`` when no starting positions exist on
+  the active host yet, ``Go to Relaxations →`` when starting positions exist
+  but no completed relaxations exist for that charge state, and ``Go to
+  Analysis →`` once completed relaxations exist for that charge state.
 - Clicking a site row in the ranked table, or clicking a muon in the 3D
   preview, opens the source workspace and reveals that specific cluster.
 
@@ -377,7 +417,7 @@ Both entry points offer the two formats as separate menu entries, ``CIF
 (.cif)…`` and ``CASTEP cell (.cell)…``, so the format is chosen before any
 dialog opens:
 
-- In the ``Pristine Relaxation`` table or the ``Muon Sites -> Relaxations``
+- In the ``Pristine Relaxation`` table or the ``Muon Sites > Relaxations``
   table, right-click one row and choose ``Export relaxed structure`` and then
   a format.
 - In an analysis workspace, click ``Export relaxed structures`` and choose a
@@ -425,7 +465,7 @@ is in the run directory. Use this to extend a relaxation that ran out of steps
 or to change its parameters and carry on.
 
 1. **Open the row menu.** In the ``Pristine Relaxation`` table or the ``Muon
-   Sites -> Relaxations`` table, right-click a row whose job is ``completed``, ``failed``, ``stopped``
+   Sites > Relaxations`` table, right-click a row whose job is ``completed``, ``failed``, ``stopped``
    or ``cancelled``, and choose ``Continue relaxation…``. The action is offered
    for one row at a time.
 2. **Review the dialog.** ``Continue relaxation`` opens with the row's
@@ -575,6 +615,27 @@ The graph sizes its nodes, their border rings, their numbers and its edges in
 data units. Node size follows the closest pair of nodes, and large components
 are spread so neighbouring nodes keep a consistent gap. Components are kept in
 cluster order, with gaps tied to the node size.
+
+.. admonition:: Quoting the method
+
+   When reporting candidate stopping sites in a paper or thesis, quote the
+   grouping settings recorded on the ``Muon Sites`` summary card (and in the
+   Journal's ``Relaxed sites grouped`` entry and exported summary CIF header):
+
+   - **Grouping method and parameter:** ``Connected Components`` with its
+     ``Distance tolerance (Å)`` (shortest symmetry-aware nearest-image
+     periodic distance), ``Hierarchical`` with its dendrogram threshold ``t``,
+     or ``K-means`` with the requested ``k`` (and the number of clusters
+     actually used when ``k`` exceeds the number of distinct sites).
+   - **Feature normalisation (Hierarchical and K-means):** Soprano-style
+     per-feature scaling of site energy and asymmetric-unit fractional
+     position, with physical span floors of 0.01 eV for energy and 0.05 for
+     each fractional coordinate so numerical noise is never stretched into
+     artificial clusters.
+   - **Symmetry and Wyckoff assignment:** host space-group detection with
+     ``spglib`` at a symmetry tolerance of 10\ :sup:`-3` Å (0.001 Å), and
+     Wyckoff orbit fitting to all anchored cluster members within
+     ``Wyckoff tolerance (Å)``.
 
 Sources
 ~~~~~~~

@@ -89,7 +89,6 @@ from mufinder.domain.text import (
 from mufinder.app.relaxation_adapter import (
     MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
-    muon_charge_state_label,
 )
 from mufinder.app.adapter_common import (
     IDENTITY_SUPERCELL,
@@ -237,6 +236,7 @@ from mufinder.services.uep_results import (
 )
 from mufinder.services.analysis_workspaces import analysis_workspaces
 from mufinder.services.muon_sites_summary import (
+    muon_sites_summary_empty_states,
     validated_muon_sites_summary_snapshot,
 )
 from mufinder.services.perf_trace import PerfTrace, StageTiming
@@ -700,6 +700,7 @@ class MainWindow(QMainWindow):
         self._project_navigator.delete_analysis_requested.connect(workspaces.delete_workspace)
         self._relaxation_analysis_view.state_changed.connect(workspaces.store_workspaces)
         self._relaxation_analysis_view.add_sites_requested.connect(workspaces.add_relaxations)
+        self._relaxation_analysis_view.remove_sites_requested.connect(workspaces.remove_relaxations)
         self._relaxation_analysis_view.pin_summary_requested.connect(workspaces.pin_to_summary)
         self._relaxation_analysis_view.grouping_applied.connect(workspaces.record_grouping)
         self._relaxation_analysis_view.delete_requested.connect(workspaces.delete_workspace)
@@ -710,9 +711,7 @@ class MainWindow(QMainWindow):
         self._muon_sites_summary_view.open_analysis_requested.connect(
             workspaces.open_pinned_analysis
         )
-        self._muon_sites_summary_view.open_analysis_root_requested.connect(
-            lambda: self._set_active_route("muon_analysis")
-        )
+        self._muon_sites_summary_view.open_route_requested.connect(self._set_active_route)
         self._muon_sites_summary_view.focus_site_requested.connect(workspaces.focus_pinned_site)
         self._muon_sites_summary_view.unpin_requested.connect(workspaces.unpin)
         self._magnetic_field_view = MagneticFieldWidget()
@@ -1681,6 +1680,8 @@ class MainWindow(QMainWindow):
             if controller.refreshes_on_dashboard_sync:
                 controller.refresh_view()
         self._refresh_relaxation_analysis_context()
+        if self._main_stack.currentWidget() is self._muon_sites_summary_view:
+            self._refresh_muon_sites_summary()
         self._refresh_navigator()
 
     def _persist_document_ui_state(self, *, failure_message: str) -> Literal[False] | None:
@@ -2437,32 +2438,24 @@ class MainWindow(QMainWindow):
 
     # --- Muon Sites summary (pinned analyses) -------------------------------
 
-    @staticmethod
-    def _muon_sites_summary_placeholder(charge_state: str) -> str:
-        label = muon_charge_state_label(charge_state)
-        return (
-            f"No {label} analysis is pinned yet. Use 'Go to Analysis' to cluster the "
-            f"relaxed {label} sites, then choose 'Pin to summary' to bring the distinct "
-            "sites here."
-        )
-
     def _refresh_muon_sites_summary(self) -> None:
         summary_view = getattr(self, "_muon_sites_summary_view", None)
         if summary_view is None:
             return
-        # The summary's two viewers draw only while the page shows, so a refresh
-        # behind another page updates the panels without rendering.
         host = (
             self._project_service.active_host_structure(self._document)
             if self._document is not None
             else None
         )
-        for charge_state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        snapshots = {
+            state: validated_muon_sites_summary_snapshot(self._document, state)
+            for state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE)
+        }
+        unpinned = [state for state, snap in snapshots.items() if snap is None]
+        empty_states = muon_sites_summary_empty_states(self._document, unpinned) if unpinned else {}
+        for state, snapshot in snapshots.items():
             summary_view.set_panel(
-                charge_state,
-                snapshot=validated_muon_sites_summary_snapshot(self._document, charge_state),
-                host_structure=host,
-                placeholder_message=self._muon_sites_summary_placeholder(charge_state),
+                state, snapshot=snapshot, host_structure=host, empty_state=empty_states.get(state)
             )
 
     def _refresh_pinned_site_consumers(self) -> None:
@@ -3130,6 +3123,8 @@ class MainWindow(QMainWindow):
             uep_cluster_source_rows(self._document, self._uep_controller.active_job_ids())
         )
         self._refresh_navigator()
+        if self._main_stack.currentWidget() is self._muon_sites_summary_view:
+            self._refresh_muon_sites_summary()
 
     def _refresh_host_structure_view(self, *, force: bool = False) -> None:
         if self._document is None:

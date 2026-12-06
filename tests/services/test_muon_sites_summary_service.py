@@ -17,6 +17,8 @@ from mufinder.services.muon_sites_summary import (
     build_muon_sites_summary_snapshot,
     grouping_method_text,
     grouping_symmetry_text,
+    muon_sites_summary_empty_state,
+    muon_sites_summary_empty_states,
     relaxed_site_grouping,
     relaxed_sites_grouped_record,
     summary_export_header_lines,
@@ -433,3 +435,123 @@ def test_a_grouping_recorded_when_applied_is_kept_when_the_host_changes_later(pr
 
     assert snapshot is not None
     assert snapshot["grouping"]["space_group_symbol"] == "P4_2/mnm"
+
+
+def test_empty_state_tracks_generation_relaxations_and_analysis_per_charge_state(project) -> None:
+    from mufinder.domain.models import CalculationRun, Job, MuonSite, Result, Structure
+    from tests.support.muon_sites import bind_muon_relaxation_row
+
+    service, doc, host = project
+
+    # No project or no starts on active host -> Generation.
+    no_doc = muon_sites_summary_empty_state(None, POSITIVE_MUON_CHARGE_STATE)
+    assert no_doc.route == "muon_candidates"
+    assert no_doc.button_label == "Go to Generation →"
+
+    for state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        empty = muon_sites_summary_empty_state(doc, state)
+        assert empty.route == "muon_candidates"
+        assert empty.button_label == "Go to Generation →"
+        assert "Muon Sites > Generation" in empty.placeholder
+
+    # Adding a generated start on the active host advances both cards to Relaxations.
+    start = MuonSite(
+        label="Start 1",
+        status="generated",
+        source_structure_id=host.id,
+        initial_fractional_position=(0.25, 0.25, 0.25),
+    )
+    doc.sites[start.id] = start
+    for state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        empty = muon_sites_summary_empty_state(doc, state)
+        assert empty.route == "muon_relaxations"
+        assert empty.button_label == "Go to Relaxations →"
+        assert "Muon Sites > Relaxations" in empty.placeholder
+
+    # Completing a usable positive-muon relaxation bound on the active host advances only Positive muon.
+    relaxed = add_relaxed_muon_site(doc, label="pos_1", total_energy=-100.0)
+    relaxed.source_structure_id = host.id
+    bind_muon_relaxation_row(
+        doc, relaxed, doc.jobs[relaxation_job_id(doc, relaxed)], POSITIVE_MUON_CHARGE_STATE
+    )
+    pos_empty = muon_sites_summary_empty_state(doc, POSITIVE_MUON_CHARGE_STATE)
+    mu_empty = muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE)
+    assert pos_empty.route == "muon_analysis"
+    assert pos_empty.button_label == "Go to Analysis →"
+    assert "Muon Sites > Analysis" in pos_empty.placeholder
+    assert "'Pin to summary'" in pos_empty.placeholder
+    assert mu_empty.route == "muon_relaxations"
+    assert mu_empty.button_label == "Go to Relaxations →"
+
+    # A completed muonium job without a usable derived relaxed structure stays on Relaxations.
+    mu_job = Job(
+        label="relax-mu",
+        calc_type=MUONIUM_RELAXATION_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[mu_job.id] = mu_job
+    mu_run = CalculationRun(job_id=mu_job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+    mu_result = Result(calculation_run_id=mu_run.id, result_type=mu_job.calc_type, data={})
+    mu_run.result_id = mu_result.id
+    doc.runs[mu_run.id] = mu_run
+    doc.results[mu_result.id] = mu_result
+    bind_muon_relaxation_row(doc, start, mu_job, MUONIUM_CHARGE_STATE)
+    assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_relaxations"
+
+    # Attaching a usable relaxed structure with H:mu advances Muonium to Analysis.
+    mu_relaxed = Structure(
+        label="mu relaxed",
+        origin="muon_relaxation",
+        lattice_vectors=host.lattice_vectors,
+        species=[*host.species, "H:mu"],
+        fractional_positions=[*host.fractional_positions, (0.5, 0.25, 0.25)],
+    )
+    doc.structures[mu_relaxed.id] = mu_relaxed
+    mu_result.derived_structure_ids = [mu_relaxed.id]
+    assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_analysis"
+
+    # An unconverged relaxation does not advance to Analysis.
+    doc.runs[relaxed.relaxation_run_id].convergence_achieved = False
+    assert muon_sites_summary_empty_state(doc, POSITIVE_MUON_CHARGE_STATE).route == (
+        "muon_relaxations"
+    )
+    doc.runs[relaxed.relaxation_run_id].convergence_achieved = True
+
+    # Switching to a fresh host resets both cards back to Generation.
+    other_host = host_structure(label="Other")
+    service.add_structure(doc, other_host)
+    doc.project.host_structure_id = other_host.id
+    for state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        empty = muon_sites_summary_empty_state(doc, state)
+        assert empty.route == "muon_candidates"
+        assert empty.button_label == "Go to Generation →"
+
+
+def test_empty_states_stops_early_after_first_usable_relaxation(
+    project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.services import muon_sites_summary as summary_module
+    from tests.support.muon_sites import bind_muon_relaxation_row
+
+    _service, doc, host = project
+    for idx in range(5):
+        site = add_relaxed_muon_site(doc, label=f"pos_{idx}", total_energy=-100.0 + idx)
+        site.source_structure_id = host.id
+        bind_muon_relaxation_row(
+            doc, site, doc.jobs[relaxation_job_id(doc, site)], POSITIVE_MUON_CHARGE_STATE
+        )
+
+    calls = 0
+    original = summary_module.host_muon_position_from_relaxed_structure
+
+    def counted(structure, entry):
+        nonlocal calls
+        calls += 1
+        return original(structure, entry)
+
+    monkeypatch.setattr(summary_module, "host_muon_position_from_relaxed_structure", counted)
+
+    states = muon_sites_summary_empty_states(doc, (POSITIVE_MUON_CHARGE_STATE,))
+    assert states[POSITIVE_MUON_CHARGE_STATE].route == "muon_analysis"
+    assert calls == 1
+    assert muon_sites_summary_empty_states(doc, ()) == {}

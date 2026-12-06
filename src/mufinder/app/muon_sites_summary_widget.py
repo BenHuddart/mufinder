@@ -43,11 +43,12 @@ from mufinder.app.theme import (
     style_section_subtitle,
     style_section_title,
 )
-from mufinder.app.workflow_table_utils import create_workflow_table
+from mufinder.app.workflow_table_utils import bind_delete_shortcuts, create_workflow_table
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.models import Structure
 from mufinder.science.structure_io import CifMuonSite
 from mufinder.services.muon_sites_summary import (
+    MuonSitesEmptyState,
     grouping_method_text,
     grouping_symmetry_text,
     summary_export_header_lines,
@@ -113,18 +114,20 @@ class _ChargeStatePanel(QFrame):
     _WYCKOFF_COLUMN = 3
 
     open_analysis_requested = Signal(str)
-    open_analysis_root_requested = Signal()
+    open_route_requested = Signal(str)
     focus_site_requested = Signal(str, int)
     unpin_requested = Signal(str)
 
     _OPEN_PINNED_TEXT = "Open in Analysis →"
     _OPEN_EMPTY_TEXT = "Go to Analysis →"
+    _DEFAULT_EMPTY_ROUTE = "muon_analysis"
 
     def __init__(self, charge_state: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("overviewCard")
         self._charge_state = charge_state
         self._workspace_id = ""
+        self._empty_route = self._DEFAULT_EMPTY_ROUTE
         # Ordered map from a muon's atom index in the preview structure to its
         # cluster index, so a pick in the 3D view deep-links to the right site.
         self._muon_atom_cluster: dict[int, int] = {}
@@ -143,8 +146,7 @@ class _ChargeStatePanel(QFrame):
         self._title.setObjectName("overviewCardTitle")
 
         # Always enabled: deep-links to the pinned workspace when populated, and
-        # otherwise routes to the Analysis tab so an empty panel still guides the
-        # user to their next step rather than presenting a dead disabled control.
+        # otherwise routes to the next workflow step for this charge state.
         self._open_button = QPushButton(self._OPEN_EMPTY_TEXT, self)
         self._open_button.setObjectName("overviewActionButton")
         self._open_button.clicked.connect(self._on_open_clicked)
@@ -156,20 +158,24 @@ class _ChargeStatePanel(QFrame):
         header_row.addStretch(1)
         header_row.addWidget(self._open_button, alignment=Qt.AlignmentFlag.AlignTop)
 
-        self._guidance = QLabel(
-            "Pin a structural-relaxation analysis from the Analysis tab to summarise "
-            "its distinct muon sites here.",
-            self,
-        )
-        self._guidance.setWordWrap(True)
-        style_hint_text(self._guidance)
-
         self._summary_layout = QVBoxLayout()
         self._summary_layout.setContentsMargins(0, 0, 0, 0)
         self._summary_layout.setSpacing(6)
         self._summary_labels: dict[str, QLabel] = {}
 
-        self._placeholder = make_empty_state_label(object_name="overviewPlaceholder", parent=self)
+        self._placeholder = make_empty_state_label(
+            object_name="overviewPlaceholder",
+            alignment=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            parent=self,
+        )
+        # Keep empty-card placeholder text anchored at the top of the card when
+        # the sibling card is pinned and taller (table + 3D viewer).
+        self._empty_body = QWidget(self)
+        self._empty_body.setObjectName("muonSummaryPanelBody")
+        empty_layout = QVBoxLayout(self._empty_body)
+        empty_layout.setContentsMargins(0, 0, 0, 0)
+        empty_layout.addWidget(self._placeholder)
+        empty_layout.addStretch(1)
 
         # Columns other than _POSITION_COLUMN are sized to content via
         # resizeColumnsToContents() in _populate_table, so this table opts out
@@ -231,13 +237,25 @@ class _ChargeStatePanel(QFrame):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
         layout.addLayout(header_row)
-        layout.addWidget(self._guidance)
         layout.addLayout(self._summary_layout)
-        layout.addWidget(self._placeholder)
+        layout.addWidget(self._empty_body, stretch=1)
         layout.addWidget(self._content, stretch=1)
         layout.addLayout(footer_row)
 
+        self._unpin_shortcuts = bind_delete_shortcuts(
+            self,
+            self._on_unpin_shortcut,
+            context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+            action="unpinning muon sites from the summary",
+        )
+
         self._show_placeholder("Nothing pinned yet.")
+
+    @property
+    def is_pinned(self) -> bool:
+        """Return whether this card currently displays a pinned snapshot."""
+
+        return self._render_signature is not None
 
     def _set_summary_rows(self, rows: Sequence[tuple[str, str]]) -> None:
         seen = {key for key, _value in rows}
@@ -257,8 +275,15 @@ class _ChargeStatePanel(QFrame):
             label.setText(f"<b>{escape(key)}:</b> {escape(value)}")
             self._summary_layout.addWidget(label)
 
-    def _show_placeholder(self, message: str) -> None:
+    def _show_placeholder(
+        self,
+        message: str,
+        *,
+        route: str = _DEFAULT_EMPTY_ROUTE,
+        button_label: str = _OPEN_EMPTY_TEXT,
+    ) -> None:
         self._workspace_id = ""
+        self._empty_route = route
         self._muon_atom_cluster = {}
         self._render_signature = None
         self._host_structure = None
@@ -268,10 +293,9 @@ class _ChargeStatePanel(QFrame):
         self._viewer.set_structure(None)
         self._set_summary_rows([])
         self._placeholder.setText(message)
-        self._placeholder.show()
+        self._empty_body.show()
         self._content.hide()
-        # Empty panels still offer a route into the Analysis tab.
-        self._open_button.setText(self._OPEN_EMPTY_TEXT)
+        self._open_button.setText(button_label)
         self._open_button.setEnabled(True)
         self._unpin_button.setEnabled(False)
         self._export_cif_button.setEnabled(False)
@@ -281,11 +305,19 @@ class _ChargeStatePanel(QFrame):
         snapshot: Mapping[str, object] | None,
         *,
         host_structure: Structure | None,
-        placeholder_message: str,
+        placeholder_message: str = "",
+        empty_state: MuonSitesEmptyState | None = None,
     ) -> None:
         sites = _snapshot_sites(snapshot)
         if not isinstance(snapshot, Mapping) or not sites:
-            self._show_placeholder(placeholder_message)
+            if empty_state is not None:
+                self._show_placeholder(
+                    empty_state.placeholder,
+                    route=empty_state.route,
+                    button_label=empty_state.button_label,
+                )
+            else:
+                self._show_placeholder(placeholder_message or "Nothing pinned yet.")
             return
 
         signature = (
@@ -318,7 +350,7 @@ class _ChargeStatePanel(QFrame):
         self._sites = list(sites)
         self._export_header_lines = summary_export_header_lines(snapshot)
 
-        self._placeholder.hide()
+        self._empty_body.hide()
         self._content.show()
         self._open_button.setText(self._OPEN_PINNED_TEXT)
         self._open_button.setEnabled(True)
@@ -456,7 +488,11 @@ class _ChargeStatePanel(QFrame):
         if self._workspace_id:
             self.open_analysis_requested.emit(self._workspace_id)
         else:
-            self.open_analysis_root_requested.emit()
+            self.open_route_requested.emit(self._empty_route)
+
+    def _on_unpin_shortcut(self) -> None:
+        if self._unpin_button.isEnabled():
+            self.unpin_requested.emit(self._charge_state)
 
     def _on_table_item_clicked(self, item: QTableWidgetItem | None) -> None:
         if item is None or not self._workspace_id:
@@ -480,9 +516,16 @@ class MuonSitesSummaryWidget(QWidget):
     """Parent workflow overview summarising pinned muon sites per charge state."""
 
     open_analysis_requested = Signal(str)
-    open_analysis_root_requested = Signal()
+    open_route_requested = Signal(str)
     focus_site_requested = Signal(str, int)
     unpin_requested = Signal(str)
+
+    _UNPINNED_SUBTITLE = (
+        "The candidate muon stopping sites are the headline result of the muon-site "
+        "workflow. Cluster completed relaxations in the Analysis tab, then pin an "
+        "analysis to summarise its distinct, symmetry-inequivalent sites here."
+    )
+    _PINNED_SUBTITLE = "Pinned stopping sites for the active host structure."
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -495,12 +538,7 @@ class MuonSitesSummaryWidget(QWidget):
         self._title = QLabel("Muon Sites", self._content)
         style_section_title(self._title)
 
-        self._subtitle = QLabel(
-            "The candidate muon stopping sites are the headline result of the muon-site "
-            "workflow. Cluster completed relaxations in the Analysis tab, then pin an "
-            "analysis to summarise its distinct, symmetry-inequivalent sites here.",
-            self._content,
-        )
+        self._subtitle = QLabel(self._UNPINNED_SUBTITLE, self._content)
         self._subtitle.setWordWrap(True)
         style_section_subtitle(self._subtitle)
 
@@ -519,7 +557,7 @@ class MuonSitesSummaryWidget(QWidget):
         for charge_state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
             panel = _ChargeStatePanel(charge_state, parent=self._content)
             panel.open_analysis_requested.connect(self.open_analysis_requested.emit)
-            panel.open_analysis_root_requested.connect(self.open_analysis_root_requested.emit)
+            panel.open_route_requested.connect(self.open_route_requested.emit)
             panel.focus_site_requested.connect(self.focus_site_requested.emit)
             panel.unpin_requested.connect(self.unpin_requested.emit)
             self._panels[charge_state] = panel
@@ -537,6 +575,12 @@ class MuonSitesSummaryWidget(QWidget):
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
         outer_layout.addWidget(self._scroll)
+        self._sync_header_visibility()
+
+    def _sync_header_visibility(self) -> None:
+        any_pinned = any(panel.is_pinned for panel in self._panels.values())
+        self._subtitle.setText(self._PINNED_SUBTITLE if any_pinned else self._UNPINNED_SUBTITLE)
+        self._hint.setVisible(not any_pinned)
 
     def set_panel(
         self,
@@ -544,7 +588,8 @@ class MuonSitesSummaryWidget(QWidget):
         *,
         snapshot: Mapping[str, object] | None,
         host_structure: Structure | None,
-        placeholder_message: str,
+        placeholder_message: str = "",
+        empty_state: MuonSitesEmptyState | None = None,
     ) -> None:
         panel = self._panels.get(charge_state)
         if panel is None:
@@ -553,4 +598,6 @@ class MuonSitesSummaryWidget(QWidget):
             snapshot,
             host_structure=host_structure,
             placeholder_message=placeholder_message,
+            empty_state=empty_state,
         )
+        self._sync_header_visibility()

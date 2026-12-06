@@ -181,6 +181,44 @@ def extend_grouping_with_new_sites(
     }
 
 
+def has_applied_grouping(clustering: object) -> bool:
+    """Return whether ``clustering`` currently holds an applied grouping result."""
+
+    if not isinstance(clustering, Mapping):
+        return False
+    result = clustering.get("result")
+    if not isinstance(result, Mapping):
+        return False
+    clusters = result.get("clusters")
+    if isinstance(clusters, list) and bool(clusters):
+        return True
+    labels = result.get("cluster_labels")
+    if not isinstance(labels, list):
+        return False
+    for label in labels:
+        try:
+            if int(label):
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def cleared_clustering_state(clustering: object) -> dict[str, object]:
+    """Return ``clustering`` with any applied result and scan cleared, keeping its settings.
+
+    Used when relaxations are removed from a workspace so an invalidated grouping
+    cannot go stale while ``Clustering…`` still reopens on the user's chosen
+    method and tolerances.
+    """
+
+    return {
+        **grouping_settings(clustering),
+        "tolerance_scan": [],
+        "result": None,
+    }
+
+
 def ungrouped_site_count(clustering: object, labels: Sequence[int]) -> int:
     """Return how many sites joined a grouped workspace after its grouping was applied.
 
