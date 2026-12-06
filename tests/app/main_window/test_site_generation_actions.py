@@ -47,7 +47,7 @@ def test_generate_requested_handles_errors(
 
 
 def test_delete_muon_candidates_requested_removes_selected_rows(
-    main_window, tmp_path: Path
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = main_window
     service = ProjectService()
@@ -67,11 +67,18 @@ def test_delete_muon_candidates_requested_removes_selected_rows(
         original_save(document)
 
     window._project_service.save_project = _save_project
+    confirmations: list[str] = []
+    monkeypatch.setattr(
+        site_generation_module.workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, title, *_a, **_k: confirmations.append(title) or True,
+    )
 
     window._site_generation_controller.delete_sites(
         [str(candidate.id), str(relaxed.id), "not-a-uuid"]
     )
 
+    assert confirmations == ["Remove generated sites"]
     assert save_calls == ["save"]
     assert candidate.id not in window._document.sites
     assert relaxed.id in window._document.sites
@@ -191,6 +198,9 @@ def test_random_generation_runs_in_worker_and_updates_estimated_distance(
     )
 
     assert window._site_generation_controller.thread is not None
+    assert window._muon_generation_view._generation_progress.isVisibleTo(
+        window._muon_generation_view
+    )
     assert window._muon_generation_view._generation_progress.maximum() == 0
 
     for _ in range(2000):
@@ -208,6 +218,9 @@ def test_random_generation_runs_in_worker_and_updates_estimated_distance(
     assert window._muon_generation_view._generation_progress.value() == 1
     assert window._muon_generation_view._generation_progress.maximum() == 1
     assert window._muon_generation_view._generation_progress.format() == "Generated 1 site"
+    assert not window._muon_generation_view._generation_progress.isVisibleTo(
+        window._muon_generation_view
+    )
     assert window._muon_generation_view._generate_btn.isEnabled()
     window.close()
 
@@ -349,6 +362,7 @@ def test_cancelling_generation_discards_its_sites(
     assert questions == ["Cancel generation"]
     assert window._document.sites == {}
     assert view._generation_progress.format() == "Generation cancelled"
+    assert not view._generation_progress.isVisibleTo(view)
     assert view._generate_btn.isEnabled()
     assert not view._cancel_generation_btn.isVisibleTo(view)
     window.close()
@@ -574,9 +588,23 @@ def test_the_delete_keys_remove_no_start_while_generation_runs(
     _finish_worker(qapp, window)
     assert len(window._document.sites) == 3
 
-    # Once the run has finished, the same key removes the start.
+    # Once the run has finished, the same key asks for confirmation; declining keeps the start,
+    # and confirming removes it.
+    confirm_answer = False
+    confirmations: list[str] = []
+    monkeypatch.setattr(
+        site_generation_module.workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, title, *_a, **_k: confirmations.append(title) or confirm_answer,
+    )
     view.select_site_ids([str(start.id)])
     shortcut.activated.emit()
+    assert confirmations == ["Remove generated sites"]
+    assert start.id in window._document.sites
+
+    confirm_answer = True
+    shortcut.activated.emit()
+    assert confirmations == ["Remove generated sites", "Remove generated sites"]
     assert start.id not in window._document.sites
     assert start.id not in ProjectService().load_project(window._document.project_root).sites
     assert len(refusals) == 1
@@ -669,3 +697,64 @@ def test_relaxed_supercell_uep_picker_and_generated_start_use_host_coordinates(
     assert site.initial_fractional_position == pytest.approx(selection["fractional_position"])
     assert site.source_structure_id == host.id
     assert main_window._muon_generation_view._coordinate_warning.isHidden()
+
+
+def test_main_window_remove_selected_staged_only_explains_and_keeps_site(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    _window_with_cubic_host(window, tmp_path, "StagedOnlyRemove")
+    staged = MuonSite(
+        label="Staged Site 1",
+        status="staged",
+        generation_method="random",
+        initial_fractional_position=[0.25, 0.25, 0.25],
+    )
+    window._document.sites[staged.id] = staged
+    window._refresh_muon_generation_table()
+    view = window._muon_generation_view
+    view.select_site_ids([str(staged.id)])
+
+    infos: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        site_generation_module.QMessageBox,
+        "information",
+        lambda _parent, title, text: infos.append((title, text)),
+    )
+
+    view._delete_btn.click()
+
+    assert staged.id in window._document.sites
+    assert len(infos) == 1
+    assert infos[0][0] == "Staged sites in use"
+    assert "Muon Relaxations" in infos[0][1]
+    window.close()
+
+
+def test_main_window_manual_close_atom_prompts_before_adding(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    _window_with_cubic_host(window, tmp_path, "ManualCloseAtom")
+    view = window._muon_generation_view
+    view.set_host_structure(window._document.structures[window._document.project.host_structure_id])
+    view._set_current_method("manual")
+    view._manual_coord_system.setCurrentText("fractional")
+    view._manual_x.setValue(0.05)
+    view._manual_y.setValue(0.0)
+    view._manual_z.setValue(0.0)
+
+    prompts: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        site_generation_module.workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, title, text, *_a, **_k: prompts.append((title, text)) or False,
+    )
+
+    view._generate_btn.click()
+
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Close to host atom"
+    assert "0.40 Å from Si1" in prompts[0][1]
+    assert window._document.sites == {}
+    window.close()

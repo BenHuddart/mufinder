@@ -983,3 +983,127 @@ def test_smallest_start_separation_is_the_nearest_image_distance_of_the_closest_
     assert (
         site_generation.smallest_start_separation([[0.1, 0.1, 0.1]], lattice_vectors=_CUBIC) is None
     )
+
+
+def test_default_generation_constants_are_standardised() -> None:
+    assert site_generation.DEFAULT_MUONS_PER_ATOM == 1
+    assert site_generation.DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG == 1.0
+    assert site_generation.DEFAULT_RANDOM_MAX_ATTEMPTS == 20_000
+    assert site_generation.MANUAL_CLOSE_ATOM_WARNING_ANG == 1.0
+    assert site_generation.CLUSTER_ANCHOR_TIE_TOLERANCE_ANG == 1e-4
+
+
+def test_closest_host_atom_uses_periodic_nearest_image_and_element_labels() -> None:
+    host = cof2_host()
+    # F1 sits at [0.306, 0.306, 0.0] in CoF2 (Co1, Co2, F1, F2, F3, F4).
+    f1_frac = host.fractional_positions[2]
+    f2_frac = host.fractional_positions[3]
+    offset_frac = [f1_frac[0] + 0.05, f1_frac[1], f1_frac[2]]
+
+    closest = site_generation.closest_host_atom(
+        offset_frac,
+        coord_system="fractional",
+        lattice_vectors=host.lattice_vectors,
+        host_species=host.species,
+        host_positions_frac=host.fractional_positions,
+    )
+
+    assert closest is not None
+    assert closest.index == 2
+    assert closest.species == "F"
+    assert closest.label == "F1"
+    assert closest.distance_ang == pytest.approx(0.05 * host.lattice_vectors[0][0])
+
+    # Cartesian coordinate right next to F2 across a periodic wrap.
+    f2_cart = site_generation.lattice_frac_to_cart(f2_frac, host.lattice_vectors)
+    near_f2_cart = [f2_cart[0], f2_cart[1], f2_cart[2] - 0.35]
+    closest_cart = site_generation.closest_host_atom(
+        near_f2_cart,
+        coord_system="cartesian",
+        lattice_vectors=host.lattice_vectors,
+        host_species=host.species,
+        host_positions_frac=host.fractional_positions,
+    )
+
+    assert closest_cart is not None
+    assert closest_cart.index == 3
+    assert closest_cart.label == "F2"
+    assert closest_cart.distance_ang == pytest.approx(0.35)
+
+
+def test_closest_host_atom_uses_true_nearest_image_in_skewed_cell_and_handles_empty() -> None:
+    host = zno_host()
+    # [0.45, 0.55, 0.0] to [0.0, 0.0, 0.0] has true nearest-image distance 3.25 * sqrt(0.2575).
+    closest = site_generation.closest_host_atom(
+        [0.45, 0.55, 0.0],
+        lattice_vectors=host.lattice_vectors,
+        host_species=["Zn"],
+        host_positions_frac=[[0.0, 0.0, 0.0]],
+    )
+    assert closest is not None
+    assert closest.label == "Zn1"
+    assert closest.distance_ang == pytest.approx(3.25 * math.sqrt(0.2575))
+
+    assert (
+        site_generation.closest_host_atom(
+            [0.1, 0.2, 0.3],
+            lattice_vectors=_CUBIC,
+            host_species=[],
+            host_positions_frac=[],
+        )
+        is None
+    )
+
+
+def test_tied_cluster_orbit_positions_flags_special_position_anchors_and_clears_general() -> None:
+    host = cof2_host()
+    starts = [[0.12, 0.23, 0.34], [0.41, 0.08, 0.17]]
+
+    tied_at_origin = site_generation.tied_cluster_orbit_positions(
+        starts,
+        anchor_frac=[0.0, 0.0, 0.0],
+        lattice_vectors=host.lattice_vectors,
+        host_species=host.species,
+        host_positions_frac=host.fractional_positions,
+    )
+    assert [entry.index for entry in tied_at_origin] == [0, 1]
+    assert all(entry.tied_count >= 2 for entry in tied_at_origin)
+
+    # A general-position anchor breaks the symmetry ties cleanly.
+    tied_at_general = site_generation.tied_cluster_orbit_positions(
+        starts,
+        anchor_frac=[0.11, 0.24, 0.33],
+        lattice_vectors=host.lattice_vectors,
+        host_species=host.species,
+        host_positions_frac=host.fractional_positions,
+    )
+    assert tied_at_general == []
+
+
+def test_tied_cluster_orbit_positions_returns_empty_for_p1_host_and_fixed_points() -> None:
+    # P1 structure with three distinct species at general coordinates.
+    p1_lattice = [[6.0, 0.0, 0.0], [0.5, 6.2, 0.0], [0.2, 0.3, 6.5]]
+    p1_species = ["Fe", "O", "F"]
+    p1_positions = [[0.0, 0.0, 0.0], [0.21, 0.37, 0.53], [0.68, 0.14, 0.82]]
+    assert (
+        site_generation.tied_cluster_orbit_positions(
+            [[0.1, 0.2, 0.3]],
+            anchor_frac=[0.0, 0.0, 0.0],
+            lattice_vectors=p1_lattice,
+            host_species=p1_species,
+            host_positions_frac=p1_positions,
+        )
+        == []
+    )
+
+    # A start at a single-point orbit ([0.5, 0.5, 0.5] in simple cubic Pm-3m) has no ties.
+    assert (
+        site_generation.tied_cluster_orbit_positions(
+            [[0.5, 0.5, 0.5]],
+            anchor_frac=[0.0, 0.0, 0.0],
+            lattice_vectors=_CUBIC,
+            host_species=["Si"],
+            host_positions_frac=[[0.0, 0.0, 0.0]],
+        )
+        == []
+    )

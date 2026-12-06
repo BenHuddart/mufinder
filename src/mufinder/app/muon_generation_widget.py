@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QTableWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -39,7 +40,7 @@ from mufinder.app.atomic_structure_viewer import (
 )
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.structure_render_guard import ViewerStructureCheck
-from mufinder.app.workflow_table_utils import bind_delete_shortcuts
+from mufinder.app.table_keyboard import keep_tab_on_chosen_option
 from mufinder.app.theme import (
     STRUCTURE_OVERLAY_COLOURS,
     refresh_widget_style,
@@ -48,29 +49,53 @@ from mufinder.app.theme import (
     style_section_title,
     style_warning_text,
 )
-from mufinder.app.workflow_table_utils import create_workflow_table
-from mufinder.app.table_keyboard import keep_tab_on_chosen_option
+from mufinder.app.workflow_table_utils import (
+    bind_delete_shortcuts,
+    create_workflow_table,
+    distribute_spare_column_width,
+)
 from mufinder.domain.models import GENERATION_METHOD_LABELS, Structure
+from mufinder.domain.text import plural
 from mufinder.science.site_generation import (
+    DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG,
+    DEFAULT_MUONS_PER_ATOM,
+    DEFAULT_RANDOM_MAX_ATTEMPTS,
     SiteGenerationError,
     estimate_muon_muon_separation_for_count,
     lattice_frac_to_cart,
+    tied_cluster_orbit_positions,
 )
+from mufinder.science.spglib_compat import host_symmetry
 
 #: Item role of a run header row's group: its ``title``, ``description`` and ``site_ids``.
 _RUN_GROUP_ROLE = Qt.ItemDataRole.UserRole + 1
 #: Context-menu action that copies a run's methods-section description.
 COPY_RUN_DESCRIPTION_TEXT = "Copy description"
+#: Spare-width weights for the generated-site table columns: Site, Method, State, fX, fY, fZ.
+_SITE_TABLE_FLEX_WEIGHTS = {0: 3, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1}
+#: Spare-width weights for the UEP sites picker: Source, Site, Size, E (eV), fX, fY, fZ.
+_UEP_TABLE_FLEX_WEIGHTS = {0: 3, 1: 1, 2: 1, 3: 2, 4: 1, 5: 1, 6: 1}
+#: Extra breathing room (px) added to content floors so numeric columns never clip.
+_TABLE_FLOOR_PADDING_PX = 6
 
 
 class _ClusterPositionsDialog(QDialog):
     """Collect the fractional anchor used to cluster selected muon positions."""
 
-    def __init__(self, site_rows: list[dict[str, Any]], parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        site_rows: list[dict[str, Any]],
+        parent: QWidget | None = None,
+        *,
+        host_structure: Structure | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("clusterPositionsDialog")
         self.setWindowTitle("Cluster positions")
-        self.resize(420, 250)
+        self.resize(440, 290)
+        self._host_structure = host_structure
+        self._site_labels: list[str] = []
+        self._site_positions: list[list[float]] = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 14)
@@ -106,7 +131,10 @@ class _ClusterPositionsDialog(QDialog):
             if not isinstance(fractional, (list, tuple)) or len(fractional) != 3:
                 continue
             label = str(row.get("label", "Muon position")).strip() or "Muon position"
-            self._anchor_source.addItem(label, [float(value) for value in fractional[:3]])
+            coords = [float(value) for value in fractional[:3]]
+            self._site_labels.append(label)
+            self._site_positions.append(coords)
+            self._anchor_source.addItem(label, coords)
         form.addRow("Anchor", self._anchor_source)
 
         self._anchor_x = DecimalLineEdit()
@@ -121,6 +149,13 @@ class _ClusterPositionsDialog(QDialog):
         card_layout.addLayout(form)
         layout.addWidget(card)
 
+        self._tie_warning = QLabel(self)
+        self._tie_warning.setObjectName("clusterPositionsTieWarning")
+        self._tie_warning.setWordWrap(True)
+        style_warning_text(self._tie_warning)
+        self._tie_warning.hide()
+        layout.addWidget(self._tie_warning)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             self,
@@ -131,17 +166,62 @@ class _ClusterPositionsDialog(QDialog):
         layout.addWidget(buttons)
 
         self._anchor_source.currentIndexChanged.connect(self._on_anchor_source_changed)
+        self._anchor_x.valueChanged.connect(self._update_tie_warning)
+        self._anchor_y.valueChanged.connect(self._update_tie_warning)
+        self._anchor_z.valueChanged.connect(self._update_tie_warning)
+        self._update_tie_warning()
 
     def _on_anchor_source_changed(self) -> None:
         fractional = self._anchor_source.currentData()
-        if not isinstance(fractional, (list, tuple)) or len(fractional) != 3:
+        if isinstance(fractional, (list, tuple)) and len(fractional) == 3:
+            for control, value in zip(
+                (self._anchor_x, self._anchor_y, self._anchor_z),
+                fractional,
+                strict=True,
+            ):
+                control.setValue(float(value))
+        self._update_tie_warning()
+
+    def _update_tie_warning(self) -> None:
+        host = self._host_structure
+        if host is None or not host.lattice_vectors or not host.species or not self._site_positions:
+            self._tie_warning.clear()
+            self._tie_warning.hide()
             return
-        for control, value in zip(
-            (self._anchor_x, self._anchor_y, self._anchor_z),
-            fractional,
-            strict=True,
-        ):
-            control.setValue(float(value))
+        try:
+            tied = tied_cluster_orbit_positions(
+                self._site_positions,
+                anchor_frac=self.anchor_fractional(),
+                lattice_vectors=host.lattice_vectors,
+                host_species=host.species,
+                host_positions_frac=host.fractional_positions,
+            )
+        except SiteGenerationError:
+            self._tie_warning.clear()
+            self._tie_warning.hide()
+            return
+        if not tied:
+            self._tie_warning.clear()
+            self._tie_warning.hide()
+            return
+        if len(tied) == 1:
+            entry = tied[0]
+            label = self._site_labels[entry.index]
+            message = (
+                f"This anchor sits on a symmetric position where {entry.tied_count} "
+                f"symmetry-equivalent copies of '{label}' lie at equal distance "
+                f"({entry.min_distance_ang:.2f} Å). Choose a less symmetric anchor to avoid an "
+                "arbitrary tie-break."
+            )
+        else:
+            message = (
+                f"This anchor sits on a symmetric position where "
+                f"{plural(len(tied), 'selected site has', 'selected sites have')} tied "
+                "symmetry-equivalent copies at equal distance. Choose a less symmetric anchor "
+                "to avoid an arbitrary tie-break."
+            )
+        self._tie_warning.setText(message)
+        self._tie_warning.show()
 
     def anchor_fractional(self) -> list[float]:
         return [self._anchor_x.value(), self._anchor_y.value(), self._anchor_z.value()]
@@ -197,18 +277,26 @@ class MuonGenerationWidget(QWidget):
         self._random_min_muon_atom = DecimalLineEdit()
         self._random_min_muon_atom.setRange(0.1, 10.0)
         self._random_min_muon_atom.setSingleStep(0.1)
-        self._random_min_muon_atom.setValue(1.0)
+        self._random_min_muon_atom.setValue(DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG)
+
+        self._random_advanced_toggle = QToolButton()
+        self._random_advanced_toggle.setObjectName("sectionToggleButton")
+        self._random_advanced_toggle.setText("Advanced")
+        self._random_advanced_toggle.setAccessibleName("Advanced random generation settings")
+        self._random_advanced_toggle.setCheckable(True)
+        self._random_advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._random_advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
 
         self._random_max_attempts = QSpinBox()
         self._random_max_attempts.setRange(100, 1_000_000)
         self._random_max_attempts.setSingleStep(100)
-        self._random_max_attempts.setValue(20000)
+        self._random_max_attempts.setValue(DEFAULT_RANDOM_MAX_ATTEMPTS)
 
         self._near_element = QComboBox()
         self._near_element.setEditable(False)
         self._near_muons_per_atom = QSpinBox()
         self._near_muons_per_atom.setRange(1, 24)
-        self._near_muons_per_atom.setValue(2)
+        self._near_muons_per_atom.setValue(DEFAULT_MUONS_PER_ATOM)
 
         self._near_bond_distance = DecimalLineEdit()
         self._near_bond_distance.setRange(0.1, 5.0)
@@ -218,7 +306,7 @@ class MuonGenerationWidget(QWidget):
         self._near_min_muon_atom = DecimalLineEdit()
         self._near_min_muon_atom.setRange(0.1, 10.0)
         self._near_min_muon_atom.setSingleStep(0.1)
-        self._near_min_muon_atom.setValue(1.0)
+        self._near_min_muon_atom.setValue(DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG)
 
         self._manual_coord_system = QComboBox()
         self._manual_coord_system.addItems(["fractional", "cartesian"])
@@ -233,14 +321,17 @@ class MuonGenerationWidget(QWidget):
         self._manual_z_label = QLabel("fZ")
 
         self._site_table = create_workflow_table(
-            ("Site", "Method", "State", "fX", "fY", "fZ"), accessible_name="Candidate Sites"
+            ("Site", "Method", "State", "fX", "fY", "fZ"),
+            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
+            stretch_last_section=False,
+            accessible_name="Candidate Sites",
         )
         self._site_table.horizontalHeaderItem(0).setToolTip("Site label")
         self._site_table.horizontalHeaderItem(1).setToolTip("Generation method")
         self._site_table.horizontalHeaderItem(2).setToolTip("Workflow state")
         self._configure_site_table_columns()
         self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
-            self, self._emit_delete_selected
+            self._site_table, self._emit_delete_selected
         )
         self._clear_selection_shortcut = QShortcut(
             QKeySequence(Qt.Key.Key_Escape), self._site_table
@@ -250,15 +341,13 @@ class MuonGenerationWidget(QWidget):
         self._site_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._site_table.customContextMenuRequested.connect(self._open_site_table_menu)
 
-        # Columns are sized by resizeColumnsToContents() after each repopulation
-        # (see _set_uep_cluster_rows), so this table opts out of the shared
-        # stretch-to-fill default in favor of Qt's interactive resize mode.
         self._uep_cluster_table = create_workflow_table(
-            ("Source", "Site", "Size", "Class", "E (eV)", "fX", "fY", "fZ"),
-            default_resize_mode=QHeaderView.ResizeMode.Interactive,
+            ("Source", "Site", "Size", "E (eV)", "fX", "fY", "fZ"),
+            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
             stretch_last_section=False,
             accessible_name="UEP sites",
         )
+        self._configure_uep_table_columns()
         self._uep_cluster_table.setFixedHeight(128)
         self._uep_cluster_table.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
@@ -314,6 +403,7 @@ class MuonGenerationWidget(QWidget):
         random_page = QWidget()
         random_page.setObjectName("muonGenerationRandomPage")
         random_layout = QFormLayout(random_page)
+        self._random_layout = random_layout
         self._compact_form_layout(random_layout)
         self._random_separation_row = self._build_random_choice_row(
             "randomSeparationChoice",
@@ -328,6 +418,7 @@ class MuonGenerationWidget(QWidget):
         random_layout.addRow(self._random_separation_row)
         random_layout.addRow(self._random_count_row)
         random_layout.addRow("Min muon-atom distance (Å)", self._random_min_muon_atom)
+        random_layout.addRow(self._random_advanced_toggle)
         random_layout.addRow("Max attempts", self._random_max_attempts)
 
         near_page = QWidget()
@@ -363,10 +454,7 @@ class MuonGenerationWidget(QWidget):
         self._param_stack.addWidget(near_page)
         self._param_stack.addWidget(manual_page)
         self._param_stack.addWidget(uep_page)
-        param_stack_height = max(
-            page.sizeHint().height() for page in (random_page, near_page, manual_page, uep_page)
-        )
-        self._param_stack.setFixedHeight(param_stack_height)
+        self._on_random_advanced_toggled(False)
 
         action_row = QHBoxLayout()
         action_row.setContentsMargins(0, 0, 0, 0)
@@ -400,6 +488,7 @@ class MuonGenerationWidget(QWidget):
         self._generation_progress.setValue(0)
         self._generation_progress.setFormat("Ready")
         self._generation_progress.setTextVisible(True)
+        self._generation_progress.setVisible(False)
 
         left_layout.addWidget(form_box)
         left_layout.addLayout(action_row)
@@ -426,14 +515,34 @@ class MuonGenerationWidget(QWidget):
         layout.setVerticalSpacing(3)
 
     def _configure_site_table_columns(self) -> None:
-        header = self._site_table.horizontalHeader()
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        for column in range(3, 6):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
-            self._site_table.setColumnWidth(column, 58)
+        distribute_spare_column_width(
+            self._site_table,
+            _SITE_TABLE_FLEX_WEIGHTS,
+            extra_padding=_TABLE_FLOOR_PADDING_PX,
+        )
+
+    def _configure_uep_table_columns(self) -> None:
+        distribute_spare_column_width(
+            self._uep_cluster_table,
+            _UEP_TABLE_FLEX_WEIGHTS,
+            extra_padding=_TABLE_FLOOR_PADDING_PX,
+        )
+
+    def _update_param_stack_height(self) -> None:
+        pages = [
+            page
+            for index in range(self._param_stack.count())
+            if (page := self._param_stack.widget(index)) is not None
+        ]
+        if pages:
+            self._param_stack.setFixedHeight(max(page.sizeHint().height() for page in pages))
+
+    def _on_random_advanced_toggled(self, shown: bool) -> None:
+        self._random_advanced_toggle.setArrowType(
+            Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow
+        )
+        self._random_layout.setRowVisible(self._random_max_attempts, shown)
+        self._update_param_stack_height()
 
     @staticmethod
     def _build_random_choice_row(row_name: str, radio: QRadioButton, editor: QWidget) -> QWidget:
@@ -465,6 +574,7 @@ class MuonGenerationWidget(QWidget):
         self._random_min_muon_muon.valueChanged.connect(self._emit_state)
         self._random_min_muon_atom.valueChanged.connect(self._emit_state)
         self._random_min_muon_atom.valueChanged.connect(self._sync_random_count_spacing)
+        self._random_advanced_toggle.toggled.connect(self._on_random_advanced_toggled)
         self._random_max_attempts.valueChanged.connect(self._emit_state)
         self._near_element.currentTextChanged.connect(self._emit_state)
         self._near_muons_per_atom.valueChanged.connect(self._emit_state)
@@ -629,6 +739,7 @@ class MuonGenerationWidget(QWidget):
         self._generate_btn.setEnabled(enabled)
         self._cancel_generation_btn.setVisible(not enabled)
         self._cancel_generation_btn.setEnabled(not enabled)
+        self._generation_progress.setVisible(not enabled)
         self._cluster_btn.setEnabled(enabled and bool(self._selected_site_ids()))
         self._delete_btn.setEnabled(enabled and bool(self._selected_site_ids()))
         self._create_jobs_btn.setEnabled(enabled and bool(self._selected_site_ids()))
@@ -666,8 +777,31 @@ class MuonGenerationWidget(QWidget):
                 self, "No positions selected", "Select one or more generated muon positions first."
             )
             return
+        if (
+            self._host_structure is not None
+            and self._host_structure.lattice_vectors
+            and self._host_structure.species
+        ):
+            symmetry = host_symmetry(self._host_structure)
+            if symmetry.operation_count <= 1:
+                if symmetry.symbol is None:
+                    message = (
+                        "Host symmetry could not be detected, so the host is treated as P1 "
+                        "with no non-trivial symmetry operations to cluster positions."
+                    )
+                else:
+                    message = (
+                        "The active host structure has P1 symmetry, so there are no non-trivial "
+                        "symmetry operations to cluster positions."
+                    )
+                QMessageBox.information(self, "Host has P1 symmetry", message)
+                return
 
-        dialog = _ClusterPositionsDialog(site_rows, self)
+        dialog = _ClusterPositionsDialog(
+            site_rows,
+            self,
+            host_structure=self._host_structure,
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.cluster_positions_requested.emit(
@@ -789,9 +923,9 @@ class MuonGenerationWidget(QWidget):
             self._random_min_muon_atom.setValue(
                 float(random_state.get("min_muon_atom", self._random_min_muon_atom.value()))
             )
-            self._random_max_attempts.setValue(
-                int(random_state.get("max_attempts", self._random_max_attempts.value()))
-            )
+            max_attempts = int(random_state.get("max_attempts", self._random_max_attempts.value()))
+            self._random_max_attempts.setValue(max_attempts)
+            self._random_advanced_toggle.setChecked(max_attempts != DEFAULT_RANDOM_MAX_ATTEMPTS)
             random_mode = (
                 str(random_state.get("selection_mode", random_state.get("mode", "")))
                 .strip()
@@ -1103,7 +1237,6 @@ class MuonGenerationWidget(QWidget):
                 row_data.get("source_job_label", ""),
                 row_data.get("cluster_index", ""),
                 row_data.get("cluster_size", ""),
-                row_data.get("classification", ""),
                 self._format_optional_float(row_data.get("classical_energy_ev")),
                 f"{float(frac[0]):.4f}",
                 f"{float(frac[1]):.4f}",
@@ -1113,7 +1246,6 @@ class MuonGenerationWidget(QWidget):
                 item = QTableWidgetItem(str(value))
                 item.setData(Qt.ItemDataRole.UserRole, row_data)
                 self._uep_cluster_table.setItem(row, column, item)
-        self._uep_cluster_table.resizeColumnsToContents()
         self._sync_viewer_overlays()
 
     def _selected_uep_cluster_rows(self) -> list[dict[str, Any]]:
@@ -1140,22 +1272,33 @@ class MuonGenerationWidget(QWidget):
 
     @staticmethod
     def _display_site_status(status: object) -> str:
-        value = str(status or "")
-        if value == "candidate":
-            return "generated"
-        return value
+        value = str(status or "").strip().lower()
+        if not value:
+            return ""
+        labels = {
+            "candidate": "Generated",
+            "generated": "Generated",
+            "staged": "Staged",
+            "relaxed": "Relaxed",
+        }
+        return labels.get(value, value.replace("_", " ").capitalize())
 
     @staticmethod
     def _display_generation_method(method: object) -> str:
-        value = str(method or "")
+        value = str(method or "").strip()
+        if not value:
+            return ""
         labels = {
-            "near_element": "attach",
-            "uep_cluster": "UEP",
-            "uep_cluster_member": "UEP mem.",
-            "uep_batch_cluster": "UEP",
-            "imported_legacy": "imported",
+            "random": "Random",
+            "near_element": "Near element",
+            "manual": "Manual",
+            "uep_cluster": "UEP site",
+            "uep_cluster_member": "UEP site",
+            "uep_batch_cluster": "UEP site",
+            "uep_clusters": "UEP site",
+            "imported_legacy": "Imported",
         }
-        return labels.get(value, value)
+        return labels.get(value, value.replace("_", " ").capitalize())
 
     def _cartesian_from_row(self, row_data: dict[str, Any]) -> list[float] | None:
         cartesian = row_data.get("cartesian_position", row_data.get("cartesian"))

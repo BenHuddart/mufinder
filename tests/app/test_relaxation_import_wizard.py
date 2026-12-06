@@ -1563,7 +1563,7 @@ class TestBatchImportedEarlier:
     def test_its_sites_read_as_imported(self, qapp) -> None:
         from mufinder.app.muon_generation_widget import MuonGenerationWidget
 
-        assert MuonGenerationWidget._display_generation_method("imported_legacy") == "imported"
+        assert MuonGenerationWidget._display_generation_method("imported_legacy") == "Imported"
 
 
 class TestChoosingABatch:

@@ -794,3 +794,44 @@ def test_linked_uep_selection_rejects_unusable_coordinates_without_adding_sites(
         )
     assert document.sites == {}
     assert document.generation_runs == {}
+
+
+def test_attached_element_defaults_use_one_muon_per_atom_and_one_angstrom_clearance(
+    tmp_path: Path,
+) -> None:
+    assert site_generation_service.DEFAULT_MUONS_PER_ATOM == 1
+    assert site_generation_service.DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG == 1.0
+    assert site_generation_service.DEFAULT_RANDOM_MAX_ATTEMPTS == 20_000
+
+    document = _document(tmp_path, cof2_host())
+    outcome = site_generation_service.generate_candidate_sites(
+        document,
+        method="near_element",
+        parameters={"element": "F"},
+    )
+
+    assert len(outcome.sites) == 1
+    assert outcome.sites[0].properties["muons_per_atom"] == 1
+    assert outcome.sites[0].properties["min_muon_atom"] == 1.0
+    assert outcome.run is not None
+    assert outcome.run.parameters["muons_per_atom"] == 1
+    assert outcome.run.parameters["min_muon_atom"] == 1.0
+
+
+def test_partition_removable_candidate_sites_separates_generated_and_staged(tmp_path: Path) -> None:
+    from uuid import uuid4
+
+    document = _document(tmp_path)
+    gen = MuonSite(label="Gen", status="generated", generation_method="random")
+    legacy = MuonSite(label="Legacy", status="candidate", generation_method="manual")
+    staged = MuonSite(label="Staged", status="staged", generation_method="random")
+    relaxed = MuonSite(label="Relaxed", status="relaxed", generation_method="random")
+    for site in (gen, legacy, staged, relaxed):
+        document.sites[site.id] = site
+
+    removable, staged_found = site_generation_service.partition_removable_candidate_sites(
+        document, [gen.id, legacy.id, gen.id, staged.id, relaxed.id, uuid4()]
+    )
+
+    assert [site.id for site in removable] == [gen.id, legacy.id]
+    assert [site.id for site in staged_found] == [staged.id]

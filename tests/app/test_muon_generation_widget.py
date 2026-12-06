@@ -70,7 +70,8 @@ def test_widget_state_roundtrip_and_table_render(qapp) -> None:
     )
     assert widget._site_table.rowCount() == 1
     assert widget._site_table.item(0, 0).text() == "Site A"
-    assert widget._site_table.item(0, 2).text() == "generated"
+    assert widget._site_table.item(0, 1).text() == "Random"
+    assert widget._site_table.item(0, 2).text() == "Generated"
     assert [widget._site_table.horizontalHeaderItem(column).text() for column in range(6)] == [
         "Site",
         "Method",
@@ -180,7 +181,7 @@ def test_widget_cluster_positions_dialog_emits_anchor_and_site_ids(qapp, monkeyp
     captured_rows: list[dict] = []
 
     class FakeDialog:
-        def __init__(self, rows, parent=None) -> None:
+        def __init__(self, rows, parent=None, *, host_structure=None) -> None:
             captured_rows.extend(rows)
 
         def exec(self):
@@ -248,15 +249,18 @@ def test_widget_can_restore_generated_site_selection_after_refresh(qapp) -> None
 
     assert widget._selected_site_ids() == ["site-a", "site-b"]
     assert widget._cluster_btn.isEnabled()
-    assert widget._site_table.item(0, 1).text() == "UEP mem."
-    assert widget._site_table.item(1, 1).text() == "attach"
-    assert widget._site_table.columnWidth(3) == 58
+    assert widget._site_table.item(0, 1).text() == "UEP site"
+    assert widget._site_table.item(0, 2).text() == "Generated"
+    assert widget._site_table.item(1, 1).text() == "Near element"
+    assert widget._site_table.item(1, 2).text() == "Staged"
 
 
 def test_widget_generation_progress_and_random_distance_update(qapp) -> None:
     widget = MuonGenerationWidget()
+    assert not widget._generation_progress.isVisibleTo(widget)
 
     widget.set_generation_busy(True, "Generating random sites…")
+    assert widget._generation_progress.isVisibleTo(widget)
     assert widget._generation_progress.minimum() == 0
     assert widget._generation_progress.maximum() == 0
     assert widget._generation_progress.format() == "Generating random sites…"
@@ -271,17 +275,21 @@ def test_widget_generation_progress_and_random_distance_update(qapp) -> None:
     assert widget._random_min_muon_muon.value() == 1.234
 
     widget.set_generation_busy(False, "Ready")
+    assert not widget._generation_progress.isVisibleTo(widget)
     assert widget._generation_progress.maximum() == 1
     assert widget._generation_progress.format() == "Ready"
     assert widget._generate_btn.isEnabled()
     assert not widget._cancel_generation_btn.isVisibleTo(widget)
 
     widget.set_generation_busy(True, "Preparing random generation…")
+    assert widget._generation_progress.isVisibleTo(widget)
     widget.set_generation_progress(2, 5)
     assert widget._generation_progress.minimum() == 0
     assert widget._generation_progress.maximum() == 5
     assert widget._generation_progress.value() == 2
     assert widget._generation_progress.format() == "Generated %v/%m sites"
+    widget.set_generation_controls_enabled(True)
+    assert not widget._generation_progress.isVisibleTo(widget)
 
 
 def test_widget_random_choice_rows_attach_radios_to_fields_and_show_active_mode(qapp) -> None:
@@ -658,13 +666,13 @@ def test_widget_uep_cluster_rows_emit_selected_payload_and_preview(qapp) -> None
     widget._emit_generate()
 
     assert widget._uep_cluster_table.rowCount() == 1
-    assert widget._uep_cluster_table.columnCount() == 8
+    assert widget._uep_cluster_table.columnCount() == 7
     assert [
         widget._uep_cluster_table.horizontalHeaderItem(column).text()
         for column in range(widget._uep_cluster_table.columnCount())
-    ] == ["Source", "Site", "Size", "Class", "E (eV)", "fX", "fY", "fZ"]
-    assert widget._uep_cluster_table.item(0, 4).text() == "-0.7"
-    assert widget._uep_cluster_table.item(0, 7).text() == "0.3000"
+    ] == ["Source", "Site", "Size", "E (eV)", "fX", "fY", "fZ"]
+    assert widget._uep_cluster_table.item(0, 3).text() == "-0.7"
+    assert widget._uep_cluster_table.item(0, 6).text() == "0.3000"
     assert emitted[0][0] == "uep_clusters"
     assert emitted[0][1]["selections"][0]["source_key"] == "job:cluster:1:cluster:0"
     assert widget._viewer._point_overlay_specs
@@ -1089,3 +1097,215 @@ def test_the_page_names_no_host_and_marks_only_other_hosts_sites_stale(qapp) -> 
     labels = [table.item(row, 0).text() for row in range(table.rowCount())]
     assert "Own site" in labels
     assert "Previous site (stale)" in labels
+
+
+def test_widget_defaults_match_service_constants_and_advanced_disclosure(qapp) -> None:
+    from mufinder.services.site_generation_service import (
+        DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG,
+        DEFAULT_MUONS_PER_ATOM,
+        DEFAULT_RANDOM_MAX_ATTEMPTS,
+    )
+
+    widget = MuonGenerationWidget()
+    widget.show()
+    qapp.processEvents()
+
+    assert widget._near_muons_per_atom.value() == DEFAULT_MUONS_PER_ATOM == 1
+    assert widget._near_min_muon_atom.value() == DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG == 1.0
+    assert widget._random_min_muon_atom.value() == DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG == 1.0
+    assert widget._random_max_attempts.value() == DEFAULT_RANDOM_MAX_ATTEMPTS == 20_000
+
+    assert widget._random_advanced_toggle.objectName() == "sectionToggleButton"
+    assert widget._random_advanced_toggle.text() == "Advanced"
+    assert widget._random_advanced_toggle.accessibleName() == "Advanced random generation settings"
+    assert not widget._random_advanced_toggle.isChecked()
+    assert not widget._random_max_attempts.isVisibleTo(widget)
+    collapsed_height = widget._param_stack.height()
+
+    widget._random_advanced_toggle.click()
+    qapp.processEvents()
+    assert widget._random_advanced_toggle.isChecked()
+    assert widget._random_max_attempts.isVisibleTo(widget)
+    assert widget._param_stack.height() >= collapsed_height
+
+    # Restoring a non-default max_attempts auto-expands Advanced; default collapses it.
+    widget.set_form_state({"method": "random", "random": {"max_attempts": 5000}})
+    qapp.processEvents()
+    assert widget._random_advanced_toggle.isChecked()
+    assert widget._random_max_attempts.isVisibleTo(widget)
+
+    widget.set_form_state({"method": "random", "random": {"max_attempts": 20_000}})
+    qapp.processEvents()
+    assert not widget._random_advanced_toggle.isChecked()
+    assert not widget._random_max_attempts.isVisibleTo(widget)
+    widget.close()
+
+
+def test_widget_tables_expand_with_distribute_spare_column_width_and_format_labels(qapp) -> None:
+    widget = MuonGenerationWidget()
+    widget.resize(1160, 776)
+    widget.show()
+    widget.set_sites(
+        [
+            {
+                "id": "s1",
+                "label": "Random Site 1",
+                "method": "random",
+                "status": "generated",
+                "fractional": [0.1234, 0.5678, 0.9012],
+            },
+            {
+                "id": "s2",
+                "label": "Attached-F Site 1",
+                "method": "near_element",
+                "status": "staged",
+                "fractional": [0.2345, 0.3456, 0.4567],
+            },
+            {
+                "id": "s3",
+                "label": "Manual Site 1",
+                "method": "manual",
+                "status": "candidate",
+                "fractional": [0.5, 0.5, 0.5],
+            },
+            {
+                "id": "s4",
+                "label": "UEP site 1",
+                "method": "uep_cluster",
+                "status": "generated",
+                "fractional": [0.25, 0.25, 0.25],
+            },
+        ]
+    )
+    widget.set_uep_cluster_sources(
+        [
+            {
+                "source_key": "job:cluster:1",
+                "source_job_label": "uep_row_1",
+                "cluster_index": 1,
+                "cluster_size": 3,
+                "classical_energy_ev": -0.75,
+                "fractional_position": [0.1234, 0.5678, 0.9012],
+            }
+        ]
+    )
+    qapp.processEvents()
+
+    assert [widget._site_table.item(r, 1).text() for r in range(4)] == [
+        "Random",
+        "Near element",
+        "Manual",
+        "UEP site",
+    ]
+    assert [widget._site_table.item(r, 2).text() for r in range(4)] == [
+        "Generated",
+        "Staged",
+        "Generated",
+        "Generated",
+    ]
+    site_total = sum(widget._site_table.columnWidth(c) for c in range(6))
+    assert site_total >= widget._site_table.viewport().width() - 2
+    for col in range(3, 6):
+        assert widget._site_table.columnWidth(col) >= widget._site_table.sizeHintForColumn(col)
+
+    widget._set_current_method("uep_clusters")
+    qapp.processEvents()
+    uep_total = sum(widget._uep_cluster_table.columnWidth(c) for c in range(7))
+    assert uep_total >= widget._uep_cluster_table.viewport().width() - 2
+    for col in range(4, 7):
+        assert widget._uep_cluster_table.columnWidth(
+            col
+        ) >= widget._uep_cluster_table.sizeHintForColumn(col)
+    widget.close()
+
+
+def test_widget_delete_shortcuts_are_bound_on_site_table(qapp) -> None:
+    widget = MuonGenerationWidget()
+    assert widget._delete_shortcut.parent() is widget._site_table
+    assert widget._backspace_shortcut.parent() is widget._site_table
+    widget.close()
+
+
+def test_cluster_positions_guard_blocks_p1_host_before_opening_dialog(qapp, monkeypatch) -> None:
+    widget = MuonGenerationWidget()
+    p1_host = Structure(
+        label="P1 host",
+        lattice_vectors=[[6.0, 0.0, 0.0], [0.5, 6.2, 0.0], [0.2, 0.3, 6.5]],
+        species=["Fe", "O", "F"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.21, 0.37, 0.53], [0.68, 0.14, 0.82]],
+    )
+    widget.set_host_structure(p1_host)
+    widget.set_sites(
+        [
+            {
+                "id": "site-a",
+                "label": "Site A",
+                "method": "random",
+                "status": "generated",
+                "fractional": [0.1, 0.2, 0.3],
+            }
+        ]
+    )
+    widget._site_table.selectRow(0)
+    qapp.processEvents()
+
+    infos: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        widget_module.QMessageBox,
+        "information",
+        lambda _parent, title, text: infos.append((title, text)),
+    )
+    opened: list[bool] = []
+    monkeypatch.setattr(
+        widget_module,
+        "_ClusterPositionsDialog",
+        lambda *_a, **_k: opened.append(True),
+    )
+
+    widget._open_cluster_positions_dialog()
+
+    assert opened == []
+    assert len(infos) == 1
+    assert infos[0][0] == "Host has P1 symmetry"
+    assert "P1" in infos[0][1]
+    widget.close()
+
+
+def test_cluster_positions_dialog_warns_live_for_special_position_anchors(qapp) -> None:
+    from tests.support.symmetry_hosts import cof2_host
+
+    host = cof2_host()
+    dialog = _ClusterPositionsDialog(
+        [
+            {"label": "Random Site 1", "fractional": [0.12, 0.23, 0.34]},
+            {"label": "Random Site 2", "fractional": [0.41, 0.08, 0.17]},
+        ],
+        host_structure=host,
+    )
+    dialog.show()
+    qapp.processEvents()
+
+    # Default anchor (0, 0, 0) is a special position in CoF2 (P4_2/mnm) -> live tie warning.
+    assert dialog._tie_warning.isVisibleTo(dialog)
+    assert "tied symmetry-equivalent copies" in dialog._tie_warning.text()
+
+    # Moving to a general-position anchor breaks the ties and hides the warning live.
+    dialog._anchor_x.setValue(0.11)
+    dialog._anchor_y.setValue(0.24)
+    dialog._anchor_z.setValue(0.33)
+    qapp.processEvents()
+    assert not dialog._tie_warning.isVisibleTo(dialog)
+
+    # Choosing a general-position site from the Anchor dropdown keeps the warning hidden.
+    dialog._anchor_source.setCurrentIndex(1)
+    qapp.processEvents()
+    assert not dialog._tie_warning.isVisibleTo(dialog)
+
+    # Returning to a symmetric anchor (0.5, 0.5, 0.5) shows the warning again.
+    dialog._anchor_source.setCurrentIndex(0)
+    dialog._anchor_x.setValue(0.5)
+    dialog._anchor_y.setValue(0.5)
+    dialog._anchor_z.setValue(0.5)
+    qapp.processEvents()
+    assert dialog._tie_warning.isVisibleTo(dialog)
+    dialog.close()
