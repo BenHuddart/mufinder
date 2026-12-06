@@ -16,6 +16,7 @@ from mufinder.science.lattice import (
     lattice_rows,
     minimum_image_distance_matrix,
     nearest_image_cartesian_delta,
+    nearest_image_distance,
     nearest_image_distance_matrix,
     vector_length,
     wrap_fractional,
@@ -49,6 +50,19 @@ _SPACING_SEARCH_MIN_UPPER_ANG = 10.0
 _SPACING_SEARCH_BISECTIONS = 36
 _SPACING_SEARCH_MIN_RESULT_ANG = 0.1
 
+#: Default number of attached muon starts placed per symmetry-distinct host atom.
+DEFAULT_MUONS_PER_ATOM = 1
+#: Default minimum periodic muon-atom distance (Angstrom) shared by UI, service and science.
+DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG = 1.0
+#: Default trial-position budget for random site generation.
+DEFAULT_RANDOM_MAX_ATTEMPTS = 20_000
+#: Distance (Angstrom) below which a manual start prompts for confirmation.
+MANUAL_CLOSE_ATOM_WARNING_ANG = DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG
+#: Floating-point tolerance (Angstrom) so an exact threshold placement is not treated as close.
+MANUAL_CLOSE_ATOM_TOLERANCE_ANG = 1e-9
+#: Distance tolerance (Angstrom) within which two symmetry-orbit copies tie for closest to an anchor.
+CLUSTER_ANCHOR_TIE_TOLERANCE_ANG = 1e-4
+
 #: Neighbours within this distance (Angstrom) of an atom set the directions an attached start avoids.
 ATTACHED_NEIGHBOUR_CUTOFF_ANG = 2.6
 #: Two trial directions for an attached start whose cosine exceeds this are one direction.
@@ -69,6 +83,33 @@ class GeneratedPoint:
 
     fractional: list[float]
     cartesian: list[float]
+
+
+@dataclass(frozen=True, slots=True)
+class ClosestHostAtom:
+    """Nearest host atom to a candidate position under periodic boundary conditions."""
+
+    index: int
+    species: str
+    label: str
+    distance_ang: float
+
+
+@dataclass(frozen=True, slots=True)
+class TiedClusterOrbit:
+    """One start whose symmetry orbit has equally close images to a cluster anchor."""
+
+    index: int
+    tied_count: int
+    min_distance_ang: float
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedClusterOrbits:
+    """Precomputed deduplicated symmetry orbits for repeated anchor tie checks."""
+
+    lattice: tuple[tuple[float, float, float], ...]
+    orbits: tuple[tuple[tuple[float, float, float], ...], ...]
 
 
 def _validate_lattice(lattice_vectors: Sequence[Sequence[float]]) -> list[list[float]]:
@@ -177,6 +218,155 @@ def closest_symmetry_equivalent_position(
     )
     distances = nearest_image_distance_matrix([anchor], equivalents, lattice)[0]
     return equivalents[int(np.argmin(distances))]
+
+
+def closest_host_atom(
+    position: Sequence[float],
+    *,
+    coord_system: str = "fractional",
+    lattice_vectors: Sequence[Sequence[float]] | None,
+    host_species: Sequence[str],
+    host_positions_frac: Sequence[Sequence[float]],
+) -> ClosestHostAtom | None:
+    """Return the host atom closest to ``position`` (nearest periodic image), or ``None``.
+
+    ``position`` is interpreted in ``coord_system`` (``"fractional"`` or
+    ``"cartesian"``). Distances use :func:`mufinder.science.lattice.nearest_image_distance`
+    so skewed cells give the true shortest periodic distance.
+    """
+
+    if not host_positions_frac:
+        return None
+    if len(position) != 3:
+        raise SiteGenerationError("Position must have three coordinates.")
+    lattice = _validate_lattice(lattice_vectors) if lattice_vectors else _identity_lattice()
+    if str(coord_system).strip().lower() == "cartesian":
+        position_frac = wrap_fractional(lattice_cart_to_frac(position, lattice))
+    else:
+        position_frac = wrap_fractional(position)
+
+    best_index: int | None = None
+    best_distance = math.inf
+    for index, host_pos in enumerate(host_positions_frac):
+        distance = nearest_image_distance(position_frac, host_pos, lattice)
+        if distance < best_distance:
+            best_distance = distance
+            best_index = index
+
+    if best_index is None:
+        return None
+    counts: dict[str, int] = {}
+    species = ""
+    label = f"atom {best_index + 1}"
+    for index, raw_symbol in enumerate(host_species):
+        symbol = str(raw_symbol).strip()
+        counts[symbol] = counts.get(symbol, 0) + 1
+        if index == best_index:
+            species = symbol
+            label = f"{symbol}{counts[symbol]}" if symbol else f"atom {index + 1}"
+            break
+    return ClosestHostAtom(
+        index=best_index,
+        species=species,
+        label=label,
+        distance_ang=float(best_distance),
+    )
+
+
+def prepare_cluster_orbits(
+    positions_frac: Sequence[Sequence[float]],
+    *,
+    lattice_vectors: Sequence[Sequence[float]],
+    host_species: Sequence[str],
+    host_positions_frac: Sequence[Sequence[float]],
+    symprec: float = SYMMETRY_TOLERANCE_ANG,
+) -> PreparedClusterOrbits:
+    """Precompute symmetry orbits for ``positions_frac`` on one host structure.
+
+    Callers that evaluate many candidate anchors (such as interactive anchor
+    editing in the UI) can call this once and reuse the result with
+    :func:`tied_cluster_orbits_for_anchor`.
+    """
+
+    lattice = _validate_lattice(lattice_vectors)
+    lattice_tuple = tuple((float(row[0]), float(row[1]), float(row[2])) for row in lattice)
+    if not positions_frac:
+        return PreparedClusterOrbits(lattice=lattice_tuple, orbits=())
+    operations = _symmetry_operations(
+        lattice_vectors=lattice,
+        host_species=host_species,
+        host_positions_frac=host_positions_frac,
+        symprec=symprec,
+    )
+    if operations is None or len(operations[1]) <= 1:
+        return PreparedClusterOrbits(lattice=lattice_tuple, orbits=())
+    orbits: list[tuple[tuple[float, float, float], ...]] = []
+    for position_frac in positions_frac:
+        equivalents = symmetry_orbit(
+            position_frac,
+            operations,
+            lattice_vectors=lattice,
+            tolerance=_ORBIT_TOLERANCE_ANG,
+        )
+        orbits.append(tuple((float(p[0]), float(p[1]), float(p[2])) for p in equivalents))
+    return PreparedClusterOrbits(lattice=lattice_tuple, orbits=tuple(orbits))
+
+
+def tied_cluster_orbits_for_anchor(
+    prepared: PreparedClusterOrbits,
+    *,
+    anchor_frac: Sequence[float],
+    atol: float = CLUSTER_ANCHOR_TIE_TOLERANCE_ANG,
+) -> list[TiedClusterOrbit]:
+    """Return starts in ``prepared`` with tied nearest-image orbit distances to ``anchor_frac``."""
+
+    if not prepared.orbits:
+        return []
+    anchor = wrap_fractional(anchor_frac)
+    tolerance = max(0.0, float(atol))
+    tied: list[TiedClusterOrbit] = []
+    for index, orbit in enumerate(prepared.orbits):
+        if len(orbit) <= 1:
+            continue
+        distances = nearest_image_distance_matrix([anchor], orbit, prepared.lattice)[0]
+        min_distance = float(np.min(distances))
+        tied_count = int(np.count_nonzero(distances <= min_distance + tolerance))
+        if tied_count >= 2:
+            tied.append(
+                TiedClusterOrbit(
+                    index=index,
+                    tied_count=tied_count,
+                    min_distance_ang=min_distance,
+                )
+            )
+    return tied
+
+
+def tied_cluster_orbit_positions(
+    positions_frac: Sequence[Sequence[float]],
+    *,
+    anchor_frac: Sequence[float],
+    lattice_vectors: Sequence[Sequence[float]],
+    host_species: Sequence[str],
+    host_positions_frac: Sequence[Sequence[float]],
+    symprec: float = SYMMETRY_TOLERANCE_ANG,
+    atol: float = CLUSTER_ANCHOR_TIE_TOLERANCE_ANG,
+) -> list[TiedClusterOrbit]:
+    """Return starts with tied nearest-image orbit distances to ``anchor_frac``.
+
+    Two or more distinct symmetry copies of a start can lie at the same
+    nearest-image distance (within ``atol`` Angstrom) from an anchor, making
+    the closest-image choice sensitive to tie-breaking order.
+    """
+
+    prepared = prepare_cluster_orbits(
+        positions_frac,
+        lattice_vectors=lattice_vectors,
+        host_species=host_species,
+        host_positions_frac=host_positions_frac,
+        symprec=symprec,
+    )
+    return tied_cluster_orbits_for_anchor(prepared, anchor_frac=anchor_frac, atol=atol)
 
 
 #: Decimal places of a position reported in the asymmetric unit: enough that
@@ -408,7 +598,7 @@ def generate_random_sites(
     count: int | None = None,
     min_muon_muon: float,
     min_muon_atom: float,
-    max_attempts: int = 20000,
+    max_attempts: int = DEFAULT_RANDOM_MAX_ATTEMPTS,
     seed: int | None = None,
     allow_partial: bool = False,
     include_symmetry_equivalents: bool = False,
@@ -510,7 +700,7 @@ def generate_random_sites_by_distance(
     host_positions_frac: Sequence[Sequence[float]],
     min_muon_muon: float,
     min_muon_atom: float,
-    max_attempts: int = 20000,
+    max_attempts: int = DEFAULT_RANDOM_MAX_ATTEMPTS,
     seed: int | None = None,
     include_symmetry_equivalents: bool = False,
     host_species: Sequence[str] | None = None,
@@ -669,9 +859,9 @@ def generate_attached_element_sites(
     host_species: Sequence[str],
     host_positions_frac: Sequence[Sequence[float]],
     target_element: str,
-    muons_per_atom: int = 1,
+    muons_per_atom: int = DEFAULT_MUONS_PER_ATOM,
     bond_distance: float = 1.0,
-    min_muon_atom: float = 0.8,
+    min_muon_atom: float = DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG,
     neighbor_cutoff: float = ATTACHED_NEIGHBOUR_CUTOFF_ANG,
     symprec: float = SYMMETRY_TOLERANCE_ANG,
     progress_callback: ProgressCallback | None = None,

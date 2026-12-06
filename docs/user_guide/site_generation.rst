@@ -68,11 +68,14 @@ The Generation page
 The page has the ``Generation Setup`` group on the left, with the ``Method``
 drop-down and the fields for the chosen method, the buttons ``Generate sites``,
 ``Cluster positions…``, ``Remove selected`` and ``Create jobs from
-selected``, a progress bar, and the generated-site table. The ``Preview Muon
-Sites`` viewer on the right (see :doc:`/user_guide/structure_viewer`) shows the
-host structure with the selected positions overlaid. The table has the columns ``Site``, ``Method``, ``State``
-and the fractional coordinates ``fX``, ``fY`` and ``fZ``. The active host the page
-generates in is named on the navigator's ``Host Structure`` row.
+selected``, a progress bar that appears while background generation is running,
+and the generated-site table. The ``Preview Muon Sites`` viewer on the right
+(see :doc:`/user_guide/structure_viewer`) shows the host structure with the
+selected positions overlaid. The table has the columns ``Site``, ``Method``
+(``Random``, ``Near element``, ``Manual`` or ``UEP site``), ``State``
+(``Generated`` or ``Staged``) and the fractional coordinates ``fX``, ``fY`` and
+``fZ``. The active host the page generates in is named on the navigator's
+``Host Structure`` row.
 
 The rows are grouped by the ``Generate sites`` run that made them, oldest run
 first. Each run has a header row that states its parameters in one line, for
@@ -87,29 +90,31 @@ what each site kept.
 Within a run the rows are ordered with natural numeric sorting, so ``Random Site 2`` appears
 before ``Random Site 10``. Selected rows can be clustered around an anchor with
 ``Cluster positions…``, staged with ``Create jobs from selected``, or removed
-with ``Remove selected`` or the ``Delete`` key (``Backspace`` on macOS) before
-relaxation jobs are configured; only rows still marked ``generated`` are
-deleted. Press ``Escape`` to clear the selection.
+with ``Remove selected`` or the ``Delete`` key (``Backspace`` on macOS) while
+the table has focus. Removing generated rows asks for confirmation before
+deleting them and notes if any selected ``Staged`` rows will be kept; if only
+``Staged`` rows are selected, MuFinder explains that they are in use on
+``Muon Relaxations`` and must have their relaxation rows removed first to
+unstage them. Press ``Escape`` to clear the selection.
 
 Random and element-attached generation run in the background. The progress bar
-shows accepted-site progress while trial positions are being packed. In
-number-of-positions mode its maximum is the requested number of sites. In
-separation mode the maximum is a prediction of the likely number of accepted
-sites that only scales the bar, so the label shows a running count such as
-``Generated 6 sites`` rather than a target like ``Generated 6/13 sites``.
-Generated rows are added to the project only after generation completes
-successfully. If fewer sites are generated than requested, the Journal records
-an ``Attention`` entry suggesting more attempts, smaller distance limits, or a
-larger cell.
+appears while trial positions are being packed and hides again once generation
+finishes, is cancelled, or fails. In number-of-positions mode its maximum is the
+requested number of sites. In separation mode the maximum is a prediction of the
+likely number of accepted sites that only scales the bar, so the label shows a
+running count such as ``Generated 6 sites`` rather than a target like
+``Generated 6/13 sites``. Generated rows are added to the project only after
+generation completes successfully. If fewer sites are generated than requested,
+the Journal records an ``Attention`` entry suggesting more attempts, smaller
+distance limits, or a larger cell.
 
 While a run is in progress, ``Cancel generation`` appears beside ``Generate
-sites``. After you confirm, the run stops and adds no sites; the progress bar
-reads ``Generation cancelled``. Closing the window cancels a running
-generation the same way. While a run is in progress, ``Remove selected`` and
-``Cluster positions…`` are disabled. Choosing another active host, loading a
-new one, or pressing ``Delete`` or ``Backspace`` to remove sites is refused: a
-``Generation in progress`` message asks you to wait for the run to finish, or
-cancel it, first.
+sites``. After you confirm, the run stops and adds no sites. Closing the window
+cancels a running generation the same way. While a run is in progress, ``Remove
+selected`` and ``Cluster positions…`` are disabled. Choosing another active
+host, loading a new one, or pressing ``Delete`` or ``Backspace`` to remove sites
+is refused: a ``Generation in progress`` message asks you to wait for the run to
+finish, or cancel it, first.
 If the host changes anyway before the run finishes (a pristine relaxation that
 completes refreshes its relaxed structure, for example), the run's sites are
 not added and a message asks you to generate them again for the new host.
@@ -117,9 +122,8 @@ not added and a message asks you to generate them again for the new host.
 Generation stops with an explicit error, shown in the generation tab, when the
 distance constraints cannot be satisfied or the requested element is not in the
 host structure. Any other error during a run stops it the same way: a
-``Generation failed`` message gives the reason, the progress bar reads
-``Generation failed``, no sites are added and nothing is recorded in the
-Journal. The next run starts normally.
+``Generation failed`` message gives the reason, no sites are added and nothing
+is recorded in the Journal. The next run starts normally.
 
 Generation methods
 ------------------
@@ -132,9 +136,11 @@ active host cell and accepts a trial position only when the proposed muon and,
 by default, all of its symmetry-equivalent positions satisfy the configured
 distance constraints. The algorithm is described under `Method`_.
 
-The random setup sets ``Min muon-atom distance (Å)`` (default 1.0 Å) and
-``Max attempts`` (default 20000), and offers two mutually exclusive modes
-selected by radio buttons attached directly to the corresponding input fields.
+The random setup sets ``Min muon-atom distance (Å)`` (default 1.0 Å), puts
+``Max attempts`` (default 20000) under a collapsible ``Advanced`` disclosure
+(collapsed by default, and expanded automatically when a saved project uses a
+non-default limit), and offers two mutually exclusive modes selected by radio
+buttons attached directly to the corresponding input fields.
 The active row uses the MuFinder theme accent and enables only the field that
 currently controls the calculation, so it is clear whether MuFinder is using
 the entered separation or calculating one from the requested number of initial
@@ -148,7 +154,8 @@ the minimum allowed distance between candidate starting positions directly.
 
 1. Select the ``Muon-muon separation (Å)`` radio button and enter the
    separation.
-2. Set ``Min muon-atom distance (Å)`` and ``Max attempts``.
+2. Set ``Min muon-atom distance (Å)`` (and expand ``Advanced`` if you need to
+   change ``Max attempts``).
 3. Click ``Generate sites``.
 
 MuFinder keeps trying random positions until the attempt limit is reached,
@@ -179,7 +186,8 @@ budget or to generate a comparable number of positions across several hosts.
 
 1. Select the ``Number of initial positions`` radio button and enter the
    count.
-2. Set ``Min muon-atom distance (Å)`` and ``Max attempts``.
+2. Set ``Min muon-atom distance (Å)`` (and expand ``Advanced`` if you need to
+   change ``Max attempts``).
 3. Click ``Generate sites``.
 
 MuFinder estimates the muon-muon separation expected to produce that many
@@ -218,7 +226,7 @@ associated with a particular species.
 1. Choose ``Attach muon to element`` as the ``Method``.
 2. Pick the species in the ``Element`` drop-down, which lists the element
    symbols present in the active host structure.
-3. Set ``Muons per atom`` (default 2), ``Muon-element distance (Å)`` (default
+3. Set ``Muons per atom`` (default 1), ``Muon-element distance (Å)`` (default
    1.0 Å) and ``Min muon-atom distance (Å)`` (default 1.0 Å).
 4. Click ``Generate sites``.
 
@@ -247,7 +255,10 @@ Manual positions
    Cartesian entry switches the fields to ``X (Å)``, ``Y (Å)`` and ``Z (Å)``.
    The viewer previews the current position over the host structure before it
    is committed.
-4. Click ``Generate sites``. Each click adds one ``Manual Site`` row.
+4. Click ``Generate sites``. Each click adds one ``Manual Site`` row. If the
+   entered position lies closer than 1.0 Å to any host atom (nearest periodic
+   image), MuFinder names the closest atom and distance and asks you to confirm
+   with ``Add site anyway`` or cancel.
 
 MuFinder keeps the position as fractional coordinates in the active host cell,
 with Cartesian coordinates stored for display and downstream setup.
@@ -265,9 +276,8 @@ running a UEP batch search, whose minima are grouped when it ends (see
 3. Click ``Generate sites``.
 
 The table lists one row per group of the saved search, with the columns
-``Source`` (the source job), ``Site``, ``Size``, ``Class`` (the
-stationary-point classification), ``E (eV)`` (the classical energy) and ``fX``,
-``fY``, ``fZ``.
+``Source`` (the source job), ``Site``, ``Size``, ``E (eV)`` (the classical
+energy) and ``fX``, ``fY``, ``fZ``.
 
 Each row uses the position of the group's representative in the asymmetric unit,
 not an averaged position or geometric centroid. The representative is the
@@ -327,9 +337,13 @@ disentangling equivalent-image choices in the output structures.
 
 ``Cluster positions…`` is only a coordinate-representation cleanup. It does
 not cluster relaxed endpoints, merge generated rows, decide which final sites
-are physically distinct, or replace post-relaxation analysis. If symmetry
-detection is unavailable for the host structure, MuFinder falls back to the
-input position as the only representative, so the row may remain unchanged.
+are physically distinct, or replace post-relaxation analysis. If the active host
+has P1 symmetry (no non-trivial symmetry operations, or symmetry could not be
+detected), MuFinder informs you instead of opening the dialog. Inside the
+dialog, if two or more symmetry-equivalent copies of a movable selected start
+lie at equal distance (within ``10⁻⁴ Å``) from the chosen anchor, an inline
+warning alerts you as you edit the anchor so you can move it slightly to avoid
+an arbitrary tie-break.
 
 Creating relaxation jobs
 ------------------------

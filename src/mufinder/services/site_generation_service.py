@@ -36,6 +36,9 @@ from mufinder.domain.text import plural
 from mufinder.persistence.codec import to_jsonable, uuid_or_none
 from mufinder.science.site_generation import (
     ATTACHED_NEIGHBOUR_CUTOFF_ANG,
+    DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG,
+    DEFAULT_MUONS_PER_ATOM,
+    DEFAULT_RANDOM_MAX_ATTEMPTS,
     SiteGenerationError,
     closest_symmetry_equivalent_position,
     estimate_muon_muon_separation_for_count,
@@ -555,6 +558,31 @@ def _record_cluster_move(
     return list(by_run)
 
 
+def partition_removable_candidate_sites(
+    document: ProjectDocument, site_ids: Sequence[UUID]
+) -> tuple[list[MuonSite], list[MuonSite]]:
+    """Split ``site_ids`` into removable generated starts and staged sites.
+
+    Duplicate, missing and non-generated/non-staged ids are skipped.
+    """
+
+    removable: list[MuonSite] = []
+    staged: list[MuonSite] = []
+    seen: set[UUID] = set()
+    for site_id in site_ids:
+        if site_id in seen:
+            continue
+        seen.add(site_id)
+        site = document.sites.get(site_id)
+        if site is None:
+            continue
+        if site.status in LEGACY_GENERATED_SITE_STATUSES:
+            removable.append(site)
+        elif site.status == _STAGED_SITE_STATUS:
+            staged.append(site)
+    return removable, staged
+
+
 def remove_candidate_sites(
     document: ProjectDocument, site_ids: Sequence[UUID]
 ) -> SiteGenerationOutcome:
@@ -709,7 +737,7 @@ def _generate_random_sites(
 
     selection_mode = _random_selection_mode(parameters)
     seed = _parse_optional_int(parameters.get("seed"), field_name="seed")
-    min_muon_atom = float(parameters.get("min_muon_atom", 1.0))
+    min_muon_atom = float(parameters.get("min_muon_atom", DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG))
     include_symmetry_equivalents = bool(parameters.get("include_symmetry_equivalents", True))
     if selection_mode == "separation":
         draw = _random_draw_by_separation(
@@ -758,7 +786,7 @@ def _generate_random_sites(
         "selection_mode": selection_mode,
         "min_muon_muon": draw.min_muon_muon,
         "min_muon_atom": min_muon_atom,
-        "max_attempts": int(parameters.get("max_attempts", 20000)),
+        "max_attempts": int(parameters.get("max_attempts", DEFAULT_RANDOM_MAX_ATTEMPTS)),
         "include_symmetry_equivalents": include_symmetry_equivalents,
     }
     if selection_mode == "count":
@@ -804,7 +832,7 @@ def _random_draw_by_separation(
         host_species=host.species,
         min_muon_muon=min_muon_muon,
         min_muon_atom=min_muon_atom,
-        max_attempts=int(parameters.get("max_attempts", 20000)),
+        max_attempts=int(parameters.get("max_attempts", DEFAULT_RANDOM_MAX_ATTEMPTS)),
         seed=seed,
         include_symmetry_equivalents=include_symmetry_equivalents,
         expected_count=predicted_count,
@@ -833,7 +861,7 @@ def _random_draw_by_count(
         include_symmetry_equivalents=include_symmetry_equivalents,
     )
     min_muon_muon = estimated_min_muon_muon
-    max_attempts = int(parameters.get("max_attempts", 20000))
+    max_attempts = int(parameters.get("max_attempts", DEFAULT_RANDOM_MAX_ATTEMPTS))
     last_error: SiteGenerationError | None = None
     for retry in range(_RANDOM_COUNT_RETRIES):
         try:
@@ -876,7 +904,7 @@ def _generate_attached_element_sites(
     muons_per_atom = _muons_per_atom(parameters)
     target_element = str(parameters.get("element", "")).strip()
     bond_distance = float(parameters.get("bond_distance", 1.0))
-    min_muon_atom = float(parameters.get("min_muon_atom", 0.8))
+    min_muon_atom = float(parameters.get("min_muon_atom", DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG))
     points, attempts_used = generate_attached_element_sites(
         lattice_vectors=host.lattice,
         host_species=host.species,
@@ -1158,7 +1186,9 @@ def _muons_per_atom(parameters: dict[str, Any]) -> int:
         int(
             parameters.get(
                 "muons_per_atom",
-                parameters.get("max_candidates_per_atom", parameters.get("count", 1)),
+                parameters.get(
+                    "max_candidates_per_atom", parameters.get("count", DEFAULT_MUONS_PER_ATOM)
+                ),
             )
         ),
     )

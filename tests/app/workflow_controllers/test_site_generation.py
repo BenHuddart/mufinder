@@ -527,26 +527,49 @@ def test_progress_text_omits_the_total_for_a_separation_run(
     assert harness.view.calls == [("progress", 6, 13, text)]
 
 
-def test_delete_sites_removes_generated_starts_only(harness: _Harness, messages) -> None:
+def test_delete_sites_removes_generated_starts_only(
+    harness: _Harness, messages, monkeypatch: pytest.MonkeyPatch
+) -> None:
     candidate = MuonSite(label="Candidate", status="generated", generation_method="manual")
     relaxed = MuonSite(label="Relaxed", status="relaxed", generation_method="manual")
     harness.document.sites[candidate.id] = candidate
     harness.document.sites[relaxed.id] = relaxed
+    prompts: list[tuple[str, str, str, str, str]] = []
+
+    def confirm(
+        _parent,
+        title: str,
+        text: str,
+        detail: str = "",
+        accept_label: str = "Remove",
+        reject_label: str = "Cancel",
+        **_kwargs,
+    ) -> bool:
+        prompts.append((title, text, detail, accept_label, reject_label))
+        return True
+
+    monkeypatch.setattr(controller_module.workflow_table_utils, "confirm_destructive", confirm)
 
     harness.controller.delete_sites([str(candidate.id), str(relaxed.id), "not-a-uuid"])
 
+    assert prompts == [
+        ("Remove generated sites", "Remove 1 generated muon site?", "", "Remove", "Cancel")
+    ]
     assert candidate.id not in harness.document.sites
     assert relaxed.id in harness.document.sites
-    assert harness.persisted == ["Muon sites were deleted, but autosave failed."]
+    assert harness.persisted == ["Muon sites were removed, but autosave failed."]
     assert harness.calls == ["table", "journal"]
-    assert harness.statuses == ["Deleted 1 generated muon site"]
+    assert harness.statuses == ["Removed 1 generated muon site"]
 
 
 def test_delete_sites_is_refused_while_a_run_computes(
-    harness: _Harness, qapp, messages, held_worker
+    harness: _Harness, qapp, messages, held_worker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     candidate = MuonSite(label="Candidate", status="generated", generation_method="manual")
     harness.document.sites[candidate.id] = candidate
+    monkeypatch.setattr(
+        controller_module.workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True
+    )
     computed, release = held_worker
     harness.controller.generate("random", dict(_RANDOM))
     assert computed.wait(10)
@@ -565,10 +588,13 @@ def test_delete_sites_is_refused_while_a_run_computes(
 
 
 def test_a_failed_run_refuses_nothing_while_its_thread_winds_down(
-    harness: _Harness, qapp, messages, held_worker
+    harness: _Harness, qapp, messages, held_worker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     candidate = MuonSite(label="Candidate", status="generated", generation_method="manual")
     harness.document.sites[candidate.id] = candidate
+    monkeypatch.setattr(
+        controller_module.workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True
+    )
     computed, release = held_worker
     harness.controller.generate("random", dict(_RANDOM))
     assert computed.wait(10)
@@ -619,7 +645,7 @@ def test_delete_sites_that_removes_nothing_does_not_save(harness: _Harness) -> N
 
     assert harness.persisted == []
     assert harness.calls == ["table", "journal"]
-    assert harness.statuses == ["Deleted 0 generated muon sites"]
+    assert harness.statuses == ["Removed 0 generated muon sites"]
 
 
 def test_delete_sites_ignores_a_request_with_no_valid_id(harness: _Harness) -> None:
@@ -693,3 +719,226 @@ def test_store_form_state_is_ignored_while_the_window_closes(harness: _Harness) 
     harness.controller.store_form_state({"method": "random"})
 
     assert "muon_generation_form" not in harness.document.ui_state
+
+
+def test_delete_sites_declining_confirmation_keeps_all_sites(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = MuonSite(label="Candidate", status="generated", generation_method="manual")
+    harness.document.sites[candidate.id] = candidate
+    monkeypatch.setattr(
+        controller_module.workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False
+    )
+
+    harness.controller.delete_sites([str(candidate.id)])
+
+    assert candidate.id in harness.document.sites
+    assert harness.persisted == []
+    assert harness.calls == []
+    assert harness.statuses == []
+
+
+def test_delete_sites_with_only_staged_sites_explains_why_they_cannot_be_removed(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = MuonSite(label="Staged 1", status="staged", generation_method="random")
+    harness.document.sites[staged.id] = staged
+    infos: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        controller_module.QMessageBox,
+        "information",
+        lambda _parent, title, text: infos.append((title, text)),
+    )
+    confirm_calls: list[str] = []
+    monkeypatch.setattr(
+        controller_module.workflow_table_utils,
+        "confirm_destructive",
+        lambda *_a, **_k: confirm_calls.append("called") or True,
+    )
+
+    harness.controller.delete_sites([str(staged.id)])
+
+    assert confirm_calls == []
+    assert staged.id in harness.document.sites
+    assert harness.statuses == []
+    assert len(infos) == 1
+    assert infos[0][0] == "Staged sites in use"
+    assert "Muon Relaxations" in infos[0][1]
+    assert "unstage" in infos[0][1]
+
+
+def test_delete_sites_with_mixed_generated_and_staged_notes_kept_staged_sites(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gen1 = MuonSite(label="Gen 1", status="generated", generation_method="random")
+    gen2 = MuonSite(label="Gen 2", status="candidate", generation_method="manual")
+    staged = MuonSite(label="Staged 1", status="staged", generation_method="random")
+    for site in (gen1, gen2, staged):
+        harness.document.sites[site.id] = site
+
+    captured: list[tuple[str, str, str, str, str]] = []
+
+    def confirm(
+        _parent,
+        title: str,
+        text: str,
+        detail: str = "",
+        accept_label: str = "Remove",
+        reject_label: str = "Cancel",
+        **_kwargs,
+    ) -> bool:
+        captured.append((title, text, detail, accept_label, reject_label))
+        return True
+
+    monkeypatch.setattr(controller_module.workflow_table_utils, "confirm_destructive", confirm)
+
+    harness.controller.delete_sites([str(gen1.id), str(gen2.id), str(staged.id)])
+
+    assert len(captured) == 1
+    title, text, detail, accept_label, reject_label = captured[0]
+    assert title == "Remove generated sites"
+    assert text == "Remove 2 generated muon sites?"
+    assert "1 selected staged site is in use on Muon Relaxations and will be kept" in detail
+    assert accept_label == "Remove"
+    assert reject_label == "Cancel"
+    assert gen1.id not in harness.document.sites
+    assert gen2.id not in harness.document.sites
+    assert staged.id in harness.document.sites
+    assert harness.statuses == ["Removed 2 generated muon sites; kept 1 staged site"]
+
+
+def test_manual_generation_close_to_host_atom_warns_and_can_cancel_or_proceed(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Cubic host has Si1 at [0, 0, 0] in an 8.0 A cell -> [0.05, 0, 0] is 0.40 A from Si1.
+    prompts: list[tuple[str, str, str, str, str]] = []
+    answer = False
+
+    def confirm(
+        _parent,
+        title: str,
+        text: str,
+        detail: str = "",
+        accept_label: str = "Remove",
+        reject_label: str = "Cancel",
+        **_kwargs,
+    ) -> bool:
+        prompts.append((title, text, detail, accept_label, reject_label))
+        return answer
+
+    monkeypatch.setattr(controller_module.workflow_table_utils, "confirm_destructive", confirm)
+
+    harness.controller.generate(
+        "manual", {"coord_system": "fractional", "x": 0.05, "y": 0.0, "z": 0.0}
+    )
+
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Close to host atom"
+    assert "0.40 Å from Si1" in prompts[0][1]
+    assert prompts[0][3] == "Add site anyway"
+    assert prompts[0][4] == "Cancel"
+    assert harness.document.sites == {}
+    assert harness.persisted == []
+
+    # Opting in adds the site and saves.
+    answer = True
+    harness.controller.generate(
+        "manual", {"coord_system": "cartesian", "x": 0.42, "y": 0.0, "z": 0.0}
+    )
+
+    assert len(prompts) == 2
+    assert "0.42 Å from Si1" in prompts[1][1]
+    assert len(harness.document.sites) == 1
+    assert harness.persisted == ["Muon sites were generated, but autosave failed."]
+
+
+def test_manual_generation_exact_one_angstrom_does_not_warn_and_sub_threshold_never_rounds_to_one(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 10 A cubic host with atom at x=0.2; manual start at x=0.3 has float distance 0.9999999999999998.
+    host = Structure(
+        label="TenA",
+        lattice_vectors=cubic_lattice(10.0),
+        species=["Si"],
+        fractional_positions=[[0.2, 0.0, 0.0]],
+    )
+    harness.service.add_structure(harness.document, host)
+    harness.document.project.host_structure_id = host.id
+
+    prompts: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        controller_module.workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, title, text, *_a, **_k: prompts.append((title, text)) or False,
+    )
+
+    harness.controller.generate(
+        "manual", {"coord_system": "fractional", "x": 0.3, "y": 0.0, "z": 0.0}
+    )
+    assert prompts == []
+    assert len(harness.document.sites) == 1
+
+    # Genuinely sub-threshold 0.999 A triggers the warning and never prints "1.00 Å".
+    harness.controller.generate(
+        "manual", {"coord_system": "cartesian", "x": 2.999, "y": 0.0, "z": 0.0}
+    )
+    assert len(prompts) == 1
+    assert "0.999 Å from Si1" in prompts[0][1]
+    assert "1.00 Å" not in prompts[0][1]
+
+
+def test_manual_generation_aborts_if_host_geometry_changes_during_confirmation(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = harness.document.structures[harness.document.project.host_structure_id]
+
+    def confirm_and_mutate_host(*_args, **_kwargs) -> bool:
+        host.fractional_positions = [[0.5, 0.5, 0.5]]
+        return True
+
+    monkeypatch.setattr(
+        controller_module.workflow_table_utils, "confirm_destructive", confirm_and_mutate_host
+    )
+
+    harness.controller.generate(
+        "manual", {"coord_system": "fractional", "x": 0.05, "y": 0.0, "z": 0.0}
+    )
+
+    assert harness.document.sites == {}
+    assert harness.persisted == []
+    assert harness.calls == []
+    assert harness.statuses == ["Active host structure changed; manual site was not added"]
+
+
+def test_cluster_positions_aborts_when_expected_host_snapshot_is_stale(
+    harness: _Harness, messages
+) -> None:
+    from mufinder.app.muon_generation_support import host_geometry_snapshot
+
+    host = harness.document.structures[harness.document.project.host_structure_id]
+    stale_snapshot = host_geometry_snapshot(host)
+    site = MuonSite(
+        label="Candidate",
+        status="generated",
+        generation_method="manual",
+        initial_fractional_position=[0.1, 0.2, 0.3],
+        initial_cartesian_position=[0.8, 1.6, 2.4],
+    )
+    harness.document.sites[site.id] = site
+
+    # Mutate host geometry after the snapshot was taken.
+    host.fractional_positions = [[0.25, 0.25, 0.25]]
+
+    harness.controller.cluster_positions(
+        {
+            "site_ids": [str(site.id)],
+            "anchor_fractional": [0.9, 0.8, 0.7],
+            "expected_host_snapshot": stale_snapshot,
+        }
+    )
+
+    assert site.initial_fractional_position == pytest.approx([0.1, 0.2, 0.3])
+    assert harness.persisted == []
+    assert harness.calls == []
+    assert messages == [("information", "Host structure changed")]
+    assert harness.statuses == ["Active host structure changed; positions were not clustered"]

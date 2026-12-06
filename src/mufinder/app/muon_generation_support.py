@@ -29,10 +29,24 @@ from mufinder.science.site_generation import SiteGenerationError
 from mufinder.services.site_generation_service import SiteGenerationCancelled
 
 if TYPE_CHECKING:
+    from mufinder.domain.models import Structure
     from mufinder.services.project_service import ProjectService
     from mufinder.services.site_generation_service import CandidateSiteRequest
 
 _LOG = logging.getLogger(__name__)
+
+
+def host_geometry_snapshot(structure: Structure | None) -> tuple | None:
+    """Return an immutable value snapshot of ``structure``'s identity and geometry."""
+
+    if structure is None:
+        return None
+    return (
+        structure.id,
+        tuple(tuple(float(v) for v in row) for row in (structure.lattice_vectors or ())),
+        tuple(str(symbol) for symbol in structure.species),
+        tuple(tuple(float(v) for v in pos) for pos in structure.fractional_positions),
+    )
 
 
 class MuonChargeStateDialog(QDialog):

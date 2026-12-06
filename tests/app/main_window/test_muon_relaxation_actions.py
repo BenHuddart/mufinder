@@ -541,7 +541,7 @@ def _stage_one_site_from_generation(window, tmp_path: Path, monkeypatch, charge_
         return generation_table.item(row, 2).text()
 
     window._muon_relaxation_controller.stage_sites(str(site.id))
-    assert generation_status() == "staged"
+    assert generation_status() == "Staged"
     return site, generation_status
 
 
@@ -567,7 +567,7 @@ def test_generation_page_shows_a_site_generated_once_its_only_row_is_removed(
     _click_remove_on_only_row(window, charge_state)
 
     assert [prompt["text"] for prompt in confirmed_destructive_actions] == ["Remove 1 row?"]
-    assert generation_status() == "generated"
+    assert generation_status() == "Generated"
     reloaded = ProjectService().load_project(window._document.project_root)
     assert reloaded.sites[site.id].status == "generated"
     window.close()
@@ -582,11 +582,11 @@ def test_generation_page_keeps_a_site_staged_until_its_last_tab_row_is_removed(
     )
 
     _click_remove_on_only_row(window, "positive_muon")
-    assert generation_status() == "staged"
+    assert generation_status() == "Staged"
 
     _click_remove_on_only_row(window, "muonium")
     assert site.status == "generated"
-    assert generation_status() == "generated"
+    assert generation_status() == "Generated"
     window.close()
 
 

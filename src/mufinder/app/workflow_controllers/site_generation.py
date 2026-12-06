@@ -32,12 +32,20 @@ from PySide6.QtWidgets import QMessageBox, QProgressDialog, QWidget
 from mufinder.domain.models import MuonSite
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import uuid_list
-from mufinder.science.site_generation import SiteGenerationError
-from mufinder.services.project_document import ProjectDocument
-from mufinder.services.site_generation_service import WORKER_GENERATION_METHODS
+from mufinder.science.site_generation import (
+    MANUAL_CLOSE_ATOM_TOLERANCE_ANG,
+    MANUAL_CLOSE_ATOM_WARNING_ANG,
+    SiteGenerationError,
+    closest_host_atom,
+)
+from mufinder.services.project_document import ProjectDocument, active_host_structure
+from mufinder.services.site_generation_service import (
+    WORKER_GENERATION_METHODS,
+    partition_removable_candidate_sites,
+)
 
 from mufinder.app import workflow_table_utils
-from mufinder.app.muon_generation_support import MuonGenerationThread
+from mufinder.app.muon_generation_support import MuonGenerationThread, host_geometry_snapshot
 from mufinder.app.muon_generation_widget import MuonGenerationWidget
 from mufinder.app.workflow_controllers.base import WorkflowControllerContext
 
@@ -153,6 +161,9 @@ class SiteGenerationController:
             self._start_thread(method, parameters)
             return
 
+        if method == "manual" and not self._confirm_manual_position(document, parameters, parent):
+            return
+
         try:
             created = self._context.project_service.generate_candidate_sites(
                 document,
@@ -169,6 +180,78 @@ class SiteGenerationController:
         self._deps.refresh_generation_table()
         self._deps.refresh_journal_view()
         self._finish_status(method, parameters, created)
+
+    @staticmethod
+    def _host_geometry_snapshot(document: ProjectDocument | None) -> tuple | None:
+        """Capture active host identity and geometry for re-checking after a modal prompt."""
+
+        if document is None:
+            return None
+        return host_geometry_snapshot(active_host_structure(document))
+
+    @staticmethod
+    def _format_close_distance_ang(distance_ang: float, threshold_ang: float) -> str:
+        """Format a sub-threshold distance in Å so rounding never displays >= threshold."""
+
+        for decimals in (2, 3, 4, 6):
+            formatted = f"{distance_ang:.{decimals}f}"
+            if float(formatted) < threshold_ang:
+                return f"{formatted} Å"
+        return f"< {threshold_ang:.2f} Å"
+
+    def _confirm_manual_position(
+        self, document: ProjectDocument, parameters: dict, parent: QWidget
+    ) -> bool:
+        """Confirm before adding a manual start closer than 1.0 Å to any host atom."""
+
+        host = active_host_structure(document)
+        if host is None or not host.fractional_positions:
+            return True
+        host_snapshot = self._host_geometry_snapshot(document)
+        try:
+            coords = [
+                float(parameters.get("x", 0.0)),
+                float(parameters.get("y", 0.0)),
+                float(parameters.get("z", 0.0)),
+            ]
+            closest = closest_host_atom(
+                coords,
+                coord_system=str(parameters.get("coord_system", "fractional")),
+                lattice_vectors=host.lattice_vectors,
+                host_species=host.species,
+                host_positions_frac=host.fractional_positions,
+            )
+        except (SiteGenerationError, ValueError, TypeError):
+            return True
+        if (
+            closest is None
+            or closest.distance_ang
+            >= MANUAL_CLOSE_ATOM_WARNING_ANG - MANUAL_CLOSE_ATOM_TOLERANCE_ANG
+        ):
+            return True
+        distance_text = self._format_close_distance_ang(
+            closest.distance_ang, MANUAL_CLOSE_ATOM_WARNING_ANG
+        )
+        if not workflow_table_utils.confirm_destructive(
+            parent,
+            "Close to host atom",
+            f"This position is {distance_text} from {closest.label}, closer than "
+            f"the {MANUAL_CLOSE_ATOM_WARNING_ANG:.1f} Å minimum muon-atom distance.",
+            "Starting a relaxation this close to a host atom can cause numerical instability or "
+            "unphysical forces.",
+            accept_label="Add site anyway",
+            reject_label="Cancel",
+        ):
+            return False
+        if (
+            self._deps.shutting_down()
+            or self._thread is not None
+            or self._context.document() is not document
+            or self._host_geometry_snapshot(document) != host_snapshot
+        ):
+            self._context.status_message("Active host structure changed; manual site was not added")
+            return False
+        return True
 
     def _start_thread(self, method: str, parameters: dict) -> None:
         document = self._context.document()
@@ -417,13 +500,12 @@ class SiteGenerationController:
         self._context.status_message(f"Generated {plural(len(created), 'muon site')}{suffix}")
 
     def delete_sites(self, raw_site_ids: object) -> None:
-        """Remove the starts the page names; other sites are left alone."""
+        """Confirm and remove the selected generated starts; explain when staged sites are selected."""
 
+        parent = self._deps.dialog_parent()
         document = self._context.document()
         if document is None:
-            QMessageBox.information(
-                self._deps.dialog_parent(), "No project", "Create or open a project first."
-            )
+            QMessageBox.information(parent, "No project", "Create or open a project first.")
             return
 
         site_ids = uuid_list(raw_site_ids)
@@ -435,14 +517,53 @@ class SiteGenerationController:
         ):
             return
 
+        removable, staged = partition_removable_candidate_sites(document, site_ids)
+        if not removable and staged:
+            if len(staged) == 1:
+                text = (
+                    "The selected site is staged on Muon Relaxations and cannot be removed here. "
+                    "Remove its relaxation row first to unstage it."
+                )
+            else:
+                text = (
+                    f"The {plural(len(staged), 'selected site is', 'selected sites are')} staged "
+                    "on Muon Relaxations and cannot be removed here. Remove their relaxation rows "
+                    "first to unstage them."
+                )
+            QMessageBox.information(parent, "Staged sites in use", text)
+            return
+
+        if removable:
+            detail = ""
+            if staged:
+                row_phrase = "its relaxation row" if len(staged) == 1 else "their relaxation rows"
+                pronoun = "it" if len(staged) == 1 else "them"
+                detail = (
+                    f"{plural(len(staged), 'selected staged site is', 'selected staged sites are')} "
+                    f"in use on Muon Relaxations and will be kept. Remove {row_phrase} first to "
+                    f"unstage {pronoun}."
+                )
+            if not workflow_table_utils.confirm_destructive(
+                parent,
+                "Remove generated sites",
+                f"Remove {plural(len(removable), 'generated muon site')}?",
+                detail,
+                accept_label="Remove",
+                reject_label="Cancel",
+            ):
+                return
+
         removed = self._context.project_service.remove_candidate_sites(document, site_ids)
         if removed:
             self._context.persist_ui_state(
-                failure_message="Muon sites were deleted, but autosave failed."
+                failure_message="Muon sites were removed, but autosave failed."
             )
         self._deps.refresh_generation_table()
         self._deps.refresh_journal_view()
-        self._context.status_message(f"Deleted {plural(len(removed), 'generated muon site')}")
+        status = f"Removed {plural(len(removed), 'generated muon site')}"
+        if removed and staged:
+            status += f"; kept {plural(len(staged), 'staged site')}"
+        self._context.status_message(status)
 
     def cluster_positions(self, payload: object) -> None:
         """Move the starts the page names to their images nearest its anchor."""
@@ -462,6 +583,22 @@ class SiteGenerationController:
 
         site_ids = uuid_list(payload.get("site_ids", []))
         anchor = payload.get("anchor_fractional", [])
+        expected_host_snapshot = payload.get("expected_host_snapshot")
+        if (
+            expected_host_snapshot is not None
+            and self._host_geometry_snapshot(document) != expected_host_snapshot
+        ):
+            QMessageBox.information(
+                parent,
+                "Host structure changed",
+                "The active host structure changed while Cluster positions was open, so no "
+                "positions were moved. Reopen Cluster positions… to cluster against the updated "
+                "host structure.",
+            )
+            self._context.status_message(
+                "Active host structure changed; positions were not clustered"
+            )
+            return
 
         try:
             clustered = self._context.project_service.cluster_candidate_positions(
