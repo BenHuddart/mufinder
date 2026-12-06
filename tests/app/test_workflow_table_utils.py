@@ -88,8 +88,8 @@ def test_name_row_control_names_the_row_and_skips_missing_parts(button) -> None:
     name_row_control(button, "Remove", "", row=1)
     assert button.accessibleName() == "Remove row 2"
 
-    name_row_control(button, "Open wizard for", "   ", row=0)
-    assert button.accessibleName() == "Open wizard for row 1"
+    name_row_control(button, "Open analysis for", "   ", row=0)
+    assert button.accessibleName() == "Open analysis for row 1"
 
     name_row_control(None, "Remove", "mu1", row=0)
 

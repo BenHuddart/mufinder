@@ -2,7 +2,7 @@
 
 The row scaffold is :class:`~mufinder.app.workflow_row_widget.RowTableWidget`;
 this module adds the source-structure selector, the UEP parameter surface, the
-result columns and the per-row analysis wizard button.
+result columns and the per-row analysis button.
 """
 
 from __future__ import annotations
@@ -13,17 +13,16 @@ from typing import Any
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QTableWidget,
-    QVBoxLayout,
     QWidget,
 )
 
+from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.selection_snapshot import SelectionSnapshotPushButton
-from mufinder.app.theme import style_hint_text
+from mufinder.app.theme import style_inline_group
 from mufinder.app.uep_types import UepConfig, UepSourceRow
 from mufinder.app.workflow_parameters import (
     STRUCTURE_CONTROLLED_CELL_KEYWORDS,
@@ -47,6 +46,14 @@ from mufinder.castep_io.schema import KeywordSpec
 #: ``basis_precision`` (until the project has a default cutoff) and
 #: ``elec_energy_tol``. The cutoff and the k-point grid come from the project.
 _SCHEMA_DEFAULT_NAMES = frozenset({"basis_precision", "elec_energy_tol"})
+
+#: Compact character width for the inline source-structure selector.
+_SOURCE_STRUCTURE_COMBO_CHARS = 20
+
+#: Empty-state fallback when no host source structure is available yet.
+_NO_SOURCE_STRUCTURE_EMPTY_TEXT = (
+    "Load a host structure first, then add a job to calculate its charge density."
+)
 
 
 def _normalize_uep_name_prefix(value: object) -> str:
@@ -92,7 +99,7 @@ class UEPWidget(RowTableWidget):
     _DIALOG_ROW_NOUN = "UEP source jobs"
     _DIALOG_INTRO = (
         "UEP source jobs are CASTEP single-point calculations. "
-        "Formatted density output stays enabled because the UEP analysis requires `.den_fmt`."
+        "Formatted density output stays enabled because the UEP analysis requires .den_fmt."
     )
     _LOCKED_DIALOG_VALUES = {
         "task": "SINGLEPOINT",
@@ -103,6 +110,9 @@ class UEPWidget(RowTableWidget):
     _ROW_LABEL_TEMPLATE = "source_{number:02d}"
     _NAME_PREFIX_DEFAULT = "uep"
     _NO_ROWS_MESSAGE = "Add at least one UEP source job."
+    _EMPTY_ROWS_TEXT = (
+        "Add a job to calculate the host's charge density on the unit cell or a saved supercell."
+    )
     _SYNCS_LOCKED_DRAFT_SUPERCELL = True
 
     source_structure_selection_requested = Signal(object)
@@ -112,30 +122,34 @@ class UEPWidget(RowTableWidget):
         super().__init__(parent)
         self._source_structure_options: list[tuple[str, str]] = []
         self._updating_source_structure = False
-        self._source_structure_summary = QLabel("Using the host structure.")
-        self._source_structure_summary.setWordWrap(True)
-        style_hint_text(self._source_structure_summary)
-        self._source_structure_combo = QComboBox()
+        self._source_structure_combo = ElidingComboBox()
+        self._source_structure_combo.setAccessibleName("Structure")
+        self._source_structure_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._source_structure_combo.setMinimumContentsLength(_SOURCE_STRUCTURE_COMBO_CHARS)
+        self._source_structure_combo.currentTextChanged.connect(
+            self._source_structure_combo.setToolTip
+        )
 
-        source_group = QGroupBox("Source Structure")
-        source_layout = QVBoxLayout(source_group)
-        source_layout.setContentsMargins(10, 8, 10, 8)
-        selector_row = QHBoxLayout()
+        self._source_structure_container = QWidget()
+        style_inline_group(self._source_structure_container)
+        source_layout = QHBoxLayout(self._source_structure_container)
+        source_layout.setContentsMargins(0, 0, 0, 0)
         source_structure_label = QLabel("Structure")
         source_structure_label.setBuddy(self._source_structure_combo)
-        selector_row.addWidget(source_structure_label)
-        selector_row.addWidget(self._source_structure_combo, 1)
-        source_layout.addLayout(selector_row)
-        source_layout.addWidget(self._source_structure_summary)
+        source_layout.addWidget(source_structure_label)
+        source_layout.addWidget(self._source_structure_combo)
+        self._source_structure_container.setVisible(self._source_structure_combo.count() > 1)
 
         self._build_layout(
             title="UEP",
             subtitle=(
-                "Create CASTEP single-point source jobs that write formatted densities for "
-                "unperturbed electrostatic potential analysis."
+                "Find candidate muon sites cheaply from the host's electrostatic potential: "
+                "one CASTEP calculation, then a search of the potential's minima."
             ),
             table_group_title="UEP Source Jobs",
-            preamble=(source_group,),
+            control_extras=(self._source_structure_container,),
             separate_run_group=False,
         )
         self._connect_signals()
@@ -225,8 +239,17 @@ class UEPWidget(RowTableWidget):
             finally:
                 self._updating_source_structure = False
 
-            self._source_structure_combo.setEnabled(self._source_structure_combo.count() > 0)
-            self._source_structure_summary.setText(summary or "Using the host structure.")
+            has_sources = self._source_structure_combo.count() > 0
+            self._source_structure_combo.setEnabled(has_sources)
+            self._source_structure_container.setVisible(self._source_structure_combo.count() > 1)
+            self._source_structure_combo.setToolTip(self._source_structure_combo.currentText())
+            if self._empty_rows_label is not None:
+                if has_sources:
+                    self._empty_rows_label.setText(self._EMPTY_ROWS_TEXT or "")
+                else:
+                    self._empty_rows_label.setText(
+                        (summary or "").strip() or _NO_SOURCE_STRUCTURE_EMPTY_TEXT
+                    )
 
     def selected_source_structure_id(self) -> str | None:
         data = self._source_structure_combo.currentData()
@@ -273,9 +296,9 @@ class UEPWidget(RowTableWidget):
 
     def create_row_cells(self, table: QTableWidget, row: int, row_id: int) -> None:
         set_workflow_table_item(table, row, self._TOTAL_ENERGY_COLUMN, "")
-        wizard_button = SelectionSnapshotPushButton("Open wizard", table)
+        wizard_button = SelectionSnapshotPushButton("Open analysis", table)
         wizard_button.selection_snapshot_key = row_id
-        # The wizard runs on one row at a time, so it is never a multi-row target.
+        # The analysis window runs on one row at a time, so it is never a multi-row target.
         wizard_button.propagates_to_selection = False
         wizard_button.clicked.connect(
             lambda _checked=False, btn=wizard_button: self._open_wizard(btn, row_id)
@@ -295,14 +318,13 @@ class UEPWidget(RowTableWidget):
         del row_id, locked
         name_row_control(
             table.cellWidget(row, self._WIZARD_COLUMN),
-            "Open wizard for",
+            "Open analysis for",
             self._row_display_label(row, table=table),
         )
         self._set_float_item(
             row,
             self._TOTAL_ENERGY_COLUMN,
             None if runtime is None else runtime.total_energy,
-            formatter=".6f",
             table=table,
         )
         wizard_button = table.cellWidget(row, self._WIZARD_COLUMN)
@@ -313,7 +335,7 @@ class UEPWidget(RowTableWidget):
             wizard_button.setToolTip(
                 ""
                 if wizard_button.isEnabled()
-                else "Complete the source job and ensure `.den_fmt`/`.castep` outputs are available first."
+                else "Complete the source job and ensure .den_fmt and .castep outputs are available first."
             )
 
     def _open_wizard(self, button: SelectionSnapshotPushButton, row_id: int) -> None:

@@ -16,9 +16,9 @@ Before you start
 
 The UEP stage needs:
 
-- **A host structure.** Load one first. The ``Source Structure`` group on the
-  UEP page selects the structure the source jobs run on (the active host by
-  default).
+- **A host structure.** Load one first. Source jobs run on the active host by
+  default; when completed, converged pristine relaxations exist for it, an
+  inline ``Structure`` selector appears on the UEP page to switch among them.
 - **A supercell, if you want one.** Each source job runs on ``Unit cell`` or on
   a supercell saved in the :doc:`/user_guide/supercells`.
 - **A neutral host.** The method is for a positively charged muon in an
@@ -56,20 +56,22 @@ Running the workflow
 
 Open ``UEP`` in the project navigator, then:
 
-1. **Pick the source structure.** In the ``Source Structure`` group, choose the
-   ``Structure`` to run on: the active host (default) or one of its completed,
-   converged pristine relaxations. The choice is saved with the project, and
-   the selector updates live when the active host changes or a pristine
-   relaxation finishes or is removed. If the chosen structure is gone, or is a
-   relaxation of a host that is no longer the active host, the page uses the
-   active host.
-   Switching the ``Structure`` shows each row's status, total energy and
-   ``Open wizard`` button for the jobs run on that structure, or ``ready`` when
-   no UEP source job has been configured on it yet. A queued, running or
+1. **Pick the source structure (when more than one is available).** Source jobs
+   run on the active host by default. When completed, converged pristine
+   relaxations exist alongside the active host, a ``Structure`` selector
+   appears beside ``Add job`` so you can choose which structure to run on. The
+   choice is saved with the project, and the selector updates live when the
+   active host changes or a pristine relaxation finishes or is removed. If the
+   chosen structure is gone, or is a relaxation of a host that is no longer the
+   active host, the page uses the active host.
+   Switching ``Structure`` shows each row's status, total energy and
+   ``Open analysis`` button for the jobs run on that structure, or ``ready``
+   when no UEP source job has been configured on it yet. A queued, running or
    completed row shows the supercell and parameters its job ran with without
    overwriting the shared draft used on other structures; running the same row
    on another structure creates a separate job in its own output folder, and
-   ``Open wizard`` refuses an output folder shared with another structure's job.
+   ``Open analysis`` refuses an output folder shared with another structure's
+   job.
 2. **Add a source job.** Click ``Add job`` to add a row to ``UEP Source
    Jobs``. Choose its ``Supercell`` (``Unit cell`` or a saved supercell;
    ``Manage supercells…`` in the drop-down opens the
@@ -90,8 +92,8 @@ Open ``UEP`` in the project navigator, then:
    ``Run selected ...`` variants appear when rows are selected) and track the
    job through the ``Job Dashboard``.
 5. **Open the analysis window.** When the row is ``completed``, click ``Open
-   wizard`` in its ``Analysis`` column. The window ``UEP analysis - <job
-   label>`` opens with three tabs (see `The analysis window`_).
+   analysis`` in its ``Analysis`` column. The window ``UEP analysis - <job
+   label>`` opens with two tabs (see `The analysis window`_).
 6. **Run a batch search.** On the ``Batch search`` tab, set the number of starts
    and the two distances and click ``Run batch search``. MuFinder generates random
    starting positions, relaxes each on the potential, computes the harmonic
@@ -106,15 +108,19 @@ The UEP page
 
 .. figure:: ../_generated/screenshots/uep_page.webp
    :alt: The UEP page with one completed source job on the CoF2 host and its
-         Open Wizard button.
+         Open analysis button.
 
    A completed UEP source job on CoF₂, from a model density rather than a
    CASTEP one (see :doc:`/user_guide/examples/cof2`).
 
-The page has a ``Source Structure`` group and a ``UEP Source Jobs`` table with
-these columns: ``Label``, ``Supercell``, ``Status``, ``Total Energy (eV)``,
-``Parameters``, ``Analysis`` and an unlabelled column with an ``x`` button that
-removes the row. A label another row already has, or an existing job on any
+The page has a ``UEP Source Jobs`` group. Before any job is added, an empty-state
+hint prompts you to add a job; once rows exist, the table shows these columns:
+``Label``, ``Supercell``, ``Status``, ``Total Energy (eV)``, ``Parameters``,
+``Analysis`` (with ``Open analysis``) and an unlabelled column with an ``x``
+button that removes the row. When completed, converged pristine relaxations
+exist alongside the active host, an inline ``Structure`` selector appears
+beside ``Add job``; otherwise it stays hidden and source jobs run on the
+active host. A label another row already has, or an existing job on any
 source structure still holds — including labels that normalise to the same
 CASTEP seed name — is refused when typed, and ``Add job`` skips it, as on
 Pristine Relaxation. The combined CASTEP job name (``Job name prefix`` plus row
@@ -420,41 +426,58 @@ The UEP workflow in MuFinder is based on the method described in:
   (AIRSS)``, *Journal of Chemical Physics* **148**, 134114 (2018).
   DOI: ``10.1063/1.5024450``.
 
-MuFinder implements this workflow in its own codebase rather than wrapping
-``pymuonsuite``, but the same core physical picture is used:
+The physical picture follows these assumptions:
 
 - The host is treated as an unperturbed, neutral crystal and the implanted
   probe is a positively charged muon rather than muonium.
-- The muon is assumed to feel the electrostatic potential generated by the
-  electronic density and the ionic charge distribution of the *host* crystal.
+- The muon feels the electrostatic potential generated by the electronic
+  density and the ionic charge distribution of the *host* crystal.
 - Because the host is periodic and neutral, the potential is evaluated in
   reciprocal space rather than by a slowly convergent real-space Coulomb sum.
-- The electronic contribution is taken from a single CASTEP formatted density,
-  so the workflow requires only one host calculation before analysis begins.
-- The ionic contribution is approximated with Gaussian charge distributions.
-  MuFinder exposes the same ``gw_factor`` concept described in the paper (the
-  ``Gaussian width factor`` control), where the Gaussian width is based on the
-  pseudopotential core radius divided by the chosen scaling factor.
+- The electronic contribution comes from a single CASTEP formatted density,
+  normalized so its cell integral balances the total ionic charge. Its Fourier
+  components :math:`\rho(\mathbf{G})` give the reciprocal-space electronic
+  potential
+
+  .. math::
+
+     V_e(\mathbf{G}) = \frac{4\pi \rho(\mathbf{G})}{G^2 V},
+
+  where :math:`V` is the volume of the cell in the density file (the supercell
+  volume when the source job ran on a supercell).
+- The ionic contribution is modelled as a sum of atom-centred Gaussian charge
+  distributions whose reciprocal-space density is
+
+  .. math::
+
+     \rho_i(\mathbf{G}) = \sum_a Z_a e^{-i\mathbf{G}\cdot\mathbf{R}_a - \frac{1}{2}\sigma_a^2 G^2},
+
+  where :math:`Z_a` and :math:`\mathbf{R}_a` are the pseudopotential ionic
+  charge and Cartesian position of atom :math:`a`, and
+  :math:`\sigma_a = r_{c,a} / f_{\mathrm{gw}}` is the pseudopotential core
+  radius divided by the ``Gaussian width factor`` :math:`f_{\mathrm{gw}}`. The
+  ionic potential :math:`V_i(\mathbf{G})` takes the same reciprocal-space
+  Poisson form, and the :math:`\mathbf{G} = \mathbf{0}` term is omitted so the
+  cell average of the total potential is zero. Multiplying the Fourier sum
+  :math:`\sum_{\mathbf{G}\neq\mathbf{0}} [V_e(\mathbf{G}) + V_i(\mathbf{G})] e^{i\mathbf{G}\cdot\mathbf{r}}`
+  by the Coulomb factor :math:`e / (4\pi\varepsilon_0)` converts the
+  electrostatic potential of a unit positive charge into eV.
 - Stationary points are identified through gradients and Hessians of the total
   electrostatic potential.
-- The Hessian eigenvalues distinguish minima from saddles and maxima and are
-  also used when estimating a zero-point contribution for locally stable minima.
-- MuFinder computes that harmonic zero-point term for every minimum during the
-  random search, from the Hessian that classifies the optimized site.
+- The Hessian eigenvalues distinguish minima from saddles and maxima and
+  provide a harmonic zero-point energy estimate for every locally stable
+  minimum found during a random search.
 
-The AIRSS paper and the ``pymuonsuite`` supplementary clustering material are
-also helpful context for how to interpret repeated random starts after
-relaxation. MuFinder does not embed the full AIRSS DFT-relaxation workflow
-in the UEP stage, but it uses the same broad ideas: repeated random starts,
-grouping of relaxed endpoints, and selection of representative low-energy sites
-for follow-up work. The grouping itself differs: see `How sites are grouped`_.
+Repeated random starts follow the same broad strategy as AIRSS: sampling
+initial positions, relaxing each to a stationary point, grouping the endpoints
+and selecting representative low-energy sites for follow-up work. The grouping
+uses symmetry-orbit distance clustering (see `How sites are grouped`_).
 
 Zero-point energy model
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 For a locally stable optimized muon site, MuFinder estimates the muon
-zero-point energy with the same harmonic expression used in the
-``pymuon-suite`` UEP implementation:
+zero-point energy in the harmonic approximation:
 
 .. math::
 

@@ -1219,11 +1219,11 @@ def _saved_uep_source_choice(project_root: Path) -> object:
 
 
 def _assert_uep_page_uses(window: MainWindow, structure) -> None:
-    """The picker, the summary line and the structure Run builds on are ``structure``."""
+    """The picker and the structure Run builds on are ``structure``."""
 
     view = window._uep_view
     assert view.selected_source_structure_id() == str(structure.id)
-    assert view._source_structure_summary.text() == f"Using source structure: {structure.label}"
+    assert view._source_structure_combo.currentText() == structure.label
     # Run configures the page's rows first, on the selected source structure.
     view._add_row()
     config = view._build_config_or_warn()

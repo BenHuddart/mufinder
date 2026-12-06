@@ -141,7 +141,7 @@ policy, move the reusable part into the appropriate shared layer:
   orbits) in
   ``mufinder.science.spglib_compat``, conversion to ASE ``Atoms`` in
   ``mufinder.science.ase_bridge``, the UEP field in ``mufinder.science.uep``,
-  grouping of its optimized positions into sites in
+  symmetry-orbit distance grouping of its optimized minima into sites in
   ``mufinder.science.uep_clustering``, hierarchical and k-means clustering of
   relaxed sites in ``mufinder.science.feature_clustering``, pairing a relaxed muon supercell with
   its pristine host for finite-cell distortion corrections in
@@ -1525,9 +1525,10 @@ defined by two of these modules, and a pinned count may only fall.
        ``distinct_feature_count``, over ``mufinder.science.feature_clustering``);
        also anchoring and displacement analysis.
    * - ``mufinder.science.uep_clustering``
-     - Grouping the minima of a UEP batch search into distinct sites
-       (``group_uep_minima``), on ``cluster_connected_components`` with an energy
-       limit. The minima's distances are measured once (``measure_uep_minima``), so
+     - Grouping the minima of a UEP batch search into distinct sites by
+       symmetry-orbit distance and classical-energy limit
+       (``group_uep_minima``, over ``cluster_connected_components``). The
+       minima's distances are measured once (``measure_uep_minima``), so
        regrouping at another tolerance is cheap.
    * - ``mufinder.science.nuclear_relaxation``
      - Nuclear dipolar second moments: isotope data, one vectorised lattice sum

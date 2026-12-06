@@ -237,7 +237,7 @@ affected.
 - Controls that propagate: the ``Supercell`` drop-down, the ``Fix cell``
   checkbox, the per-row remove button, and every Job Dashboard row button
   (``Cancel``, ``Resubmit…``, ``Inspect…``, ``Check now`` and ``✕``).
-- A row's ``Configure…`` button and ``Open wizard`` in the UEP table always act
+- A row's ``Configure…`` button and ``Open analysis`` in the UEP table always act
   on their own row and never prompt, whatever is selected. On a selected row
   they leave the selection as it is; on a row outside the selection that row
   becomes the selection, as for any row control. To configure the selected
