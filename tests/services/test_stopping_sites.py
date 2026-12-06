@@ -19,7 +19,6 @@ from mufinder.services.muon_sites_summary import (
     store_muon_sites_summary_snapshot,
     unpin_muon_sites,
 )
-from mufinder.services.project_service import ProjectService
 from mufinder.services.source_candidates import eligible_quantum_source_candidates
 from mufinder.services.stopping_sites import (
     STALE_REGROUPED_REASON,
@@ -36,7 +35,9 @@ from mufinder.services.stopping_sites import (
     stopping_sites,
 )
 from tests.support.muon_sites import (
+    host_project,
     ClusterSpec,
+    bind_muon_relaxation_row,
     clustered_workspace,
     relaxation_job_id,
     store_workspaces,
@@ -47,12 +48,7 @@ from tests.support.structures import host_structure
 
 @pytest.fixture
 def project(tmp_path: Path):
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "sites.mufinder", "Sites")
-    host = host_structure()
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
-    return service, doc, host
+    return host_project(tmp_path, "Sites")
 
 
 def _clusters(doc):
@@ -344,3 +340,97 @@ def test_a_pin_on_a_missing_or_ungrouped_analysis_is_dropped(project) -> None:
     workspace["clustering"] = {}
     store_workspaces(doc, workspace)
     assert doc.project.muon_sites_summary == {}
+
+
+def test_a_key_a_record_leaves_behind_stays_while_a_row_uses_it(project) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, workspace = two_site_project(doc, host)
+    workspace["job_ids"] = sorted(
+        str(relaxation_job_id(doc, site)) for site in (low_a, low_b, high)
+    )
+    store_workspaces(doc, workspace)
+    _pin(doc, workspace)
+    first = _clusters(doc)[0]
+    old_key = first.source_key
+    _use_in_hyperfine(doc, old_key)
+
+    _regroup(
+        doc,
+        workspace,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_b), (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+
+    followed = doc.stopping_sites[first.id]
+    assert followed.source_key == _key(doc, low_b)
+    assert followed.pinned
+    left = stopping_site_by_key(doc, old_key)
+    assert left is not None and left.id != first.id
+    assert left.stale_reason == STALE_REGROUPED_REASON
+    assert not left.pinned
+    assert reconcile_stopping_sites(doc) == set()
+
+
+def _bound_project(doc, host):
+    low_a, low_b, high, workspace = two_site_project(doc, host)
+    for site in (low_a, low_b, high):
+        bind_muon_relaxation_row(
+            doc, site, doc.jobs[relaxation_job_id(doc, site)], POSITIVE_MUON_CHARGE_STATE
+        )
+    workspace["job_ids"] = sorted(
+        str(relaxation_job_id(doc, site)) for site in (low_a, low_b, high)
+    )
+    result = workspace["clustering"]["result"]
+    result["cluster_labels"] = [1, 1, 2]  # Energy order: low_a, low_b, high.
+    for cluster in result["clusters"]:
+        cluster["representative_index"] = 0 if cluster["cluster_index"] == 1 else 2
+    return low_a, low_b, high, workspace
+
+
+def test_cluster_members_come_from_the_grouped_labels(project) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, workspace = _bound_project(doc, host)
+
+    store_workspaces(doc, workspace)
+
+    first, second = _clusters(doc)
+    assert first.member_job_ids == [relaxation_job_id(doc, low_a), relaxation_job_id(doc, low_b)]
+    assert second.member_job_ids == [relaxation_job_id(doc, high)]
+
+
+def test_cluster_members_fall_back_to_the_representative_when_the_order_moved(project) -> None:
+    _service, doc, host = project
+    low_a, _low_b, high, workspace = _bound_project(doc, host)
+    # ``high`` re-relaxed lower than ``low_a``: the energy order no longer matches the labels.
+    result = workspace["clustering"]["result"]
+    for cluster in result["clusters"]:
+        cluster["representative_index"] = 1 if cluster["cluster_index"] == 1 else 0
+
+    store_workspaces(doc, workspace)
+
+    first, second = _clusters(doc)
+    assert first.member_job_ids == [relaxation_job_id(doc, low_a)]
+    assert second.member_job_ids == [relaxation_job_id(doc, high)]
+
+
+def test_a_zero_tolerance_matches_only_the_same_position(project) -> None:
+    _service, doc, host = project
+    _low_a, low_b, high, workspace = two_site_project(doc, host)
+    workspace["clustering"]["method"] = "connected"
+    workspace["clustering"]["connected_tolerance_ang"] = 0.0
+    store_workspaces(doc, workspace)
+    first, _second = _clusters(doc)
+
+    regrouped = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_b), (0.26, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+    workspace["clustering"]["result"] = regrouped["clustering"]["result"]
+    store_workspaces(doc, workspace)
+
+    assert first.id not in {record.id for record in _clusters(doc)}

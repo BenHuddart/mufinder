@@ -754,21 +754,20 @@ class ProjectService:
             _LOG.exception("Could not repair saved UEP muon-site selections of %s", project_root)
         # The stopping sites are kept in step with what the project holds: a project
         # saved before they existed gets them here, and the next save writes them as
-        # it writes a migrated entity. A record the reconcile removes is left out of
-        # the cache too, so its file goes at the next save without asking.
+        # it writes a migrated entity. A record the reconcile removes keeps its cached
+        # hash, so the project reads as holding a routine change and the next save,
+        # on close too, removes its file without asking.
         # Deferred: ``stopping_sites`` reaches this module through ``source_candidates``.
         from mufinder.services.stopping_sites import reconcile_stopping_sites
 
-        loaded_site_ids = set(document.stopping_sites)
         try:
             reconciled = reconcile_stopping_sites(document)
         except Exception:  # noqa: BLE001 - reconciling the sites must not stop a project opening.
             _LOG.exception("Could not reconcile the stopping sites of %s", project_root)
             reconciled = set()
-        for site_id in reconciled | (loaded_site_ids - set(document.stopping_sites)):
+        for site_id in reconciled:
             self._content_hashes.pop((root_key, "stopping_sites", str(site_id)), None)
-            if site_id in document.stopping_sites:
-                unsaved_keys.add(("stopping_sites", str(site_id)))
+            unsaved_keys.add(("stopping_sites", str(site_id)))
         # An upgrade made here is kept by the next save, even if nothing else changes:
         # no recorded hash is what ``unsaved_changes`` reports as still to write.
         ui_key = (root_key, self._UI_STATE_ENTITY_TYPE, self._UI_STATE_ENTITY_ID)

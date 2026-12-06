@@ -25,7 +25,7 @@ Package layers
    modules. ``ProjectStore.write_json`` is the one way a project JSON file is
    written: to a synced sibling temporary file that then replaces the target, so a
    failed write never damages the earlier file. Saved projects carry a schema version (``PROJECT_SCHEMA_VERSION``
-   in ``mufinder.domain.models``, currently 9); ``mufinder.persistence.migrations``
+   in ``mufinder.domain.models``, currently 10); ``mufinder.persistence.migrations``
    upgrades the raw payloads of a project saved at an older version when it is
    loaded, one version-keyed step at a time, and drops top-level ``ui_state``
    keys that nothing reads any more at every version
@@ -3291,10 +3291,10 @@ record carries its representative relaxation's source key; downstream rows keep
 the source keys they store, and a record they still use stays, marked stale
 (``stale_reason``), after its cluster is gone. The default name is
 ``"<Wyckoff label> · site <rank>"``, or ``"Site <rank>"`` without a Wyckoff
-label, where the rank is the energy rank within the analysis. The schema 9 → 10
-migration step only reshapes the summary pins, because persistence cannot read
-jobs, runs and site eligibility; the records are built by the services
-reconcile on load, which a project at any schema version runs.
+label, where the rank is the energy rank within the analysis. Building the
+records needs jobs, runs and site eligibility, which persistence cannot read, so
+``ProjectService.load_project`` runs the services reconcile on the decoded
+project; persistence only stores the records and the summary pins.
 
 A ``MuonSite`` keeps two host-cell positions apart.
 ``initial_fractional_position`` / ``initial_cartesian_position`` are where the

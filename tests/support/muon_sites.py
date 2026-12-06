@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, muon_charge_state_prefix
@@ -16,9 +17,23 @@ from mufinder.services.muon_sites_summary import (
 )
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_service import ProjectService
+from tests.support.structures import host_structure
 
 POSITIVE_RELAXATION_CALC_TYPE = "castep_positivemuon_relaxation"
 MUONIUM_RELAXATION_CALC_TYPE = "castep_muonium_relaxation"
+
+
+def host_project(
+    tmp_path: Path, name: str = "Sites"
+) -> tuple[ProjectService, ProjectDocument, Structure]:
+    """Return ``(service, document, host)``: a new project with an active test host."""
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / f"{name.lower()}.mufinder", name)
+    host = host_structure()
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    return service, document, host
 
 
 def add_relaxed_muon_site(

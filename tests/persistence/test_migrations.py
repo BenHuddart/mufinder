@@ -1153,6 +1153,29 @@ def test_schema_9_summary_pins_keep_their_header_and_drop_the_frozen_sites() -> 
     assert entities == {}
 
 
+def test_a_legacy_pin_replaces_a_manifest_pin_naming_no_analysis() -> None:
+    ws_id = "11111111-1111-4111-8111-111111111111"
+    manifest: dict[str, object] = {
+        "schema_version": PROJECT_SCHEMA_VERSION,
+        "muon_sites_summary": {
+            "positive_muon": {"workspace_id": "33333333-3333-4333-8333-333333333333"},
+            "muonium": {"workspace_id": ws_id},
+        },
+    }
+    entities: dict[str, list[dict[str, object]]] = {"analysis_workspaces": [{"id": ws_id}]}
+    legacy = {"workspace_id": ws_id, "sites": [{"cluster_index": 1}]}
+    ui_state: dict[str, object] = {
+        LEGACY_MUON_SITES_SUMMARY_KEY: {"positive_muon": legacy, "muonium": legacy}
+    }
+
+    move_analysis_workspaces_and_summary(manifest, entities, ui_state)
+
+    assert manifest["muon_sites_summary"] == {
+        "positive_muon": legacy,
+        "muonium": {"workspace_id": ws_id},
+    }
+
+
 def test_schema_9_project_without_a_summary_changes_nothing() -> None:
     manifest: dict[str, object] = {"schema_version": 9}
 

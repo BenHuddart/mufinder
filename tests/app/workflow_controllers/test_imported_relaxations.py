@@ -421,6 +421,16 @@ def test_an_import_after_a_cleaned_up_failure_matches_a_clean_import(
     assert [message[1] for message in project.messages] == ["Import failed", "Import complete"]
 
 
+def test_imported_relaxations_get_their_stopping_sites(project: _Project, tmp_path: Path) -> None:
+    project.commit(build_folder(tmp_path / "runs", sites=(1, 2)))
+
+    assert [message[1] for message in project.messages] == ["Import complete"]
+    records = list(project.document.stopping_sites.values())
+    assert len(records) == 2
+    imported = {site.id for site in project.document.sites.values()}
+    assert {record.representative_site_id for record in records} <= imported
+
+
 @_needs_permissions
 def test_a_run_file_that_cannot_be_read_is_named(project: _Project, tmp_path: Path) -> None:
     folder = build_folder(tmp_path / "runs", sites=(1, 2))

@@ -5277,3 +5277,29 @@ def test_schema_9_pins_become_stopping_site_records_on_load(
     monkeypatch.setattr(ProjectStore, "write_entity", spy)
     service.save_project(reloaded)
     assert written == []
+
+
+def test_a_stopping_site_removed_on_load_is_pruned_by_the_next_save(tmp_path: Path) -> None:
+    from mufinder.domain.models import STOPPING_SITE_SINGLE_RELAXATION_ORIGIN, StoppingSite
+    from tests.support.muon_sites import two_site_project
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "prune.mufinder", "Prune")
+    host = silicon_oxide_host()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    two_site_project(doc, host)
+    service.save_project(doc)
+    obsolete = StoppingSite(
+        origin_kind=STOPPING_SITE_SINGLE_RELAXATION_ORIGIN, representative_job_id=uuid4()
+    )
+    path = doc.project_root / "entities" / "stopping_sites" / f"{obsolete.id}.json"
+    path.write_text(json.dumps(to_jsonable(obsolete)))
+
+    loaded = service.load_project(doc.project_root)
+
+    assert obsolete.id not in loaded.stopping_sites
+    assert service.unsaved_changes(loaded) is UnsavedChanges.ROUTINE
+    service.save_project(loaded)
+    assert not path.exists()
+    assert service.unsaved_changes(service.load_project(doc.project_root)) is UnsavedChanges.NONE

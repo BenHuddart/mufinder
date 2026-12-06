@@ -1673,9 +1673,10 @@ def test_applying_to_a_pinned_analysis_asks_and_cancel_keeps_the_dialog_open(
     applied: list[dict] = []
     dialog.clustering_applied.connect(applied.append)
     try:
+        dialog.show()
         dialog._tolerance_input.setValue(5.0)
 
-        dialog._apply()
+        dialog._apply_button.click()
 
         (prompt,) = answered_choices
         assert prompt["title"] == "Apply grouping"
@@ -1684,7 +1685,7 @@ def test_applying_to_a_pinned_analysis_asks_and_cancel_keeps_the_dialog_open(
         assert prompt["choices"] == [("apply", "Apply grouping"), ("cancel", "Cancel")]
         assert (prompt["default"], prompt["escape"]) == ("cancel", "cancel")
         assert applied == []
-        assert dialog.result() != QDialog.DialogCode.Accepted
+        assert dialog.isVisible()
         assert dialog._tolerance_input.value() == 5.0
     finally:
         dialog.close()
@@ -1696,10 +1697,12 @@ def test_applying_to_a_pinned_analysis_applies_once_confirmed(qapp, monkeypatch)
     dialog.clustering_applied.connect(applied.append)
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "apply")
     try:
-        dialog._apply()
+        dialog.show()
+        dialog._apply_button.click()
 
         assert len(applied) == 1
         assert dialog.result() == QDialog.DialogCode.Accepted
+        assert not dialog.isVisible()
     finally:
         dialog.close()
 
@@ -1713,7 +1716,8 @@ def test_applying_to_an_unpinned_analysis_does_not_ask(qapp, answered_choices) -
     applied: list[dict] = []
     dialog.clustering_applied.connect(applied.append)
     try:
-        dialog._apply()
+        dialog.show()
+        dialog._apply_button.click()
 
         assert answered_choices == []
         assert len(applied) == 1

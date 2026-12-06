@@ -17,7 +17,7 @@ schema 1.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 import copy
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -742,18 +742,18 @@ def _resolve_legacy_workspace_ref(
     return canonical if canonical in entity_ids and canonical != value else None
 
 
-def _is_usable_summary_snapshot(value: object) -> bool:
+def _is_usable_summary_snapshot(value: object, workspace_ids: Collection[str] = ()) -> bool:
     """Return whether ``value`` has the minimal mapping structure of a summary pin.
 
-    A schema 9 pin holds its ``sites`` list; from schema 10 a pin names its
-    analysis (``workspace_id``) and holds no sites.
+    A schema 9 pin holds its ``sites`` list; from schema 10 a pin holds no
+    sites and is usable while it names one of ``workspace_ids``.
     """
 
     if not isinstance(value, dict):
         return False
     workspace_id = value.get("workspace_id")
     return isinstance(value.get("sites"), list) or (
-        isinstance(workspace_id, str) and bool(workspace_id.strip())
+        isinstance(workspace_id, str) and workspace_id.strip() in workspace_ids
     )
 
 
@@ -1030,11 +1030,20 @@ def move_analysis_workspaces_and_summary(
             manifest_summary = manifest.get("muon_sites_summary")
             merged = dict(manifest_summary) if isinstance(manifest_summary, dict) else {}
             summary_changed = False
+            known_workspaces = {
+                str(payload["id"]).strip()
+                for payload in entities.get("analysis_workspaces", [])
+                if isinstance(payload, dict) and payload.get("id")
+            }
             for charge_state, snapshot in raw_snapshots.items():
                 key = str(charge_state)
-                if _is_usable_summary_snapshot(merged.get(key)) or not isinstance(snapshot, dict):
+                if _is_usable_summary_snapshot(merged.get(key), known_workspaces) or not isinstance(
+                    snapshot, dict
+                ):
                     continue
-                if isinstance(merged.get(key), dict) and not _is_usable_summary_snapshot(snapshot):
+                if isinstance(merged.get(key), dict) and not _is_usable_summary_snapshot(
+                    snapshot, known_workspaces
+                ):
                     continue
                 merged[key] = copy.deepcopy(snapshot)
                 summary_changed = True

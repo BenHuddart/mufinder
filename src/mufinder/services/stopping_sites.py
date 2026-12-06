@@ -19,7 +19,9 @@ its representative relaxation job, then by the nearest-image distance of its
 position within the grouping's tolerance, so its id, its custom name and its
 notes survive. A record nothing matches is removed, unless a downstream row
 uses its ``source_key`` (:func:`site_usage`) and no live record carries that
-key; it then stays, marked stale with the reason.
+key; it then stays, marked stale with the reason. A record that follows its
+cluster to a new representative takes that representative's key; a row that
+still uses the old key keeps a stale record of it.
 
 Downstream rows keep the source keys they store: a record carries its
 representative relaxation's key (``source_key``), and "used in" is found by
@@ -50,6 +52,8 @@ from mufinder.domain.models import (
 )
 from mufinder.persistence.codec import to_jsonable, uuid_or_none
 from mufinder.persistence.migrations import SUMMARY_PIN_KEYS
+from mufinder.persistence.project_codec import stopping_site_from_dict
+from mufinder.science.lattice import nearest_image_distance
 from mufinder.services.analysis_grouping import grouping_settings
 from mufinder.services.job_results import extract_total_energy
 from mufinder.services.muon_sites_summary import (
@@ -98,7 +102,7 @@ _ORPHAN_REASONS = frozenset(
     }
 )
 
-#: Position-matching tolerance, in ångström, when a grouping records none.
+#: Position-matching tolerance, in ångström, when a grouping records none or an invalid one.
 _DEFAULT_MATCH_TOLERANCE_ANG = 0.25
 
 
@@ -461,14 +465,6 @@ def _lattice(document: ProjectDocument, host_id: UUID | None) -> np.ndarray | No
     return lattice if lattice.shape == (3, 3) else None
 
 
-def _nearest_image_distance(
-    left: Sequence[float], right: Sequence[float], lattice: np.ndarray
-) -> float:
-    delta = np.asarray(left, dtype=float) - np.asarray(right, dtype=float)
-    delta -= np.round(delta)
-    return float(np.linalg.norm(delta @ lattice))
-
-
 def _match_tolerance_ang(clustering: Mapping[str, object]) -> float:
     settings = grouping_settings(clustering)
     if settings.get("method") == "connected":
@@ -479,7 +475,7 @@ def _match_tolerance_ang(clustering: Mapping[str, object]) -> float:
         tolerance = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return _DEFAULT_MATCH_TOLERANCE_ANG
-    return tolerance if tolerance > 0 else _DEFAULT_MATCH_TOLERANCE_ANG
+    return tolerance if np.isfinite(tolerance) and tolerance >= 0 else _DEFAULT_MATCH_TOLERANCE_ANG
 
 
 def _wyckoff_multiplicities(result: Mapping[str, object]) -> dict[int, int]:
@@ -529,28 +525,46 @@ def _member_job_ids(
     """Return each cluster's member relaxation jobs, by cluster index.
 
     A clustering result indexes the workspace's relaxed sites in energy order,
-    the order :func:`completed_muon_relaxation_sources` gives. When that list
-    no longer matches the stored labels (a member was started again or
-    removed), each cluster lists its representative only.
+    the order :func:`completed_muon_relaxation_sources` gives, and stores no
+    job ids for its members. The sites in today's order are taken as the
+    grouped ones only while they still agree with the result: as many sites as
+    labels, and every cluster's stored representative a member of that cluster
+    at its stored ``representative_index``. Otherwise (a member was started
+    again, removed or re-relaxed to another energy) each cluster lists its
+    representative only.
     """
 
     workspace_jobs = set(workspace.job_ids)
     ordered = [source.job_id for source in context.completed if source.job_id in workspace_jobs]
     labels = result.get("cluster_labels")
-    members: dict[int, list[UUID]] = {}
-    if isinstance(labels, list) and len(labels) == len(ordered):
-        for job_id, label in zip(ordered, labels, strict=True):
-            try:
-                cluster_index = int(label)
-            except (TypeError, ValueError):
-                continue
-            if cluster_index > 0:
-                members.setdefault(cluster_index, []).append(job_id)
-        return members
-    for cluster_index, cluster in _clusters_by_index(result).items():
+    clusters = _clusters_by_index(result)
+    representatives_only: dict[int, list[UUID]] = {}
+    for cluster_index, cluster in clusters.items():
         job_id = uuid_or_none(cluster.get("representative_job_id"))
         if job_id is not None:
-            members[cluster_index] = [job_id]
+            representatives_only[cluster_index] = [job_id]
+    if not isinstance(labels, list) or len(labels) != len(ordered):
+        return representatives_only
+    members: dict[int, list[UUID]] = {}
+    for job_id, label in zip(ordered, labels, strict=True):
+        try:
+            cluster_index = int(label)
+        except (TypeError, ValueError):
+            return representatives_only
+        if cluster_index > 0:
+            members.setdefault(cluster_index, []).append(job_id)
+    for cluster_index, cluster in clusters.items():
+        job_id = uuid_or_none(cluster.get("representative_job_id"))
+        try:
+            index = int(cluster.get("representative_index"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            index = None
+        if job_id is None:
+            continue
+        if job_id not in members.get(cluster_index, ()) or (
+            index is not None and not (0 <= index < len(ordered) and ordered[index] == job_id)
+        ):
+            return representatives_only
     return members
 
 
@@ -563,7 +577,7 @@ def _position_spread(
     if lattice is None:
         return None
     distances = [
-        _nearest_image_distance(source.folded_fractional_position, position, lattice)
+        nearest_image_distance(source.folded_fractional_position, position, lattice)
         for source in (context.completed_by_job.get(job_id) for job_id in member_job_ids)
         if source is not None
     ]
@@ -604,7 +618,7 @@ def _match_records(
         for record_index, record in enumerate(previous):
             if record.id in used:
                 continue
-            distance = _nearest_image_distance(
+            distance = nearest_image_distance(
                 record.fractional_position,
                 cluster["fractional_position"],  # type: ignore[arg-type]
                 lattice,
@@ -872,14 +886,23 @@ def reconcile_stopping_sites(document: ProjectDocument | None) -> set[UUID]:
     kept: list[StoppingSite] = []
     for record in existing:
         if record.id in live_ids:
-            continue
-        if record.source_key and record.source_key in live_keys:
+            # A record that followed its cluster to a new representative leaves its
+            # old key behind: a row that still uses that key keeps a stale record of it.
+            record = stopping_site_from_dict(before[record.id])  # noqa: PLW2901
+            if not record.source_key or record.source_key in live_keys:
+                continue
+            record.id = uuid4()
+            record.created_at = utc_now()
+        elif record.source_key and record.source_key in live_keys:
             continue
         if usage is None:
             usage = _usage_index(document)
         if not usage.uses(record):
             continue
         record.stale_reason = _orphan_reason(document, record, grouped_job_ids)
+        record.pinned = False
+        if record.source_key:
+            live_keys.add(record.source_key)
         kept.append(record)
 
     document.stopping_sites = {

@@ -764,9 +764,17 @@ def test_muon_controller_render_row_inputs_previews_without_persisting(
 
 
 def test_muon_controller_continue_job_returns_to_defined_and_rewrites_directory(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from mufinder.app.workflow_controllers import relaxation as relaxation_module
     from mufinder.domain.models import utc_now
+
+    reconciled: list[list] = []
+    monkeypatch.setattr(
+        relaxation_module,
+        "reconcile_after_relaxation_change",
+        lambda _document, jobs: reconciled.append(list(jobs)),
+    )
 
     service = ProjectService()
     document, definition, job, deps, view, output_root = _muon_parameter_edit_fixture(
@@ -792,6 +800,8 @@ def test_muon_controller_continue_job_returns_to_defined_and_rewrites_directory(
 
     assert continued is job
     assert job.status == JobStatus.DEFINED
+    # The stopping sites follow the relaxation that is no longer complete.
+    assert reconciled == [[job]]
     assert job.remote_directory == "/scratch/user/site1"
     assert job.remote_job_id is None
     assert job.error_message is None

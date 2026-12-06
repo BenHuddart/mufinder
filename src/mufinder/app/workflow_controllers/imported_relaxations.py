@@ -43,6 +43,7 @@ from mufinder.services.relaxation_import_commit import (
     discard_staged_import,
     stage_relaxation_import,
 )
+from mufinder.services.stopping_sites import reconcile_stopping_sites
 from mufinder.services.relaxation_import_removal import (
     NO_JOB,
     NOT_IMPORTED,
@@ -463,6 +464,9 @@ class ImportedRelaxationsController:
                 "The relaxations were imported but could not be attached to the relaxations table.",
             )
             return
+
+        # The imported relaxations are relaxed sources: give them their stopping sites.
+        reconcile_stopping_sites(document)
 
         # Only once the merge has succeeded: append_provenance writes straight to
         # provenance.jsonl, so recording the import before the rows were attached

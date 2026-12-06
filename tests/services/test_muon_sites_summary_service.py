@@ -38,9 +38,9 @@ from mufinder.services.analysis_workspaces import (
     find_analysis_workspace,
     set_analysis_workspaces,
 )
-from mufinder.services.project_service import ProjectService
 from mufinder.services.source_candidates import eligible_quantum_source_candidates
 from tests.support.muon_sites import (
+    host_project,
     MUONIUM_RELAXATION_CALC_TYPE,
     ClusterSpec,
     add_relaxed_muon_site,
@@ -55,12 +55,7 @@ from tests.support.symmetry_hosts import cof2_host
 
 @pytest.fixture
 def project(tmp_path: Path):
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "pins.mufinder", "Pins")
-    host = host_structure()
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
-    return service, doc, host
+    return host_project(tmp_path, "Pins")
 
 
 def _pin(doc, workspace) -> dict:
