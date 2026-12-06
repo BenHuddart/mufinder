@@ -224,11 +224,12 @@ The Potential tab
 
    The potential of the CoF₂ model density, with one isosurface and one slice plane.
 
-The tab has one viewer, which draws the isosurfaces and the slice planes together. The
-potential is an inverse FFT of the field the window already holds, so MuFinder computes it
-on a worker when the tab is first shown and when the ``Gaussian width factor`` changes, and
-no button asks for it. Closing the window, by its close button or by Escape, asks that
-work to stop and waits for it to end before the window goes.
+The tab has one viewer, which draws the isosurfaces and the slice planes together, and is
+built the first time the tab is shown. The potential is an inverse FFT of the field the
+window already holds, so MuFinder computes it on a worker when the tab is first shown and
+when the ``Gaussian width factor`` changes (rebuilding the field on a worker first), and no
+button asks for it. Closing the window, by its close button or by Escape, asks running
+workers to stop and waits briefly for them to finish before closing.
 
 Every level on the tab reads in eV above the lowest point of the grid. The potential's own
 zero is its cell average, because the G = 0 term is dropped, so only differences between

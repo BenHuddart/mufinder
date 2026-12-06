@@ -704,6 +704,22 @@ def test_run_ends_the_process_at_once_while_a_connection_check_still_connects(mo
     assert synced == [True]
 
 
+def test_run_ends_the_process_at_once_when_closing_gave_up_on_a_uep_worker(monkeypatch):
+    from mufinder.app import uep_wizard
+
+    window = _ProjectWindow()
+    ended: list[int] = []
+    synced: list[bool] = []
+    monkeypatch.setattr(uep_wizard, "uep_worker_threads_abandoned", lambda: True)
+    monkeypatch.setattr(main_module.os, "_exit", ended.append)
+    monkeypatch.setattr(main_module.QSettings, "sync", lambda _self: synced.append(True))
+
+    _run_with_arguments(monkeypatch, [], window)
+
+    assert ended == [77]
+    assert synced == [True]
+
+
 def test_run_returns_normally_when_every_worker_stopped(monkeypatch):
     ended: list[int] = []
     monkeypatch.setattr(main_module.os, "_exit", ended.append)
