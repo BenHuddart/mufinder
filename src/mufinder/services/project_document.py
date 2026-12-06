@@ -58,6 +58,10 @@ class ProjectDocument:
     #: What the integrity check found when the project was loaded, for the window
     #: to show once. Never saved: the next load checks the project afresh.
     integrity_warnings: list[str] = field(default_factory=list)
+    #: Whether loading upgraded the schema or moved legacy data across files so
+    #: the next save must commit through ``.migration-save.json``, even if a
+    #: different ``ProjectService`` instance performs the save. Never saved.
+    pending_migration_save: bool = field(default=False, compare=False)
 
 
 def active_host_structure(document: ProjectDocument) -> Structure | None:

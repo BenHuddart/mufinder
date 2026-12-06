@@ -16,6 +16,7 @@ from mufinder.services.analysis_workspaces import (
     PinRefusal,
     add_analysis_workspace,
     analysis_workspace_count,
+    analysis_workspace_labels,
     analysis_workspaces,
     default_workspace_state,
     delete_analysis_workspace,
@@ -431,3 +432,5 @@ def test_has_analysis_workspaces_and_count_avoid_copying_workspaces(
     monkeypatch.setattr(copy_module, "deepcopy", forbid_deepcopy)
     assert has_analysis_workspaces(doc) is True
     assert analysis_workspace_count(doc) == 2
+    assert [label for _ws_id, label in analysis_workspace_labels(doc)] == ["Analysis", "Second"]
+    assert analysis_workspace_labels(None) == []

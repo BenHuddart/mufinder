@@ -70,7 +70,7 @@ from mufinder.domain.routes import (
     relaxation_analysis_workspace_id_from_route,
     relaxation_analysis_workspace_route,
 )
-from mufinder.services.analysis_workspaces import analysis_workspaces
+from mufinder.services.analysis_workspaces import analysis_workspace_labels
 from mufinder.services.project_service import active_host_entry
 from mufinder.services.project_summary import (
     STAGE_GROUPS,
@@ -236,12 +236,8 @@ def _workspaces(document: ProjectDocument | None, stage_key: str) -> list[tuple[
         return [(comparison_route(table.id), table.label or "Comparison Table") for table in tables]
     if stage_key == "muon_analysis":
         return [
-            (
-                relaxation_analysis_workspace_route(str(workspace["id"]).strip()),
-                str(workspace.get("name", "")).strip() or "Relaxation analysis",
-            )
-            for workspace in analysis_workspaces(document)
-            if str(workspace.get("id", "")).strip()
+            (relaxation_analysis_workspace_route(workspace_id), label)
+            for workspace_id, label in analysis_workspace_labels(document)
         ]
     if stage_key == "magnetic_fields":
         return [

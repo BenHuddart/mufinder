@@ -440,9 +440,10 @@ Compatibility ledger
        summary snapshots under ``ui_state["muon_sites_summary_snapshots"]``.
        Loading moves those workspaces into ``entities/analysis_workspaces`` (and
        non-default display fields into ``ui_state["relaxation_analysis_view_states"]``)
-       and merges snapshots into ``manifest["muon_sites_summary"]`` without
-       overwriting already-present charge-state keys, then removes both legacy
-       keys from ``ui_state``. Non-UUID workspace ids map deterministically via
+       and merges snapshots into ``manifest["muon_sites_summary"]`` so that an
+       existing usable manifest snapshot for a charge state takes precedence,
+       while a malformed or unusable manifest entry is replaced by a recoverable
+       legacy pin; both legacy keys are then removed from ``ui_state``. Non-UUID workspace ids map deterministically via
        ``uuid5`` with matching references updated in ``muon_sites_summary``,
        ``relaxation_analysis_view_states`` and
        ``active_relaxation_analysis_workspace_id``. An empty legacy workspace
@@ -1571,8 +1572,10 @@ their per-file atomic-write behaviour.
        ``muon_sites_summary``, ``relaxation_analysis_view_states`` and
        ``active_relaxation_analysis_workspace_id`` are updated together. Each
        mapping in ``ui_state["muon_sites_summary_snapshots"]`` moves into
-       ``manifest["muon_sites_summary"]`` without overwriting any charge-state
-       key already present there. Both legacy ``ui_state`` keys are removed when
+       ``manifest["muon_sites_summary"]`` so that an existing usable manifest
+       snapshot for a charge state takes precedence, while a malformed or
+       unusable manifest entry is replaced by a recoverable legacy pin. Both
+       legacy ``ui_state`` keys are removed when
        they hold a list or mapping; malformed containers of other types are left
        as they are. Loading runs ``move_analysis_workspaces_and_summary`` at
        every schema version too, as a pre-schema-9 build keeps the manifest's

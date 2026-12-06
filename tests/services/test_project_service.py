@@ -2847,6 +2847,113 @@ def test_analysis_workspace_with_missing_or_invalid_created_at_persists_backfill
     } == backfilled
 
 
+def test_uppercase_workspace_id_missing_created_at_is_backfilled_and_persisted(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.analysis_workspaces import (
+        default_workspace_state,
+        set_analysis_workspaces,
+    )
+
+    service, doc, host = _document_with_host(tmp_path)
+    ws = default_workspace_state(
+        name="Uppercase ID",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        host_structure_id=host.id,
+        job_ids=[],
+    )
+    set_analysis_workspaces(doc, [ws])
+    service.save_project(doc)
+
+    ws_path = doc.project_root / "entities" / "analysis_workspaces" / f"{ws['id']}.json"
+    payload = json.loads(ws_path.read_text())
+    payload["id"] = str(ws["id"]).upper()
+    payload.pop("created_at", None)
+    ws_path.write_text(json.dumps(payload))
+
+    loaded = service.load_project(doc.project_root)
+    assert service.unsaved_changes(loaded) is UnsavedChanges.TIDYING
+    backfilled = loaded.analysis_workspaces[UUID(ws["id"])].created_at
+
+    service.save_project(loaded)
+    reloaded = service.load_project(doc.project_root)
+    assert service.unsaved_changes(reloaded) is UnsavedChanges.NONE
+    assert reloaded.analysis_workspaces[UUID(ws["id"])].created_at == backfilled
+
+
+def test_fresh_service_journals_v9_ref_remapping_without_retired_top_level_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.services.project_service as project_service_module
+    from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
+    from mufinder.persistence.migrations import workspace_uuid_from_raw
+    from mufinder.services.analysis_workspaces import (
+        default_workspace_state,
+        set_analysis_workspaces,
+    )
+    from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
+
+    service, doc, host = _document_with_host(tmp_path)
+    canonical_id = str(workspace_uuid_from_raw("ws-mu"))
+    ws = {
+        **default_workspace_state(
+            name="Muonium",
+            charge_state=MUONIUM_CHARGE_STATE,
+            host_structure_id=host.id,
+            job_ids=[],
+        ),
+        "id": canonical_id,
+    }
+    set_analysis_workspaces(doc, [ws])
+    store_muon_sites_summary_snapshot(
+        doc,
+        MUONIUM_CHARGE_STATE,
+        {"workspace_id": "ws-mu", "host_structure_id": str(host.id), "sites": []},
+    )
+    service.save_project(doc)
+
+    journal_calls: list[dict] = []
+    original_snapshot = project_service_module.save_migration_snapshot
+
+    def spy_snapshot(store, plan):
+        journal_calls.append(plan)
+        return original_snapshot(store, plan)
+
+    monkeypatch.setattr(project_service_module, "save_migration_snapshot", spy_snapshot)
+
+    loaded = ProjectService().load_project(doc.project_root)
+    assert loaded.pending_migration_save is True
+    assert loaded.project.muon_sites_summary[MUONIUM_CHARGE_STATE]["workspace_id"] == canonical_id
+
+    # Saving via a brand-new ProjectService instance still routes through the journal.
+    fresh = ProjectService()
+    fresh.save_project(loaded)
+    assert len(journal_calls) == 1
+    assert loaded.pending_migration_save is False
+
+
+def test_future_schema_version_bypasses_legacy_move_and_migration_journal(tmp_path: Path) -> None:
+    service, doc, _host = _document_with_host(tmp_path)
+    service.save_project(doc)
+
+    manifest_path = doc.project_root / "project.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["schema_version"] = PROJECT_SCHEMA_VERSION + 1
+    manifest_path.write_text(json.dumps(manifest))
+
+    state_path = doc.project_root / "state.json"
+    state_path.write_text(json.dumps({"relaxation_analysis_workspaces": []}))
+
+    loaded = service.load_project(doc.project_root)
+    assert loaded.project.schema_version == PROJECT_SCHEMA_VERSION + 1
+    assert loaded.pending_migration_save is False
+    assert "relaxation_analysis_workspaces" in loaded.ui_state
+
+    service.save_project(loaded)
+    assert json.loads(manifest_path.read_text())["schema_version"] == PROJECT_SCHEMA_VERSION + 1
+
+
 def test_register_convergence_kpoint_definition_records_the_simulation_cell(tmp_path: Path) -> None:
     service, doc, host = _document_with_host(tmp_path)
     # An output directory outside the project root is stored as an absolute path.

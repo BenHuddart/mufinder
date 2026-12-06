@@ -1237,8 +1237,9 @@ defined by two of these modules, and a pinned count may only fall.
        kept in ``ui_state["relaxation_analysis_view_states"]``:
        building a schema-versioned default workspace dict
        (``default_workspace_state``, ``WORKSPACE_SCHEMA_VERSION``) and reading
-       its display name (``workspace_name``); lightweight presence and count
-       checks (``has_analysis_workspaces``, ``analysis_workspace_count``);
+       its display name (``workspace_name``); lightweight presence, count and
+       ordered label queries (``has_analysis_workspaces``,
+       ``analysis_workspace_count``, ``analysis_workspace_labels``);
        assembling and splitting the list in tab ``position`` order (``analysis_workspaces``, which returns copies,
        ``set_analysis_workspaces``, ``find_analysis_workspace``), adding a
        workspace with its Journal record (``add_analysis_workspace``), deleting

@@ -245,7 +245,15 @@ def test_entity_decoders_cover_every_independently_loaded_document_mapping() -> 
         item.name
         for item in fields(ProjectDocument)
         if item.name
-        not in {"project_root", "project", "jobs", "provenance", "ui_state", "integrity_warnings"}
+        not in {
+            "project_root",
+            "project",
+            "jobs",
+            "provenance",
+            "ui_state",
+            "integrity_warnings",
+            "pending_migration_save",
+        }
     }
 
     assert set(project_codec.ENTITY_DECODERS) == mappings

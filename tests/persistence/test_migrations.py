@@ -1039,3 +1039,93 @@ def test_legacy_workspace_without_charge_state_defaults_to_positive_muon() -> No
 
     (moved,) = entities["analysis_workspaces"]
     assert moved["charge_state"] == "positive_muon"
+
+
+def test_unusable_manifest_summary_mapping_is_recovered_from_usable_legacy_pin() -> None:
+    manifest: dict[str, object] = {
+        "schema_version": PROJECT_SCHEMA_VERSION,
+        "muon_sites_summary": {
+            "positive_muon": {"sites": "broken"},
+            "muonium": {"sites": [{"cluster_index": 9}]},
+        },
+    }
+    entities: dict[str, list[dict[str, object]]] = {}
+    recovered = {
+        "workspace_id": "11111111-1111-4111-8111-111111111111",
+        "sites": [{"cluster_index": 1}],
+    }
+    ui_state: dict[str, object] = {
+        LEGACY_MUON_SITES_SUMMARY_KEY: {
+            "positive_muon": recovered,
+            "muonium": {"workspace_id": "stale", "sites": []},
+        }
+    }
+
+    changed = move_analysis_workspaces_and_summary(manifest, entities, ui_state)
+
+    assert changed == {UI_STATE_KEY}
+    assert manifest["muon_sites_summary"]["positive_muon"] == recovered
+    # Structurally usable manifest entry still takes precedence.
+    assert manifest["muon_sites_summary"]["muonium"] == {"sites": [{"cluster_index": 9}]}
+
+
+def test_unparseable_legacy_job_ids_preserve_existing_durable_job_ids_while_empty_clears() -> None:
+    ws_id = "11111111-1111-4111-8111-111111111111"
+    job_id = "33333333-3333-4333-8333-333333333333"
+    existing_ws = {
+        "id": ws_id,
+        "name": "Existing",
+        "charge_state": "positive_muon",
+        "host_structure_id": None,
+        "job_ids": [job_id],
+        "clustering": {},
+        "position": 0,
+        "created_at": "2026-12-01T00:00:00+00:00",
+    }
+    entities: dict[str, list[dict[str, object]]] = {
+        "analysis_workspaces": [copy.deepcopy(existing_ws)]
+    }
+    ui_state: dict[str, object] = {
+        LEGACY_ANALYSIS_WORKSPACES_KEY: [{"id": ws_id, "job_ids": ["not-a-uuid"]}]
+    }
+
+    move_analysis_workspaces_and_summary(
+        {"schema_version": PROJECT_SCHEMA_VERSION}, entities, ui_state
+    )
+    assert entities["analysis_workspaces"][0]["job_ids"] == [job_id]
+
+    # An explicitly empty list clears membership.
+    ui_state = {LEGACY_ANALYSIS_WORKSPACES_KEY: [{"id": ws_id, "job_ids": []}]}
+    move_analysis_workspaces_and_summary(
+        {"schema_version": PROJECT_SCHEMA_VERSION}, entities, ui_state
+    )
+    assert entities["analysis_workspaces"][0]["job_ids"] == []
+
+
+def test_resetting_view_state_on_aliased_legacy_id_consumes_stale_alias_key() -> None:
+    manifest: dict[str, object] = {"schema_version": PROJECT_SCHEMA_VERSION}
+    entities: dict[str, list[dict[str, object]]] = {}
+    ui_state: dict[str, object] = {
+        LEGACY_ANALYSIS_WORKSPACES_KEY: [
+            {
+                "id": "ws-mu",
+                "name": "Muonium",
+                "show_shifted_positions": False,
+                "viewer_state": {},
+                "displacement_state": {},
+            }
+        ],
+        RELAXATION_ANALYSIS_VIEW_STATES_KEY: {
+            "ws-mu": {
+                "show_shifted_positions": True,
+                "viewer_state": {},
+                "displacement_state": {},
+            }
+        },
+    }
+
+    changed = move_analysis_workspaces_and_summary(manifest, entities, ui_state)
+
+    canonical_id = str(workspace_uuid_from_raw("ws-mu"))
+    assert changed == {UI_STATE_KEY, ("analysis_workspaces", canonical_id)}
+    assert RELAXATION_ANALYSIS_VIEW_STATES_KEY not in ui_state

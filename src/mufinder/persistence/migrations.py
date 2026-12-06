@@ -742,6 +742,12 @@ def _resolve_legacy_workspace_ref(
     return canonical if canonical in entity_ids and canonical != value else None
 
 
+def _is_usable_summary_snapshot(value: object) -> bool:
+    """Return whether ``value`` has the minimal mapping structure of a summary pin."""
+
+    return isinstance(value, dict) and isinstance(value.get("sites"), list)
+
+
 def _merged_workspace_view_state(
     entry: Mapping[str, Any],
     existing_view: Mapping[str, Any] | None,
@@ -921,11 +927,21 @@ def move_analysis_workspaces_and_summary(
                     host_structure_id = None
 
                 if "job_ids" in entry and isinstance(entry["job_ids"], list):
-                    job_ids = [
+                    parsed_jobs = [
                         str(job_id)
                         for job_id in map(uuid_or_none, entry["job_ids"])
                         if job_id is not None
                     ]
+                    if parsed_jobs or not entry["job_ids"]:
+                        job_ids = parsed_jobs
+                    elif base_entity is not None and isinstance(base_entity.get("job_ids"), list):
+                        job_ids = [
+                            str(job_id)
+                            for job_id in map(uuid_or_none, base_entity["job_ids"])
+                            if job_id is not None
+                        ]
+                    else:
+                        job_ids = []
                 elif base_entity is not None and isinstance(base_entity.get("job_ids"), list):
                     job_ids = [
                         str(job_id)
@@ -953,10 +969,22 @@ def move_analysis_workspaces_and_summary(
                     "created_at": created_at,
                 }
 
+                alias_keys = (
+                    [alias for alias in (raw_id, raw_id.strip()) if alias and alias != ws_id_str]
+                    if isinstance(raw_id, str)
+                    else []
+                )
                 existing_view = view_states.get(ws_id_str)
-                if existing_view is None and isinstance(raw_id, str) and raw_id.strip():
-                    existing_view = view_states.get(raw_id) or view_states.get(raw_id.strip())
+                if existing_view is None:
+                    for alias in alias_keys:
+                        if alias in view_states:
+                            existing_view = view_states[alias]
+                            break
                 merged_view = _merged_workspace_view_state(entry, existing_view)
+                for alias in alias_keys:
+                    if alias in view_states:
+                        del view_states[alias]
+                        view_states_changed = True
                 if merged_view is not None:
                     if view_states.get(ws_id_str) != merged_view:
                         view_states[ws_id_str] = merged_view
@@ -995,7 +1023,9 @@ def move_analysis_workspaces_and_summary(
             summary_changed = False
             for charge_state, snapshot in raw_snapshots.items():
                 key = str(charge_state)
-                if isinstance(merged.get(key), dict) or not isinstance(snapshot, dict):
+                if _is_usable_summary_snapshot(merged.get(key)) or not isinstance(snapshot, dict):
+                    continue
+                if isinstance(merged.get(key), dict) and not _is_usable_summary_snapshot(snapshot):
                     continue
                 merged[key] = copy.deepcopy(snapshot)
                 summary_changed = True

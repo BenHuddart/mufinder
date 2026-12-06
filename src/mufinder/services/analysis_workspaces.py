@@ -123,6 +123,21 @@ def analysis_workspace_count(document: ProjectDocument | None) -> int:
     return 0 if document is None else len(document.analysis_workspaces)
 
 
+def analysis_workspace_labels(document: ProjectDocument | None) -> list[tuple[str, str]]:
+    """Return ``(workspace_id, name)`` pairs in tab order without copying clustering data."""
+
+    if document is None:
+        return []
+    ordered = sorted(
+        document.analysis_workspaces.values(),
+        key=lambda workspace: (workspace.position, workspace.created_at, str(workspace.id)),
+    )
+    return [
+        (str(workspace.id), workspace.name.strip() or "Relaxation analysis")
+        for workspace in ordered
+    ]
+
+
 def analysis_workspaces(document: ProjectDocument | None) -> list[dict[str, object]]:
     """Return copies of the stored workspaces in tab order, assembled with view state.
 
@@ -391,6 +406,7 @@ __all__ = [
     "WORKSPACE_SCHEMA_VERSION",
     "add_analysis_workspace",
     "analysis_workspace_count",
+    "analysis_workspace_labels",
     "analysis_workspaces",
     "default_workspace_state",
     "delete_analysis_workspace",
