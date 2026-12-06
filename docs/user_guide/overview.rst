@@ -255,13 +255,20 @@ batch search in a model CoF₂ density.
 Muon Sites: Generation
 ~~~~~~~~~~~~~~~~~~~~~~
 
-``Muon Sites -> Generation`` commits initial muon positions to the project by
+``Muon Sites > Generation`` commits initial muon positions to the project by
 four methods: symmetry-aware random filling (by muon-muon separation or by a
-target number of positions), placement around atoms of a chosen element,
-manual fractional or Cartesian coordinates, and UEP sites.
+target number of positions, with ``Max attempts`` under ``Advanced``), placement
+around atoms of a chosen element (default 1 muon per atom and 1.0 Å minimum
+muon-atom distance), manual fractional or Cartesian coordinates, and UEP sites.
 Selected rows can be moved to the symmetry-equivalent position closest to an
 anchor (``Cluster positions…``) or removed before relaxation jobs are created.
-Creating jobs asks for the charge state: positive muon, muonium, or both.
+The ``State`` column shows ``Generated``, ``Staged (μ⁺)``, ``Staged (Mu)``, or
+``Staged (μ⁺, Mu)``; ``Create relaxation jobs…`` stages all unstaged starts for
+the active host when nothing is selected, switching to ``Create jobs from
+selected…`` when rows are selected. Staging asks for the charge state (positive
+muon, muonium, or both), adds a new charge state cleanly, and offers
+``Skip existing`` (default) or ``Create duplicate rows`` when a site is already
+staged in that charge state.
 
 The symmetry-aware random method follows the initial-position algorithm of
 Huddart *et al.*, ``MuFinder: A program to determine and analyse muon stopping
@@ -276,11 +283,14 @@ as custom coordinates.
 Muon Sites: Relaxations
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-``Muon Sites -> Relaxations`` holds one fixed-cell CASTEP geometry optimization
+``Muon Sites > Relaxations`` holds one fixed-cell CASTEP geometry optimization
 per staged position, in separate ``Positive muon`` and ``Muonium`` tabs. MuFinder
 sets the CASTEP charge from the tab, writes muonium rows spin-polarised by
-default, and gives each row its own supercell and parameters. Relaxations run
-outside MuFinder can be imported as read-only rows.
+default, defaults newly staged rows to the last supercell used on the active
+host (falling back to ``Unit cell``), and lets each row override its supercell
+and parameters. ``Create analysis workspace from selection`` enables once at
+least one selected row on the active tab has completed. Relaxations run outside
+MuFinder can be imported as read-only rows.
 
 A completed, failed, stopped or cancelled pristine or muon relaxation can be
 continued from its CASTEP checkpoint with ``Continue relaxation…``, which edits
@@ -288,7 +298,7 @@ the row's parameters in place and resumes the same job in the same directory.
 A completed relaxation's relaxed supercell can be saved as CIF or CASTEP
 ``.cell`` with ``Export relaxed structure`` in its row menu.
 
-See :doc:`/user_guide/site_generation` (Creating Relaxation Jobs),
+See :ref:`muon-relaxations` in :doc:`/user_guide/site_generation`,
 :ref:`continue-relaxation`, :ref:`export-relaxed-structures` and
 :doc:`/user_guide/relaxation_import`.
 :doc:`/user_guide/examples/cof2` relaxes ten starts as positive muons and as

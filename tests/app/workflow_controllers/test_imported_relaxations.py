@@ -976,3 +976,43 @@ def test_the_project_cannot_change_while_the_files_are_copied(
 
     assert seen == [(True, True)]
     assert len(project.document.sites) == 1
+
+
+def test_importing_and_removing_imported_relaxations_preserves_last_supercell_matrix(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both import mirroring and imported-row removal keep ``last_supercell_matrix`` across save/reopen."""
+
+    from mufinder.services.relaxation_import_removal import import_batches
+
+    host_id = str(project.host.id)
+    remembered = {host_id: [[2, 0, 0], [0, 2, 0], [0, 0, 2]]}
+    project.controller._view.set_form_state({"rows": [], "last_supercell_matrix": remembered})
+    project.document.ui_state["muon_relaxation_form"] = project.controller._view.collect_state()
+
+    folder = build_folder(tmp_path / "runs", sites=(1,))
+    project.commit(folder)
+
+    assert project.document.ui_state["muon_relaxation_form"]["last_supercell_matrix"] == remembered
+    assert project.controller._view.collect_state()["last_supercell_matrix"] == remembered
+
+    service = ProjectService()
+    service.save_project(project.document)
+    reloaded = service.load_project(project.document.project_root)
+    assert reloaded.ui_state["muon_relaxation_form"]["last_supercell_matrix"] == remembered
+
+    # Remove the imported batch via the controller and verify last_supercell_matrix survives.
+    batches = import_batches(project.document)
+    assert len(batches) == 1
+    monkeypatch.setattr(f"{_CONTROLLER}.choose_import_batch", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive", lambda *_args, **_kwargs: True
+    )
+
+    project.controller.remove_imported_relaxations()
+
+    assert project.document.ui_state["muon_relaxation_form"]["rows"] == []
+    assert project.document.ui_state["muon_relaxation_form"]["last_supercell_matrix"] == remembered
+    service.save_project(project.document)
+    reloaded_after = service.load_project(project.document.project_root)
+    assert reloaded_after.ui_state["muon_relaxation_form"]["last_supercell_matrix"] == remembered

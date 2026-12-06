@@ -16,11 +16,22 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from mufinder.domain.charge_states import (
+    MUONIUM_CHARGE_STATE,
+    POSITIVE_MUON_CHARGE_STATE,
+    canonical_charge_state,
+)
+from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import GenerationRun, MuonSite
 from mufinder.domain.text import natural_sort_key, plural, space_group_text
+from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.persistence import project_codec
-from mufinder.services.project_document import ProjectDocument
+from mufinder.persistence.codec import uuid_or_none
+from mufinder.services.project_document import ProjectDocument, definitions_for_stage
 from mufinder.services.site_generation_service import uep_site_coordinate_warning
+
+#: Canonical display order of staged muon charge states (``μ⁺`` before ``Mu``).
+_STAGED_CHARGE_STATE_ORDER = (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE)
 
 #: Name of each generation method as the summary line starts it.
 _METHOD_TITLES = {
@@ -279,7 +290,9 @@ class GenerationRunGroup:
 
     ``run_id`` is ``None`` for a group of earlier starts, which had no run.
     ``title`` is the group's header line and ``description`` its methods
-    sentence; ``site_ids`` are the starts in label order.
+    sentence; ``site_ids`` are the starts in label order, and
+    ``staged_charge_states`` carries any staged relaxation charge states found
+    for those starts in canonical ``(positive_muon, muonium)`` order.
     """
 
     key: str
@@ -287,6 +300,7 @@ class GenerationRunGroup:
     title: str
     description: str
     site_ids: tuple[UUID, ...]
+    staged_charge_states: tuple[tuple[UUID, tuple[str, ...]], ...] = ()
 
 
 def _run_method(site_method: str | None) -> str:
@@ -344,18 +358,72 @@ def _earlier_key(site: MuonSite) -> str:
     )
 
 
-def _earlier_group(sites: Sequence[MuonSite], host_label: str | None) -> GenerationRunGroup:
+def _collect_staged_charge_states(rows: object, charges_by_site: dict[UUID, set[str]]) -> None:
+    if not isinstance(rows, list):
+        return
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        site_id = uuid_or_none(row.get("site_id"))
+        if site_id is None:
+            continue
+        charge = canonical_charge_state(row.get("charge_state")) or POSITIVE_MUON_CHARGE_STATE
+        if charge in _STAGED_CHARGE_STATE_ORDER:
+            charges_by_site.setdefault(site_id, set()).add(charge)
+
+
+def staged_charge_states_by_site(document: ProjectDocument) -> dict[UUID, tuple[str, ...]]:
+    """Return the staged muon-relaxation charge states per site in canonical order.
+
+    Reads both the live ``muon_relaxation_form`` in ``document.ui_state`` and
+    stored muon-relaxation definitions, keeping ``positive_muon`` before
+    ``muonium``.
+    """
+
+    charges_by_site: dict[UUID, set[str]] = {}
+    form_state = document.ui_state.get("muon_relaxation_form", {})
+    if isinstance(form_state, Mapping):
+        _collect_staged_charge_states(form_state.get("rows", []), charges_by_site)
+    for definition in definitions_for_stage(
+        document,
+        WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+    ):
+        config = definition.parameters.get("configuration", {})
+        if isinstance(config, Mapping):
+            _collect_staged_charge_states(config.get("rows", []), charges_by_site)
+    return {
+        site_id: tuple(charge for charge in _STAGED_CHARGE_STATE_ORDER if charge in charges)
+        for site_id, charges in charges_by_site.items()
+    }
+
+
+def _group_staged_charge_states(
+    site_ids: Sequence[UUID], staged_by_site: Mapping[UUID, tuple[str, ...]]
+) -> tuple[tuple[UUID, tuple[str, ...]], ...]:
+    return tuple(
+        (site_id, staged_by_site[site_id]) for site_id in site_ids if site_id in staged_by_site
+    )
+
+
+def _earlier_group(
+    sites: Sequence[MuonSite],
+    host_label: str | None,
+    staged_by_site: Mapping[UUID, tuple[str, ...]],
+) -> GenerationRunGroup:
     first = sites[0]
     method = _run_method(first.generation_method)
     run = GenerationRun(method=method, parameters=_earlier_inputs(method, first.properties))
     line = run_summary_line(run, count=len(sites))
     sentence = run_methods_sentence(run, host_label=host_label, count=len(sites))
+    site_ids = tuple(site.id for site in sites)
     return GenerationRunGroup(
         key=f"earlier:{_earlier_key(first)}",
         run_id=None,
         title=f"{EARLIER_STARTS_TITLE}: {line}",
         description=f"{sentence} The seed and the host symmetry were not recorded.",
-        site_ids=tuple(site.id for site in sites),
+        site_ids=site_ids,
+        staged_charge_states=_group_staged_charge_states(site_ids, staged_by_site),
     )
 
 
@@ -376,6 +444,7 @@ def generation_run_groups(
     first. Starts are in natural label order within a group.
     """
 
+    staged_by_site = staged_charge_states_by_site(document)
     by_run: dict[UUID, list[MuonSite]] = {}
     earlier: dict[str, list[MuonSite]] = {}
     for site in sorted(sites, key=lambda item: natural_sort_key(item.label)):
@@ -385,7 +454,9 @@ def generation_run_groups(
         else:
             earlier.setdefault(_earlier_key(site), []).append(site)
     groups = [
-        _earlier_group(members, _host_label(document, members[0].source_structure_id))
+        _earlier_group(
+            members, _host_label(document, members[0].source_structure_id), staged_by_site
+        )
         for members in earlier.values()
     ]
     runs = sorted(
@@ -393,6 +464,7 @@ def generation_run_groups(
         key=lambda run: (run.created_at, str(run.id)),
     )
     for run in runs:
+        site_ids = tuple(site.id for site in by_run[run.id])
         groups.append(
             GenerationRunGroup(
                 key=str(run.id),
@@ -401,7 +473,8 @@ def generation_run_groups(
                 description=run_methods_sentence(
                     run, host_label=_host_label(document, run.source_structure_id)
                 ),
-                site_ids=tuple(site.id for site in by_run[run.id]),
+                site_ids=site_ids,
+                staged_charge_states=_group_staged_charge_states(site_ids, staged_by_site),
             )
         )
     return groups
@@ -410,10 +483,18 @@ def generation_run_groups(
 def generation_site_rows(
     groups: Sequence[GenerationRunGroup],
     sites: Iterable[MuonSite],
+    *,
+    document: ProjectDocument | None = None,
 ) -> list[dict[str, object]]:
     """Return the Generation page's table rows for ``groups``, in group and label order."""
 
     by_id = {site.id: site for site in sites}
+    if document is not None:
+        staged_by_site = staged_charge_states_by_site(document)
+    else:
+        staged_by_site = {
+            site_id: states for group in groups for site_id, states in group.staged_charge_states
+        }
     return [
         {
             "id": str(site.id),
@@ -421,6 +502,7 @@ def generation_site_rows(
             "method": site.generation_method or "",
             "coordinate_warning": uep_site_coordinate_warning(site),
             "status": site.status,
+            "staged_charge_states": staged_by_site.get(site.id, ()),
             "fractional": site.initial_fractional_position,
             "cartesian": site.initial_cartesian_position,
             "source_structure_id": (
@@ -441,4 +523,5 @@ __all__ = [
     "run_journal_line",
     "run_methods_sentence",
     "run_summary_line",
+    "staged_charge_states_by_site",
 ]

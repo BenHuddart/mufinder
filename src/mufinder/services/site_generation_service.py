@@ -645,21 +645,38 @@ def stage_generated_sites(
 
 def unstage_sites(
     document: ProjectDocument, site_ids: Iterable[UUID], *, still_listed: Collection[UUID]
-) -> bool:
+) -> SiteGenerationOutcome:
     """Return staged sites that no relaxation row lists any more to ``generated``.
 
     A site in ``still_listed`` keeps its status, as does one that is not staged.
-    Returns whether any site changed.
+    The outcome lists the unstaged sites, with an
+    ``unstage_muon_relaxation_sites`` provenance record when any site changed.
     """
 
-    changed = False
+    unstaged: list[MuonSite] = []
+    seen: set[UUID] = set()
     for site_id in site_ids:
+        if site_id in seen:
+            continue
+        seen.add(site_id)
         site = document.sites.get(site_id)
         if site is None or site.status != _STAGED_SITE_STATUS or site_id in still_listed:
             continue
         site.status = GENERATED_SITE_STATUS
-        changed = True
-    return changed
+        unstaged.append(site)
+
+    if not unstaged:
+        return SiteGenerationOutcome(sites=[])
+    record = ProvenanceRecord(
+        action="unstage_muon_relaxation_sites",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        actor="user",
+        description=f"Returned {plural(len(unstaged), 'staged muon site')} to generated",
+        parameters={"site_labels": [site.label for site in unstaged]},
+        input_entity_ids=[site.id for site in unstaged],
+        output_entity_ids=[site.id for site in unstaged],
+    )
+    return SiteGenerationOutcome(sites=unstaged, provenance=[record])
 
 
 def _requested_site_count(

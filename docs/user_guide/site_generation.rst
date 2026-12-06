@@ -46,13 +46,14 @@ Running the workflow
 4. **Optionally tidy the rows.** Click ``Cluster positions…`` to give
    symmetry-equivalent starts one common representative, or ``Remove
    selected`` to delete rows you do not want (see `Tidying generated rows`_).
-5. **Stage relaxation jobs.** Select rows and click ``Create jobs from
-   selected``. In ``Choose charge state``, pick ``Positive muon`` (the
-   default), ``Muonium`` or ``Both charge states`` (see `Creating relaxation
-   jobs`_).
-6. **Run the relaxations.** Open ``Muon Sites -> Relaxations``, check each
-   row's parameters and run the rows (see `Structural relaxations`_). Job
-   submission and the ``Job Dashboard`` are described in
+5. **Stage relaxation jobs.** Click ``Create relaxation jobs…`` to stage every
+   unstaged start for the active host, or select specific rows and click
+   ``Create jobs from selected…``. In ``Choose charge state``, pick
+   ``Positive muon`` (the default), ``Muonium`` or ``Both charge states`` (see
+   `Creating relaxation jobs`_).
+6. **Run the relaxations.** Open ``Muon Sites > Relaxations``, check each
+   row's supercell and parameters, and run the rows (see `Muon Relaxations`_).
+   Job submission and the ``Job Dashboard`` are described in
    :doc:`/getting_started/running_jobs`.
 
 The Generation page
@@ -67,15 +68,17 @@ The Generation page
 
 The page has the ``Generation Setup`` group on the left, with the ``Method``
 drop-down and the fields for the chosen method, the buttons ``Generate sites``,
-``Cluster positions…``, ``Remove selected`` and ``Create jobs from
-selected``, a progress bar that appears while background generation is running,
-and the generated-site table. The ``Preview Muon Sites`` viewer on the right
-(see :doc:`/user_guide/structure_viewer`) shows the host structure with the
-selected positions overlaid. The table has the columns ``Site``, ``Method``
+``Cluster positions…``, ``Remove selected`` and ``Create relaxation jobs…``
+(which switches to ``Create jobs from selected…`` when rows are selected), a
+progress bar that appears while background generation is running, and the
+generated-site table. The ``Preview Muon Sites`` viewer on the right (see
+:doc:`/user_guide/structure_viewer`) shows the host structure with the selected
+positions overlaid. The table has the columns ``Site``, ``Method``
 (``Random``, ``Near element``, ``Manual`` or ``UEP site``), ``State``
-(``Generated`` or ``Staged``) and the fractional coordinates ``fX``, ``fY`` and
-``fZ``. The active host the page generates in is named on the navigator's
-``Host Structure`` row.
+(``Generated``, ``Staged (μ⁺)``, ``Staged (Mu)``, ``Staged (μ⁺, Mu)`` or
+``Relaxed``) and the fractional coordinates ``fX``, ``fY`` and ``fZ``. The
+active host the page generates in is named on the navigator's ``Host Structure``
+row.
 
 The rows are grouped by the ``Generate sites`` run that made them, oldest run
 first. Each run has a header row that states its parameters in one line, for
@@ -83,17 +86,19 @@ example ``Random, 6 starts, ≥ 1.79 Å apart, ≥ 1.0 Å from atoms, P4₂/mnm 
 ops)``; its tooltip is the run's full description. Right-click a header row and
 choose ``Copy description`` to copy a sentence for a methods section (see `What
 MuFinder records about a generation run`_). Header rows are not selected with
-the rows under them. Sites generated before MuFinder recorded runs are grouped
-under an ``Earlier starts`` header, one per method and set of inputs, built from
-what each site kept.
+the rows under them. Starts without a generation-run record are grouped under
+an ``Earlier starts`` header, one per method and set of inputs, built from what
+each site kept.
 
 Within a run the rows are ordered with natural numeric sorting, so ``Random Site 2`` appears
-before ``Random Site 10``. Selected rows can be clustered around an anchor with
-``Cluster positions…``, staged with ``Create jobs from selected``, or removed
+before ``Random Site 10``. With no rows selected, ``Create relaxation jobs…``
+stages all unstaged (``Generated``) starts belonging to the active host, and is
+disabled when none remain. Selected rows can be clustered around an anchor with
+``Cluster positions…``, staged with ``Create jobs from selected…``, or removed
 with ``Remove selected`` or the ``Delete`` key (``Backspace`` on macOS) while
 the table has focus. Removing generated rows asks for confirmation before
-deleting them and notes if any selected ``Staged`` rows will be kept; if only
-``Staged`` rows are selected, MuFinder explains that they are in use on
+deleting them and notes if any selected staged rows will be kept; if only
+staged rows are selected, MuFinder explains that they are in use on
 ``Muon Relaxations`` and must have their relaxation rows removed first to
 unstage them. Press ``Escape`` to clear the selection.
 
@@ -282,15 +287,15 @@ energy) and ``fX``, ``fY``, ``fZ``.
 Each row uses the position of the group's representative in the asymmetric unit,
 not an averaged position or geometric centroid. The representative is the
 member of the group with the lowest classical UEP energy. Individual
-non-representative members are kept in the stored UEP search but are not shown in this version of the
-generation table.
+non-representative members are kept in the stored UEP search and are omitted
+from the generation table to keep the list compact.
 
 Generating stores the selected rows as normal generated sites for full
 structural relaxation. MuFinder also keeps the source job, site number,
 representative member index, classification, energies, and grouping settings
 with each site, and prevents the same UEP site from being added twice. A new site
-is labelled ``UEP site <n>``; one created in an older project keeps its stored
-label and metadata.
+is labelled ``UEP site <n>``; existing starts keep their stored label and
+metadata.
 
 Tidying generated rows
 ----------------------
@@ -348,19 +353,40 @@ an arbitrary tie-break.
 Creating relaxation jobs
 ------------------------
 
-Rows in the generated-site table can be selected and staged with ``Create jobs
-from selected``. The ``Choose charge state`` dialog asks which charge state to
-create: ``Positive muon`` (the default), ``Muonium``, or ``Both charge
-states``. Staging creates fixed-cell geometry-optimization rows in the matching
-charge-state tab under ``Muon Sites -> Relaxations`` and changes the
-corresponding site's status from ``generated`` to ``staged``. The initial
-position is carried forward as fractional coordinates in the single host unit
-cell. Choosing both charge states creates one row in each tab for every
-selected initial position. Once relaxed, each charge state's relaxation reaches
-Quantum Corrections, Energy Barriers and the ``Muon Sites`` summary on its own:
-the site records the relaxation of the charge state it was first relaxed in,
-even after that relaxation is started again, and the other charge state's relaxation is
-read from its row in the ``Relaxations`` page.
+The staging button follows the selection in the generated-site table:
+
+- **No rows selected:** ``Create relaxation jobs…`` stages every unstaged
+  (``Generated``) start belonging to the active host. It is disabled when no
+  unstaged starts exist for the active host.
+- **One or more rows selected:** ``Create jobs from selected…`` stages the
+  selected rows, including starts already staged in another charge state.
+
+The ``Choose charge state`` dialog asks which charge state to create:
+``Positive muon`` (the default), ``Muonium``, or ``Both charge states``.
+Staging creates fixed-cell geometry-optimization rows in the matching
+charge-state tab under ``Muon Sites > Relaxations`` and updates the site's
+``State`` column to ``Staged (μ⁺)``, ``Staged (Mu)``, or ``Staged (μ⁺, Mu)``.
+The initial position is carried forward as fractional coordinates in the single
+host unit cell. Choosing both charge states creates one row in each tab for
+every staged initial position.
+
+Staging a start into a charge state where it does not yet have a relaxation
+row — for example, staging a ``Staged (μ⁺)`` start into ``Muonium`` — adds the
+new row directly without a warning and updates its state to ``Staged (μ⁺, Mu)``.
+If one or more requested ``(site, charge state)`` pairs already have a row on
+``Muon Relaxations``, MuFinder opens an ``Already staged`` prompt offering:
+
+- **Skip existing** *(default and Escape)* — stages only the missing
+  ``(site, charge state)`` pairs, or leaves the relaxations table unchanged
+  with a status message if every requested pair is already staged.
+- **Create duplicate rows** — explicitly creates duplicate relaxation rows
+  alongside the existing ones (disambiguating labels with a numeric suffix).
+
+Once relaxed, each charge state's relaxation reaches Quantum Corrections,
+Energy Barriers and the ``Muon Sites`` summary on its own: the site records the
+relaxation of the charge state it was first relaxed in, even after that
+relaxation is started again, and the other charge state's relaxation is read
+from its row in the ``Relaxations`` page.
 
 .. figure:: ../_generated/screenshots/charge_state_dialog.webp
    :alt: The Choose Charge State dialog for ten selected initial positions,
@@ -377,8 +403,10 @@ output directories are separated by charge state, for example
 contains both charge states, MuFinder submits them as two batches so each group
 gets an unambiguous runtime-configuration dialog and remote working directory.
 
-Structural relaxations
-----------------------
+.. _muon-relaxations:
+
+Muon Relaxations
+----------------
 
 .. figure:: ../_generated/screenshots/muon_relaxations_page.webp
    :alt: The Structural Relaxations page, Positive muon tab, with ten completed
@@ -388,11 +416,27 @@ Structural relaxations
    Positive-muon relaxations in CoF₂, from synthetic outputs (see
    :doc:`/user_guide/examples/cof2`).
 
-The ``Muon Sites -> Relaxations`` page (titled ``Structural Relaxations``) is
+The ``Muon Sites > Relaxations`` page (titled ``Structural Relaxations``) is
 where you configure and run the full CASTEP geometry optimizations, one muon or
-muonium start per row. Rows are organized into ``Positive muon`` and
-``Muonium`` tabs. The charge state is chosen when jobs are staged rather than
-edited in the table, leaving more table width for labels and supercell names.
+muonium start per row. Before any rows are staged, an empty-state hint directs
+you to generate starting positions under ``Muon Sites > Generation`` and choose
+``Create relaxation jobs…``.
+
+Charge states and supercell inheritance
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Rows are organized into ``Positive muon`` and ``Muonium`` tabs. The charge
+state is chosen when jobs are staged rather than edited in the table, leaving
+more table width for labels and supercell names.
+
+Newly staged rows default their ``Supercell`` column to the last supercell
+matrix used on ``Muon Relaxations`` for the active host (stored per host in the
+project's form state, falling back to the last existing row on that host, and
+to ``Unit cell`` on a fresh host). Changing a row's supercell in the table or
+through ``Manage supercells…`` updates that remembered default for the active
+host, while keeping every row independently editable until its job is queued or
+completed.
+
 Rows can share a displayed site label (or labels that normalise to the same
 CASTEP seed name) when they live in different charge-state tabs, because each
 tab writes under its own charge prefix and folder, but not within one tab: a
@@ -422,18 +466,21 @@ Running the relaxations
 
 1. **Open the tab for the charge state** you staged, ``Positive muon`` or
    ``Muonium``.
-2. **Check the parameters.** Click ``Configure…`` in a row's ``Parameters``
-   column for one row, or select rows and click ``Configure selected
-   parameters…`` for several. The ``task``, ``charge``, ``fix_all_cell``, and
-   ``write_cell_structure`` settings are locked by MuFinder: the tab always
-   writes geometry-optimization jobs, keeps the host cell fixed, writes the
-   relaxed ``-out.cell`` file needed for result ingestion, and derives the
-   CASTEP total charge from the row's charge-state tab. Project-default XC
-   functional, cutoff energy and k-point settings are inherited unless a row
-   sets its own value: while the project has no default cutoff, rows without
-   their own basis choice write ``BASIS_PRECISION : FINE`` (including after the
-   project cutoff is cleared), and a row's own ``Basis Precision`` wins over
-   the project default cutoff. Supercell rows automatically receive an equivalent-density
+2. **Check the supercell and parameters.** Pick a saved supercell (or
+   ``Unit cell``) in each row's ``Supercell`` drop-down, or choose
+   ``Manage supercells…`` to create one. Click ``Configure…`` in a row's
+   ``Parameters`` column for one row, or select rows and click ``Configure
+   selected parameters…`` for several. The ``task``, ``charge``,
+   ``fix_all_cell``, and ``write_cell_structure`` settings are locked by
+   MuFinder: the tab always writes geometry-optimization jobs, keeps the host
+   cell fixed, writes the relaxed ``-out.cell`` file needed for result
+   ingestion, and derives the CASTEP total charge from the row's charge-state
+   tab. Project-default XC functional, cutoff energy and k-point settings are
+   inherited unless a row sets its own value: while the project has no default
+   cutoff, rows without their own basis choice write
+   ``BASIS_PRECISION : FINE`` (including after the project cutoff is cleared),
+   and a row's own ``Basis Precision`` wins over the project default cutoff.
+   Supercell rows automatically receive an equivalent-density
    ``KPOINT_MP_GRID`` suggestion when a project default grid is available.
    Muonium is open-shell, so muonium rows run spin-polarised by default and
    their dialog opens with ``Spin Polarized`` set to ``True``; setting it to
@@ -448,18 +495,23 @@ Running the relaxations
    coordinates under ``Final`` and the energy under ``Total Energy (eV)``.
    Final coordinates are folded back into the single host unit cell when the
    CASTEP job was run in a supercell.
-5. **Analyse the relaxed sites.** Select rows and click ``Create analysis
-   workspace from selection`` to compare them (see
-   :doc:`/user_guide/structural_relaxation_analysis`).
+5. **Create an analysis workspace.** Select one or more ``completed`` rows on
+   the active charge-state tab and click ``Create analysis workspace from
+   selection`` to group and compare them (see
+   :doc:`/user_guide/structural_relaxation_analysis`). The button stays
+   disabled until at least one selected row on the active tab has completed.
 
 Removing rows
 ~~~~~~~~~~~~~
 
 Rows are removed as on the Pristine Relaxation page, with the same questions
-about each job's files (see :ref:`relaxation-row-removal`). A removed row's
-site goes back to ``generated`` on the ``Generation`` page once no row in
-either charge-state tab lists it. Imported rows are removed with ``File >
-Remove imported relaxations…`` instead (see :doc:`/user_guide/relaxation_import`).
+about each job's files (see :ref:`relaxation-row-removal`). Removing one
+charge-state row of a ``Staged (μ⁺, Mu)`` site immediately updates its state on
+the ``Generation`` page to the remaining charge state; once no row in either
+charge-state tab lists the site, it returns to ``Generated`` and MuFinder
+records an unstage entry in the :doc:`/user_guide/journal`. Imported rows are
+removed with ``File > Remove imported relaxations…`` instead (see
+:doc:`/user_guide/relaxation_import`).
 
 What MuFinder writes
 ~~~~~~~~~~~~~~~~~~~~
@@ -526,6 +578,23 @@ supercell's lattice translations, as the generator uses them.
 
 The Journal's generation entry prints the header line followed by the seed.
 
+.. admonition:: Quoting the method
+
+   When reporting initial muon-site generation in a paper or supplementary
+   material, quote:
+
+   - the generation method and distance cutoffs (minimum periodic muon-muon and
+     muon-atom separations, element bond distance and 2.6 Å neighbour cutoff,
+     or the source UEP job and grouping tolerance);
+   - the random seed recorded for each random run (shown in the Journal entry
+     and in the run's copied description);
+   - the host space group, number of symmetry operations, and ``spglib``
+     symmetry tolerance (``0.001 Å``, or any fallback to ``P1``).
+
+   Right-click any run header row on ``Muon Sites > Generation`` and choose
+   ``Copy description`` to copy a ready-to-quote methods sentence containing
+   all of these values.
+
 Method
 ------
 
@@ -553,11 +622,11 @@ high-symmetry supercells.
 Estimating the separation from a count
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The estimate used by number-of-positions mode is based on the same volume model
-as the older MuFinder GUI. For a trial muon-muon separation
-:math:`d_{\mu\mu}`, MuFinder treats :math:`r_\mu = d_{\mu\mu}/2` as the radius
-of the volume reserved by one candidate. It estimates the free cell volume
-outside host-atom exclusion spheres with effective radius
+Number-of-positions mode estimates the separation from an excluded-volume
+model. For a trial muon-muon separation :math:`d_{\mu\mu}`, MuFinder treats
+:math:`r_\mu = d_{\mu\mu}/2` as the radius of the volume reserved by one
+candidate. It estimates the free cell volume outside host-atom exclusion
+spheres with effective radius
 
 .. math::
 
@@ -580,10 +649,9 @@ Here:
 - :math:`M_{\mathrm{sym}}` is the number of symmetry operations used to reserve
   symmetry-equivalent positions. It is ``1`` if symmetry-equivalent random
   positions are not being considered or symmetry detection is unavailable;
-- :math:`f_{\mathrm{fill}} = 0.350` is the empirical random-filling factor used
-  by the previous MuFinder implementation. It accounts for the fact that
-  sequential random filling with excluded volumes does not pack space
-  perfectly.
+- :math:`f_{\mathrm{fill}} = 0.350` is an empirical random-filling factor that
+  accounts for the fact that sequential random filling with excluded volumes
+  does not pack space perfectly.
 
 MuFinder numerically inverts this relationship to find the spacing expected to
 match the requested count.

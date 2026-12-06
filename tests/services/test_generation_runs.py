@@ -230,6 +230,7 @@ def test_generation_site_rows_follow_group_order_with_expected_keys(tmp_path: Pa
         "method": "uep_cluster",
         "coordinate_warning": site_generation_service.uep_site_coordinate_warning(ambiguous_uep),
         "status": "generated",
+        "staged_charge_states": (),
         "fractional": [0.2, 0.3, 0.4],
         "cartesian": [0.8, 1.2, 1.6],
         "source_structure_id": "",
@@ -241,7 +242,78 @@ def test_generation_site_rows_follow_group_order_with_expected_keys(tmp_path: Pa
         "method": "manual",
         "coordinate_warning": "",
         "status": "generated",
+        "staged_charge_states": (),
         "fractional": manual_site.initial_fractional_position,
         "cartesian": manual_site.initial_cartesian_position,
         "source_structure_id": str(host_id),
+    }
+
+
+def test_generation_site_rows_report_staged_charge_states_in_canonical_order(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.enums import WorkflowStage
+    from mufinder.domain.models import CalculationDefinition
+    from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
+
+    document = _document(tmp_path)
+    host_id = document.project.host_structure_id
+    pos_only = MuonSite(
+        label="Random Site 1",
+        status="staged",
+        generation_method="random",
+        source_structure_id=host_id,
+    )
+    mu_only = MuonSite(
+        label="Random Site 2",
+        status="staged",
+        generation_method="random",
+        source_structure_id=host_id,
+    )
+    both = MuonSite(
+        label="Random Site 3",
+        status="staged",
+        generation_method="random",
+        source_structure_id=host_id,
+    )
+    unstaged = MuonSite(
+        label="Random Site 4",
+        status="generated",
+        generation_method="random",
+        source_structure_id=host_id,
+    )
+    document.sites.update({s.id: s for s in (pos_only, mu_only, both, unstaged)})
+    document.ui_state["muon_relaxation_form"] = {
+        "rows": [
+            {"site_id": str(pos_only.id), "label": pos_only.label, "charge_state": "positive_muon"},
+            {"site_id": str(mu_only.id), "label": mu_only.label, "charge_state": "muonium"},
+            {"site_id": str(both.id), "label": both.label, "charge_state": "muonium"},
+        ]
+    }
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        parameters={
+            "configuration": {
+                "rows": [
+                    {
+                        "site_id": str(both.id),
+                        "label": both.label,
+                        "charge_state": "positive_muon",
+                    }
+                ]
+            }
+        },
+    )
+    document.calculations[definition.id] = definition
+
+    groups = generation_runs.generation_run_groups(document, document.sites.values())
+    rows = generation_runs.generation_site_rows(groups, document.sites.values())
+    by_label = {row["label"]: row["staged_charge_states"] for row in rows}
+
+    assert by_label == {
+        "Random Site 1": ("positive_muon",),
+        "Random Site 2": ("muonium",),
+        "Random Site 3": ("positive_muon", "muonium"),
+        "Random Site 4": (),
     }

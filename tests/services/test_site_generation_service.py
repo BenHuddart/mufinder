@@ -242,19 +242,23 @@ def test_unstaging_returns_staged_sites_no_row_lists_to_generated(tmp_path: Path
     relaxed = MuonSite(label="Relaxed", status="relaxed")
     document.sites.update({site.id: site for site in (unlisted, listed, relaxed)})
 
-    changed = site_generation_service.unstage_sites(
+    outcome = site_generation_service.unstage_sites(
         document, [unlisted.id, listed.id, relaxed.id], still_listed={listed.id}
     )
 
-    assert changed is True
+    assert outcome.sites == [unlisted]
+    assert [record.action for record in outcome.provenance] == ["unstage_muon_relaxation_sites"]
+    assert outcome.provenance[0].parameters == {"site_labels": ["Unlisted"]}
+    assert outcome.provenance[0].input_entity_ids == [unlisted.id]
+    assert outcome.provenance[0].output_entity_ids == [unlisted.id]
+    assert document.provenance == []
     assert (unlisted.status, listed.status, relaxed.status) == ("generated", "staged", "relaxed")
     # Nothing left to change: a site that is missing or already generated stays as it is.
-    assert (
-        site_generation_service.unstage_sites(
-            document, [unlisted.id, MuonSite(label="Gone").id], still_listed=set()
-        )
-        is False
+    noop = site_generation_service.unstage_sites(
+        document, [unlisted.id, MuonSite(label="Gone").id], still_listed=set()
     )
+    assert noop.sites == []
+    assert noop.provenance == []
 
 
 _RANDOM_REQUEST = {"selection_mode": "count", "count": 2, "seed": 1, "min_muon_atom": 0.8}

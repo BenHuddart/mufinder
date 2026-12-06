@@ -84,7 +84,7 @@ def test_widget_state_roundtrip_and_table_render(qapp) -> None:
 
 def test_widget_delete_selected_candidates_emits_site_ids(qapp) -> None:
     widget = MuonGenerationWidget()
-    assert widget._create_jobs_btn.text() == "Create jobs from selected"
+    assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
     assert not widget._create_jobs_btn.isEnabled()
     widget.set_sites(
         [
@@ -1503,4 +1503,275 @@ def test_cluster_positions_aborts_if_host_geometry_changes_while_dialog_is_open(
     assert len(infos) == 1
     assert infos[0][0] == "Host structure changed"
     assert "Reopen Cluster positions…" in infos[0][1]
+    widget.close()
+
+
+def test_widget_state_column_formats_charge_qualified_staged_states(qapp) -> None:
+    widget = MuonGenerationWidget()
+    widget.set_sites(
+        [
+            {
+                "id": "s-gen",
+                "label": "Site 1",
+                "method": "random",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.1, 0.2, 0.3],
+            },
+            {
+                "id": "s-pos",
+                "label": "Site 2",
+                "method": "random",
+                "status": "staged",
+                "staged_charge_states": ("positive_muon",),
+                "fractional": [0.2, 0.2, 0.3],
+            },
+            {
+                "id": "s-mu",
+                "label": "Site 3",
+                "method": "random",
+                "status": "staged",
+                "staged_charge_states": ("muonium",),
+                "fractional": [0.3, 0.2, 0.3],
+            },
+            {
+                "id": "s-both",
+                "label": "Site 4",
+                "method": "random",
+                "status": "staged",
+                "staged_charge_states": ("muonium", "positive_muon"),
+                "fractional": [0.4, 0.2, 0.3],
+            },
+            {
+                "id": "s-fallback",
+                "label": "Site 5",
+                "method": "random",
+                "status": "staged",
+                "staged_charge_states": (),
+                "fractional": [0.5, 0.2, 0.3],
+            },
+            {
+                "id": "s-relaxed",
+                "label": "Site 6",
+                "method": "random",
+                "status": "relaxed",
+                "staged_charge_states": ("positive_muon",),
+                "fractional": [0.6, 0.2, 0.3],
+            },
+        ]
+    )
+
+    states = [widget._site_table.item(row, 2).text() for row in range(6)]
+    assert states == [
+        "Generated",
+        "Staged (μ⁺)",
+        "Staged (Mu)",
+        "Staged (μ⁺, Mu)",
+        "Staged",
+        "Relaxed",
+    ]
+    widget.close()
+
+
+def test_widget_create_jobs_button_is_selection_aware_and_targets_unstaged_active_host_starts(
+    qapp,
+) -> None:
+    host_a = Structure(
+        label="Host A",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    host_b = Structure(
+        label="Host B",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    widget = MuonGenerationWidget()
+    widget.set_active_host(host_a)
+    widget.set_host_structure(host_a)
+    assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
+    assert widget._create_jobs_btn.accessibleName() == "Create relaxation jobs…"
+    assert not widget._create_jobs_btn.isEnabled()
+
+    widget.set_sites(
+        [
+            {
+                "id": "unstaged-a1",
+                "label": "Site A1",
+                "method": "random",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.1, 0.2, 0.3],
+                "source_structure_id": str(host_a.id),
+            },
+            {
+                "id": "staged-a2",
+                "label": "Site A2",
+                "method": "random",
+                "status": "staged",
+                "staged_charge_states": ("positive_muon",),
+                "fractional": [0.2, 0.2, 0.3],
+                "source_structure_id": str(host_a.id),
+            },
+            {
+                "id": "unstaged-b1",
+                "label": "Site B1",
+                "method": "random",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.3, 0.2, 0.3],
+                "source_structure_id": str(host_b.id),
+            },
+            {
+                "id": "unstaged-a3",
+                "label": "Site A3",
+                "method": "manual",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.4, 0.2, 0.3],
+                "source_structure_id": str(host_a.id),
+            },
+        ]
+    )
+
+    # No rows selected -> enabled as "Create relaxation jobs…", emitting only active-host unstaged rows.
+    assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
+    assert widget._create_jobs_btn.accessibleName() == "Create relaxation jobs…"
+    assert widget._create_jobs_btn.isEnabled()
+    emitted: list[list[str]] = []
+    widget.create_jobs_requested.connect(lambda site_ids: emitted.append(list(site_ids)))
+
+    widget._create_jobs_btn.click()
+    assert emitted == [["unstaged-a1", "unstaged-a3"]]
+
+    # Selecting the already-staged row switches to "Create jobs from selected…" and emits that selection.
+    widget._site_table.selectRow(1)
+    qapp.processEvents()
+    assert widget._create_jobs_btn.text() == "Create jobs from selected…"
+    assert widget._create_jobs_btn.accessibleName() == "Create jobs from selected…"
+    assert widget._create_jobs_btn.isEnabled()
+    widget._create_jobs_btn.click()
+    assert emitted[-1] == ["staged-a2"]
+
+    # Clearing selection returns to "Create relaxation jobs…".
+    widget._clear_site_selection()
+    assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
+    assert widget._create_jobs_btn.isEnabled()
+
+    # Busy generation disables staging; re-enabling restores unstaged-all availability.
+    widget.set_generation_controls_enabled(False)
+    assert not widget._create_jobs_btn.isEnabled()
+    widget.set_generation_controls_enabled(True)
+    assert widget._create_jobs_btn.isEnabled()
+
+    # When every active-host start is already staged and nothing is selected, button disables with clear tooltip.
+    widget.set_sites(
+        [
+            {
+                "id": "staged-a2",
+                "label": "Site A2",
+                "method": "random",
+                "status": "staged",
+                "staged_charge_states": ("positive_muon",),
+                "fractional": [0.2, 0.2, 0.3],
+                "source_structure_id": str(host_a.id),
+            }
+        ]
+    )
+    assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
+    assert not widget._create_jobs_btn.isEnabled()
+    assert "already staged" in widget._create_jobs_btn.toolTip().lower()
+    widget.close()
+
+
+def test_widget_bulk_staging_excludes_starts_without_matching_host_id(qapp) -> None:
+    host_a = Structure(
+        label="Host A",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    widget = MuonGenerationWidget()
+    widget.set_active_host(host_a)
+    widget.set_host_structure(host_a)
+    widget.set_sites(
+        [
+            {
+                "id": "valid-a",
+                "label": "Valid A",
+                "method": "random",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.1, 0.2, 0.3],
+                "source_structure_id": str(host_a.id),
+            },
+            {
+                "id": "missing-host",
+                "label": "Missing Host",
+                "method": "manual",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.4, 0.5, 0.6],
+                "source_structure_id": "",
+            },
+            {
+                "id": "none-host",
+                "label": "None Host",
+                "method": "manual",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.7, 0.8, 0.9],
+                "source_structure_id": None,
+            },
+        ]
+    )
+
+    emitted: list[list[str]] = []
+    widget.create_jobs_requested.connect(lambda site_ids: emitted.append(list(site_ids)))
+
+    assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
+    assert widget._create_jobs_btn.isEnabled()
+    widget._create_jobs_btn.click()
+
+    assert emitted == [["valid-a"]]
+
+    # If only unhosted starts remain, bulk staging is disabled.
+    widget.set_sites(
+        [
+            {
+                "id": "none-host",
+                "label": "None Host",
+                "method": "manual",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.7, 0.8, 0.9],
+                "source_structure_id": None,
+            }
+        ]
+    )
+    assert not widget._create_jobs_btn.isEnabled()
+    widget.close()
+
+
+def test_widget_bulk_staging_disabled_without_active_host(qapp) -> None:
+    widget = MuonGenerationWidget()
+    widget.set_sites(
+        [
+            {
+                "id": "site-1",
+                "label": "Site 1",
+                "method": "random",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.1, 0.2, 0.3],
+                "source_structure_id": "some-host-id",
+            }
+        ]
+    )
+    assert widget._host_structure is None
+    assert widget._active_host is None
+    assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
+    assert not widget._create_jobs_btn.isEnabled()
     widget.close()
