@@ -28,7 +28,11 @@ from mufinder.services.muon_sites_summary import (
     validated_muon_sites_summary_snapshot,
 )
 from tests.support.main_window import window_with_host
-from tests.support.muon_sites import add_relaxed_muon_site
+from tests.support.muon_sites import (
+    add_relaxed_muon_site,
+    bind_muon_relaxation_row,
+    relaxation_job_id,
+)
 from tests.support.structures import host_structure
 
 
@@ -903,14 +907,47 @@ def test_summary_empty_card_buttons_route_to_generation_relaxations_and_analysis
         mu_panel._open_button.click()
         assert window._project_navigator.active_route() == "muon_relaxations"
 
-        # 3. Completed positive-muon relaxation -> Positive muon goes to Analysis; Muonium stays Relaxations
+        # 3. Completed usable positive-muon relaxation -> Positive muon goes to Analysis; Muonium stays Relaxations
         relaxed = add_relaxed_muon_site(doc, label="pos_1", total_energy=-100.0)
         relaxed.source_structure_id = host.id
+        bind_muon_relaxation_row(
+            doc, relaxed, doc.jobs[relaxation_job_id(doc, relaxed)], POSITIVE_MUON_CHARGE_STATE
+        )
         window._set_active_route("muon_sites")
         assert pos_panel._open_button.text() == "Go to Analysis →"
         assert mu_panel._open_button.text() == "Go to Relaxations →"
         pos_panel._open_button.click()
         assert window._project_navigator.active_route() == "muon_analysis"
+    finally:
+        window.close()
+
+
+def test_summary_empty_card_updates_live_when_relaxation_completes(qapp, tmp_path: Path) -> None:
+    window, _service, doc, host = _window_with_host(tmp_path)
+    try:
+        start = MuonSite(
+            label="Start 1",
+            status="generated",
+            source_structure_id=host.id,
+            initial_fractional_position=(0.25, 0.25, 0.25),
+        )
+        doc.sites[start.id] = start
+        window._set_active_route("muon_sites")
+        pos_panel = window._muon_sites_summary_view._panels[POSITIVE_MUON_CHARGE_STATE]
+        mu_panel = window._muon_sites_summary_view._panels[MUONIUM_CHARGE_STATE]
+        assert pos_panel._open_button.text() == "Go to Relaxations →"
+        assert mu_panel._open_button.text() == "Go to Relaxations →"
+
+        # A positive-muon relaxation finishes while Muon Sites stays open -> live update on jobs refresh.
+        relaxed = add_relaxed_muon_site(doc, label="pos_1", total_energy=-100.0)
+        relaxed.source_structure_id = host.id
+        bind_muon_relaxation_row(
+            doc, relaxed, doc.jobs[relaxation_job_id(doc, relaxed)], POSITIVE_MUON_CHARGE_STATE
+        )
+        window._refresh_jobs_table()
+
+        assert pos_panel._open_button.text() == "Go to Analysis →"
+        assert mu_panel._open_button.text() == "Go to Relaxations →"
     finally:
         window.close()
 

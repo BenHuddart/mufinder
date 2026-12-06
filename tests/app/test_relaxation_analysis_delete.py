@@ -378,29 +378,104 @@ def test_remove_selected_button_context_menu_and_delete_backspace_shortcuts(qapp
         qapp.processEvents()
         assert remove_btn.isEnabled()
 
+        captured.clear()
         remove_btn.click()
-        assert captured[-1] == (str(workspace["id"]), [src_a.job_id])
+        assert captured == [(str(workspace["id"]), [src_a.job_id])]
 
         tree.setFocus(Qt.FocusReason.TabFocusReason)
         qapp.processEvents()
+        captured.clear()
         QTest.keyClick(tree, Qt.Key.Key_Delete)
-        assert captured[-1] == (str(workspace["id"]), [src_a.job_id])
+        assert captured == [(str(workspace["id"]), [src_a.job_id])]
 
+        captured.clear()
         QTest.keyClick(tree, Qt.Key.Key_Backspace)
-        assert captured[-1] == (str(workspace["id"]), [src_a.job_id])
+        assert captured == [(str(workspace["id"]), [src_a.job_id])]
 
-        # Context menu on a member row offers "Remove from analysis" and emits the signal.
+        # Context menu on a member row offers "Remove from analysis" and emits a distinct request.
         member_rect = tree.visualItemRect(member_a)
         menu = widget._build_site_tree_menu(str(workspace["id"]), tree, member_rect.center())
         assert menu is not None
         assert [action.text() for action in menu.actions()] == ["Remove from analysis"]
+        captured.clear()
         menu.actions()[0].trigger()
-        assert captured[-1] == (str(workspace["id"]), [src_a.job_id])
+        assert captured == [(str(workspace["id"]), [src_a.job_id])]
         menu.deleteLater()
 
         tree.clearSelection()
         qapp.processEvents()
         assert not remove_btn.isEnabled()
+    finally:
+        widget.close()
+        widget.deleteLater()
+
+
+def test_collapsing_cluster_excludes_hidden_members_from_removal(qapp) -> None:
+    host = host_structure()
+    src_a = _analysis_source("Site A", -10.0)
+    src_b = _analysis_source("Site B", -9.5)
+    workspace = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, src_a.job_id, (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, src_b.job_id, (0.5, 0.0, 0.0), 0.5, "6b"),
+        ],
+        name="Grouped",
+    )
+    workspace["job_ids"] = [str(src_a.job_id), str(src_b.job_id)]
+    workspace["clustering"]["result"]["cluster_labels"] = [1, 2]
+    widget = RelaxationAnalysisWidget()
+    captured: list[tuple[str, list]] = []
+    widget.remove_sites_requested.connect(lambda wid, ids: captured.append((wid, list(ids))))
+    try:
+        widget.set_context(
+            workspaces=[workspace],
+            sources=[src_a, src_b],
+            structures={host.id: host},
+            host_structure=host,
+            comparison_options=[],
+        )
+        widget.resize(1100, 700)
+        widget.show()
+        qapp.processEvents()
+
+        page = widget._workspace_tabs.currentWidget()
+        assert page is not None
+        remove_btn = page.findChild(QPushButton, "analysisRemoveSelectedButton")
+        tree = page.findChild(QTreeWidget)
+        assert remove_btn is not None and tree is not None
+
+        cluster_1 = tree.topLevelItem(0)
+        cluster_2 = tree.topLevelItem(1)
+        assert cluster_1 is not None and cluster_2 is not None
+        member_a = cluster_1.child(0)
+        member_b = cluster_2.child(0)
+        assert member_a is not None and member_b is not None
+
+        # Selecting member A then collapsing Cluster 1 disables Remove selected and ignores Delete.
+        member_a.setSelected(True)
+        qapp.processEvents()
+        assert remove_btn.isEnabled()
+        tree.collapseItem(cluster_1)
+        qapp.processEvents()
+        assert not remove_btn.isEnabled()
+        tree.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(tree, Qt.Key.Key_Delete)
+        assert captured == []
+
+        # Selecting visible member B while hidden member A stays selected removes ONLY member B.
+        member_b.setSelected(True)
+        qapp.processEvents()
+        assert remove_btn.isEnabled()
+        remove_btn.click()
+        assert captured == [(str(workspace["id"]), [src_b.job_id])]
+
+        # Expanding Cluster 1 restores member A to the visible selection.
+        tree.expandItem(cluster_1)
+        qapp.processEvents()
+        captured.clear()
+        remove_btn.click()
+        assert captured == [(str(workspace["id"]), [src_a.job_id, src_b.job_id])]
     finally:
         widget.close()
         widget.deleteLater()

@@ -1680,6 +1680,7 @@ class MainWindow(QMainWindow):
             if controller.refreshes_on_dashboard_sync:
                 controller.refresh_view()
         self._refresh_relaxation_analysis_context()
+        self._refresh_muon_sites_summary()
         self._refresh_navigator()
 
     def _persist_document_ui_state(self, *, failure_message: str) -> Literal[False] | None:

@@ -437,7 +437,7 @@ def test_a_grouping_recorded_when_applied_is_kept_when_the_host_changes_later(pr
 
 
 def test_empty_state_tracks_generation_relaxations_and_analysis_per_charge_state(project) -> None:
-    from mufinder.domain.models import CalculationRun, Job, MuonSite, Result
+    from mufinder.domain.models import CalculationRun, Job, MuonSite, Result, Structure
     from tests.support.muon_sites import bind_muon_relaxation_row
 
     service, doc, host = project
@@ -467,9 +467,12 @@ def test_empty_state_tracks_generation_relaxations_and_analysis_per_charge_state
         assert empty.button_label == "Go to Relaxations →"
         assert "Muon Sites > Relaxations" in empty.placeholder
 
-    # Completing a positive-muon relaxation advances only Positive muon to Analysis.
+    # Completing a usable positive-muon relaxation bound on the active host advances only Positive muon.
     relaxed = add_relaxed_muon_site(doc, label="pos_1", total_energy=-100.0)
     relaxed.source_structure_id = host.id
+    bind_muon_relaxation_row(
+        doc, relaxed, doc.jobs[relaxation_job_id(doc, relaxed)], POSITIVE_MUON_CHARGE_STATE
+    )
     pos_empty = muon_sites_summary_empty_state(doc, POSITIVE_MUON_CHARGE_STATE)
     mu_empty = muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE)
     assert pos_empty.route == "muon_analysis"
@@ -479,7 +482,7 @@ def test_empty_state_tracks_generation_relaxations_and_analysis_per_charge_state
     assert mu_empty.route == "muon_relaxations"
     assert mu_empty.button_label == "Go to Relaxations →"
 
-    # Binding a completed muonium relaxation row on the active host advances Muonium to Analysis.
+    # A completed muonium job without a usable derived relaxed structure stays on Relaxations.
     mu_job = Job(
         label="relax-mu",
         calc_type=MUONIUM_RELAXATION_CALC_TYPE,
@@ -492,6 +495,18 @@ def test_empty_state_tracks_generation_relaxations_and_analysis_per_charge_state
     doc.runs[mu_run.id] = mu_run
     doc.results[mu_result.id] = mu_result
     bind_muon_relaxation_row(doc, start, mu_job, MUONIUM_CHARGE_STATE)
+    assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_relaxations"
+
+    # Attaching a usable relaxed structure with H:mu advances Muonium to Analysis.
+    mu_relaxed = Structure(
+        label="mu relaxed",
+        origin="muon_relaxation",
+        lattice_vectors=host.lattice_vectors,
+        species=[*host.species, "H:mu"],
+        fractional_positions=[*host.fractional_positions, (0.5, 0.25, 0.25)],
+    )
+    doc.structures[mu_relaxed.id] = mu_relaxed
+    mu_result.derived_structure_ids = [mu_relaxed.id]
     assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_analysis"
 
     # An unconverged relaxation does not advance to Analysis.

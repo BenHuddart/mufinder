@@ -630,6 +630,43 @@ def test_pinning_over_an_existing_pin_confirms_replacement(
     assert MUONIUM_CHARGE_STATE in muon_sites_summary_snapshots(harness.document)
 
 
+def test_pinning_after_host_switch_confirms_replacing_other_host_pin(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, answered_choices
+) -> None:
+    harness.host.label = "Host A"
+    other_host = host_structure(label="Host B")
+    harness.service.add_structure(harness.document, other_host)
+    ws_a = _workspace(harness.host, name="Host A analysis")
+    ws_b = _workspace(other_host, name="Host B analysis")
+    store_workspaces(harness.document, ws_a, ws_b)
+
+    # Pin on Host A, then switch active host to Host B (hiding Host A's pin).
+    harness.controller().pin_to_summary(str(ws_a["id"]))
+    assert answered_choices == []
+    harness.document.project.host_structure_id = other_host.id
+
+    # Attempting to pin Host B's workspace confirms overwriting Host A's hidden pin.
+    harness.controller().pin_to_summary(str(ws_b["id"]))
+    assert len(answered_choices) == 1
+    prompt = answered_choices[-1]
+    assert prompt["title"] == "Replace pinned sites"
+    assert (prompt["default"], prompt["escape"]) == ("cancel", "cancel")
+    assert "'Host A'" in str(prompt["detail"])
+    assert "'Host A analysis'" in str(prompt["detail"])
+    # Default Cancel keeps Host A's stored snapshot untouched.
+    assert (
+        muon_sites_summary_snapshots(harness.document)[POSITIVE_MUON_CHARGE_STATE]["workspace_id"]
+        == ws_a["id"]
+    )
+
+    # Choosing Replace overwrites it with Host B's snapshot.
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "replace")
+    harness.controller().pin_to_summary(str(ws_b["id"]))
+    stored = muon_sites_summary_snapshots(harness.document)[POSITIVE_MUON_CHARGE_STATE]
+    assert stored["workspace_id"] == ws_b["id"]
+    assert stored["host_structure_id"] == str(other_host.id)
+
+
 def test_remove_relaxations_confirms_clears_grouping_and_unpins(
     harness: _Harness, confirmed_destructive_actions
 ) -> None:

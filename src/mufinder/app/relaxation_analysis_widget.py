@@ -770,10 +770,21 @@ class RelaxationAnalysisWidget(QWidget):
         )
 
     @staticmethod
+    def _is_item_visible_in_tree(item: QTreeWidgetItem) -> bool:
+        parent = item.parent()
+        while parent is not None:
+            if not parent.isExpanded():
+                return False
+            parent = parent.parent()
+        return True
+
+    @staticmethod
     def _selected_site_job_ids_in_table(table: QTreeWidget) -> list[UUID]:
         job_ids: list[UUID] = []
         seen: set[UUID] = set()
         for item in table.selectedItems():
+            if not RelaxationAnalysisWidget._is_item_visible_in_tree(item):
+                continue
             raw = item.data(0, _JOB_ID_ROLE)
             if not raw:
                 continue
@@ -973,6 +984,12 @@ class RelaxationAnalysisWidget(QWidget):
         )
         table.itemSelectionChanged.connect(
             lambda tree=table: self._sync_remove_button_for_table(tree)
+        )
+        table.itemCollapsed.connect(
+            lambda _item, tree=table: self._sync_remove_button_for_table(tree)
+        )
+        table.itemExpanded.connect(
+            lambda _item, tree=table: self._sync_remove_button_for_table(tree)
         )
         table.setProperty(
             "_delete_shortcuts",

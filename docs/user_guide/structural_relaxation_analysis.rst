@@ -309,10 +309,10 @@ Wyckoff label. A 3D preview renders the host structure with the pinned muon
 sites. Pinning requires that clustering has been run, that the workspace was
 built on the active host structure, and that its charge state is supported; the
 button reports if there is nothing to summarise yet or the host does not match.
-When that charge state already has a pinned snapshot on the active host (from
-another workspace or from an earlier grouping of the same workspace), MuFinder
-asks to confirm replacing it (``Replace pinned sites``, with ``Cancel`` as the
-default).
+When that charge state already has a pinned snapshot (from another workspace,
+from an earlier grouping of the same workspace, or from another host
+structure), MuFinder asks to confirm replacing it (``Replace pinned sites``,
+with ``Cancel`` as the default).
 
 Click ``Unpin`` — or press ``Delete`` (``Backspace`` on macOS) while focus is
 inside a pinned card — to clear a card after confirmation (``Unpin``, with

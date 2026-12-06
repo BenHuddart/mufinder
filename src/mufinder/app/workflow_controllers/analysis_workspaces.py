@@ -46,7 +46,6 @@ from mufinder.services.analysis_workspaces import (
 from mufinder.services.muon_sites_summary import (
     muon_sites_summary_snapshots,
     unpin_muon_sites,
-    validated_muon_sites_summary_snapshot,
     workspace_job_ids,
 )
 from mufinder.services.source_candidates import (
@@ -410,14 +409,45 @@ class AnalysisWorkspacesController:
             self._context.show_info(title, text)
             return
         charge_state = str(checked.charge_state)
-        existing = validated_muon_sites_summary_snapshot(document, charge_state)
-        if existing is not None:
+        existing = muon_sites_summary_snapshots(document).get(charge_state)
+        has_existing = isinstance(existing, Mapping) and (
+            bool(existing.get("sites")) or bool(str(existing.get("workspace_id", "")).strip())
+        )
+        if has_existing and isinstance(existing, Mapping):
             workspace = find_analysis_workspace(document, workspace_id)
             new_name = workspace_name(workspace) if workspace is not None else "Relaxation analysis"
             existing_workspace_id = str(existing.get("workspace_id", "")).strip()
             existing_name = str(existing.get("workspace_name", "")).strip() or "Analysis workspace"
             charge_label = muon_charge_state_label(charge_state)
-            if existing_workspace_id == str(workspace_id):
+            active_host_id = (
+                ""
+                if document.project.host_structure_id is None
+                else str(document.project.host_structure_id)
+            )
+            existing_host_id = str(existing.get("host_structure_id", "")).strip()
+            from_other_host = bool(existing_host_id) and existing_host_id != active_host_id
+            if from_other_host:
+                other_host_uuid = uuid_or_none(existing_host_id)
+                other_host = (
+                    document.structures.get(other_host_uuid)
+                    if other_host_uuid is not None
+                    else None
+                )
+                other_host_desc = (
+                    f"'{other_host.label}'"
+                    if other_host is not None and other_host.label
+                    else "another host structure"
+                )
+                prompt_text = (
+                    f"Replace the pinned {charge_label} sites from '{existing_name}' "
+                    f"with '{new_name}'?"
+                )
+                detail = (
+                    f"The Muon Sites summary currently stores a {charge_label} pin from "
+                    f"'{existing_name}' on {other_host_desc} (hidden while another host is "
+                    "active). Replacing it overwrites that stored snapshot."
+                )
+            elif existing_workspace_id == str(workspace_id):
                 prompt_text = f"Replace the pinned {charge_label} sites from '{existing_name}'?"
                 detail = (
                     "The Muon Sites summary already has a pinned snapshot from this analysis. "

@@ -24,7 +24,7 @@ from mufinder.domain.charge_states import (
     canonical_charge_state,
     muon_charge_state_label,
 )
-from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord, Structure
 from mufinder.domain.text import space_group_text
 from mufinder.domain.workflows import stage_spec
@@ -36,6 +36,7 @@ from mufinder.services.study_findings import FINGERPRINT_KEY, SUBJECT_KEY, input
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
     charge_state_for_job,
+    completed_muon_relaxation_sources,
     eligible_quantum_source_candidates,
 )
 
@@ -72,39 +73,22 @@ def _has_completed_relaxations_for_host(
     host_id: UUID,
     charge_state: str,
 ) -> bool:
-    for definition in document.calculations.values():
-        if definition.workflow_stage != WorkflowStage.MUON_RELAXATION:
-            continue
-        if host_id not in definition.input_structure_ids:
-            continue
-        for _label, row_charge_state, _site_id, job in muon_relaxation_row_jobs(
-            document, definition
-        ):
-            if row_charge_state != charge_state:
-                continue
-            if job is None or job.status != JobStatus.COMPLETED:
-                continue
-            latest_run = latest_run_for_job(document, job.id)
-            if (
-                latest_run is not None
-                and latest_run.result_id is not None
-                and latest_run.convergence_achieved is not False
-            ):
-                return True
-    for site in document.sites.values():
-        if site.source_structure_id is not None and site.source_structure_id != host_id:
-            continue
-        if site.relaxation_run_id is None:
-            continue
-        run = document.runs.get(site.relaxation_run_id)
-        if run is None or run.result_id is None or run.convergence_achieved is False:
-            continue
-        job = document.jobs.get(run.job_id) if run.job_id is not None else None
-        if job is None or job.status != JobStatus.COMPLETED:
-            continue
-        if charge_state_for_job(job) == charge_state:
-            return True
-    return False
+    rows = [
+        row
+        for definition in document.calculations.values()
+        if definition.workflow_stage == WorkflowStage.MUON_RELAXATION
+        and host_id in definition.input_structure_ids
+        for row in muon_relaxation_row_jobs(document, definition)
+    ]
+    if not rows:
+        return False
+    sources = completed_muon_relaxation_sources(
+        document,
+        rows,
+        run_for_job=lambda job_id: latest_run_for_job(document, job_id),
+        total_energy_for_job=lambda _job_id: None,
+    )
+    return any(source.charge_state == charge_state for source in sources)
 
 
 def _has_starts_for_host(document: ProjectDocument, host_id: UUID) -> bool:
