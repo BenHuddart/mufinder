@@ -31,15 +31,21 @@ representative relaxation job.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 import logging
+from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 import numpy as np
 
-from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, canonical_charge_state
+from mufinder.domain.charge_states import (
+    POSITIVE_MUON_CHARGE_STATE,
+    canonical_charge_state,
+    muon_charge_state_label,
+)
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import (
     STOPPING_SITE_CLUSTER_ORIGIN,
@@ -50,6 +56,8 @@ from mufinder.domain.models import (
     StoppingSite,
     utc_now,
 )
+from mufinder.domain.routes import magnetic_field_workspace_route
+from mufinder.domain.text import plural
 from mufinder.persistence.codec import to_jsonable, uuid_or_none
 from mufinder.persistence.migrations import SUMMARY_PIN_KEYS
 from mufinder.persistence.project_codec import stopping_site_from_dict
@@ -58,6 +66,7 @@ from mufinder.services.analysis_grouping import grouping_settings
 from mufinder.services.job_results import extract_total_energy
 from mufinder.services.muon_sites_summary import (
     SUMMARY_CHARGE_STATES,
+    grouping_method_text,
     muon_sites_summary_snapshots,
     ranked_distinct_sites,
     relaxed_site_grouping,
@@ -72,9 +81,14 @@ from mufinder.services.source_candidates import (
     completed_muon_relaxation_sources,
     eligible_quantum_source_candidates,
     energy_barrier_generated_sources,
+    muon_relaxation_rows_by_job,
     quantum_source_relative_energies,
+    source_relaxation_parameter_values,
 )
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
+
+if TYPE_CHECKING:
+    from mufinder.services.project_survey import SurveyLayer
 
 LOGGER = logging.getLogger(__name__)
 
@@ -122,11 +136,16 @@ class SiteUse:
     ``owner`` identifies the row's holder: a definition id for Hyperfine
     Coupling and Quantum Corrections, a path key for Energy Barriers, and the
     page or workspace id for Magnetic Fields. ``label`` is its name there.
+    ``route`` is the navigator route of the page that shows the row and
+    ``row_key`` the key of its row on that page (the source key, or the path
+    key), ``""`` for a Magnetic Fields page or workspace, which has no rows.
     """
 
     kind: SiteUseKind
     owner: str
     label: str
+    route: str = ""
+    row_key: str = ""
 
 
 def default_cluster_site_name(wyckoff_label: str, rank: int) -> str:
@@ -313,7 +332,8 @@ def _downstream_uses(document: ProjectDocument) -> list[tuple[SiteUse, str, froz
             key = str(source.get("key", "")).strip()
             if key:
                 label = str(source.get("label", "")).strip() or key
-                uses.append((SiteUse(kind, str(definition.id), label), key, frozenset()))
+                use = SiteUse(kind, str(definition.id), label, kind.value, key)
+                uses.append((use, key, frozenset()))
     for source in energy_barrier_generated_sources(document):
         jobs = frozenset(
             job_id
@@ -326,13 +346,21 @@ def _downstream_uses(document: ProjectDocument) -> list[tuple[SiteUse, str, froz
         if jobs:
             key = str(source.get("key", "")).strip()
             label = str(source.get("label", "")).strip() or key
-            uses.append((SiteUse(SiteUseKind.ENERGY_BARRIERS, key, label), "", jobs))
+            kind = SiteUseKind.ENERGY_BARRIERS
+            uses.append((SiteUse(kind, key, label, kind.value, key), "", jobs))
     for owner, label, form in _magnetic_field_forms(document):
         site = form.get("selected_muon_site")
         properties = site.get("properties") if isinstance(site, Mapping) else None
         jobs = frozenset(_field_site_job_ids(properties))
         if jobs:
-            uses.append((SiteUse(SiteUseKind.MAGNETIC_FIELDS, owner, label), "", jobs))
+            # The page's owner is its route; a saved workspace has a route of its own.
+            route = (
+                MAGNETIC_FIELDS_ROUTE
+                if owner == MAGNETIC_FIELDS_ROUTE
+                else magnetic_field_workspace_route(owner)
+            )
+            use = SiteUse(SiteUseKind.MAGNETIC_FIELDS, owner, label, route)
+            uses.append((use, "", jobs))
     return uses
 
 
@@ -945,13 +973,420 @@ def reconcile_after_relaxation_change(
         LOGGER.exception("Could not reconcile the stopping sites")
 
 
+# --- browsing ----------------------------------------------------------------
+
+#: The ``ui_state`` key holding the Site catalogue's filters.
+SITE_CATALOGUE_STATE_KEY = "muon_sites_dialog"
+#: The ``Analysis`` filter's value, and the ``Analysis`` column's text, for the
+#: sites no analysis groups.
+NOT_GROUPED_ANALYSIS = "not_grouped"
+NOT_GROUPED_TEXT = "Not grouped"
+#: The ``Analysis`` column's text for a kept site whose analysis was deleted.
+DELETED_ANALYSIS_TEXT = "Deleted analysis"
+#: The route of the Magnetic Fields page, which is also its saved form's owner.
+MAGNETIC_FIELDS_ROUTE = "magnetic_fields"
+
+
+@dataclass(frozen=True, slots=True)
+class SiteBrowserRow:
+    """One stopping site as the Site catalogue lists and describes it.
+
+    ``analysis_key`` is the analysis's id as text, or
+    :data:`NOT_GROUPED_ANALYSIS` for a single relaxation. ``facts`` are the
+    facts panel's groups of ``(caption, value)``. ``uses`` are the downstream
+    rows that start from the site, one per page row.
+    """
+
+    site_id: UUID
+    name: str
+    charge_state: str
+    charge_label: str
+    wyckoff_label: str
+    relative_energy_ev: float | None
+    member_count: int
+    analysis_key: str
+    analysis_name: str
+    pinned: bool
+    stale_reason: str
+    fractional_position: tuple[float, float, float]
+    representative_job_id: UUID | None
+    facts: tuple[tuple[tuple[str, str], ...], ...]
+    uses: tuple[SiteUse, ...]
+    notes: str
+
+
+@dataclass(frozen=True, slots=True)
+class SiteCatalogueFilter:
+    """The Site catalogue's filters: what is typed, the combos and ``Pinned only``.
+
+    ``charge_state`` and ``analysis`` are ``""`` for every value.
+    ``pinned_only`` is the user's choice; it applies only while some listed
+    site is pinned (:meth:`matches`), so the catalogue is never empty for
+    want of a pin.
+    """
+
+    search: str = ""
+    charge_state: str = ""
+    analysis: str = ""
+    pinned_only: bool = True
+
+    def matches(self, row: SiteBrowserRow, *, any_pinned: bool) -> bool:
+        """Whether ``row`` is shown under these filters."""
+
+        if self.pinned_only and any_pinned and not row.pinned:
+            return False
+        if self.charge_state and row.charge_state != self.charge_state:
+            return False
+        if self.analysis and row.analysis_key != self.analysis:
+            return False
+        text = self.search.strip().casefold()
+        return not text or any(
+            text in field.casefold() for field in (row.name, row.wyckoff_label, row.analysis_name)
+        )
+
+    def cleared(self) -> SiteCatalogueFilter:
+        """These filters with every one cleared, so every site shows."""
+
+        return SiteCatalogueFilter(pinned_only=False)
+
+
+def _charge_order(charge_state: str) -> int:
+    order = {state: index for index, state in enumerate(SUMMARY_CHARGE_STATES)}
+    return order.get(charge_state, len(order))
+
+
+def _generation_methods_text(document: ProjectDocument, site_ids: Sequence[UUID | None]) -> str:
+    # Deferred: ``project_survey`` imports the analysis workspaces, which import this module.
+    from mufinder.services.project_survey import generation_method_label
+
+    counts: dict[str, int] = {}
+    for site_id in site_ids:
+        site = document.sites.get(site_id) if site_id is not None else None
+        label = generation_method_label(site.generation_method if site is not None else None)
+        counts[label] = counts.get(label, 0) + 1
+    return ", ".join(f"{label} ({count})" for label, count in counts.items()) or "—"
+
+
+def _site_of_job(job_id: UUID | None, context: _Context) -> UUID | None:
+    """The muon site a relaxation job relaxed: its row's site, else the site it is linked to."""
+
+    source = context.completed_by_job.get(job_id) if job_id is not None else None
+    if source is not None and source.site_id is not None:
+        return source.site_id
+    candidate = context.candidates_by_job.get(job_id) if job_id is not None else None
+    return candidate.site.id if candidate is not None else None
+
+
+def _position_text(position: Sequence[float]) -> str:
+    return ", ".join(f"{float(value):.4f}" for value in position)
+
+
+def _row_facts(
+    document: ProjectDocument,
+    record: StoppingSite,
+    analysis_name: str,
+    context: _Context,
+) -> tuple[tuple[tuple[str, str], ...], ...]:
+    job = (
+        document.jobs.get(record.representative_job_id)
+        if record.representative_job_id is not None
+        else None
+    )
+    members = record.member_job_ids or (
+        [record.representative_job_id] if record.representative_job_id else []
+    )
+    found_by = _generation_methods_text(
+        document, [_site_of_job(job_id, context) for job_id in members]
+    )
+    if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN:
+        origin: tuple[tuple[str, str], ...] = (
+            ("Origin", f"{analysis_name}, cluster {record.cluster_index}"),
+            ("Grouped by", grouping_method_text(record.grouping) if record.grouping else "—"),
+        )
+    else:
+        origin = (("Origin", "Single relaxation"),)
+    wyckoff = record.wyckoff_label
+    if wyckoff and record.multiplicity:
+        wyckoff = f"{wyckoff} (multiplicity {record.multiplicity})"
+    return (
+        origin,
+        (("Found by", found_by), ("Representative", job.label if job is not None else "—")),
+        (("Position", _position_text(record.fractional_position)), ("Wyckoff", wyckoff or "—")),
+    )
+
+
+def site_browser_rows(document: ProjectDocument | None) -> list[SiteBrowserRow]:
+    """Return the active host's stopping sites as the Site catalogue lists them.
+
+    In :func:`stopping_sites` order. Each row carries the facts the catalogue
+    shows for it, and the downstream rows that use it (:func:`site_usage`).
+    The settings the site was relaxed with are read from the relaxation's
+    files, when one row is shown (:func:`site_relaxed_with_text`).
+    """
+
+    if document is None:
+        return []
+    records = stopping_sites(document)
+    if not records:
+        return []
+    context = _context(document)
+    uses = _downstream_uses(document)
+    rows: list[SiteBrowserRow] = []
+    for record in records:
+        workspace = (
+            document.analysis_workspaces.get(record.workspace_id)
+            if record.workspace_id is not None
+            else None
+        )
+        if record.origin_kind != STOPPING_SITE_CLUSTER_ORIGIN:
+            analysis_key, analysis_name = NOT_GROUPED_ANALYSIS, NOT_GROUPED_TEXT
+        else:
+            analysis_key = str(record.workspace_id)
+            analysis_name = workspace.name if workspace is not None else DELETED_ANALYSIS_TEXT
+        found: dict[tuple[str, str], SiteUse] = {}
+        for use, key, jobs in uses:
+            if (key and key == record.source_key) or (
+                record.representative_job_id is not None and record.representative_job_id in jobs
+            ):
+                # One link per page row, however many definitions list it.
+                found.setdefault((use.route, use.row_key or use.owner), use)
+        rows.append(
+            SiteBrowserRow(
+                site_id=record.id,
+                name=record.name,
+                charge_state=record.charge_state,
+                charge_label=muon_charge_state_label(record.charge_state).capitalize(),
+                wyckoff_label=record.wyckoff_label,
+                relative_energy_ev=record.relative_energy_ev,
+                member_count=len(record.member_job_ids) or 1,
+                analysis_key=analysis_key,
+                analysis_name=analysis_name,
+                pinned=record.pinned,
+                stale_reason=record.stale_reason,
+                fractional_position=(
+                    float(record.fractional_position[0]),
+                    float(record.fractional_position[1]),
+                    float(record.fractional_position[2]),
+                ),
+                representative_job_id=record.representative_job_id,
+                facts=_row_facts(document, record, analysis_name, context),
+                uses=tuple(found.values()),
+                notes=record.notes,
+            )
+        )
+    return rows
+
+
+def _settings_value_text(value: object, unit: str = "") -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return None
+    magnitude, value_unit = getattr(value, "value", None), getattr(value, "unit", None)
+    if isinstance(magnitude, (int, float)) and value_unit:
+        # A parsed ``.param`` value with its unit, such as ``700 eV``.
+        return f"{magnitude:g} {value_unit}"
+    if isinstance(value, (int, float)):
+        return f"{value:g} {unit}".strip()
+    if isinstance(value, (list, tuple)):
+        return "×".join(str(item) for item in value)
+    return str(value).strip() or None
+
+
+def site_relaxed_with_text(
+    document: ProjectDocument | None,
+    row: SiteBrowserRow,
+    output_directory: Callable[[Job], Path | None],
+) -> str:
+    """Return what the site's representative relaxation ran with, on one line.
+
+    The supercell its row stores, then the functional, cut-off energy,
+    k-point grid and spin treatment read from the relaxation's own ``.param``
+    and ``.cell`` (``"Supercell 2×2×2 · PBE · 700 eV · 4×4×4 k-points"``).
+    A setting the files do not give is left out; ``"—"`` when none is known.
+    """
+
+    job = (
+        document.jobs.get(row.representative_job_id)
+        if document is not None and row.representative_job_id is not None
+        else None
+    )
+    if document is None or job is None:
+        return "—"
+    parts: list[str] = []
+    entry = muon_relaxation_rows_by_job(document).get(job.id)
+    if entry is not None:
+        matrix = entry.get("supercell_matrix")
+        if isinstance(matrix, list) and len(matrix) == 3:
+            try:
+                diagonal = all(
+                    float(matrix[i][j]) == 0 for i in range(3) for j in range(3) if i != j
+                )
+                if diagonal:
+                    parts.append(
+                        "Supercell " + "×".join(f"{float(matrix[i][i]):g}" for i in range(3))
+                    )
+                else:
+                    parts.append("Supercell (not diagonal)")
+            except (TypeError, ValueError, IndexError):
+                pass
+        else:
+            parts.append("Host cell")
+    try:
+        values = source_relaxation_parameter_values(job, output_directory)
+    except OSError:
+        values = {}
+    functional = _settings_value_text(values.get("xc_functional"))
+    cutoff = _settings_value_text(values.get("cut_off_energy"), "eV")
+    grid = _settings_value_text(values.get("kpoint_mp_grid"))
+    parts.extend(part for part in (functional, cutoff) if part)
+    if grid:
+        parts.append(f"{grid} k-points")
+    spin = values.get("spin_polarized")
+    if isinstance(spin, bool) and spin:
+        parts.append("spin polarised")
+    return " · ".join(parts) or "—"
+
+
+def site_catalogue_filter(
+    document: ProjectDocument | None, rows: Sequence[SiteBrowserRow]
+) -> SiteCatalogueFilter:
+    """Return the filters stored in ``ui_state``, each reset when it names nothing listed.
+
+    With nothing stored, ``Pinned only`` is on: it then shows the pinned sites
+    when there are any and every site when there are none.
+    """
+
+    raw = document.ui_state.get(SITE_CATALOGUE_STATE_KEY) if document is not None else None
+    state = raw if isinstance(raw, Mapping) else {}
+    charge_state = str(state.get("charge_state") or "")
+    analysis = str(state.get("analysis") or "")
+    pinned_only = state.get("pinned_only", True)
+    return SiteCatalogueFilter(
+        search=str(state.get("search") or ""),
+        charge_state=charge_state if any(r.charge_state == charge_state for r in rows) else "",
+        analysis=analysis if any(r.analysis_key == analysis for r in rows) else "",
+        pinned_only=pinned_only if isinstance(pinned_only, bool) else True,
+    )
+
+
+def store_site_catalogue_filter(
+    document: ProjectDocument | None, site_filter: SiteCatalogueFilter
+) -> bool:
+    """Store ``site_filter`` in ``ui_state``; returns whether the stored value changed."""
+
+    if document is None:
+        return False
+    state = {
+        "search": site_filter.search,
+        "charge_state": site_filter.charge_state,
+        "analysis": site_filter.analysis,
+        "pinned_only": site_filter.pinned_only,
+    }
+    if document.ui_state.get(SITE_CATALOGUE_STATE_KEY) == state:
+        return False
+    document.ui_state[SITE_CATALOGUE_STATE_KEY] = state
+    return True
+
+
+def site_catalogue_choices(
+    rows: Sequence[SiteBrowserRow],
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Return the ``Charge`` and ``Analysis`` filters' ``(value, text)`` choices after ``All``.
+
+    Only values some site has are offered: charge states in summary order,
+    analyses in the order their sites are listed, ``Not grouped`` last.
+    """
+
+    charges = sorted(
+        {(row.charge_state, row.charge_label) for row in rows},
+        key=lambda item: (_charge_order(item[0]), item[0]),
+    )
+    analyses: dict[str, str] = {}
+    for row in rows:
+        if row.analysis_key != NOT_GROUPED_ANALYSIS:
+            analyses.setdefault(row.analysis_key, row.analysis_name)
+    if any(row.analysis_key == NOT_GROUPED_ANALYSIS for row in rows):
+        analyses[NOT_GROUPED_ANALYSIS] = NOT_GROUPED_TEXT
+    return charges, list(analyses.items())
+
+
+#: The Site catalogue's columns, in order.
+SITE_CATALOGUE_COLUMNS = ("Site", "Charge", "Wyckoff", "ΔE (meV)", "Members", "Analysis", "Pinned")
+
+
+def site_catalogue_sort_key(row: SiteBrowserRow, column: int) -> tuple[object, ...]:
+    """Return what orders ``row`` by column ``column`` of :data:`SITE_CATALOGUE_COLUMNS`.
+
+    Text sorts without regard to case; a site with no energy sorts last.
+    """
+
+    energy = row.relative_energy_ev
+    keys: tuple[tuple[object, ...], ...] = (
+        (row.name.casefold(),),
+        (_charge_order(row.charge_state), row.charge_state),
+        (row.wyckoff_label == "", row.wyckoff_label.casefold()),
+        (energy is None, energy if energy is not None else 0.0),
+        (row.member_count,),
+        (row.analysis_key == NOT_GROUPED_ANALYSIS, row.analysis_name.casefold()),
+        (not row.pinned,),
+    )
+    return keys[column] if 0 <= column < len(keys) else ()
+
+
+def site_use_link_text(use: SiteUse) -> str:
+    """Return a ``Used in`` link's text: the page, the row's name there and an arrow.
+
+    ``"Hyperfine Coupling: 8g · cluster 1 →"``; the Magnetic Fields page has no
+    rows, so its link names the page alone and a saved workspace's names the
+    workspace.
+    """
+
+    # Deferred: ``project_summary`` reaches this module through the magnetic-field results.
+    from mufinder.services.project_summary import stage_info
+
+    page = stage_info(use.kind.value).title
+    if use.kind is SiteUseKind.MAGNETIC_FIELDS and use.route == MAGNETIC_FIELDS_ROUTE:
+        return f"{page} →"
+    return f"{page}: {use.label} →"
+
+
+def site_catalogue_count_text(shown: int, total: int) -> str:
+    """Return the count line: ``"3 of 11 sites shown"``."""
+
+    return f"{shown} of {plural(total, 'site')} shown"
+
+
+def site_catalogue_survey_layer(rows: Sequence[SiteBrowserRow]) -> SurveyLayer | None:
+    """Return the shown sites as survey markers, marker ``i`` for row ``i``; ``None`` for none."""
+
+    # Deferred: ``project_survey`` imports the analysis workspaces, which import this module.
+    from mufinder.services.project_survey import SurveyLayer, SurveyMarker, SurveyMarkerKind
+
+    if not rows:
+        return None
+    markers = tuple(
+        SurveyMarker(row.fractional_position, SurveyMarkerKind.SITE, row.wyckoff_label, row.name)
+        for row in rows
+    )
+    return SurveyLayer("muon_sites", "", markers)
+
+
 __all__ = [
+    "DELETED_ANALYSIS_TEXT",
+    "MAGNETIC_FIELDS_ROUTE",
+    "NOT_GROUPED_ANALYSIS",
+    "NOT_GROUPED_TEXT",
+    "SITE_CATALOGUE_COLUMNS",
+    "SITE_CATALOGUE_STATE_KEY",
     "STALE_ANALYSIS_DELETED_REASON",
     "STALE_GROUPED_REASON",
     "STALE_GROUPING_CLEARED_REASON",
     "STALE_REGROUPED_REASON",
     "STALE_RELAXATION_REASON",
     "STALE_REPRESENTATIVE_REASON",
+    "SiteBrowserRow",
+    "SiteCatalogueFilter",
     "SiteUse",
     "SiteUseKind",
     "default_cluster_site_name",
@@ -961,7 +1396,16 @@ __all__ = [
     "reconcile_stopping_sites",
     "rename_stopping_site",
     "set_site_notes",
+    "site_browser_rows",
+    "site_catalogue_choices",
+    "site_catalogue_count_text",
+    "site_catalogue_filter",
+    "site_catalogue_sort_key",
+    "site_catalogue_survey_layer",
+    "site_relaxed_with_text",
     "site_usage",
+    "site_use_link_text",
+    "store_site_catalogue_filter",
     "stopping_site_by_key",
     "stopping_sites",
 ]

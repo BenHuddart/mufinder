@@ -75,7 +75,7 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
 PINNED_MAIN_WINDOW_LINES = 3496
-PINNED_MAIN_WINDOW_METHODS = 143
+PINNED_MAIN_WINDOW_METHODS = 141
 
 
 # App modules that still build their matplotlib canvas directly instead of

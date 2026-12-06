@@ -1536,6 +1536,16 @@ SCENES: dict[str, Scene] = {
         "muon_sites",
         Page("_muon_sites_summary_view", (1100, 800), prepare=frame_viewers),
     ),
+    "site_catalogue_dialog": Scene(
+        results_project,
+        None,
+        Dialog(
+            lambda window: window._site_catalogue.open(),
+            kind="MuonSitesDialog",
+            size=(1180, 720),
+            prepare=frame_viewers,
+        ),
+    ),
     # Quantum corrections.
     "quantum_corrections_page": Scene(
         results_project, "quantum_corrections", Page("_quantum_corrections_view", (1100, 340))

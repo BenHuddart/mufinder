@@ -230,6 +230,21 @@ def test_nuclear_relaxation_dialog_names_its_fields_and_combos(qapp) -> None:
         dialog.close()
 
 
+def test_the_site_catalogue_names_every_control(qapp, tmp_path) -> None:
+    from mufinder.app.muon_sites_dialog import MuonSitesDialog
+    from tests.support.muon_sites import host_project, two_site_project
+
+    _service, doc, host = host_project(tmp_path, "Catalogue")
+    two_site_project(doc, host)
+    dialog = MuonSitesDialog(doc)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+    finally:
+        dialog.close()
+
+
 def test_the_relaxation_import_dialog_names_every_control(qapp, tmp_path) -> None:
     from mufinder.app.relaxation_import_dialog import RelaxationImportDialog
     from mufinder.services.relaxation_import import scan_relaxation_folder

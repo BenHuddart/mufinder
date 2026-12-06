@@ -190,7 +190,7 @@ def _candidate_layers(document: ProjectDocument, host: Structure) -> list[Survey
         SurveyMarker(
             _wrap(site.initial_fractional_position),
             SurveyMarkerKind.CANDIDATE,
-            detail=f"{site.label or 'Candidate'} · {_method_label(site.generation_method)} · {site.status}",
+            detail=f"{site.label or 'Candidate'} · {generation_method_label(site.generation_method)} · {site.status}",
         )
         for site in sites
     )
@@ -329,7 +329,9 @@ def _host_fractional_from_cartesian(value: object, host: Structure) -> Fractiona
         return None
 
 
-def _method_label(method: str | None) -> str:
+def generation_method_label(method: str | None) -> str:
+    """Return how a site was generated, in words: ``"random"``, ``"UEP site"``."""
+
     return {
         "manual": "placed by hand",
         "random": "random",

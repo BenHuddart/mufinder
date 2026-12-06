@@ -27,6 +27,7 @@ from mufinder.app.project_home import ProjectHomeWidget
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import MuonSite, ProvenanceRecord, Result, utc_now
 from mufinder.services.journal import short_day_label
+from mufinder.services.muon_sites_summary import all_pinned_muon_sites
 from mufinder.services.project_service import ProjectService
 from mufinder.services.project_survey import discovered_sites_layer
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
@@ -216,14 +217,17 @@ def test_a_refresh_keeps_the_selected_site_not_its_row(qapp, tmp_path: Path) -> 
     home.close()
 
 
-def test_return_and_double_click_on_a_site_open_the_muon_sites_summary(
+def test_return_and_double_click_on_a_site_open_the_site_catalogue_at_it(
     qapp, tmp_path: Path
 ) -> None:
-    home = _home(_pinned_project(tmp_path).document)
+    document = _pinned_project(tmp_path).document
+    home = _home(document)
     home.show()
     qapp.processEvents()
     routes: list[str] = []
+    asked: list[object] = []
     home.route_requested.connect(routes.append)
+    home.site_catalogue_requested.connect(asked.append)
 
     home.sites_table.setFocus()
     home.sites_table.selectRow(0)
@@ -233,7 +237,10 @@ def test_return_and_double_click_on_a_site_open_the_muon_sites_summary(
     QTest.mouseClick(home.sites_table.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
     QTest.mouseDClick(home.sites_table.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
 
-    assert routes == ["muon_sites", "muon_sites", "muon_sites"]
+    first, second = (site.site_id for site in all_pinned_muon_sites(document)[:2])
+    assert asked == [first, first, second]
+    assert all(document.stopping_sites[site_id].pinned for site_id in asked)
+    assert routes == []
     home.close()
 
 
@@ -431,6 +438,8 @@ def test_the_viewer_is_created_after_the_page_first_paints(
     created = count_created_interactors(monkeypatch)
     home = _home(_pinned_project(tmp_path).document)
     home.show()
+    announced: list[bool] = []
+    home.survey.viewer_created.connect(lambda: announced.append(True))
 
     # Shown but not yet painted: no viewer and no render window.
     assert home.survey.viewer is None
@@ -439,15 +448,17 @@ def test_the_viewer_is_created_after_the_page_first_paints(
     viewer = home.survey.create_viewer()
 
     assert viewer is home.survey.viewer
+    assert announced == [True]
     assert home.survey.isAncestorOf(viewer)
     assert len(created) == 2  # the scene and the axes triad
     assert viewer._interaction_hint.isHidden()
     assert viewer._selection_label.isHidden()
     assert viewer.accessibleName() == "Cell Survey"
     assert home.survey.placeholder_label.isHidden()
-    # A second call keeps the viewer it has.
+    # A second call keeps the viewer it has, and announces nothing.
     assert home.survey.create_viewer() is viewer
     assert len(created) == 2
+    assert announced == [True]
     home.close()
 
 

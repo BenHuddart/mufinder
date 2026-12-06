@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
-from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     STOPPING_SITE_CLUSTER_ORIGIN,
@@ -19,10 +20,23 @@ from mufinder.services.muon_sites_summary import (
     store_muon_sites_summary_snapshot,
     unpin_muon_sites,
 )
-from mufinder.services.source_candidates import eligible_quantum_source_candidates
+from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
+from mufinder.services.source_candidates import (
+    ENERGY_BARRIERS_FORM_STATE_KEY,
+    eligible_quantum_source_candidates,
+)
 from mufinder.services.stopping_sites import (
+    DELETED_ANALYSIS_TEXT,
+    MAGNETIC_FIELDS_ROUTE,
+    NOT_GROUPED_ANALYSIS,
+    NOT_GROUPED_TEXT,
+    SITE_CATALOGUE_COLUMNS,
+    SITE_CATALOGUE_STATE_KEY,
+    STALE_ANALYSIS_DELETED_REASON,
     STALE_REGROUPED_REASON,
     STALE_REPRESENTATIVE_REASON,
+    SiteBrowserRow,
+    SiteCatalogueFilter,
     SiteUseKind,
     default_cluster_site_name,
     pinned_stopping_sites,
@@ -30,9 +44,18 @@ from mufinder.services.stopping_sites import (
     reconcile_stopping_sites,
     rename_stopping_site,
     set_site_notes,
+    site_browser_rows,
+    site_catalogue_choices,
+    site_catalogue_count_text,
+    site_catalogue_filter,
+    site_catalogue_sort_key,
+    site_catalogue_survey_layer,
+    site_relaxed_with_text,
     site_usage,
+    site_use_link_text,
     stopping_site_by_key,
     stopping_sites,
+    store_site_catalogue_filter,
 )
 from tests.support.muon_sites import (
     host_project,
@@ -508,3 +531,234 @@ def test_clearing_a_custom_name_restores_the_default_on_a_kept_stale_record(proj
 
     assert rename_stopping_site(doc, high_record.id, "")
     assert doc.stopping_sites[high_record.id].name == "4b · site 2"
+
+
+# --- browsing ----------------------------------------------------------------------
+
+
+def _rows_by_name(doc):
+    return {row.name: row for row in site_browser_rows(doc)}
+
+
+def test_browser_rows_list_every_site_in_catalogue_order_with_their_facts(project) -> None:
+    _service, doc, host = project
+    low_a, _low_b, _high, workspace = two_site_project(doc, host)
+    low_a.generation_method = "random"
+    _pin(doc, workspace)
+    workspace_id = workspace["id"]
+
+    rows = site_browser_rows(doc)
+
+    assert [row.name for row in rows] == ["8c · site 1", "4b · site 2", "low_b"]
+    first, second, single = rows
+    assert [row.analysis_key for row in rows] == [workspace_id, workspace_id, NOT_GROUPED_ANALYSIS]
+    assert [row.analysis_name for row in rows] == ["Analysis", "Analysis", NOT_GROUPED_TEXT]
+    assert [row.pinned for row in rows] == [True, True, False]
+    assert [row.charge_label for row in rows] == ["Positive muon"] * 3
+    assert [row.member_count for row in rows] == [1, 1, 1]
+    assert first.relative_energy_ev == 0.0 and second.relative_energy_ev == 0.5
+    assert first.facts[0] == (
+        ("Origin", "Analysis, cluster 1"),
+        ("Grouped by", "Connected components"),
+    )
+    assert first.facts[1] == (("Found by", "random (1)"), ("Representative", "relax-low_a"))
+    assert first.facts[2] == (("Position", "0.2500, 0.2500, 0.2500"), ("Wyckoff", "8c"))
+    assert single.facts[0] == (("Origin", "Single relaxation"),)
+    assert single.wyckoff_label == ""
+    assert first.uses == ()
+
+
+def test_browser_rows_name_a_deleted_analysis_and_the_stale_reason(project) -> None:
+    _service, doc, host = project
+    _low_a, _low_b, high, _workspace = two_site_project(doc, host)
+    high_record = next(
+        r for r in _clusters(doc) if r.representative_job_id == relaxation_job_id(doc, high)
+    )
+    _use_in_hyperfine(doc, high_record.source_key)
+    job = doc.jobs[relaxation_job_id(doc, high)]
+    job.status = JobStatus.DEFINED
+    reconcile_after_relaxation_change(doc, [job])
+
+    store_workspaces(doc)
+
+    row = next(row for row in site_browser_rows(doc) if row.site_id == high_record.id)
+    assert row.analysis_name == DELETED_ANALYSIS_TEXT
+    assert row.stale_reason == STALE_ANALYSIS_DELETED_REASON
+
+
+def test_browser_rows_link_each_use_to_its_page_and_row(project) -> None:
+    _service, doc, host = project
+    low_a, _low_b, high, _workspace = two_site_project(doc, host)
+    first = _rows_by_name(doc)["8c · site 1"]
+    key = _key(doc, low_a)
+    _use_in_hyperfine(doc, key)
+    # A second definition listing the same row gives one link, not two.
+    _use_in_hyperfine(doc, key)
+    phonons = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type="quantum_definition",
+        parameters={"configuration": {"sources": [{"key": key, "label": "Low site"}]}},
+    )
+    doc.calculations[phonons.id] = phonons
+    path_label = "8c · site 1 → 4b · site 2"
+    doc.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {
+        "generated_sources": [
+            {
+                "key": "path-1",
+                "label": path_label,
+                "reactant_job_id": str(relaxation_job_id(doc, low_a)),
+                "product_job_id": str(relaxation_job_id(doc, high)),
+            }
+        ]
+    }
+    cluster = {"representative_job_id": str(first.representative_job_id)}
+    site_state = {"properties": {"cluster": cluster}}
+    doc.ui_state["magnetic_field_form"] = {"selected_muon_site": site_state}
+    doc.ui_state["magnetic_field_workspaces"] = [
+        {"id": "w1", "title": "Pinned field", "form": {"selected_muon_site": site_state}}
+    ]
+
+    uses = _rows_by_name(doc)["8c · site 1"].uses
+
+    assert [(use.kind, use.route, use.row_key, use.label) for use in uses] == [
+        (SiteUseKind.HYPERFINE_COUPLING, "hyperfine_coupling", key, "Row A"),
+        (SiteUseKind.QUANTUM_CORRECTIONS, "quantum_corrections", key, "Low site"),
+        (SiteUseKind.ENERGY_BARRIERS, "energy_barriers", "path-1", path_label),
+        (SiteUseKind.MAGNETIC_FIELDS, "magnetic_fields", "", "Magnetic fields"),
+        (SiteUseKind.MAGNETIC_FIELDS, "magnetic_fields/workspace/w1", "", "Pinned field"),
+    ]
+    assert [site_use_link_text(use) for use in uses] == [
+        "Hyperfine Coupling: Row A →",
+        "Quantum Corrections: Low site →",
+        f"Energy Barriers: {path_label} →",
+        "Magnetic Fields →",
+        "Magnetic Fields: Pinned field →",
+    ]
+    assert _rows_by_name(doc)["4b · site 2"].uses[0].kind is SiteUseKind.ENERGY_BARRIERS
+    assert MAGNETIC_FIELDS_ROUTE == MAGNETIC_FIELD_PAGE_OWNER
+
+
+def _row(name, *, charge=POSITIVE_MUON_CHARGE_STATE, wyckoff="", analysis="a", pinned=False):
+    return SiteBrowserRow(
+        site_id=uuid4(),
+        name=name,
+        charge_state=charge,
+        charge_label=charge,
+        wyckoff_label=wyckoff,
+        relative_energy_ev=None,
+        member_count=1,
+        analysis_key=analysis,
+        analysis_name="Wide analysis" if analysis == "a" else NOT_GROUPED_TEXT,
+        pinned=pinned,
+        stale_reason="",
+        fractional_position=(0.0, 0.0, 0.0),
+        representative_job_id=None,
+        facts=(),
+        uses=(),
+        notes="",
+    )
+
+
+def test_the_filter_matches_by_search_charge_analysis_and_pin() -> None:
+    pinned = _row("8g · site 1", wyckoff="8g", pinned=True)
+    muonium = _row("Mu site", charge=MUONIUM_CHARGE_STATE)
+    single = _row("relax-7", analysis=NOT_GROUPED_ANALYSIS)
+    rows = [pinned, muonium, single]
+
+    def shown(site_filter, *, any_pinned=True):
+        return [row.name for row in rows if site_filter.matches(row, any_pinned=any_pinned)]
+
+    everything = SiteCatalogueFilter(pinned_only=False)
+    assert shown(SiteCatalogueFilter()) == ["8g · site 1"]
+    assert shown(SiteCatalogueFilter(), any_pinned=False) == ["8g · site 1", "Mu site", "relax-7"]
+    assert shown(replace(everything, search="8G")) == ["8g · site 1"]
+    assert shown(replace(everything, search="wide")) == ["8g · site 1", "Mu site"]
+    assert shown(replace(everything, search="not grouped")) == ["relax-7"]
+    assert shown(replace(everything, charge_state=MUONIUM_CHARGE_STATE)) == ["Mu site"]
+    assert shown(replace(everything, analysis=NOT_GROUPED_ANALYSIS)) == ["relax-7"]
+    assert SiteCatalogueFilter(search="x", analysis="a").cleared() == everything
+
+
+def test_the_choices_sort_keys_and_count_line() -> None:
+    rows = [
+        _row("b", charge=MUONIUM_CHARGE_STATE),
+        _row("A", analysis=NOT_GROUPED_ANALYSIS),
+        _row("c", wyckoff="4a", pinned=True),
+    ]
+
+    charges, analyses = site_catalogue_choices(rows)
+
+    assert charges == [
+        (POSITIVE_MUON_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE),
+        (MUONIUM_CHARGE_STATE, MUONIUM_CHARGE_STATE),
+    ]
+    assert analyses == [("a", "Wide analysis"), (NOT_GROUPED_ANALYSIS, NOT_GROUPED_TEXT)]
+
+    def order(column):
+        return [r.name for r in sorted(rows, key=lambda r: site_catalogue_sort_key(r, column))]
+
+    assert order(0) == ["A", "b", "c"]
+    assert order(1) == ["A", "c", "b"]
+    assert order(2) == ["c", "b", "A"]
+    assert order(5) == ["b", "c", "A"]
+    assert order(len(SITE_CATALOGUE_COLUMNS) - 1)[0] == "c"
+    assert site_catalogue_count_text(3, 11) == "3 of 11 sites shown"
+    assert site_catalogue_count_text(1, 1) == "1 of 1 site shown"
+
+
+def test_the_filter_is_stored_once_and_read_back_against_what_is_listed(project) -> None:
+    _service, doc, host = project
+    _low_a, _low_b, _high, workspace = two_site_project(doc, host)
+    rows = site_browser_rows(doc)
+
+    assert site_catalogue_filter(doc, rows) == SiteCatalogueFilter()
+
+    stored = SiteCatalogueFilter("site", POSITIVE_MUON_CHARGE_STATE, workspace["id"], False)
+    assert store_site_catalogue_filter(doc, stored)
+    assert not store_site_catalogue_filter(doc, stored)
+    assert doc.ui_state[SITE_CATALOGUE_STATE_KEY]["analysis"] == workspace["id"]
+    assert site_catalogue_filter(doc, rows) == stored
+
+    # A value nothing listed has any more falls back to every value.
+    doc.ui_state[SITE_CATALOGUE_STATE_KEY].update(
+        charge_state=MUONIUM_CHARGE_STATE, analysis="gone", pinned_only="yes"
+    )
+    assert site_catalogue_filter(doc, rows) == SiteCatalogueFilter("site", "", "", True)
+
+
+def test_the_survey_layer_has_one_marker_per_shown_site(project) -> None:
+    _service, doc, host = project
+    two_site_project(doc, host)
+    rows = site_browser_rows(doc)
+
+    layer = site_catalogue_survey_layer(rows)
+
+    assert layer is not None and layer.title == ""
+    assert [marker.detail for marker in layer.markers] == [row.name for row in rows]
+    assert layer.markers[0].position == (0.25, 0.25, 0.25)
+    assert site_catalogue_survey_layer([]) is None
+
+
+def test_relaxed_with_reads_the_row_s_cell_and_the_relaxation_s_files(project, tmp_path) -> None:
+    _service, doc, host = project
+    workspace = _bound_project(doc, host)[3]
+    store_workspaces(doc, workspace)
+    first = site_browser_rows(doc)[0]
+    job = doc.jobs[first.representative_job_id]
+    folder = tmp_path / job.label
+    folder.mkdir()
+    (folder / f"{job.label}.param").write_text(
+        "xc_functional : PBE\ncut_off_energy : 700 eV\n", encoding="utf-8"
+    )
+    (folder / f"{job.label}.cell").write_text(
+        "%BLOCK LATTICE_CART\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n"
+        "%BLOCK POSITIONS_FRAC\nSi 0 0 0\n%ENDBLOCK POSITIONS_FRAC\n"
+        "KPOINT_MP_GRID : 4 4 4\n",
+        encoding="utf-8",
+    )
+
+    text = site_relaxed_with_text(doc, first, lambda _job: folder)
+
+    assert text == "Host cell · PBE · 700 eV · 4×4×4 k-points"
+    assert site_relaxed_with_text(doc, first, lambda _job: None) == "Host cell"
+    assert site_relaxed_with_text(None, first, lambda _job: folder) == "—"

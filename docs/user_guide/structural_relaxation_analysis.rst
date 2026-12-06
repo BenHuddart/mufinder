@@ -364,6 +364,81 @@ it if the host changes. If the source workspace or cluster no longer exists
 when you follow a link, MuFinder opens the Analysis tab and notes that the
 pinned analysis has changed.
 
+.. _browsing-the-sites:
+
+Browsing the sites
+------------------
+
+.. figure:: ../_generated/screenshots/site_catalogue_dialog.webp
+   :alt: The Site catalogue listing four pinned CoF₂ sites, with the 4c positive-muon
+         site selected, shown in the host cell and described in the facts panel.
+
+   The Site catalogue for the CoF₂ example, with every pinned site listed.
+
+The ``Site catalogue`` lists every distinct muon site the project has found on
+the active host structure: one row for each cluster of a grouped analysis
+workspace, and one for each relaxed site that belongs to no cluster. Open it in any of these ways:
+
+- click ``Site catalogue…`` at the bottom of the project navigator;
+- choose ``View > Site catalogue…`` or press Ctrl+L (Cmd+L on macOS);
+- on the :doc:`/user_guide/project_home`, double-click a row of ``Muon sites
+  found``, or select it and press Return or Enter, to open the catalogue at
+  that site.
+
+The button and the menu entry are available while a project is open. The
+catalogue is modal: close it with ``Close`` or Escape.
+
+The table has one row per site, with the columns ``Site`` (its name),
+``Charge``, ``Wyckoff``, ``ΔE (meV)`` (its relative energy, as the analysis
+workspace gives it), ``Members`` (how many relaxations the cluster holds),
+``Analysis`` (the workspace it came from, or ``Not grouped``) and ``Pinned``
+(whether it is on the Muon Sites summary). Rows come positive muon first, then
+muonium; within each, the clusters analysis by analysis in rank order, then the
+sites in no cluster. Click a column heading to sort by it, and again to reverse
+the order; the sort is not kept when the catalogue closes.
+
+Above the table:
+
+- ``Search…`` keeps the sites whose name, Wyckoff label or analysis name
+  contains the text;
+- ``Charge`` and ``Analysis`` keep one charge state or one analysis;
+- ``Pinned only`` keeps the sites pinned to the Muon Sites summary. It is on
+  until you turn it off, and has no effect, greyed out, while no site is pinned;
+- a count (``3 of 11 sites shown``) and ``Clear filters``, which shows every
+  site.
+
+MuFinder keeps the filters with the project and restores them the next time the
+catalogue opens. Opening the catalogue at a site the filters would hide clears
+them, so the site is shown.
+
+Select a site to see it on the right. The 3D view shows the host cell with the
+listed sites, the selected one ringed. Below it the facts panel gives:
+
+- ``Origin``: the analysis and cluster the site came from, and ``Grouped by``,
+  the clustering method and its settings; a relaxed site in no cluster reads
+  ``Single relaxation``;
+- ``Found by``, how the starting positions of its relaxations were generated,
+  and ``Representative``, the relaxation that stands for the site;
+- ``Relaxed with``: the supercell, functional, cut-off energy, k-point grid and
+  spin polarisation of the representative relaxation;
+- ``Position``, the fractional coordinates, and ``Wyckoff``, the label with its
+  multiplicity;
+- ``Used in``: one link for each workflow row that uses the site, for example
+  ``Hyperfine Coupling: Row A →``, from Hyperfine Coupling, Quantum Corrections,
+  Energy Barriers and Magnetic Fields. A link closes the catalogue and selects
+  that row on its page;
+- ``Notes``: your own notes on the site, saved as you type.
+
+To rename a site, click ``Rename…`` or double-click its name. A blank name gives the site back its default name (for example ``4c · site 1``).
+Names and notes are kept with the project.
+
+A site whose representative relaxation was started again, reset or removed is
+**stale**: its row is greyed, and the facts panel says why. It stays in the
+catalogue, and on the summary if pinned, until the relaxation completes again.
+
+With no sites yet, the catalogue says so and offers ``Go to Muon Sites →``,
+which closes it and opens the Muon Sites page.
+
 Exporting to CIF
 ----------------
 

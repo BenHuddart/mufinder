@@ -5,8 +5,8 @@ page: the logo and a title over cards to create or open a project and the five
 newest recent projects. With a project open it is the project home
 (``ProjectHomeWidget``), which has no logo or title of its own beyond the
 project's name. The page only asks for things; the main window acts on
-``new_requested``, ``open_requested``, ``recent_requested`` and
-``route_requested``.
+``new_requested``, ``open_requested``, ``recent_requested``,
+``route_requested`` and ``site_catalogue_requested``.
 """
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ class HomePage(QWidget):
     open_requested = Signal()
     recent_requested = Signal(str)
     route_requested = Signal(str)
+    site_catalogue_requested = Signal(object)
 
     def __init__(self, recent_projects: RecentProjects, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -203,6 +204,7 @@ class HomePage(QWidget):
 
         self.project_home = ProjectHomeWidget(page)
         self.project_home.route_requested.connect(self.route_requested)
+        self.project_home.site_catalogue_requested.connect(self.site_catalogue_requested)
         layout.addWidget(self.project_home, 1)
         return page
 

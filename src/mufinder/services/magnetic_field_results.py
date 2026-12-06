@@ -589,7 +589,7 @@ def magnetic_field_owner_forms(
         forms.append(
             (
                 owner,
-                str(workspace.get("name", "")).strip() or owner,
+                str(workspace.get("title", "")).strip() or "Magnetic Fields",
                 form if isinstance(form, Mapping) else None,
             )
         )

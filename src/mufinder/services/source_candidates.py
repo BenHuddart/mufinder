@@ -1337,7 +1337,7 @@ RELAXATION_ENERGY_PARAMETERS = (
 )
 
 
-def _muon_relaxation_rows_by_job(document: ProjectDocument) -> dict[UUID, Mapping[str, object]]:
+def muon_relaxation_rows_by_job(document: ProjectDocument) -> dict[UUID, Mapping[str, object]]:
     """Map each bound muon-relaxation job to the row it ran, from the newest definition."""
 
     rows_by_job: dict[UUID, Mapping[str, object]] = {}
@@ -1470,7 +1470,7 @@ def completed_muon_relaxation_sources(
         return []
     sources: list[CompletedRelaxationAnalysisSource] = []
     seen: set[UUID] = set()
-    rows_by_job = _muon_relaxation_rows_by_job(document)
+    rows_by_job = muon_relaxation_rows_by_job(document)
     for label, charge_state, site_id, job in rows:
         if job is None or job.status != JobStatus.COMPLETED or job.id in seen:
             continue
@@ -1691,6 +1691,7 @@ __all__ = [
     "fractional_triplet_from_source",
     "keep_stored_path_keys",
     "mixes_calculations",
+    "muon_relaxation_rows_by_job",
     "newest_completed_structure_id",
     "pristine_displacement_reference_options",
     "quantum_seed_name_for_key",

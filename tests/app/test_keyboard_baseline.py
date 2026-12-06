@@ -69,6 +69,10 @@ KNOWN_EXCEPTIONS: dict[tuple[str, str], tuple[str | None, str]] = {
         "Enter reaches the dialog after a preview-repeat spin box commits its value, so it "
         "presses Use Structure only from a focused button and never closes the builder.",
     ),
+    ("MuonSitesDialog", "enter"): (
+        "notes_edit",
+        "Enter in the site's notes starts a new line, as in any multi-line text box.",
+    ),
     ("GeometryProgressDialog", "reach"): (
         "_table",
         "The criteria table is display-only and is not a Tab stop.",
@@ -358,6 +362,15 @@ def _site_selection(ctx):
     return MuonSiteSelectionDialog(uep_cluster_document(ctx.tmp), feo_host_structure())
 
 
+def _site_catalogue(ctx):
+    from mufinder.app.muon_sites_dialog import MuonSitesDialog
+    from tests.support.muon_sites import host_project, two_site_project
+
+    _service, doc, host = host_project(ctx.tmp, "Catalogue")
+    two_site_project(doc, host)
+    return MuonSitesDialog(doc)
+
+
 def _structure_viewer(ctx):
     from mufinder.app.viewer_dialog import StructureViewerDialog
 
@@ -609,6 +622,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "MuonChargeStateDialog": _charge_state,
     "MuonCouplingPairDialog": _coupling_pair,
     "MuonSiteSelectionDialog": _site_selection,
+    "MuonSitesDialog": _site_catalogue,
     "NewProjectDialog": _new_project,
     "NuclearRelaxationDialog": _nuclear_relaxation,
     "NudgedElasticBandConfigDialog": _neb_config,

@@ -422,7 +422,8 @@ defined by two of these modules, and a pinned count may only fall.
      - The page shown when no workflow page is (``HomePage``): the welcome
        page's cards and its five newest recent projects with no project open,
        the project home (``ProjectHomeWidget``) with one. It asks the main
-       window for a new, existing or recent project and for a stage's page.
+       window for a new, existing or recent project, for a stage's page and
+       for the Site catalogue at a site.
    * - ``mufinder.app.project_navigator``
      - The navigator panel (``ProjectNavigator``): the project's name,
        elided, over a flat list view with one delegate. ``navigator_rows``
@@ -445,7 +446,26 @@ defined by two of these modules, and a pinned count may only fall.
        ``mufinder.app.page_registry``, shows the
        page and sets the current row with ``set_current_route``, which emits
        nothing. Workspace rows have a context menu that asks for their
-       deletion.
+       deletion. ``Site catalogue…``, fixed below the list and enabled with a
+       project open, emits ``site_catalogue_requested``.
+   * - ``mufinder.app.muon_sites_dialog``
+     - The Site catalogue (``MuonSitesDialog``, a ``StructureViewerDialog``)
+       and its opener (``SiteCatalogueController``). The dialog lays out what
+       ``mufinder.services.stopping_sites`` returns: the rows
+       (``site_browser_rows``), the filter and its stored state, the choices,
+       sort keys, count text, use links and the survey layer it hands its
+       ``CellSurveyWidget``; renames and notes go through
+       ``rename_stopping_site`` and ``set_site_notes``. It is modal and records
+       what it changed (``changed``) and the page a ``Used in`` link asked for
+       (``requested_route``). The controller owns ``View > Site catalogue…``
+       (Ctrl+L), opens the dialog from it, the navigator's button and the
+       project home's ``Muon sites found`` table through ``run_guarded_action``,
+       persists the project's ``ui_state`` when the dialog changed something,
+       and then shows the requested page and selects the row
+       (``select_rows_for_keys``), or says on the status bar that the row is
+       gone. The survey's viewer is built after the dialog's first paint
+       (``CellSurveyWidget.viewer_created``) and the dialog then resets its Tab
+       order.
    * - ``mufinder.app.host_switch``
      - The question asked before the active host changes
        (``confirm_host_switch``, through ``confirm_choice``), only when
@@ -1271,7 +1291,18 @@ defined by two of these modules, and a pinned count may only fall.
        ``stopping_site_by_key``, ``pinned_stopping_sites``,
        ``pinned_sites_state``), renames them and stores notes
        (``rename_stopping_site``, ``set_site_notes``) and finds the downstream
-       rows that use one (``site_usage``).
+       rows that use one (``site_usage``; each ``SiteUse`` names the page route
+       and row key a link opens). For the Site catalogue it builds the browsing
+       rows (``site_browser_rows``, ``SiteBrowserRow``, with grouped facts),
+       reads the representative relaxation's settings lazily
+       (``site_relaxed_with_text``), filters, sorts and counts the rows
+       (``SiteCatalogueFilter``, ``site_catalogue_choices``,
+       ``site_catalogue_sort_key``, ``site_catalogue_count_text``), names the
+       links (``site_use_link_text``), builds the survey layer
+       (``site_catalogue_survey_layer``) and keeps the filter in
+       ``ui_state["muon_sites_dialog"]`` (``site_catalogue_filter``,
+       ``store_site_catalogue_filter``), dropping a stored value that names
+       nothing listed.
    * - ``mufinder.services.analysis_workspaces``
      - The relaxation analysis workspaces stored as durable
        ``RelaxationAnalysisWorkspace`` entities in

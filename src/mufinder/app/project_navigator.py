@@ -20,6 +20,10 @@ route-to-page map and tells the panel which row to show as current, which
 emits nothing. Workspace and comparison-table rows have a context menu that asks
 for their deletion (``delete_analysis_requested``,
 ``delete_magnetic_workspace_requested``, ``delete_comparison_table_requested``).
+
+Below the list, fixed at the panel's foot, the ``Site catalogue…`` button asks
+for the Site catalogue (``site_catalogue_requested``); it is enabled while a
+project is open and follows the list in the Tab order.
 """
 
 from __future__ import annotations
@@ -45,6 +49,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QListView,
     QMenu,
+    QPushButton,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -555,6 +560,7 @@ class ProjectNavigator(QFrame):
     delete_analysis_requested = Signal(str)
     delete_magnetic_workspace_requested = Signal(str)
     delete_comparison_table_requested = Signal(object)
+    site_catalogue_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -602,6 +608,18 @@ class ProjectNavigator(QFrame):
         body_layout.addWidget(self.view, 1)
         layout.addWidget(body, 1)
 
+        footer = QHBoxLayout()
+        footer.setContentsMargins(SPACING.sm, SPACING.sm, SPACING.sm, 0)
+        self.site_catalogue_button = QPushButton("Site catalogue…", self)
+        self.site_catalogue_button.setObjectName("projectNavigatorSiteCatalogueButton")
+        self.site_catalogue_button.setAccessibleName("Site catalogue")
+        self.site_catalogue_button.setToolTip(
+            "Browse every muon site of the project: where it came from and where it is used."
+        )
+        self.site_catalogue_button.clicked.connect(lambda: self.site_catalogue_requested.emit())
+        footer.addWidget(self.site_catalogue_button, 1)
+        layout.addLayout(footer)
+
         self.refresh(None, None)
 
     # --- header ---------------------------------------------------------------
@@ -635,6 +653,7 @@ class ProjectNavigator(QFrame):
 
         previous = self.current_route() if keep_current else None
         self._has_document = document is not None
+        self.site_catalogue_button.setEnabled(self._has_document)
         self._silent = True
         try:
             self._model.set_rows(navigator_rows(document, summary))

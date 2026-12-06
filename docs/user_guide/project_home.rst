@@ -31,8 +31,9 @@ Using the project home
    to go back to it.
 2. **Check the sites found.** The ``Muon sites found`` table lists the sites
    pinned to the Muon Sites summary. Select a row to pick out that site in the
-   survey of the cell; double-click it, or press Return or Enter, to open the
-   Muon Sites summary.
+   survey of the cell; double-click it, or press Return or Enter, to open it in
+   the Site catalogue (see
+   :ref:`Browsing the sites <browsing-the-sites>`).
 3. **Look at the cell.** Turn the survey's 3D view with the mouse, or use the
    ``a``, ``b`` and ``c`` buttons beside ``Along:`` and ``Reset view`` (see
    `Survey of the cell`_).

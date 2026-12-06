@@ -102,6 +102,7 @@ from mufinder.app.relaxation_analysis_widget import (
 )
 from mufinder.app.relaxation_widget import PristineRelaxationWidget
 from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
+from mufinder.app.muon_sites_dialog import SiteCatalogueController
 from mufinder.app.muon_sites_summary_widget import MuonSitesSummaryWidget
 from mufinder.app.uep_widget import UEPWidget
 from mufinder.app.host_structure_widget import HostStructureWidget
@@ -845,6 +846,11 @@ class MainWindow(QMainWindow):
         self._main_stack.addWidget(self._quantum_corrections_view)
         self._main_stack.addWidget(self._journal_view)
         self._page_registry = self._build_page_registry()
+        self._site_catalogue = SiteCatalogueController(
+            self, self._build_workflow_controller_context(), self.show_page, self._page_registry
+        )
+        self._project_navigator.site_catalogue_requested.connect(self._site_catalogue.open)
+        self._home_page.site_catalogue_requested.connect(self._site_catalogue.open)
 
         self._job_dashboard = JobDashboard(
             JobDashboardDeps(
@@ -932,6 +938,7 @@ class MainWindow(QMainWindow):
 
         has_project = self._document is not None
         self._navigator_panel.set_project_open(has_project)
+        self._site_catalogue.set_project_open(has_project)
         self._place_jobs_dock_once()
         self._jobs_dock.setVisible(has_project and self._jobs_dock_wanted)
         self._jobs_dock.toggleViewAction().setEnabled(has_project)
@@ -1186,6 +1193,7 @@ class MainWindow(QMainWindow):
         view_menu = self.menuBar().addMenu("&View")
         view_menu.addAction(self._navigator_panel.toggle_action)
         view_menu.addAction(self._jobs_dock.toggleViewAction())
+        view_menu.addAction(self._site_catalogue.open_action)
         self._jobs_dock.toggleViewAction().toggled.connect(self._on_jobs_dock_toggled)
         appearance_menu = view_menu.addMenu("&Appearance")
         appearance_group = QActionGroup(self)
@@ -1560,11 +1568,6 @@ class MainWindow(QMainWindow):
             "Open the analysis dialog in the child workflow and adopt a project default to pin it here."
         )
 
-    def _host_structure_id_text(self) -> str | None:
-        if self._document is None or self._document.project.host_structure_id is None:
-            return None
-        return str(self._document.project.host_structure_id)
-
     def _cutoff_overview_summary_rows(self) -> list[tuple[str, str]]:
         if self._document is None:
             return [
@@ -1659,7 +1662,7 @@ class MainWindow(QMainWindow):
             self._document, summary, keep_current=preserve_selection
         ):
             self._main_stack.setCurrentWidget(self._home_page)
-            self._sync_home_content_page()
+            self._home_page.show_project_page(self._document is not None)
         self._home_page.set_document(self._document, summary)
 
     def _refresh_jobs_table(self) -> None:
@@ -1986,11 +1989,8 @@ class MainWindow(QMainWindow):
     def _show_project_home(self) -> None:
         self._project_navigator.set_current_route(PROJECT_HOME_ROUTE)
         self._main_stack.setCurrentWidget(self._home_page)
-        self._sync_home_content_page()
-        self._sync_project_home()
-
-    def _sync_home_content_page(self) -> None:
         self._home_page.show_project_page(self._document is not None)
+        self._sync_project_home()
 
     def _sync_project_home(self) -> None:
         self._home_page.set_document(self._document)
