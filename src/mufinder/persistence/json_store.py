@@ -33,6 +33,7 @@ class ProjectStore:
         "comparison_tables",
         "generation_runs",
         "analysis_workspaces",
+        "stopping_sites",
     )
 
     def __init__(self, project_root: Path) -> None:

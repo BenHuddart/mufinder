@@ -302,14 +302,14 @@ def test_magnetic_site_dialog_lists_pinned_clusters_by_default(qapp, tmp_path: P
         window.close()
 
 
-def test_magnetic_site_dialog_matches_pins_by_representative_after_reclustering(
+def test_magnetic_site_dialog_follows_the_pinned_analysis_after_reclustering(
     qapp, tmp_path: Path
 ) -> None:
     window, _service, doc, host = _window_with_host(tmp_path)
     try:
         low_a, _low_b, high, workspace = _relaxed_copies(doc, host)
         _pin(doc, workspace)
-        # Re-clustering without re-pinning renumbers the clusters.
+        # Re-clustering without re-pinning: the pin follows the analysis's new grouping.
         reclustered = clustered_workspace(
             host,
             [
@@ -327,8 +327,8 @@ def test_magnetic_site_dialog_matches_pins_by_representative_after_reclustering(
             )
             options = dialog._site_options
             assert [(option.cluster_label, option.fractional_position) for option in options] == [
-                ("8c · cluster 1", (0.25, 0.25, 0.25)),
-                ("4b · cluster 2", (0.5, 0.0, 0.0)),
+                ("Cluster 1", (0.5, 0.0, 0.0)),
+                ("Cluster 2", (0.25, 0.25, 0.25)),
             ]
         finally:
             dialog.deleteLater()

@@ -76,7 +76,7 @@ from mufinder.services.analysis_grouping import (
     extend_grouping_with_new_sites,
     ungrouped_site_count,
 )
-from mufinder.services.analysis_workspaces import workspace_name
+from mufinder.services.analysis_workspaces import GroupingConfirmation, workspace_name
 from mufinder.services.source_candidates import CompletedRelaxationAnalysisSource
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
 
@@ -387,6 +387,10 @@ class RelaxationAnalysisWidget(QWidget):
         self._relaxed_structure_export: Callable[[UUID], RelaxedStructureExport] = lambda _job_id: (
             RelaxedStructureExport(None, NO_STRUCTURE_REASON)
         )
+        # What to ask before a grouping is applied to a workspace; unwired, nothing.
+        self._apply_grouping_confirmation: Callable[[str], GroupingConfirmation | None] = (
+            lambda _workspace_id: None
+        )
         self._workspace_tabs = QTabWidget(self)
         self._workspace_tabs.setObjectName("analysisWorkspaceTabs")
         self._workspace_tabs.setTabsClosable(False)
@@ -496,6 +500,13 @@ class RelaxationAnalysisWidget(QWidget):
         """Set how a site's relaxation job resolves to its exportable relaxed structure."""
 
         self._relaxed_structure_export = provider
+
+    def set_apply_grouping_confirmation_provider(
+        self, provider: Callable[[str], GroupingConfirmation | None]
+    ) -> None:
+        """Set what the Clustering dialog asks before applying a grouping to a workspace."""
+
+        self._apply_grouping_confirmation = provider
 
     def focus_workspace(self, workspace_id: str, *, cluster_index: int | None = None) -> bool:
         """Switch to ``workspace_id``'s tab, optionally revealing one cluster.
@@ -1256,6 +1267,7 @@ class RelaxationAnalysisWidget(QWidget):
             workspace=workspace,
             host_structure=self._host_structure,
             sites=sites,
+            apply_confirmation=self._apply_grouping_confirmation(workspace_id),
             parent=self,
         )
         dialog.clustering_applied.connect(

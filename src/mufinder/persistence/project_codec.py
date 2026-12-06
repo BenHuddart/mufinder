@@ -31,6 +31,8 @@ from mufinder.domain.models import (
     ProvenanceRecord,
     RelaxationAnalysisWorkspace,
     Result,
+    STOPPING_SITE_CLUSTER_ORIGIN,
+    StoppingSite,
     Structure,
     normalize_default_method,
     utc_now,
@@ -402,6 +404,59 @@ def analysis_workspace_from_dict(payload: dict[str, Any]) -> RelaxationAnalysisW
     )
 
 
+def stopping_site_from_dict(payload: dict[str, Any]) -> StoppingSite:
+    """Decode one stopping-site record; malformed optional values use safe defaults."""
+
+    raw_charge = payload.get("charge_state")
+    charge_state = (
+        raw_charge.strip()
+        if isinstance(raw_charge, str) and raw_charge.strip()
+        else POSITIVE_MUON_CHARGE_STATE
+    )
+    position = float_triplet_or_none(payload.get("fractional_position"))
+    raw_origin = payload.get("origin_kind")
+    raw_grouping = payload.get("grouping")
+    raw_notes = payload.get("notes")
+    rank = int_or_none(payload.get("rank"))
+    return StoppingSite(
+        id=UUID(payload["id"]),
+        name=_text(payload.get("name")),
+        name_is_custom=payload.get("name_is_custom") is True,
+        charge_state=charge_state,
+        host_structure_id=uuid_or_none(payload.get("host_structure_id")),
+        fractional_position=list(position) if position is not None else [0.0, 0.0, 0.0],
+        wyckoff_label=_text(payload.get("wyckoff_label")),
+        multiplicity=int_or_none(payload.get("multiplicity")),
+        relative_energy_ev=float_or_none(payload.get("relative_energy_ev")),
+        rank=rank if rank is not None else 0,
+        origin_kind=(
+            raw_origin.strip()
+            if isinstance(raw_origin, str) and raw_origin.strip()
+            else STOPPING_SITE_CLUSTER_ORIGIN
+        ),
+        workspace_id=uuid_or_none(payload.get("workspace_id")),
+        cluster_index=int_or_none(payload.get("cluster_index")),
+        grouping=dict(raw_grouping) if isinstance(raw_grouping, dict) else {},
+        representative_site_id=uuid_or_none(payload.get("representative_site_id")),
+        representative_job_id=uuid_or_none(payload.get("representative_job_id")),
+        source_key=_text(payload.get("source_key")),
+        member_job_ids=[
+            job_id
+            for job_id in map(uuid_or_none, _list_or_empty(payload.get("member_job_ids")))
+            if job_id is not None
+        ],
+        position_spread_ang=float_or_none(payload.get("position_spread_ang")),
+        pinned=payload.get("pinned") is True,
+        stale_reason=_text(payload.get("stale_reason")),
+        notes=raw_notes if isinstance(raw_notes, str) else "",
+        created_at=as_aware_utc(_datetime_or_now(payload.get("created_at"))),
+    )
+
+
+def _text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _list_or_empty(value: object) -> list[Any]:
     return value if isinstance(value, list) else []
 
@@ -616,4 +671,5 @@ ENTITY_DECODERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "comparison_tables": comparison_table_from_dict,
     "generation_runs": generation_run_from_dict,
     "analysis_workspaces": analysis_workspace_from_dict,
+    "stopping_sites": stopping_site_from_dict,
 }

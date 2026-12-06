@@ -22,6 +22,7 @@ from mufinder.services.job_file_cleanup import (
 from mufinder.services.job_monitoring import CANCEL_NOT_SENT_SOURCE
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from tests.support.jobs import set_job_state
+from tests.support.muon_sites import add_relaxed_muon_site, relaxation_job_id
 
 
 def _project(tmp_path: Path) -> tuple[ProjectService, ProjectDocument]:
@@ -334,6 +335,41 @@ def test_with_stop_on_error_before_going_is_given_each_item_at_its_turn(
     assert [failure.item.label for failure in outcome.failures] == ["relax_a"]
     assert outcome.cleaned == ()
     assert all(job.id in document.jobs for job in jobs)
+
+
+def test_removing_muon_relaxations_updates_the_stopping_sites_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.services import stopping_sites
+
+    _service, document = _project(tmp_path)
+    sites = [add_relaxed_muon_site(document, label=label) for label in ("mu1", "mu2", "mu3")]
+    stopping_sites.reconcile_stopping_sites(document)
+    assert len(document.stopping_sites) == 3
+    jobs = [document.jobs[relaxation_job_id(document, site)] for site in sites[:2]]
+    cleanup = _cleanup(document, {})
+    calls: list[int] = []
+    original = stopping_sites.reconcile_stopping_sites
+    monkeypatch.setattr(
+        stopping_sites,
+        "reconcile_stopping_sites",
+        lambda doc: calls.append(1) or original(doc),
+    )
+
+    outcome = cleanup.execute(
+        [cleanup.plan_item([job]) for job in jobs],
+        choose_disposition=pytest.fail,
+        stop_on_error=True,
+    )
+
+    assert outcome.completed
+    assert calls == [1]
+    (left,) = document.stopping_sites.values()
+    assert left.representative_site_id == sites[2].id
+
+    cleanup.delete_job_records(relaxation_job_id(document, sites[2]))
+    assert calls == [1, 1]
+    assert document.stopping_sites == {}
 
 
 def test_execute_skips_the_prompt_for_an_item_without_files(tmp_path: Path) -> None:

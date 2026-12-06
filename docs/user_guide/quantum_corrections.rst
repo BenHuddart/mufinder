@@ -176,7 +176,8 @@ The choice is saved with the project. When no charge state has a pin, the
 table is empty and a notice in step 1 explains how to pin sites. The notice also
 names a charge state with eligible sites but no pin, and counts pinned sites that
 no longer resolve to an eligible relaxed site (their relaxation was started
-again or removed); re-pin the analysis to refresh them.
+again or removed); they resolve again once that relaxation completes, or when
+the analysis is regrouped.
 
 Every site has one row. A site without a result shows ``–`` in the result columns.
 A completed result with no eligible site, for example because the relaxation was

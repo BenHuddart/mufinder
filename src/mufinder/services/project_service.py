@@ -566,6 +566,7 @@ class ProjectService:
                 "analysis_workspaces",
                 [(str(w.id), w) for w in document.analysis_workspaces.values()],
             ),
+            ("stopping_sites", [(str(s.id), s) for s in document.stopping_sites.values()]),
             ("jobs", [(str(j.id), j) for j in document.jobs.values()]),
         ]
 
@@ -632,6 +633,7 @@ class ProjectService:
                 "comparison_tables",
                 "generation_runs",
                 "analysis_workspaces",
+                "stopping_sites",
                 "jobs",
             )
         }
@@ -750,6 +752,24 @@ class ProjectService:
             repair_saved_uep_site_selections(document)
         except Exception:  # noqa: BLE001 - repairing a saved UEP site must not stop a project opening.
             _LOG.exception("Could not repair saved UEP muon-site selections of %s", project_root)
+        # The stopping sites are kept in step with what the project holds: a project
+        # saved before they existed gets them here, and the next save writes them as
+        # it writes a migrated entity. A record the reconcile removes keeps its cached
+        # hash, so the project reads as holding a routine change and the next save,
+        # on close too, removes its file without asking.
+        # Deferred: ``stopping_sites`` reaches this module through ``source_candidates``.
+        from mufinder.services.stopping_sites import reconcile_stopping_sites
+
+        pins_before = to_jsonable(document.project.muon_sites_summary)
+        manifest_before = self._manifest_hash(document)
+        try:
+            reconciled = reconcile_stopping_sites(document)
+        except Exception:  # noqa: BLE001 - reconciling the sites must not stop a project opening.
+            _LOG.exception("Could not reconcile the stopping sites of %s", project_root)
+            reconciled = set()
+        for site_id in reconciled:
+            self._content_hashes.pop((root_key, "stopping_sites", str(site_id)), None)
+            unsaved_keys.add(("stopping_sites", str(site_id)))
         # An upgrade made here is kept by the next save, even if nothing else changes:
         # no recorded hash is what ``unsaved_changes`` reports as still to write.
         ui_key = (root_key, self._UI_STATE_ENTITY_TYPE, self._UI_STATE_ENTITY_ID)
@@ -757,6 +777,10 @@ class ProjectService:
             self._content_hashes.pop(ui_key, None)
         self._manifest_hashes[root_key] = self._manifest_hash(document)
         schema_upgraded = stored_version != stored_schema_version(manifest)
+        repaired_pins = to_jsonable(document.project.muon_sites_summary) != pins_before
+        if repaired_pins and not (schema_upgraded or needs_migration_journal):
+            # A pin the reconcile dropped is a routine change, saved quietly on close.
+            self._manifest_hashes[root_key] = manifest_before
         if schema_upgraded:
             self._upgraded_from_schema[root_key] = stored_version
         if needs_migration_journal:

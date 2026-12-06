@@ -158,18 +158,14 @@ def test_analysis_layers_label_sites_and_mark_the_pinned_workspace(tmp_path: Pat
             _analysis_workspace(project.host.id),
         ],
     )
-    # A pin with no sites marks its workspace but pins nothing.
     store_muon_sites_summary_snapshot(
         document,
         "positive_muon",
-        {
-            "workspace_id": _ANALYSIS_WS_ID,
-            "host_structure_id": str(project.host.id),
-            "sites": [],
-        },
+        {"workspace_id": _ANALYSIS_WS_ID, "host_structure_id": str(project.host.id)},
     )
 
-    layer = discovered_sites_layer(document)
+    # The other host's workspace is left out; the pinned one is marked.
+    (layer,) = project_survey._analysis_layers(document, project.host)
 
     assert layer.title == "Mu+ 2x2x2 (pinned)"
     assert [marker.label for marker in layer.markers] == ["3c", "Site 2"]

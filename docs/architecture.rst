@@ -25,7 +25,7 @@ Package layers
    modules. ``ProjectStore.write_json`` is the one way a project JSON file is
    written: to a synced sibling temporary file that then replaces the target, so a
    failed write never damages the earlier file. Saved projects carry a schema version (``PROJECT_SCHEMA_VERSION``
-   in ``mufinder.domain.models``, currently 9); ``mufinder.persistence.migrations``
+   in ``mufinder.domain.models``, currently 10); ``mufinder.persistence.migrations``
    upgrades the raw payloads of a project saved at an older version when it is
    loaded, one version-keyed step at a time, and drops top-level ``ui_state``
    keys that nothing reads any more at every version
@@ -1204,11 +1204,17 @@ defined by two of these modules, and a pinned count may only fall.
        barriers, which ``JobExecutionController`` records as a job completes.
    * - ``mufinder.services.muon_sites_summary``
      - The pinned Muon Sites summary stored in ``Project.muon_sites_summary``
-       (``project.json``): building, storing and validating the
-       per-charge-state snapshots (``build_muon_sites_summary_snapshot``,
+       (``project.json``): each charge state's pin names its analysis
+       (``workspace_id``, ``workspace_name``, ``host_structure_id``,
+       ``grouping``) and holds no sites; the pinned sites are the analysis's
+       ``StoppingSite`` records (``mufinder.services.stopping_sites``), so the
+       summary follows the analysis's current grouping. The module builds,
+       stores and validates the pins (``build_muon_sites_summary_snapshot``,
        ``store_muon_sites_summary_snapshot``,
-       ``validated_muon_sites_summary_snapshot``,
-       ``muon_sites_summary_snapshots``), resolving pinned sites to
+       ``validated_muon_sites_summary_snapshot``, which adds the records as
+       ``sites``, ``muon_sites_summary_snapshots``), ranks a grouping's distinct
+       sites (``ranked_distinct_sites``), reads the pinned records as
+       ``PinnedMuonSite`` (``pinned_muon_sites``), resolves pinned sites to
        eligible relaxed sources (``pinned_source_selection``,
        ``pinned_sites_by_representative``), every charge state's pinned sites
        in display order (``all_pinned_muon_sites``), and the per-workflow "Show every relaxed
@@ -1228,6 +1234,25 @@ defined by two of these modules, and a pinned count may only fall.
        (``analysis_workspace_created_record``, ``relaxed_sites_grouped_record``),
        reads the relaxations a workspace groups (``workspace_job_ids``) and
        removes a pin (``unpin_muon_sites``).
+   * - ``mufinder.services.stopping_sites``
+     - The project's distinct muon stopping sites, stored as durable
+       ``StoppingSite`` entities in ``ProjectDocument.stopping_sites``
+       (``entities/stopping_sites/*.json``): one record per cluster of every
+       grouped analysis workspace and one per eligible relaxed site in no
+       cluster (including one added to a grouped workspace after its grouping
+       was applied). ``reconcile_stopping_sites`` is the one code path that
+       builds and updates them, and drops a summary pin whose analysis is gone or
+       holds no grouping; it runs when a project loads, when workspaces are
+       stored, when a pin is stored or removed, when relaxations are imported or
+       an import is removed, and when a muon relaxation completes, is continued,
+       is reset or is removed (``reconcile_after_relaxation_change``). Downstream
+       use is read from the stored rows, and for Magnetic Fields through
+       ``magnetic_field_results.magnetic_field_owner_forms``.
+       The module also reads the records (``stopping_sites``,
+       ``stopping_site_by_key``, ``pinned_stopping_sites``,
+       ``pinned_sites_state``), renames them and stores notes
+       (``rename_stopping_site``, ``set_site_notes``) and finds the downstream
+       rows that use one (``site_usage``).
    * - ``mufinder.services.analysis_workspaces``
      - The relaxation analysis workspaces stored as durable
        ``RelaxationAnalysisWorkspace`` entities in
@@ -1244,7 +1269,9 @@ defined by two of these modules, and a pinned count may only fall.
        ``set_analysis_workspaces``, ``find_analysis_workspace``), adding a
        workspace with its Journal record (``add_analysis_workspace``), deleting
        one together with its view state and the summary pins taken from it
-       (``delete_analysis_workspace``, ``pinned_charge_states``), the host it
+       (``delete_analysis_workspace``, ``pinned_charge_states``), the question
+       asked before a grouping is applied to a pinned analysis
+       (``apply_grouping_confirmation``), the host it
        was made for (``workspace_host``), recording an applied grouping as a
        finding (``record_grouping_applied``) and pinning a workspace to the Muon
        Sites summary, refused with a ``PinRefusal`` when it has no grouping, was
@@ -3248,15 +3275,34 @@ Domain model and persistence
 
 The core domain records are ``Project``, ``Structure``, ``MuonSite``,
 ``CalculationDefinition``, ``CalculationRun``, ``Result``, ``ComparisonTable``,
-``GenerationRun``, ``RelaxationAnalysisWorkspace``, ``Job`` and the
+``GenerationRun``, ``RelaxationAnalysisWorkspace``, ``StoppingSite``, ``Job`` and the
 structured ``ProvenanceRecord`` (:doc:`/project_specification` lists the full
 model and the project directory layout). A project is stored as JSON, one file
 per entity under ``entities/`` (``structures``, ``sites``, ``clusters``,
 ``calculations``, ``runs``, ``jobs``, ``results``, ``comparison_tables``,
-``generation_runs``, ``analysis_workspaces``), alongside a project manifest
+``generation_runs``, ``analysis_workspaces``, ``stopping_sites``), alongside a project manifest
 (which also carries ``Project.muon_sites_summary``), a state snapshot
 and a provenance JSONL stream. Cross-entity references are validated before
 save.
+
+A ``StoppingSite`` is one distinct muon stopping site: a cluster of a grouped
+relaxation analysis (origin ``cluster``, with its ``workspace_id`` and
+``cluster_index``) or a relaxed site in no cluster (origin
+``single_relaxation``). Its id outlives regrouping: the reconcile matches a
+record to its cluster by representative relaxation job, then by nearest-image
+position within the grouping's tolerance, preferring a current record to a
+stale one, so a custom name and notes survive. A record carries its
+representative relaxation's source key; downstream rows keep the source keys
+they store, and a record they still use stays, marked stale (``stale_reason``),
+after its cluster is gone, as does a stale copy of a key a record left behind
+when its cluster took a new representative. A cluster's members are read from
+the grouping's labels while they still agree with its stored representatives,
+and are otherwise its representative alone. The default name is
+``"<Wyckoff label> · site <rank>"``, or ``"Site <rank>"`` without a Wyckoff
+label, where the rank is the energy rank within the analysis. Building the
+records needs jobs, runs and site eligibility, which persistence cannot read, so
+``ProjectService.load_project`` runs the services reconcile on the decoded
+project; persistence only stores the records and the summary pins.
 
 A ``MuonSite`` keeps two host-cell positions apart.
 ``initial_fractional_position`` / ``initial_cartesian_position`` are where the

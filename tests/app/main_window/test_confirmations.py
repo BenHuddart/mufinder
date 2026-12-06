@@ -122,9 +122,8 @@ def test_host_mismatch_switch_refreshes_muon_sites_summary_and_saves_project(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch_kind: str
 ) -> None:
     from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
-    from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
-
     from tests.support.main_window import fake_local_submission, stage_quantum_row
+    from tests.support.project_home import pin_muon_sites
 
     window = main_window
     service, document, host = open_project_with_host(window, tmp_path)
@@ -139,21 +138,11 @@ def test_host_mismatch_switch_refreshes_muon_sites_summary_and_saves_project(
     else:
         candidate.structure.parent_structure_id = host.id
         candidate.site.source_structure_id = other.id
-    store_muon_sites_summary_snapshot(
+    pin_muon_sites(
         document,
+        host.id,
         POSITIVE_MUON_CHARGE_STATE,
-        {
-            "host_structure_id": str(host.id),
-            "workspace_id": "ws-1",
-            "workspace_title": "Positive muon analysis",
-            "sites": [
-                {
-                    "cluster_index": 1,
-                    "label": "Site 1",
-                    "fractional_position": [0.25, 0.25, 0.25],
-                }
-            ],
-        },
+        [{"cluster_index": 1, "fractional_position": [0.25, 0.25, 0.25]}],
     )
     service.save_project(document)
     window._refresh_muon_sites_summary()

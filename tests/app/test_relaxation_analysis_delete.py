@@ -27,7 +27,7 @@ from mufinder.services.muon_sites_summary import (
 from mufinder.services.project_summary import relaxation_analysis_complete
 from mufinder.services.source_candidates import CompletedRelaxationAnalysisSource
 from tests.support.main_window import select_route, window_with_host
-from tests.support.muon_sites import ClusterSpec, clustered_workspace
+from tests.support.muon_sites import ClusterSpec, clustered_workspace, with_one_cluster
 from tests.support.structures import host_structure
 
 
@@ -48,7 +48,6 @@ def _snapshot(workspace: dict, host: Structure) -> dict:
         "workspace_id": workspace["id"],
         "workspace_name": workspace["name"],
         "host_structure_id": str(host.id),
-        "sites": [],
     }
 
 
@@ -123,8 +122,10 @@ def test_delete_removes_a_summary_pin_taken_from_the_workspace(
 ) -> None:
     window, _service, doc, host = _window_with_host(tmp_path)
     try:
-        stale = _workspace(host, "Preliminary analysis")
-        other = _workspace(host, "Muonium analysis", charge_state=MUONIUM_CHARGE_STATE)
+        stale = with_one_cluster(_workspace(host, "Preliminary analysis"))
+        other = with_one_cluster(
+            _workspace(host, "Muonium analysis", charge_state=MUONIUM_CHARGE_STATE)
+        )
         set_analysis_workspaces(window._document, [stale, other])
         store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, _snapshot(stale, host))
         store_muon_sites_summary_snapshot(doc, MUONIUM_CHARGE_STATE, _snapshot(other, host))

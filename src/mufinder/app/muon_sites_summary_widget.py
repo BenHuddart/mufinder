@@ -6,12 +6,12 @@ structural-relaxation analysis workspace. Each charge-state panel renders a
 ranked table (relative energy, fractional position, Wyckoff label) plus a 3D
 preview of the host with the pinned muons overlaid as pickable ``H:mu`` atoms.
 
-The pinned snapshot is a decoupled copy (mirroring the convergence overview), so
-the panels also act as a launch pad back into the live analysis: the "Open in
-Analysis" button, a table-row click, or a click on a muon in the 3D preview all
-deep-link to the source workspace (and, for row/atom clicks, the specific
-cluster). ``main_window`` handles the stale-snapshot fallback when the source
-workspace or cluster no longer exists.
+A pin names its analysis workspace, and the panel shows that workspace's
+current stopping-site records (``mufinder.services.stopping_sites``). The panels
+also act as a launch pad back into the live analysis: the "Open in Analysis"
+button, a table-row click, or a click on a muon in the 3D preview all deep-link
+to the source workspace (and, for row/atom clicks, the specific cluster).
+``main_window`` handles the fallback when the cluster no longer exists.
 """
 
 from __future__ import annotations

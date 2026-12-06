@@ -24,7 +24,6 @@ from mufinder.services.source_candidates import CompletedRelaxationAnalysisSourc
 from mufinder.services.muon_sites_summary import (
     MuonSitesEmptyState,
     muon_sites_summary_snapshots,
-    store_muon_sites_summary_snapshot,
     validated_muon_sites_summary_snapshot,
 )
 from tests.support.main_window import window_with_host
@@ -33,6 +32,7 @@ from tests.support.muon_sites import (
     bind_muon_relaxation_row,
     relaxation_job_id,
 )
+from tests.support.project_home import pin_muon_sites
 from tests.support.structures import host_structure
 
 
@@ -59,6 +59,10 @@ def _snapshot(
             },
         ],
     }
+
+
+def _pin(doc, host: Structure, *, charge_state: str = POSITIVE_MUON_CHARGE_STATE) -> None:
+    pin_muon_sites(doc, host.id, charge_state, _snapshot("ws", host)["sites"])
 
 
 def _clustered_workspace(
@@ -548,9 +552,9 @@ def test_pin_builds_ranked_snapshot_and_populates_panel(qapp, tmp_path: Path) ->
 
         window._analysis_workspaces_controller.pin_to_summary(str(workspace["id"]))
 
-        stored = muon_sites_summary_snapshots(doc)
-        assert POSITIVE_MUON_CHARGE_STATE in stored
-        sites = stored[POSITIVE_MUON_CHARGE_STATE]["sites"]
+        assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(doc)
+        pinned = validated_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE)
+        sites = pinned["sites"]
         # Ranked by relative energy (lowest first) even though clusters were
         # supplied out of order.
         assert [site["cluster_index"] for site in sites] == [1, 2]
@@ -565,9 +569,9 @@ def test_pin_builds_ranked_snapshot_and_populates_panel(qapp, tmp_path: Path) ->
 def test_validated_snapshot_dropped_when_host_changes(qapp, tmp_path: Path) -> None:
     window, _service, doc, host = _window_with_host(tmp_path)
     try:
-        store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, _snapshot("ws-1", host))
+        _pin(doc, host)
         assert validated_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE) is not None
-        # Point the project at a different host: the decoupled snapshot is stale.
+        # Point the project at a different host: the pin no longer applies.
         doc.project.host_structure_id = uuid4()
         assert validated_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE) is None
     finally:
@@ -577,7 +581,7 @@ def test_validated_snapshot_dropped_when_host_changes(qapp, tmp_path: Path) -> N
 def test_unpin_removes_snapshot(qapp, tmp_path: Path) -> None:
     window, _service, doc, host = _window_with_host(tmp_path)
     try:
-        store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, _snapshot("ws-1", host))
+        _pin(doc, host)
         window._analysis_workspaces_controller.unpin(POSITIVE_MUON_CHARGE_STATE)
         assert POSITIVE_MUON_CHARGE_STATE not in muon_sites_summary_snapshots(doc)
     finally:
@@ -630,7 +634,7 @@ def test_hidden_summary_refresh_fills_the_panel_and_renders_on_show(
     try:
         window.show()
         assert window._main_stack.currentWidget() is not window._muon_sites_summary_view
-        store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, _snapshot("ws-1", host))
+        _pin(doc, host)
         panel = window._muon_sites_summary_view._panels[POSITIVE_MUON_CHARGE_STATE]
         renders: list[object] = []
         original = AtomicStructureViewer._render_pyvista
@@ -988,17 +992,13 @@ def test_summary_updates_live_on_generation_and_skips_empty_query_for_pinned_or_
         monkeypatch.setattr(
             main_window_module, "muon_sites_summary_empty_states", tracked_empty_states
         )
-        store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, _snapshot("ws-1", host))
+        _pin(doc, host)
         window._refresh_muon_sites_summary()
         assert queried == [[MUONIUM_CHARGE_STATE]]
 
         # When both cards are pinned, empty-state query is not called at all.
         queried.clear()
-        store_muon_sites_summary_snapshot(
-            doc,
-            MUONIUM_CHARGE_STATE,
-            _snapshot("ws-2", host, charge_state=MUONIUM_CHARGE_STATE),
-        )
+        _pin(doc, host, charge_state=MUONIUM_CHARGE_STATE)
         window._refresh_muon_sites_summary()
         assert queried == []
 
@@ -1015,7 +1015,7 @@ def test_summary_updates_live_on_generation_and_skips_empty_query_for_pinned_or_
 def test_unpin_confirmation_cancel_keeps_pin_in_window(qapp, tmp_path: Path, monkeypatch) -> None:
     window, _service, doc, host = _window_with_host(tmp_path)
     try:
-        store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, _snapshot("ws-1", host))
+        _pin(doc, host)
         monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
         window._analysis_workspaces_controller.unpin(POSITIVE_MUON_CHARGE_STATE)
         assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(doc)

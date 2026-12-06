@@ -32,6 +32,7 @@ from mufinder.services.analysis_grouping import has_applied_grouping
 from mufinder.services.analysis_workspaces import (
     PinRefusal,
     add_analysis_workspace,
+    apply_grouping_confirmation,
     default_workspace_state,
     delete_analysis_workspace,
     find_analysis_workspace,
@@ -48,6 +49,7 @@ from mufinder.services.muon_sites_summary import (
     unpin_muon_sites,
     workspace_job_ids,
 )
+from mufinder.services.stopping_sites import pinned_sites_state
 from mufinder.services.source_candidates import (
     CompletedRelaxationAnalysisSource,
     mixes_calculations,
@@ -126,6 +128,9 @@ class AnalysisWorkspacesController:
         self._context = context
         self._deps = deps
         self._view = view
+        view.set_apply_grouping_confirmation_provider(
+            lambda workspace_id: apply_grouping_confirmation(self._context.document(), workspace_id)
+        )
 
     # --- workspaces -----------------------------------------------------------
 
@@ -210,8 +215,14 @@ class AnalysisWorkspacesController:
         if document is None or self._deps.shutting_down():
             return
         cleaned = [dict(workspace) for workspace in workspaces if isinstance(workspace, dict)]
+        pinned_before = pinned_sites_state(document)
         set_analysis_workspaces(document, cleaned)
         self._deps.refresh_navigator()
+        # The summary follows a pinned analysis's grouping, so a regrouped pinned analysis
+        # changes the summary and the pages that list pinned sites.
+        if pinned_sites_state(document) != pinned_before:
+            self._deps.refresh_muon_sites_summary()
+            self._deps.refresh_pinned_site_consumers()
 
     def delete_workspace(self, workspace_id: str) -> None:
         """Delete one analysis workspace, keeping the relaxations it drew on.

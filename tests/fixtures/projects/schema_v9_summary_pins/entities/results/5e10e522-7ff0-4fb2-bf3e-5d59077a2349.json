@@ -1,0 +1,13 @@
+{
+  "calculation_run_id": "ae51f661-8f7a-439e-8efb-e7c09956b350",
+  "created_at": "2026-12-06T15:29:50.248027+00:00",
+  "data": {
+    "total_energy": -100.0
+  },
+  "derived_structure_ids": [
+    "9f70492b-646c-418a-a4a5-4d108d72839f"
+  ],
+  "id": "5e10e522-7ff0-4fb2-bf3e-5d59077a2349",
+  "output_files": [],
+  "result_type": "castep_positivemuon_relaxation"
+}

@@ -11,9 +11,13 @@ assembles and splits those two halves behind the workspace dict shape
 (:func:`default_workspace_state`, :data:`WORKSPACE_SCHEMA_VERSION`) that the
 Relaxation Analysis page edits, adds a workspace with its Journal record,
 deletes one with its view state and any Muon Sites summary pin taken from it,
-records an applied grouping as a finding, and pins a workspace's distinct sites
-to the summary after checking that it can be shown there. Removing a pin is
-:func:`~mufinder.services.muon_sites_summary.unpin_muon_sites`.
+records an applied grouping as a finding, says what to ask before a grouping
+is applied to a pinned analysis (:func:`apply_grouping_confirmation`), and pins a
+workspace's distinct sites to the summary after checking that it can be shown
+there. Removing a pin is
+:func:`~mufinder.services.muon_sites_summary.unpin_muon_sites`. Storing the
+workspaces reconciles the project's stopping sites
+(:mod:`mufinder.services.stopping_sites`), one per cluster.
 """
 
 from __future__ import annotations
@@ -27,7 +31,11 @@ import logging
 from typing import Any
 from uuid import UUID, uuid4
 
-from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
+from mufinder.domain.charge_states import (
+    MUONIUM_CHARGE_STATE,
+    POSITIVE_MUON_CHARGE_STATE,
+    muon_charge_state_label,
+)
 from mufinder.domain.models import RelaxationAnalysisWorkspace, Structure, as_aware_utc, utc_now
 from mufinder.persistence.codec import parse_datetime, uuid_or_none
 from mufinder.persistence.migrations import (
@@ -50,6 +58,7 @@ from mufinder.services.muon_sites_summary import (
     workspace_job_ids,
 )
 from mufinder.services.project_document import ProjectDocument, append_provenance
+from mufinder.services.stopping_sites import reconcile_stopping_sites
 from mufinder.services.study_findings import record_finding
 
 LOGGER = logging.getLogger(__name__)
@@ -162,10 +171,31 @@ def analysis_workspaces(document: ProjectDocument | None) -> list[dict[str, obje
     return [_workspace_dict(workspace, view_states.get(str(workspace.id))) for workspace in ordered]
 
 
+def _grouping_inputs(
+    workspaces: Mapping[UUID, RelaxationAnalysisWorkspace],
+) -> dict[UUID, tuple[object, ...]]:
+    """Return what a workspace's stopping sites are built from, per workspace."""
+
+    return {
+        workspace_id: (
+            workspace.charge_state,
+            workspace.host_structure_id,
+            workspace.job_ids,
+            workspace.clustering,
+        )
+        for workspace_id, workspace in workspaces.items()
+    }
+
+
 def set_analysis_workspaces(
     document: ProjectDocument | None, workspaces: Sequence[Mapping[str, object]]
 ) -> None:
-    """Store ``workspaces`` as durable entities and split display-only view state to ``ui_state``."""
+    """Store ``workspaces`` as durable entities and split display-only view state to ``ui_state``.
+
+    When a workspace is added or deleted, or its relaxations, grouping, charge
+    state or host change, the stopping sites are reconciled
+    (:func:`~mufinder.services.stopping_sites.reconcile_stopping_sites`).
+    """
 
     if document is None:
         return
@@ -238,7 +268,10 @@ def set_analysis_workspaces(
         else:
             new_view_states.pop(ws_id_str, None)
 
+    grouping_inputs_changed = _grouping_inputs(existing) != _grouping_inputs(new_entities)
     document.analysis_workspaces = new_entities
+    if grouping_inputs_changed:
+        reconcile_stopping_sites(document)
     if new_view_states:
         document.ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY] = new_view_states
     else:
@@ -305,6 +338,42 @@ def pinned_charge_states(document: ProjectDocument | None, workspace_id: object)
 
 
 @dataclass(frozen=True)
+class GroupingConfirmation:
+    """The question asked before a grouping is applied to a pinned analysis."""
+
+    title: str
+    text: str
+    detail: str
+    accept_label: str
+
+
+def apply_grouping_confirmation(
+    document: ProjectDocument | None, workspace_id: object
+) -> GroupingConfirmation | None:
+    """Return the question to ask before applying a grouping to ``workspace_id``, or ``None``.
+
+    An analysis pinned to the Muon Sites summary is asked about every time,
+    since the summary and the workflows that list pinned sites follow its
+    grouping; an unpinned one is not.
+    """
+
+    workspace = find_analysis_workspace(document, workspace_id)
+    charge_states = pinned_charge_states(document, workspace_id)
+    if workspace is None or not charge_states:
+        return None
+    charge_label = muon_charge_state_label(charge_states[0])
+    return GroupingConfirmation(
+        title="Apply grouping",
+        text=f"Apply this grouping to '{workspace_name(workspace)}'?",
+        detail=(
+            f"Its {charge_label} sites are pinned to the Muon Sites summary. The summary and "
+            "the workflows that list pinned sites will change to the new grouping."
+        ),
+        accept_label="Apply grouping",
+    )
+
+
+@dataclass(frozen=True)
 class WorkspaceRemovalResult:
     """Outcome of removing relaxation job ids from an analysis workspace."""
 
@@ -359,15 +428,15 @@ def remove_relaxations_from_workspace(
             unpinned_charge_states=(),
         )
     had_grouping = has_applied_grouping(workspace.get("clustering"))
+    # Read before the workspaces are stored: their reconcile drops a pin on an ungrouped analysis.
+    pinned = pinned_charge_states(document, workspace_id) if had_grouping else []
     workspace["job_ids"] = [str(job_id) for job_id in kept]
     workspace["clustering"] = cleared_clustering_state(workspace.get("clustering"))
     workspaces[index] = workspace
     set_analysis_workspaces(document, workspaces)
-    unpinned: list[str] = []
-    if had_grouping:
-        for charge_state in pinned_charge_states(document, workspace_id):
-            if unpin_muon_sites(document, charge_state):
-                unpinned.append(charge_state)
+    for charge_state in pinned:
+        unpin_muon_sites(document, charge_state)
+    unpinned = list(pinned)
     return WorkspaceRemovalResult(
         removed_job_ids=tuple(removed),
         remaining_job_count=len(kept),
@@ -395,11 +464,12 @@ def delete_analysis_workspace(document: ProjectDocument, workspace_id: object) -
     )
     if index is None:
         return None
+    # Read before the workspaces are stored: their reconcile drops a pin on a deleted analysis.
     unpinned = pinned_charge_states(document, workspace_id)
     del workspaces[index]
     set_analysis_workspaces(document, workspaces)
     for charge_state in unpinned:
-        store_muon_sites_summary_snapshot(document, charge_state, None)
+        unpin_muon_sites(document, charge_state)
     return unpinned
 
 
@@ -503,8 +573,10 @@ __all__ = [
     "PinResult",
     "RELAXATION_ANALYSIS_VIEW_STATES_KEY",
     "WORKSPACE_SCHEMA_VERSION",
+    "GroupingConfirmation",
     "WorkspaceRemovalResult",
     "add_analysis_workspace",
+    "apply_grouping_confirmation",
     "analysis_workspace_count",
     "analysis_workspace_labels",
     "analysis_workspaces",

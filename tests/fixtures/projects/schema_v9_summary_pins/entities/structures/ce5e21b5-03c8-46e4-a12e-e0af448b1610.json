@@ -1,0 +1,43 @@
+{
+  "fractional_positions": [
+    [
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.25,
+      0.25,
+      0.25
+    ]
+  ],
+  "id": "ce5e21b5-03c8-46e4-a12e-e0af448b1610",
+  "label": "high relaxed",
+  "lattice_vectors": [
+    [
+      5.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      5.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      5.0
+    ]
+  ],
+  "origin": "muon_relaxation",
+  "parent_structure_id": null,
+  "properties": {
+    "source_workflow_stage": "muon_relaxation"
+  },
+  "source_file": null,
+  "species": [
+    "Si",
+    "H:mu"
+  ]
+}

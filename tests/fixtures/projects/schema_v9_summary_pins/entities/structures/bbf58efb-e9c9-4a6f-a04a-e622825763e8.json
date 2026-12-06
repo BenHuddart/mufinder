@@ -1,0 +1,41 @@
+{
+  "fractional_positions": [
+    [
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.5,
+      0.5,
+      0.5
+    ]
+  ],
+  "id": "bbf58efb-e9c9-4a6f-a04a-e622825763e8",
+  "label": "Host",
+  "lattice_vectors": [
+    [
+      5.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      5.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      5.0
+    ]
+  ],
+  "origin": "imported",
+  "parent_structure_id": null,
+  "properties": {},
+  "source_file": null,
+  "species": [
+    "Si",
+    "Si"
+  ]
+}

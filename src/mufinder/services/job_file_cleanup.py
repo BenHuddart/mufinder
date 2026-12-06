@@ -114,6 +114,15 @@ _DELETE_DISPOSITIONS = frozenset({"delete", "delete_all"})
 _APPLY_TO_ALL_DISPOSITIONS = frozenset({"delete_all", "archive_all"})
 
 
+def _reconcile_stopping_sites(document: ProjectDocument, jobs: Sequence[Job]) -> None:
+    """Keep the stopping sites in step when a muon relaxation's records go."""
+
+    # Deferred: ``stopping_sites`` reaches this module through the project service.
+    from mufinder.services.stopping_sites import reconcile_after_relaxation_change
+
+    reconcile_after_relaxation_change(document, jobs)
+
+
 def job_runs_and_results(document: ProjectDocument, job_id: UUID) -> tuple[list[UUID], set[UUID]]:
     """Return the ids of ``job_id``'s runs and of every result they hold or produced.
 
@@ -550,7 +559,13 @@ class JobFileCleanup:
             if before_going is not None and fresh:
                 before_going(fresh)
 
+        # The jobs whose records went: the stopping sites follow them once, at the end.
+        removed_jobs: list[Job] = []
+
         def outcome(*, cancelled: bool = False) -> JobCleanupOutcome:
+            document = self._document_getter()
+            if document is not None and removed_jobs:
+                _reconcile_stopping_sites(document, removed_jobs)
             return JobCleanupOutcome(
                 tuple(cleaned),
                 tuple(failures),
@@ -674,7 +689,8 @@ class JobFileCleanup:
                 if job.id in wait_for and not cancellation_confirmed(job):
                     self._hold_for_removal(job)
                 else:
-                    self.delete_job_records(job.id)
+                    self.delete_job_records(job.id, reconcile=False)
+                removed_jobs.append(job)
             cleaned.append(item)
         return outcome()
 
@@ -921,10 +937,12 @@ class JobFileCleanup:
             if (document_job := _job_by_text_id(document.jobs, value)) is not None
         }
 
-    def delete_job_records(self, job_id: UUID) -> None:
+    def delete_job_records(self, job_id: UUID, *, reconcile: bool = True) -> None:
         """Delete a job with its runs and results, and unbind it from every definition.
 
-        A site relaxed by one of the job's runs loses that relaxation.
+        A site relaxed by one of the job's runs loses that relaxation. The
+        stopping sites follow a removed muon relaxation unless ``reconcile`` is
+        false, for a caller that removes several jobs and reconciles once.
         """
 
         document = self._document_getter()
@@ -941,7 +959,9 @@ class JobFileCleanup:
         self._active_run_by_job.pop(job_id, None)
         self._waiting_removals.pop(job_id, None)
         self._waiting_folders.pop(job_id, None)
-        document.jobs.pop(job_id, None)
+        job = document.jobs.pop(job_id, None)
+        if reconcile and job is not None:
+            _reconcile_stopping_sites(document, [job])
 
     @staticmethod
     def _release_job(document: ProjectDocument, job_id: UUID, run_ids: Sequence[UUID]) -> None:
@@ -969,7 +989,7 @@ class JobFileCleanup:
         Its row is going: the job is unbound from every definition, its runs'
         relaxations leave their sites and its results go, as when its records are
         deleted, while the job and its runs stay until :meth:`settle_removal`
-        deletes them.
+        deletes them. Its caller reconciles the stopping sites once it is done.
         """
 
         document = self._document_getter()

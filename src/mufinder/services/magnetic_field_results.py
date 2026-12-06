@@ -564,17 +564,44 @@ def field_result_uses_older_method(
     )
 
 
+def magnetic_field_owner_forms(
+    document: ProjectDocument,
+) -> list[tuple[str, str, Mapping[str, Any] | None]]:
+    """Return ``(owner, name, form)`` for the page and every workspace, in that order.
+
+    ``form`` is the saved form, or ``None`` where none is saved.
+    """
+
+    page_form = document.ui_state.get("magnetic_field_form")
+    forms: list[tuple[str, str, Mapping[str, Any] | None]] = [
+        (
+            MAGNETIC_FIELD_PAGE_OWNER,
+            "Magnetic fields",
+            page_form if isinstance(page_form, Mapping) else None,
+        )
+    ]
+    workspaces = document.ui_state.get("magnetic_field_workspaces")
+    for workspace in workspaces if isinstance(workspaces, list) else ():
+        if not isinstance(workspace, Mapping):
+            continue
+        owner = str(workspace.get("id", "")).strip()
+        form = workspace.get("form")
+        forms.append(
+            (
+                owner,
+                str(workspace.get("name", "")).strip() or owner,
+                form if isinstance(form, Mapping) else None,
+            )
+        )
+    return forms
+
+
 def magnetic_field_owner_form(document: ProjectDocument, owner: str) -> Mapping[str, Any] | None:
     """Return the saved form of the page or workspace ``owner``; ``None`` once it is gone."""
 
-    if owner == MAGNETIC_FIELD_PAGE_OWNER:
-        form = document.ui_state.get("magnetic_field_form")
-        return form if isinstance(form, Mapping) else None
-    workspaces = document.ui_state.get("magnetic_field_workspaces")
-    for workspace in workspaces if isinstance(workspaces, list) else ():
-        if isinstance(workspace, Mapping) and str(workspace.get("id", "")).strip() == owner:
-            form = workspace.get("form")
-            return form if isinstance(form, Mapping) else None
+    for form_owner, _name, form in magnetic_field_owner_forms(document):
+        if form_owner == owner:
+            return form
     return None
 
 
