@@ -501,6 +501,8 @@ Running the relaxations
    :doc:`/user_guide/structural_relaxation_analysis`). The button stays
    disabled until at least one selected row on the active tab has completed.
 
+.. _muon-relaxation-row-removal:
+
 Removing rows
 ~~~~~~~~~~~~~
 
@@ -512,6 +514,16 @@ charge-state tab lists the site, it returns to ``Generated`` and MuFinder
 records an unstage entry in the :doc:`/user_guide/journal`. Imported rows are
 removed with ``File > Remove imported relaxations…`` instead (see
 :doc:`/user_guide/relaxation_import`).
+
+A relaxation whose row is removed also leaves every analysis workspace that
+holds it, as ``Remove from analysis`` takes it out (see
+:ref:`removing-relaxations-from-a-workspace`): the workspace's applied grouping
+is cleared, its clustering method and tolerances are kept, and a ``Muon Sites``
+summary pin taken from it is removed. The confirmation names each grouped
+analysis this clears and says when its sites are unpinned, for example
+``The grouping of analysis 'Positive muon analysis' will be cleared and its
+sites unpinned from the Muon Sites summary.`` When no grouped analysis holds
+the relaxation, the confirmation has no such sentence.
 
 What MuFinder writes
 ~~~~~~~~~~~~~~~~~~~~

@@ -969,7 +969,13 @@ class MuonRelaxationController(RelaxationController):
         rows_alongside: int = 0,
         table_rows: Callable[[JobCleanupItem], int] | None = None,
     ) -> JobCleanupOutcome:
-        """Clean up as the base does, then refresh the Relaxation Analysis page if a job went."""
+        """Clean up as the base does, then refresh the Relaxation Analysis page if a job went.
+
+        A relaxation job that leaves the project leaves every analysis holding
+        it, clearing that analysis's grouping and its Muon Sites summary pin
+        (``JobFileCleanup``). The summary and the pages that list pinned sites
+        are not on show during a removal; each refreshes as it is shown.
+        """
 
         outcome = super().clean_up_removed_rows(
             items, rows_alongside=rows_alongside, table_rows=table_rows

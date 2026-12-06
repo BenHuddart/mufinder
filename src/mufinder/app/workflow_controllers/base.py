@@ -51,6 +51,10 @@ from mufinder.domain.models import (
 )
 from mufinder.domain.text import plural
 from mufinder.domain.workflows import stage_spec
+from mufinder.services.analysis_workspaces import (
+    has_analysis_workspaces,
+    relaxation_removal_note,
+)
 from mufinder.services.definition_mappings import (
     definition_stores_configuration,
     ensure_job_mapping,
@@ -1336,6 +1340,22 @@ class WorkflowJobController:
             job.status != JobStatus.DEFINED
             for item in self.removal_items(keys)
             for job in item.jobs
+        )
+
+    def removal_note(self, keys: Sequence[object]) -> str:
+        """Return what removing the rows of ``keys`` does to the relaxation analyses, or ``""``.
+
+        For the page's confirmation: a relaxation job that leaves the project
+        leaves every analysis holding it, which clears that analysis's
+        grouping and its Muon Sites summary pin
+        (:func:`~mufinder.services.analysis_workspaces.relaxation_removal_note`).
+        """
+
+        document = self._context.document()
+        if not has_analysis_workspaces(document):
+            return ""
+        return relaxation_removal_note(
+            document, [job.id for item in self.removal_items(keys) for job in item.jobs]
         )
 
     def row_removal_items(

@@ -2569,3 +2569,100 @@ def test_analysis_workspace_button_uses_strict_eligibility_once_synced(qapp) -> 
         assert widget._create_analysis_button.isEnabled()
     finally:
         widget.close()
+
+
+_GROUPING_NOTE = (
+    "The grouping of analysis 'Fe sites' will be cleared and its sites unpinned from the "
+    "Muon Sites summary."
+)
+
+
+def _remover_with_a_grouped_first_row(widget: MuonRelaxationWidget, removed: list) -> str:
+    """Give ``widget`` a remover whose first row's job is in a grouped, pinned analysis."""
+
+    first_key = widget._labelled_key_at_row(0, table=widget._table)
+    widget.set_row_remover(
+        StubRowRemover(
+            lambda keys: removed.append(list(keys)),
+            note=lambda keys: _GROUPING_NOTE if first_key in keys else "",
+        )
+    )
+    return first_key
+
+
+@pytest.mark.parametrize(
+    "entry", ["delete", "backspace", "remove-selected", "row-menu", "row-button"]
+)
+def test_every_removal_entry_point_says_which_grouping_it_clears(
+    qapp, monkeypatch, confirmed_destructive_actions, entry: str
+) -> None:
+    widget = MuonRelaxationWidget()
+    _stage_muon_rows(widget, 2)
+    removed: list[list[str]] = []
+    first_key = _remover_with_a_grouped_first_row(widget, removed)
+    install_fake_menu(monkeypatch)
+    open_and_take_focus(widget)
+    widget._table.selectRow(0)
+    widget._table.setFocus()
+
+    if entry == "delete":
+        QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+    elif entry == "backspace":
+        QTest.keyClick(widget._table, Qt.Key.Key_Backspace)
+    elif entry == "remove-selected":
+        widget._remove_selected_button.click()
+    elif entry == "row-menu":
+        trigger(open_row_menu(widget._table, row=0), "Remove")
+    else:
+        button = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
+        button.selection_snapshot_rows = (0,)
+        button.clicked.emit()
+
+    assert [(prompt["text"], prompt["detail"]) for prompt in confirmed_destructive_actions] == [
+        ("Remove 1 row?", _GROUPING_NOTE)
+    ]
+    assert removed == [[first_key]]
+    widget.close()
+
+
+def test_a_removal_in_no_grouped_analysis_reads_as_before(
+    qapp, confirmed_destructive_actions
+) -> None:
+    widget = MuonRelaxationWidget()
+    _stage_muon_rows(widget, 2)
+    removed: list[list[str]] = []
+    _remover_with_a_grouped_first_row(widget, removed)
+    open_and_take_focus(widget)
+    widget._table.selectRow(1)
+    widget._table.setFocus()
+
+    QTest.keyClick(widget._table, Qt.Key.Key_Delete)
+
+    assert [(prompt["text"], prompt["detail"]) for prompt in confirmed_destructive_actions] == [
+        ("Remove 1 row?", "")
+    ]
+    widget.close()
+
+
+def test_the_scope_question_says_which_choice_clears_a_grouping(qapp) -> None:
+    widget = MuonRelaxationWidget()
+    _stage_muon_rows(widget, 2)
+    removed: list[list[str]] = []
+    _remover_with_a_grouped_first_row(widget, removed)
+    open_and_take_focus(widget)
+    select_table_rows(widget._table, (0, 1))
+    seen = answer_next_message_box()
+
+    button = widget._table.cellWidget(1, widget._REMOVE_COLUMN)
+    button.selection_snapshot_rows = (0, 1)
+    button.clicked.emit()
+    pump_until(lambda: "informative" in seen)
+
+    assert seen["text"] == "Remove all 2 selected rows?"
+    assert seen["informative"] == (
+        "With 'All 2 selected rows', the grouping of analysis 'Fe sites' will be cleared and "
+        "its sites unpinned from the Muon Sites summary."
+    )
+    assert seen["default"] == seen["escape"] == "Cancel"
+    assert removed == []
+    widget.close()

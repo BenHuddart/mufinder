@@ -260,6 +260,8 @@ clear of the corner button that opens the plot in its own window.
 
    The F–μ–F distortion around the CoF₂ 4c site.
 
+.. _removing-relaxations-from-a-workspace:
+
 Removing relaxations from a workspace
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -277,6 +279,12 @@ workspace's grouping was pinned to the ``Muon Sites`` summary page, that pin is
 removed as well, and the confirmation says so. Removing every relaxation leaves
 an empty workspace that you can repopulate with ``Add structure to analysis``
 or delete.
+
+Removing a relaxation's row on the ``Relaxations`` page removes its job from
+the project, and the relaxation leaves every workspace that holds it in the
+same way: the grouping is cleared and any pin taken from the workspace is
+removed. That page's confirmation names each grouped analysis the removal
+clears (see :ref:`muon-relaxation-row-removal`).
 
 Deleting a workspace
 ~~~~~~~~~~~~~~~~~~~~
@@ -324,11 +332,12 @@ inside a pinned card — to clear a card after confirmation (``Unpin``, with
 ``Cancel`` as the default). Unpinning clears only the summary card; the
 analysis workspace and its relaxations stay in the project. A pinned card
 follows its workspace's current grouping: applying a new grouping changes the
-card, and clearing the grouping (by removing relaxations from the workspace) or
-deleting the workspace removes the pin. Each pinned site remembers the
-relaxation that represents its cluster; when that relaxation is started again
-or removed, the site stays on the card, and the workflows that list pinned sites
-report it as no longer resolving until the relaxation completes again.
+card, and clearing the grouping (by removing relaxations from the workspace,
+or removing a member relaxation's row on the ``Relaxations`` page) or deleting
+the workspace removes the pin. Each pinned site remembers the relaxation that
+represents its cluster; when that relaxation is started again, the site stays
+on the card, and the workflows that list pinned sites report it as no longer
+resolving until the relaxation completes again.
 
 Once at least one card is pinned, the page header shows a concise summary
 subtitle rather than the pin-guidance hint. Each card also states how its sites
