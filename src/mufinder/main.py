@@ -312,17 +312,22 @@ def run() -> int:
 def _end_now_if_a_worker_is_stuck(settings: QSettings, code: int) -> None:
     """End the process at once when closing gave up on a stuck worker thread.
 
-    That is a cluster worker closing gave up on, or a cancelled connection
-    check whose connect has not yet returned. Python's clean-up would destroy
-    that thread's ``QThread`` while it runs, which aborts the process, and
+    That is a cluster worker or UEP worker closing gave up on, or a cancelled
+    connection check whose connect has not yet returned. Python's clean-up would
+    destroy that thread's ``QThread`` while it runs, which aborts the process, and
     nothing can end a call stuck outside Python. The window saved the project
     as it closed; the settings are written here.
     """
 
     from mufinder.app.cluster_connection_check import connection_attempts_running
     from mufinder.app.cluster_controller import worker_threads_abandoned
+    from mufinder.app.uep_wizard import uep_worker_threads_abandoned
 
-    if not worker_threads_abandoned() and not connection_attempts_running():
+    if (
+        not worker_threads_abandoned()
+        and not connection_attempts_running()
+        and not uep_worker_threads_abandoned()
+    ):
         return
     settings.sync()
     logging.shutdown()

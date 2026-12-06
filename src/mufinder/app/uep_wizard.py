@@ -5,13 +5,17 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+import logging
 from pathlib import Path
 import re
+import time
 from typing import Any
 from uuid import uuid4
+import warnings
 
 from matplotlib import cm, colormaps, colors as mcolors
 import numpy as np
+import shiboken6
 from PySide6.QtCore import (
     QEvent,
     QItemSelectionModel,
@@ -58,6 +62,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app import workflow_table_utils
+from mufinder.app.action_errors import report_unexpected_action_error
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer, MUON_VIEWER_RADIUS_ANG
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.export_dialogs import (
@@ -95,7 +100,7 @@ from mufinder.app.theme import (
     uep_slice_plane_dialog_stylesheet,
     use_square_top_table_corners,
 )
-from mufinder.app.table_keyboard import keep_tab_on_chosen_option
+from mufinder.app.table_keyboard import keep_tab_on_chosen_option, set_screen_tab_order
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
 from mufinder.science.lattice import minimum_image_delta
@@ -177,7 +182,43 @@ _BATCH_FORCE_TOLERANCE_TOOLTIP = (
     "Force threshold for each start, in eV/Å: the optimizer stops when the norm of the "
     "potential's gradient falls below this value."
 )
+_LOG = logging.getLogger(__name__)
+_monotonic = time.monotonic
 _VIEWER_SPIN_DISPLAY_THRESHOLD = 0.1
+_WORKER_SHUTDOWN_TIMEOUT_MS = 2000
+#: Threads still running past ``_WORKER_SHUTDOWN_TIMEOUT_MS`` when a dialog closes.
+#: Kept referenced with no parent until ``finished`` releases them so Qt never destroys a
+#: running ``QThread`` when the dialog deletes on close.
+_ABANDONED_UEP_THREADS: set[QThread] = set()
+
+
+def _release_abandoned_uep_thread(thread: QThread) -> None:
+    if not shiboken6.isValid(thread):
+        _ABANDONED_UEP_THREADS.discard(thread)
+        return
+    if not thread.wait(0):
+        if thread in _ABANDONED_UEP_THREADS and thread.isFinished():
+            QTimer.singleShot(10, lambda worker=thread: _release_abandoned_uep_thread(worker))
+        return
+    _ABANDONED_UEP_THREADS.discard(thread)
+    thread.deleteLater()
+
+
+def uep_worker_threads_abandoned() -> bool:
+    """Return whether closing a UEP analysis window left a worker thread still running.
+
+    The process cannot finalise normally then: Python's clean-up would destroy
+    the running thread's ``QThread`` and abort. ``mufinder.main`` ends the
+    process without that clean-up instead.
+    """
+
+    for thread in list(_ABANDONED_UEP_THREADS):
+        if not shiboken6.isValid(thread):
+            _ABANDONED_UEP_THREADS.discard(thread)
+        elif thread.wait(0):
+            _ABANDONED_UEP_THREADS.discard(thread)
+            thread.deleteLater()
+    return bool(_ABANDONED_UEP_THREADS)
 
 
 def _coerced_spin_values(raw: object, count: int) -> list[float] | None:
@@ -1399,6 +1440,53 @@ class _ManageViewerMuonsDialog(QDialog):
             header.setOffset(0)
 
 
+class _UepFieldThread(QThread):
+    """Background thread that reloads the UEP source and rebuilds its field."""
+
+    field_ready = Signal(object, object)
+    failed = Signal(str)
+    unexpected_error = Signal(object)
+
+    def __init__(
+        self,
+        *,
+        den_fmt_path: Path,
+        castep_path: Path,
+        cell_path: Path | None,
+        gw_factor: float,
+    ) -> None:
+        super().__init__()
+        self._den_fmt_path = Path(den_fmt_path)
+        self._castep_path = Path(castep_path)
+        self._cell_path = Path(cell_path) if cell_path is not None else None
+        self._gw_factor = float(gw_factor)
+
+    def run(self) -> None:
+        try:
+            if self.isInterruptionRequested():
+                return
+            source = load_uep_source(
+                den_fmt_path=self._den_fmt_path,
+                castep_path=self._castep_path,
+                cell_path=self._cell_path,
+                gw_factor=self._gw_factor,
+            )
+            if self.isInterruptionRequested():
+                return
+            field = UepField(source)
+            if self.isInterruptionRequested():
+                return
+            self.field_ready.emit(source, field)
+        except (OSError, UepError, ValueError) as exc:
+            if self.isInterruptionRequested():
+                return
+            self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001
+            if self.isInterruptionRequested():
+                return
+            self.unexpected_error.emit(exc)
+
+
 class _IsosurfaceGridThread(QThread):
     """Background thread that computes the full-cell UEP potential grid."""
 
@@ -1640,8 +1728,13 @@ class UepAnalysisDialog(QDialog):
         #: What the viewer's structure was built from; ``None`` when it needs building again.
         self._viewer_structure_signature: tuple[object, ...] | None = ()
         self._slice_saturation_bounds: tuple[float, float] | None = None
+        self._slice_hide_atoms_in_front = False
         self._gw_factor_commit_requested = False
         self._restoring_state = False
+        self._field_thread: _UepFieldThread | None = None
+        self._field_update_succeeded = False
+        self._field_update_error: str | None = None
+        self._field_update_unexpected_error: BaseException | None = None
         self._isosurface_grid_thread: _IsosurfaceGridThread | None = None
         self._isosurface_mesh_thread: _IsosurfaceMeshThread | None = None
         self._batch_search_thread: _BatchSearchThread | None = None
@@ -1653,6 +1746,35 @@ class UepAnalysisDialog(QDialog):
         self._mesh_request_layer_key: str | None = None
         self._pending_slice_preview_bounds: tuple[float, float] | None = None
         self._viewer_muon_dialog: _ManageViewerMuonsDialog | None = None
+        self._potential_tab_built = False
+        self._potential_viewer: AtomicStructureViewer | None = None
+        self._slice_colorbar_figure: Any = None
+        self._slice_colorbar_canvas: Any = None
+        self._potential_status: QLabel | None = None
+        self._isosurface_export_button: QPushButton | None = None
+        self._slice_hide_atoms: QCheckBox | None = None
+        self._potential_controls_scroll: Any = None
+        self._isosurface_layer_tabs: _IsosurfaceLayerTabBar | None = None
+        self._isosurface_delete_button: QPushButton | None = None
+        self._isosurface_add_button: QPushButton | None = None
+        self._isosurface_slider: QSlider | None = None
+        self._isosurface_min_label: QLabel | None = None
+        self._isosurface_max_label: QLabel | None = None
+        self._isosurface_level_input: DecimalLineEdit | None = None
+        self._isosurface_color_button: QPushButton | None = None
+        self._isosurface_legend_entries: QWidget | None = None
+        self._isosurface_legend_entries_layout: QVBoxLayout | None = None
+        self._slice_plane_list: QListWidget | None = None
+        self._slice_plane_delete_shortcuts: tuple[Any, ...] = ()
+        self._slice_add_plane_button: QPushButton | None = None
+        self._slice_edit_plane_button: QPushButton | None = None
+        self._slice_remove_plane_button: QPushButton | None = None
+        self._slice_range_slider: _RangeSlider | None = None
+        self._slice_min_input: DecimalLineEdit | None = None
+        self._slice_max_input: DecimalLineEdit | None = None
+        self._viewer_muon_legend_entries: QWidget | None = None
+        self._viewer_muon_legend_entries_layout: QVBoxLayout | None = None
+        self._manage_muons_button: QPushButton | None = None
         self._isosurface_preview_timer = QTimer(self)
         self._isosurface_preview_timer.setSingleShot(True)
         self._isosurface_preview_timer.setInterval(_ISOSURFACE_SLIDER_DEBOUNCE_MS)
@@ -1670,19 +1792,10 @@ class UepAnalysisDialog(QDialog):
         self._state_settled_timer.setInterval(_STATE_SETTLED_MS)
         self._state_settled_timer.timeout.connect(self._emit_state_now)
 
-        palette = current_palette()
-        self._slice_colorbar_figure, self._slice_colorbar_canvas = create_plot_canvas(
-            figsize=(3.0, 0.8), facecolor=palette.bg_surface, minimum_size=(200, 72)
-        )
-        self._slice_colorbar_canvas.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        self._slice_colorbar_canvas.setFixedHeight(84)
-
         gw_factor_row = self._build_gw_factor_row()
         self._tabs = QTabWidget(self)
         self._tabs.setObjectName("uepAnalysisTabs")
-        self._potential_tab = self._build_potential_tab()
+        self._potential_tab = QWidget(self)
         self._batch_tab = self._build_batch_tab()
         self._tabs.addTab(self._batch_tab, "Batch search")
         self._tabs.addTab(self._potential_tab, "Potential")
@@ -1714,8 +1827,9 @@ class UepAnalysisDialog(QDialog):
             return
         self._drawn_palette = palette
         self._apply_tab_branding()
-        self._apply_isosurface_layer_button_style()
-        self._refresh_slice_colorbar()
+        if self._potential_tab_built:
+            self._apply_isosurface_layer_button_style()
+            self._refresh_slice_colorbar()
         if self._latest_batch_results and self._batch_selection_result_indexes():
             with self._batch_viewer.batch_update():
                 self._batch_viewer.set_point_overlays(self._batch_point_overlay_for_selection())
@@ -1740,6 +1854,8 @@ class UepAnalysisDialog(QDialog):
         self._tabs.setStyleSheet(uep_analysis_tabs_stylesheet())
 
     def _apply_isosurface_layer_button_style(self) -> None:
+        if not self._potential_tab_built:
+            return
         layer_button_style = uep_isosurface_layer_button_stylesheet()
         self._isosurface_add_button.setStyleSheet(layer_button_style)
         self._isosurface_delete_button.setStyleSheet(layer_button_style)
@@ -1754,6 +1870,8 @@ class UepAnalysisDialog(QDialog):
 
     @staticmethod
     def _normalized_visible_tab_index(raw_index: object) -> int:
+        if isinstance(raw_index, str) and raw_index.strip().lower() == "potential":
+            return 1
         try:
             index = int(raw_index)
         except (TypeError, ValueError):
@@ -1791,8 +1909,21 @@ class UepAnalysisDialog(QDialog):
         self._show_active_gw_factor()
         return row
 
-    def _build_potential_tab(self) -> QWidget:
-        tab = QWidget(self)
+    def _ensure_potential_tab_built(self) -> None:
+        """Build the Potential tab's viewer, controls and colorbar the first time it is shown."""
+
+        if self._potential_tab_built:
+            return
+        tab = self._potential_tab
+        palette = current_palette()
+        self._slice_colorbar_figure, self._slice_colorbar_canvas = create_plot_canvas(
+            figsize=(3.0, 0.8), facecolor=palette.bg_surface, minimum_size=(200, 72)
+        )
+        self._slice_colorbar_canvas.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self._slice_colorbar_canvas.setFixedHeight(84)
+
         layout = QHBoxLayout(tab)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(10)
@@ -1800,6 +1931,8 @@ class UepAnalysisDialog(QDialog):
         self._potential_viewer = AtomicStructureViewer(tab)
         self._potential_viewer.setMinimumSize(320, 320)
         self._potential_viewer.set_structure(self._viewer_host_structure)
+        self._viewer_structure = self._viewer_host_structure
+        self._viewer_structure_signature = ()
         layout.addWidget(self._potential_viewer, 1)
 
         controls = QWidget(tab)
@@ -1825,6 +1958,7 @@ class UepAnalysisDialog(QDialog):
         controls_layout.addWidget(self._isosurface_export_button, 0, Qt.AlignmentFlag.AlignLeft)
 
         self._slice_hide_atoms = QCheckBox("Hide atoms in front of planes", controls)
+        self._slice_hide_atoms.setChecked(self._slice_hide_atoms_in_front)
         self._slice_hide_atoms.toggled.connect(self._on_slice_hide_atoms_toggled)
         controls_layout.addWidget(self._slice_hide_atoms)
 
@@ -1836,11 +1970,33 @@ class UepAnalysisDialog(QDialog):
         self._potential_controls_scroll.setFixedWidth(_POTENTIAL_CONTROLS_WIDTH)
         layout.addWidget(self._potential_controls_scroll)
 
-        self._refresh_slice_plane_list()
-        self._refresh_slice_colorbar()
-        self._refresh_viewer_muon_legend()
-        self._refresh_gw_factor_controls()
-        return tab
+        self._potential_tab_built = True
+        was_restoring = self._restoring_state
+        self._restoring_state = True
+        try:
+            self._disable_default_dialog_buttons()
+            self._apply_isosurface_layer_button_style()
+            if self._potential_grid_cache is not None:
+                bounds = self._isosurface_level_bounds()
+                if bounds is not None:
+                    self._isosurface_level_input.setRange(bounds[0], bounds[1], keep_text=True)
+                self._update_isosurface_bounds()
+                saturation = self._default_slice_bounds()
+                if saturation is not None:
+                    self._apply_slice_bound_controls(saturation[0], saturation[1], sync_slider=True)
+            self._apply_active_isosurface_layer_to_controls()
+            self._refresh_slice_plane_list()
+            self._refresh_slice_colorbar()
+            self._sync_potential_viewer()
+            self._refresh_isosurface_controls()
+            if self._field_thread is not None:
+                self._set_potential_status("Updating the potential…", kind="busy")
+        finally:
+            self._restoring_state = was_restoring
+        if tab.isVisible():
+            self._potential_viewer.show()
+            self._potential_controls_scroll.show()
+        set_screen_tab_order(self)
 
     def _build_isosurface_card(self, parent: QWidget) -> QFrame:
         card = QFrame(parent)
@@ -2662,6 +2818,8 @@ class UepAnalysisDialog(QDialog):
             )
 
     def _sync_viewer_muon_selection(self) -> None:
+        if not self._potential_tab_built or self._potential_viewer is None:
+            return
         indexes = self._viewer_muon_atom_indexes()
         if list(getattr(self._potential_viewer, "_selected_indexes", [])) == indexes:
             return
@@ -3128,7 +3286,11 @@ class UepAnalysisDialog(QDialog):
         return result
 
     def _slice_default_normal_components(self) -> tuple[float, float, float]:
-        view_direction = self._potential_viewer.current_view_direction()
+        view_direction = (
+            self._potential_viewer.current_view_direction()
+            if self._potential_viewer is not None
+            else (0.0, 0.0, 1.0)
+        )
         return cartesian_normal_to_lattice_plane_components(
             self._source.structure.lattice_vectors, view_direction
         )
@@ -3136,6 +3298,8 @@ class UepAnalysisDialog(QDialog):
     def _set_potential_status(self, text: str = "", *, kind: str = "info") -> None:
         """Say what the tab is busy with or what failed; nothing when all is well."""
 
+        if not self._potential_tab_built or self._potential_status is None:
+            return
         label = self._potential_status
         label.setText(str(text))
         label.setVisible(bool(text))
@@ -3163,6 +3327,8 @@ class UepAnalysisDialog(QDialog):
         return (lower, upper)
 
     def _apply_slice_bound_controls(self, lower: float, upper: float, *, sync_slider: bool) -> None:
+        if not self._potential_tab_built:
+            return
         bounds = self._slice_level_bounds()
         if bounds is None:
             return
@@ -3202,6 +3368,8 @@ class UepAnalysisDialog(QDialog):
             self._emit_state_changed()
 
     def _queue_slice_preview(self, minimum: float, maximum: float, *, immediate: bool) -> None:
+        if self._shutting_down:
+            return
         normalized = self._normalized_slice_bounds(minimum, maximum)
         if normalized is None:
             return
@@ -3213,6 +3381,8 @@ class UepAnalysisDialog(QDialog):
         self._slice_preview_timer.start()
 
     def _dispatch_pending_slice_preview(self) -> None:
+        if self._shutting_down:
+            return
         pending = self._pending_slice_preview_bounds
         if pending is None:
             return
@@ -3222,7 +3392,7 @@ class UepAnalysisDialog(QDialog):
         )
 
     def _on_slice_slider_changed(self, lower: int, upper: int) -> None:
-        if self._potential_grid_cache is None:
+        if self._shutting_down or self._potential_grid_cache is None:
             return
         slider_maximum = max(1, self._slice_range_slider.maximum())
         ceiling = self._potential_level_ceiling_ev
@@ -3237,6 +3407,8 @@ class UepAnalysisDialog(QDialog):
         self._queue_slice_preview(normalized[0], normalized[1], immediate=False)
 
     def _on_slice_slider_released(self) -> None:
+        if self._shutting_down:
+            return
         if self._slice_saturation_bounds is None:
             self._refresh_slice_colorbar()
             return
@@ -3251,11 +3423,15 @@ class UepAnalysisDialog(QDialog):
         )
 
     def _request_slice_range_from_editor(self) -> None:
+        if self._shutting_down:
+            return
         self._set_slice_bounds(
             self._slice_min_input.value(), self._slice_max_input.value(), emit_state=True
         )
 
     def _refresh_slice_controls(self) -> None:
+        if not self._potential_tab_built:
+            return
         enabled = self._potential_grid_cache is not None and not self._is_isosurface_busy()
         self._slice_range_slider.setEnabled(enabled)
         self._slice_min_input.setEnabled(enabled)
@@ -3268,6 +3444,8 @@ class UepAnalysisDialog(QDialog):
             plane.label = f"Plane {index + 1}"
 
     def _refresh_slice_plane_list(self) -> None:
+        if not self._potential_tab_built:
+            return
         selected = self._selected_slice_plane_index()
         previous = self._slice_plane_list.blockSignals(True)
         self._slice_plane_list.clear()
@@ -3280,11 +3458,15 @@ class UepAnalysisDialog(QDialog):
         self._refresh_slice_plane_actions()
 
     def _selected_slice_plane_index(self) -> int | None:
+        if not self._potential_tab_built or self._slice_plane_list is None:
+            return None
         row = self._slice_plane_list.currentRow()
         selected = row >= 0 and self._slice_plane_list.item(row).isSelected()
         return row if selected else None
 
     def _refresh_slice_plane_actions(self) -> None:
+        if not self._potential_tab_built:
+            return
         has_selection = self._selected_slice_plane_index() is not None
         idle = not self._is_isosurface_busy()
         self._slice_edit_plane_button.setEnabled(has_selection and idle)
@@ -3377,6 +3559,10 @@ class UepAnalysisDialog(QDialog):
             (entry.key, entry.fractional_position, self._viewer_muon_color(entry))
             for entry in self._viewer_muons
         )
+        if not self._potential_tab_built or self._potential_viewer is None:
+            self._viewer_structure = self._build_structure_with_viewer_muons()
+            self._viewer_structure_signature = None
+            return
         with self._potential_viewer.batch_update():
             if signature != self._viewer_structure_signature:
                 self._viewer_structure_signature = signature
@@ -3391,10 +3577,14 @@ class UepAnalysisDialog(QDialog):
         self._refresh_viewer_muon_legend()
 
     def _sync_slice_viewer(self, *, preview: bool = False) -> None:
+        if not self._potential_tab_built or self._potential_viewer is None:
+            return
         with self._potential_viewer.batch_update():
             self._show_slice_viewer_state(preview=preview)
 
     def _show_slice_viewer_state(self, *, preview: bool) -> None:
+        if not self._potential_tab_built or self._potential_viewer is None:
+            return
         viewer = self._potential_viewer
         previous_camera = deepcopy(getattr(viewer, "_camera_state", None))
         previous_limits = deepcopy(getattr(viewer, "_limits", None))
@@ -3405,7 +3595,7 @@ class UepAnalysisDialog(QDialog):
             else getattr(viewer, "_pyvista_camera_snapshot", None)
         )
         viewer.set_slice_planes(self._viewer_slice_surfaces(preview=preview))
-        viewer.set_hide_atoms_in_front_of_planes(self._slice_hide_atoms.isChecked())
+        viewer.set_hide_atoms_in_front_of_planes(bool(self._slice_hide_atoms_in_front))
         current_pyvista_snapshot = getattr(
             viewer, "_current_pyvista_camera_snapshot", lambda: None
         )()
@@ -3456,6 +3646,8 @@ class UepAnalysisDialog(QDialog):
             layout.addWidget(row)
 
     def _refresh_viewer_muon_legend(self) -> None:
+        if not self._potential_tab_built:
+            return
         self._clear_widget_layout(self._viewer_muon_legend_entries_layout)
         self._add_muon_legend_entries(
             self._viewer_muon_legend_entries_layout, self._viewer_muon_legend_entries
@@ -3463,6 +3655,8 @@ class UepAnalysisDialog(QDialog):
         self._viewer_muon_legend_entries.adjustSize()
 
     def _refresh_slice_colorbar(self) -> None:
+        if not self._potential_tab_built or self._slice_colorbar_figure is None:
+            return
         palette = current_palette()
         figure = self._slice_colorbar_figure
         figure.set_facecolor(palette.bg_surface)
@@ -3570,7 +3764,9 @@ class UepAnalysisDialog(QDialog):
         self._emit_state_changed()
 
     def _on_slice_hide_atoms_toggled(self, checked: bool) -> None:
-        self._potential_viewer.set_hide_atoms_in_front_of_planes(bool(checked))
+        self._slice_hide_atoms_in_front = bool(checked)
+        if self._potential_viewer is not None:
+            self._potential_viewer.set_hide_atoms_in_front_of_planes(bool(checked))
         if not self._restoring_state:
             self._emit_state_changed()
 
@@ -3602,10 +3798,14 @@ class UepAnalysisDialog(QDialog):
         return surfaces
 
     def _sync_isosurface_viewer_layers(self) -> None:
+        if not self._potential_tab_built or self._potential_viewer is None:
+            return
         self._potential_viewer.set_isosurfaces(self._viewer_isosurface_surfaces())
         self._refresh_isosurface_legend()
 
     def _refresh_isosurface_legend(self) -> None:
+        if not self._potential_tab_built:
+            return
         self._clear_widget_layout(self._isosurface_legend_entries_layout)
         for layer in self._isosurface_layers:
             row = QWidget(self._isosurface_legend_entries)
@@ -3634,6 +3834,8 @@ class UepAnalysisDialog(QDialog):
         self._active_isosurface_index = min(
             max(int(self._active_isosurface_index), 0), len(self._isosurface_layers) - 1
         )
+        if not self._potential_tab_built:
+            return
         previous = self._isosurface_layer_tabs.blockSignals(True)
         try:
             if self._isosurface_layer_tabs.count() != len(self._isosurface_layers):
@@ -3664,6 +3866,8 @@ class UepAnalysisDialog(QDialog):
         if level is None:
             level = self._default_isosurface_level()
             layer.level_ev = level
+        if not self._potential_tab_built:
+            return
         if level is not None:
             self._set_isosurface_level(level)
         self._set_isosurface_color(layer.color, emit_state=False)
@@ -3743,8 +3947,13 @@ class UepAnalysisDialog(QDialog):
             self._emit_state_changed()
 
     def _on_analysis_tab_changed(self, _index: int) -> None:
+        if self._shutting_down:
+            return
+        if self._tabs.currentWidget() is self._potential_tab:
+            self._ensure_potential_tab_built()
         self._ensure_potential_grid()
-        self._emit_state_changed()
+        if not self._restoring_state:
+            self._emit_state_changed()
 
     def _ensure_potential_grid(self) -> None:
         """Compute the grid the first time the Potential tab is on screen for this factor."""
@@ -3752,12 +3961,15 @@ class UepAnalysisDialog(QDialog):
         if (
             self._potential_grid_raw_cache is None
             and not self._shutting_down
+            and self._field_thread is None
             and self.isVisible()
             and self._tabs.currentWidget() is self._potential_tab
         ):
+            self._ensure_potential_tab_built()
             self._start_isosurface_grid_calculation()
 
     def _apply_potential_grid_cache(self, grid: UepPotentialGrid) -> None:
+        self._ensure_potential_tab_built()
         self._potential_grid_raw_cache = grid
         self._potential_minimum_ev = float(np.min(grid.potential_total_ev))
         self._potential_grid_cache = potential_above_minimum(grid)
@@ -3809,20 +4021,27 @@ class UepAnalysisDialog(QDialog):
         self._refresh_isosurface_controls()
 
     def _refresh_isosurface_controls(self) -> None:
-        grid_ready = self._potential_grid_cache is not None
-        grid_busy = self._isosurface_grid_thread is not None
-        level_controls_enabled = grid_ready and not grid_busy
-        self._isosurface_export_button.setEnabled(grid_ready and not self._is_isosurface_busy())
-        self._isosurface_slider.setEnabled(level_controls_enabled)
-        self._isosurface_level_input.setEnabled(level_controls_enabled)
-        self._refresh_isosurface_layer_tabs()
-        self._refresh_slice_controls()
+        if self._potential_tab_built:
+            grid_ready = self._potential_grid_cache is not None
+            grid_busy = self._isosurface_grid_thread is not None or self._field_thread is not None
+            busy = self._is_isosurface_busy()
+            field_busy = self._field_thread is not None
+            level_controls_enabled = grid_ready and not grid_busy
+            self._isosurface_export_button.setEnabled(grid_ready and not busy)
+            self._isosurface_slider.setEnabled(level_controls_enabled)
+            self._isosurface_level_input.setEnabled(level_controls_enabled)
+            self._isosurface_color_button.setEnabled(not field_busy)
+            self._slice_hide_atoms.setEnabled(not field_busy)
+            self._manage_muons_button.setEnabled(not field_busy)
+            self._refresh_isosurface_layer_tabs()
+            self._refresh_slice_controls()
         self._refresh_gw_factor_controls()
         self._refresh_viewer_muon_dialog()
 
     def _is_isosurface_busy(self) -> bool:
         return (
-            self._isosurface_grid_thread is not None
+            self._field_thread is not None
+            or self._isosurface_grid_thread is not None
             or self._isosurface_mesh_thread is not None
             or bool(self._pending_isosurface_rebuilds)
         )
@@ -3830,12 +4049,14 @@ class UepAnalysisDialog(QDialog):
     def _current_isosurface_level(self) -> float | None:
         bounds = self._isosurface_level_bounds()
         layer = self._active_isosurface_layer()
-        if bounds is None:
+        if bounds is None or not self._potential_tab_built or self._isosurface_level_input is None:
             return None if layer.level_ev is None else float(layer.level_ev)
         editor_level = float(self._isosurface_level_input.value())
         return min(max(editor_level, bounds[0]), bounds[1])
 
     def _update_isosurface_bounds(self) -> None:
+        if not self._potential_tab_built:
+            return
         if self._potential_grid_cache is None:
             self._isosurface_min_label.setText("")
             self._isosurface_max_label.setText("")
@@ -3844,6 +4065,8 @@ class UepAnalysisDialog(QDialog):
         self._isosurface_max_label.setText(f"{self._potential_level_ceiling_ev:.2f} eV")
 
     def _update_isosurface_color_button(self) -> None:
+        if not self._potential_tab_built:
+            return
         self._isosurface_color_button.setText("")
         self._isosurface_color_button.setStyleSheet(
             uep_color_button_stylesheet(self._active_isosurface_layer().color)
@@ -3878,6 +4101,10 @@ class UepAnalysisDialog(QDialog):
         numeric = float(level)
         if bounds is not None:
             numeric = min(max(numeric, bounds[0]), bounds[1])
+        self._active_isosurface_layer().level_ev = numeric
+        if not self._potential_tab_built:
+            return
+        if bounds is not None:
             previous = self._isosurface_slider.blockSignals(True)
             self._isosurface_slider.setValue(
                 self._level_to_slider(numeric, self._isosurface_slider.maximum())
@@ -3887,7 +4114,6 @@ class UepAnalysisDialog(QDialog):
         previous = self._isosurface_level_input.blockSignals(True)
         self._isosurface_level_input.setValue(numeric)
         self._isosurface_level_input.blockSignals(previous)
-        self._active_isosurface_layer().level_ev = numeric
 
     def _sync_isosurface_level_editor_from_slider(self) -> None:
         if self._potential_grid_cache is None:
@@ -3902,7 +4128,7 @@ class UepAnalysisDialog(QDialog):
         self._active_isosurface_layer().level_ev = float(level)
 
     def _request_isosurface_from_editor(self) -> None:
-        if self._potential_grid_cache is None:
+        if self._shutting_down or self._potential_grid_cache is None:
             return
         self._set_isosurface_level(self._isosurface_level_input.value())
         self._queue_isosurface_request(self._isosurface_level_input.value(), immediate=True)
@@ -3910,7 +4136,7 @@ class UepAnalysisDialog(QDialog):
             self._emit_state_changed()
 
     def _start_isosurface_grid_calculation(self) -> None:
-        if self._is_isosurface_busy():
+        if self._shutting_down or self._is_isosurface_busy():
             return
         self._clear_pending_isosurface_request()
         self._potential_grid_live_preview_cache = None
@@ -3927,12 +4153,16 @@ class UepAnalysisDialog(QDialog):
         thread.start()
 
     def _on_isosurface_grid_thread_finished(self) -> None:
-        self._isosurface_grid_thread = None
+        sender = self.sender()
+        if sender is None or sender is self._isosurface_grid_thread:
+            self._isosurface_grid_thread = None
         if not self._shutting_down:
             self._refresh_isosurface_controls()
 
     def _on_isosurface_mesh_thread_finished(self) -> None:
-        self._isosurface_mesh_thread = None
+        sender = self.sender()
+        if sender is None or sender is self._isosurface_mesh_thread:
+            self._isosurface_mesh_thread = None
         if self._shutting_down:
             return
         if self._pending_isosurface_rebuilds and self._potential_grid_cache is not None:
@@ -3964,6 +4194,8 @@ class UepAnalysisDialog(QDialog):
         self._start_next_isosurface_rebuild()
 
     def _on_isosurface_grid_failed(self, message: str) -> None:
+        if self._shutting_down:
+            return
         self._pending_isosurface_rebuilds = []
         self._set_potential_status(
             f"The potential could not be calculated: {message}", kind="error"
@@ -3971,7 +4203,7 @@ class UepAnalysisDialog(QDialog):
         self._refresh_isosurface_controls()
 
     def _start_next_isosurface_rebuild(self) -> None:
-        if self._isosurface_mesh_thread is not None:
+        if self._shutting_down or self._isosurface_mesh_thread is not None:
             return
         while self._pending_isosurface_rebuilds:
             layer_key, level = self._pending_isosurface_rebuilds.pop(0)
@@ -3984,7 +4216,11 @@ class UepAnalysisDialog(QDialog):
     def _start_isosurface_mesh_calculation(
         self, level_ev: float, *, layer_index: int | None = None
     ) -> None:
-        if self._potential_grid_cache is None or self._isosurface_mesh_thread is not None:
+        if (
+            self._shutting_down
+            or self._potential_grid_cache is None
+            or self._isosurface_mesh_thread is not None
+        ):
             return
         layer_index = int(self._active_isosurface_index if layer_index is None else layer_index)
         self._isosurface_request_id += 1
@@ -4008,6 +4244,8 @@ class UepAnalysisDialog(QDialog):
         thread.start()
 
     def _queue_isosurface_request(self, level_ev: float, *, immediate: bool) -> None:
+        if self._shutting_down:
+            return
         self._pending_isosurface_level_ev = float(level_ev)
         self._pending_isosurface_layer_index = int(self._active_isosurface_index)
         if self._is_isosurface_busy():
@@ -4019,7 +4257,7 @@ class UepAnalysisDialog(QDialog):
         self._isosurface_preview_timer.start()
 
     def _schedule_isosurface_from_slider(self) -> None:
-        if self._restoring_state or self._potential_grid_cache is None:
+        if self._shutting_down or self._restoring_state or self._potential_grid_cache is None:
             return
         level = self._current_isosurface_level()
         if level is None:
@@ -4029,7 +4267,12 @@ class UepAnalysisDialog(QDialog):
 
     def _render_live_isosurface_preview(self, level_ev: float) -> None:
         live_grid = self._potential_grid_live_preview_cache
-        if live_grid is None:
+        if (
+            self._shutting_down
+            or live_grid is None
+            or not self._potential_tab_built
+            or self._potential_viewer is None
+        ):
             return
         try:
             mesh = extract_isosurface(live_grid, level_ev=float(level_ev))
@@ -4043,7 +4286,12 @@ class UepAnalysisDialog(QDialog):
         )
 
     def _dispatch_pending_isosurface_request(self) -> None:
-        if self._potential_grid_cache is None or self._is_isosurface_busy():
+        if (
+            self._shutting_down
+            or self._potential_grid_cache is None
+            or self._is_isosurface_busy()
+            or not self._potential_tab_built
+        ):
             return
         level = self._pending_isosurface_level_ev
         layer_index = self._pending_isosurface_layer_index
@@ -4060,7 +4308,7 @@ class UepAnalysisDialog(QDialog):
         self._start_isosurface_mesh_calculation(level)
 
     def _request_isosurface_from_slider(self) -> None:
-        if self._potential_grid_cache is None:
+        if self._shutting_down or self._potential_grid_cache is None:
             return
         level = self._current_isosurface_level()
         if level is None:
@@ -4144,6 +4392,8 @@ class UepAnalysisDialog(QDialog):
         self._sync_isosurface_viewer_layers()
 
     def _on_isosurface_mesh_ready(self, request_id: int, layer_index: int, mesh: object) -> None:
+        if self._shutting_down:
+            return
         if int(request_id) != self._isosurface_request_id or not isinstance(
             mesh, UepIsosurfaceMesh
         ):
@@ -4155,6 +4405,8 @@ class UepAnalysisDialog(QDialog):
         self._emit_state_changed()
 
     def _on_isosurface_mesh_failed(self, request_id: int, layer_index: int, message: str) -> None:
+        if self._shutting_down:
+            return
         if int(request_id) != self._isosurface_request_id:
             return
         # No surface at this level, as at the very bottom of the range: the last one is gone too.
@@ -4194,47 +4446,58 @@ class UepAnalysisDialog(QDialog):
         messages: list[str] = []
         if self._source.neutrality_warning:
             messages.append(self._source.neutrality_warning)
-        if not self._gw_factor_input.hasAcceptableInput():
-            messages.append(
-                f"Enter a width factor from {_GW_FACTOR_MINIMUM:g} to {_GW_FACTOR_MAXIMUM:g}."
-            )
-        if not _GW_FACTOR_MINIMUM <= active <= _GW_FACTOR_MAXIMUM:
-            messages.append(
-                f"This job was saved with a width factor of {active:g}, outside "
-                f"{_GW_FACTOR_MINIMUM:g} to {_GW_FACTOR_MAXIMUM:g}. It stays in use until you change it."
-            )
-        if active < _GW_FACTOR_MINIMUM:
-            messages.append(
-                "With Gaussians this wide, the potential's minimum can lie far below any "
-                "relaxed site."
-            )
-        resolution = ionic_gaussian_resolution(self._field)
-        if resolution < IONIC_GAUSSIAN_MIN_RESOLUTION:
-            messages.append(
-                f"The density grid does not resolve the ionic Gaussians at this factor "
-                f"(σ·Gmax = {resolution:.2f}, below {IONIC_GAUSSIAN_MIN_RESOLUTION:g}), so the "
-                "potential rings around the ions. Use a smaller factor or a finer grid."
-            )
+        if self._field_thread is not None:
+            messages.append("Updating the potential…")
+        else:
+            if not self._gw_factor_input.hasAcceptableInput():
+                messages.append(
+                    f"Enter a width factor from {_GW_FACTOR_MINIMUM:g} to {_GW_FACTOR_MAXIMUM:g}."
+                )
+            if not _GW_FACTOR_MINIMUM <= active <= _GW_FACTOR_MAXIMUM:
+                messages.append(
+                    f"This job was saved with a width factor of {active:g}, outside "
+                    f"{_GW_FACTOR_MINIMUM:g} to {_GW_FACTOR_MAXIMUM:g}. It stays in use until you change it."
+                )
+            if active < _GW_FACTOR_MINIMUM:
+                messages.append(
+                    "With Gaussians this wide, the potential's minimum can lie far below any "
+                    "relaxed site."
+                )
+            resolution = ionic_gaussian_resolution(self._field)
+            if resolution < IONIC_GAUSSIAN_MIN_RESOLUTION:
+                messages.append(
+                    f"The density grid does not resolve the ionic Gaussians at this factor "
+                    f"(σ·Gmax = {resolution:.2f}, below {IONIC_GAUSSIAN_MIN_RESOLUTION:g}), so the "
+                    "potential rings around the ions. Use a smaller factor or a finer grid."
+                )
         self._warning_line.setText(" ".join(messages))
         self._warning_line.setVisible(bool(messages))
 
     def _on_gw_factor_return_pressed(self) -> None:
+        if self._shutting_down:
+            return
         self._gw_factor_commit_requested = True
         self._apply_gw_factor_change(requested_value=float(self._gw_factor_input.value()))
 
     def _on_gw_factor_editing_finished(self) -> None:
+        if self._shutting_down:
+            return
         if self._gw_factor_commit_requested:
             self._gw_factor_commit_requested = False
             return
         self._show_active_gw_factor()
 
-    def _refresh_gw_factor_controls(self) -> None:
-        busy = self._isosurface_grid_thread is not None or (
-            self._isosurface_mesh_thread is not None
+    def _is_gw_factor_busy(self) -> bool:
+        return (
+            self._field_thread is not None
+            or self._isosurface_grid_thread is not None
+            or self._isosurface_mesh_thread is not None
             or bool(self._pending_isosurface_rebuilds)
             or self._batch_search_thread is not None
         )
-        self._gw_factor_input.setEnabled(not busy)
+
+    def _refresh_gw_factor_controls(self) -> None:
+        self._gw_factor_input.setEnabled(not self._is_gw_factor_busy())
 
     def _clear_batch_results(self) -> None:
         self._clear_clustered_viewer_muons()
@@ -4342,7 +4605,12 @@ class UepAnalysisDialog(QDialog):
     def _on_grouping_tolerance_edited(self, _text: str = "") -> None:
         """Regroup at the tolerance being typed; the state follows when the edit settles."""
 
-        if not self._latest_batch_results or self._batch_search_thread is not None:
+        if (
+            self._shutting_down
+            or not self._latest_batch_results
+            or self._batch_search_thread is not None
+            or self._field_thread is not None
+        ):
             return
         # A number on its way to a valid one, such as the ``0.0`` of ``0.05``.
         if not self._batch_grouping_tolerance.hasAcceptableInput():
@@ -4362,6 +4630,8 @@ class UepAnalysisDialog(QDialog):
         self._grouping_settled_timer.start()
 
     def _on_grouping_tolerance_finished(self) -> None:
+        if self._shutting_down:
+            return
         self._on_grouping_tolerance_edited()
         self.flush_pending_state()
 
@@ -4382,6 +4652,8 @@ class UepAnalysisDialog(QDialog):
         self._emit_state_changed()
 
     def _apply_gw_factor_change(self, requested_value: float | None = None) -> None:
+        if self._shutting_down or self._is_gw_factor_busy():
+            return
         gw_factor = float(
             self._gw_factor_input.value() if requested_value is None else requested_value
         )
@@ -4395,24 +4667,56 @@ class UepAnalysisDialog(QDialog):
         ):
             self._show_active_gw_factor()
             return
-
-        try:
-            new_source = load_uep_source(
-                den_fmt_path=self._den_fmt_path,
-                castep_path=self._castep_path,
-                cell_path=self._cell_path,
-                gw_factor=gw_factor,
-            )
-            new_field = UepField(new_source)
-        except (OSError, UepError, ValueError) as exc:
-            QMessageBox.warning(self, "UEP analysis unavailable", str(exc))
+        if self._shutting_down:
+            return
+        if self._is_gw_factor_busy():
             self._show_active_gw_factor()
             return
 
-        self._source = new_source
-        self._field = new_field
-        self._show_active_gw_factor()
+        self._isosurface_preview_timer.stop()
+        self._field_update_succeeded = False
+        self._field_update_error = None
+        self._field_update_unexpected_error = None
+        thread = _UepFieldThread(
+            den_fmt_path=self._den_fmt_path,
+            castep_path=self._castep_path,
+            cell_path=self._cell_path,
+            gw_factor=gw_factor,
+        )
+        thread.setParent(self)
+        thread.field_ready.connect(self._on_field_ready)
+        thread.failed.connect(self._on_field_failed)
+        thread.unexpected_error.connect(self._on_field_unexpected_error)
+        thread.finished.connect(self._on_field_thread_finished)
+        thread.finished.connect(thread.deleteLater)
+        self._field_thread = thread
+        self._set_batch_controls_enabled(False)
+        self._refresh_isosurface_controls()
+        self._refresh_warning_line()
+        if self._potential_tab_built:
+            self._set_potential_status("Updating the potential…", kind="busy")
+        thread.start()
+
+    def _is_active_field_sender(self) -> bool:
+        sender = self.sender()
+        if sender is None:
+            return True
+        if sender is not self._field_thread:
+            return False
+        return not (isinstance(sender, QThread) and sender.isInterruptionRequested())
+
+    def _on_field_ready(self, source: object, field: object) -> None:
+        if self._shutting_down or not self._is_active_field_sender():
+            return
+        if not isinstance(source, UepSourceData) or not isinstance(field, UepField):
+            self._on_field_failed("Unexpected UEP source payload.")
+            return
+        self._isosurface_request_id += 1
+        self._mesh_request_layer_key = None
+        self._source = source
+        self._field = field
         self._viewer_host_structure = self._build_viewer_host_structure()
+        self._viewer_structure = self._viewer_host_structure
         self._viewer_structure_signature = None
         had_results = bool(self._latest_batch_results)
         self._grouping_settled_timer.stop()
@@ -4420,8 +4724,69 @@ class UepAnalysisDialog(QDialog):
         if had_results:
             self._emit_search_changed()
         self._invalidate_potential_grid_cache()
-        self._ensure_potential_grid()
         self._emit_state_changed()
+        self._field_update_succeeded = True
+        self._field_update_error = None
+        self._field_update_unexpected_error = None
+        if self._field_thread is None:
+            self._finalize_field_update()
+
+    def _on_field_failed(self, message: str) -> None:
+        if self._shutting_down or not self._is_active_field_sender():
+            return
+        self._field_update_succeeded = False
+        self._field_update_error = str(message)
+        self._field_update_unexpected_error = None
+        if self._field_thread is None:
+            self._finalize_field_update()
+
+    def _on_field_unexpected_error(self, exc: object) -> None:
+        if self._shutting_down or not self._is_active_field_sender():
+            return
+        self._field_update_succeeded = False
+        self._field_update_error = None
+        self._field_update_unexpected_error = (
+            exc if isinstance(exc, BaseException) else RuntimeError(str(exc))
+        )
+        if self._field_thread is None:
+            self._finalize_field_update()
+
+    def _on_field_thread_finished(self) -> None:
+        sender = self.sender()
+        if sender is not None and sender is not self._field_thread:
+            return
+        self._field_thread = None
+        if self._shutting_down:
+            return
+        self._finalize_field_update()
+
+    def _finalize_field_update(self) -> None:
+        succeeded = self._field_update_succeeded
+        error = self._field_update_error
+        unexpected = self._field_update_unexpected_error
+        self._field_update_succeeded = False
+        self._field_update_error = None
+        self._field_update_unexpected_error = None
+        self._set_batch_controls_enabled(True)
+        self._show_active_gw_factor()
+        if self._potential_tab_built:
+            self._set_potential_status()
+        self._refresh_isosurface_controls()
+        if succeeded:
+            self._ensure_potential_grid()
+            return
+        if error is not None:
+            QMessageBox.warning(self, "UEP analysis unavailable", error)
+        elif unexpected is not None:
+            report_unexpected_action_error(
+                "updating the UEP potential", unexpected, parent=self, logger=_LOG
+            )
+        if self._shutting_down:
+            return
+        if self._potential_grid_cache is not None and self._pending_isosurface_level_ev is not None:
+            self._dispatch_pending_isosurface_request()
+        else:
+            self._ensure_potential_grid()
 
     @staticmethod
     def _tuple3(values: object) -> tuple[float, float, float] | None:
@@ -4571,7 +4936,7 @@ class UepAnalysisDialog(QDialog):
                     float(self._slice_saturation_bounds[1]),
                 ]
             ),
-            "slice_hide_atoms_in_front": bool(self._slice_hide_atoms.isChecked()),
+            "slice_hide_atoms_in_front": bool(self._slice_hide_atoms_in_front),
             "slice_planes": [
                 {
                     "label": state.label,
@@ -4847,9 +5212,11 @@ class UepAnalysisDialog(QDialog):
             self._sync_custom_muon_counter()
 
             hide_atoms_raw = state.get("slice_hide_atoms_in_front")
-            previous_hide = self._slice_hide_atoms.blockSignals(True)
-            self._slice_hide_atoms.setChecked(bool(hide_atoms_raw))
-            self._slice_hide_atoms.blockSignals(previous_hide)
+            self._slice_hide_atoms_in_front = bool(hide_atoms_raw)
+            if self._potential_tab_built and self._slice_hide_atoms is not None:
+                previous_hide = self._slice_hide_atoms.blockSignals(True)
+                self._slice_hide_atoms.setChecked(self._slice_hide_atoms_in_front)
+                self._slice_hide_atoms.blockSignals(previous_hide)
 
             self._apply_active_isosurface_layer_to_controls()
             self._refresh_isosurface_controls()
@@ -4869,6 +5236,8 @@ class UepAnalysisDialog(QDialog):
             self._tabs.setCurrentIndex(
                 min(self._normalized_visible_tab_index(current_tab), self._tabs.count() - 1)
             )
+            if self._tabs.currentWidget() is self._potential_tab:
+                self._ensure_potential_tab_built()
             self._refresh_gw_factor_controls()
         finally:
             self._restoring_state = False
@@ -4876,6 +5245,8 @@ class UepAnalysisDialog(QDialog):
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
         self._update_batch_table_column_layout()
+        if self._tabs.currentWidget() is self._potential_tab:
+            self._ensure_potential_tab_built()
         self._ensure_potential_grid()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
@@ -4987,7 +5358,11 @@ class UepAnalysisDialog(QDialog):
         )
 
     def _run_batch_search(self) -> None:
-        if self._batch_search_thread is not None:
+        if (
+            self._shutting_down
+            or self._batch_search_thread is not None
+            or self._field_thread is not None
+        ):
             return
         if not self._confirm_discard_batch_results(
             "Run a new search",
@@ -5022,12 +5397,14 @@ class UepAnalysisDialog(QDialog):
             max_steps=self._batch_max_steps.value(),
             grouping_structure=self._grouping_structure(),
         )
+        thread.setParent(self)
         self._batch_search_thread = thread
         thread.prepared.connect(self._on_batch_search_prepared)
         thread.progress_changed.connect(self._on_batch_progress_changed)
         thread.batch_ready.connect(self._on_batch_search_ready)
         thread.failed.connect(self._on_batch_search_failed)
         thread.finished.connect(self._on_batch_search_thread_finished)
+        thread.finished.connect(thread.deleteLater)
         self._set_batch_controls_enabled(False)
         self._apply_batch_progress_style(completed=False)
         self._batch_progress.setRange(0, 0)
@@ -5062,25 +5439,90 @@ class UepAnalysisDialog(QDialog):
         self._shut_down()
         super().closeEvent(event)
 
-    def _shut_down(self) -> None:
-        """Stop the timers, join the worker threads and release the viewers."""
+    @staticmethod
+    def _abandon_worker_thread(
+        thread: QThread,
+        *,
+        output_signals: tuple[str, ...],
+        finished_slot: Any,
+    ) -> None:
+        """Detach a thread still running past shutdown timeout so Qt never destroys it live."""
 
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            for signal_name in output_signals:
+                signal = getattr(thread, signal_name, None)
+                if signal is None:
+                    continue
+                try:
+                    signal.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+            for slot in (finished_slot, thread.deleteLater):
+                try:
+                    thread.finished.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+        thread.setParent(None)
+        _ABANDONED_UEP_THREADS.add(thread)
+        thread.finished.connect(
+            lambda worker=thread: _release_abandoned_uep_thread(worker),
+            Qt.ConnectionType.QueuedConnection,
+        )
+        if thread.wait(0):
+            _release_abandoned_uep_thread(thread)
+
+    def _shut_down(self) -> None:
+        """Stop the timers, join worker threads within a bounded budget and release viewers."""
+
+        if self._shutting_down:
+            return
         self._shutting_down = True
         self._grouping_settled_timer.stop()
         self._state_settled_timer.stop()
         self._isosurface_preview_timer.stop()
         self._slice_preview_timer.stop()
         self._pending_isosurface_rebuilds = []
-        for thread in (
-            getattr(self, "_isosurface_grid_thread", None),
-            getattr(self, "_isosurface_mesh_thread", None),
-            getattr(self, "_batch_search_thread", None),
+        thread_specs: list[tuple[QThread, tuple[str, ...], Any]] = []
+        for attr, output_signals, finished_slot in (
+            (
+                "_field_thread",
+                ("field_ready", "failed", "unexpected_error"),
+                self._on_field_thread_finished,
+            ),
+            (
+                "_isosurface_grid_thread",
+                ("grid_ready", "failed"),
+                self._on_isosurface_grid_thread_finished,
+            ),
+            (
+                "_isosurface_mesh_thread",
+                ("mesh_ready", "failed"),
+                self._on_isosurface_mesh_thread_finished,
+            ),
+            (
+                "_batch_search_thread",
+                ("prepared", "progress_changed", "batch_ready", "failed"),
+                self._on_batch_search_thread_finished,
+            ),
         ):
-            if thread is None:
-                continue
+            thread = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if thread is not None and shiboken6.isValid(thread):
+                thread_specs.append((thread, output_signals, finished_slot))
+        for thread, _output_signals, _finished_slot in thread_specs:
             thread.requestInterruption()
             thread.quit()
-            thread.wait()
+        deadline = _monotonic() + (_WORKER_SHUTDOWN_TIMEOUT_MS / 1000.0)
+        for thread, output_signals, finished_slot in thread_specs:
+            if not shiboken6.isValid(thread):
+                continue
+            remaining_ms = max(0, int((deadline - _monotonic()) * 1000.0))
+            joined = bool(thread.wait(remaining_ms))
+            if shiboken6.isValid(thread) and not joined:
+                self._abandon_worker_thread(
+                    thread, output_signals=output_signals, finished_slot=finished_slot
+                )
         dialog = getattr(self, "_viewer_muon_dialog", None)
         if dialog is not None:
             dialog.close()

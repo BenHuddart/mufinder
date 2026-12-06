@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 import json
 import threading
+import time
 
 from mufinder.persistence.codec import to_jsonable
 from mufinder.services.project_service import ProjectService
@@ -15,6 +16,7 @@ from mufinder.services.uep_results import (
     regroup_saved_uep_searches,
     uep_batch_searches,
 )
+from tests.support.qt import pump_until
 from tests.support.uep_results import store_search
 from types import SimpleNamespace
 from uuid import uuid4
@@ -64,6 +66,7 @@ from mufinder.science.uep import (
     DEFAULT_FORCE_TOLERANCE_EV_PER_ANG,
     DEFAULT_OPTIMIZER_MAX_STEPS,
     StationaryPointClassification,
+    UepError,
     UepPotentialGrid,
     load_uep_source,
     UepOptimizationResult,
@@ -134,6 +137,14 @@ def _run_isosurface_threads_inline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("mufinder.app.uep_wizard._IsosurfaceMeshThread.start", _start_inline)
 
 
+def _run_field_thread_inline(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _start_inline(thread) -> None:
+        thread.run()
+        thread.finished.emit()
+
+    monkeypatch.setattr("mufinder.app.uep_wizard._UepFieldThread.start", _start_inline)
+
+
 def test_uep_analysis_dialog_shows_no_unlaid_widgets_over_the_tab_bar(qapp) -> None:
     # A visible child outside the layout would be drawn at the default 100x30
     # geometry over the first tab.
@@ -169,6 +180,7 @@ def test_uep_analysis_dialog_shrinks_for_small_screens(qapp) -> None:
     assert dialog.minimumWidth() == 980
     assert dialog.minimumHeight() == 640
 
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     scroll = dialog._potential_controls_scroll
     assert isinstance(scroll, QScrollArea)
     assert scroll.widgetResizable()
@@ -359,6 +371,12 @@ def test_the_window_has_two_tabs_one_potential_viewer_and_no_compute_button(qapp
     assert dialog._tabs.objectName() == "uepAnalysisTabs"
     assert palette.accent in dialog._tabs.styleSheet()
     assert palette.bg_surface in dialog._tabs.styleSheet()
+    assert dialog._potential_tab_built is False
+    assert dialog._potential_viewer is None
+    assert dialog.findChildren(AtomicStructureViewer) == [dialog._batch_viewer]
+
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+    assert dialog._potential_tab_built is True
     viewers = dialog.findChildren(AtomicStructureViewer)
     assert {viewer for viewer in viewers} == {dialog._batch_viewer, dialog._potential_viewer}
     button_texts = {button.text() for button in dialog.findChildren(QPushButton)}
@@ -423,6 +441,7 @@ def test_the_potential_tab_saves_and_restores_as_its_visible_index(qapp) -> None
 def test_pressing_enter_on_the_width_factor_rebuilds_the_field_and_recalculates_the_grid(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _run_field_thread_inline(monkeypatch)
     dialog = _si2_dialog()
     dialog._apply_potential_grid_cache(potential_grid(dialog._field))
     dialog.show()
@@ -846,6 +865,7 @@ def test_uep_wizard_isosurface_muon_changes_preserve_spin_toggle(qapp) -> None:
         castep_path=_fixture_path("Si2.castep"),
         cell_path=_fixture_path("Si2.cell"),
     )
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     dialog._potential_viewer._show_spins.setChecked(False)
 
     dialog._add_custom_muon_to_viewer((0.125, 0.25, 0.375))
@@ -866,6 +886,7 @@ def test_uep_wizard_slice_muon_management_restores_custom_muons(qapp) -> None:
         castep_path=_fixture_path("Si2.castep"),
         cell_path=_fixture_path("Si2.cell"),
     )
+    first._tabs.setCurrentWidget(first._potential_tab)
 
     first._add_custom_muon_to_viewer((0.125, 0.25, 0.375))
     assert len(first._viewer_muons) == 1
@@ -907,6 +928,7 @@ def test_uep_wizard_slice_muon_overlays_use_distinct_colors_and_legend(qapp) -> 
         castep_path=_fixture_path("Si2.castep"),
         cell_path=_fixture_path("Si2.cell"),
     )
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
 
     dialog._add_custom_muon_to_viewer((0.125, 0.25, 0.375))
     dialog._add_custom_muon_to_viewer((0.375, 0.25, 0.125))
@@ -962,6 +984,7 @@ def test_uep_wizard_slice_muon_changes_preserve_spin_toggle(qapp) -> None:
         castep_path=_fixture_path("Si2.castep"),
         cell_path=_fixture_path("Si2.cell"),
     )
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     dialog._potential_viewer._show_spins.setChecked(False)
 
     dialog._add_custom_muon_to_viewer((0.125, 0.25, 0.375))
@@ -1643,6 +1666,7 @@ def test_uep_wizard_exports_cached_potential_grid_to_xsf(qapp, monkeypatch, tmp_
         castep_path=_fixture_path("Si2.castep"),
         cell_path=_fixture_path("Si2.cell"),
     )
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     assert dialog._isosurface_export_button.isEnabled() is False
 
     grid = potential_grid(dialog._field)
@@ -1740,6 +1764,9 @@ def test_uep_wizard_viewer_uses_source_structure_spins(qapp) -> None:
     )
 
     assert dialog._viewer_host_structure.properties["atomic_spins"] == [1.5, -1.5]
+    assert dialog._batch_viewer._spins is not None
+    assert dialog._batch_viewer._spins.tolist() == pytest.approx([1.5, -1.5])
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     assert dialog._potential_viewer._spins is not None
     assert dialog._potential_viewer._spins.tolist() == pytest.approx([1.5, -1.5])
     dialog.close()
@@ -1797,6 +1824,9 @@ def test_uep_wizard_viewer_aligns_project_spins_across_periodic_cell_boundaries(
     )
 
     assert dialog._viewer_host_structure.properties["atomic_spins"] == pytest.approx([1.5, -1.5])
+    assert dialog._batch_viewer._spins is not None
+    assert dialog._batch_viewer._spins.tolist() == pytest.approx([1.5, -1.5])
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     assert dialog._potential_viewer._spins is not None
     assert dialog._potential_viewer._spins.tolist() == pytest.approx([1.5, -1.5])
     dialog.close()
@@ -1971,6 +2001,7 @@ def test_uep_wizard_passes_viewer_direction_into_add_slice_plane_dialog(
         castep_path=_fixture_path("Si2.castep"),
         cell_path=_fixture_path("Si2.cell"),
     )
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     monkeypatch.setattr(
         dialog._potential_viewer, "current_view_direction", lambda: (0.0, 0.0, -1.0)
     )
@@ -2007,6 +2038,7 @@ def test_uep_wizard_add_slice_plane_dialog_treats_selected_muons_like_atoms(
         castep_path=_fixture_path("Si2.castep"),
         cell_path=_fixture_path("Si2.cell"),
     )
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     dialog._add_custom_muon_to_viewer((0.125, 0.25, 0.375))
     host_count = len(dialog._viewer_host_structure.species)
     dialog._potential_viewer.select_atoms([host_count])
@@ -2187,10 +2219,12 @@ def test_uep_wizard_restores_slice_state_and_hide_atoms(qapp) -> None:
     restored = _si2_dialog(initial_state=snapshot)
 
     assert len(restored._slice_planes) == 1
+    assert restored._slice_hide_atoms_in_front is True
+    assert restored._slice_planes[0].sample is None
+    restored._tabs.setCurrentWidget(restored._potential_tab)
     assert restored._slice_plane_list.count() == 1
     assert restored._slice_hide_atoms.isChecked() is True
     assert restored._potential_viewer._hide_atoms_in_front_of_planes is True
-    assert restored._slice_planes[0].sample is None
     restored._apply_potential_grid_cache(grid)
     assert restored._slice_planes[0].sample is not None
     assert len(restored._potential_viewer._slice_specs) == 1
@@ -2208,6 +2242,7 @@ def test_uep_wizard_close_shuts_down_viewers_and_threads(
         castep_path=_fixture_path("Si2.castep"),
         cell_path=_fixture_path("Si2.cell"),
     )
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     assert dialog.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose) is True
     emitted_states: list[dict[str, object]] = []
     dialog.state_changed.connect(lambda state: emitted_states.append(state))
@@ -2229,6 +2264,10 @@ def test_uep_wizard_close_shuts_down_viewers_and_threads(
             self.interrupt_calls = 0
             self.quit_calls = 0
             self.wait_calls = 0
+            self._running = True
+
+        def isRunning(self) -> bool:  # noqa: N802 - Qt API naming.
+            return self._running
 
         def requestInterruption(self) -> None:
             self.interrupt_calls += 1
@@ -2236,13 +2275,16 @@ def test_uep_wizard_close_shuts_down_viewers_and_threads(
         def quit(self) -> None:
             self.quit_calls += 1
 
-        def wait(self) -> bool:
+        def wait(self, _timeout: int | None = None) -> bool:
             self.wait_calls += 1
+            self._running = False
             return True
 
+    field_thread = _FakeThread()
     grid_thread = _FakeThread()
     mesh_thread = _FakeThread()
     batch_thread = _FakeThread()
+    dialog._field_thread = field_thread
     dialog._isosurface_grid_thread = grid_thread
     dialog._isosurface_mesh_thread = mesh_thread
     dialog._batch_search_thread = batch_thread
@@ -2253,6 +2295,9 @@ def test_uep_wizard_close_shuts_down_viewers_and_threads(
     assert emitted_states
     assert emitted_states[-1]["current_tab"] == current_tab
     assert viewer_calls == {"potential": 1, "batch": 1}
+    assert field_thread.interrupt_calls == 1
+    assert field_thread.quit_calls == 1
+    assert field_thread.wait_calls == 1
     assert grid_thread.interrupt_calls == 1
     assert grid_thread.quit_calls == 1
     assert grid_thread.wait_calls == 1
@@ -3401,6 +3446,7 @@ def test_a_width_change_asks_first_and_cancel_keeps_the_results_and_the_field(
 
 def test_a_confirmed_width_change_discards_the_results(qapp, monkeypatch) -> None:
     _run_batch_search_inline(monkeypatch)
+    _run_field_thread_inline(monkeypatch)
     asked = _answer_confirmations(monkeypatch, answer=True)
     dialog = _si2_dialog()
     monkeypatch.setattr(dialog, "_start_isosurface_grid_calculation", lambda: None)
@@ -3419,6 +3465,7 @@ def test_a_confirmed_width_change_discards_the_results(qapp, monkeypatch) -> Non
 
 def test_a_width_change_with_no_results_or_no_change_asks_nothing(qapp, monkeypatch) -> None:
     _run_batch_search_inline(monkeypatch)
+    _run_field_thread_inline(monkeypatch)
     asked = _answer_confirmations(monkeypatch, answer=False)
     dialog = _si2_dialog()
     monkeypatch.setattr(dialog, "_start_isosurface_grid_calculation", lambda: None)
@@ -3785,6 +3832,7 @@ def test_the_tab_says_so_when_the_grid_cannot_be_computed_and_tries_again_on_ret
 
 def test_one_width_factor_drives_the_search_and_the_potential(qapp, monkeypatch) -> None:
     _run_batch_search_inline(monkeypatch)
+    _run_field_thread_inline(monkeypatch)
     _run_isosurface_threads_inline(monkeypatch)
     dialog = _si2_dialog()
     dialog.show()
@@ -3835,7 +3883,10 @@ def test_a_saved_low_width_factor_stays_in_use_and_warns_about_the_low_end(
 
 
 @pytest.mark.parametrize("factor", [3.0, 10.0])
-def test_the_ends_of_the_width_factor_range_can_be_applied(qapp, factor: float) -> None:
+def test_the_ends_of_the_width_factor_range_can_be_applied(
+    qapp, monkeypatch, factor: float
+) -> None:
+    _run_field_thread_inline(monkeypatch)
     dialog = _si2_dialog()
 
     dialog._gw_factor_input.setValue(factor)
@@ -3846,7 +3897,8 @@ def test_the_ends_of_the_width_factor_range_can_be_applied(qapp, factor: float) 
     dialog.close()
 
 
-def test_a_saved_low_width_factor_once_changed_cannot_be_typed_again(qapp) -> None:
+def test_a_saved_low_width_factor_once_changed_cannot_be_typed_again(qapp, monkeypatch) -> None:
+    _run_field_thread_inline(monkeypatch)
     dialog = _si2_dialog(initial_state={"gw_factor": 2.0})
 
     dialog._gw_factor_input.setValue(5.0)
@@ -3876,7 +3928,10 @@ def test_a_width_factor_outside_the_range_is_not_applied_and_says_why(qapp, type
     dialog.close()
 
 
-def test_the_width_factor_warns_when_the_grid_does_not_resolve_the_gaussians(qapp) -> None:
+def test_the_width_factor_warns_when_the_grid_does_not_resolve_the_gaussians(
+    qapp, monkeypatch
+) -> None:
+    _run_field_thread_inline(monkeypatch)
     dialog = _si2_dialog()
     assert not dialog._warning_line.isVisibleTo(dialog)
 
@@ -3917,8 +3972,9 @@ def test_a_source_that_reports_its_charge_shows_no_source_warning(qapp) -> None:
 
 
 def test_the_source_warning_comes_first_and_stays_beside_width_factor_warnings(
-    qapp, tmp_path
+    qapp, monkeypatch, tmp_path
 ) -> None:
+    _run_field_thread_inline(monkeypatch)
     dialog = _si2_dialog(castep_path=_si2_castep_without_a_charge_line(tmp_path))
     dialog.show()
     dialog._gw_factor_input.setFocus()
@@ -4070,6 +4126,7 @@ def test_a_window_saved_with_two_viewers_shows_both_lists_of_muons_once(qapp) ->
 
     assert [entry.key for entry in dialog._viewer_muons] == ["both", "site", "only-slice"]
     assert dialog._selected_viewer_muon_keys == ["both", "only-slice"]
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     assert dialog._potential_viewer._structure.species.count("X") == 3
     snapshot = dialog.state_snapshot()
     assert [entry["key"] for entry in snapshot["viewer_muons"]] == ["both", "site", "only-slice"]
@@ -4387,6 +4444,7 @@ def test_the_potential_tabs_legend_follows_a_regrouping(qapp, monkeypatch) -> No
 
     dialog._batch_grouping_tolerance.setText("0.5")
 
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
     legend = [label.text() for label in dialog._viewer_muon_legend_entries.findChildren(QLabel)]
     assert any("Site 1" in text for text in legend)
     assert not any("Site 2" in text for text in legend)
@@ -4440,27 +4498,17 @@ def test_uep_analysis_dialog_theme_switch_updates_colorbar_styles_and_overlays(
     qapp.processEvents()
 
     try:
-        # Without slice planes: empty colorbar figure, tab stylesheet, and layer button styles.
+        # While Potential is still unbuilt: tab stylesheet tracks theme switches without building it.
         for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
             theme_module.apply_theme(qapp, mode)
             qapp.processEvents()
             palette = current_palette()
-            assert (
-                to_hex(dialog._slice_colorbar_figure.get_facecolor()) == palette.bg_surface.lower()
-            )
-            assert dialog._slice_colorbar_figure.axes == []
+            assert dialog._potential_tab_built is False
+            assert dialog._potential_viewer is None
             tab_sheet = dialog._tabs.styleSheet()
             assert palette.bg_surface in tab_sheet
             assert palette.border in tab_sheet
             assert palette.accent in tab_sheet
-            for button in (dialog._isosurface_add_button, dialog._isosurface_delete_button):
-                sheet = button.styleSheet()
-                assert "border: 1px solid rgba(0, 0, 0, 0.14);" in sheet
-                assert palette.bg_surface_alt in sheet
-                assert palette.text_primary in sheet
-                assert palette.accent in sheet
-                assert palette.text_muted in sheet
-                assert palette.bg_surface in sheet
 
         # Batch search tab visible with a selected site: overlay recolours and viewer rebuilds once.
         dialog._batch_count.setValue(3)
@@ -4491,9 +4539,21 @@ def test_uep_analysis_dialog_theme_switch_updates_colorbar_styles_and_overlays(
             expected_rgb = np.asarray(QColor(palette.accent).getRgbF()[:3], dtype=float)
             assert np.allclose(dialog._batch_viewer._point_overlay_specs[0].colors[0], expected_rgb)
 
-        # Switch to Potential tab and add a slice plane through the dialog's Add plane… flow.
+        # Switch to Potential tab and verify colorbar + layer button styles match the active theme.
         dialog._tabs.setCurrentWidget(dialog._potential_tab)
         qapp.processEvents()
+        palette = current_palette()
+        assert to_hex(dialog._slice_colorbar_figure.get_facecolor()) == palette.bg_surface.lower()
+        for button in (dialog._isosurface_add_button, dialog._isosurface_delete_button):
+            sheet = button.styleSheet()
+            assert "border: 1px solid rgba(0, 0, 0, 0.14);" in sheet
+            assert palette.bg_surface_alt in sheet
+            assert palette.text_primary in sheet
+            assert palette.accent in sheet
+            assert palette.text_muted in sheet
+            assert palette.bg_surface in sheet
+
+        # Add a slice plane through the dialog's Add plane… flow.
         plane = _slice_plane_for_dialog(dialog)
 
         class _FakeAddSliceDialog:
@@ -4540,3 +4600,692 @@ def test_uep_analysis_dialog_theme_switch_updates_colorbar_styles_and_overlays(
             )
     finally:
         dialog.close()
+
+
+def test_opening_on_batch_search_builds_only_one_viewer_and_potential_tab_builds_lazily(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_isosurface_threads_inline(monkeypatch)
+    dialog = _si2_dialog()
+    dialog.show()
+    qapp.processEvents()
+    try:
+        assert dialog._tabs.currentWidget() is dialog._batch_tab
+        assert dialog._potential_tab_built is False
+        assert dialog._potential_viewer is None
+        assert dialog.findChildren(AtomicStructureViewer) == [dialog._batch_viewer]
+        assert dialog._potential_grid_cache is None
+
+        dialog._tabs.setCurrentWidget(dialog._potential_tab)
+        qapp.processEvents()
+
+        assert dialog._potential_tab_built is True
+        assert dialog._potential_viewer is not None
+        assert set(dialog.findChildren(AtomicStructureViewer)) == {
+            dialog._batch_viewer,
+            dialog._potential_viewer,
+        }
+        assert dialog._potential_grid_cache is not None
+        assert dialog._active_isosurface_layer().mesh is not None
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("saved_tab", ["potential", "Potential", 1])
+def test_reopening_with_potential_current_tab_builds_potential_and_restores_overlays(
+    qapp, monkeypatch: pytest.MonkeyPatch, saved_tab: object
+) -> None:
+    _run_isosurface_threads_inline(monkeypatch)
+    first = _si2_dialog()
+    grid = potential_grid(first._field)
+    first._apply_potential_grid_cache(grid)
+    first._add_isosurface_layer()
+    first._isosurface_layers[0].level_ev = 2.0
+    first._isosurface_layers[0].color = "#12ab34"
+    first._isosurface_layers[1].level_ev = 4.0
+    first._isosurface_layers[1].color = "#dc2626"
+    first._slice_planes = [_SlicePlaneState(label="Plane 1", plane=_slice_plane_for_dialog(first))]
+    first._add_custom_muon_to_viewer((0.125, 0.25, 0.375))
+    first._slice_hide_atoms.setChecked(True)
+    snapshot = first.state_snapshot()
+    first.close()
+
+    snapshot["current_tab"] = saved_tab
+    restored = _si2_dialog(initial_state=snapshot)
+    try:
+        assert restored._tabs.currentWidget() is restored._potential_tab
+        assert restored._potential_tab_built is True
+        assert restored._potential_viewer is not None
+        assert len(restored._isosurface_layers) == 2
+        assert [layer.color for layer in restored._isosurface_layers] == ["#12ab34", "#dc2626"]
+        assert len(restored._slice_planes) == 1
+        assert restored._slice_plane_list.count() == 1
+        assert len(restored._viewer_muons) == 1
+        assert restored._potential_viewer._structure.species.count("X") == 1
+        assert restored._slice_hide_atoms.isChecked() is True
+
+        restored.show()
+        qapp.processEvents()
+
+        assert restored._potential_grid_cache is not None
+        assert len(restored._potential_viewer._slice_specs) == 1
+        assert len(restored._potential_viewer._isosurface_specs) == 2
+    finally:
+        restored.close()
+
+
+def test_closing_on_batch_search_without_visiting_potential_preserves_saved_potential_state(
+    qapp,
+) -> None:
+    first = _si2_dialog()
+    grid = potential_grid(first._field)
+    first._apply_potential_grid_cache(grid)
+    first._add_isosurface_layer()
+    first._isosurface_layers[0].level_ev = 2.5
+    first._isosurface_layers[0].color = "#12ab34"
+    first._isosurface_layers[1].level_ev = 5.5
+    first._isosurface_layers[1].color = "#dc2626"
+    first._slice_planes = [_SlicePlaneState(label="Plane 1", plane=_slice_plane_for_dialog(first))]
+    first._set_slice_bounds(0.5, 4.5, emit_state=False)
+    first._add_custom_muon_to_viewer((0.125, 0.25, 0.375))
+    first._slice_hide_atoms.setChecked(True)
+    saved_state = first.state_snapshot()
+    first.close()
+
+    saved_state["current_tab"] = 0
+    reopened = _si2_dialog(initial_state=saved_state)
+    emitted: list[dict[str, object]] = []
+    reopened.state_changed.connect(emitted.append)
+
+    assert reopened._tabs.currentWidget() is reopened._batch_tab
+    assert reopened._potential_tab_built is False
+    assert reopened._potential_viewer is None
+
+    before_close = reopened.state_snapshot()
+    reopened.close()
+
+    assert reopened._potential_tab_built is False
+    assert reopened._potential_viewer is None
+    assert emitted
+    for snapshot in (before_close, emitted[-1]):
+        assert snapshot["current_tab"] == 0
+        assert snapshot["isosurface_active_index"] == saved_state["isosurface_active_index"]
+        assert snapshot["isosurface_layers"] == saved_state["isosurface_layers"]
+        assert snapshot["slice_planes"] == saved_state["slice_planes"]
+        assert snapshot["viewer_muons"] == saved_state["viewer_muons"]
+        assert snapshot["selected_viewer_muon_keys"] == saved_state["selected_viewer_muon_keys"]
+        assert snapshot["slice_saturation_bounds"] == pytest.approx(
+            saved_state["slice_saturation_bounds"]
+        )
+        assert snapshot["slice_hide_atoms_in_front"] is True
+
+
+def test_theme_switch_while_potential_unbuilt_does_not_build_it_and_uses_new_theme_when_opened(
+    restore_app_theme, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from matplotlib.colors import to_hex
+
+    qapp = restore_app_theme
+    _run_isosurface_threads_inline(monkeypatch)
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    qapp.processEvents()
+
+    dialog = _si2_dialog()
+    dialog.show()
+    qapp.processEvents()
+    try:
+        assert dialog._potential_tab_built is False
+        assert dialog._potential_viewer is None
+
+        theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+        qapp.processEvents()
+
+        assert dialog._potential_tab_built is False
+        assert dialog._potential_viewer is None
+
+        dialog._tabs.setCurrentWidget(dialog._potential_tab)
+        qapp.processEvents()
+
+        dark_palette = current_palette()
+        assert dialog._potential_tab_built is True
+        assert dialog._potential_viewer is not None
+        assert (
+            to_hex(dialog._slice_colorbar_figure.get_facecolor()) == dark_palette.bg_surface.lower()
+        )
+        for button in (dialog._isosurface_add_button, dialog._isosurface_delete_button):
+            sheet = button.styleSheet()
+            assert dark_palette.bg_surface_alt in sheet
+            assert dark_palette.text_primary in sheet
+            assert dark_palette.accent in sheet
+    finally:
+        dialog.close()
+
+
+def test_gw_factor_commit_runs_on_worker_disables_controls_updates_status_and_handles_failure(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_load = uep_wizard_module.load_uep_source
+    started = threading.Event()
+    release = threading.Event()
+    worker_threads: list[object] = []
+    should_fail = {"value": False}
+
+    def _gated_load_uep_source(*args, **kwargs):
+        worker_threads.append(QThread.currentThread())
+        started.set()
+        assert release.wait(5.0)
+        if should_fail["value"]:
+            raise UepError("Simulated width-factor failure")
+        return real_load(*args, **kwargs)
+
+    dialog = _si2_dialog()
+    dialog.show()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+    qapp.processEvents()
+
+    grid_starts: list[bool] = []
+    warnings: list[tuple[str, str]] = []
+    started_threads: list[QThread] = []
+    monkeypatch.setattr(uep_wizard_module, "load_uep_source", _gated_load_uep_source)
+    monkeypatch.setattr(
+        dialog, "_start_isosurface_grid_calculation", lambda: grid_starts.append(True)
+    )
+    monkeypatch.setattr(
+        "mufinder.app.uep_wizard.QMessageBox.warning",
+        lambda _parent, title, text, *_a: warnings.append((title, text)),
+    )
+
+    try:
+        # 1. Success path on real worker thread.
+        dialog._gw_factor_input.setValue(7.0)
+        dialog._gw_factor_input.returnPressed.emit()
+        if dialog._field_thread is not None:
+            started_threads.append(dialog._field_thread)
+        assert started.wait(5.0)
+        qapp.processEvents()
+
+        assert dialog._field_thread is not None
+        assert worker_threads[-1] is not qapp.thread()
+        assert dialog._batch_run.isEnabled() is False
+        assert dialog._gw_factor_input.isEnabled() is False
+        assert dialog._isosurface_slider.isEnabled() is False
+        assert dialog._isosurface_level_input.isEnabled() is False
+        assert dialog._slice_add_plane_button.isEnabled() is False
+        assert dialog._slice_hide_atoms.isEnabled() is False
+        assert dialog._manage_muons_button.isEnabled() is False
+        assert "Updating the potential…" in dialog._warning_line.text()
+        assert dialog._warning_line.isVisible()
+        assert dialog._potential_status.text() == "Updating the potential…"
+
+        release.set()
+        assert pump_until(lambda: dialog._field_thread is None, timeout=5.0)
+
+        assert dialog._source.gw_factor == pytest.approx(7.0)
+        assert dialog._gw_factor_input.value() == pytest.approx(7.0)
+        assert dialog._potential_grid_raw_cache is None
+        assert dialog._potential_grid_cache is None
+        assert dialog._batch_run.isEnabled() is True
+        assert dialog._gw_factor_input.isEnabled() is True
+        assert dialog._slice_add_plane_button.isEnabled() is True
+        assert dialog._slice_hide_atoms.isEnabled() is True
+        assert dialog._manage_muons_button.isEnabled() is True
+        assert "Updating the potential…" not in dialog._warning_line.text()
+        assert dialog._potential_status.text() == ""
+        assert grid_starts == [True]
+        assert warnings == []
+
+        # 2. Failure path on real worker thread: warns and reverts cleanly.
+        started.clear()
+        release.clear()
+        should_fail["value"] = True
+        previous_source = dialog._source
+        previous_field = dialog._field
+
+        dialog._gw_factor_input.setValue(6.0)
+        dialog._gw_factor_input.returnPressed.emit()
+        if dialog._field_thread is not None:
+            started_threads.append(dialog._field_thread)
+        assert started.wait(5.0)
+        qapp.processEvents()
+        assert dialog._gw_factor_input.isEnabled() is False
+        assert "Updating the potential…" in dialog._warning_line.text()
+
+        release.set()
+        assert pump_until(lambda: dialog._field_thread is None, timeout=5.0)
+
+        assert dialog._source is previous_source
+        assert dialog._field is previous_field
+        assert dialog._gw_factor_input.value() == pytest.approx(7.0)
+        assert dialog._batch_run.isEnabled() is True
+        assert dialog._gw_factor_input.isEnabled() is True
+        assert "Updating the potential…" not in dialog._warning_line.text()
+        assert warnings == [("UEP analysis unavailable", "Simulated width-factor failure")]
+    finally:
+        release.set()
+        dialog.close()
+        for worker in started_threads:
+            if shiboken6.isValid(worker):
+                worker.wait(5000)
+        assert pump_until(lambda: not uep_wizard_module.uep_worker_threads_abandoned(), timeout=5.0)
+
+
+@pytest.mark.parametrize(
+    "worker_kind",
+    ["field", "grid", "mesh", "batch"],
+)
+@pytest.mark.parametrize("close_via", ["close", "escape"])
+def test_closing_or_escape_with_blocked_worker_returns_within_timeout_and_abandons_cleanly(
+    qapp, monkeypatch: pytest.MonkeyPatch, worker_kind: str, close_via: str
+) -> None:
+    monkeypatch.setattr(uep_wizard_module, "_WORKER_SHUTDOWN_TIMEOUT_MS", 100)
+    started = threading.Event()
+    release = threading.Event()
+    late_callbacks: list[str] = []
+
+    dialog = _si2_dialog()
+    if worker_kind == "mesh":
+        dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    dialog.show()
+    qapp.processEvents()
+
+    def _block_until_released(*_args, **_kwargs):
+        started.set()
+        release.wait()
+        raise RuntimeError("late worker result")
+
+    if worker_kind == "field":
+        monkeypatch.setattr(uep_wizard_module, "load_uep_source", _block_until_released)
+        monkeypatch.setattr(dialog, "_on_field_ready", lambda *_a: late_callbacks.append("field"))
+        monkeypatch.setattr(dialog, "_on_field_failed", lambda *_a: late_callbacks.append("field"))
+        monkeypatch.setattr(
+            dialog, "_on_field_unexpected_error", lambda *_a: late_callbacks.append("field")
+        )
+        dialog._gw_factor_input.setValue(7.0)
+        dialog._gw_factor_input.returnPressed.emit()
+        thread = dialog._field_thread
+    elif worker_kind == "grid":
+        monkeypatch.setattr(uep_wizard_module, "potential_grid", _block_until_released)
+        monkeypatch.setattr(
+            dialog, "_on_isosurface_grid_ready", lambda *_a: late_callbacks.append("grid")
+        )
+        monkeypatch.setattr(
+            dialog, "_on_isosurface_grid_failed", lambda *_a: late_callbacks.append("grid")
+        )
+        dialog._tabs.setCurrentWidget(dialog._potential_tab)
+        thread = dialog._isosurface_grid_thread
+    elif worker_kind == "mesh":
+        monkeypatch.setattr(uep_wizard_module, "extract_isosurface", _block_until_released)
+        monkeypatch.setattr(
+            dialog, "_on_isosurface_mesh_ready", lambda *_a: late_callbacks.append("mesh")
+        )
+        monkeypatch.setattr(
+            dialog, "_on_isosurface_mesh_failed", lambda *_a: late_callbacks.append("mesh")
+        )
+        dialog._start_isosurface_mesh_calculation(2.0)
+        thread = dialog._isosurface_mesh_thread
+    else:
+        monkeypatch.setattr(uep_wizard_module, "generate_random_sites", _block_until_released)
+        monkeypatch.setattr(
+            dialog, "_on_batch_search_ready", lambda *_a: late_callbacks.append("batch")
+        )
+        monkeypatch.setattr(
+            dialog, "_on_batch_search_failed", lambda *_a: late_callbacks.append("batch")
+        )
+        dialog._run_batch_search()
+        thread = dialog._batch_search_thread
+
+    assert thread is not None
+    try:
+        assert started.wait(5.0)
+        t0 = time.monotonic()
+        if close_via == "escape":
+            QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        else:
+            dialog.close()
+        elapsed = time.monotonic() - t0
+
+        assert elapsed < 1.5
+        assert shiboken6.isValid(thread)
+        assert thread.isInterruptionRequested() is True
+        assert thread.parent() is None
+        assert thread in uep_wizard_module._ABANDONED_UEP_THREADS
+        assert uep_wizard_module.uep_worker_threads_abandoned() is True
+
+        # Calling _shut_down() again is idempotent and does not double-wait.
+        t_again = time.monotonic()
+        dialog._shut_down()
+        assert (time.monotonic() - t_again) < 0.05
+    finally:
+        release.set()
+        if shiboken6.isValid(thread):
+            thread.wait(5000)
+        assert pump_until(
+            lambda: thread not in uep_wizard_module._ABANDONED_UEP_THREADS, timeout=5.0
+        )
+        assert uep_wizard_module.uep_worker_threads_abandoned() is False
+
+    assert late_callbacks == []
+
+
+def test_shutdown_shares_one_timeout_budget_across_multiple_blocked_workers(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(uep_wizard_module, "_WORKER_SHUTDOWN_TIMEOUT_MS", 2000)
+    now = [100.0]
+    monkeypatch.setattr(uep_wizard_module, "_monotonic", lambda: now[0])
+    wait_budgets: list[int] = []
+
+    class _FakeBlockedWorker(QThread):
+        failed = uep_wizard_module.Signal(str)
+
+        def __init__(self, consume_seconds: float, parent=None) -> None:
+            super().__init__(parent)
+            self._consume_seconds = consume_seconds
+            self._running = True
+
+        def isRunning(self) -> bool:  # noqa: N802 - Qt API naming.
+            return self._running
+
+        def isFinished(self) -> bool:  # noqa: N802 - Qt API naming.
+            return not self._running
+
+        def wait(self, time_ms: int = 0) -> bool:
+            if not self._running:
+                return True
+            if time_ms != 0 or self._consume_seconds > 0.0:
+                if len(wait_budgets) < 3:
+                    wait_budgets.append(int(time_ms))
+                    now[0] += self._consume_seconds
+                    self._consume_seconds = 0.0
+            return False
+
+    dialog = _si2_dialog()
+    worker_a = _FakeBlockedWorker(1.25, dialog)
+    worker_b = _FakeBlockedWorker(0.75, dialog)
+    worker_c = _FakeBlockedWorker(0.5, dialog)
+    dialog._field_thread = worker_a
+    dialog._isosurface_grid_thread = worker_b
+    dialog._batch_search_thread = worker_c
+    try:
+        dialog.close()
+
+        assert wait_budgets == [2000, 750, 0]
+        for worker in (worker_a, worker_b, worker_c):
+            assert worker in uep_wizard_module._ABANDONED_UEP_THREADS
+            assert worker.parent() is None
+        assert uep_wizard_module.uep_worker_threads_abandoned() is True
+    finally:
+        for worker in (worker_a, worker_b, worker_c):
+            worker._running = False
+            worker.finished.emit()
+        assert pump_until(
+            lambda: (
+                not uep_wizard_module.uep_worker_threads_abandoned()
+                and all(
+                    worker not in uep_wizard_module._ABANDONED_UEP_THREADS
+                    for worker in (worker_a, worker_b, worker_c)
+                )
+            ),
+            timeout=5.0,
+        )
+
+
+def test_no_new_workers_start_after_shutdown(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
+    dialog = _si2_dialog()
+    dialog.show()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+    qapp.processEvents()
+
+    started: list[str] = []
+    monkeypatch.setattr(
+        uep_wizard_module._UepFieldThread, "start", lambda _self: started.append("field")
+    )
+    monkeypatch.setattr(
+        uep_wizard_module._IsosurfaceGridThread, "start", lambda _self: started.append("grid")
+    )
+    monkeypatch.setattr(
+        uep_wizard_module._IsosurfaceMeshThread, "start", lambda _self: started.append("mesh")
+    )
+    monkeypatch.setattr(
+        uep_wizard_module._BatchSearchThread, "start", lambda _self: started.append("batch")
+    )
+
+    dialog._shut_down()
+
+    dialog._isosurface_level_input.setValue(3.5)
+    dialog._isosurface_level_input.editingFinished.emit()
+    dialog._isosurface_slider.sliderReleased.emit()
+    dialog._gw_factor_input.setValue(7.0)
+    dialog._gw_factor_input.returnPressed.emit()
+    dialog._gw_factor_input.editingFinished.emit()
+    dialog._slice_min_input.editingFinished.emit()
+    dialog._batch_grouping_tolerance.editingFinished.emit()
+    dialog._start_isosurface_grid_calculation()
+    dialog._start_isosurface_mesh_calculation(2.0)
+    dialog._start_next_isosurface_rebuild()
+    dialog._dispatch_pending_isosurface_request()
+    dialog._apply_gw_factor_change(7.0)
+    dialog._run_batch_search()
+    dialog._potential_grid_raw_cache = None
+    dialog._ensure_potential_grid()
+
+    assert started == []
+    assert dialog._field_thread is None
+    assert dialog._isosurface_grid_thread is None
+    assert dialog._isosurface_mesh_thread is None
+    assert dialog._batch_search_thread is None
+    dialog.close()
+
+
+def test_failed_gw_factor_rebuild_resumes_potential_grid_when_potential_tab_is_visible(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_isosurface_threads_inline(monkeypatch)
+    started = threading.Event()
+    release = threading.Event()
+    warnings: list[tuple[str, str]] = []
+
+    def _failing_load(*_args, **_kwargs):
+        started.set()
+        assert release.wait(5.0)
+        raise UepError("Bad width factor")
+
+    dialog = _si2_dialog()
+    dialog.show()
+    qapp.processEvents()
+    monkeypatch.setattr(uep_wizard_module, "load_uep_source", _failing_load)
+    monkeypatch.setattr(
+        "mufinder.app.uep_wizard.QMessageBox.warning",
+        lambda _parent, title, text, *_a: warnings.append((title, text)),
+    )
+    field_worker: QThread | None = None
+    try:
+        assert dialog._tabs.currentWidget() is dialog._batch_tab
+        assert dialog._potential_grid_cache is None
+
+        dialog._gw_factor_input.setValue(7.0)
+        dialog._gw_factor_input.returnPressed.emit()
+        field_worker = dialog._field_thread
+        assert field_worker is not None
+        assert started.wait(5.0)
+
+        # User switches to Potential while the width-factor worker is still running.
+        dialog._tabs.setCurrentWidget(dialog._potential_tab)
+        qapp.processEvents()
+        assert dialog._potential_tab_built is True
+        assert dialog._potential_grid_cache is None
+        assert dialog._isosurface_grid_thread is None
+
+        # Width-factor worker fails; old field stays valid and Potential computes its grid.
+        release.set()
+        assert pump_until(
+            lambda: dialog._field_thread is None and dialog._potential_grid_cache is not None,
+            timeout=5.0,
+        )
+
+        assert dialog._source.gw_factor == pytest.approx(5.0)
+        assert dialog._gw_factor_input.value() == pytest.approx(5.0)
+        assert dialog._potential_grid_raw_cache.gw_factor == pytest.approx(5.0)
+        assert dialog._active_isosurface_layer().mesh is not None
+        assert warnings == [("UEP analysis unavailable", "Bad width factor")]
+    finally:
+        release.set()
+        dialog.close()
+        if field_worker is not None and shiboken6.isValid(field_worker):
+            field_worker.wait(5000)
+        assert pump_until(lambda: not uep_wizard_module.uep_worker_threads_abandoned(), timeout=5.0)
+
+
+def test_new_gw_factor_state_is_marked_pending_in_on_field_ready_before_thread_finished(
+    qapp,
+) -> None:
+    dialog = _si2_dialog()
+    dialog.show()
+    emitted: list[dict[str, object]] = []
+    dialog.state_changed.connect(emitted.append)
+
+    new_source = load_uep_source(
+        den_fmt_path=_fixture_path("Si2.den_fmt"),
+        castep_path=_fixture_path("Si2.castep"),
+        cell_path=_fixture_path("Si2.cell"),
+        gw_factor=7.0,
+    )
+    new_field = uep_wizard_module.UepField(new_source)
+
+    # Simulate _on_field_ready running before _on_field_thread_finished has arrived.
+    dummy_thread = QThread(dialog)
+    dialog._field_thread = dummy_thread
+    previous_request_id = dialog._isosurface_request_id
+    dialog._on_field_ready(new_source, new_field)
+
+    assert dialog._source.gw_factor == pytest.approx(7.0)
+    assert dialog._isosurface_request_id > previous_request_id
+    assert dialog._state_settled_timer.isActive() is True
+
+    QTest.keyClick(dialog, Qt.Key.Key_Escape)
+
+    assert emitted
+    assert emitted[-1]["gw_factor"] == pytest.approx(7.0)
+
+
+@pytest.mark.parametrize("during_confirm", ["shutdown", "busy"])
+def test_width_factor_confirmation_rechecks_shutdown_and_busy_workers(
+    qapp, monkeypatch: pytest.MonkeyPatch, during_confirm: str
+) -> None:
+    dialog = _si2_dialog()
+    started: list[bool] = []
+    monkeypatch.setattr(uep_wizard_module._UepFieldThread, "start", lambda _s: started.append(True))
+
+    def _confirm(*_args, **_kwargs) -> bool:
+        if during_confirm == "shutdown":
+            dialog._shut_down()
+        else:
+            dialog._isosurface_mesh_thread = QThread(dialog)
+        return True
+
+    monkeypatch.setattr(dialog, "_confirm_discard_batch_results", _confirm)
+    dialog._gw_factor_input.setValue(7.0)
+    dialog._apply_gw_factor_change(7.0)
+
+    assert started == []
+    assert dialog._field_thread is None
+    if during_confirm == "busy":
+        assert dialog._gw_factor_input.value() == pytest.approx(5.0)
+        dialog._isosurface_mesh_thread = None
+    dialog.close()
+
+
+def test_failed_gw_factor_rebuild_resumes_pending_isosurface_request(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_field_thread_inline(monkeypatch)
+    dialog = _si2_dialog()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+
+    dispatched: list[float] = []
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        uep_wizard_module,
+        "load_uep_source",
+        lambda *_a, **_kw: (_ for _ in ()).throw(UepError("Reload failed")),
+    )
+    monkeypatch.setattr(
+        "mufinder.app.uep_wizard.QMessageBox.warning",
+        lambda _parent, title, text, *_a: warnings.append((title, text)),
+    )
+    monkeypatch.setattr(
+        dialog, "_start_isosurface_mesh_calculation", lambda level, **_: dispatched.append(level)
+    )
+
+    # Queue a debounced isosurface level right before committing a failing width factor.
+    dialog._queue_isosurface_request(4.0, immediate=False)
+    assert dialog._isosurface_preview_timer.isActive() is True
+
+    dialog._gw_factor_input.setValue(7.0)
+    dialog._gw_factor_input.returnPressed.emit()
+
+    assert warnings == [("UEP analysis unavailable", "Reload failed")]
+    assert dialog._gw_factor_input.value() == pytest.approx(5.0)
+    assert dispatched == [pytest.approx(4.0)]
+    dialog.close()
+
+
+def test_unexpected_error_in_field_worker_reports_with_traceback(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_field_thread_inline(monkeypatch)
+    dialog = _si2_dialog()
+    reported: list[tuple[str, BaseException]] = []
+    warnings: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(
+        uep_wizard_module,
+        "load_uep_source",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("unexpected boom")),
+    )
+    monkeypatch.setattr(
+        uep_wizard_module,
+        "report_unexpected_action_error",
+        lambda action, exc, **_kw: reported.append((action, exc)),
+    )
+    monkeypatch.setattr(
+        "mufinder.app.uep_wizard.QMessageBox.warning",
+        lambda _parent, title, text, *_a: warnings.append((title, text)),
+    )
+
+    dialog._gw_factor_input.setValue(7.0)
+    dialog._gw_factor_input.returnPressed.emit()
+
+    assert warnings == []
+    assert len(reported) == 1
+    action, exc = reported[0]
+    assert action == "updating the UEP potential"
+    assert isinstance(exc, RuntimeError)
+    assert str(exc) == "unexpected boom"
+    assert exc.__traceback__ is not None
+    assert dialog._gw_factor_input.value() == pytest.approx(5.0)
+    assert dialog._gw_factor_input.isEnabled() is True
+    dialog.close()
+
+
+def test_lazily_building_potential_tab_updates_screen_tab_order(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called: list[object] = []
+    real_set_tab_order = uep_wizard_module.set_screen_tab_order
+
+    def _recording_set_tab_order(root, **kwargs) -> None:
+        called.append(root)
+        real_set_tab_order(root, **kwargs)
+
+    monkeypatch.setattr(uep_wizard_module, "set_screen_tab_order", _recording_set_tab_order)
+    dialog = _si2_dialog()
+    assert called == []
+
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+
+    assert called == [dialog]
+    dialog.close()
