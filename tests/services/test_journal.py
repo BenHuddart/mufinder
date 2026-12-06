@@ -1982,7 +1982,7 @@ def test_a_sites_grouped_entry_names_the_lowest_two_sites() -> None:
     )
 
     assert entry.title == "Relaxed sites grouped"
-    assert entry.body == "Positive muon: 4 distinct sites; lowest 4c, next cluster 1 +112 meV"
+    assert entry.body == "Positive muon: 4 distinct sites; lowest 4c, next site 1 +112 meV"
     details = entry_details(entry)
     assert details.lines == (
         "Grouped 10 relaxed sites in 'Mu+ sites'",
@@ -1990,7 +1990,7 @@ def test_a_sites_grouped_entry_names_the_lowest_two_sites() -> None:
     )
     assert details.job_table.rows == (
         ("4c", "(0.000, 0.500, 0.000)", "0.0"),
-        ("cluster 1", "(0.250, 0.250, 0.250)", "112.0"),
+        ("site 1", "(0.250, 0.250, 0.250)", "112.0"),
     )
 
 
@@ -2328,9 +2328,9 @@ def test_a_barrier_entry_gives_the_path_and_its_numbers() -> None:
     )
 
     assert entry.title == "Energy barrier calculated"
-    assert entry.body == "Barrier 4c → T_A: 0.310 eV"
+    assert entry.body == "Barrier 4c → T_A: 310 meV"
     assert entry_details(entry).lines == (
-        "Positive muon · reverse barrier 0.210 eV · endpoint ΔE +0.100 eV · 11 images · "
+        "Positive muon · reverse barrier 210 meV · endpoint ΔE +100 meV · 11 images · "
         "path length 2.5 Å",
     )
 
@@ -2343,8 +2343,28 @@ def test_a_barrier_entry_with_no_sites_uses_the_job_name() -> None:
         forward_barrier_eV=0.31,
     )
 
-    assert entry.body == "Barrier barrier_neb: 0.310 eV"
+    assert entry.body == "Barrier barrier_neb: 310 meV"
     assert entry_details(entry).lines == ()
+
+
+def test_a_barrier_entry_formats_zero_and_negative_endpoint_delta_in_mev() -> None:
+    zero_entry = _finding_entry(
+        "barrier_calculated",
+        WorkflowStage.ENERGY_BARRIERS,
+        job_label="sym_hop",
+        forward_barrier_eV=0.125,
+        endpoint_delta_eV=0.0,
+    )
+    negative_entry = _finding_entry(
+        "barrier_calculated",
+        WorkflowStage.ENERGY_BARRIERS,
+        job_label="downhill_hop",
+        forward_barrier_eV=0.125,
+        endpoint_delta_eV=-0.05,
+    )
+
+    assert entry_details(zero_entry).lines == ("endpoint ΔE 0 meV",)
+    assert entry_details(negative_entry).lines == ("endpoint ΔE -50 meV",)
 
 
 def test_findings_export_as_their_summary_line() -> None:
@@ -2362,7 +2382,7 @@ def test_findings_export_as_their_summary_line() -> None:
 
     text = render_journal_text(build_journal("Study", [record]))
 
-    assert "Barrier 4c → T_A: 0.310 eV" in text
+    assert "Barrier 4c → T_A: 310 meV" in text
     assert "reverse barrier" not in text
 
 

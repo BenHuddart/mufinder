@@ -279,7 +279,7 @@ def test_relaxation_progress_is_counted_per_charge_state(tmp_path: Path) -> None
     relaxations = summary.stage("muon_relaxations")
     assert relaxations.status == StageStatus.IN_PROGRESS
     assert relaxations.facts == ("Positive muon: 1 of 2 relaxed, 1 active",)
-    assert summary.stage("muon_candidates").facts == ("2 candidate sites", "1 from UEP clusters")
+    assert summary.stage("muon_candidates").facts == ("2 candidate sites", "1 from UEP sites")
     assert summary.site_progress == (
         "2 candidate sites, 1 of 2 relaxed. No sites pinned to the Muon Sites summary yet."
     )

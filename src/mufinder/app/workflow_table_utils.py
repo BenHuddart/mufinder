@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import math
 from time import monotonic
 from typing import Callable
 
@@ -67,8 +66,7 @@ from mufinder.app.workflow_submission import (
     UNSUBMITTED_WORKFLOW_ROW_STATUSES,
 )
 from mufinder.castep_io.types import ValueWithUnit
-from mufinder.domain.constants import MEV_PER_EV
-from mufinder.domain.text import plural
+from mufinder.domain.text import format_whole_mev, plural
 from mufinder.science.kpoint_grids import spacing_from_grid
 
 #: What a results cell shows while a value does not exist yet.
@@ -82,10 +80,7 @@ def format_energy_mev(energy_ev: float | None, *, signed: bool = False) -> str:
     no sign.
     """
 
-    if energy_ev is None or not math.isfinite(energy_ev):
-        return NO_VALUE_TEXT
-    rounded = round(float(energy_ev) * MEV_PER_EV)
-    return f"{rounded:+d} meV" if signed and rounded else f"{rounded:d} meV"
+    return format_whole_mev(energy_ev, signed=signed, missing=NO_VALUE_TEXT)
 
 
 #: Values at most this large are shown as ``0`` by :func:`format_table_number`.

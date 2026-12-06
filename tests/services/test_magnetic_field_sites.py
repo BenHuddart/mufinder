@@ -208,9 +208,9 @@ def test_a_site_from_generation_and_the_uep_option_agree(real_muesr, tmp_path) -
 
     by_label = {site.label: site for site in uep_cluster_muon_site_options(document, host)}
 
-    assert set(by_label) == {"UEP Site 1", "UEP site 1"}
+    assert set(by_label) == {"Generated UEP site 1", "UEP site 1"}
     for model in (cof2_antiferromagnet(), cof2_ferromagnet()):
-        _generated_field, generated = _field(host, model, by_label["UEP Site 1"])
+        _generated_field, generated = _field(host, model, by_label["Generated UEP site 1"])
         _option_field, offered = _field(host, model, option)
         # They are two images of one site, whose fields differ by the sum's scatter, 6e-5 T.
         assert offered == pytest.approx(generated, abs=1e-4)
@@ -322,7 +322,7 @@ def test_generated_uep_sites_are_offered_for_every_uep_cluster_method(tmp_path, 
 
     (option,) = uep_cluster_muon_site_options(document, feo_host_structure())
 
-    assert option.label == "Mu 1"
+    assert option.label == "Generated Mu 1"
     assert option.source_label == "Generated UEP site"
     assert option.cluster_label == "Cluster 3"
     assert option.fractional_position == (0.25, 0.25, 0.25)
@@ -359,7 +359,7 @@ def test_stored_uep_batch_cluster_site_is_not_offered(tmp_path) -> None:
 
     options = muon_site_options(document, feo_host_structure(), UEP_SITE_SOURCE)
 
-    assert [option.label for option in options] == ["UEP site"]
+    assert [option.label for option in options] == ["Generated UEP site"]
 
 
 def test_relaxation_cluster_carries_its_relaxed_structure(tmp_path) -> None:
@@ -507,8 +507,8 @@ def test_a_generated_uep_site_reads_as_what_it_was_made_from(tmp_path) -> None:
         for option in uep_cluster_muon_site_options(document, feo_host_structure())
     }
 
-    assert options["UEP Site 1"] == "Site 1"
-    assert options["UEP Cluster 3"] == "Cluster 3"
+    assert options["Generated UEP site 1"] == "Site 1"
+    assert options["Generated UEP site 3"] == "Cluster 3"
 
 
 def test_a_saved_uep_cluster_selection_is_the_same_site_as_its_uep_site_option(tmp_path) -> None:
@@ -706,3 +706,135 @@ def test_load_project_repairs_legacy_supercell_uep_selections_as_tidying(tmp_pat
     clean = fresh.load_project(document.project_root)
     assert repair_saved_uep_site_selections(clean) is False
     assert fresh.unsaved_changes(clean) is UnsavedChanges.NONE
+
+
+@pytest.mark.parametrize("position", [[0.1, 0.2, 0.3], [1.1 - 5e-7, 0.2, 0.3]])
+def test_unshifted_generated_uep_site_is_deduplicated_against_live_batch_search(
+    tmp_path, position
+) -> None:
+    document = uep_cluster_document(tmp_path)
+    (state,) = _search_data(document)
+    source_job_id = state["source_job_id"]
+    site = MuonSite(
+        label="UEP Site 2",
+        generation_method="uep_cluster",
+        initial_fractional_position=position,
+        initial_cartesian_position=[0.3, 0.6, 0.9],
+        properties={"source_job_id": source_job_id, "cluster_index": 2},
+    )
+    document.sites[site.id] = site
+
+    options = uep_cluster_muon_site_options(document, feo_host_structure())
+
+    assert [(option.label, option.source_label) for option in options] == [
+        ("UEP site 2", "UEP batch")
+    ]
+
+
+@pytest.mark.parametrize("saved_label", ["UEP site 2", "UEP Site 2", "UEP cluster 2"])
+def test_shifted_or_orphaned_generated_uep_site_is_offered_as_generated_uep_site(
+    tmp_path, saved_label
+) -> None:
+    document = uep_cluster_document(tmp_path)
+    (state,) = _search_data(document)
+    source_job_id = state["source_job_id"]
+    shifted = MuonSite(
+        label=saved_label,
+        generation_method="uep_cluster",
+        initial_fractional_position=[0.5, 0.5, 0.5],
+        initial_cartesian_position=[1.5, 1.5, 1.5],
+        properties={
+            "source_job_id": source_job_id,
+            "cluster_index": 2,
+            "clustering_method": "symmetry_distance",
+        },
+    )
+    document.sites[shifted.id] = shifted
+
+    with_live = uep_cluster_muon_site_options(document, feo_host_structure())
+    assert [(option.label, option.source_label) for option in with_live] == [
+        ("Generated UEP site 2", "Generated UEP site"),
+        ("UEP site 2", "UEP batch"),
+    ]
+
+    _remove_searches(document)
+    orphaned = uep_cluster_muon_site_options(document, feo_host_structure())
+    assert [(option.label, option.source_label) for option in orphaned] == [
+        ("Generated UEP site 2", "Generated UEP site")
+    ]
+
+
+def test_matching_muon_site_index_handles_exact_renumbered_and_unmatched_uep_sites() -> None:
+    from mufinder.services.magnetic_field_sites import (
+        matching_muon_site_index,
+        normalize_uep_cluster_label,
+        normalize_uep_site_label,
+    )
+
+    assert normalize_uep_site_label("UEP cluster 2") == "UEP site 2"
+    assert normalize_uep_site_label("UEP Site 3") == "UEP site 3"
+    assert normalize_uep_site_label("UEP Cluster Site 1") == "UEP Cluster Site 1"
+    assert normalize_uep_cluster_label("Cluster 2") == "Site 2"
+    assert normalize_uep_cluster_label("Site 2") == "Site 2"
+
+    job_id = str(uuid4())
+    other_job_id = str(uuid4())
+    options = [
+        MagneticMuonSiteOption(
+            source=UEP_SITE_SOURCE,
+            label="UEP site 1",
+            fractional_position=(0.4, 0.4, 0.4),
+            properties={"source_job_id": job_id},
+        ),
+        MagneticMuonSiteOption(
+            source=UEP_SITE_SOURCE,
+            label="UEP site 2",
+            fractional_position=(0.0, 0.5, 0.25),
+            properties={"source_job_id": job_id},
+        ),
+    ]
+    renumbered = MagneticMuonSiteOption(
+        source=UEP_SITE_SOURCE,
+        label="UEP cluster 5",
+        fractional_position=(1.0 - 5e-7, 0.5, 0.25),
+        properties={"source_job_id": job_id},
+    )
+    assert matching_muon_site_index(options, renumbered) == 1
+    assert (
+        matching_muon_site_index(
+            options, replace(renumbered, properties={"source_job_id": other_job_id})
+        )
+        is None
+    )
+    assert (
+        matching_muon_site_index(options, replace(renumbered, fractional_position=(0.0, 0.5, 0.26)))
+        is None
+    )
+
+    # Saved UEP Site 2 from job A must match job A's renumbered UEP site 1 rather than
+    # job B's UEP site 2 sitting at the same fractional position.
+    two_job_options = [
+        MagneticMuonSiteOption(
+            source=UEP_SITE_SOURCE,
+            label="UEP site 2",
+            source_label="Search B",
+            fractional_position=(0.1, 0.2, 0.3),
+            properties={"source_job_id": other_job_id},
+        ),
+        MagneticMuonSiteOption(
+            source=UEP_SITE_SOURCE,
+            label="UEP site 1",
+            source_label="Search A",
+            fractional_position=(0.1, 0.2, 0.3),
+            properties={"source_job_id": job_id},
+        ),
+    ]
+    saved_from_a = MagneticMuonSiteOption(
+        source=UEP_SITE_SOURCE,
+        label="UEP Site 2",
+        source_label="Generated UEP site",
+        fractional_position=(0.1, 0.2, 0.3),
+        properties={"source_job_id": job_id},
+    )
+    assert matching_muon_site_index(two_job_options, saved_from_a) == 1
+    assert matching_muon_site_index(two_job_options[:1], saved_from_a) is None

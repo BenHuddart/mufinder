@@ -13,8 +13,10 @@ of its representative for the muon-induced distortion correction.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+import math
+import re
 from uuid import UUID
 
 import numpy as np
@@ -28,6 +30,7 @@ from mufinder.persistence.codec import (
 )
 from mufinder.science.lattice import (
     fractional_to_cartesian,
+    minimum_image_delta,
 )
 from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_PAGE_OWNER,
@@ -53,8 +56,11 @@ RELAXATION_SITE_SOURCE = "relaxation_clustering"
 #: The source of a fractional position typed in by the user.
 CUSTOM_SITE_SOURCE = "custom"
 
-#: How the label of a UEP option saved before options read ``UEP site N`` starts.
-_SAVED_UEP_LABEL_PREFIX = "UEP cluster "
+#: Minimum-image fractional distance tolerance for matching periodic-equivalent UEP positions.
+_UEP_POSITION_TOLERANCE = 1e-6
+
+_LEGACY_UEP_LABEL_RE = re.compile(r"^uep\s+(?:cluster|site)(?:\s+(\d+.*))?$", re.IGNORECASE)
+_LEGACY_CLUSTER_LABEL_RE = re.compile(r"^cluster\s+(\d+.*)$", re.IGNORECASE)
 
 #: Generation methods of the stored UEP cluster sites the page offers. A site that
 #: an older project stored as ``uep_batch_cluster`` is not offered.
@@ -88,11 +94,69 @@ def site_source_label(source: str) -> str:
     return _SOURCE_LABELS.get(source, source.replace("_", " ").title())
 
 
+def normalize_uep_site_label(label: str) -> str:
+    """Normalise legacy ``UEP cluster N`` / ``UEP Site N`` labels to ``UEP site N``."""
+
+    text = str(label).strip()
+    match = _LEGACY_UEP_LABEL_RE.match(text)
+    if match is None:
+        return text
+    suffix = match.group(1)
+    return f"UEP site {suffix}" if suffix else "UEP site"
+
+
+def normalize_uep_cluster_label(cluster_label: str | None) -> str | None:
+    """Normalise a legacy UEP ``Cluster N`` label to ``Site N`` for display."""
+
+    if not cluster_label:
+        return cluster_label
+    text = str(cluster_label).strip()
+    match = _LEGACY_CLUSTER_LABEL_RE.match(text)
+    if match is None:
+        return text
+    return f"Site {match.group(1)}"
+
+
+def _generated_uep_site_label(raw_label: str | None) -> str:
+    normalized = normalize_uep_site_label(raw_label or "UEP site") or "UEP site"
+    if normalized.lower().startswith("generated "):
+        return normalized
+    return f"Generated {normalized}"
+
+
+def _periodic_positions_close(
+    left: tuple[float, float, float],
+    right: tuple[float, float, float],
+    *,
+    tolerance: float = _UEP_POSITION_TOLERANCE,
+) -> bool:
+    if not all(math.isfinite(value) for value in (*left, *right)):
+        return False
+    delta = minimum_image_delta(left, right)
+    return math.sqrt(delta[0] ** 2 + delta[1] ** 2 + delta[2] ** 2) <= tolerance
+
+
+def _uep_source_job_id(properties: Mapping[str, object] | None) -> str | None:
+    if not isinstance(properties, Mapping):
+        return None
+    raw = properties.get("source_job_id")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    if isinstance(raw, UUID):
+        return str(raw)
+    source_key = properties.get("uep_source_key")
+    if isinstance(source_key, str) and ":" in source_key:
+        prefix = source_key.split(":", 1)[0].strip()
+        if uuid_or_none(prefix) is not None:
+            return prefix
+    return None
+
+
 def _site_name(option: MagneticMuonSiteOption) -> str:
     """An option's label, a site saved as ``UEP cluster N`` naming today's ``UEP site N``."""
 
-    if option.source == UEP_SITE_SOURCE and option.label.startswith(_SAVED_UEP_LABEL_PREFIX):
-        return f"UEP site {option.label.removeprefix(_SAVED_UEP_LABEL_PREFIX)}"
+    if option.source == UEP_SITE_SOURCE:
+        return normalize_uep_site_label(option.label)
     return option.label
 
 
@@ -104,6 +168,42 @@ def same_muon_site(left: MagneticMuonSiteOption, right: MagneticMuonSiteOption) 
         and _site_name(left) == _site_name(right)
         and np.allclose(left.fractional_position, right.fractional_position, atol=1e-8)
     )
+
+
+def matching_muon_site_index(
+    options: Sequence[MagneticMuonSiteOption], target: MagneticMuonSiteOption | None
+) -> int | None:
+    """Return the index in ``options`` matching ``target``, or ``None`` when none matches.
+
+    Matches by exact source, normalised label and position first (requiring the same
+    ``source_job_id`` when a saved UEP selection records one); if no exact match
+    exists for a saved UEP selection (for example after regrouping renumbered the
+    site), falls back to matching by source job and periodic-equivalent host-cell
+    fractional position within ``1e-6``.
+    """
+
+    if target is None:
+        return None
+    target_job_id = (
+        _uep_source_job_id(target.properties) if target.source == UEP_SITE_SOURCE else None
+    )
+    for index, option in enumerate(options):
+        if not same_muon_site(option, target):
+            continue
+        if target_job_id is not None and _uep_source_job_id(option.properties) != target_job_id:
+            continue
+        return index
+    if target.source == UEP_SITE_SOURCE and target_job_id is not None:
+        for index, option in enumerate(options):
+            if (
+                option.source == UEP_SITE_SOURCE
+                and _uep_source_job_id(option.properties) == target_job_id
+                and _periodic_positions_close(
+                    option.fractional_position, target.fractional_position
+                )
+            ):
+                return index
+    return None
 
 
 def site_cartesian_position(
@@ -170,35 +270,19 @@ def uep_cluster_muon_site_options(
     document: ProjectDocument,
     host_structure: Structure,
 ) -> list[MagneticMuonSiteOption]:
-    """Return the project's UEP cluster sites and every UEP batch cluster representative.
+    """Return live UEP batch-search sites plus shifted or orphaned generated UEP sites.
 
     A batch representative takes its optimised position in the host cell
     (:func:`uep_result_host_position`), else the cluster's representative position.
-    Sorted by source, cluster and label.
+    A generated UEP :class:`~mufinder.domain.models.MuonSite` is included only when its
+    source search is gone or its host-cell fractional position is not periodic-equivalent
+    within ``1e-6`` to any live batch-search option from that same
+    source job, disambiguated as ``Generated <label>``. Sorted by source, cluster and label.
     """
 
     options: list[MagneticMuonSiteOption] = []
     seen: set[str] = set()
-
-    for site in document.sites.values():
-        if site.generation_method not in UEP_CLUSTER_SITE_METHODS:
-            continue
-        key = f"site:{site.id}"
-        seen.add(key)
-        options.append(
-            MagneticMuonSiteOption(
-                source=UEP_SITE_SOURCE,
-                label=site.label or "UEP site",
-                source_label="Generated UEP site",
-                cluster_label=_cluster_label_from_properties(site.properties),
-                fractional_position=float_triplet(site.initial_fractional_position),
-                cartesian_position=float_triplet(site.initial_cartesian_position),
-                properties={
-                    **site.properties,
-                    "coordinate_warning": uep_site_coordinate_warning(site),
-                },
-            )
-        )
+    live_positions_by_job: dict[str, list[tuple[float, float, float]]] = {}
 
     for search in uep_batch_searches(document):
         raw_job_id = search.source_job_id
@@ -224,13 +308,14 @@ def uep_cluster_muon_site_options(
             fractional = uep_result_host_position(result, lattice) or float_triplet_or_none(
                 cluster.get("representative_fractional_position")
             )
-            if fractional is None:
+            if fractional is None or not all(math.isfinite(value) for value in fractional):
                 continue
             cartesian = site_cartesian_position(fractional, host_structure)
             key = f"uep:{raw_job_id}:{cluster_index}:{representative_index}"
             if key in seen:
                 continue
             seen.add(key)
+            live_positions_by_job.setdefault(str(raw_job_id), []).append(fractional)
             options.append(
                 MagneticMuonSiteOption(
                     source=UEP_SITE_SOURCE,
@@ -246,6 +331,38 @@ def uep_cluster_muon_site_options(
                     },
                 )
             )
+
+    for site in document.sites.values():
+        if site.generation_method not in UEP_CLUSTER_SITE_METHODS:
+            continue
+        fractional = float_triplet(site.initial_fractional_position)
+        cartesian = float_triplet(site.initial_cartesian_position)
+        if not all(math.isfinite(value) for value in (*fractional, *cartesian)):
+            continue
+        source_job_id = _uep_source_job_id(site.properties)
+        live_positions = live_positions_by_job.get(source_job_id) if source_job_id else None
+        if live_positions and any(
+            _periodic_positions_close(fractional, live_position) for live_position in live_positions
+        ):
+            continue
+        key = f"site:{site.id}"
+        seen.add(key)
+        options.append(
+            MagneticMuonSiteOption(
+                source=UEP_SITE_SOURCE,
+                label=_generated_uep_site_label(site.label),
+                source_label="Generated UEP site",
+                cluster_label=_cluster_label_from_properties(site.properties),
+                fractional_position=fractional,
+                cartesian_position=cartesian,
+                properties={
+                    **site.properties,
+                    "generated_site_id": str(site.id),
+                    "coordinate_warning": uep_site_coordinate_warning(site),
+                },
+            )
+        )
+
     return sorted(
         options,
         key=lambda option: (option.source_label or "", option.cluster_label or "", option.label),
@@ -291,8 +408,21 @@ def uep_site_in_host_cell(
     if site.source != UEP_SITE_SOURCE:
         return site
     if not isinstance(result, Mapping):
+        generated_site_id = uuid_or_none(properties.get("generated_site_id"))
+        if generated_site_id is not None:
+            stored = document.sites.get(generated_site_id)
+            if stored is not None and stored.generation_method in UEP_CLUSTER_SITE_METHODS:
+                return replace(
+                    site,
+                    properties={
+                        **properties,
+                        "coordinate_warning": uep_site_coordinate_warning(stored),
+                    },
+                )
         for stored in document.sites.values():
-            if stored.generation_method in UEP_CLUSTER_SITE_METHODS and stored.label == site.label:
+            if stored.generation_method in UEP_CLUSTER_SITE_METHODS and (
+                stored.label == site.label or _generated_uep_site_label(stored.label) == site.label
+            ):
                 return replace(
                     site,
                     properties={
@@ -505,7 +635,10 @@ __all__ = [
     "UEP_CLUSTER_SITE_METHODS",
     "default_muon_site",
     "distortion_structure",
+    "matching_muon_site_index",
     "muon_site_options",
+    "normalize_uep_cluster_label",
+    "normalize_uep_site_label",
     "relaxation_cluster_muon_site_options",
     "repair_saved_uep_site_selections",
     "same_muon_site",

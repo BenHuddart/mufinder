@@ -755,7 +755,9 @@ def test_uep_generation_converts_source_cell_and_persists_verified_positions(
     assert saved.initial_fractional_position == pytest.approx(expected)
     assert site_generation_service.uep_site_coordinate_warning(saved) == ""
     generated = next(
-        o for o in uep_cluster_muon_site_options(loaded, host) if o.label == site.label
+        o
+        for o in uep_cluster_muon_site_options(loaded, host)
+        if o.label == f"Generated {site.label}"
     )
     assert generated.fractional_position == pytest.approx(expected)
 

@@ -114,6 +114,7 @@ from mufinder.services.magnetic_field_results import (
     PLATE_METHOD_VERSION_KEY,
     TRANSLATION_METHOD_VERSION,
     TRANSLATION_METHOD_VERSION_KEY,
+    UEP_SITE_SOURCE,
     field_result_uses_older_method,
     translation_method_applies,
     sample_predates_plate_method,
@@ -147,6 +148,8 @@ from mufinder.services.magnetic_field_sites import (
     MagneticMuonSiteOption,
     default_muon_site,
     distortion_structure,
+    normalize_uep_cluster_label,
+    normalize_uep_site_label,
     site_cartesian_position,
     site_source_job_ids,
     site_source_label,
@@ -1057,6 +1060,8 @@ class MagneticFieldWidget(QWidget):
         dialog.open_muon_sites_requested.connect(self.open_muon_sites_requested)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if dialog.kept_unmatched_site():
+            return
         self._selected_muon_site = dialog.accepted_site()
         self._sync_enabled_state()
         self._refresh_site_summary()
@@ -1086,12 +1091,18 @@ class MagneticFieldWidget(QWidget):
             self._site_summary.setText("Choose a muon site.")
             return
         site = self._selected_muon_site
+        label = (
+            normalize_uep_site_label(site.label) if site.source == UEP_SITE_SOURCE else site.label
+        )
+        cluster_label = (
+            normalize_uep_cluster_label(site.cluster_label)
+            if site.source == UEP_SITE_SOURCE
+            else site.cluster_label
+        )
         source = site.source_label or site_source_label(site.source)
         # ``UEP site 2`` already says what ``Site 2`` would add.
         cluster = (
-            f" ({site.cluster_label})"
-            if site.cluster_label and not site.cluster_label.startswith("Site ")
-            else ""
+            f" ({cluster_label})" if cluster_label and not cluster_label.startswith("Site ") else ""
         )
         distortion = (
             " Local field corrected for muon-induced displacements."
@@ -1105,7 +1116,7 @@ class MagneticFieldWidget(QWidget):
         clearance_error = self._muon_site_unavailable_reason()
         refused = f" {clearance_error}" if clearance_error else ""
         self._site_summary.setText(
-            f"Muon site: {site.label}{cluster} from {source} at "
+            f"Muon site: {label}{cluster} from {source} at "
             f"({site.fractional_position[0]:.4f}, {site.fractional_position[1]:.4f}, "
             f"{site.fractional_position[2]:.4f}).{distortion}{estimate}{refused}"
         )

@@ -23,7 +23,7 @@ from mufinder.domain.models import (
     ProvenanceRecord,
 )
 from mufinder.domain.routes import comparison_route, magnetic_field_workspace_route
-from mufinder.domain.text import execution_target_text, folder_phrase, plural
+from mufinder.domain.text import execution_target_text, folder_phrase, format_whole_mev, plural
 from mufinder.domain.workflows import CONFIGURE_ACTIONS, STAGE_SPECS
 from mufinder.services.failure_diagnosis import FAILURE_REASON_SUMMARIES
 from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
@@ -983,6 +983,11 @@ def _meV_text(value: float | None) -> str:
     return f"{value * MEV_PER_EV:.1f}" if value is not None else "—"
 
 
+def _barrier_meV_text(value: object, *, signed: bool = False) -> str | None:
+    formatted = format_whole_mev(_number(value), signed=signed, missing="")
+    return formatted or None
+
+
 def _eV_text(value: object) -> str:
     number = _number(value)
     return f"{number:.3f}" if number is not None else "—"
@@ -1051,10 +1056,10 @@ def _uep_minima_entry(record: ProvenanceRecord) -> JournalEntry:
 
 
 def _grouped_site_name(site: Mapping[str, Any]) -> str:
-    """A distinct site by its Wyckoff label, else by its cluster."""
+    """A distinct site by its Wyckoff label, else by its site index."""
 
     label = str(site.get("wyckoff_label") or "").strip()
-    return label or f"cluster {site.get('cluster_index')}"
+    return label or f"site {site.get('cluster_index')}"
 
 
 def _sites_grouped_entry(record: ProvenanceRecord) -> JournalEntry:
@@ -1331,20 +1336,21 @@ def _quantum_corrected_entry(record: ProvenanceRecord) -> JournalEntry:
 
 
 def _barrier_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
-    """``Barrier 4c → T_A: 0.310 eV``, by the job's name when its sites are not known."""
+    """``Barrier 4c → T_A: 310 meV``, by the job's name when its sites are not known."""
 
     start, end = _text_param(record, "start_label"), _text_param(record, "end_label")
     path = f"{start} → {end}" if start and end else _text_param(record, "job_label")
-    body = f"Barrier {path}: {_eV_text(record.parameters.get('forward_barrier_eV'))} eV"
+    forward = _barrier_meV_text(record.parameters.get("forward_barrier_eV")) or "—"
+    body = f"Barrier {path}: {forward}"
     parts = []
     if charge := _text_param(record, "charge_state_label"):
         parts.append(charge.capitalize())
-    reverse = _number(record.parameters.get("reverse_barrier_eV"))
+    reverse = _barrier_meV_text(record.parameters.get("reverse_barrier_eV"))
     if reverse is not None:
-        parts.append(f"reverse barrier {reverse:.3f} eV")
-    delta = _number(record.parameters.get("endpoint_delta_eV"))
+        parts.append(f"reverse barrier {reverse}")
+    delta = _barrier_meV_text(record.parameters.get("endpoint_delta_eV"), signed=True)
     if delta is not None:
-        parts.append(f"endpoint ΔE {delta:+.3f} eV")
+        parts.append(f"endpoint ΔE {delta}")
     images = _int_param(record, "num_images")
     if images:
         parts.append(plural(images, "image"))

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import math
 from pathlib import Path
 
 from ase import io
@@ -190,13 +191,27 @@ class UepGridSliceSample:
     maximum_potential_ev: float
 
 
+def finite_float(value: object) -> float | None:
+    """Parse ``value`` as a finite ``float`` (rejecting booleans, NaN and infinities)."""
+
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def triple_from_payload(values: object) -> tuple[float, float, float] | None:
     if not isinstance(values, (list, tuple)) or len(values) != 3:
         return None
-    try:
-        return (float(values[0]), float(values[1]), float(values[2]))
-    except (TypeError, ValueError):
+    first = finite_float(values[0])
+    second = finite_float(values[1])
+    third = finite_float(values[2])
+    if first is None or second is None or third is None:
         return None
+    return (first, second, third)
 
 
 def classification_from_dict(payload: object) -> StationaryPointClassification | None:
@@ -230,16 +245,25 @@ def optimization_result_from_dict(payload: object) -> UepOptimizationResult | No
     classification = classification_from_dict(payload.get("classification"))
     if start is None or optimized is None or fractional is None or classification is None:
         return None
-    zero_point = payload.get("zero_point_energy_ev")
-    total = payload.get("total_energy_ev")
+    classical = finite_float(payload.get("classical_energy_ev", 0.0))
+    if classical is None:
+        return None
+    raw_zero_point = payload.get("zero_point_energy_ev")
+    zero_point = None if raw_zero_point is None else finite_float(raw_zero_point)
+    if raw_zero_point is not None and zero_point is None:
+        return None
+    raw_total = payload.get("total_energy_ev")
+    total = None if raw_total is None else finite_float(raw_total)
+    if raw_total is not None and total is None:
+        return None
     try:
         return UepOptimizationResult(
             start_position_ang=start,
             optimized_position_ang=optimized,
             optimized_fractional_position=fractional,
-            classical_energy_ev=float(payload.get("classical_energy_ev", 0.0)),
-            zero_point_energy_ev=None if zero_point is None else float(zero_point),
-            total_energy_ev=None if total is None else float(total),
+            classical_energy_ev=classical,
+            zero_point_energy_ev=zero_point,
+            total_energy_ev=total,
             success=bool(payload.get("success", False)),
             message=str(payload.get("message", "")),
             iterations=int(payload.get("iterations", 0)),

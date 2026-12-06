@@ -1354,7 +1354,7 @@ def test_entries_saved_before_sites_were_named_as_their_pages_show_keep_their_te
     for text in (
         "Phonon calculation for Manual Site 1 finished",
         "ZPE at Manual Site 1: 0.558 eV",
-        "Barrier 24d · cluster 1 → Manual Site 2: 0.495 eV",
+        "Barrier 24d · cluster 1 → Manual Site 2: 495 meV",
         "Field at Analysis cluster 1",
     ):
         assert text in after

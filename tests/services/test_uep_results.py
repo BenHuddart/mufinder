@@ -253,6 +253,7 @@ def test_the_generation_rows_come_from_the_stored_search(tmp_path: Path) -> None
     (row,) = uep_cluster_source_rows(document, {job.id})
 
     assert row["source_job_id"] == str(job.id)
+    assert row["label"] == "UEP site 1"
     assert row["cluster_index"] == 1
     assert row["cluster_size"] == 12
     assert row["classification"] == "minimum"
@@ -263,6 +264,40 @@ def test_the_generation_rows_come_from_the_stored_search(tmp_path: Path) -> None
     # The window's display state plays no part.
     document.ui_state[UEP_ANALYSIS_STATES_KEY] = {str(job.id): {"current_tab": 1}}
     assert uep_cluster_source_rows(document, {job.id}) == [row]
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize(
+    "corrupt_target",
+    [
+        "representative_fractional_position",
+        "representative_position_ang",
+        "classical_energy_ev",
+        "zero_point_energy_ev",
+        "total_energy_ev",
+    ],
+)
+def test_generation_rows_skip_entries_with_non_finite_coordinates_or_energies(
+    tmp_path: Path, bad_value: float, corrupt_target: str
+) -> None:
+    _service, document, job = _project(tmp_path)
+    result = asdict(
+        fake_optimization((0.0, 0.5, 0.25), classical=-15.5, total=-15.3, lattice_vectors=_LATTICE)
+    )
+    cluster = {
+        "cluster_index": 1,
+        "size": 1,
+        "representative_index": 0,
+        "representative_fractional_position": [0.0, 0.5, 0.25],
+        "representative_position_ang": [0.0, _A * 0.5, _C * 0.25],
+    }
+    if corrupt_target in cluster:
+        cluster[corrupt_target] = [0.0, bad_value, 0.25]
+    else:
+        result[corrupt_target] = bad_value
+    store_search(document, job.id, results=[result], grouping={"clusters": [cluster]})
+
+    assert uep_cluster_source_rows(document, {job.id}) == []
 
 
 def test_the_generation_rows_leave_out_inactive_jobs_and_ungrouped_searches(

@@ -1458,6 +1458,54 @@ def test_a_saved_optimisation_result_round_trips_and_a_malformed_one_is_refused(
     assert classification_from_dict({"eigenvalues": [1.0, 2.0, 3.0], "positive_count": "x"}) is None
 
 
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf"), "nan", "inf"])
+def test_saved_uep_payload_parsers_reject_non_finite_values(bad_value: object) -> None:
+    from mufinder.science.uep import triple_from_payload
+
+    valid = asdict(
+        UepOptimizationResult(
+            start_position_ang=(1.0, 1.0, 1.0),
+            optimized_position_ang=(1.5, 1.5, 1.5),
+            optimized_fractional_position=(0.25, 0.25, 0.25),
+            classical_energy_ev=-1.5,
+            zero_point_energy_ev=0.2,
+            total_energy_ev=-1.3,
+            success=True,
+            message="converged",
+            iterations=4,
+            classification=StationaryPointClassification(
+                label="minimum",
+                eigenvalues=(1.0, 2.0, 3.0),
+                positive_count=3,
+                negative_count=0,
+                near_zero_count=0,
+            ),
+        )
+    )
+
+    assert triple_from_payload([1.0, bad_value, 3.0]) is None
+    for field in ("start_position_ang", "optimized_position_ang", "optimized_fractional_position"):
+        assert optimization_result_from_dict({**valid, field: [0.0, bad_value, 0.0]}) is None
+    assert (
+        optimization_result_from_dict(
+            {
+                **valid,
+                "classification": {**valid["classification"], "eigenvalues": [1.0, bad_value, 3.0]},
+            }
+        )
+        is None
+    )
+    for energy_field in ("classical_energy_ev", "zero_point_energy_ev", "total_energy_ev"):
+        assert optimization_result_from_dict({**valid, energy_field: bad_value}) is None
+
+    without_zpe = optimization_result_from_dict(
+        {**valid, "zero_point_energy_ev": None, "total_energy_ev": None}
+    )
+    assert without_zpe is not None
+    assert without_zpe.zero_point_energy_ev is None
+    assert without_zpe.total_energy_ev is None
+
+
 class _QuadraticField:
     """A potential with the given curvatures about the origin, in eV/Å²."""
 
