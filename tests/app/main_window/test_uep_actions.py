@@ -1439,12 +1439,9 @@ def test_switching_active_host_clears_stale_uep_source_before_saving(
 
         # state.json on disk must never contain the former host's relaxed structure id.
         saved_state = json.loads((doc.project_root / "state.json").read_text(encoding="utf-8"))
-        saved_uep_form = saved_state.get("ui_state", {}).get("uep_form", {})
-        assert saved_uep_form.get("selected_source_structure_id") not in (
-            str(relaxed_a.id),
-            str(host_a.id),
-        )
-        assert saved_uep_form.get("selected_source_structure_id") is None
+        assert "uep_form" in saved_state
+        saved_uep_form = saved_state["uep_form"]
+        assert "selected_source_structure_id" not in saved_uep_form
     finally:
         window.close()
 
@@ -1648,8 +1645,9 @@ def test_manual_save_during_pending_dashboard_flush_refreshes_uep_and_host_views
         )
 
         saved_state = json.loads((doc.project_root / "state.json").read_text(encoding="utf-8"))
-        saved_uep_form = saved_state.get("ui_state", {}).get("uep_form", {})
-        assert saved_uep_form.get("selected_source_structure_id") is None
+        assert "uep_form" in saved_state
+        saved_uep_form = saved_state["uep_form"]
+        assert "selected_source_structure_id" not in saved_uep_form
     finally:
         window.close()
 
@@ -1756,8 +1754,9 @@ def test_removing_pristine_relaxation_row_drops_selected_uep_source_live(
         assert window._document.ui_state["uep_form"].get("selected_source_structure_id") is None
 
         saved_state = json.loads((doc.project_root / "state.json").read_text(encoding="utf-8"))
-        saved_uep_form = saved_state.get("ui_state", {}).get("uep_form", {})
-        assert saved_uep_form.get("selected_source_structure_id") is None
+        assert "uep_form" in saved_state
+        saved_uep_form = saved_state["uep_form"]
+        assert "selected_source_structure_id" not in saved_uep_form
     finally:
         window.close()
 
@@ -1819,8 +1818,9 @@ def test_promoting_relaxed_host_offers_promoted_host_as_uep_source(
         assert view._source_structure_summary.text() == f"Using source structure: {relaxed.label}"
 
         saved_state = json.loads((doc.project_root / "state.json").read_text(encoding="utf-8"))
-        saved_uep_form = saved_state.get("ui_state", {}).get("uep_form", {})
-        assert saved_uep_form.get("selected_source_structure_id") is None
+        assert "uep_form" in saved_state
+        saved_uep_form = saved_state["uep_form"]
+        assert "selected_source_structure_id" not in saved_uep_form
     finally:
         window.close()
 
