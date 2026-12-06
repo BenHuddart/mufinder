@@ -1,0 +1,937 @@
+"""The project's distinct muon stopping sites, kept as durable records.
+
+A distinct site is a :class:`~mufinder.domain.models.StoppingSite`, stored in
+``document.stopping_sites`` (persisted under ``entities/stopping_sites/<id>.json``).
+Every cluster of every relaxation analysis workspace that holds a grouping has
+one record (origin ``cluster``), and every eligible relaxed site
+(:func:`~mufinder.services.source_candidates.eligible_quantum_source_candidates`)
+whose relaxation no grouped workspace includes has one of its own (origin
+``single_relaxation``). The records of the analysis pinned to the Muon Sites
+summary for a charge state carry ``pinned``; the summary cards read them.
+
+:func:`reconcile_stopping_sites` is the one code path that builds and updates
+the records. It is idempotent: run again on its own output it changes nothing.
+It runs when a project loads, after the workspaces are stored (a grouping
+applied or cleared, relaxations added or removed, a workspace deleted), when a
+pin is stored or removed, and when a muon relaxation completes, is reset or is
+removed. A record follows its cluster across regrouping: it is matched first by
+its representative relaxation job, then by the nearest-image distance of its
+position within the grouping's tolerance, so its id, its custom name and its
+notes survive. A record nothing matches is removed, unless a downstream row
+uses its ``source_key`` (:func:`site_usage`) and no live record carries that
+key; it then stays, marked stale with the reason.
+
+Downstream rows keep the source keys they store: a record carries its
+representative relaxation's key (``source_key``), and "used in" is found by
+matching it, or for a magnetic-field site or a diffusion path by the
+representative relaxation job.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+import logging
+from uuid import UUID, uuid4
+
+import numpy as np
+
+from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, canonical_charge_state
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.models import (
+    STOPPING_SITE_CLUSTER_ORIGIN,
+    STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+    CalculationRun,
+    Job,
+    RelaxationAnalysisWorkspace,
+    StoppingSite,
+    utc_now,
+)
+from mufinder.persistence.codec import to_jsonable, uuid_or_none
+from mufinder.persistence.migrations import SUMMARY_PIN_KEYS
+from mufinder.services.analysis_grouping import grouping_settings
+from mufinder.services.job_results import extract_total_energy
+from mufinder.services.muon_sites_summary import (
+    SUMMARY_CHARGE_STATES,
+    muon_sites_summary_snapshots,
+    ranked_distinct_sites,
+    relaxed_site_grouping,
+    relaxed_site_name,
+)
+from mufinder.services.project_document import ProjectDocument, definitions_for_stage
+from mufinder.services.project_summary import muon_relaxation_row_jobs
+from mufinder.services.source_candidates import (
+    CompletedRelaxationAnalysisSource,
+    QuantumSourceCandidate,
+    charge_state_for_job,
+    completed_muon_relaxation_sources,
+    eligible_quantum_source_candidates,
+    energy_barrier_generated_sources,
+    quantum_source_relative_energies,
+)
+from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
+
+LOGGER = logging.getLogger(__name__)
+
+#: Why a cluster's record is stale while its cluster is still in the grouping.
+STALE_REPRESENTATIVE_REASON = "Its representative relaxation was started again or removed."
+#: Why a kept record is stale once its analysis is gone.
+STALE_ANALYSIS_DELETED_REASON = "Its analysis was deleted."
+#: Why a kept record is stale once its analysis's grouping was cleared.
+STALE_GROUPING_CLEARED_REASON = "Its analysis's grouping was cleared."
+#: Why a kept record is stale once its analysis was regrouped without it.
+STALE_REGROUPED_REASON = "Its analysis was regrouped without it."
+#: Why a kept single-relaxation record is stale once its relaxation joined a grouping.
+STALE_GROUPED_REASON = "Its relaxation was grouped in an analysis."
+#: Why a kept single-relaxation record is stale once its relaxation is no longer eligible.
+STALE_RELAXATION_REASON = "Its relaxation was started again or removed."
+
+#: The reasons of a record kept only because a downstream row uses it.
+_ORPHAN_REASONS = frozenset(
+    {
+        STALE_ANALYSIS_DELETED_REASON,
+        STALE_GROUPING_CLEARED_REASON,
+        STALE_REGROUPED_REASON,
+        STALE_GROUPED_REASON,
+        STALE_RELAXATION_REASON,
+    }
+)
+
+#: Position-matching tolerance, in ångström, when a grouping records none.
+_DEFAULT_MATCH_TOLERANCE_ANG = 0.25
+
+
+class SiteUseKind(StrEnum):
+    """The downstream workflows a stopping site can be used in."""
+
+    HYPERFINE_COUPLING = "hyperfine_coupling"
+    QUANTUM_CORRECTIONS = "quantum_corrections"
+    ENERGY_BARRIERS = "energy_barriers"
+    MAGNETIC_FIELDS = "magnetic_fields"
+
+
+@dataclass(frozen=True, slots=True)
+class SiteUse:
+    """One downstream row that starts from a stopping site.
+
+    ``owner`` identifies the row's holder: a definition id for Hyperfine
+    Coupling and Quantum Corrections, a path key for Energy Barriers, and the
+    page or workspace id for Magnetic Fields. ``label`` is its name there.
+    """
+
+    kind: SiteUseKind
+    owner: str
+    label: str
+
+
+def default_cluster_site_name(wyckoff_label: str, rank: int) -> str:
+    """Return a cluster record's default name: ``"8g · site 1"`` or ``"Site 1"``."""
+
+    return f"{wyckoff_label} · site {rank}" if wyckoff_label else f"Site {rank}"
+
+
+# --- reading -----------------------------------------------------------------
+
+
+def _site_order(document: ProjectDocument) -> dict[UUID, int]:
+    ordered = sorted(
+        document.analysis_workspaces.values(),
+        key=lambda workspace: (workspace.position, workspace.created_at, str(workspace.id)),
+    )
+    return {workspace.id: index for index, workspace in enumerate(ordered)}
+
+
+def _sorted_records(
+    document: ProjectDocument, records: Iterable[StoppingSite]
+) -> list[StoppingSite]:
+    order = _site_order(document)
+    charge_order = {state: index for index, state in enumerate(SUMMARY_CHARGE_STATES)}
+
+    def key(record: StoppingSite) -> tuple[object, ...]:
+        cluster = record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+        return (
+            charge_order.get(record.charge_state, len(charge_order)),
+            record.charge_state,
+            0 if cluster else 1,
+            order.get(record.workspace_id, len(order)) if record.workspace_id else 0,
+            record.rank,
+            str(record.id),
+        )
+
+    return sorted(records, key=key)
+
+
+def stopping_sites(
+    document: ProjectDocument | None, *, all_hosts: bool = False
+) -> list[StoppingSite]:
+    """Return the project's stopping sites on the active host, in a stable order.
+
+    Charge state first (positive muon, then muonium), then the clustered sites
+    of each analysis in tab and rank order, then the single relaxations by
+    rank. A record that names no host counts as the active host's.
+    ``all_hosts`` returns every host's records.
+    """
+
+    if document is None:
+        return []
+    host_id = document.project.host_structure_id
+    records = [
+        record
+        for record in document.stopping_sites.values()
+        if all_hosts or record.host_structure_id is None or record.host_structure_id == host_id
+    ]
+    return _sorted_records(document, records)
+
+
+def stopping_site_by_key(document: ProjectDocument | None, key: str) -> StoppingSite | None:
+    """Return the stopping site whose ``source_key`` is ``key``, else ``None``.
+
+    Two analyses of the same relaxations give two records with one key; the
+    pinned one is preferred, then a live one, then the first in
+    :func:`stopping_sites` order.
+    """
+
+    if document is None or not str(key).strip():
+        return None
+    matches = [
+        record for record in stopping_sites(document, all_hosts=True) if record.source_key == key
+    ]
+    if not matches:
+        return None
+    return min(
+        matches,
+        key=lambda record: (not record.pinned, bool(record.stale_reason)),
+    )
+
+
+def pinned_stopping_sites(
+    document: ProjectDocument | None, charge_state: str, workspace_id: object
+) -> list[StoppingSite]:
+    """Return the pinned records of ``workspace_id`` in ``charge_state``, in rank order."""
+
+    if document is None:
+        return []
+    target = uuid_or_none(workspace_id)
+    if target is None:
+        return []
+    records = [
+        record
+        for record in document.stopping_sites.values()
+        if record.pinned and record.workspace_id == target and record.charge_state == charge_state
+    ]
+    return sorted(records, key=lambda record: (record.rank, str(record.id)))
+
+
+def pinned_sites_state(document: ProjectDocument | None) -> object:
+    """Return a comparable value that changes whenever the summary's pinned sites do."""
+
+    if document is None:
+        return None
+    return (
+        to_jsonable(document.project.muon_sites_summary),
+        sorted(
+            (to_jsonable(record) for record in document.stopping_sites.values() if record.pinned),
+            key=lambda payload: str(payload["id"]),
+        ),
+    )
+
+
+def rename_stopping_site(document: ProjectDocument | None, site_id: UUID, name: str) -> bool:
+    """Give a stopping site a custom name; a blank name restores the default.
+
+    Returns whether the record changed.
+    """
+
+    record = document.stopping_sites.get(site_id) if document is not None else None
+    if record is None or document is None:
+        return False
+    cleaned = str(name).strip()
+    before = (record.name, record.name_is_custom)
+    if cleaned:
+        record.name = cleaned
+        record.name_is_custom = True
+    else:
+        record.name_is_custom = False
+        reconcile_stopping_sites(document)
+    return (record.name, record.name_is_custom) != before
+
+
+def set_site_notes(document: ProjectDocument | None, site_id: UUID, notes: str) -> bool:
+    """Store free-text notes on a stopping site; returns whether they changed."""
+
+    record = document.stopping_sites.get(site_id) if document is not None else None
+    if record is None:
+        return False
+    text = str(notes)
+    if record.notes == text:
+        return False
+    record.notes = text
+    return True
+
+
+# --- usage -------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _UsageIndex:
+    """Which source keys and relaxation jobs downstream rows start from."""
+
+    source_keys: frozenset[str]
+    job_ids: frozenset[UUID]
+
+    def uses(self, record: StoppingSite) -> bool:
+        return (bool(record.source_key) and record.source_key in self.source_keys) or (
+            record.representative_job_id is not None
+            and record.representative_job_id in self.job_ids
+        )
+
+
+_SOURCE_KEYED_STAGES = {
+    WorkflowStage.HYPERFINE_COUPLING: SiteUseKind.HYPERFINE_COUPLING,
+    WorkflowStage.QUANTUM_CORRECTIONS: SiteUseKind.QUANTUM_CORRECTIONS,
+}
+
+
+def _downstream_uses(document: ProjectDocument) -> list[tuple[SiteUse, str, frozenset[UUID]]]:
+    """Return every downstream row with the source key and the jobs it starts from."""
+
+    uses: list[tuple[SiteUse, str, frozenset[UUID]]] = []
+    for definition in document.calculations.values():
+        kind = _SOURCE_KEYED_STAGES.get(definition.workflow_stage)  # type: ignore[arg-type]
+        if kind is None:
+            continue
+        config = definition.parameters.get("configuration")
+        sources = config.get("sources") if isinstance(config, Mapping) else None
+        for source in sources if isinstance(sources, list) else ():
+            if not isinstance(source, Mapping):
+                continue
+            key = str(source.get("key", "")).strip()
+            if key:
+                label = str(source.get("label", "")).strip() or key
+                uses.append((SiteUse(kind, str(definition.id), label), key, frozenset()))
+    for source in energy_barrier_generated_sources(document):
+        jobs = frozenset(
+            job_id
+            for job_id in (
+                uuid_or_none(source.get("reactant_job_id")),
+                uuid_or_none(source.get("product_job_id")),
+            )
+            if job_id is not None
+        )
+        if jobs:
+            key = str(source.get("key", "")).strip()
+            label = str(source.get("label", "")).strip() or key
+            uses.append((SiteUse(SiteUseKind.ENERGY_BARRIERS, key, label), "", jobs))
+    for owner, label, form in _magnetic_field_forms(document):
+        site = form.get("selected_muon_site")
+        properties = site.get("properties") if isinstance(site, Mapping) else None
+        jobs = frozenset(_field_site_job_ids(properties))
+        if jobs:
+            uses.append((SiteUse(SiteUseKind.MAGNETIC_FIELDS, owner, label), "", jobs))
+    return uses
+
+
+def _magnetic_field_forms(
+    document: ProjectDocument,
+) -> list[tuple[str, str, Mapping[str, object]]]:
+    # Deferred: ``magnetic_field_results`` reaches this module through the summary.
+    from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
+
+    forms: list[tuple[str, str, Mapping[str, object]]] = []
+    page_form = document.ui_state.get("magnetic_field_form")
+    if isinstance(page_form, Mapping):
+        forms.append((MAGNETIC_FIELD_PAGE_OWNER, "Magnetic fields", page_form))
+    workspaces = document.ui_state.get("magnetic_field_workspaces")
+    for workspace in workspaces if isinstance(workspaces, list) else ():
+        if not isinstance(workspace, Mapping):
+            continue
+        form = workspace.get("form")
+        owner = str(workspace.get("id", "")).strip()
+        if owner and isinstance(form, Mapping):
+            forms.append((owner, str(workspace.get("name", "")).strip() or owner, form))
+    return forms
+
+
+def _field_site_job_ids(properties: object) -> tuple[UUID, ...]:
+    # Deferred: ``magnetic_field_sites`` imports the analysis workspaces, which import this module.
+    from mufinder.services.magnetic_field_sites import site_source_job_ids
+
+    return site_source_job_ids(properties if isinstance(properties, Mapping) else None)
+
+
+def _usage_index(document: ProjectDocument) -> _UsageIndex:
+    keys: set[str] = set()
+    job_ids: set[UUID] = set()
+    for _use, key, jobs in _downstream_uses(document):
+        if key:
+            keys.add(key)
+        job_ids |= jobs
+    return _UsageIndex(frozenset(keys), frozenset(job_ids))
+
+
+def site_usage(document: ProjectDocument | None, site: StoppingSite) -> list[SiteUse]:
+    """Return the downstream rows that start from ``site``.
+
+    Hyperfine Coupling and Quantum Corrections rows match by ``source_key``;
+    diffusion paths and magnetic-field sites, which store no source key, match
+    by the representative relaxation job.
+    """
+
+    if document is None:
+        return []
+    found: list[SiteUse] = []
+    for use, key, jobs in _downstream_uses(document):
+        if (key and key == site.source_key) or (
+            site.representative_job_id is not None and site.representative_job_id in jobs
+        ):
+            found.append(use)
+    return found
+
+
+# --- reconcile -----------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Context:
+    """What one reconcile reads from the document, each piece built once."""
+
+    candidates_by_job: dict[UUID, QuantumSourceCandidate]
+    candidates: list[QuantumSourceCandidate]
+    completed: list[CompletedRelaxationAnalysisSource]
+    completed_by_job: dict[UUID, CompletedRelaxationAnalysisSource]
+    host_by_job: dict[UUID, UUID]
+
+
+def _latest_runs(document: ProjectDocument) -> dict[UUID, CalculationRun]:
+    latest: dict[UUID, CalculationRun] = {}
+    for run in document.runs.values():
+        if run.job_id is None:
+            continue
+        previous = latest.get(run.job_id)
+        if previous is None or run.run_index > previous.run_index:
+            latest[run.job_id] = run
+    return latest
+
+
+def _context(document: ProjectDocument) -> _Context:
+    latest = _latest_runs(document)
+
+    def total_energy(job_id: UUID) -> float | None:
+        run = latest.get(job_id)
+        result = (
+            document.results.get(run.result_id)
+            if run is not None and run.result_id is not None
+            else None
+        )
+        return None if result is None else extract_total_energy(result.data)
+
+    rows: list[tuple[str, str, UUID | None, Job | None]] = []
+    host_by_job: dict[UUID, UUID] = {}
+    for definition in definitions_for_stage(
+        document,
+        WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+    ):
+        definition_rows = muon_relaxation_row_jobs(document, definition)
+        rows.extend(definition_rows)
+        host_id = definition.input_structure_ids[0] if definition.input_structure_ids else None
+        if host_id is not None:
+            for _label, _charge, _site, job in definition_rows:
+                if job is not None:
+                    host_by_job.setdefault(job.id, host_id)
+    completed = completed_muon_relaxation_sources(
+        document, rows, run_for_job=latest.get, total_energy_for_job=total_energy
+    )
+    candidates = eligible_quantum_source_candidates(document)
+    return _Context(
+        candidates_by_job={candidate.job.id: candidate for candidate in candidates},
+        candidates=candidates,
+        completed=completed,
+        completed_by_job={source.job_id: source for source in completed},
+        host_by_job=host_by_job,
+    )
+
+
+def _lattice(document: ProjectDocument, host_id: UUID | None) -> np.ndarray | None:
+    host = document.structures.get(host_id) if host_id is not None else None
+    if host is None or not host.lattice_vectors:
+        return None
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    return lattice if lattice.shape == (3, 3) else None
+
+
+def _nearest_image_distance(
+    left: Sequence[float], right: Sequence[float], lattice: np.ndarray
+) -> float:
+    delta = np.asarray(left, dtype=float) - np.asarray(right, dtype=float)
+    delta -= np.round(delta)
+    return float(np.linalg.norm(delta @ lattice))
+
+
+def _match_tolerance_ang(clustering: Mapping[str, object]) -> float:
+    settings = grouping_settings(clustering)
+    if settings.get("method") == "connected":
+        value = settings.get("connected_tolerance_ang")
+    else:
+        value = settings.get("wyckoff_match_tolerance_ang")
+    try:
+        tolerance = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return _DEFAULT_MATCH_TOLERANCE_ANG
+    return tolerance if tolerance > 0 else _DEFAULT_MATCH_TOLERANCE_ANG
+
+
+def _wyckoff_multiplicities(result: Mapping[str, object]) -> dict[int, int]:
+    multiplicities: dict[int, int] = {}
+    raw = result.get("wyckoff_assignments")
+    for entry in raw if isinstance(raw, list) else ():
+        if not isinstance(entry, Mapping):
+            continue
+        match = entry.get("match")
+        try:
+            cluster_index = int(entry.get("cluster_index", 0))
+            multiplicity = int(match.get("multiplicity"))  # type: ignore[union-attr, arg-type]
+        except (AttributeError, TypeError, ValueError):
+            continue
+        multiplicities[cluster_index] = multiplicity
+    return multiplicities
+
+
+def _clusters_by_index(result: Mapping[str, object]) -> dict[int, Mapping[str, object]]:
+    clusters: dict[int, Mapping[str, object]] = {}
+    raw = result.get("clusters")
+    for cluster in raw if isinstance(raw, list) else ():
+        if not isinstance(cluster, Mapping):
+            continue
+        try:
+            clusters[int(cluster.get("cluster_index", 0))] = cluster
+        except (TypeError, ValueError):
+            continue
+    return clusters
+
+
+def _workspace_result(workspace: RelaxationAnalysisWorkspace) -> Mapping[str, object] | None:
+    result = (
+        workspace.clustering.get("result") if isinstance(workspace.clustering, Mapping) else None
+    )
+    clusters = result.get("clusters") if isinstance(result, Mapping) else None
+    if not isinstance(result, Mapping) or not isinstance(clusters, list) or not clusters:
+        return None
+    return result
+
+
+def _member_job_ids(
+    workspace: RelaxationAnalysisWorkspace,
+    result: Mapping[str, object],
+    context: _Context,
+) -> dict[int, list[UUID]]:
+    """Return each cluster's member relaxation jobs, by cluster index.
+
+    A clustering result indexes the workspace's relaxed sites in energy order,
+    the order :func:`completed_muon_relaxation_sources` gives. When that list
+    no longer matches the stored labels (a member was started again or
+    removed), each cluster lists its representative only.
+    """
+
+    workspace_jobs = set(workspace.job_ids)
+    ordered = [source.job_id for source in context.completed if source.job_id in workspace_jobs]
+    labels = result.get("cluster_labels")
+    members: dict[int, list[UUID]] = {}
+    if isinstance(labels, list) and len(labels) == len(ordered):
+        for job_id, label in zip(ordered, labels, strict=True):
+            try:
+                cluster_index = int(label)
+            except (TypeError, ValueError):
+                continue
+            if cluster_index > 0:
+                members.setdefault(cluster_index, []).append(job_id)
+        return members
+    for cluster_index, cluster in _clusters_by_index(result).items():
+        job_id = uuid_or_none(cluster.get("representative_job_id"))
+        if job_id is not None:
+            members[cluster_index] = [job_id]
+    return members
+
+
+def _position_spread(
+    position: Sequence[float],
+    member_job_ids: Sequence[UUID],
+    context: _Context,
+    lattice: np.ndarray | None,
+) -> float | None:
+    if lattice is None:
+        return None
+    distances = [
+        _nearest_image_distance(source.folded_fractional_position, position, lattice)
+        for source in (context.completed_by_job.get(job_id) for job_id in member_job_ids)
+        if source is not None
+    ]
+    return max(distances) if distances else None
+
+
+def _match_records(
+    previous: Sequence[StoppingSite],
+    clusters: Sequence[Mapping[str, object]],
+    lattice: np.ndarray | None,
+    tolerance: float,
+) -> dict[int, StoppingSite]:
+    """Pair each ranked cluster with a previous record of its workspace.
+
+    By representative relaxation job first; then the remaining pairs nearest
+    first, within ``tolerance`` (nearest-image distance in ångström), each
+    record and cluster used once.
+    """
+
+    matched: dict[int, StoppingSite] = {}
+    used: set[UUID] = set()
+    by_job = {
+        record.representative_job_id: record
+        for record in previous
+        if record.representative_job_id is not None
+    }
+    for index, cluster in enumerate(clusters):
+        record = by_job.get(uuid_or_none(cluster.get("representative_job_id")))
+        if record is not None and record.id not in used:
+            matched[index] = record
+            used.add(record.id)
+    if lattice is None:
+        return matched
+    pairs: list[tuple[float, int, int]] = []
+    for index, cluster in enumerate(clusters):
+        if index in matched:
+            continue
+        for record_index, record in enumerate(previous):
+            if record.id in used:
+                continue
+            distance = _nearest_image_distance(
+                record.fractional_position,
+                cluster["fractional_position"],  # type: ignore[arg-type]
+                lattice,
+            )
+            if distance <= tolerance:
+                pairs.append((distance, index, record_index))
+    for _distance, index, record_index in sorted(pairs):
+        record = previous[record_index]
+        if index in matched or record.id in used:
+            continue
+        matched[index] = record
+        used.add(record.id)
+    return matched
+
+
+def _set(record: StoppingSite, **values: object) -> None:
+    for name, value in values.items():
+        setattr(record, name, value)
+
+
+def _cluster_records(
+    document: ProjectDocument,
+    workspace: RelaxationAnalysisWorkspace,
+    result: Mapping[str, object],
+    previous: Sequence[StoppingSite],
+    context: _Context,
+) -> list[StoppingSite]:
+    ranked = ranked_distinct_sites(result)
+    if not ranked:
+        return []
+    lattice = _lattice(document, workspace.host_structure_id)
+    host = (
+        document.structures.get(workspace.host_structure_id)
+        if workspace.host_structure_id
+        else None
+    )
+    grouping = relaxed_site_grouping(workspace.clustering, host)
+    multiplicities = _wyckoff_multiplicities(result)
+    members = _member_job_ids(workspace, result, context)
+    matched = _match_records(previous, ranked, lattice, _match_tolerance_ang(workspace.clustering))
+    charge_state = canonical_charge_state(workspace.charge_state) or POSITIVE_MUON_CHARGE_STATE
+    records: list[StoppingSite] = []
+    for index, site in enumerate(ranked):
+        rank = index + 1
+        record = matched.get(index) or StoppingSite(id=uuid4(), created_at=utc_now())
+        cluster_index = int(site["cluster_index"])  # type: ignore[call-overload]
+        wyckoff_label = str(site.get("wyckoff_label", ""))
+        job_id = uuid_or_none(site.get("representative_job_id"))
+        candidate = context.candidates_by_job.get(job_id) if job_id is not None else None
+        completed = context.completed_by_job.get(job_id) if job_id is not None else None
+        member_job_ids = members.get(cluster_index) or ([job_id] if job_id is not None else [])
+        position = [float(value) for value in site["fractional_position"]]  # type: ignore[attr-defined]
+        if candidate is not None:
+            site_id: UUID | None = candidate.site.id
+        elif completed is not None:
+            site_id = completed.site_id
+        else:
+            site_id = (
+                record.representative_site_id if record.representative_job_id == job_id else None
+            )
+        _set(
+            record,
+            name=record.name
+            if record.name_is_custom
+            else default_cluster_site_name(wyckoff_label, rank),
+            charge_state=charge_state,
+            host_structure_id=workspace.host_structure_id,
+            fractional_position=position,
+            wyckoff_label=wyckoff_label,
+            multiplicity=multiplicities.get(cluster_index),
+            relative_energy_ev=site.get("relative_energy_ev"),
+            rank=rank,
+            origin_kind=STOPPING_SITE_CLUSTER_ORIGIN,
+            workspace_id=workspace.id,
+            cluster_index=cluster_index,
+            grouping=dict(grouping),
+            representative_site_id=site_id,
+            representative_job_id=job_id,
+            # A key outlives a reset representative, so rows that used it still find the site.
+            source_key=(
+                candidate.key
+                if candidate is not None
+                else (record.source_key if record.representative_job_id == job_id else "")
+            ),
+            member_job_ids=list(member_job_ids),
+            position_spread_ang=_position_spread(position, member_job_ids, context, lattice),
+            stale_reason="" if candidate is not None else STALE_REPRESENTATIVE_REASON,
+        )
+        records.append(record)
+    return records
+
+
+def _single_records(
+    document: ProjectDocument,
+    grouped_job_ids: set[UUID],
+    previous: Sequence[StoppingSite],
+    context: _Context,
+) -> list[StoppingSite]:
+    by_job = {
+        record.representative_job_id: record
+        for record in previous
+        if record.representative_job_id is not None
+    }
+    by_key = {record.source_key: record for record in previous if record.source_key}
+    relative = quantum_source_relative_energies(context.candidates)
+    ranks: dict[tuple[UUID | None, str], int] = {}
+    records: list[StoppingSite] = []
+    used: set[UUID] = set()
+    for candidate in context.candidates:
+        if candidate.job.id in grouped_job_ids:
+            continue
+        record = by_job.get(candidate.job.id) or by_key.get(candidate.key)
+        if record is None or record.id in used:
+            record = StoppingSite(id=uuid4(), created_at=utc_now())
+        used.add(record.id)
+        charge_state = charge_state_for_job(candidate.job) or POSITIVE_MUON_CHARGE_STATE
+        host_id = context.host_by_job.get(candidate.job.id) or candidate.site.source_structure_id
+        rank = ranks.get((host_id, charge_state), 0) + 1
+        ranks[(host_id, charge_state)] = rank
+        completed = context.completed_by_job.get(candidate.job.id)
+        position = (
+            list(completed.folded_fractional_position)
+            if completed is not None
+            else list(candidate.site.current_fractional_position())
+        )
+        _set(
+            record,
+            name=record.name if record.name_is_custom else relaxed_site_name(candidate),
+            charge_state=charge_state,
+            host_structure_id=host_id,
+            fractional_position=[float(value) for value in position],
+            wyckoff_label="",
+            multiplicity=None,
+            relative_energy_ev=relative.get(candidate.key),
+            rank=rank,
+            origin_kind=STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+            workspace_id=None,
+            cluster_index=None,
+            grouping={},
+            representative_site_id=candidate.site.id,
+            representative_job_id=candidate.job.id,
+            source_key=candidate.key,
+            member_job_ids=[candidate.job.id],
+            position_spread_ang=None,
+            pinned=False,
+            stale_reason="",
+        )
+        records.append(record)
+    return records
+
+
+def _orphan_reason(
+    document: ProjectDocument, record: StoppingSite, grouped_job_ids: set[UUID]
+) -> str:
+    if record.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN:
+        if record.representative_job_id in grouped_job_ids:
+            return STALE_GROUPED_REASON
+        return STALE_RELAXATION_REASON
+    workspace = (
+        document.analysis_workspaces.get(record.workspace_id)
+        if record.workspace_id is not None
+        else None
+    )
+    if workspace is None:
+        return STALE_ANALYSIS_DELETED_REASON
+    if _workspace_result(workspace) is None:
+        return STALE_GROUPING_CLEARED_REASON
+    return STALE_REGROUPED_REASON
+
+
+def _settled_pins(
+    document: ProjectDocument, grouped: Mapping[UUID, RelaxationAnalysisWorkspace]
+) -> dict[str, dict[str, object]]:
+    """Return the stored pins with each naming a grouped analysis, header refreshed.
+
+    A pin keeps :data:`~mufinder.persistence.migrations.SUMMARY_PIN_KEYS`; its
+    ``grouping`` follows the analysis's current grouping. A pin whose analysis
+    is gone or holds no grouping is dropped.
+    """
+
+    pins: dict[str, dict[str, object]] = {}
+    for charge_state, pin in muon_sites_summary_snapshots(document).items():
+        if not isinstance(pin, Mapping):
+            continue
+        workspace_id = uuid_or_none(pin.get("workspace_id"))
+        workspace = grouped.get(workspace_id) if workspace_id is not None else None
+        if workspace is None:
+            continue
+        host = (
+            document.structures.get(workspace.host_structure_id)
+            if workspace.host_structure_id is not None
+            else None
+        )
+        settled = {key: pin[key] for key in SUMMARY_PIN_KEYS if key in pin}
+        settled["grouping"] = to_jsonable(relaxed_site_grouping(workspace.clustering, host))
+        pins[str(charge_state)] = settled
+    return pins
+
+
+def _sync_pinned_flags(document: ProjectDocument) -> None:
+    pinned = {
+        str(charge_state): uuid_or_none(pin.get("workspace_id"))
+        for charge_state, pin in muon_sites_summary_snapshots(document).items()
+        if isinstance(pin, Mapping)
+    }
+    for record in document.stopping_sites.values():
+        record.pinned = (
+            record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+            and record.workspace_id is not None
+            and record.stale_reason not in _ORPHAN_REASONS
+            and pinned.get(record.charge_state) == record.workspace_id
+        )
+
+
+def reconcile_stopping_sites(document: ProjectDocument | None) -> set[UUID]:
+    """Bring ``document.stopping_sites`` and the summary pins in step with the project.
+
+    Builds one record per cluster of every grouped workspace and one per
+    eligible relaxed site that no grouped workspace includes, matching
+    existing records so ids, custom names and notes survive; refreshes default
+    names; keeps an unmatched record only while a downstream row uses it and
+    no live record carries its key, marked stale; drops a summary pin whose
+    analysis is gone or holds no grouping and refreshes each pin's grouping;
+    and sets ``pinned`` on the records of each pinned analysis. Returns the
+    ids of the records it added or changed. Idempotent.
+    """
+
+    if document is None:
+        return set()
+    before = {
+        record_id: to_jsonable(record) for record_id, record in document.stopping_sites.items()
+    }
+    context = _context(document)
+    existing = list(document.stopping_sites.values())
+    previous_by_workspace: dict[UUID, list[StoppingSite]] = {}
+    previous_singles: list[StoppingSite] = []
+    for record in existing:
+        if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN and record.workspace_id is not None:
+            previous_by_workspace.setdefault(record.workspace_id, []).append(record)
+        elif record.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN:
+            previous_singles.append(record)
+
+    live: list[StoppingSite] = []
+    grouped: dict[UUID, RelaxationAnalysisWorkspace] = {}
+    grouped_job_ids: set[UUID] = set()
+    for workspace in sorted(
+        document.analysis_workspaces.values(),
+        key=lambda item: (item.position, item.created_at, str(item.id)),
+    ):
+        result = _workspace_result(workspace)
+        if result is None:
+            continue
+        records = _cluster_records(
+            document, workspace, result, previous_by_workspace.get(workspace.id, []), context
+        )
+        if records:
+            grouped[workspace.id] = workspace
+            grouped_job_ids |= set(workspace.job_ids)
+            live.extend(records)
+    live.extend(_single_records(document, grouped_job_ids, previous_singles, context))
+
+    live_ids = {record.id for record in live}
+    live_keys = {record.source_key for record in live if record.source_key}
+    usage: _UsageIndex | None = None
+    kept: list[StoppingSite] = []
+    for record in existing:
+        if record.id in live_ids:
+            continue
+        if record.source_key and record.source_key in live_keys:
+            continue
+        if usage is None:
+            usage = _usage_index(document)
+        if not usage.uses(record):
+            continue
+        record.stale_reason = _orphan_reason(document, record, grouped_job_ids)
+        kept.append(record)
+
+    document.stopping_sites = {
+        record.id: record for record in _sorted_records(document, live + kept)
+    }
+    pins = _settled_pins(document, grouped)
+    if pins != muon_sites_summary_snapshots(document):
+        document.project.muon_sites_summary = pins
+    _sync_pinned_flags(document)
+    return {
+        record_id
+        for record_id, record in document.stopping_sites.items()
+        if before.get(record_id) != to_jsonable(record)
+    }
+
+
+def reconcile_after_relaxation_change(
+    document: ProjectDocument | None, jobs: Iterable[Job]
+) -> None:
+    """Reconcile the stopping sites when any of ``jobs`` is a muon relaxation.
+
+    Called when jobs complete, are reset or are removed. A failure is logged
+    and never undoes the job change.
+    """
+
+    if document is None or not any(
+        job.workflow_stage == WorkflowStage.MUON_RELAXATION for job in jobs
+    ):
+        return
+    try:
+        reconcile_stopping_sites(document)
+    except Exception:  # noqa: BLE001 - the job change stands; the records catch up at the next reconcile.
+        LOGGER.exception("Could not reconcile the stopping sites")
+
+
+__all__ = [
+    "STALE_ANALYSIS_DELETED_REASON",
+    "STALE_GROUPED_REASON",
+    "STALE_GROUPING_CLEARED_REASON",
+    "STALE_REGROUPED_REASON",
+    "STALE_RELAXATION_REASON",
+    "STALE_REPRESENTATIVE_REASON",
+    "SiteUse",
+    "SiteUseKind",
+    "default_cluster_site_name",
+    "pinned_sites_state",
+    "pinned_stopping_sites",
+    "reconcile_after_relaxation_change",
+    "reconcile_stopping_sites",
+    "rename_stopping_site",
+    "set_site_notes",
+    "site_usage",
+    "stopping_site_by_key",
+    "stopping_sites",
+]

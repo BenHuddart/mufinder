@@ -306,6 +306,55 @@ class RelaxationAnalysisWorkspace:
     created_at: datetime = field(default_factory=utc_now)
 
 
+#: ``StoppingSite.origin_kind`` of a site that is one cluster of an analysis's grouping.
+STOPPING_SITE_CLUSTER_ORIGIN = "cluster"
+#: ``StoppingSite.origin_kind`` of a relaxed site that no grouped analysis includes.
+STOPPING_SITE_SINGLE_RELAXATION_ORIGIN = "single_relaxation"
+
+
+@dataclass(slots=True)
+class StoppingSite:
+    """One distinct muon stopping site: a durable record with its own id and name.
+
+    A site is either one cluster of a relaxation analysis workspace's grouping
+    (``origin_kind`` :data:`STOPPING_SITE_CLUSTER_ORIGIN`, with ``workspace_id``,
+    ``cluster_index`` and ``grouping``) or one relaxed site that no grouped
+    workspace includes (:data:`STOPPING_SITE_SINGLE_RELAXATION_ORIGIN`). It
+    stands on a representative relaxation (``representative_job_id`` and the
+    :class:`MuonSite` ``representative_site_id``), and ``source_key`` is that
+    relaxation's source key, the key downstream rows store. ``pinned`` marks
+    the sites the Muon Sites summary shows; ``stale_reason`` says why a site
+    no longer stands for a live cluster or relaxed site. Records are kept in
+    step with the project by
+    :func:`mufinder.services.stopping_sites.reconcile_stopping_sites` and
+    persisted under ``entities/stopping_sites/<id>.json``.
+    """
+
+    id: UUID = field(default_factory=uuid4)
+    name: str = ""
+    name_is_custom: bool = False
+    charge_state: str = POSITIVE_MUON_CHARGE_STATE
+    host_structure_id: UUID | None = None
+    fractional_position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    wyckoff_label: str = ""
+    multiplicity: int | None = None
+    relative_energy_ev: float | None = None
+    rank: int = 0
+    origin_kind: str = STOPPING_SITE_CLUSTER_ORIGIN
+    workspace_id: UUID | None = None
+    cluster_index: int | None = None
+    grouping: dict[str, Any] = field(default_factory=dict)
+    representative_site_id: UUID | None = None
+    representative_job_id: UUID | None = None
+    source_key: str = ""
+    member_job_ids: list[UUID] = field(default_factory=list)
+    position_spread_ang: float | None = None
+    pinned: bool = False
+    stale_reason: str = ""
+    notes: str = ""
+    created_at: datetime = field(default_factory=utc_now)
+
+
 @dataclass(slots=True)
 class ProvenanceRecord:
     """Structured provenance event for reproducibility."""
@@ -349,7 +398,7 @@ def normalize_default_method(value: object) -> str | None:
 
 #: Saved-project schema version this code writes. Older projects are upgraded
 #: on load by ``mufinder.persistence.migrations``.
-PROJECT_SCHEMA_VERSION = 9
+PROJECT_SCHEMA_VERSION = 10
 
 
 @dataclass(slots=True)

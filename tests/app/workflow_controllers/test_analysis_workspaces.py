@@ -35,6 +35,10 @@ class _FakeView:
         self.added: list[tuple[str, list[UUID]]] = []
         self.focused: list[tuple[str, int | None]] = []
         self.resolves = True
+        self.apply_confirmation = None
+
+    def set_apply_grouping_confirmation_provider(self, provider) -> None:
+        self.apply_confirmation = provider
 
     def add_job_ids_to_workspace(self, workspace_id: str, job_ids: list[UUID]) -> None:
         self.added.append((workspace_id, list(job_ids)))
@@ -139,6 +143,16 @@ def _name(monkeypatch: pytest.MonkeyPatch, name: str, accepted: bool = True) -> 
 def _workspace(host, *, charge_state: str = POSITIVE_MUON_CHARGE_STATE, name: str = "Analysis"):
     return clustered_workspace(
         host, [ClusterSpec(1, uuid4(), wyckoff_label="8c")], charge_state=charge_state, name=name
+    )
+
+
+def _pin_sites_workspace(harness: _Harness) -> None:
+    workspace = _workspace(harness.host, name="Sites")
+    store_workspaces(harness.document, workspace)
+    store_muon_sites_summary_snapshot(
+        harness.document,
+        POSITIVE_MUON_CHARGE_STATE,
+        {"workspace_id": workspace["id"], "workspace_name": "Sites"},
     )
 
 
@@ -295,6 +309,44 @@ def test_storing_other_edits_also_refreshes_the_navigator(harness: _Harness) -> 
 
     assert analysis_workspaces(harness.document)[0]["clustering"] == {}
     assert harness.calls == ["navigator"]
+
+
+def test_regrouping_a_pinned_analysis_refreshes_the_summary_and_its_consumers(
+    harness: _Harness,
+) -> None:
+    workspace = _workspace(harness.host, name="Sites")
+    store_workspaces(harness.document, workspace)
+    store_muon_sites_summary_snapshot(
+        harness.document, POSITIVE_MUON_CHARGE_STATE, {"workspace_id": workspace["id"]}
+    )
+    regrouped = _workspace(harness.host)
+    regrouped["clustering"]["result"]["clusters"][0]["representative_fractional_position"] = [
+        0.5,
+        0.0,
+        0.0,
+    ]
+
+    harness.controller().store_workspaces([{**workspace, "clustering": regrouped["clustering"]}])
+
+    assert harness.calls == ["navigator", "summary", "consumers"]
+
+
+def test_the_page_asks_before_applying_a_grouping_to_a_pinned_analysis(
+    harness: _Harness,
+) -> None:
+    pinned = _workspace(harness.host, name="Sites")
+    unpinned = _workspace(harness.host, charge_state=MUONIUM_CHARGE_STATE)
+    store_workspaces(harness.document, pinned, unpinned)
+    store_muon_sites_summary_snapshot(
+        harness.document, POSITIVE_MUON_CHARGE_STATE, {"workspace_id": pinned["id"]}
+    )
+    harness.controller()
+
+    question = harness.view.apply_confirmation(str(pinned["id"]))
+
+    assert question is not None
+    assert question.text == "Apply this grouping to 'Sites'?"
+    assert harness.view.apply_confirmation(str(unpinned["id"])) is None
 
 
 def test_storing_is_skipped_while_the_window_closes(harness: _Harness) -> None:
@@ -538,11 +590,7 @@ def test_a_pin_from_another_host_says_to_switch_host(harness: _Harness) -> None:
 def test_unpinning_removes_the_pin_and_saves(
     harness: _Harness, confirmed_destructive_actions
 ) -> None:
-    store_muon_sites_summary_snapshot(
-        harness.document,
-        POSITIVE_MUON_CHARGE_STATE,
-        {"workspace_id": "ws", "workspace_name": "Sites", "sites": []},
-    )
+    _pin_sites_workspace(harness)
 
     harness.controller().unpin(POSITIVE_MUON_CHARGE_STATE)
     harness.controller().unpin(POSITIVE_MUON_CHARGE_STATE)
@@ -560,11 +608,7 @@ def test_unpinning_removes_the_pin_and_saves(
 
 
 def test_declining_unpin_keeps_the_pin(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
-    store_muon_sites_summary_snapshot(
-        harness.document,
-        POSITIVE_MUON_CHARGE_STATE,
-        {"workspace_id": "ws", "workspace_name": "Sites", "sites": []},
-    )
+    _pin_sites_workspace(harness)
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
 
     harness.controller().unpin(POSITIVE_MUON_CHARGE_STATE)

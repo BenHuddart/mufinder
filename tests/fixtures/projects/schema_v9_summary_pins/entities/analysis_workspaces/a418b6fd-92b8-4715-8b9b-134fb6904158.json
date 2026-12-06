@@ -1,0 +1,54 @@
+{
+  "charge_state": "positive_muon",
+  "clustering": {
+    "result": {
+      "clusters": [
+        {
+          "cluster_index": 2,
+          "minimum_relative_energy_ev": 0.5,
+          "representative_fractional_position": [
+            0.5,
+            0.0,
+            0.0
+          ],
+          "representative_job_id": "9c3310ed-7b24-41d4-ad68-e5cdc71ab4b7",
+          "size": 1
+        },
+        {
+          "cluster_index": 1,
+          "minimum_relative_energy_ev": 0.0,
+          "representative_fractional_position": [
+            0.25,
+            0.25,
+            0.25
+          ],
+          "representative_job_id": "76e6c24c-a80a-4c4a-97c1-1ad4bb411a81",
+          "size": 1
+        }
+      ],
+      "wyckoff_assignments": [
+        {
+          "cluster_index": 2,
+          "match": {
+            "label": "4b"
+          }
+        },
+        {
+          "cluster_index": 1,
+          "match": {
+            "label": "8c"
+          }
+        }
+      ]
+    }
+  },
+  "created_at": "2026-12-06T15:29:50.248086+00:00",
+  "host_structure_id": "bbf58efb-e9c9-4a6f-a04a-e622825763e8",
+  "id": "a418b6fd-92b8-4715-8b9b-134fb6904158",
+  "job_ids": [
+    "76e6c24c-a80a-4c4a-97c1-1ad4bb411a81",
+    "9c3310ed-7b24-41d4-ad68-e5cdc71ab4b7"
+  ],
+  "name": "Positive muon analysis",
+  "position": 0
+}

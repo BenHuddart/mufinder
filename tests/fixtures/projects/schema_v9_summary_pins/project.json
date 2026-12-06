@@ -1,0 +1,82 @@
+{
+  "app_version": "0.9.0",
+  "created_at": "2026-12-06T15:29:50.247556+00:00",
+  "host_structure_id": "bbf58efb-e9c9-4a6f-a04a-e622825763e8",
+  "id": "38e65d62-6ce4-40c5-9b4d-b226f41c311e",
+  "magnetic_structure": null,
+  "modified_at": "2026-12-06T15:29:50.254860+00:00",
+  "muon_sites_summary": {
+    "muonium": {
+      "charge_state": "muonium",
+      "host_structure_id": "bbf58efb-e9c9-4a6f-a04a-e622825763e8",
+      "sites": [
+        {
+          "cluster_index": 1,
+          "fractional_position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "relative_energy_ev": 0.0,
+          "wyckoff_label": "1a"
+        }
+      ],
+      "workspace_id": "2a3ca22c-db11-431e-a77f-2ad2d3fc3c77",
+      "workspace_name": "Muonium analysis"
+    },
+    "positive_muon": {
+      "charge_state": "positive_muon",
+      "host_structure_id": "bbf58efb-e9c9-4a6f-a04a-e622825763e8",
+      "sites": [
+        {
+          "cluster_index": 1,
+          "fractional_position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "relative_energy_ev": 0.0,
+          "wyckoff_label": "1a"
+        }
+      ],
+      "workspace_id": "a418b6fd-92b8-4715-8b9b-134fb6904158",
+      "workspace_name": "Positive muon analysis"
+    }
+  },
+  "name": "Schema 9 summary pins",
+  "notes": "",
+  "recommended_cutoff_cell_id": null,
+  "recommended_cutoff_energy": null,
+  "recommended_cutoff_energy_threshold": null,
+  "recommended_cutoff_force_threshold": null,
+  "recommended_cutoff_method": null,
+  "recommended_cutoff_stress_threshold": null,
+  "recommended_cutoff_xc_functional": null,
+  "recommended_kpoint_cell_id": null,
+  "recommended_kpoint_energy_threshold": null,
+  "recommended_kpoint_force_threshold": null,
+  "recommended_kpoint_grid": null,
+  "recommended_kpoint_lattice": null,
+  "recommended_kpoint_method": null,
+  "recommended_kpoint_stress_threshold": null,
+  "recommended_kpoint_xc_functional": null,
+  "recommended_xc_functional": null,
+  "schema_version": 9,
+  "supercell_matrix": [
+    [
+      1,
+      0,
+      0
+    ],
+    [
+      0,
+      1,
+      0
+    ],
+    [
+      0,
+      0,
+      1
+    ]
+  ]
+}

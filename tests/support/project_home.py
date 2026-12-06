@@ -2,13 +2,14 @@
 
 ``muon_project`` builds a perovskite host with two candidate sites and a
 muon-relaxation definition: ``mu1`` relaxed and converged, ``mu2`` running.
-``pin_muon_sites`` pins snapshot sites to the Muon Sites summary.
+``pin_muon_sites`` pins an analysis grouping the given sites to the Muon Sites summary.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 from mufinder.domain.charge_states import (
     POSITIVE_MUON_CHARGE_STATE,
@@ -162,16 +163,47 @@ def muon_project(tmp_path: Path) -> MuonProject:
 def pin_muon_sites(
     document: ProjectDocument, host_id: object, charge_state: str, sites: list[dict]
 ) -> None:
-    """Pin ``sites`` (snapshot site records) to the Muon Sites summary for ``charge_state``."""
+    """Pin an analysis grouping ``sites`` to the Muon Sites summary for ``charge_state``.
 
+    Each site gives ``cluster_index`` and ``fractional_position``, and may give
+    ``relative_energy_ev``, ``wyckoff_label`` and ``representative_job_id``.
+    The analysis joins the project's workspaces and its stopping sites are
+    pinned.
+    """
+
+    from mufinder.services.analysis_workspaces import analysis_workspaces, set_analysis_workspaces
     from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
 
+    workspace_id = str(uuid4())
+    workspace = {
+        "id": workspace_id,
+        "name": f"{charge_state} analysis",
+        "charge_state": charge_state,
+        "host_structure_id": str(host_id),
+        "job_ids": [],
+        "clustering": {
+            "result": {
+                "clusters": [
+                    {
+                        "cluster_index": site["cluster_index"],
+                        "size": 1,
+                        "representative_job_id": site.get("representative_job_id"),
+                        "representative_fractional_position": list(site["fractional_position"]),
+                        "minimum_relative_energy_ev": site.get("relative_energy_ev"),
+                    }
+                    for site in sites
+                ],
+                "wyckoff_assignments": [
+                    {"cluster_index": site["cluster_index"], "match": {"label": label}}
+                    for site in sites
+                    if (label := site.get("wyckoff_label"))
+                ],
+            }
+        },
+    }
+    set_analysis_workspaces(document, [*analysis_workspaces(document), workspace])
     store_muon_sites_summary_snapshot(
         document,
         charge_state,
-        {
-            "workspace_id": f"ws-{charge_state}",
-            "host_structure_id": str(host_id),
-            "sites": sites,
-        },
+        {"workspace_id": workspace_id, "host_structure_id": str(host_id)},
     )

@@ -47,6 +47,7 @@ from mufinder.app.theme import (
     style_section_subtitle,
     style_section_title,
 )
+from mufinder.app import workflow_table_utils
 from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import create_workflow_table, table_natural_width
 from mufinder.domain.models import Structure
@@ -73,7 +74,7 @@ from mufinder.services.analysis_grouping import (
     SiteGrouping,
     grouped_clustering_state,
 )
-from mufinder.services.analysis_workspaces import workspace_name
+from mufinder.services.analysis_workspaces import GroupingConfirmation, workspace_name
 
 #: How long the clustering dialog waits after a control edit before regrouping,
 #: so a run of edits (k-means spin-box steps) regroups once.
@@ -389,10 +390,13 @@ class RelaxationClusteringDialog(StructureViewerDialog):
         workspace: Mapping[str, object],
         host_structure: Structure,
         sites: Sequence[RelaxedMuonSite],
+        apply_confirmation: GroupingConfirmation | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Clustering - {workspace_name(workspace)}")
+        # Asked before a grouping is applied (an analysis pinned to the summary).
+        self._apply_confirmation = apply_confirmation
         self.resize(clamped_size(self, 1240, 820))
         self.setMinimumSize(900, 620)
         self._workspace = dict(workspace)
@@ -1176,6 +1180,21 @@ class RelaxationClusteringDialog(StructureViewerDialog):
             QMessageBox.warning(
                 self, "No clustering", "Run clustering before applying it to the workspace."
             )
+            return
+        confirmation = self._apply_confirmation
+        if confirmation is not None and (
+            workflow_table_utils.confirm_choice(
+                self,
+                confirmation.title,
+                confirmation.text,
+                (("apply", confirmation.accept_label), ("cancel", "Cancel")),
+                default="cancel",
+                escape="cancel",
+                detail=confirmation.detail,
+            )
+            != "apply"
+        ):
+            # Cancel leaves the dialog open on the grouping it shows.
             return
         settings = {
             "method": self._method(),

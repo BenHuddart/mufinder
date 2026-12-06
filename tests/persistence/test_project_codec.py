@@ -14,10 +14,13 @@ from mufinder.domain.models import (
     GenerationRun,
     GenerationRunMove,
     MANUAL_DEFAULT_METHOD,
+    STOPPING_SITE_CLUSTER_ORIGIN,
+    STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
     Job,
     MuonSite,
     ProvenanceRecord,
     RelaxationAnalysisWorkspace,
+    StoppingSite,
     Structure,
 )
 from mufinder.persistence import project_codec
@@ -190,6 +193,56 @@ def test_site_round_trips_through_to_jsonable() -> None:
     )
 
     assert project_codec.site_from_dict(to_jsonable(site)) == site
+
+
+def test_stopping_site_round_trips_through_to_jsonable() -> None:
+    record = StoppingSite(
+        name="Interstitial A",
+        name_is_custom=True,
+        charge_state="muonium",
+        host_structure_id=uuid4(),
+        fractional_position=[0.25, 0.5, 0.75],
+        wyckoff_label="8c",
+        multiplicity=8,
+        relative_energy_ev=0.12,
+        rank=2,
+        origin_kind=STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+        workspace_id=uuid4(),
+        cluster_index=3,
+        grouping={"method": "connected"},
+        representative_site_id=uuid4(),
+        representative_job_id=uuid4(),
+        source_key="site:mu0",
+        member_job_ids=[uuid4(), uuid4()],
+        position_spread_ang=0.05,
+        pinned=True,
+        stale_reason="Its analysis was deleted.",
+        notes="Near the O plane",
+    )
+
+    assert project_codec.stopping_site_from_dict(to_jsonable(record)) == record
+
+
+def test_a_malformed_stopping_site_loads_with_safe_defaults() -> None:
+    record = project_codec.stopping_site_from_dict(
+        {
+            "id": str(uuid4()),
+            "charge_state": " ",
+            "fractional_position": "bad",
+            "rank": "x",
+            "member_job_ids": ["not-a-uuid", None],
+            "pinned": "yes",
+            "notes": 5,
+        }
+    )
+
+    assert record.charge_state == "positive_muon"
+    assert record.fractional_position == [0.0, 0.0, 0.0]
+    assert record.rank == 0
+    assert record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+    assert record.member_job_ids == []
+    assert record.pinned is False
+    assert record.notes == ""
 
 
 def test_project_from_dict_drops_malformed_recommended_defaults() -> None:

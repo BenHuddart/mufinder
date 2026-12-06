@@ -33,6 +33,11 @@ from mufinder.services.muon_sites_summary import (
     store_muon_sites_summary_snapshot,
     validated_muon_sites_summary_snapshot,
 )
+from mufinder.services.analysis_workspaces import (
+    analysis_workspaces,
+    find_analysis_workspace,
+    set_analysis_workspaces,
+)
 from mufinder.services.project_service import ProjectService
 from mufinder.services.source_candidates import eligible_quantum_source_candidates
 from tests.support.muon_sites import (
@@ -42,6 +47,7 @@ from tests.support.muon_sites import (
     clustered_workspace,
     relaxation_job_id,
     store_workspaces,
+    two_site_project,
 )
 from tests.support.structures import host_structure
 from tests.support.symmetry_hosts import cof2_host
@@ -58,38 +64,32 @@ def project(tmp_path: Path):
 
 
 def _pin(doc, workspace) -> dict:
+    if find_analysis_workspace(doc, workspace["id"]) is None:
+        set_analysis_workspaces(doc, [*analysis_workspaces(doc), workspace])
     snapshot = build_muon_sites_summary_snapshot(workspace)
     assert snapshot is not None
     store_muon_sites_summary_snapshot(doc, str(snapshot["charge_state"]), snapshot)
     return snapshot
 
 
-def _two_site_project(doc, host):
-    """Three relaxed copies: ``low_a`` and ``low_b`` relax to one site, ``high`` to another."""
-
-    low_a = add_relaxed_muon_site(doc, label="low_a", total_energy=-100.0)
-    low_b = add_relaxed_muon_site(doc, label="low_b", total_energy=-99.999)
-    high = add_relaxed_muon_site(doc, label="high", total_energy=-99.5)
-    workspace = clustered_workspace(
-        host,
-        [
-            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
-            ClusterSpec(1, relaxation_job_id(doc, low_a), (0.25, 0.25, 0.25), 0.0, "8c"),
-        ],
-    )
-    store_workspaces(doc, workspace)
-    return low_a, low_b, high, workspace
-
-
 # --- snapshots ----------------------------------------------------------------
 
 
-def test_snapshot_records_each_clusters_representative_job(project) -> None:
+def test_a_pin_names_its_analysis_and_reads_its_sites_from_the_records(project) -> None:
     _service, doc, host = project
-    low_a, _low_b, high, workspace = _two_site_project(doc, host)
+    low_a, _low_b, high, workspace = two_site_project(doc, host)
 
-    snapshot = build_muon_sites_summary_snapshot(workspace)
+    stored = _pin(doc, workspace)
+    snapshot = validated_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE)
 
+    assert "sites" not in stored
+    assert set(doc.project.muon_sites_summary[POSITIVE_MUON_CHARGE_STATE]) == {
+        "charge_state",
+        "workspace_id",
+        "workspace_name",
+        "host_structure_id",
+        "grouping",
+    }
     assert snapshot is not None
     assert [site["cluster_index"] for site in snapshot["sites"]] == [1, 2]
     assert [site["representative_job_id"] for site in snapshot["sites"]] == [
@@ -110,7 +110,7 @@ def test_snapshot_needs_a_host_and_clusters(project) -> None:
 
 def test_validated_snapshot_hides_a_pin_for_another_host(project) -> None:
     _service, doc, host = project
-    _low_a, _low_b, _high, workspace = _two_site_project(doc, host)
+    _low_a, _low_b, _high, workspace = two_site_project(doc, host)
     _pin(doc, workspace)
     assert validated_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE) is not None
 
@@ -122,7 +122,7 @@ def test_validated_snapshot_hides_a_pin_for_another_host(project) -> None:
 
 def test_unpinning_removes_the_snapshot(project) -> None:
     _service, doc, host = project
-    _low_a, _low_b, _high, workspace = _two_site_project(doc, host)
+    _low_a, _low_b, _high, workspace = two_site_project(doc, host)
     _pin(doc, workspace)
 
     store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, None)
@@ -135,7 +135,7 @@ def test_unpinning_removes_the_snapshot(project) -> None:
 
 def test_pinned_sites_resolve_to_their_representative_relaxed_sites(project) -> None:
     _service, doc, host = project
-    low_a, _low_b, high, workspace = _two_site_project(doc, host)
+    low_a, _low_b, high, workspace = two_site_project(doc, host)
     _pin(doc, workspace)
 
     selection = pinned_source_selection(doc)
@@ -151,7 +151,7 @@ def test_pinned_sites_resolve_to_their_representative_relaxed_sites(project) -> 
 
 def test_a_pinned_site_whose_relaxation_was_reset_is_unresolved(project) -> None:
     _service, doc, host = project
-    low_a, _low_b, high, workspace = _two_site_project(doc, host)
+    low_a, _low_b, high, workspace = two_site_project(doc, host)
     _pin(doc, workspace)
     doc.jobs[relaxation_job_id(doc, high)].status = JobStatus.DEFINED
 
@@ -165,7 +165,7 @@ def test_a_pinned_site_whose_relaxation_was_reset_is_unresolved(project) -> None
 
 def test_two_unresolved_pinned_sites_read_in_the_plural(project) -> None:
     _service, doc, host = project
-    low_a, _low_b, high, workspace = _two_site_project(doc, host)
+    low_a, _low_b, high, workspace = two_site_project(doc, host)
     _pin(doc, workspace)
     doc.jobs[relaxation_job_id(doc, high)].status = JobStatus.DEFINED
     doc.jobs[relaxation_job_id(doc, low_a)].status = JobStatus.DEFINED
@@ -178,30 +178,35 @@ def test_two_unresolved_pinned_sites_read_in_the_plural(project) -> None:
     )
 
 
-def test_a_legacy_snapshot_takes_job_ids_from_the_pinned_workspace(project) -> None:
+def test_the_pinned_sites_follow_the_analysis_s_current_grouping(project) -> None:
     _service, doc, host = project
-    low_a, _low_b, high, workspace = _two_site_project(doc, host)
-    snapshot = _pin(doc, workspace)
-    for site in snapshot["sites"]:
-        del site["representative_job_id"]
-    store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, snapshot)
+    low_a, low_b, _high, workspace = two_site_project(doc, host)
+    _pin(doc, workspace)
 
-    assert pinned_source_selection(doc).keys() == [str(low_a.id), str(high.id)]
+    # Regrouped as one site whose representative is ``low_b``.
+    regrouped = clustered_workspace(
+        host, [ClusterSpec(1, relaxation_job_id(doc, low_b), (0.25, 0.25, 0.25), 0.0, "8c")]
+    )
+    workspace["clustering"] = regrouped["clustering"]
+    store_workspaces(doc, workspace)
+
+    assert [site.representative_job_id for site in pinned_muon_sites(doc, "positive_muon")] == [
+        relaxation_job_id(doc, low_b)
+    ]
+    assert pinned_source_selection(doc).keys() == [str(low_b.id)]
+    assert str(low_a.id) not in pinned_source_selection(doc).keys()
 
 
-def test_a_legacy_snapshot_whose_workspace_is_gone_is_unresolved(project) -> None:
+def test_a_pin_whose_analysis_is_gone_shows_no_sites(project) -> None:
     _service, doc, host = project
-    _low_a, _low_b, _high, workspace = _two_site_project(doc, host)
-    snapshot = _pin(doc, workspace)
-    for site in snapshot["sites"]:
-        del site["representative_job_id"]
-    store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, snapshot)
+    _low_a, _low_b, _high, workspace = two_site_project(doc, host)
+    _pin(doc, workspace)
+
     store_workspaces(doc)
 
-    selection = pinned_source_selection(doc)
-
-    assert selection.sources == ()
-    assert len(selection.unresolved) == 2
+    assert doc.project.muon_sites_summary == {}
+    assert pinned_source_selection(doc).sources == ()
+    assert validated_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE) is None
 
 
 def test_a_pin_only_resolves_sites_of_its_own_charge_state(project) -> None:
@@ -221,7 +226,7 @@ def test_a_pin_only_resolves_sites_of_its_own_charge_state(project) -> None:
 
 def test_downstream_scope_lists_pinned_sites_then_tracked_ones(project) -> None:
     _service, doc, host = project
-    low_a, low_b, high, workspace = _two_site_project(doc, host)
+    low_a, low_b, high, workspace = two_site_project(doc, host)
     _pin(doc, workspace)
     candidates = eligible_quantum_source_candidates(doc)
 
@@ -241,7 +246,7 @@ def test_downstream_scope_lists_pinned_sites_then_tracked_ones(project) -> None:
 
 def test_a_relaxed_site_is_named_by_its_muon_sites_name_else_its_own_label(project) -> None:
     _service, doc, host = project
-    low_a, low_b, high, workspace = _two_site_project(doc, host)
+    low_a, low_b, high, workspace = two_site_project(doc, host)
     _pin(doc, workspace)
     candidates = eligible_quantum_source_candidates(doc)
     by_key = {candidate.key: candidate for candidate in candidates}
@@ -267,7 +272,7 @@ def test_a_relaxed_site_is_named_by_its_muon_sites_name_else_its_own_label(proje
 
 def test_show_every_relaxed_site_lists_every_eligible_site(project) -> None:
     _service, doc, host = project
-    _two_site_project(doc, host)
+    two_site_project(doc, host)
     candidates = eligible_quantum_source_candidates(doc)
     set_show_every_relaxed_site(doc, QUANTUM_CORRECTIONS_SCOPE, True)
 
@@ -282,7 +287,7 @@ def test_show_every_relaxed_site_lists_every_eligible_site(project) -> None:
 
 def test_no_pin_lists_nothing_and_says_so(project) -> None:
     _service, doc, host = project
-    _two_site_project(doc, host)
+    two_site_project(doc, host)
     candidates = eligible_quantum_source_candidates(doc)
 
     scope = downstream_site_scope(doc, QUANTUM_CORRECTIONS_SCOPE, candidates)
@@ -293,7 +298,7 @@ def test_no_pin_lists_nothing_and_says_so(project) -> None:
 
 def test_a_charge_state_without_a_pin_is_named_in_the_notice(project) -> None:
     _service, doc, host = project
-    _low_a, _low_b, _high, workspace = _two_site_project(doc, host)
+    _low_a, _low_b, _high, workspace = two_site_project(doc, host)
     add_relaxed_muon_site(doc, label="mu0", charge_calc_type=MUONIUM_RELAXATION_CALC_TYPE)
     _pin(doc, workspace)
 
@@ -304,7 +309,7 @@ def test_a_charge_state_without_a_pin_is_named_in_the_notice(project) -> None:
 
 def test_pinned_sites_are_keyed_by_workspace_and_representative_job(project) -> None:
     _service, doc, host = project
-    low_a, _low_b, high, workspace = _two_site_project(doc, host)
+    low_a, _low_b, high, workspace = two_site_project(doc, host)
     muonium = add_relaxed_muon_site(doc, label="mu0", charge_calc_type=MUONIUM_RELAXATION_CALC_TYPE)
     mu_workspace = clustered_workspace(
         host, [ClusterSpec(1, relaxation_job_id(doc, muonium))], charge_state=MUONIUM_CHARGE_STATE
@@ -339,7 +344,7 @@ def test_show_every_relaxed_site_survives_save_and_reload(project) -> None:
 
 
 def _grouped_workspace(doc, host) -> dict:
-    _low_a, _low_b, _high, workspace = _two_site_project(doc, host)
+    _low_a, _low_b, _high, workspace = two_site_project(doc, host)
     workspace["clustering"].update(
         {
             "method": "connected",

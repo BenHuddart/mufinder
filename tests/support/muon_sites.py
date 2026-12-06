@@ -155,6 +155,17 @@ def clustered_workspace(
     }
 
 
+def with_one_cluster(workspace: dict[str, object]) -> dict[str, object]:
+    """Return ``workspace`` grouped into one cluster, so a summary pin on it is kept.
+
+    The cluster's representative is a job the project does not hold, so its
+    stopping site is stale; enough for tests of how pins are stored and moved.
+    """
+
+    cluster = clustered_workspace(Structure(), [ClusterSpec(1, uuid4())])
+    return {**workspace, "clustering": cluster["clustering"]}
+
+
 def store_workspaces(doc: ProjectDocument, *workspaces: dict[str, object]) -> None:
     """Store ``workspaces`` as the project's relaxation-analysis workspaces."""
 
@@ -168,3 +179,26 @@ def pin_workspace(doc: ProjectDocument, workspace: dict[str, object]) -> None:
     snapshot = build_muon_sites_summary_snapshot(workspace)
     assert snapshot is not None
     store_muon_sites_summary_snapshot(doc, str(snapshot["charge_state"]), snapshot)
+
+
+def two_site_project(
+    doc: ProjectDocument, host: Structure
+) -> tuple[MuonSite, MuonSite, MuonSite, dict[str, object]]:
+    """Three relaxed copies: ``low_a`` and ``low_b`` relax to one site, ``high`` to another.
+
+    Returns the three sites and a stored workspace grouping ``low_a`` (8c, cluster 1)
+    and ``high`` (4b, cluster 2); ``low_b`` is in no workspace.
+    """
+
+    low_a = add_relaxed_muon_site(doc, label="low_a", total_energy=-100.0)
+    low_b = add_relaxed_muon_site(doc, label="low_b", total_energy=-99.999)
+    high = add_relaxed_muon_site(doc, label="high", total_energy=-99.5)
+    workspace = clustered_workspace(
+        host,
+        [
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+            ClusterSpec(1, relaxation_job_id(doc, low_a), (0.25, 0.25, 0.25), 0.0, "8c"),
+        ],
+    )
+    store_workspaces(doc, workspace)
+    return low_a, low_b, high, workspace

@@ -122,6 +122,12 @@ methods, selected with ``Method``; it opens on ``Connected Components`` within
 the result, with the method and its settings, on the workspace. Closing the
 dialog without applying leaves the workspace as it was.
 
+When the workspace's sites are pinned to the ``Muon Sites`` summary, ``Apply
+clustering`` asks first, every time: ``Apply this grouping to '<workspace>'?``,
+noting that the summary and the workflows that list pinned sites will change to
+the new grouping. ``Apply grouping`` applies it; ``Cancel``, the default and the
+``Escape`` choice, returns to the dialog with its settings as they were.
+
 Relaxations added to a grouped workspace do not regroup it. The earlier sites
 keep their clusters, the new ones are listed without one, and a note above the
 table says the grouping is out of date, for example ``The grouping is out of
@@ -302,24 +308,27 @@ symmetry-inequivalent candidate stopping sites for each charge state. It has
 one card for ``Positive muon`` and one for ``Muonium``, shown side by side.
 
 To populate a card, open a clustered analysis workspace and click ``Pin to
-summary``. MuFinder copies the workspace's distinct clustered sites into the
-card for the matching charge state, ranked by relative energy (lowest first),
+summary``. The card for the matching charge state then lists the workspace's
+distinct clustered sites, ranked by relative energy (lowest first),
 and shows each site's relative energy, representative fractional position, and
 Wyckoff label. A 3D preview renders the host structure with the pinned muon
 sites. Pinning requires that clustering has been run, that the workspace was
 built on the active host structure, and that its charge state is supported; the
 button reports if there is nothing to summarise yet or the host does not match.
-When that charge state already has a pinned snapshot (from another workspace,
-from an earlier grouping of the same workspace, or from another host
-structure), MuFinder asks to confirm replacing it (``Replace pinned sites``,
+When that charge state already has pinned sites (from this or another
+workspace, or from another host structure), MuFinder asks to confirm replacing it (``Replace pinned sites``,
 with ``Cancel`` as the default).
 
 Click ``Unpin`` — or press ``Delete`` (``Backspace`` on macOS) while focus is
 inside a pinned card — to clear a card after confirmation (``Unpin``, with
 ``Cancel`` as the default). Unpinning clears only the summary card; the
-analysis workspace and its relaxations stay in the project. A pinned card is a
-snapshot, independent of the live workspaces, and each pinned site remembers
-the relaxation that represents its cluster.
+analysis workspace and its relaxations stay in the project. A pinned card
+follows its workspace's current grouping: applying a new grouping changes the
+card, and clearing the grouping (by removing relaxations from the workspace) or
+deleting the workspace removes the pin. Each pinned site remembers the
+relaxation that represents its cluster; when that relaxation is started again
+or removed, the site stays on the card, and the workflows that list pinned sites
+report it as no longer resolving until the relaxation completes again.
 
 Once at least one card is pinned, the page header shows a concise summary
 subtitle rather than the pin-guidance hint. Each card also states how its sites

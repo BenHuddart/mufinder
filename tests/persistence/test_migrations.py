@@ -37,7 +37,7 @@ def _definition(
 
 
 def test_new_projects_are_written_at_the_current_schema_version() -> None:
-    assert PROJECT_SCHEMA_VERSION == 9
+    assert PROJECT_SCHEMA_VERSION == 10
     assert Project().schema_version == PROJECT_SCHEMA_VERSION
 
 
@@ -823,13 +823,10 @@ def test_schema_8_analysis_workspaces_and_summary_move_to_durable_storage() -> N
     ]
     assert moved[0]["job_ids"] == [job_id]
     assert moved[0]["clustering"] == {"method": "connected", "result": {"clusters": []}}
+    # Step 9 keeps only each pin's header: the sites become stopping-site records on load.
     assert manifest["muon_sites_summary"] == {
-        "positive_muon": {"workspace_id": ws_id, "host_structure_id": host_id, "sites": []},
-        "muonium": {
-            "workspace_id": expected_remapped,
-            "host_structure_id": host_id,
-            "sites": [],
-        },
+        "positive_muon": {"workspace_id": ws_id, "host_structure_id": host_id},
+        "muonium": {"workspace_id": expected_remapped, "host_structure_id": host_id},
     }
     assert changed == {
         UI_STATE_KEY,
@@ -1129,3 +1126,35 @@ def test_resetting_view_state_on_aliased_legacy_id_consumes_stale_alias_key() ->
     canonical_id = str(workspace_uuid_from_raw("ws-mu"))
     assert changed == {UI_STATE_KEY, ("analysis_workspaces", canonical_id)}
     assert RELAXATION_ANALYSIS_VIEW_STATES_KEY not in ui_state
+
+
+def test_schema_9_summary_pins_keep_their_header_and_drop_the_frozen_sites() -> None:
+    header = {
+        "charge_state": "positive_muon",
+        "workspace_id": "11111111-1111-4111-8111-111111111111",
+        "workspace_name": "Positive muon",
+        "host_structure_id": "22222222-2222-4222-8222-222222222222",
+        "grouping": {"method": "connected"},
+    }
+    manifest: dict[str, object] = {
+        "schema_version": 9,
+        "muon_sites_summary": {
+            "positive_muon": {**header, "sites": [{"cluster_index": 1}]},
+            "muonium": "junk",
+        },
+    }
+    entities: dict[str, list[dict[str, object]]] = {}
+
+    changed = migrate_project_payloads(manifest, entities, {})
+
+    assert changed == set()
+    assert manifest["schema_version"] == PROJECT_SCHEMA_VERSION
+    assert manifest["muon_sites_summary"] == {"positive_muon": header, "muonium": "junk"}
+    assert entities == {}
+
+
+def test_schema_9_project_without_a_summary_changes_nothing() -> None:
+    manifest: dict[str, object] = {"schema_version": 9}
+
+    assert migrate_project_payloads(manifest, {}, {}) == set()
+    assert manifest == {"schema_version": PROJECT_SCHEMA_VERSION}

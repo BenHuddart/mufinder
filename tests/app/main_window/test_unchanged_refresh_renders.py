@@ -104,7 +104,7 @@ def _open_muon_project(qapp, window: MainWindow, tmp_path: Path) -> None:
         strict=True,
     ):
         row["initial_fractional_position"] = list(site.initial_fractional_position)
-    from mufinder.services.analysis_workspaces import set_analysis_workspaces
+    from mufinder.services.analysis_workspaces import analysis_workspaces, set_analysis_workspaces
 
     pin_muon_sites(document, project.host.id, POSITIVE_MUON_CHARGE_STATE, _PINNED_SITES)
     set_analysis_workspaces(
@@ -115,7 +115,9 @@ def _open_muon_project(qapp, window: MainWindow, tmp_path: Path) -> None:
                 charge_state=POSITIVE_MUON_CHARGE_STATE,
                 host_structure_id=project.host.id,
                 job_ids=[project.relaxed_job.id],
-            )
+            ),
+            # The analysis the summary is pinned to.
+            *analysis_workspaces(document),
         ],
     )
     _open(qapp, window, document)
