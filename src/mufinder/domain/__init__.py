@@ -12,6 +12,7 @@ from mufinder.domain.models import (
     MuonSite,
     Project,
     ProvenanceRecord,
+    RelaxationAnalysisWorkspace,
     Result,
     Structure,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "MuonSite",
     "Project",
     "ProvenanceRecord",
+    "RelaxationAnalysisWorkspace",
     "Result",
     "Structure",
     "WorkflowStage",

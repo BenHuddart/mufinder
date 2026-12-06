@@ -1,27 +1,40 @@
 """The relaxation analysis workspaces of a project, and pinning one to the Muon Sites summary.
 
 A workspace groups completed muon relaxations of one charge state for clustering.
-The project keeps them in ``ui_state["relaxation_analysis_workspaces"]`` as
-schema-versioned dicts (:func:`default_workspace_state`,
-:data:`WORKSPACE_SCHEMA_VERSION`) that the Relaxation Analysis page edits. This
-module creates, reads and writes that list, adds a workspace with its Journal
-record, deletes one with any Muon Sites summary pin taken from it, records an
-applied grouping as a finding, and pins a workspace's distinct sites to the
-summary after checking that it can be shown there. Removing a pin is
+The project stores each workspace's scientific fields as a durable
+:class:`~mufinder.domain.models.RelaxationAnalysisWorkspace` entity in
+``document.analysis_workspaces`` (persisted under
+``entities/analysis_workspaces/<id>.json``) and keeps its display-only view
+state (``show_shifted_positions``, ``viewer_state``, ``displacement_state``) in
+``ui_state["relaxation_analysis_view_states"][str(workspace_id)]``. This module
+assembles and splits those two halves behind the workspace dict shape
+(:func:`default_workspace_state`, :data:`WORKSPACE_SCHEMA_VERSION`) that the
+Relaxation Analysis page edits, adds a workspace with its Journal record,
+deletes one with its view state and any Muon Sites summary pin taken from it,
+records an applied grouping as a finding, and pins a workspace's distinct sites
+to the summary after checking that it can be shown there. Removing a pin is
 :func:`~mufinder.services.muon_sites_summary.unpin_muon_sites`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import copy
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import Enum
 import logging
+from typing import Any
 from uuid import UUID, uuid4
 
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
-from mufinder.domain.models import Structure
-from mufinder.persistence.codec import uuid_or_none
+from mufinder.domain.models import RelaxationAnalysisWorkspace, Structure, as_aware_utc, utc_now
+from mufinder.persistence.codec import parse_datetime, uuid_or_none
+from mufinder.persistence.migrations import (
+    RELAXATION_ANALYSIS_VIEW_STATES_KEY,
+    extract_workspace_view_state,
+    workspace_uuid_from_raw,
+)
 from mufinder.services.analysis_grouping import DEFAULT_GROUPING_SETTINGS
 from mufinder.services.muon_sites_summary import (
     analysis_workspace_created_record,
@@ -31,7 +44,6 @@ from mufinder.services.muon_sites_summary import (
     store_muon_sites_summary_snapshot,
 )
 from mufinder.services.project_document import ProjectDocument, append_provenance
-from mufinder.services.project_summary import RELAXATION_ANALYSIS_WORKSPACES_KEY
 from mufinder.services.study_findings import record_finding
 
 LOGGER = logging.getLogger(__name__)
@@ -68,32 +80,163 @@ def default_workspace_state(
     }
 
 
-def analysis_workspaces(document: ProjectDocument | None) -> list[dict[str, object]]:
-    """Return shallow copies of the stored workspaces, skipping entries that are not mappings.
+def _normalized_charge_state(value: object) -> str:
+    return value.strip() if isinstance(value, str) and value.strip() else POSITIVE_MUON_CHARGE_STATE
 
-    A caller may add, remove or replace a workspace's keys without changing the
-    project until it stores the list with :func:`set_analysis_workspaces`; the
-    nested values (``job_ids``, ``clustering``) are still the stored ones.
+
+def _workspace_dict(
+    workspace: RelaxationAnalysisWorkspace,
+    view_state: Mapping[str, Any] | None,
+) -> dict[str, object]:
+    raw_view = view_state if isinstance(view_state, Mapping) else {}
+    raw_viewer = raw_view.get("viewer_state")
+    raw_displacement = raw_view.get("displacement_state")
+    return {
+        "schema_version": WORKSPACE_SCHEMA_VERSION,
+        "id": str(workspace.id),
+        "name": workspace.name,
+        "charge_state": _normalized_charge_state(workspace.charge_state),
+        "host_structure_id": (
+            "" if workspace.host_structure_id is None else str(workspace.host_structure_id)
+        ),
+        "job_ids": [str(job_id) for job_id in workspace.job_ids],
+        "show_shifted_positions": bool(raw_view.get("show_shifted_positions", False)),
+        "clustering": copy.deepcopy(workspace.clustering),
+        "viewer_state": (
+            copy.deepcopy(dict(raw_viewer)) if isinstance(raw_viewer, Mapping) else {}
+        ),
+        "displacement_state": (
+            copy.deepcopy(dict(raw_displacement)) if isinstance(raw_displacement, Mapping) else {}
+        ),
+    }
+
+
+def has_analysis_workspaces(document: ProjectDocument | None) -> bool:
+    """Return whether ``document`` holds any relaxation-analysis workspaces."""
+
+    return document is not None and bool(document.analysis_workspaces)
+
+
+def analysis_workspace_count(document: ProjectDocument | None) -> int:
+    """Return how many relaxation-analysis workspaces ``document`` holds."""
+
+    return 0 if document is None else len(document.analysis_workspaces)
+
+
+def analysis_workspace_labels(document: ProjectDocument | None) -> list[tuple[str, str]]:
+    """Return ``(workspace_id, name)`` pairs in tab order without copying clustering data."""
+
+    if document is None:
+        return []
+    ordered = sorted(
+        document.analysis_workspaces.values(),
+        key=lambda workspace: (workspace.position, workspace.created_at, str(workspace.id)),
+    )
+    return [
+        (str(workspace.id), workspace.name.strip() or "Relaxation analysis")
+        for workspace in ordered
+    ]
+
+
+def analysis_workspaces(document: ProjectDocument | None) -> list[dict[str, object]]:
+    """Return copies of the stored workspaces in tab order, assembled with view state.
+
+    A caller may mutate a returned workspace dict without changing the project
+    until it stores the list with :func:`set_analysis_workspaces`.
     """
 
     if document is None:
         return []
-    raw = document.ui_state.get(RELAXATION_ANALYSIS_WORKSPACES_KEY, [])
-    if not isinstance(raw, list):
-        return []
-    return [dict(workspace) for workspace in raw if isinstance(workspace, dict)]
+    ordered = sorted(
+        document.analysis_workspaces.values(),
+        key=lambda workspace: (workspace.position, workspace.created_at, str(workspace.id)),
+    )
+    raw_view_states = document.ui_state.get(RELAXATION_ANALYSIS_VIEW_STATES_KEY)
+    view_states = raw_view_states if isinstance(raw_view_states, Mapping) else {}
+    return [_workspace_dict(workspace, view_states.get(str(workspace.id))) for workspace in ordered]
 
 
 def set_analysis_workspaces(
     document: ProjectDocument | None, workspaces: Sequence[Mapping[str, object]]
 ) -> None:
-    """Store ``workspaces`` as the project's list, copying each one."""
+    """Store ``workspaces`` as durable entities and split display-only view state to ``ui_state``."""
 
     if document is None:
         return
-    document.ui_state[RELAXATION_ANALYSIS_WORKSPACES_KEY] = [
-        dict(workspace) for workspace in workspaces
-    ]
+    existing = document.analysis_workspaces
+    latest_created = max((workspace.created_at for workspace in existing.values()), default=None)
+    new_entities: dict[UUID, RelaxationAnalysisWorkspace] = {}
+    new_view_states: dict[str, dict[str, Any]] = {}
+
+    for workspace in workspaces:
+        if not isinstance(workspace, Mapping):
+            continue
+        if "id" in workspace:
+            ws_uuid = workspace_uuid_from_raw(workspace["id"], allow_blank=False)
+            if ws_uuid is None:
+                continue
+        else:
+            ws_uuid = uuid4()
+
+        if ws_uuid in new_entities:
+            position = new_entities[ws_uuid].position
+            created_at = new_entities[ws_uuid].created_at
+        else:
+            position = len(new_entities)
+            previous = existing.get(ws_uuid)
+            if previous is not None:
+                created_at = previous.created_at
+            else:
+                raw_created = workspace.get("created_at")
+                parsed_created = None
+                if isinstance(raw_created, str) and raw_created.strip():
+                    try:
+                        parsed_created = parse_datetime(raw_created)
+                    except ValueError:
+                        parsed_created = None
+                if parsed_created is not None:
+                    created_at = as_aware_utc(parsed_created)
+                else:
+                    created_at = utc_now()
+                    if latest_created is not None and created_at <= latest_created:
+                        created_at = latest_created + timedelta(microseconds=1)
+                if latest_created is None or created_at > latest_created:
+                    latest_created = created_at
+
+        raw_jobs = workspace.get("job_ids")
+        job_ids = (
+            [job_id for job_id in map(uuid_or_none, raw_jobs) if job_id is not None]
+            if isinstance(raw_jobs, Sequence) and not isinstance(raw_jobs, (str, bytes))
+            else []
+        )
+        raw_clustering = workspace.get("clustering")
+        clustering = (
+            copy.deepcopy(dict(raw_clustering)) if isinstance(raw_clustering, Mapping) else {}
+        )
+
+        new_entities[ws_uuid] = RelaxationAnalysisWorkspace(
+            id=ws_uuid,
+            name=workspace_name(workspace),
+            charge_state=_normalized_charge_state(workspace.get("charge_state")),
+            host_structure_id=uuid_or_none(workspace.get("host_structure_id")),
+            job_ids=job_ids,
+            clustering=clustering,
+            position=position,
+            created_at=created_at,
+        )
+
+        ws_id_str = str(ws_uuid)
+        view_state = extract_workspace_view_state(workspace)
+        if view_state is not None:
+            new_view_states[ws_id_str] = view_state
+        else:
+            new_view_states.pop(ws_id_str, None)
+
+    document.analysis_workspaces = new_entities
+    if new_view_states:
+        document.ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY] = new_view_states
+    else:
+        document.ui_state.pop(RELAXATION_ANALYSIS_VIEW_STATES_KEY, None)
 
 
 def find_analysis_workspace(
@@ -114,20 +257,33 @@ def find_analysis_workspace(
 def add_analysis_workspace(document: ProjectDocument, workspace: Mapping[str, object]) -> bool:
     """Append ``workspace`` to the project and record its creation in the Journal.
 
-    The workspace is stored first and its record written after, so the Journal
-    never names a workspace the project does not hold. A record that cannot be
-    written is logged and the workspace kept, as a finding's is: the caller
-    still saves and shows it. Returns whether the record was written.
+    The workspace id is resolved to a canonical UUID before recording provenance
+    (minting one when omitted, remapping non-UUID strings deterministically, and
+    raising ``ValueError`` for an explicitly blank or non-string id). The
+    workspace is stored first and its record written after, so the Journal never
+    names a workspace the project does not hold. A record that cannot be written
+    is logged and the workspace kept, as a finding's is: the caller still saves
+    and shows it. Returns whether the record was written.
     """
 
-    record = analysis_workspace_created_record(workspace)
+    resolved = dict(workspace)
+    if "id" in resolved:
+        ws_uuid = workspace_uuid_from_raw(resolved["id"], allow_blank=False)
+        if ws_uuid is None:
+            raise ValueError("Analysis workspace id must be a non-empty string or UUID.")
+    else:
+        ws_uuid = uuid4()
+    resolved["id"] = str(ws_uuid)
+    resolved["charge_state"] = _normalized_charge_state(resolved.get("charge_state"))
+
+    record = analysis_workspace_created_record(resolved)
     workspaces = analysis_workspaces(document)
-    workspaces.append(dict(workspace))
+    workspaces.append(resolved)
     set_analysis_workspaces(document, workspaces)
     try:
         append_provenance(document, record)
     except OSError:
-        LOGGER.exception("Could not write the record of analysis workspace %s", workspace.get("id"))
+        LOGGER.exception("Could not write the record of analysis workspace %s", resolved["id"])
         return False
     return True
 
@@ -246,12 +402,16 @@ def pin_analysis_workspace(document: ProjectDocument, workspace_id: object) -> P
 __all__ = [
     "PinRefusal",
     "PinResult",
+    "RELAXATION_ANALYSIS_VIEW_STATES_KEY",
     "WORKSPACE_SCHEMA_VERSION",
     "add_analysis_workspace",
+    "analysis_workspace_count",
+    "analysis_workspace_labels",
     "analysis_workspaces",
     "default_workspace_state",
     "delete_analysis_workspace",
     "find_analysis_workspace",
+    "has_analysis_workspaces",
     "pin_analysis_workspace",
     "pinned_charge_states",
     "record_grouping_applied",

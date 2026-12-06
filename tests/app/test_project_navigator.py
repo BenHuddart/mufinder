@@ -63,6 +63,9 @@ def document(tmp_path: Path) -> ProjectDocument:
     return ProjectService().create_project(tmp_path / "CoF2.mufinder", "CoF2")
 
 
+_ANALYSIS_ID = "11111111-1111-4111-8111-111111111111"
+
+
 def _with_workspaces(document: ProjectDocument) -> ComparisonTable:
     """Give ``document`` a comparison table, an analysis and a magnetic workspace."""
 
@@ -73,7 +76,8 @@ def _with_workspaces(document: ProjectDocument) -> ComparisonTable:
     table = ComparisonTable(label="Comparison 1", experimental_structure_id=host.id)
     service.add_comparison_table(document, table)
     set_analysis_workspaces(
-        document, [{"id": "ana1", "name": "Positive muon sites"}, {"id": " ", "name": "blank"}]
+        document,
+        [{"id": _ANALYSIS_ID, "name": "Positive muon sites"}, {"id": " ", "name": "blank"}],
     )
     document.ui_state[MAGNETIC_FIELD_WORKSPACES_KEY] = [{"id": "mag1", "title": "Octahedral site"}]
     return table
@@ -131,7 +135,7 @@ def test_a_full_project_lists_each_saved_item_under_its_stage(
     assert len(labels) == len(FRESH_ROWS) + 3
     for route in (
         comparison_route(table.id),
-        relaxation_analysis_workspace_route("ana1"),
+        relaxation_analysis_workspace_route(_ANALYSIS_ID),
         magnetic_field_workspace_route("mag1"),
     ):
         row = navigator.row(route)
@@ -381,7 +385,7 @@ def test_workspace_rows_offer_their_deletion_and_other_rows_have_no_menu(
         lambda tid: deleted.append(("comparison", tid))
     )
 
-    analysis_menu = navigator.context_menu(relaxation_analysis_workspace_route("ana1"))
+    analysis_menu = navigator.context_menu(relaxation_analysis_workspace_route(_ANALYSIS_ID))
     magnetic_menu = navigator.context_menu(magnetic_field_workspace_route("mag1"))
     comparison_menu = navigator.context_menu(comparison_route(table.id))
     assert [action.text() for action in analysis_menu.actions()] == ["Delete analysis…"]
@@ -391,7 +395,7 @@ def test_workspace_rows_offer_their_deletion_and_other_rows_have_no_menu(
     magnetic_menu.actions()[0].trigger()
     comparison_menu.actions()[0].trigger()
 
-    assert deleted == [("analysis", "ana1"), ("magnetic", "mag1"), ("comparison", table.id)]
+    assert deleted == [("analysis", _ANALYSIS_ID), ("magnetic", "mag1"), ("comparison", table.id)]
     for route in ("uep", "muon_sites", PROJECT_HOME_ROUTE):
         assert navigator.context_menu(route) is None, route
     assert navigator.context_menu(magnetic_field_workspace_route("gone")) is None
@@ -443,10 +447,10 @@ def test_a_renamed_workspace_relabels_its_row_and_leaves_the_current_row(
     assert navigator.current_route() == "uep"
     assert announced == []
 
-    set_analysis_workspaces(document, [{"id": "ana1", "name": "Renamed sites"}])
+    set_analysis_workspaces(document, [{"id": _ANALYSIS_ID, "name": "Renamed sites"}])
     navigator.refresh(document, summarize_project(document))
 
-    assert navigator.row(relaxation_analysis_workspace_route("ana1")).label == "Renamed sites"
+    assert navigator.row(relaxation_analysis_workspace_route(_ANALYSIS_ID)).label == "Renamed sites"
 
     # A blank title keeps the row's label, as the row builder would.
     label = navigator.row(comparison_route(table.id)).label

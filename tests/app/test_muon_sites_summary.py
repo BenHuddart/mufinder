@@ -20,7 +20,6 @@ from mufinder.services.analysis_workspaces import (
 )
 from mufinder.services.source_candidates import CompletedRelaxationAnalysisSource
 from mufinder.services.muon_sites_summary import (
-    MUON_SITES_SUMMARY_SNAPSHOTS_KEY,
     muon_sites_summary_snapshots,
     store_muon_sites_summary_snapshot,
     validated_muon_sites_summary_snapshot,
@@ -541,7 +540,7 @@ def test_pin_builds_ranked_snapshot_and_populates_panel(qapp, tmp_path: Path) ->
 
         window._analysis_workspaces_controller.pin_to_summary(str(workspace["id"]))
 
-        stored = doc.ui_state[MUON_SITES_SUMMARY_SNAPSHOTS_KEY]
+        stored = muon_sites_summary_snapshots(doc)
         assert POSITIVE_MUON_CHARGE_STATE in stored
         sites = stored[POSITIVE_MUON_CHARGE_STATE]["sites"]
         # Ranked by relative energy (lowest first) even though clusters were
@@ -572,7 +571,7 @@ def test_unpin_removes_snapshot(qapp, tmp_path: Path) -> None:
     try:
         store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, _snapshot("ws-1", host))
         window._analysis_workspaces_controller.unpin(POSITIVE_MUON_CHARGE_STATE)
-        assert POSITIVE_MUON_CHARGE_STATE not in doc.ui_state[MUON_SITES_SUMMARY_SNAPSHOTS_KEY]
+        assert POSITIVE_MUON_CHARGE_STATE not in muon_sites_summary_snapshots(doc)
     finally:
         window.close()
 
@@ -705,9 +704,7 @@ def test_pinned_summary_shows_and_exports_how_the_sites_were_grouped(
 
         window._analysis_workspaces_controller.pin_to_summary(str(workspace["id"]))
 
-        grouping = doc.ui_state[MUON_SITES_SUMMARY_SNAPSHOTS_KEY][POSITIVE_MUON_CHARGE_STATE][
-            "grouping"
-        ]
+        grouping = muon_sites_summary_snapshots(doc)[POSITIVE_MUON_CHARGE_STATE]["grouping"]
         assert grouping["method"] == "connected"
         assert grouping["connected_tolerance_ang"] == 0.25
         assert grouping["symmetry_tolerance_ang"] == 1e-3

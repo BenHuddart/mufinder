@@ -19,7 +19,11 @@ from PySide6.QtWidgets import QLineEdit
 from mufinder.app.main_window import MainWindow
 from mufinder.app.relaxation_analysis_widget import RelaxationAnalysisWidget
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
-from mufinder.services.analysis_workspaces import default_workspace_state
+from mufinder.services.analysis_workspaces import (
+    analysis_workspaces,
+    default_workspace_state,
+    set_analysis_workspaces,
+)
 from mufinder.services.project_service import ProjectService
 from tests.support.main_window import flush_dashboard as _flush
 from tests.support.structures import host_structure
@@ -64,7 +68,7 @@ def _saved_project_with_workspaces(tmp_path: Path) -> tuple[Path, list[dict]]:
         )
         for name in WORKSPACE_NAMES
     ]
-    document.ui_state["relaxation_analysis_workspaces"] = workspaces
+    set_analysis_workspaces(document, workspaces)
     service.save_project(document)
     return document.project_root, workspaces
 
@@ -277,5 +281,5 @@ def test_a_dashboard_flush_after_a_new_completed_relaxation_updates_the_existing
     assert name_edit.cursorPosition() == cursor
     assert name_edit.hasFocus()
     QTest.keyClick(name_edit, Qt.Key.Key_Tab)
-    assert window._document.ui_state["relaxation_analysis_workspaces"][0]["name"] == pending_name
+    assert analysis_workspaces(window._document)[0]["name"] == pending_name
     window._save_project()

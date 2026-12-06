@@ -32,6 +32,7 @@ from mufinder.science.lattice import (
     fractional_to_cartesian,
     minimum_image_delta,
 )
+from mufinder.services.analysis_workspaces import analysis_workspaces
 from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_PAGE_OWNER,
     UEP_SITE_SOURCE,
@@ -39,10 +40,7 @@ from mufinder.services.magnetic_field_results import (
 )
 from mufinder.services.muon_sites_summary import pinned_sites_by_representative
 from mufinder.services.project_document import ProjectDocument, active_host_structure
-from mufinder.services.project_summary import (
-    magnetic_field_workspaces,
-    relaxation_analysis_workspaces,
-)
+from mufinder.services.project_summary import magnetic_field_workspaces
 from mufinder.services.uep_results import uep_batch_searches
 from mufinder.services.uep_grouping import (
     uep_result_host_position,
@@ -517,7 +515,7 @@ def relaxation_cluster_muon_site_options(
     ranks = {key: order for order, key in enumerate(pinned)}
     pinned_options: list[tuple[int, MagneticMuonSiteOption]] = []
     options: list[MagneticMuonSiteOption] = []
-    for workspace in relaxation_analysis_workspaces(document):
+    for workspace in analysis_workspaces(document):
         workspace_name = (
             str(workspace.get("name", "Relaxation analysis")).strip() or "Relaxation analysis"
         )

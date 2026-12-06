@@ -17,12 +17,15 @@ schema 1.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+import copy
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
-from mufinder.domain.models import PROJECT_SCHEMA_VERSION
+from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+from mufinder.domain.models import PROJECT_SCHEMA_VERSION, as_aware_utc
+from mufinder.persistence.codec import parse_datetime, uuid_or_none
 
 
 EntityPayloads = dict[str, list[dict[str, Any]]]
@@ -34,7 +37,7 @@ EntityKey = tuple[str, str]
 UI_STATE_KEY: EntityKey = ("ui_state", "ui_state")
 """The key a migration step reports when it changed ``ui_state``."""
 
-MigrationStep = Callable[[EntityPayloads, dict[str, Any]], set[EntityKey]]
+MigrationStep = Callable[[dict[str, Any], EntityPayloads, dict[str, Any]], set[EntityKey]]
 
 _SWEEP_STAGES = frozenset({"convergence_cutoff", "convergence_kpoint"})
 
@@ -83,7 +86,7 @@ def migrate_project_payloads(
     changed: set[EntityKey] = set()
     state = ui_state if ui_state is not None else {}
     while version < PROJECT_SCHEMA_VERSION:
-        changed |= _MIGRATIONS[version](entities, state)
+        changed |= _MIGRATIONS[version](manifest, entities, state)
         version += 1
     manifest["schema_version"] = version
     return changed
@@ -646,13 +649,452 @@ def move_uep_searches_to_results(
     return changed
 
 
+LEGACY_ANALYSIS_WORKSPACES_KEY = "relaxation_analysis_workspaces"
+"""``ui_state`` key schema 8 stored relaxation-analysis workspaces under."""
+
+LEGACY_MUON_SITES_SUMMARY_KEY = "muon_sites_summary_snapshots"
+"""``ui_state`` key schema 8 stored pinned Muon Sites summary snapshots under."""
+
+RELAXATION_ANALYSIS_VIEW_STATES_KEY = "relaxation_analysis_view_states"
+"""``ui_state`` key holding display-only view state for each analysis workspace."""
+
+ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY = "active_relaxation_analysis_workspace_id"
+"""``ui_state`` key (if present) naming the active relaxation-analysis workspace."""
+
+LEGACY_WORKSPACE_ID_NAMESPACE = UUID("6e8b9f7a-4b4e-4b2f-9b8a-1f2c3d4e5f6a")
+"""Fixed UUID namespace for deterministically remapping non-UUID legacy workspace ids."""
+
+
+def workspace_uuid_from_raw(raw_id: object, *, allow_blank: bool = True) -> UUID | None:
+    """Resolve a workspace id to a canonical UUID.
+
+    Valid UUID strings parse directly; non-UUID non-blank strings map
+    deterministically via ``uuid5`` under :data:`LEGACY_WORKSPACE_ID_NAMESPACE`.
+    When ``allow_blank`` is true (load-time migration), missing or blank ids
+    receive a fresh ``uuid4``; when false, explicitly blank or non-string ids
+    return ``None``.
+    """
+
+    if isinstance(raw_id, UUID):
+        return raw_id
+    if isinstance(raw_id, str):
+        cleaned = raw_id.strip()
+        if not cleaned:
+            return uuid4() if allow_blank else None
+        try:
+            return UUID(cleaned)
+        except ValueError:
+            return uuid5(LEGACY_WORKSPACE_ID_NAMESPACE, cleaned)
+    return uuid4() if allow_blank else None
+
+
+def extract_workspace_view_state(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the display-only view state of ``workspace``, or ``None`` when all default."""
+
+    show_shifted = bool(workspace.get("show_shifted_positions", False))
+    raw_viewer = workspace.get("viewer_state")
+    viewer_state = copy.deepcopy(dict(raw_viewer)) if isinstance(raw_viewer, Mapping) else {}
+    raw_displacement = workspace.get("displacement_state")
+    displacement_state = (
+        copy.deepcopy(dict(raw_displacement)) if isinstance(raw_displacement, Mapping) else {}
+    )
+    if not (show_shifted or viewer_state or displacement_state):
+        return None
+    return {
+        "show_shifted_positions": show_shifted,
+        "viewer_state": viewer_state,
+        "displacement_state": displacement_state,
+    }
+
+
+def _valid_iso_datetime(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = parse_datetime(value)
+    except ValueError:
+        return None
+    return as_aware_utc(parsed).isoformat() if parsed is not None else None
+
+
+def _resolve_legacy_workspace_ref(
+    value: object,
+    entity_ids: set[str],
+    id_remap: dict[str, str],
+) -> str | None:
+    """Resolve a workspace reference to a canonical UUID in ``entity_ids`` if remapped."""
+
+    if not isinstance(value, str):
+        return None
+    mapped = id_remap.get(value) or id_remap.get(value.strip())
+    if mapped is not None:
+        return mapped if mapped != value else None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if cleaned in entity_ids:
+        return cleaned if cleaned != value else None
+    try:
+        canonical = str(UUID(cleaned))
+    except ValueError:
+        candidate = str(uuid5(LEGACY_WORKSPACE_ID_NAMESPACE, cleaned))
+        return candidate if candidate in entity_ids else None
+    return canonical if canonical in entity_ids and canonical != value else None
+
+
+def _is_usable_summary_snapshot(value: object) -> bool:
+    """Return whether ``value`` has the minimal mapping structure of a summary pin."""
+
+    return isinstance(value, dict) and isinstance(value.get("sites"), list)
+
+
+def _merged_workspace_view_state(
+    entry: Mapping[str, Any],
+    existing_view: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Merge view-state fields from a legacy ``entry`` over ``existing_view``."""
+
+    base = dict(existing_view) if isinstance(existing_view, Mapping) else {}
+    merged: dict[str, Any] = {
+        "show_shifted_positions": bool(base.get("show_shifted_positions", False)),
+        "viewer_state": (
+            copy.deepcopy(dict(base["viewer_state"]))
+            if isinstance(base.get("viewer_state"), Mapping)
+            else {}
+        ),
+        "displacement_state": (
+            copy.deepcopy(dict(base["displacement_state"]))
+            if isinstance(base.get("displacement_state"), Mapping)
+            else {}
+        ),
+    }
+    if "show_shifted_positions" in entry and isinstance(entry["show_shifted_positions"], bool):
+        merged["show_shifted_positions"] = entry["show_shifted_positions"]
+    if "viewer_state" in entry and isinstance(entry["viewer_state"], Mapping):
+        merged["viewer_state"] = copy.deepcopy(dict(entry["viewer_state"]))
+    if "displacement_state" in entry and isinstance(entry["displacement_state"], Mapping):
+        merged["displacement_state"] = copy.deepcopy(dict(entry["displacement_state"]))
+    return extract_workspace_view_state(merged)
+
+
+def _analysis_workspaces_and_summary_become_durable(
+    manifest: dict[str, Any], entities: EntityPayloads, ui_state: dict[str, Any]
+) -> set[EntityKey]:
+    """Schema 8 to 9: relaxation-analysis workspaces and Muon Sites summary become durable.
+
+    The step is :func:`move_analysis_workspaces_and_summary`, which loading also
+    runs at every schema version.
+    """
+
+    return move_analysis_workspaces_and_summary(manifest, entities, ui_state)
+
+
+def move_analysis_workspaces_and_summary(
+    manifest: dict[str, Any], entities: EntityPayloads, ui_state: dict[str, Any]
+) -> set[EntityKey]:
+    """Move relaxation-analysis workspaces and summary pins out of ``ui_state``, in place.
+
+    Schema 8 kept relaxation-analysis workspaces in
+    ``ui_state["relaxation_analysis_workspaces"]`` and pinned Muon Sites summary
+    snapshots in ``ui_state["muon_sites_summary_snapshots"]``. Each workspace
+    becomes one ``entities/analysis_workspaces/<id>.json`` payload carrying its
+    scientific fields (preserving tab ``position`` order), while display-only
+    view state (``show_shifted_positions``, ``viewer_state``,
+    ``displacement_state``) moves to ``ui_state["relaxation_analysis_view_states"]``.
+    When a durable workspace already exists for an id, fields omitted or
+    malformed in the legacy entry preserve the existing durable values and view
+    state. Absent or blank charge states default to ``positive_muon``.
+    Each pinned summary snapshot moves into ``manifest["muon_sites_summary"]``
+    without overwriting any valid mapping already present for that charge state
+    (recovering malformed entries from legacy state). Both legacy ``ui_state``
+    keys are removed when understood.
+
+    Non-UUID legacy workspace ids are deterministically mapped via ``uuid5``
+    (blank/missing ids get ``uuid4``), and matching ``workspace_id`` references
+    in ``muon_sites_summary``, ``relaxation_analysis_view_states`` and
+    ``active_relaxation_analysis_workspace_id`` are updated against the full set
+    of durable workspace ids (including workspaces already migrated earlier).
+
+    A build from before schema 9 keeps the manifest's schema version and writes
+    workspaces and pins in ``ui_state`` only, so loading runs this at every
+    version. An empty legacy workspace list never deletes existing durable
+    workspaces. Run again on its own output, it changes nothing.
+
+    Returns the keys of the workspace entity payloads added or replaced, and
+    :data:`UI_STATE_KEY` when ``ui_state`` changed.
+    """
+
+    has_ui_state = isinstance(ui_state, dict)
+    changed: set[EntityKey] = set()
+    id_remap: dict[str, str] = {}
+
+    if has_ui_state and LEGACY_ANALYSIS_WORKSPACES_KEY in ui_state:
+        raw_workspaces = ui_state[LEGACY_ANALYSIS_WORKSPACES_KEY]
+        if isinstance(raw_workspaces, list):
+            existing_list = entities.get("analysis_workspaces", [])
+            existing_by_id = {
+                str(payload["id"]): payload
+                for payload in existing_list
+                if isinstance(payload, dict) and payload.get("id")
+            }
+            existing_positions = [
+                int(payload["position"])
+                for payload in existing_by_id.values()
+                if isinstance(payload.get("position"), int)
+                and not isinstance(payload.get("position"), bool)
+            ]
+            next_position = (max(existing_positions) + 1) if existing_positions else 0
+
+            raw_view_states = ui_state.get(RELAXATION_ANALYSIS_VIEW_STATES_KEY)
+            view_states = dict(raw_view_states) if isinstance(raw_view_states, dict) else {}
+            view_states_changed = False
+
+            new_entities_by_id: dict[str, dict[str, Any]] = {}
+            created = datetime.now(UTC)
+            added_count = 0
+
+            for entry in raw_workspaces:
+                if not isinstance(entry, dict):
+                    continue
+                raw_id = entry.get("id")
+                ws_uuid = workspace_uuid_from_raw(raw_id, allow_blank=True)
+                assert ws_uuid is not None
+                ws_id_str = str(ws_uuid)
+                if isinstance(raw_id, str) and raw_id.strip() and raw_id != ws_id_str:
+                    id_remap[raw_id] = ws_id_str
+                    id_remap[raw_id.strip()] = ws_id_str
+
+                base_entity = new_entities_by_id.get(ws_id_str) or existing_by_id.get(ws_id_str)
+                if ws_id_str in new_entities_by_id:
+                    position = int(new_entities_by_id[ws_id_str]["position"])
+                elif (
+                    base_entity is not None
+                    and isinstance(base_entity.get("position"), int)
+                    and not isinstance(base_entity.get("position"), bool)
+                ):
+                    position = int(base_entity["position"])
+                else:
+                    position = next_position
+                    next_position += 1
+
+                created_at = _valid_iso_datetime(entry.get("created_at"))
+                if created_at is None and base_entity is not None:
+                    created_at = _valid_iso_datetime(base_entity.get("created_at"))
+                if created_at is None:
+                    created_at = (created + timedelta(microseconds=added_count)).isoformat()
+                    added_count += 1
+
+                raw_name = entry.get("name")
+                if isinstance(raw_name, str) and raw_name.strip():
+                    name = raw_name.strip()
+                elif (
+                    base_entity is not None
+                    and isinstance(base_entity.get("name"), str)
+                    and base_entity["name"].strip()
+                ):
+                    name = base_entity["name"].strip()
+                else:
+                    name = "Relaxation analysis"
+
+                raw_charge = entry.get("charge_state")
+                if isinstance(raw_charge, str) and raw_charge.strip():
+                    charge_state = raw_charge.strip()
+                elif (
+                    base_entity is not None
+                    and isinstance(base_entity.get("charge_state"), str)
+                    and base_entity["charge_state"].strip()
+                ):
+                    charge_state = base_entity["charge_state"].strip()
+                else:
+                    charge_state = POSITIVE_MUON_CHARGE_STATE
+
+                if "host_structure_id" in entry:
+                    raw_host = entry["host_structure_id"]
+                    host_uuid = uuid_or_none(raw_host)
+                    if host_uuid is not None:
+                        host_structure_id: str | None = str(host_uuid)
+                    elif raw_host is None or (isinstance(raw_host, str) and not raw_host.strip()):
+                        host_structure_id = None
+                    elif base_entity is not None:
+                        existing_host = uuid_or_none(base_entity.get("host_structure_id"))
+                        host_structure_id = None if existing_host is None else str(existing_host)
+                    else:
+                        host_structure_id = None
+                elif base_entity is not None:
+                    existing_host = uuid_or_none(base_entity.get("host_structure_id"))
+                    host_structure_id = None if existing_host is None else str(existing_host)
+                else:
+                    host_structure_id = None
+
+                if "job_ids" in entry and isinstance(entry["job_ids"], list):
+                    parsed_jobs = [
+                        str(job_id)
+                        for job_id in map(uuid_or_none, entry["job_ids"])
+                        if job_id is not None
+                    ]
+                    if parsed_jobs or not entry["job_ids"]:
+                        job_ids = parsed_jobs
+                    elif base_entity is not None and isinstance(base_entity.get("job_ids"), list):
+                        job_ids = [
+                            str(job_id)
+                            for job_id in map(uuid_or_none, base_entity["job_ids"])
+                            if job_id is not None
+                        ]
+                    else:
+                        job_ids = []
+                elif base_entity is not None and isinstance(base_entity.get("job_ids"), list):
+                    job_ids = [
+                        str(job_id)
+                        for job_id in map(uuid_or_none, base_entity["job_ids"])
+                        if job_id is not None
+                    ]
+                else:
+                    job_ids = []
+
+                if "clustering" in entry and isinstance(entry["clustering"], dict):
+                    clustering = copy.deepcopy(entry["clustering"])
+                elif base_entity is not None and isinstance(base_entity.get("clustering"), dict):
+                    clustering = copy.deepcopy(base_entity["clustering"])
+                else:
+                    clustering = {}
+
+                new_entities_by_id[ws_id_str] = {
+                    "id": ws_id_str,
+                    "name": name,
+                    "charge_state": charge_state,
+                    "host_structure_id": host_structure_id,
+                    "job_ids": job_ids,
+                    "clustering": clustering,
+                    "position": position,
+                    "created_at": created_at,
+                }
+
+                alias_keys = (
+                    [alias for alias in (raw_id, raw_id.strip()) if alias and alias != ws_id_str]
+                    if isinstance(raw_id, str)
+                    else []
+                )
+                existing_view = view_states.get(ws_id_str)
+                if existing_view is None:
+                    for alias in alias_keys:
+                        if alias in view_states:
+                            existing_view = view_states[alias]
+                            break
+                merged_view = _merged_workspace_view_state(entry, existing_view)
+                for alias in alias_keys:
+                    if alias in view_states:
+                        del view_states[alias]
+                        view_states_changed = True
+                if merged_view is not None:
+                    if view_states.get(ws_id_str) != merged_view:
+                        view_states[ws_id_str] = merged_view
+                        view_states_changed = True
+                elif ws_id_str in view_states:
+                    del view_states[ws_id_str]
+                    view_states_changed = True
+
+            if new_entities_by_id:
+                workspaces_entities = entities.setdefault("analysis_workspaces", [])
+                workspaces_entities[:] = [
+                    payload
+                    for payload in workspaces_entities
+                    if not (
+                        isinstance(payload, dict)
+                        and str(payload.get("id", "")) in new_entities_by_id
+                    )
+                ]
+                workspaces_entities.extend(new_entities_by_id.values())
+                changed |= {("analysis_workspaces", ws_id) for ws_id in new_entities_by_id}
+
+            if view_states_changed:
+                if view_states:
+                    ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY] = view_states
+                else:
+                    ui_state.pop(RELAXATION_ANALYSIS_VIEW_STATES_KEY, None)
+
+            ui_state.pop(LEGACY_ANALYSIS_WORKSPACES_KEY, None)
+            changed.add(UI_STATE_KEY)
+
+    if has_ui_state and LEGACY_MUON_SITES_SUMMARY_KEY in ui_state:
+        raw_snapshots = ui_state[LEGACY_MUON_SITES_SUMMARY_KEY]
+        if isinstance(raw_snapshots, dict):
+            manifest_summary = manifest.get("muon_sites_summary")
+            merged = dict(manifest_summary) if isinstance(manifest_summary, dict) else {}
+            summary_changed = False
+            for charge_state, snapshot in raw_snapshots.items():
+                key = str(charge_state)
+                if _is_usable_summary_snapshot(merged.get(key)) or not isinstance(snapshot, dict):
+                    continue
+                if isinstance(merged.get(key), dict) and not _is_usable_summary_snapshot(snapshot):
+                    continue
+                merged[key] = copy.deepcopy(snapshot)
+                summary_changed = True
+            if summary_changed:
+                manifest["muon_sites_summary"] = merged
+            ui_state.pop(LEGACY_MUON_SITES_SUMMARY_KEY, None)
+            changed.add(UI_STATE_KEY)
+
+    entity_ids = {
+        str(payload["id"])
+        for payload in entities.get("analysis_workspaces", [])
+        if isinstance(payload, dict) and payload.get("id")
+    }
+    if entity_ids or id_remap:
+        manifest_summary = manifest.get("muon_sites_summary")
+        if isinstance(manifest_summary, dict):
+            for snapshot in manifest_summary.values():
+                if isinstance(snapshot, dict):
+                    mapped = _resolve_legacy_workspace_ref(
+                        snapshot.get("workspace_id"), entity_ids, id_remap
+                    )
+                    if mapped is not None:
+                        snapshot["workspace_id"] = mapped
+
+        if has_ui_state:
+            raw_view_states = ui_state.get(RELAXATION_ANALYSIS_VIEW_STATES_KEY)
+            if isinstance(raw_view_states, dict):
+                remapped_views: dict[str, Any] = {}
+                views_changed = False
+                for key, value in raw_view_states.items():
+                    mapped = _resolve_legacy_workspace_ref(key, entity_ids, id_remap)
+                    if mapped is not None:
+                        remapped_views.setdefault(mapped, value)
+                        views_changed = True
+                    else:
+                        remapped_views[key] = value
+                if views_changed:
+                    ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY] = remapped_views
+                    changed.add(UI_STATE_KEY)
+
+            mapped_active = _resolve_legacy_workspace_ref(
+                ui_state.get(ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY), entity_ids, id_remap
+            )
+            if mapped_active is not None:
+                ui_state[ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY] = mapped_active
+                changed.add(UI_STATE_KEY)
+
+    return changed
+
+
+def _entities_step(
+    step: Callable[[EntityPayloads, dict[str, Any]], set[EntityKey]],
+) -> MigrationStep:
+    def _wrapped(
+        _manifest: dict[str, Any], entities: EntityPayloads, ui_state: dict[str, Any]
+    ) -> set[EntityKey]:
+        return step(entities, ui_state)
+
+    return _wrapped
+
+
 _MIGRATIONS: dict[int, MigrationStep] = {
-    1: _sweep_values_replace_cutoff_energies,
-    2: _site_positions_split_initial_and_relaxed,
-    3: _magnetic_field_results_become_results,
-    4: _dipolar_tensors_convert_to_tesla_per_mu_b,
-    5: _relaxed_structure_spins_are_read_from_job_files,
-    6: _job_states_collapse_to_four,
-    7: _uep_batch_searches_become_results,
+    1: _entities_step(_sweep_values_replace_cutoff_energies),
+    2: _entities_step(_site_positions_split_initial_and_relaxed),
+    3: _entities_step(_magnetic_field_results_become_results),
+    4: _entities_step(_dipolar_tensors_convert_to_tesla_per_mu_b),
+    5: _entities_step(_relaxed_structure_spins_are_read_from_job_files),
+    6: _entities_step(_job_states_collapse_to_four),
+    7: _entities_step(_uep_batch_searches_become_results),
+    8: _analysis_workspaces_and_summary_become_durable,
 }
 """The step that upgrades payloads saved at each version to the next one."""

@@ -25,7 +25,7 @@ Package layers
    modules. ``ProjectStore.write_json`` is the one way a project JSON file is
    written: to a synced sibling temporary file that then replaces the target, so a
    failed write never damages the earlier file. Saved projects carry a schema version (``PROJECT_SCHEMA_VERSION``
-   in ``mufinder.domain.models``, currently 6); ``mufinder.persistence.migrations``
+   in ``mufinder.domain.models``, currently 9); ``mufinder.persistence.migrations``
    upgrades the raw payloads of a project saved at an older version when it is
    loaded, one version-keyed step at a time, and drops top-level ``ui_state``
    keys that nothing reads any more at every version
@@ -1203,14 +1203,17 @@ defined by two of these modules, and a pinned count may only fall.
        minima, and ``mufinder.services.job_findings`` for zero-point energies and
        barriers, which ``JobExecutionController`` records as a job completes.
    * - ``mufinder.services.muon_sites_summary``
-     - The pinned Muon Sites summary: building, storing and validating the
+     - The pinned Muon Sites summary stored in ``Project.muon_sites_summary``
+       (``project.json``): building, storing and validating the
        per-charge-state snapshots (``build_muon_sites_summary_snapshot``,
        ``store_muon_sites_summary_snapshot``,
-       ``validated_muon_sites_summary_snapshot``), resolving pinned sites to
+       ``validated_muon_sites_summary_snapshot``,
+       ``muon_sites_summary_snapshots``), resolving pinned sites to
        eligible relaxed sources (``pinned_source_selection``,
        ``pinned_sites_by_representative``), every charge state's pinned sites
        in display order (``all_pinned_muon_sites``), and the per-workflow "Show every relaxed
-       site" choice and notice that decide which sites quantum corrections,
+       site" choice (kept in ``ui_state["downstream_show_every_relaxed_site"]``)
+       and notice that decide which sites quantum corrections,
        energy barriers and magnetic fields list (``downstream_site_scope``).
        It owns the one name a relaxed site goes by (``relaxed_site_name``: its
        Muon Sites name when pinned, else its own label): a page asks its scope
@@ -1226,19 +1229,26 @@ defined by two of these modules, and a pinned count may only fall.
        reads the relaxations a workspace groups (``workspace_job_ids``) and
        removes a pin (``unpin_muon_sites``).
    * - ``mufinder.services.analysis_workspaces``
-     - The relaxation analysis workspaces stored in the project's ``ui_state``:
+     - The relaxation analysis workspaces stored as durable
+       ``RelaxationAnalysisWorkspace`` entities in
+       ``ProjectDocument.analysis_workspaces``
+       (``entities/analysis_workspaces/*.json``), with display-only view state
+       (``show_shifted_positions``, ``viewer_state``, ``displacement_state``)
+       kept in ``ui_state["relaxation_analysis_view_states"]``:
        building a schema-versioned default workspace dict
        (``default_workspace_state``, ``WORKSPACE_SCHEMA_VERSION``) and reading
-       its display name (``workspace_name``); reading and writing the list
-       (``analysis_workspaces``, which returns shallow copies,
+       its display name (``workspace_name``); lightweight presence, count and
+       ordered label queries (``has_analysis_workspaces``,
+       ``analysis_workspace_count``, ``analysis_workspace_labels``);
+       assembling and splitting the list in tab ``position`` order (``analysis_workspaces``, which returns copies,
        ``set_analysis_workspaces``, ``find_analysis_workspace``), adding a
        workspace with its Journal record (``add_analysis_workspace``), deleting
-       one with the summary pins taken from it (``delete_analysis_workspace``,
-       ``pinned_charge_states``), the host it was made for
-       (``workspace_host``), recording an applied grouping as a finding
-       (``record_grouping_applied``) and pinning a workspace to the Muon Sites
-       summary, refused with a ``PinRefusal`` when it has no grouping, was made
-       for another host or has a charge state the summary has no panel for
+       one together with its view state and the summary pins taken from it
+       (``delete_analysis_workspace``, ``pinned_charge_states``), the host it
+       was made for (``workspace_host``), recording an applied grouping as a
+       finding (``record_grouping_applied``) and pinning a workspace to the Muon
+       Sites summary, refused with a ``PinRefusal`` when it has no grouping, was
+       made for another host or has a charge state the summary has no panel for
        (``pin_analysis_workspace``).
    * - ``mufinder.services.analysis_grouping``
      - The grouping a relaxation analysis workspace stores: the ``clustering``
@@ -3237,10 +3247,14 @@ Domain model and persistence
 ----------------------------
 
 The core domain records are ``Project``, ``Structure``, ``MuonSite``,
-``CalculationDefinition``, ``CalculationRun``, ``Result``, ``Job`` and the
+``CalculationDefinition``, ``CalculationRun``, ``Result``, ``ComparisonTable``,
+``GenerationRun``, ``RelaxationAnalysisWorkspace``, ``Job`` and the
 structured ``ProvenanceRecord`` (:doc:`/project_specification` lists the full
 model and the project directory layout). A project is stored as JSON, one file
-per entity under ``entities/``, alongside a project manifest, a state snapshot
+per entity under ``entities/`` (``structures``, ``sites``, ``clusters``,
+``calculations``, ``runs``, ``jobs``, ``results``, ``comparison_tables``,
+``generation_runs``, ``analysis_workspaces``), alongside a project manifest
+(which also carries ``Project.muon_sites_summary``), a state snapshot
 and a provenance JSONL stream. Cross-entity references are validated before
 save.
 

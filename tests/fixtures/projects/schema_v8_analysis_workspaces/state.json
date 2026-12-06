@@ -1,0 +1,115 @@
+{
+  "active_relaxation_analysis_workspace_id": "ws-legacy-muonium",
+  "downstream_show_every_relaxed_site": {
+    "quantum_corrections": true
+  },
+  "muon_sites_summary_snapshots": {
+    "muonium": {
+      "charge_state": "muonium",
+      "host_structure_id": "8a1b2c3d-0000-4000-8000-000000000001",
+      "sites": [
+        {
+          "cluster_index": 1,
+          "fractional_position": [
+            0.5,
+            0.0,
+            0.0
+          ],
+          "relative_energy_ev": 0.0,
+          "representative_job_id": "8a1b2c3d-0000-4000-8000-000000000022"
+        }
+      ],
+      "workspace_id": "ws-legacy-muonium",
+      "workspace_name": "Muonium analysis"
+    },
+    "positive_muon": {
+      "charge_state": "positive_muon",
+      "host_structure_id": "8a1b2c3d-0000-4000-8000-000000000001",
+      "sites": [
+        {
+          "cluster_index": 1,
+          "fractional_position": [
+            0.25,
+            0.25,
+            0.25
+          ],
+          "relative_energy_ev": 0.0,
+          "representative_job_id": "8a1b2c3d-0000-4000-8000-000000000021",
+          "wyckoff_label": "8c"
+        }
+      ],
+      "workspace_id": "8a1b2c3d-0000-4000-8000-000000000011",
+      "workspace_name": "Positive muon analysis"
+    }
+  },
+  "relaxation_analysis_workspaces": [
+    {
+      "charge_state": "positive_muon",
+      "clustering": {
+        "method": "connected",
+        "result": {
+          "clusters": [
+            {
+              "cluster_index": 1,
+              "minimum_relative_energy_ev": 0.0,
+              "representative_fractional_position": [
+                0.25,
+                0.25,
+                0.25
+              ],
+              "representative_job_id": "8a1b2c3d-0000-4000-8000-000000000021",
+              "size": 2
+            }
+          ]
+        },
+        "tolerance_scan": []
+      },
+      "displacement_state": {
+        "mode": "radial"
+      },
+      "host_structure_id": "8a1b2c3d-0000-4000-8000-000000000001",
+      "id": "8a1b2c3d-0000-4000-8000-000000000011",
+      "job_ids": [
+        "8a1b2c3d-0000-4000-8000-000000000021"
+      ],
+      "name": "Positive muon analysis",
+      "schema_version": 1,
+      "show_shifted_positions": true,
+      "viewer_state": {
+        "zoom": 1.25
+      }
+    },
+    {
+      "charge_state": "muonium",
+      "clustering": {
+        "method": "connected",
+        "result": {
+          "clusters": [
+            {
+              "cluster_index": 1,
+              "minimum_relative_energy_ev": 0.0,
+              "representative_fractional_position": [
+                0.5,
+                0.0,
+                0.0
+              ],
+              "representative_job_id": "8a1b2c3d-0000-4000-8000-000000000022",
+              "size": 1
+            }
+          ]
+        },
+        "tolerance_scan": []
+      },
+      "displacement_state": {},
+      "host_structure_id": "8a1b2c3d-0000-4000-8000-000000000001",
+      "id": "ws-legacy-muonium",
+      "job_ids": [
+        "8a1b2c3d-0000-4000-8000-000000000022"
+      ],
+      "name": "Muonium analysis",
+      "schema_version": 1,
+      "show_shifted_positions": false,
+      "viewer_state": {}
+    }
+  ]
+}

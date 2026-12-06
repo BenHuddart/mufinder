@@ -32,6 +32,7 @@ class ProjectStore:
         "results",
         "comparison_tables",
         "generation_runs",
+        "analysis_workspaces",
     )
 
     def __init__(self, project_root: Path) -> None:

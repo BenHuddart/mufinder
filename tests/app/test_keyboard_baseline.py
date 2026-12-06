@@ -859,20 +859,26 @@ def _show_page(window, case: str) -> QWidget:
     """
 
     from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
-    from mufinder.services.analysis_workspaces import default_workspace_state
+    from mufinder.services.analysis_workspaces import (
+        default_workspace_state,
+        set_analysis_workspaces,
+    )
     from tests.app.test_accessible_names import _SHOW_ROWS
 
     route = case.split(" (")[0]
     if case == WITH_AN_ANALYSIS:
         document = window._document
-        document.ui_state["relaxation_analysis_workspaces"] = [
-            default_workspace_state(
-                name="Keyboard",
-                charge_state=POSITIVE_MUON_CHARGE_STATE,
-                host_structure_id=document.project.host_structure_id,
-                job_ids=[uuid4()],
-            )
-        ]
+        set_analysis_workspaces(
+            document,
+            [
+                default_workspace_state(
+                    name="Keyboard",
+                    charge_state=POSITIVE_MUON_CHARGE_STATE,
+                    host_structure_id=document.project.host_structure_id,
+                    job_ids=[uuid4()],
+                )
+            ],
+        )
     assert window.show_page(route)
     if route in _SHOW_ROWS:
         _SHOW_ROWS[route](window)

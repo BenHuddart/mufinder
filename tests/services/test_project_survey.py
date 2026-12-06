@@ -9,6 +9,8 @@ import pytest
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Job, MuonSite
+from mufinder.services.analysis_workspaces import set_analysis_workspaces
+from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
 from mufinder.services.project_service import ProjectService
 from mufinder.services import project_survey
 from mufinder.services.project_survey import (
@@ -29,8 +31,12 @@ def _without_relaxations(project) -> None:
     project.document.calculations.pop(project.definition.id)
 
 
+_ANALYSIS_WS_ID = "11111111-1111-4111-8111-111111111111"
+_OLD_ANALYSIS_WS_ID = "22222222-2222-4222-8222-222222222222"
+
+
 def _analysis_workspace(
-    host_id, *, workspace_id: str = "ws-1", name: str = "Mu+ 2x2x2"
+    host_id, *, workspace_id: str = _ANALYSIS_WS_ID, name: str = "Mu+ 2x2x2"
 ) -> dict[str, object]:
     return {
         "id": workspace_id,
@@ -145,18 +151,23 @@ def test_uep_minima_come_through_cartesian_into_the_host_cell(tmp_path: Path) ->
 def test_analysis_layers_label_sites_and_mark_the_pinned_workspace(tmp_path: Path) -> None:
     project = muon_project(tmp_path)
     document = project.document
-    document.ui_state["relaxation_analysis_workspaces"] = [
-        _analysis_workspace(uuid4(), workspace_id="ws-old", name="Old host"),
-        _analysis_workspace(project.host.id),
-    ]
+    set_analysis_workspaces(
+        document,
+        [
+            _analysis_workspace(uuid4(), workspace_id=_OLD_ANALYSIS_WS_ID, name="Old host"),
+            _analysis_workspace(project.host.id),
+        ],
+    )
     # A pin with no sites marks its workspace but pins nothing.
-    document.ui_state["muon_sites_summary_snapshots"] = {
-        "positive_muon": {
-            "workspace_id": "ws-1",
+    store_muon_sites_summary_snapshot(
+        document,
+        "positive_muon",
+        {
+            "workspace_id": _ANALYSIS_WS_ID,
             "host_structure_id": str(project.host.id),
             "sites": [],
-        }
-    }
+        },
+    )
 
     layer = discovered_sites_layer(document)
 
@@ -174,7 +185,7 @@ def test_discovered_sites_prefer_the_pinned_summary_then_the_most_refined_stage(
 
     assert discovered_sites_layer(document).stage_key == "muon_relaxations"
 
-    document.ui_state["relaxation_analysis_workspaces"] = [_analysis_workspace(project.host.id)]
+    set_analysis_workspaces(document, [_analysis_workspace(project.host.id)])
     assert discovered_sites_layer(document).stage_key == "muon_analysis"
 
     pin_muon_sites(
@@ -229,7 +240,7 @@ def test_pinned_sites_follow_the_tables_order_and_skip_another_hosts_pin(
     ]
     assert _positions(layer)[1] == (0.25, 0.5, 0.5)
 
-    document.ui_state["muon_sites_summary_snapshots"]["muonium"]["host_structure_id"] = str(uuid4())
+    document.project.muon_sites_summary["muonium"]["host_structure_id"] = str(uuid4())
     assert len(pinned_sites_layer(document).markers) == 2
 
 

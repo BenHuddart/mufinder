@@ -2103,16 +2103,21 @@ def test_muon_row_rename_and_configure_invalidate_relaxation_analysis(
         output_directory=doc.project_root / "files" / "muon_relaxation",
         job_ids_by_label={"positivemuon:Site 1": str(job.id)},
     )
+    from mufinder.services.analysis_workspaces import set_analysis_workspaces
+
     doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
     doc.ui_state["muon_relaxation_form"] = payload
-    doc.ui_state["relaxation_analysis_workspaces"] = [
-        default_workspace_state(
-            name="Workspace 1",
-            charge_state=POSITIVE_MUON_CHARGE_STATE,
-            host_structure_id=host.id,
-            job_ids=[job.id],
-        )
-    ]
+    set_analysis_workspaces(
+        doc,
+        [
+            default_workspace_state(
+                name="Workspace 1",
+                charge_state=POSITIVE_MUON_CHARGE_STATE,
+                host_structure_id=host.id,
+                job_ids=[job.id],
+            )
+        ],
+    )
     service.save_project(doc)
 
     assert window.open_project(doc.project_root)

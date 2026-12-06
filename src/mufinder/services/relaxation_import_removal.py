@@ -21,7 +21,7 @@ Comparison tables                ``ComparisonTable.dft_structure_ids`` and
                                  ``experimental_structure_id``
 Energy-barrier path sources      ``ui_state["energy_barriers_form"]``,
                                  ``generated_sources`` entries
-Relaxation-analysis workspaces   ``ui_state["relaxation_analysis_workspaces"]``,
+Relaxation-analysis workspaces   ``ProjectDocument.analysis_workspaces``,
                                  ``job_ids``
 ===============================  =========================================
 
@@ -43,6 +43,7 @@ from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
 from mufinder.domain.text import plain_error, plural
 from mufinder.persistence.codec import uuid_or_none
+from mufinder.services.analysis_workspaces import analysis_workspaces
 from mufinder.services.job_paths import (
     job_directory_label,
     job_directory_misplaced,
@@ -56,7 +57,6 @@ from mufinder.services.relaxation_import_commit import IMPORT_ACTIONS
 REMOVAL_ACTION = "remove_imported_relaxations"
 
 _ENERGY_BARRIER_FORM_KEY = "energy_barriers_form"
-_ANALYSIS_WORKSPACES_KEY = "relaxation_analysis_workspaces"
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,18 +363,14 @@ def find_references(document: Any, targets: Sequence[ImportedRelaxationRef]) -> 
                         f"energy-barrier path '{entry.get('label', entry.get('key', 'path'))}'"
                     )
 
-    workspaces = document.ui_state.get(_ANALYSIS_WORKSPACES_KEY)
-    if isinstance(workspaces, list):
-        for workspace in workspaces:
-            if not isinstance(workspace, dict):
-                continue
-            raw_jobs = workspace.get("job_ids")
-            if not isinstance(raw_jobs, list):
-                continue
-            if {uuid_or_none(value) for value in raw_jobs}.intersection(job_ids):
-                references.append(
-                    f"relaxation analysis workspace '{workspace.get('name', 'workspace')}'"
-                )
+    for workspace in analysis_workspaces(document):
+        raw_jobs = workspace.get("job_ids")
+        if not isinstance(raw_jobs, list):
+            continue
+        if {uuid_or_none(value) for value in raw_jobs}.intersection(job_ids):
+            references.append(
+                f"relaxation analysis workspace '{workspace.get('name', 'workspace')}'"
+            )
 
     # Stable, de-duplicated: the same workspace can reference several targets.
     return list(dict.fromkeys(references))

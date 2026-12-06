@@ -24,6 +24,7 @@ from mufinder.domain.models import (
     MuonSite,
     Project,
     ProvenanceRecord,
+    RelaxationAnalysisWorkspace,
     Result,
     Structure,
 )
@@ -50,12 +51,17 @@ class ProjectDocument:
     results: dict[UUID, Result] = field(default_factory=dict)
     comparison_tables: dict[UUID, ComparisonTable] = field(default_factory=dict)
     generation_runs: dict[UUID, GenerationRun] = field(default_factory=dict)
+    analysis_workspaces: dict[UUID, RelaxationAnalysisWorkspace] = field(default_factory=dict)
     jobs: dict[UUID, Job] = field(default_factory=dict)
     provenance: list[ProvenanceRecord] = field(default_factory=list)
     ui_state: dict[str, Any] = field(default_factory=dict)
     #: What the integrity check found when the project was loaded, for the window
     #: to show once. Never saved: the next load checks the project afresh.
     integrity_warnings: list[str] = field(default_factory=list)
+    #: Whether loading upgraded the schema or moved legacy data across files so
+    #: the next save must commit through ``.migration-save.json``, even if a
+    #: different ``ProjectService`` instance performs the save. Never saved.
+    pending_migration_save: bool = field(default=False, compare=False)
 
 
 def active_host_structure(document: ProjectDocument) -> Structure | None:

@@ -19,7 +19,7 @@ from mufinder.services.analysis_workspaces import (
     set_analysis_workspaces,
 )
 from mufinder.services.muon_sites_summary import (
-    MUON_SITES_SUMMARY_SNAPSHOTS_KEY,
+    muon_sites_summary_snapshots,
     store_muon_sites_summary_snapshot,
 )
 from mufinder.services.project_summary import relaxation_analysis_complete
@@ -95,9 +95,7 @@ def test_delete_removes_only_the_chosen_workspace_and_persists(
         assert "relaxations it uses are kept" in prompt["detail"]
         assert "pin" not in prompt["detail"]
         reloaded = service.load_project(doc.project_root)
-        assert [w["id"] for w in reloaded.ui_state["relaxation_analysis_workspaces"]] == [
-            kept["id"]
-        ]
+        assert [w["id"] for w in analysis_workspaces(reloaded)] == [kept["id"]]
     finally:
         window.close()
 
@@ -129,7 +127,7 @@ def test_delete_removes_a_summary_pin_taken_from_the_workspace(
 
         window._analysis_workspaces_controller.delete_workspace(str(stale["id"]))
 
-        snapshots = doc.ui_state[MUON_SITES_SUMMARY_SNAPSHOTS_KEY]
+        snapshots = muon_sites_summary_snapshots(doc)
         assert POSITIVE_MUON_CHARGE_STATE not in snapshots
         assert snapshots[MUONIUM_CHARGE_STATE]["workspace_id"] == other["id"]
         assert "pin is removed" in confirmed_destructive_actions[-1]["detail"]
