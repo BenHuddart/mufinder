@@ -17,6 +17,7 @@ from mufinder.services.muon_sites_summary import (
     build_muon_sites_summary_snapshot,
     grouping_method_text,
     grouping_symmetry_text,
+    muon_sites_summary_empty_state,
     relaxed_site_grouping,
     relaxed_sites_grouped_record,
     summary_export_header_lines,
@@ -433,3 +434,78 @@ def test_a_grouping_recorded_when_applied_is_kept_when_the_host_changes_later(pr
 
     assert snapshot is not None
     assert snapshot["grouping"]["space_group_symbol"] == "P4_2/mnm"
+
+
+def test_empty_state_tracks_generation_relaxations_and_analysis_per_charge_state(project) -> None:
+    from mufinder.domain.models import CalculationRun, Job, MuonSite, Result
+    from tests.support.muon_sites import bind_muon_relaxation_row
+
+    service, doc, host = project
+
+    # No project or no starts on active host -> Generation.
+    no_doc = muon_sites_summary_empty_state(None, POSITIVE_MUON_CHARGE_STATE)
+    assert no_doc.route == "muon_candidates"
+    assert no_doc.button_label == "Go to Generation →"
+
+    for state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        empty = muon_sites_summary_empty_state(doc, state)
+        assert empty.route == "muon_candidates"
+        assert empty.button_label == "Go to Generation →"
+        assert "Muon Sites > Generation" in empty.placeholder
+
+    # Adding a generated start on the active host advances both cards to Relaxations.
+    start = MuonSite(
+        label="Start 1",
+        status="generated",
+        source_structure_id=host.id,
+        initial_fractional_position=(0.25, 0.25, 0.25),
+    )
+    doc.sites[start.id] = start
+    for state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        empty = muon_sites_summary_empty_state(doc, state)
+        assert empty.route == "muon_relaxations"
+        assert empty.button_label == "Go to Relaxations →"
+        assert "Muon Sites > Relaxations" in empty.placeholder
+
+    # Completing a positive-muon relaxation advances only Positive muon to Analysis.
+    relaxed = add_relaxed_muon_site(doc, label="pos_1", total_energy=-100.0)
+    relaxed.source_structure_id = host.id
+    pos_empty = muon_sites_summary_empty_state(doc, POSITIVE_MUON_CHARGE_STATE)
+    mu_empty = muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE)
+    assert pos_empty.route == "muon_analysis"
+    assert pos_empty.button_label == "Go to Analysis →"
+    assert "Muon Sites > Analysis" in pos_empty.placeholder
+    assert "'Pin to summary'" in pos_empty.placeholder
+    assert mu_empty.route == "muon_relaxations"
+    assert mu_empty.button_label == "Go to Relaxations →"
+
+    # Binding a completed muonium relaxation row on the active host advances Muonium to Analysis.
+    mu_job = Job(
+        label="relax-mu",
+        calc_type=MUONIUM_RELAXATION_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[mu_job.id] = mu_job
+    mu_run = CalculationRun(job_id=mu_job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+    mu_result = Result(calculation_run_id=mu_run.id, result_type=mu_job.calc_type, data={})
+    mu_run.result_id = mu_result.id
+    doc.runs[mu_run.id] = mu_run
+    doc.results[mu_result.id] = mu_result
+    bind_muon_relaxation_row(doc, start, mu_job, MUONIUM_CHARGE_STATE)
+    assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_analysis"
+
+    # An unconverged relaxation does not advance to Analysis.
+    doc.runs[relaxed.relaxation_run_id].convergence_achieved = False
+    assert muon_sites_summary_empty_state(doc, POSITIVE_MUON_CHARGE_STATE).route == (
+        "muon_relaxations"
+    )
+    doc.runs[relaxed.relaxation_run_id].convergence_achieved = True
+
+    # Switching to a fresh host resets both cards back to Generation.
+    other_host = host_structure(label="Other")
+    service.add_structure(doc, other_host)
+    doc.project.host_structure_id = other_host.id
+    for state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        empty = muon_sites_summary_empty_state(doc, state)
+        assert empty.route == "muon_candidates"
+        assert empty.button_label == "Go to Generation →"

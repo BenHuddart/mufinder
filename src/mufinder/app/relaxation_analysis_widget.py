@@ -7,7 +7,7 @@ import copy
 from uuid import UUID
 
 import numpy as np
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -61,7 +61,7 @@ from mufinder.app.theme import (
     style_warning_text,
     use_tabbed_table_corners,
 )
-from mufinder.app.workflow_table_utils import create_workflow_table
+from mufinder.app.workflow_table_utils import bind_delete_shortcuts, create_workflow_table
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
 from mufinder.science.relaxation_analysis import (
@@ -349,6 +349,7 @@ class RelaxationAnalysisWidget(QWidget):
     #: A workspace's id, once a grouping (clustering) has been applied to it.
     grouping_applied = Signal(str)
     add_sites_requested = Signal(str)
+    remove_sites_requested = Signal(str, list)
     pin_summary_requested = Signal(str)
     delete_requested = Signal(str)
     current_workspace_changed = Signal(str)
@@ -768,24 +769,77 @@ class RelaxationAnalysisWidget(QWidget):
             self, [self._relaxed_structure_export(job_id) for job_id in job_ids], fmt
         )
 
+    @staticmethod
+    def _selected_site_job_ids_in_table(table: QTreeWidget) -> list[UUID]:
+        job_ids: list[UUID] = []
+        seen: set[UUID] = set()
+        for item in table.selectedItems():
+            raw = item.data(0, _JOB_ID_ROLE)
+            if not raw:
+                continue
+            try:
+                job_id = UUID(str(raw))
+            except (TypeError, ValueError):
+                continue
+            if job_id not in seen:
+                job_ids.append(job_id)
+                seen.add(job_id)
+        return job_ids
+
     def _selected_site_job_ids(self, workspace_id: str) -> list[UUID]:
-        page = next(
-            (
-                self._workspace_tabs.widget(index)
-                for index in range(self._workspace_tabs.count())
-                if self._workspace_tabs.widget(index).property("workspace_id") == workspace_id
-            ),
-            None,
-        )
+        page = self._workspace_page(workspace_id)
         table = page.findChild(QTreeWidget) if page is not None else None
         if table is None:
             return []
-        job_ids: list[UUID] = []
-        for item in table.selectedItems():
-            raw = item.data(0, _JOB_ID_ROLE)
-            if raw:
-                job_ids.append(UUID(str(raw)))
-        return job_ids
+        return self._selected_site_job_ids_in_table(table)
+
+    def _request_remove_selected(self, workspace_id: str) -> None:
+        job_ids = self._selected_site_job_ids(workspace_id)
+        if not job_ids:
+            return
+        self.remove_sites_requested.emit(workspace_id, job_ids)
+
+    @staticmethod
+    def _sync_remove_button_for_table(table: QTreeWidget) -> None:
+        page = table.parentWidget()
+        while page is not None and page.property("workspace_id") is None:
+            page = page.parentWidget()
+        if page is None:
+            return
+        remove_button = page.findChild(QPushButton, "analysisRemoveSelectedButton")
+        if remove_button is not None:
+            remove_button.setEnabled(
+                bool(RelaxationAnalysisWidget._selected_site_job_ids_in_table(table))
+            )
+
+    def _build_site_tree_menu(
+        self, workspace_id: str, table: QTreeWidget, position: QPoint
+    ) -> QMenu | None:
+        item = table.itemAt(position)
+        if item is None or not item.data(0, _JOB_ID_ROLE):
+            return None
+        if not item.isSelected():
+            table.clearSelection()
+            item.setSelected(True)
+            table.setCurrentItem(item)
+        job_ids = self._selected_site_job_ids_in_table(table)
+        if not job_ids:
+            return None
+        menu = QMenu(table)
+        remove_action = menu.addAction("Remove from analysis")
+        remove_action.triggered.connect(
+            lambda _checked=False, wid=workspace_id, ids=list(job_ids): (
+                self.remove_sites_requested.emit(wid, ids)
+            )
+        )
+        return menu
+
+    def _open_site_tree_menu(self, workspace_id: str, table: QTreeWidget, position: QPoint) -> None:
+        menu = self._build_site_tree_menu(workspace_id, table, position)
+        if menu is None:
+            return
+        menu.exec(table.viewport().mapToGlobal(position))
+        menu.deleteLater()
 
     def _build_workspace_tab(self, workspace: Mapping[str, object]) -> QWidget:
         page = QWidget(self._workspace_tabs)
@@ -811,6 +865,16 @@ class RelaxationAnalysisWidget(QWidget):
         add_button = QPushButton("Add structure to analysis", header)
         add_button.clicked.connect(
             lambda _checked=False, wid=_workspace_id(workspace): self.add_sites_requested.emit(wid)
+        )
+        remove_button = QPushButton("Remove selected", header)
+        remove_button.setObjectName("analysisRemoveSelectedButton")
+        remove_button.setEnabled(False)
+        remove_button.setToolTip(
+            "Remove the selected relaxations from this workspace. The underlying "
+            "relaxation jobs remain in the project."
+        )
+        remove_button.clicked.connect(
+            lambda _checked=False, wid=_workspace_id(workspace): self._request_remove_selected(wid)
         )
         cluster_button = QPushButton("Clustering…", header)
         cluster_button.setToolTip(
@@ -880,6 +944,7 @@ class RelaxationAnalysisWidget(QWidget):
         header_layout.addWidget(displacement_button, 1, 3)
         header_layout.addWidget(pin_button, 1, 4)
         header_layout.addWidget(export_cif_button, 1, 5)
+        header_layout.addWidget(remove_button, 2, 1)
         header_layout.addWidget(export_relaxed_button, 2, 5)
         header_layout.setColumnStretch(1, 1)
         layout.addWidget(header)
@@ -900,6 +965,24 @@ class RelaxationAnalysisWidget(QWidget):
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        table.customContextMenuRequested.connect(
+            lambda position, wid=_workspace_id(workspace), tree=table: self._open_site_tree_menu(
+                wid, tree, position
+            )
+        )
+        table.itemSelectionChanged.connect(
+            lambda tree=table: self._sync_remove_button_for_table(tree)
+        )
+        table.setProperty(
+            "_delete_shortcuts",
+            bind_delete_shortcuts(
+                table,
+                lambda wid=_workspace_id(workspace): self._request_remove_selected(wid),
+                context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+                action="removing selected relaxations from the analysis workspace",
+            ),
+        )
         table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         table.header().setSectionResizeMode(self._LABEL_COLUMN, QHeaderView.ResizeMode.Stretch)
         use_tabbed_table_corners(table)
@@ -1054,6 +1137,7 @@ class RelaxationAnalysisWidget(QWidget):
             if column != self._LABEL_COLUMN:
                 table.resizeColumnToContents(column)
         table.header().setSectionResizeMode(self._LABEL_COLUMN, QHeaderView.ResizeMode.Stretch)
+        self._sync_remove_button_for_table(table)
         if not viewer_positions:
             return []
         return [

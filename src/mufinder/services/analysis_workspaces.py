@@ -35,13 +35,19 @@ from mufinder.persistence.migrations import (
     extract_workspace_view_state,
     workspace_uuid_from_raw,
 )
-from mufinder.services.analysis_grouping import DEFAULT_GROUPING_SETTINGS
+from mufinder.services.analysis_grouping import (
+    DEFAULT_GROUPING_SETTINGS,
+    cleared_clustering_state,
+    has_applied_grouping,
+)
 from mufinder.services.muon_sites_summary import (
     analysis_workspace_created_record,
     build_muon_sites_summary_snapshot,
     muon_sites_summary_snapshots,
     relaxed_sites_grouped_record,
     store_muon_sites_summary_snapshot,
+    unpin_muon_sites,
+    workspace_job_ids,
 )
 from mufinder.services.project_document import ProjectDocument, append_provenance
 from mufinder.services.study_findings import record_finding
@@ -298,6 +304,78 @@ def pinned_charge_states(document: ProjectDocument | None, workspace_id: object)
     ]
 
 
+@dataclass(frozen=True)
+class WorkspaceRemovalResult:
+    """Outcome of removing relaxation job ids from an analysis workspace."""
+
+    removed_job_ids: tuple[UUID, ...]
+    remaining_job_count: int
+    grouping_cleared: bool
+    unpinned_charge_states: tuple[str, ...]
+
+
+def remove_relaxations_from_workspace(
+    document: ProjectDocument,
+    workspace_id: object,
+    job_ids: Sequence[UUID | str],
+) -> WorkspaceRemovalResult | None:
+    """Remove ``job_ids`` from one workspace without touching the project's relaxation jobs.
+
+    Any applied clustering result and tolerance scan are cleared while keeping
+    the workspace's saved grouping method and tolerances. When an applied
+    grouping is cleared, any Muon Sites summary pin sourced from this workspace
+    is unpinned as well. Returns ``None`` when no workspace has ``workspace_id``.
+    """
+
+    workspaces = analysis_workspaces(document)
+    index = next(
+        (
+            position
+            for position, workspace in enumerate(workspaces)
+            if str(workspace.get("id", "")) == str(workspace_id)
+        ),
+        None,
+    )
+    if index is None:
+        return None
+    workspace = workspaces[index]
+    remove_set = {job_id for job_id in map(uuid_or_none, job_ids) if job_id is not None}
+    current_ids = workspace_job_ids(workspace)
+    removed: list[UUID] = []
+    kept: list[UUID] = []
+    seen_removed: set[UUID] = set()
+    for job_id in current_ids:
+        if job_id in remove_set:
+            if job_id not in seen_removed:
+                removed.append(job_id)
+                seen_removed.add(job_id)
+        else:
+            kept.append(job_id)
+    if not removed:
+        return WorkspaceRemovalResult(
+            removed_job_ids=(),
+            remaining_job_count=len(current_ids),
+            grouping_cleared=False,
+            unpinned_charge_states=(),
+        )
+    had_grouping = has_applied_grouping(workspace.get("clustering"))
+    workspace["job_ids"] = [str(job_id) for job_id in kept]
+    workspace["clustering"] = cleared_clustering_state(workspace.get("clustering"))
+    workspaces[index] = workspace
+    set_analysis_workspaces(document, workspaces)
+    unpinned: list[str] = []
+    if had_grouping:
+        for charge_state in pinned_charge_states(document, workspace_id):
+            if unpin_muon_sites(document, charge_state):
+                unpinned.append(charge_state)
+    return WorkspaceRemovalResult(
+        removed_job_ids=tuple(removed),
+        remaining_job_count=len(kept),
+        grouping_cleared=had_grouping,
+        unpinned_charge_states=tuple(unpinned),
+    )
+
+
 def delete_analysis_workspace(document: ProjectDocument, workspace_id: object) -> list[str] | None:
     """Delete a workspace and any summary pin taken from it.
 
@@ -373,6 +451,33 @@ class PinResult:
     refusal: PinRefusal | None = None
 
 
+def _build_validated_pin(
+    document: ProjectDocument, workspace_id: object
+) -> tuple[PinResult, dict[str, object] | None] | None:
+    workspace = find_analysis_workspace(document, workspace_id)
+    if workspace is None:
+        return None
+    snapshot = build_muon_sites_summary_snapshot(workspace, workspace_host(document, workspace))
+    if snapshot is None:
+        return PinResult(refusal=PinRefusal.NOT_CLUSTERED), None
+    host_id = document.project.host_structure_id
+    if str(snapshot.get("host_structure_id", "")) != ("" if host_id is None else str(host_id)):
+        return PinResult(refusal=PinRefusal.OTHER_HOST), None
+    charge_state = str(snapshot.get("charge_state", POSITIVE_MUON_CHARGE_STATE))
+    if charge_state not in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        return PinResult(refusal=PinRefusal.UNSUPPORTED_CHARGE_STATE), None
+    return PinResult(charge_state=charge_state), snapshot
+
+
+def validate_pin_analysis_workspace(
+    document: ProjectDocument, workspace_id: object
+) -> PinResult | None:
+    """Validate whether ``workspace_id`` can be pinned without modifying the project."""
+
+    checked = _build_validated_pin(document, workspace_id)
+    return None if checked is None else checked[0]
+
+
 def pin_analysis_workspace(document: ProjectDocument, workspace_id: object) -> PinResult | None:
     """Pin a workspace's distinct sites to the Muon Sites summary.
 
@@ -383,20 +488,14 @@ def pin_analysis_workspace(document: ProjectDocument, workspace_id: object) -> P
     when no workspace has that id.
     """
 
-    workspace = find_analysis_workspace(document, workspace_id)
-    if workspace is None:
+    checked = _build_validated_pin(document, workspace_id)
+    if checked is None:
         return None
-    snapshot = build_muon_sites_summary_snapshot(workspace, workspace_host(document, workspace))
-    if snapshot is None:
-        return PinResult(refusal=PinRefusal.NOT_CLUSTERED)
-    host_id = document.project.host_structure_id
-    if str(snapshot.get("host_structure_id", "")) != ("" if host_id is None else str(host_id)):
-        return PinResult(refusal=PinRefusal.OTHER_HOST)
-    charge_state = str(snapshot.get("charge_state", POSITIVE_MUON_CHARGE_STATE))
-    if charge_state not in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
-        return PinResult(refusal=PinRefusal.UNSUPPORTED_CHARGE_STATE)
-    store_muon_sites_summary_snapshot(document, charge_state, snapshot)
-    return PinResult(charge_state=charge_state)
+    result, snapshot = checked
+    if result.refusal is not None or snapshot is None or result.charge_state is None:
+        return result
+    store_muon_sites_summary_snapshot(document, result.charge_state, snapshot)
+    return result
 
 
 __all__ = [
@@ -404,6 +503,7 @@ __all__ = [
     "PinResult",
     "RELAXATION_ANALYSIS_VIEW_STATES_KEY",
     "WORKSPACE_SCHEMA_VERSION",
+    "WorkspaceRemovalResult",
     "add_analysis_workspace",
     "analysis_workspace_count",
     "analysis_workspace_labels",
@@ -415,7 +515,9 @@ __all__ = [
     "pin_analysis_workspace",
     "pinned_charge_states",
     "record_grouping_applied",
+    "remove_relaxations_from_workspace",
     "set_analysis_workspaces",
+    "validate_pin_analysis_workspace",
     "workspace_host",
     "workspace_name",
 ]

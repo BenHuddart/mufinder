@@ -7,24 +7,28 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton
 
+from mufinder.app import workflow_table_utils
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.muon_sites_summary_widget import MuonSitesSummaryWidget
 from mufinder.app.relaxation_analysis_widget import RelaxationAnalysisWidget
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
-from mufinder.domain.models import Structure
+from mufinder.domain.models import MuonSite, Structure
 from mufinder.services.analysis_workspaces import (
     default_workspace_state,
     set_analysis_workspaces,
 )
 from mufinder.services.source_candidates import CompletedRelaxationAnalysisSource
 from mufinder.services.muon_sites_summary import (
+    MuonSitesEmptyState,
     muon_sites_summary_snapshots,
     store_muon_sites_summary_snapshot,
     validated_muon_sites_summary_snapshot,
 )
 from tests.support.main_window import window_with_host
+from tests.support.muon_sites import add_relaxed_muon_site
 from tests.support.structures import host_structure
 
 
@@ -139,16 +143,16 @@ def test_summary_panel_shows_placeholder_when_nothing_pinned(qapp) -> None:
         widget.deleteLater()
 
 
-def test_summary_empty_open_button_routes_to_analysis_root(qapp) -> None:
+def test_summary_empty_open_button_routes_to_empty_state_route(qapp) -> None:
     widget = MuonSitesSummaryWidget()
-    root_requests: list[bool] = []
+    route_requests: list[str] = []
     workspace_requests: list[str] = []
-    widget.open_analysis_root_requested.connect(lambda: root_requests.append(True))
+    widget.open_route_requested.connect(route_requests.append)
     widget.open_analysis_requested.connect(workspace_requests.append)
     try:
         panel = widget._panels[POSITIVE_MUON_CHARGE_STATE]
         panel._open_button.click()
-        assert root_requests == [True]
+        assert route_requests == ["muon_analysis"]
         assert workspace_requests == []
     finally:
         widget.deleteLater()
@@ -769,3 +773,154 @@ def test_summary_scroll_area_is_not_a_tab_stop(qapp) -> None:
     assert not widget._scroll.focusPolicy() & Qt.FocusPolicy.TabFocus
 
     widget.deleteLater()
+
+
+def test_summary_header_hides_pin_hint_when_any_card_is_pinned(qapp) -> None:
+    host = host_structure()
+    widget = MuonSitesSummaryWidget()
+    try:
+        assert not widget._hint.isHidden()
+        assert widget._subtitle.text() == widget._UNPINNED_SUBTITLE
+
+        widget.set_panel(
+            POSITIVE_MUON_CHARGE_STATE,
+            snapshot=_snapshot("ws-1", host),
+            host_structure=host,
+        )
+        assert widget._hint.isHidden()
+        assert widget._subtitle.text() == widget._PINNED_SUBTITLE
+
+        widget.set_panel(
+            POSITIVE_MUON_CHARGE_STATE,
+            snapshot=None,
+            host_structure=host,
+            placeholder_message="empty",
+        )
+        assert not widget._hint.isHidden()
+        assert widget._subtitle.text() == widget._UNPINNED_SUBTITLE
+    finally:
+        widget.deleteLater()
+
+
+def test_summary_empty_card_anchors_placeholder_at_top_beside_pinned_card(qapp) -> None:
+    host = host_structure()
+    widget = MuonSitesSummaryWidget()
+    try:
+        widget.set_panel(
+            POSITIVE_MUON_CHARGE_STATE,
+            snapshot=_snapshot("ws-1", host),
+            host_structure=host,
+        )
+        widget.set_panel(
+            MUONIUM_CHARGE_STATE,
+            snapshot=None,
+            host_structure=host,
+            empty_state=MuonSitesEmptyState(
+                route="muon_relaxations",
+                button_label="Go to Relaxations →",
+                placeholder="Stage and run muonium relaxations under Muon Sites > Relaxations.",
+            ),
+        )
+        widget.resize(1280, 960)
+        widget.show()
+        qapp.processEvents()
+
+        empty_panel = widget._panels[MUONIUM_CHARGE_STATE]
+        pinned_panel = widget._panels[POSITIVE_MUON_CHARGE_STATE]
+        assert empty_panel._open_button.text() == "Go to Relaxations →"
+        assert empty_panel._empty_body.isVisible()
+        # Placeholder sits at the top of _empty_body (y == 0), not floating mid-card.
+        assert empty_panel._placeholder.geometry().top() == 0
+        assert empty_panel._placeholder.geometry().bottom() < pinned_panel.height() // 2
+    finally:
+        widget.close()
+        widget.deleteLater()
+
+
+def test_summary_delete_and_backspace_shortcuts_unpin_focused_pinned_card(qapp) -> None:
+    host = host_structure()
+    widget = MuonSitesSummaryWidget()
+    unpinned: list[str] = []
+    widget.unpin_requested.connect(unpinned.append)
+    try:
+        widget.set_panel(
+            POSITIVE_MUON_CHARGE_STATE,
+            snapshot=_snapshot("ws-1", host),
+            host_structure=host,
+        )
+        widget.resize(1100, 700)
+        widget.show()
+        qapp.processEvents()
+
+        pos_panel = widget._panels[POSITIVE_MUON_CHARGE_STATE]
+        mu_panel = widget._panels[MUONIUM_CHARGE_STATE]
+
+        # Focus inside the empty Muonium card: Delete/Backspace are silent no-ops.
+        mu_panel._open_button.setFocus(Qt.FocusReason.TabFocusReason)
+        qapp.processEvents()
+        QTest.keyClick(mu_panel._open_button, Qt.Key.Key_Delete)
+        QTest.keyClick(mu_panel._open_button, Qt.Key.Key_Backspace)
+        assert unpinned == []
+
+        # Focus inside the pinned Positive muon card's table: both Delete and Backspace emit unpin.
+        pos_panel._table.setFocus(Qt.FocusReason.TabFocusReason)
+        qapp.processEvents()
+        QTest.keyClick(pos_panel._table, Qt.Key.Key_Delete)
+        assert unpinned == [POSITIVE_MUON_CHARGE_STATE]
+
+        QTest.keyClick(pos_panel._table, Qt.Key.Key_Backspace)
+        assert unpinned == [POSITIVE_MUON_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE]
+    finally:
+        widget.close()
+        widget.deleteLater()
+
+
+def test_summary_empty_card_buttons_route_to_generation_relaxations_and_analysis(
+    qapp, tmp_path: Path
+) -> None:
+    window, _service, doc, host = _window_with_host(tmp_path)
+    try:
+        pos_panel = window._muon_sites_summary_view._panels[POSITIVE_MUON_CHARGE_STATE]
+        mu_panel = window._muon_sites_summary_view._panels[MUONIUM_CHARGE_STATE]
+
+        # 1. No starts on active host -> Go to Generation -> muon_candidates
+        window._set_active_route("muon_sites")
+        assert pos_panel._open_button.text() == "Go to Generation →"
+        pos_panel._open_button.click()
+        assert window._project_navigator.active_route() == "muon_candidates"
+
+        # 2. Starts exist, no completed relaxations -> Go to Relaxations -> muon_relaxations
+        start = MuonSite(
+            label="Start 1",
+            status="generated",
+            source_structure_id=host.id,
+            initial_fractional_position=(0.25, 0.25, 0.25),
+        )
+        doc.sites[start.id] = start
+        window._set_active_route("muon_sites")
+        assert pos_panel._open_button.text() == "Go to Relaxations →"
+        assert mu_panel._open_button.text() == "Go to Relaxations →"
+        mu_panel._open_button.click()
+        assert window._project_navigator.active_route() == "muon_relaxations"
+
+        # 3. Completed positive-muon relaxation -> Positive muon goes to Analysis; Muonium stays Relaxations
+        relaxed = add_relaxed_muon_site(doc, label="pos_1", total_energy=-100.0)
+        relaxed.source_structure_id = host.id
+        window._set_active_route("muon_sites")
+        assert pos_panel._open_button.text() == "Go to Analysis →"
+        assert mu_panel._open_button.text() == "Go to Relaxations →"
+        pos_panel._open_button.click()
+        assert window._project_navigator.active_route() == "muon_analysis"
+    finally:
+        window.close()
+
+
+def test_unpin_confirmation_cancel_keeps_pin_in_window(qapp, tmp_path: Path, monkeypatch) -> None:
+    window, _service, doc, host = _window_with_host(tmp_path)
+    try:
+        store_muon_sites_summary_snapshot(doc, POSITIVE_MUON_CHARGE_STATE, _snapshot("ws-1", host))
+        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
+        window._analysis_workspaces_controller.unpin(POSITIVE_MUON_CHARGE_STATE)
+        assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(doc)
+    finally:
+        window.close()

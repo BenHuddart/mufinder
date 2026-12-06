@@ -18,14 +18,17 @@ everything the window owns arrives through :class:`AnalysisWorkspacesDeps`.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from uuid import UUID
 
 from PySide6.QtWidgets import QDialog, QInputDialog, QLineEdit, QMessageBox, QWidget
 
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, muon_charge_state_label
 from mufinder.domain.routes import relaxation_analysis_workspace_route
 from mufinder.domain.text import plural
+from mufinder.persistence.codec import uuid_or_none
+from mufinder.services.analysis_grouping import has_applied_grouping
 from mufinder.services.analysis_workspaces import (
     PinRefusal,
     add_analysis_workspace,
@@ -35,9 +38,17 @@ from mufinder.services.analysis_workspaces import (
     pin_analysis_workspace,
     pinned_charge_states,
     record_grouping_applied,
+    remove_relaxations_from_workspace,
     set_analysis_workspaces,
+    validate_pin_analysis_workspace,
+    workspace_name,
 )
-from mufinder.services.muon_sites_summary import unpin_muon_sites, workspace_job_ids
+from mufinder.services.muon_sites_summary import (
+    muon_sites_summary_snapshots,
+    unpin_muon_sites,
+    validated_muon_sites_summary_snapshot,
+    workspace_job_ids,
+)
 from mufinder.services.source_candidates import (
     CompletedRelaxationAnalysisSource,
     mixes_calculations,
@@ -294,6 +305,58 @@ class AnalysisWorkspacesController:
             f"Added {plural(len(selected), 'relaxation result')} to the analysis workspace"
         )
 
+    def remove_relaxations(self, workspace_id: str, job_ids: Sequence[UUID | str]) -> None:
+        """Confirm and remove selected relaxations from one workspace, keeping the jobs."""
+
+        document = self._context.document()
+        if document is None:
+            return
+        workspace = find_analysis_workspace(document, workspace_id)
+        if workspace is None:
+            return
+        requested = {job_id for job_id in map(uuid_or_none, job_ids) if job_id is not None}
+        matching = [job_id for job_id in workspace_job_ids(workspace) if job_id in requested]
+        if not matching:
+            return
+        name = workspace_name(workspace)
+        had_grouping = has_applied_grouping(workspace.get("clustering"))
+        will_unpin = had_grouping and bool(pinned_charge_states(document, workspace_id))
+        detail_parts = [
+            "The underlying relaxation jobs stay in the project and can be added back later."
+        ]
+        if had_grouping and will_unpin:
+            detail_parts.append(
+                "Its applied clustering and its Muon Sites summary pin will be cleared; "
+                "your clustering method and tolerances are kept."
+            )
+        elif had_grouping:
+            detail_parts.append(
+                "Its applied clustering will be cleared; your clustering method and "
+                "tolerances are kept."
+            )
+        if not workflow_table_utils.confirm_destructive(
+            self._deps.dialog_parent(),
+            "Remove from analysis",
+            f"Remove {plural(len(matching), 'relaxation')} from '{name}'?",
+            " ".join(detail_parts),
+            accept_label="Remove from analysis",
+        ):
+            return
+        result = remove_relaxations_from_workspace(document, workspace_id, matching)
+        if result is None or not result.removed_job_ids:
+            return
+        self._deps.refresh_analysis_page()
+        self._deps.refresh_navigator()
+        if result.unpinned_charge_states:
+            self._deps.refresh_muon_sites_summary()
+            self._deps.refresh_pinned_site_consumers()
+        self._context.persist_ui_state(
+            failure_message="The relaxations were removed from the analysis, but autosave failed."
+        )
+        self._context.status_message(
+            f"Removed {plural(len(result.removed_job_ids), 'relaxation')} from '{name}'"
+        )
+
     def record_grouping(self, workspace_id: str) -> None:
         """Record the grouping just applied to a workspace in the Journal and save it."""
 
@@ -339,12 +402,51 @@ class AnalysisWorkspacesController:
         document = self._context.document()
         if document is None:
             return
-        result = pin_analysis_workspace(document, workspace_id)
-        if result is None:
+        checked = validate_pin_analysis_workspace(document, workspace_id)
+        if checked is None:
             return
-        if result.refusal is not None:
-            title, text = _PIN_REFUSALS[result.refusal]
+        if checked.refusal is not None:
+            title, text = _PIN_REFUSALS[checked.refusal]
             self._context.show_info(title, text)
+            return
+        charge_state = str(checked.charge_state)
+        existing = validated_muon_sites_summary_snapshot(document, charge_state)
+        if existing is not None:
+            workspace = find_analysis_workspace(document, workspace_id)
+            new_name = workspace_name(workspace) if workspace is not None else "Relaxation analysis"
+            existing_workspace_id = str(existing.get("workspace_id", "")).strip()
+            existing_name = str(existing.get("workspace_name", "")).strip() or "Analysis workspace"
+            charge_label = muon_charge_state_label(charge_state)
+            if existing_workspace_id == str(workspace_id):
+                prompt_text = f"Replace the pinned {charge_label} sites from '{existing_name}'?"
+                detail = (
+                    "The Muon Sites summary already has a pinned snapshot from this analysis. "
+                    "Replacing it updates the summary and downstream workflows with the "
+                    "current clustering."
+                )
+            else:
+                prompt_text = (
+                    f"Replace the pinned {charge_label} sites from '{existing_name}' "
+                    f"with '{new_name}'?"
+                )
+                detail = (
+                    "The Muon Sites summary holds one pinned snapshot per charge state. "
+                    "Replacing it updates the summary and downstream workflows."
+                )
+            choice = workflow_table_utils.confirm_choice(
+                self._deps.dialog_parent(),
+                "Replace pinned sites",
+                prompt_text,
+                (("replace", "Replace pinned sites"), ("cancel", "Cancel")),
+                default="cancel",
+                escape="cancel",
+                detail=detail,
+                icon=QMessageBox.Icon.Warning,
+            )
+            if choice != "replace":
+                return
+        result = pin_analysis_workspace(document, workspace_id)
+        if result is None or result.refusal is not None:
             return
         charge_state = str(result.charge_state)
         self._deps.refresh_muon_sites_summary()
@@ -358,12 +460,32 @@ class AnalysisWorkspacesController:
         )
 
     def unpin(self, charge_state: str) -> None:
-        """Remove ``charge_state``'s pin from the Muon Sites summary."""
+        """Confirm and remove ``charge_state``'s pin from the Muon Sites summary."""
 
         document = self._context.document()
         if document is None:
             return
         key = str(charge_state)
+        snapshot = muon_sites_summary_snapshots(document).get(key)
+        if snapshot is None:
+            return
+        charge_label = muon_charge_state_label(key)
+        source_name = (
+            str(snapshot.get("workspace_name", "")).strip() if isinstance(snapshot, Mapping) else ""
+        )
+        detail = (
+            f"The pinned sites from '{source_name}' will be cleared from the summary. "
+            if source_name
+            else "The pinned sites will be cleared from the summary. "
+        ) + "The analysis workspace and its relaxations stay in the project."
+        if not workflow_table_utils.confirm_destructive(
+            self._deps.dialog_parent(),
+            "Unpin muon sites",
+            f"Unpin {charge_label} sites from the Muon Sites summary?",
+            detail,
+            accept_label="Unpin",
+        ):
+            return
         if not unpin_muon_sites(document, key):
             return
         self._deps.refresh_muon_sites_summary()
@@ -371,9 +493,7 @@ class AnalysisWorkspacesController:
         self._context.persist_ui_state(
             failure_message="The muon sites summary was updated, but autosave failed."
         )
-        self._context.status_message(
-            f"Unpinned {muon_charge_state_label(key)} sites from the Muon Sites summary"
-        )
+        self._context.status_message(f"Unpinned {charge_label} sites from the Muon Sites summary")
 
     def open_pinned_analysis(self, workspace_id: str) -> None:
         """Open the analysis workspace a pin was taken from."""

@@ -535,18 +535,157 @@ def test_a_pin_from_another_host_says_to_switch_host(harness: _Harness) -> None:
     assert "Switch to that host" in text
 
 
-def test_unpinning_removes_the_pin_and_saves(harness: _Harness) -> None:
+def test_unpinning_removes_the_pin_and_saves(
+    harness: _Harness, confirmed_destructive_actions
+) -> None:
     store_muon_sites_summary_snapshot(
-        harness.document, POSITIVE_MUON_CHARGE_STATE, {"workspace_id": "ws", "sites": []}
+        harness.document,
+        POSITIVE_MUON_CHARGE_STATE,
+        {"workspace_id": "ws", "workspace_name": "Sites", "sites": []},
     )
 
     harness.controller().unpin(POSITIVE_MUON_CHARGE_STATE)
     harness.controller().unpin(POSITIVE_MUON_CHARGE_STATE)
 
+    assert len(confirmed_destructive_actions) == 1
+    prompt = confirmed_destructive_actions[-1]
+    assert prompt["title"] == "Unpin muon sites"
+    assert prompt["accept_label"] == "Unpin"
+    assert prompt["reject_label"] == "Cancel"
+    assert "'Sites'" in prompt["detail"]
     assert muon_sites_summary_snapshots(harness.document) == {}
     assert harness.calls == ["summary", "consumers"]
     assert harness.persisted == ["The muon sites summary was updated, but autosave failed."]
     assert harness.statuses == ["Unpinned positive muon sites from the Muon Sites summary"]
+
+
+def test_declining_unpin_keeps_the_pin(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    store_muon_sites_summary_snapshot(
+        harness.document,
+        POSITIVE_MUON_CHARGE_STATE,
+        {"workspace_id": "ws", "workspace_name": "Sites", "sites": []},
+    )
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
+
+    harness.controller().unpin(POSITIVE_MUON_CHARGE_STATE)
+
+    assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(harness.document)
+    assert harness.calls == []
+    assert harness.persisted == []
+
+
+def test_pinning_over_an_existing_pin_confirms_replacement(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, answered_choices
+) -> None:
+    first = _workspace(harness.host, name="First analysis")
+    second = _workspace(harness.host, name="Second analysis")
+    store_workspaces(harness.document, first, second)
+
+    # First pin needs no replacement confirmation.
+    harness.controller().pin_to_summary(str(first["id"]))
+    assert answered_choices == []
+    assert (
+        muon_sites_summary_snapshots(harness.document)[POSITIVE_MUON_CHARGE_STATE]["workspace_id"]
+        == first["id"]
+    )
+
+    # Pinning another workspace defaults to Cancel and keeps the existing pin.
+    harness.controller().pin_to_summary(str(second["id"]))
+    assert len(answered_choices) == 1
+    prompt = answered_choices[-1]
+    assert prompt["title"] == "Replace pinned sites"
+    assert prompt["choices"] == [("replace", "Replace pinned sites"), ("cancel", "Cancel")]
+    assert (prompt["default"], prompt["escape"]) == ("cancel", "cancel")
+    assert "'First analysis'" in prompt["text"]
+    assert "'Second analysis'" in prompt["text"]
+    assert (
+        muon_sites_summary_snapshots(harness.document)[POSITIVE_MUON_CHARGE_STATE]["workspace_id"]
+        == first["id"]
+    )
+
+    # Re-pinning the same workspace also asks for replacement confirmation.
+    harness.controller().pin_to_summary(str(first["id"]))
+    assert len(answered_choices) == 2
+    assert "already has a pinned snapshot from this analysis" in str(answered_choices[-1]["detail"])
+
+    # Accepting replacement overwrites the pinned snapshot.
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "replace")
+    harness.controller().pin_to_summary(str(second["id"]))
+    assert (
+        muon_sites_summary_snapshots(harness.document)[POSITIVE_MUON_CHARGE_STATE]["workspace_id"]
+        == second["id"]
+    )
+
+    # Pinning a different charge state does not prompt.
+    muonium = _workspace(harness.host, charge_state=MUONIUM_CHARGE_STATE, name="Muonium analysis")
+    store_workspaces(harness.document, first, second, muonium)
+    asked_muonium: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda _p, title, *_a, **_k: asked_muonium.append(title) or "cancel",
+    )
+    harness.controller().pin_to_summary(str(muonium["id"]))
+    assert asked_muonium == []
+    assert MUONIUM_CHARGE_STATE in muon_sites_summary_snapshots(harness.document)
+
+
+def test_remove_relaxations_confirms_clears_grouping_and_unpins(
+    harness: _Harness, confirmed_destructive_actions
+) -> None:
+    job_a, job_b = uuid4(), uuid4()
+    workspace = clustered_workspace(
+        harness.host,
+        [ClusterSpec(1, job_a, wyckoff_label="8c"), ClusterSpec(2, job_b, wyckoff_label="6b")],
+        name="Sites",
+    )
+    store_workspaces(harness.document, workspace)
+    harness.controller().pin_to_summary(str(workspace["id"]))
+    harness.calls.clear()
+    harness.persisted.clear()
+    harness.statuses.clear()
+
+    harness.controller().remove_relaxations(str(workspace["id"]), [job_a])
+
+    prompt = confirmed_destructive_actions[-1]
+    assert prompt["title"] == "Remove from analysis"
+    assert prompt["text"] == "Remove 1 relaxation from 'Sites'?"
+    assert prompt["accept_label"] == "Remove from analysis"
+    assert prompt["reject_label"] == "Cancel"
+    assert "underlying relaxation jobs stay" in prompt["detail"]
+    assert "applied clustering and its Muon Sites summary pin will be cleared" in prompt["detail"]
+    (updated,) = analysis_workspaces(harness.document)
+    assert updated["job_ids"] == [str(job_b)]
+    assert updated["clustering"]["result"] is None
+    assert muon_sites_summary_snapshots(harness.document) == {}
+    assert harness.calls == ["analysis", "navigator", "summary", "consumers"]
+    assert harness.persisted == [
+        "The relaxations were removed from the analysis, but autosave failed."
+    ]
+    assert harness.statuses == ["Removed 1 relaxation from 'Sites'"]
+
+
+def test_declining_remove_relaxations_leaves_workspace_and_pin_intact(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_a = uuid4()
+    workspace = clustered_workspace(
+        harness.host, [ClusterSpec(1, job_a, wyckoff_label="8c")], name="Sites"
+    )
+    store_workspaces(harness.document, workspace)
+    harness.controller().pin_to_summary(str(workspace["id"]))
+    harness.calls.clear()
+    harness.persisted.clear()
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
+
+    harness.controller().remove_relaxations(str(workspace["id"]), [job_a])
+
+    (kept,) = analysis_workspaces(harness.document)
+    assert kept["job_ids"] == [str(job_a)]
+    assert kept["clustering"]["result"] is not None
+    assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(harness.document)
+    assert harness.calls == []
+    assert harness.persisted == []
 
 
 def test_opening_a_pinned_analysis_focuses_its_workspace(harness: _Harness) -> None:

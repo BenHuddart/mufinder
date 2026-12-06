@@ -187,3 +187,51 @@ def test_host_mismatch_switch_refreshes_muon_sites_summary_and_saves_project(
     reloaded = ProjectService().load_project(document.project_root)
     assert reloaded.project.host_structure_id == other.id
     window.close()
+
+
+def test_analysis_removal_pin_replacement_and_unpin_use_action_named_confirmations(
+    main_window, tmp_path: Path, confirmed_destructive_actions, answered_choices
+) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.analysis_workspaces import set_analysis_workspaces
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace
+
+    window = main_window
+    _service, document, host = open_project_with_host(window, tmp_path)
+    job_a, job_b = uuid4(), uuid4()
+    first = clustered_workspace(
+        host,
+        [ClusterSpec(1, job_a, (0.25, 0.25, 0.25), 0.0, "8c")],
+        name="First",
+    )
+    second = clustered_workspace(
+        host,
+        [ClusterSpec(1, job_b, (0.5, 0.0, 0.0), 0.0, "6b")],
+        name="Second",
+    )
+    set_analysis_workspaces(document, [first, second])
+
+    # Pin first, then attempt to overwrite with second -> confirm_choice defaults to Cancel.
+    window._analysis_workspaces_controller.pin_to_summary(str(first["id"]))
+    window._analysis_workspaces_controller.pin_to_summary(str(second["id"]))
+    assert answered_choices[-1]["title"] == "Replace pinned sites"
+    assert answered_choices[-1]["choices"] == [
+        ("replace", "Replace pinned sites"),
+        ("cancel", "Cancel"),
+    ]
+    assert (answered_choices[-1]["default"], answered_choices[-1]["escape"]) == (
+        "cancel",
+        "cancel",
+    )
+
+    # Remove relaxation from first -> confirm_destructive with "Remove from analysis" / "Cancel".
+    window._analysis_workspaces_controller.remove_relaxations(str(first["id"]), [job_a])
+    assert confirmed_destructive_actions[-1]["accept_label"] == "Remove from analysis"
+    assert confirmed_destructive_actions[-1]["reject_label"] == "Cancel"
+
+    # Pin second then unpin -> confirm_destructive with "Unpin" / "Cancel".
+    window._analysis_workspaces_controller.pin_to_summary(str(second["id"]))
+    window._analysis_workspaces_controller.unpin(POSITIVE_MUON_CHARGE_STATE)
+    assert confirmed_destructive_actions[-1]["accept_label"] == "Unpin"
+    assert confirmed_destructive_actions[-1]["reject_label"] == "Cancel"
+    window.close()

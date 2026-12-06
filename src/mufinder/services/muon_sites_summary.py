@@ -24,12 +24,14 @@ from mufinder.domain.charge_states import (
     canonical_charge_state,
     muon_charge_state_label,
 )
-from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import ProvenanceRecord, Structure
 from mufinder.domain.text import space_group_text
+from mufinder.domain.workflows import stage_spec
 from mufinder.persistence.codec import to_jsonable, uuid_or_none
 from mufinder.science.spglib_compat import SYMMETRY_TOLERANCE_ANG, host_symmetry
 from mufinder.services.project_document import ProjectDocument
+from mufinder.services.project_summary import latest_run_for_job, muon_relaxation_row_jobs
 from mufinder.services.study_findings import FINGERPRINT_KEY, SUBJECT_KEY, input_fingerprint
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
@@ -54,6 +56,116 @@ NO_PINNED_SITES_NOTICE = (
     "No muon sites are pinned to the Muon Sites summary yet. Pin the distinct "
     "sites from a clustered analysis, or show every relaxed site."
 )
+
+
+@dataclass(frozen=True, slots=True)
+class MuonSitesEmptyState:
+    """Next-step route, action label and guidance for an unpinned summary card."""
+
+    route: str
+    button_label: str
+    placeholder: str
+
+
+def _has_completed_relaxations_for_host(
+    document: ProjectDocument,
+    host_id: UUID,
+    charge_state: str,
+) -> bool:
+    for definition in document.calculations.values():
+        if definition.workflow_stage != WorkflowStage.MUON_RELAXATION:
+            continue
+        if host_id not in definition.input_structure_ids:
+            continue
+        for _label, row_charge_state, _site_id, job in muon_relaxation_row_jobs(
+            document, definition
+        ):
+            if row_charge_state != charge_state:
+                continue
+            if job is None or job.status != JobStatus.COMPLETED:
+                continue
+            latest_run = latest_run_for_job(document, job.id)
+            if (
+                latest_run is not None
+                and latest_run.result_id is not None
+                and latest_run.convergence_achieved is not False
+            ):
+                return True
+    for site in document.sites.values():
+        if site.source_structure_id is not None and site.source_structure_id != host_id:
+            continue
+        if site.relaxation_run_id is None:
+            continue
+        run = document.runs.get(site.relaxation_run_id)
+        if run is None or run.result_id is None or run.convergence_achieved is False:
+            continue
+        job = document.jobs.get(run.job_id) if run.job_id is not None else None
+        if job is None or job.status != JobStatus.COMPLETED:
+            continue
+        if charge_state_for_job(job) == charge_state:
+            return True
+    return False
+
+
+def _has_starts_for_host(document: ProjectDocument, host_id: UUID) -> bool:
+    for site in document.sites.values():
+        if site.source_structure_id is None or site.source_structure_id == host_id:
+            return True
+    for definition in document.calculations.values():
+        if definition.workflow_stage != WorkflowStage.MUON_RELAXATION:
+            continue
+        if host_id not in definition.input_structure_ids:
+            continue
+        if muon_relaxation_row_jobs(document, definition):
+            return True
+    return False
+
+
+def muon_sites_summary_empty_state(
+    document: ProjectDocument | None,
+    charge_state: str,
+) -> MuonSitesEmptyState:
+    """Return the next-step empty-card action and placeholder for ``charge_state``.
+
+    Routes to ``Generation`` when no starting positions exist on the active host,
+    to ``Relaxations`` when starts exist without completed relaxations for
+    ``charge_state``, and to ``Analysis`` once completed relaxations exist.
+    """
+
+    canonical = canonical_charge_state(charge_state) or POSITIVE_MUON_CHARGE_STATE
+    label = muon_charge_state_label(canonical)
+    generation_route = stage_spec(WorkflowStage.MUON_GENERATION).route_key
+    relaxations_route = stage_spec(WorkflowStage.MUON_RELAXATION).route_key
+    analysis_route = stage_spec(WorkflowStage.SITE_ANALYSIS).route_key
+
+    host_id = document.project.host_structure_id if document is not None else None
+    if document is not None and host_id is not None:
+        if _has_completed_relaxations_for_host(document, host_id, canonical):
+            return MuonSitesEmptyState(
+                route=analysis_route,
+                button_label="Go to Analysis →",
+                placeholder=(
+                    f"No {label} analysis is pinned yet. Group completed {label} "
+                    "relaxations under Muon Sites > Analysis, then choose 'Pin to summary'."
+                ),
+            )
+        if _has_starts_for_host(document, host_id):
+            return MuonSitesEmptyState(
+                route=relaxations_route,
+                button_label="Go to Relaxations →",
+                placeholder=(
+                    f"No completed {label} relaxations exist yet. Stage and run {label} "
+                    "relaxations under Muon Sites > Relaxations."
+                ),
+            )
+    return MuonSitesEmptyState(
+        route=generation_route,
+        button_label="Go to Generation →",
+        placeholder=(
+            "No starting positions exist for this host yet. Generate candidate sites "
+            f"under Muon Sites > Generation, then stage {label} relaxations."
+        ),
+    )
 
 
 # --- snapshots ------------------------------------------------------------------
@@ -833,6 +945,7 @@ __all__ = [
     "ENERGY_BARRIERS_SCOPE",
     "HYPERFINE_COUPLING_SCOPE",
     "MAGNETIC_FIELDS_SCOPE",
+    "MuonSitesEmptyState",
     "NO_PINNED_SITES_NOTICE",
     "QUANTUM_CORRECTIONS_SCOPE",
     "SHOW_EVERY_RELAXED_SITE_KEY",
@@ -851,6 +964,7 @@ __all__ = [
     "relaxed_site_grouping",
     "summary_export_header_lines",
     "muon_site_wyckoff_labels",
+    "muon_sites_summary_empty_state",
     "muon_sites_summary_snapshots",
     "has_pinned_sites",
     "pinned_sites_by_representative",

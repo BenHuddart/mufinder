@@ -14,9 +14,11 @@ from mufinder.science.relaxation_analysis import (
 from mufinder.services.analysis_grouping import (
     DEFAULT_GROUPING_SETTINGS,
     SiteGrouping,
+    cleared_clustering_state,
     extend_grouping_with_new_sites,
     grouped_clustering_state,
     grouping_settings,
+    has_applied_grouping,
     ungrouped_site_count,
 )
 from tests.support.structures import host_structure
@@ -134,3 +136,23 @@ def test_grouping_settings_fill_gaps_and_ignore_unreadable_values() -> None:
     )
     assert negative == DEFAULT_GROUPING_SETTINGS
     assert grouping_settings({"wyckoff_match_tolerance_ang": 0})["wyckoff_match_tolerance_ang"] == 0
+
+
+def test_cleared_clustering_state_drops_result_and_scan_while_preserving_settings() -> None:
+    clustering = _applied([A, B, C])
+    clustering["method"] = "hier"
+    clustering["hierarchical_t"] = 0.45
+    clustering["wyckoff_match_tolerance_ang"] = 0.15
+    clustering["tolerance_scan"] = [[0.1, 3], [0.25, 2]]
+
+    assert has_applied_grouping(clustering) is True
+    cleared = cleared_clustering_state(clustering)
+
+    assert has_applied_grouping(cleared) is False
+    assert has_applied_grouping(None) is False
+    assert cleared["result"] is None
+    assert cleared["tolerance_scan"] == []
+    assert "grouping" not in cleared
+    assert cleared["method"] == "hier"
+    assert cleared["hierarchical_t"] == pytest.approx(0.45)
+    assert cleared["wyckoff_match_tolerance_ang"] == pytest.approx(0.15)
