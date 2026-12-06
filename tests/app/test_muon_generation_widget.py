@@ -1753,3 +1753,25 @@ def test_widget_bulk_staging_excludes_starts_without_matching_host_id(qapp) -> N
     )
     assert not widget._create_jobs_btn.isEnabled()
     widget.close()
+
+
+def test_widget_bulk_staging_disabled_without_active_host(qapp) -> None:
+    widget = MuonGenerationWidget()
+    widget.set_sites(
+        [
+            {
+                "id": "site-1",
+                "label": "Site 1",
+                "method": "random",
+                "status": "generated",
+                "staged_charge_states": (),
+                "fractional": [0.1, 0.2, 0.3],
+                "source_structure_id": "some-host-id",
+            }
+        ]
+    )
+    assert widget._host_structure is None
+    assert widget._active_host is None
+    assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
+    assert not widget._create_jobs_btn.isEnabled()
+    widget.close()

@@ -1457,7 +1457,9 @@ class MuonGenerationWidget(QWidget):
 
     def _active_host_site_rows(self) -> list[dict[str, Any]]:
         active_host = self._active_host or self._host_structure
-        active_host_id = str(active_host.id) if active_host is not None else None
+        if active_host is None:
+            return []
+        active_host_id = str(active_host.id)
         rows: list[dict[str, Any]] = []
         for row in range(self._site_table.rowCount()):
             item = self._site_table.item(row, 0)
@@ -1465,7 +1467,7 @@ class MuonGenerationWidget(QWidget):
             if not isinstance(payload, dict):
                 continue
             source_id = str(payload.get("source_structure_id", "") or "").strip()
-            if active_host_id is not None and source_id != active_host_id:
+            if source_id != active_host_id:
                 continue
             rows.append(payload)
         return rows

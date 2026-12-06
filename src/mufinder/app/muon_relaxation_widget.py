@@ -83,7 +83,7 @@ def _validated_supercell_matrix(value: object) -> SupercellMatrix | None:
         parsed_rows.append((parsed_entries[0], parsed_entries[1], parsed_entries[2]))
     try:
         normalized = normalize_supercell_matrix(parsed_rows)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return (
         (int(normalized[0, 0]), int(normalized[0, 1]), int(normalized[0, 2])),
@@ -241,7 +241,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._active_host_structure_id: str | None = None
         self._active_host_site_ids: frozenset[UUID] | None = None
         self._site_host_ids: dict[str, str] | None = None
-        self._completed_analysis_row_keys: frozenset[str] = frozenset()
+        self._completed_analysis_row_keys: frozenset[str] | None = None
         self._last_supercell_matrices: dict[str, SupercellMatrix] = {}
         self._last_seen_row_matrices: dict[int, SupercellMatrix | None] = {}
 
@@ -292,20 +292,30 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._charge_tabs.setVisible(has_rows)
         self._empty_rows_label.setVisible(not has_rows)
 
-    def set_completed_analysis_row_keys(self, keys: Collection[str]) -> None:
-        """Record row keys backed by eligible completed results for the active host."""
+    def set_completed_analysis_row_keys(self, keys: Collection[str] | None) -> None:
+        """Record row keys backed by eligible completed results for the active host.
 
-        self._completed_analysis_row_keys = frozenset(str(key) for key in keys)
+        When set (even to an empty collection), selection gating uses this
+        eligibility set strictly instead of displayed row status alone; pass
+        ``None`` to revert to displayed-status gating (standalone widget use).
+        """
+
+        self._completed_analysis_row_keys = (
+            None if keys is None else frozenset(str(key) for key in keys)
+        )
         self._refresh_create_analysis_button_state()
 
     def _has_selected_completed_row(self) -> bool:
         table = self._active_table()
-        for row in selected_table_rows(table):
-            if self._row_status(row, table=table).strip().casefold() == JobStatus.COMPLETED.value:
-                return True
-            if self._submission_key_at_row(row, table=table) in self._completed_analysis_row_keys:
-                return True
-        return False
+        if self._completed_analysis_row_keys is not None:
+            return any(
+                self._submission_key_at_row(row, table=table) in self._completed_analysis_row_keys
+                for row in selected_table_rows(table)
+            )
+        return any(
+            self._row_status(row, table=table).strip().casefold() == JobStatus.COMPLETED.value
+            for row in selected_table_rows(table)
+        )
 
     def _refresh_create_analysis_button_state(self) -> None:
         if not hasattr(self, "_create_analysis_button"):

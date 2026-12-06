@@ -2403,4 +2403,14 @@ def test_analysis_workspace_button_stays_enabled_for_eligible_completed_host_a_r
     # Selecting Site B (no completed job) disables the button.
     relax_view._table.selectRow(1)
     assert not relax_view._create_analysis_button.isEnabled()
+
+    # Switching active host to Host B while Host A's definition is active displays
+    # "completed" on Site A, yet Host B has no eligible completed result -> disabled.
+    assert window._document is not None
+    window._document.ui_state["active_muon_relaxation_definition_id"] = str(def_a.id)
+    window._document.project.host_structure_id = host_b.id
+    window._muon_relaxation_controller.refresh_view()
+    assert relax_view._row_status(0) == "completed"
+    relax_view._table.selectRow(0)
+    assert not relax_view._create_analysis_button.isEnabled()
     window.close()

@@ -2434,6 +2434,7 @@ def test_muon_relaxation_inherits_last_supercell_per_host_and_validates_persiste
                 str(host_a): [[2, 0, 0], [0, 2, 0], [0, 0, 2]],
                 "singular": [[1, 0, 0], [1, 0, 0], [0, 0, 1]],
                 "negative_det": [[-1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "overflow": [[10**30, 0, 0], [0, 1, 0], [0, 0, 1]],
                 "bools": [[True, 0, 0], [0, 1, 0], [0, 0, 1]],
                 "floats": [[1.5, 0, 0], [0, 1, 0], [0, 0, 1]],
             },
@@ -2441,7 +2442,7 @@ def test_muon_relaxation_inherits_last_supercell_per_host_and_validates_persiste
     )
     restored.set_active_host_id(host_a, host_site_ids=set())
     assert restored.default_supercell_matrix() == supercell_2x2x2
-    for invalid_host in ("singular", "negative_det", "bools", "floats"):
+    for invalid_host in ("singular", "negative_det", "overflow", "bools", "floats"):
         restored.set_active_host_id(invalid_host, host_site_ids=set())
         assert restored.default_supercell_matrix() == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
 
@@ -2529,3 +2530,42 @@ def test_editing_host_a_row_while_host_b_is_active_keeps_host_b_supercell_defaul
         [0, 0, 1],
     ]
     widget.close()
+
+
+def test_analysis_workspace_button_uses_strict_eligibility_once_synced(qapp) -> None:
+    widget = MuonRelaxationWidget()
+    try:
+        widget.add_staged_sites(
+            [
+                {"id": str(uuid4()), "label": "Site A", "fractional_position": [0.1, 0.2, 0.3]},
+                {"id": str(uuid4()), "label": "Site B", "fractional_position": [0.4, 0.5, 0.6]},
+            ],
+            charge_states=(POSITIVE_MUON_CHARGE_STATE,),
+        )
+        widget.set_runtime_states(
+            {
+                "positivemuon:Site A": RelaxationRunState(status="completed"),
+                "positivemuon:Site B": RelaxationRunState(status="ready"),
+            }
+        )
+        pos_table = widget._tables_by_charge_state[POSITIVE_MUON_CHARGE_STATE]
+
+        # Standalone widget (before controller sync) falls back to displayed completed status.
+        pos_table.selectRow(0)
+        qapp.processEvents()
+        assert widget._create_analysis_button.isEnabled()
+
+        # Once controller syncs an empty eligibility set (e.g. switched to a host with no
+        # completed results while a prior host's definition is still shown), stale COMPLETED
+        # rows no longer enable the button.
+        widget.set_completed_analysis_row_keys(set())
+        assert not widget._create_analysis_button.isEnabled()
+
+        # Syncing an eligible key enables it even if the row currently displays "ready".
+        widget.set_completed_analysis_row_keys({"positivemuon:Site B"})
+        assert not widget._create_analysis_button.isEnabled()
+        pos_table.selectRow(1)
+        qapp.processEvents()
+        assert widget._create_analysis_button.isEnabled()
+    finally:
+        widget.close()
