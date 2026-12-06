@@ -330,6 +330,7 @@ class _IsosurfaceLayerState:
     color: str = DEFAULT_UEP_ISOSURFACE_COLOR
     mesh: UepIsosurfaceMesh | None = None
     managed_muon_key: str | None = None
+    visible: bool = True
 
 
 @dataclass
@@ -337,6 +338,7 @@ class _SlicePlaneState:
     label: str
     plane: UepSlicePlane | None = None
     sample: UepGridSliceSample | None = None
+    visible: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -564,6 +566,7 @@ class _IsosurfaceLayerTabBar(QTabBar):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._layer_colors: list[QColor] = []
+        self._layer_visible: list[bool] = []
         self.setDocumentMode(True)
         self.setDrawBase(False)
         self.setExpanding(False)
@@ -571,14 +574,24 @@ class _IsosurfaceLayerTabBar(QTabBar):
         self.setElideMode(Qt.TextElideMode.ElideNone)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-    def set_layer_colors(self, colors: list[str]) -> None:
+    def set_layer_colors(self, colors: list[str], *, visible: Sequence[bool] | None = None) -> None:
         self._layer_colors = []
         for value in colors:
             color = QColor(str(value))
             self._layer_colors.append(
                 color if color.isValid() else QColor(DEFAULT_UEP_ISOSURFACE_COLOR)
             )
+        if visible is None:
+            self._layer_visible = [True] * len(self._layer_colors)
+        else:
+            flags = [bool(flag) for flag in visible]
+            if len(flags) < len(self._layer_colors):
+                flags.extend([True] * (len(self._layer_colors) - len(flags)))
+            self._layer_visible = flags[: len(self._layer_colors)]
         self.update()
+
+    def is_layer_visible(self, index: int) -> bool:
+        return self._layer_visible[index] if 0 <= index < len(self._layer_visible) else True
 
     def tabSizeHint(self, index: int):  # noqa: N802 - Qt API naming.
         _ = index
@@ -588,14 +601,18 @@ class _IsosurfaceLayerTabBar(QTabBar):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         palette = current_palette()
-        painter.fillRect(event.rect(), QColor(palette.bg_surface))
+        surface_fill = QColor(palette.bg_surface)
+        painter.fillRect(event.rect(), surface_fill)
         base_fill = QColor(palette.bg_surface_alt)
         border = QColor(palette.border)
         active_border = QColor(palette.accent)
+        muted_text = QColor(palette.text_muted)
 
         for index in range(self.count()):
+            is_current = index == self.currentIndex()
+            is_visible = self.is_layer_visible(index)
             rect = self.tabRect(index).adjusted(0, 2, -2, -1)
-            if index == self.currentIndex():
+            if is_current:
                 rect = rect.adjusted(0, -2, 0, 0)
             color = (
                 self._layer_colors[index]
@@ -603,23 +620,108 @@ class _IsosurfaceLayerTabBar(QTabBar):
                 else QColor(DEFAULT_UEP_ISOSURFACE_COLOR)
             )
             fill = QColor(color)
-            if index != self.currentIndex():
+            if not is_visible:
+                blend = 0.20 if is_current else 0.14
+                fill = QColor(
+                    int((1.0 - blend) * surface_fill.red() + blend * fill.red()),
+                    int((1.0 - blend) * surface_fill.green() + blend * fill.green()),
+                    int((1.0 - blend) * surface_fill.blue() + blend * fill.blue()),
+                )
+            elif not is_current:
                 fill.setAlpha(190)
                 fill = QColor(
                     int(0.55 * base_fill.red() + 0.45 * fill.red()),
                     int(0.55 * base_fill.green() + 0.45 * fill.green()),
                     int(0.55 * base_fill.blue() + 0.45 * fill.blue()),
                 )
-            painter.setPen(QPen(active_border if index == self.currentIndex() else border, 1.2))
+            pen = QPen(active_border if is_current else border, 1.2)
+            if not is_visible:
+                pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(pen)
             painter.setBrush(fill)
             painter.drawRoundedRect(rect, 7, 7)
 
-            painter.setPen(contrasting_swatch_text_color(fill))
+            painter.setPen(contrasting_swatch_text_color(fill) if is_visible else muted_text)
             font = painter.font()
-            font.setBold(True)
+            font.setBold(is_visible)
             adjust_font_size(font, -1, minimum=9)
             painter.setFont(font)
             painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), self.tabText(index))
+
+
+class _IsosurfaceLegendRow(QWidget):
+    """One legend row whose colour swatch and level text toggle its checkbox."""
+
+    def __init__(self, *, layer_key: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.layer_key = layer_key
+        self._checkbox: QCheckBox | None = None
+        self._swatch: _IsosurfaceLegendSwatch | None = None
+        self._level_label: QLabel | None = None
+        self._pressed = False
+
+    def bind_controls(
+        self,
+        *,
+        checkbox: QCheckBox,
+        swatch: _IsosurfaceLegendSwatch,
+        level_label: QLabel,
+    ) -> None:
+        self._checkbox = checkbox
+        self._swatch = swatch
+        self._level_label = level_label
+
+    @property
+    def checkbox(self) -> QCheckBox | None:
+        return self._checkbox
+
+    def sync(
+        self,
+        *,
+        index: int,
+        visible: bool,
+        color: str,
+        level_text: str,
+        enabled: bool,
+    ) -> None:
+        if self._checkbox is not None and shiboken6.isValid(self._checkbox):
+            self._checkbox.setAccessibleName(f"Show isosurface {index + 1}")
+            self._checkbox.setToolTip(f"Show or hide isosurface {index + 1}.")
+            previous = self._checkbox.blockSignals(True)
+            try:
+                self._checkbox.setChecked(bool(visible))
+            finally:
+                self._checkbox.blockSignals(previous)
+            self._checkbox.setEnabled(bool(enabled))
+        if self._swatch is not None and shiboken6.isValid(self._swatch):
+            self._swatch.set_color(color)
+        if self._level_label is not None and shiboken6.isValid(self._level_label):
+            self._level_label.setText(level_text)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self._checkbox is not None
+            and self._checkbox.isEnabled()
+        ):
+            self._pressed = True
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        if event.button() == Qt.MouseButton.LeftButton and self._pressed:
+            self._pressed = False
+            if (
+                self._checkbox is not None
+                and self._checkbox.isEnabled()
+                and self.rect().contains(event.position().toPoint())
+            ):
+                self._checkbox.toggle()
+            event.accept()
+            return
+        self._pressed = False
+        super().mouseReleaseEvent(event)
 
 
 class _IsosurfaceLegendSwatch(QFrame):
@@ -1764,6 +1866,7 @@ class UepAnalysisDialog(QDialog):
         self._isosurface_color_button: QPushButton | None = None
         self._isosurface_legend_entries: QWidget | None = None
         self._isosurface_legend_entries_layout: QVBoxLayout | None = None
+        self._isosurface_legend_rows: list[_IsosurfaceLegendRow] = []
         self._slice_plane_list: QListWidget | None = None
         self._slice_plane_delete_shortcuts: tuple[Any, ...] = ()
         self._slice_add_plane_button: QPushButton | None = None
@@ -1829,6 +1932,8 @@ class UepAnalysisDialog(QDialog):
         self._apply_tab_branding()
         if self._potential_tab_built:
             self._apply_isosurface_layer_button_style()
+            if self._isosurface_layer_tabs is not None:
+                self._isosurface_layer_tabs.update()
             self._refresh_slice_colorbar()
         if self._latest_batch_results and self._batch_selection_result_indexes():
             with self._batch_viewer.batch_update():
@@ -2112,8 +2217,10 @@ class UepAnalysisDialog(QDialog):
 
         self._slice_plane_list = QListWidget(card)
         self._slice_plane_list.setAccessibleName("Slice planes")
-        self._slice_plane_list.setMaximumHeight(self.fontMetrics().height() * 5)
+        slice_row_height = max(self.fontMetrics().height() + 10, 26)
+        self._slice_plane_list.setMaximumHeight(slice_row_height * 4 + 4)
         self._slice_plane_list.itemSelectionChanged.connect(self._refresh_slice_plane_actions)
+        self._slice_plane_list.itemChanged.connect(self._on_slice_plane_item_changed)
         self._slice_plane_list.itemDoubleClicked.connect(
             lambda _item: self._edit_selected_slice_plane()
         )
@@ -3207,7 +3314,9 @@ class UepAnalysisDialog(QDialog):
 
     def _active_isosurface_layer(self) -> _IsosurfaceLayerState:
         if not self._isosurface_layers:
-            self._isosurface_layers = [_IsosurfaceLayerState(label="Isosurface 1")]
+            self._isosurface_layers = [
+                _IsosurfaceLayerState(label="Isosurface 1", key=self._new_isosurface_layer_key())
+            ]
             self._active_isosurface_index = 0
         self._active_isosurface_index = min(
             max(int(self._active_isosurface_index), 0), len(self._isosurface_layers) - 1
@@ -3448,14 +3557,43 @@ class UepAnalysisDialog(QDialog):
             return
         selected = self._selected_slice_plane_index()
         previous = self._slice_plane_list.blockSignals(True)
-        self._slice_plane_list.clear()
-        for state in self._slice_planes:
-            item = QListWidgetItem(state.label, self._slice_plane_list)
-            item.setToolTip(f"Double-click to edit {state.label.lower()}.")
-        if selected is not None and self._slice_planes:
-            self._slice_plane_list.setCurrentRow(min(selected, len(self._slice_planes) - 1))
-        self._slice_plane_list.blockSignals(previous)
+        try:
+            self._slice_plane_list.clear()
+            for state in self._slice_planes:
+                item = QListWidgetItem(state.label, self._slice_plane_list)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(
+                    Qt.CheckState.Checked if state.visible else Qt.CheckState.Unchecked
+                )
+                item.setToolTip(f"Check to show {state.label.lower()}; double-click to edit.")
+            if selected is not None and self._slice_planes:
+                self._slice_plane_list.setCurrentRow(min(selected, len(self._slice_planes) - 1))
+        finally:
+            self._slice_plane_list.blockSignals(previous)
         self._refresh_slice_plane_actions()
+
+    def _on_slice_plane_item_changed(self, item: QListWidgetItem) -> None:
+        if self._shutting_down or self._restoring_state or self._slice_plane_list is None:
+            return
+        row = self._slice_plane_list.row(item)
+        if not 0 <= row < len(self._slice_planes):
+            return
+        state = self._slice_planes[row]
+        new_visible = item.checkState() == Qt.CheckState.Checked
+        if state.visible == new_visible:
+            return
+        state.visible = new_visible
+        if new_visible and state.sample is None and state.plane is not None:
+            try:
+                self._resample_slice_plane(state)
+            except UepError as exc:
+                state.sample = None
+                self._set_potential_status(
+                    f"{state.label} could not be sampled: {exc}", kind="error"
+                )
+        self._sync_slice_viewer()
+        self._refresh_slice_colorbar()
+        self._emit_state_changed()
 
     def _selected_slice_plane_index(self) -> int | None:
         if not self._potential_tab_built or self._slice_plane_list is None:
@@ -3512,6 +3650,8 @@ class UepAnalysisDialog(QDialog):
             return []
         surfaces: list[dict[str, object]] = []
         for state in self._slice_planes:
+            if not state.visible:
+                continue
             sample = state.sample
             plane = state.plane
             if sample is None or plane is None:
@@ -3678,7 +3818,7 @@ class UepAnalysisDialog(QDialog):
         true_max = float(bounds[1])
         true_min = float(bounds[0])
         for state in self._slice_planes:
-            if state.sample is None:
+            if not state.visible or state.sample is None:
                 continue
             true_min = min(true_min, float(state.sample.minimum_potential_ev))
             true_max = max(true_max, float(state.sample.maximum_potential_ev))
@@ -3759,6 +3899,7 @@ class UepAnalysisDialog(QDialog):
         except UepError as exc:
             QMessageBox.warning(self, "Slice plane", str(exc))
             return
+        state.visible = True
         self._clear_earlier_potential_message()
         self._resample_all_slice_planes()
         self._emit_state_changed()
@@ -3778,6 +3919,8 @@ class UepAnalysisDialog(QDialog):
     ) -> list[dict[str, object]]:
         surfaces: list[dict[str, object]] = []
         for index, layer in enumerate(self._isosurface_layers):
+            if not layer.visible:
+                continue
             mesh = layer.mesh
             if (
                 preview_layer_index is not None
@@ -3803,19 +3946,130 @@ class UepAnalysisDialog(QDialog):
         self._potential_viewer.set_isosurfaces(self._viewer_isosurface_surfaces())
         self._refresh_isosurface_legend()
 
+    def _sync_isosurface_tab_bar_appearance(self) -> None:
+        if not self._potential_tab_built or self._isosurface_layer_tabs is None:
+            return
+        self._isosurface_layer_tabs.set_layer_colors(
+            [layer.color for layer in self._isosurface_layers],
+            visible=[layer.visible for layer in self._isosurface_layers],
+        )
+        for index, layer in enumerate(self._isosurface_layers):
+            if index < self._isosurface_layer_tabs.count():
+                self._isosurface_layer_tabs.setTabToolTip(
+                    index,
+                    f"Isosurface {index + 1}"
+                    if layer.visible
+                    else f"Isosurface {index + 1} (hidden)",
+                )
+
+    def _sync_isosurface_legend_checkboxes(self) -> None:
+        for row, layer in zip(self._isosurface_legend_rows, self._isosurface_layers):
+            checkbox = row.checkbox if shiboken6.isValid(row) else None
+            if checkbox is None or not shiboken6.isValid(checkbox):
+                continue
+            previous = checkbox.blockSignals(True)
+            try:
+                checkbox.setChecked(bool(layer.visible))
+            finally:
+                checkbox.blockSignals(previous)
+
+    def _reveal_active_isosurface_layer(self) -> bool:
+        """Make the active isosurface visible when edited; return whether it changed."""
+
+        layer = self._active_isosurface_layer()
+        if layer.visible:
+            return False
+        layer.visible = True
+        self._sync_isosurface_tab_bar_appearance()
+        self._sync_isosurface_legend_checkboxes()
+        return True
+
+    def _ensure_isosurface_layer_mesh(self, layer_index: int) -> None:
+        if (
+            self._shutting_down
+            or self._potential_grid_cache is None
+            or not 0 <= int(layer_index) < len(self._isosurface_layers)
+        ):
+            return
+        layer = self._isosurface_layers[int(layer_index)]
+        level = layer.level_ev
+        if level is None:
+            return
+        if layer.mesh is not None and np.isclose(
+            float(layer.mesh.level_ev), float(level), rtol=0.0, atol=1e-9
+        ):
+            return
+        if self._isosurface_mesh_thread is not None and self._mesh_request_layer_key == layer.key:
+            return
+        if self._is_isosurface_busy():
+            if not any(key == layer.key for key, _ in self._pending_isosurface_rebuilds):
+                self._pending_isosurface_rebuilds.append((layer.key, float(level)))
+            return
+        self._start_isosurface_mesh_calculation(float(level), layer_index=int(layer_index))
+
+    def _on_isosurface_visibility_toggled(self, layer_key: str, checked: bool) -> None:
+        if self._shutting_down or self._restoring_state:
+            return
+        layer_index = self._find_isosurface_layer_index_by_key(layer_key)
+        if layer_index is None:
+            return
+        layer = self._isosurface_layers[layer_index]
+        new_visible = bool(checked)
+        if layer.visible == new_visible:
+            return
+        layer.visible = new_visible
+        self._sync_isosurface_tab_bar_appearance()
+        if self._potential_tab_built and self._potential_viewer is not None:
+            self._potential_viewer.set_isosurfaces(self._viewer_isosurface_surfaces())
+        if new_visible:
+            self._ensure_isosurface_layer_mesh(layer_index)
+        self._emit_state_changed()
+
     def _refresh_isosurface_legend(self) -> None:
         if not self._potential_tab_built:
             return
-        self._clear_widget_layout(self._isosurface_legend_entries_layout)
         for layer in self._isosurface_layers:
-            row = QWidget(self._isosurface_legend_entries)
+            if not layer.key:
+                layer.key = self._new_isosurface_layer_key()
+        checkbox_enabled = self._field_thread is None
+        desired_keys = [layer.key for layer in self._isosurface_layers]
+        if (
+            len(self._isosurface_legend_rows) == len(desired_keys)
+            and all(shiboken6.isValid(row) for row in self._isosurface_legend_rows)
+            and [row.layer_key for row in self._isosurface_legend_rows] == desired_keys
+        ):
+            for index, (row, layer) in enumerate(
+                zip(self._isosurface_legend_rows, self._isosurface_layers, strict=True)
+            ):
+                level_text = "--" if layer.mesh is None else f"{float(layer.mesh.level_ev):.6f} eV"
+                row.sync(
+                    index=index,
+                    visible=layer.visible,
+                    color=layer.color,
+                    level_text=level_text,
+                    enabled=checkbox_enabled,
+                )
+            self._isosurface_legend_entries.adjustSize()
+            return
+
+        self._clear_widget_layout(self._isosurface_legend_entries_layout)
+        self._isosurface_legend_rows = []
+        for index, layer in enumerate(self._isosurface_layers):
+            row = _IsosurfaceLegendRow(layer_key=layer.key, parent=self._isosurface_legend_entries)
             style_transparent_surface(row)
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
             row_layout.setSpacing(8)
 
+            checkbox = QCheckBox(row)
+            checkbox.toggled.connect(
+                lambda checked, layer_key=layer.key: self._on_isosurface_visibility_toggled(
+                    layer_key, checked
+                )
+            )
+            row_layout.addWidget(checkbox, 0, Qt.AlignmentFlag.AlignVCenter)
+
             swatch = _IsosurfaceLegendSwatch(row)
-            swatch.set_color(layer.color)
             row_layout.addWidget(swatch, 0, Qt.AlignmentFlag.AlignVCenter)
 
             level_text = "--" if layer.mesh is None else f"{float(layer.mesh.level_ev):.6f} eV"
@@ -3823,8 +4077,20 @@ class UepAnalysisDialog(QDialog):
             level_label.setObjectName("uepIsosurfaceBound")
             level_label.setWordWrap(False)
             row_layout.addWidget(level_label, 1, Qt.AlignmentFlag.AlignVCenter)
+
+            row.bind_controls(checkbox=checkbox, swatch=swatch, level_label=level_label)
+            row.sync(
+                index=index,
+                visible=layer.visible,
+                color=layer.color,
+                level_text=level_text,
+                enabled=checkbox_enabled,
+            )
             self._isosurface_legend_entries_layout.addWidget(row)
+            self._isosurface_legend_rows.append(row)
         self._isosurface_legend_entries.adjustSize()
+        if self.isVisible() and not self._restoring_state:
+            set_screen_tab_order(self)
 
     def _refresh_isosurface_layer_tabs(self) -> None:
         if not self._isosurface_layers:
@@ -3848,9 +4114,7 @@ class UepAnalysisDialog(QDialog):
                     expected = str(index + 1)
                     if self._isosurface_layer_tabs.tabText(index) != expected:
                         self._isosurface_layer_tabs.setTabText(index, expected)
-            self._isosurface_layer_tabs.set_layer_colors(
-                [layer.color for layer in self._isosurface_layers]
-            )
+            self._sync_isosurface_tab_bar_appearance()
             self._isosurface_layer_tabs.setCurrentIndex(self._active_isosurface_index)
         finally:
             self._isosurface_layer_tabs.blockSignals(previous)
@@ -4072,20 +4336,27 @@ class UepAnalysisDialog(QDialog):
             uep_color_button_stylesheet(self._active_isosurface_layer().color)
         )
 
-    def _set_isosurface_color(self, color: str, *, emit_state: bool) -> None:
+    def _set_isosurface_color(
+        self, color: str, *, emit_state: bool, reveal_if_hidden: bool = False
+    ) -> None:
         qcolor = QColor(str(color))
         if not qcolor.isValid():
             return
         normalized = qcolor.name()
         layer = self._active_isosurface_layer()
-        changed = normalized != layer.color
-        if changed:
+        color_changed = normalized != layer.color
+        if color_changed:
             layer.color = normalized
+        revealed = reveal_if_hidden and not layer.visible
+        if revealed:
+            layer.visible = True
         self._update_isosurface_color_button()
-        if changed:
+        if color_changed or revealed:
             self._refresh_isosurface_layer_tabs()
             self._sync_isosurface_viewer_layers()
-        if changed and emit_state and not self._restoring_state:
+            if revealed:
+                self._ensure_isosurface_layer_mesh(self._active_isosurface_index)
+        if (color_changed or revealed) and emit_state and not self._restoring_state:
             self._emit_state_changed()
 
     def _choose_isosurface_color(self) -> None:
@@ -4094,7 +4365,7 @@ class UepAnalysisDialog(QDialog):
         )
         if not selected.isValid():
             return
-        self._set_isosurface_color(selected.name(), emit_state=True)
+        self._set_isosurface_color(selected.name(), emit_state=True, reveal_if_hidden=True)
 
     def _set_isosurface_level(self, level: float) -> None:
         bounds = self._isosurface_level_bounds()
@@ -4130,7 +4401,10 @@ class UepAnalysisDialog(QDialog):
     def _request_isosurface_from_editor(self) -> None:
         if self._shutting_down or self._potential_grid_cache is None:
             return
+        revealed = False if self._restoring_state else self._reveal_active_isosurface_layer()
         self._set_isosurface_level(self._isosurface_level_input.value())
+        if revealed and self._potential_tab_built and self._potential_viewer is not None:
+            self._potential_viewer.set_isosurfaces(self._viewer_isosurface_surfaces())
         self._queue_isosurface_request(self._isosurface_level_input.value(), immediate=True)
         if not self._restoring_state:
             self._emit_state_changed()
@@ -4156,8 +4430,14 @@ class UepAnalysisDialog(QDialog):
         sender = self.sender()
         if sender is None or sender is self._isosurface_grid_thread:
             self._isosurface_grid_thread = None
-        if not self._shutting_down:
-            self._refresh_isosurface_controls()
+        if self._shutting_down:
+            return
+        if self._isosurface_mesh_thread is None and self._pending_isosurface_rebuilds:
+            if self._potential_grid_cache is not None:
+                self._start_next_isosurface_rebuild()
+                return
+            self._pending_isosurface_rebuilds = []
+        self._refresh_isosurface_controls()
 
     def _on_isosurface_mesh_thread_finished(self) -> None:
         sender = self.sender()
@@ -4182,6 +4462,7 @@ class UepAnalysisDialog(QDialog):
         top = self._isosurface_level_bounds()[1]
         rebuilds: list[tuple[str, float]] = []
         for layer in self._isosurface_layers:
+            layer.mesh = None
             level = layer.level_ev
             if level is None:
                 level = self._default_isosurface_level()
@@ -4208,9 +4489,15 @@ class UepAnalysisDialog(QDialog):
         while self._pending_isosurface_rebuilds:
             layer_key, level = self._pending_isosurface_rebuilds.pop(0)
             layer_index = self._find_isosurface_layer_index_by_key(layer_key)
-            if layer_index is not None:
-                self._start_isosurface_mesh_calculation(float(level), layer_index=layer_index)
-                return
+            if layer_index is None:
+                continue
+            layer = self._isosurface_layers[layer_index]
+            if layer.mesh is not None and np.isclose(
+                float(layer.mesh.level_ev), float(level), rtol=0.0, atol=1e-9
+            ):
+                continue
+            self._start_isosurface_mesh_calculation(float(level), layer_index=layer_index)
+            return
         self._refresh_isosurface_controls()
 
     def _start_isosurface_mesh_calculation(
@@ -4262,8 +4549,11 @@ class UepAnalysisDialog(QDialog):
         level = self._current_isosurface_level()
         if level is None:
             return
+        revealed = self._reveal_active_isosurface_layer()
         self._render_live_isosurface_preview(level)
         self._queue_isosurface_request(level, immediate=False)
+        if revealed:
+            self._emit_state_changed()
 
     def _render_live_isosurface_preview(self, level_ev: float) -> None:
         live_grid = self._potential_grid_live_preview_cache
@@ -4313,7 +4603,22 @@ class UepAnalysisDialog(QDialog):
         level = self._current_isosurface_level()
         if level is None:
             return
+        layer = self._active_isosurface_layer()
+        changed = layer.level_ev is None or not np.isclose(
+            float(level), float(layer.level_ev), rtol=0.0, atol=1e-9
+        )
+        if not changed and not layer.visible:
+            return
+        revealed = (
+            False
+            if self._restoring_state or not changed
+            else self._reveal_active_isosurface_layer()
+        )
+        if revealed and self._potential_tab_built and self._potential_viewer is not None:
+            self._potential_viewer.set_isosurfaces(self._viewer_isosurface_surfaces())
         self._queue_isosurface_request(level, immediate=True)
+        if revealed and not self._restoring_state:
+            self._emit_state_changed()
 
     def _export_potential_grid_xsf(self) -> None:
         """Write the potential on its own scale, whatever the levels on screen read."""
@@ -4919,6 +5224,7 @@ class UepAnalysisDialog(QDialog):
                     "level_ev": None if layer.level_ev is None else float(layer.level_ev),
                     "color": layer.color,
                     "managed_muon_key": layer.managed_muon_key,
+                    "visible": bool(layer.visible),
                 }
                 for layer in self._isosurface_layers
             ],
@@ -4940,6 +5246,7 @@ class UepAnalysisDialog(QDialog):
             "slice_planes": [
                 {
                     "label": state.label,
+                    "visible": bool(state.visible),
                     "plane": (
                         None
                         if state.plane is None
@@ -5122,10 +5429,11 @@ class UepAnalysisDialog(QDialog):
                         continue
                     color_raw = entry.get("color", DEFAULT_UEP_ISOSURFACE_COLOR)
                     qcolor = QColor(str(color_raw))
+                    visible_raw = entry.get("visible", True)
                     restored_layers.append(
                         _IsosurfaceLayerState(
                             label=str(entry.get("label", f"Isosurface {index + 1}")),
-                            key=str(entry.get("key", self._new_isosurface_layer_key())),
+                            key=str(entry.get("key") or self._new_isosurface_layer_key()),
                             level_ev=self._optional_float(entry.get("level_ev")),
                             color=(
                                 qcolor.name() if qcolor.isValid() else DEFAULT_UEP_ISOSURFACE_COLOR
@@ -5134,6 +5442,9 @@ class UepAnalysisDialog(QDialog):
                                 None
                                 if entry.get("managed_muon_key") in (None, "")
                                 else str(entry.get("managed_muon_key"))
+                            ),
+                            visible=(
+                                bool(visible_raw) if isinstance(visible_raw, bool | int) else True
                             ),
                         )
                     )
@@ -5201,10 +5512,14 @@ class UepAnalysisDialog(QDialog):
                 for index, entry in enumerate(slice_planes_raw):
                     if not isinstance(entry, Mapping):
                         continue
+                    visible_raw = entry.get("visible", True)
                     restored_slice_planes.append(
                         _SlicePlaneState(
                             label=str(entry.get("label", f"Plane {index + 1}")),
                             plane=self._deserialize_slice_plane(entry.get("plane")),
+                            visible=(
+                                bool(visible_raw) if isinstance(visible_raw, bool | int) else True
+                            ),
                         )
                     )
             self._slice_planes = restored_slice_planes
