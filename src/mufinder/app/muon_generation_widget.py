@@ -95,7 +95,7 @@ class _ClusterPositionsDialog(QDialog):
         super().__init__(parent)
         self.setObjectName("clusterPositionsDialog")
         self.setWindowTitle("Cluster positions")
-        self.resize(440, 290)
+        self.setMinimumWidth(440)
         self._host_structure = host_structure
         self._site_labels: list[str] = []
         self._site_positions: list[list[float]] = []
@@ -120,6 +120,7 @@ class _ClusterPositionsDialog(QDialog):
 
         card = QWidget(self)
         card.setObjectName("clusterPositionsCard")
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(12, 12, 12, 12)
         card_layout.setSpacing(8)
@@ -171,9 +172,10 @@ class _ClusterPositionsDialog(QDialog):
         layout.addWidget(card)
 
         self._tie_warning = QLabel(self)
-        self._tie_warning.setObjectName("clusterPositionsTieWarning")
         self._tie_warning.setWordWrap(True)
+        self._tie_warning.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         style_warning_text(self._tie_warning)
+        self._tie_warning.setAccessibleName("Cluster anchor tie warning")
         self._tie_warning.hide()
         layout.addWidget(self._tie_warning)
 
@@ -191,6 +193,7 @@ class _ClusterPositionsDialog(QDialog):
         self._anchor_y.valueChanged.connect(self._update_tie_warning)
         self._anchor_z.valueChanged.connect(self._update_tie_warning)
         self._update_tie_warning()
+        self.resize(440, max(290, self.sizeHint().height()))
 
     @staticmethod
     def _is_movable_site_row(row: dict[str, Any]) -> bool:
@@ -215,10 +218,21 @@ class _ClusterPositionsDialog(QDialog):
                     control.setValue(float(value))
         self._update_tie_warning()
 
+    def _sync_dialog_height(self) -> None:
+        layout = self.layout()
+        if layout is not None:
+            layout.activate()
+        hint_height = self.sizeHint().height()
+        if hint_height > 0:
+            self.setMinimumHeight(hint_height)
+            if self.height() < hint_height:
+                self.resize(max(self.width(), 440), hint_height)
+
     def _update_tie_warning(self) -> None:
         if self._prepared_orbits is None:
             self._tie_warning.clear()
             self._tie_warning.hide()
+            self._sync_dialog_height()
             return
         tied = tied_cluster_orbits_for_anchor(
             self._prepared_orbits,
@@ -227,6 +241,7 @@ class _ClusterPositionsDialog(QDialog):
         if not tied:
             self._tie_warning.clear()
             self._tie_warning.hide()
+            self._sync_dialog_height()
             return
         if len(tied) == 1:
             entry = tied[0]
@@ -245,6 +260,7 @@ class _ClusterPositionsDialog(QDialog):
             )
         self._tie_warning.setText(message)
         self._tie_warning.show()
+        self._sync_dialog_height()
 
     def anchor_fractional(self) -> list[float]:
         return [self._anchor_x.value(), self._anchor_y.value(), self._anchor_z.value()]
@@ -415,6 +431,7 @@ class MuonGenerationWidget(QWidget):
 
         form_box = QGroupBox("Generation Setup")
         form_box.setObjectName("muonGenerationSetupCard")
+        form_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self._form_box = form_box
         form_layout = QFormLayout(form_box)
         form_layout.setContentsMargins(10, 10, 10, 8)
@@ -521,7 +538,7 @@ class MuonGenerationWidget(QWidget):
         style_warning_text(self._coordinate_warning)
         self._coordinate_warning.hide()
         left_layout.addWidget(self._coordinate_warning)
-        left_layout.addWidget(self._site_table)
+        left_layout.addWidget(self._site_table, 1)
         # The viewer and the form's controls join the Tab order as the layouts adopt
         # them, so the viewer, on the right, goes in after the form on the left.
         viewer_layout.addWidget(self._viewer, 1)
@@ -552,13 +569,22 @@ class MuonGenerationWidget(QWidget):
         )
 
     def _update_param_stack_height(self) -> None:
-        pages = [
-            page
-            for index in range(self._param_stack.count())
-            if (page := self._param_stack.widget(index)) is not None
-        ]
-        if pages:
-            self._param_stack.setFixedHeight(max(page.sizeHint().height() for page in pages))
+        page = self._param_stack.currentWidget()
+        if page is None:
+            return
+        page_layout = page.layout()
+        if page_layout is not None:
+            page_layout.activate()
+        self._param_stack.setFixedHeight(page.sizeHint().height())
+        self._param_stack.updateGeometry()
+        if hasattr(self, "_form_box"):
+            form_layout = self._form_box.layout()
+            if form_layout is not None:
+                form_layout.activate()
+            self._form_box.updateGeometry()
+            parent = self._form_box.parentWidget()
+            if parent is not None and parent.layout() is not None:
+                parent.layout().activate()
 
     def _on_random_advanced_toggled(self, shown: bool) -> None:
         self._random_advanced_toggle.setArrowType(
@@ -622,6 +648,7 @@ class MuonGenerationWidget(QWidget):
 
     def _on_method_changed(self) -> None:
         self._param_stack.setCurrentIndex(self._method_combo.currentIndex())
+        self._update_param_stack_height()
         self._sync_viewer_overlays()
 
     def eventFilter(self, watched: object, event: QEvent) -> bool:
@@ -743,6 +770,8 @@ class MuonGenerationWidget(QWidget):
             # a theme flip rather than relying on a table rebuild to refresh it.
             if hasattr(self, "_site_table"):
                 self._apply_stale_row_styling()
+            if hasattr(self, "_param_stack"):
+                self._update_param_stack_height()
 
     def set_generation_busy(self, busy: bool, message: str = "Generating sites…") -> None:
         """Show or clear the generation progress indicator."""

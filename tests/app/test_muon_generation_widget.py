@@ -357,22 +357,38 @@ def test_widget_generation_card_parameter_pages_match_card_surface(qapp) -> None
     assert "QWidget#muonGenerationUepPage" in stylesheet
 
 
-def test_widget_parameter_stack_keeps_consistent_compact_height(qapp) -> None:
+def test_widget_parameter_stack_tracks_current_page_compact_height(qapp) -> None:
     widget = MuonGenerationWidget()
+    widget.resize(1280, 960)
     widget.show()
     widget._set_current_method("random")
     qapp.processEvents()
-    random_actual_height = widget._param_stack.height()
+    collapsed_stack_height = widget._param_stack.height()
+    collapsed_form_height = widget._form_box.height()
+
+    widget._random_advanced_toggle.click()
+    qapp.processEvents()
+    expanded_stack_height = widget._param_stack.height()
+    expanded_form_height = widget._form_box.height()
+
+    assert expanded_stack_height > collapsed_stack_height
+    assert expanded_form_height > collapsed_form_height
+
+    widget._random_advanced_toggle.click()
+    qapp.processEvents()
+    assert widget._param_stack.height() == collapsed_stack_height
+    assert widget._form_box.height() == collapsed_form_height
+    assert widget._form_box.height() <= widget._form_box.sizeHint().height() + 2
 
     widget._set_current_method("uep_clusters")
     qapp.processEvents()
     uep_actual_height = widget._param_stack.height()
 
-    assert random_actual_height == uep_actual_height
     assert widget._param_stack.minimumHeight() == widget._param_stack.maximumHeight()
-    assert widget._param_stack.minimumHeight() == random_actual_height
+    assert widget._param_stack.minimumHeight() == uep_actual_height
     assert widget._uep_cluster_table.height() == 128
     assert widget._uep_cluster_table.sizePolicy().verticalPolicy() != QSizePolicy.Policy.Expanding
+    widget.close()
 
 
 def test_widget_count_mode_updates_estimated_spacing_from_host(qapp) -> None:
@@ -1368,6 +1384,13 @@ def test_cluster_positions_dialog_warns_live_for_tied_anchors_and_reuses_orbits(
     assert len(prepare_calls) == 1
     assert len(tie_check_calls) == 1
     assert dialog._tie_warning.isVisibleTo(dialog)
+    assert dialog._tie_warning.objectName() == "warningText"
+    assert dialog._tie_warning.accessibleName() == "Cluster anchor tie warning"
+    assert dialog.height() >= dialog.sizeHint().height()
+    assert dialog._anchor_source.height() >= dialog._anchor_source.sizeHint().height()
+    assert dialog._anchor_x.height() >= dialog._anchor_x.sizeHint().height()
+    assert dialog._anchor_y.height() >= dialog._anchor_y.sizeHint().height()
+    assert dialog._anchor_z.height() >= dialog._anchor_z.sizeHint().height()
     assert "For this anchor" in dialog._tie_warning.text()
     assert "tied symmetry-equivalent copies" in dialog._tie_warning.text()
     assert "Move the anchor slightly" in dialog._tie_warning.text()
@@ -1380,6 +1403,8 @@ def test_cluster_positions_dialog_warns_live_for_tied_anchors_and_reuses_orbits(
     assert len(prepare_calls) == 1
     assert len(tie_check_calls) == 1
     assert not dialog._tie_warning.isVisibleTo(dialog)
+    assert dialog._anchor_source.height() >= dialog._anchor_source.sizeHint().height()
+    assert dialog._anchor_x.height() >= dialog._anchor_x.sizeHint().height()
 
     # Editing coordinates manually reuses precomputed orbits and restores the warning on a tie.
     dialog._anchor_source.setCurrentIndex(0)
@@ -1389,6 +1414,9 @@ def test_cluster_positions_dialog_warns_live_for_tied_anchors_and_reuses_orbits(
     qapp.processEvents()
     assert len(prepare_calls) == 1
     assert dialog._tie_warning.isVisibleTo(dialog)
+    assert dialog.height() >= dialog.sizeHint().height()
+    assert dialog._anchor_source.height() >= dialog._anchor_source.sizeHint().height()
+    assert dialog._anchor_x.height() >= dialog._anchor_x.sizeHint().height()
     dialog.close()
 
 
