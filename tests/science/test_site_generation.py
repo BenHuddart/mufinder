@@ -1107,3 +1107,29 @@ def test_tied_cluster_orbit_positions_returns_empty_for_p1_host_and_fixed_points
         )
         == []
     )
+
+
+def test_prepare_cluster_orbits_reuses_precomputed_orbits_across_anchors() -> None:
+    host = cof2_host()
+    starts = [[0.12, 0.23, 0.34], [0.41, 0.08, 0.17]]
+    prepared = site_generation.prepare_cluster_orbits(
+        starts,
+        lattice_vectors=host.lattice_vectors,
+        host_species=host.species,
+        host_positions_frac=host.fractional_positions,
+    )
+
+    assert len(prepared.orbits) == 2
+    assert site_generation.tied_cluster_orbits_for_anchor(
+        prepared, anchor_frac=[0.0, 0.0, 0.0]
+    ) == site_generation.tied_cluster_orbit_positions(
+        starts,
+        anchor_frac=[0.0, 0.0, 0.0],
+        lattice_vectors=host.lattice_vectors,
+        host_species=host.species,
+        host_positions_frac=host.fractional_positions,
+    )
+    assert (
+        site_generation.tied_cluster_orbits_for_anchor(prepared, anchor_frac=[0.11, 0.24, 0.33])
+        == []
+    )

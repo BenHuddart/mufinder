@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, Qt, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -60,10 +60,12 @@ from mufinder.science.site_generation import (
     DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG,
     DEFAULT_MUONS_PER_ATOM,
     DEFAULT_RANDOM_MAX_ATTEMPTS,
+    PreparedClusterOrbits,
     SiteGenerationError,
     estimate_muon_muon_separation_for_count,
     lattice_frac_to_cart,
-    tied_cluster_orbit_positions,
+    prepare_cluster_orbits,
+    tied_cluster_orbits_for_anchor,
 )
 from mufinder.science.spglib_compat import host_symmetry
 
@@ -96,6 +98,7 @@ class _ClusterPositionsDialog(QDialog):
         self._host_structure = host_structure
         self._site_labels: list[str] = []
         self._site_positions: list[list[float]] = []
+        self._prepared_orbits: PreparedClusterOrbits | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 14)
@@ -132,10 +135,27 @@ class _ClusterPositionsDialog(QDialog):
                 continue
             label = str(row.get("label", "Muon position")).strip() or "Muon position"
             coords = [float(value) for value in fractional[:3]]
-            self._site_labels.append(label)
-            self._site_positions.append(coords)
             self._anchor_source.addItem(label, coords)
+            if self._is_movable_site_row(row):
+                self._site_labels.append(label)
+                self._site_positions.append(coords)
         form.addRow("Anchor", self._anchor_source)
+
+        if (
+            host_structure is not None
+            and host_structure.lattice_vectors
+            and host_structure.species
+            and self._site_positions
+        ):
+            try:
+                self._prepared_orbits = prepare_cluster_orbits(
+                    self._site_positions,
+                    lattice_vectors=host_structure.lattice_vectors,
+                    host_species=host_structure.species,
+                    host_positions_frac=host_structure.fractional_positions,
+                )
+            except SiteGenerationError:
+                self._prepared_orbits = None
 
         self._anchor_x = DecimalLineEdit()
         self._anchor_y = DecimalLineEdit()
@@ -171,35 +191,38 @@ class _ClusterPositionsDialog(QDialog):
         self._anchor_z.valueChanged.connect(self._update_tie_warning)
         self._update_tie_warning()
 
+    @staticmethod
+    def _is_movable_site_row(row: dict[str, Any]) -> bool:
+        """Return whether clustering will move ``row`` (staged/relaxed rows are skipped)."""
+
+        status = str(row.get("status", "")).strip().lower()
+        return status in {"", "generated", "candidate"}
+
     def _on_anchor_source_changed(self) -> None:
         fractional = self._anchor_source.currentData()
         if isinstance(fractional, (list, tuple)) and len(fractional) == 3:
-            for control, value in zip(
-                (self._anchor_x, self._anchor_y, self._anchor_z),
-                fractional,
-                strict=True,
+            with (
+                QSignalBlocker(self._anchor_x),
+                QSignalBlocker(self._anchor_y),
+                QSignalBlocker(self._anchor_z),
             ):
-                control.setValue(float(value))
+                for control, value in zip(
+                    (self._anchor_x, self._anchor_y, self._anchor_z),
+                    fractional,
+                    strict=True,
+                ):
+                    control.setValue(float(value))
         self._update_tie_warning()
 
     def _update_tie_warning(self) -> None:
-        host = self._host_structure
-        if host is None or not host.lattice_vectors or not host.species or not self._site_positions:
+        if self._prepared_orbits is None:
             self._tie_warning.clear()
             self._tie_warning.hide()
             return
-        try:
-            tied = tied_cluster_orbit_positions(
-                self._site_positions,
-                anchor_frac=self.anchor_fractional(),
-                lattice_vectors=host.lattice_vectors,
-                host_species=host.species,
-                host_positions_frac=host.fractional_positions,
-            )
-        except SiteGenerationError:
-            self._tie_warning.clear()
-            self._tie_warning.hide()
-            return
+        tied = tied_cluster_orbits_for_anchor(
+            self._prepared_orbits,
+            anchor_frac=self.anchor_fractional(),
+        )
         if not tied:
             self._tie_warning.clear()
             self._tie_warning.hide()
@@ -208,17 +231,16 @@ class _ClusterPositionsDialog(QDialog):
             entry = tied[0]
             label = self._site_labels[entry.index]
             message = (
-                f"This anchor sits on a symmetric position where {entry.tied_count} "
-                f"symmetry-equivalent copies of '{label}' lie at equal distance "
-                f"({entry.min_distance_ang:.2f} Å). Choose a less symmetric anchor to avoid an "
-                "arbitrary tie-break."
+                f"For this anchor, {entry.tied_count} symmetry-equivalent copies of '{label}' "
+                f"lie at equal distance ({entry.min_distance_ang:.2f} Å). Move the anchor "
+                "slightly to avoid an arbitrary tie-break."
             )
         else:
             message = (
-                f"This anchor sits on a symmetric position where "
+                f"For this anchor, "
                 f"{plural(len(tied), 'selected site has', 'selected sites have')} tied "
-                "symmetry-equivalent copies at equal distance. Choose a less symmetric anchor "
-                "to avoid an arbitrary tie-break."
+                "symmetry-equivalent copies at equal distance. Move the anchor slightly to "
+                "avoid an arbitrary tie-break."
             )
         self._tie_warning.setText(message)
         self._tie_warning.show()
@@ -908,6 +930,9 @@ class MuonGenerationWidget(QWidget):
     def set_form_state(self, state: dict[str, Any]) -> None:
         """Apply saved form values when a project is loaded."""
         if not state:
+            with QSignalBlocker(self._random_max_attempts):
+                self._random_max_attempts.setValue(DEFAULT_RANDOM_MAX_ATTEMPTS)
+            self._random_advanced_toggle.setChecked(False)
             return
 
         random_state = state.get("random", {})
@@ -923,7 +948,7 @@ class MuonGenerationWidget(QWidget):
             self._random_min_muon_atom.setValue(
                 float(random_state.get("min_muon_atom", self._random_min_muon_atom.value()))
             )
-            max_attempts = int(random_state.get("max_attempts", self._random_max_attempts.value()))
+            max_attempts = int(random_state.get("max_attempts", DEFAULT_RANDOM_MAX_ATTEMPTS))
             self._random_max_attempts.setValue(max_attempts)
             self._random_advanced_toggle.setChecked(max_attempts != DEFAULT_RANDOM_MAX_ATTEMPTS)
             random_mode = (

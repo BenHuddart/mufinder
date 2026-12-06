@@ -58,6 +58,8 @@ DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG = 1.0
 DEFAULT_RANDOM_MAX_ATTEMPTS = 20_000
 #: Distance (Angstrom) below which a manual start prompts for confirmation.
 MANUAL_CLOSE_ATOM_WARNING_ANG = DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG
+#: Floating-point tolerance (Angstrom) so an exact threshold placement is not treated as close.
+MANUAL_CLOSE_ATOM_TOLERANCE_ANG = 1e-9
 #: Distance tolerance (Angstrom) within which two symmetry-orbit copies tie for closest to an anchor.
 CLUSTER_ANCHOR_TIE_TOLERANCE_ANG = 1e-4
 
@@ -100,6 +102,14 @@ class TiedClusterOrbit:
     index: int
     tied_count: int
     min_distance_ang: float
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedClusterOrbits:
+    """Precomputed deduplicated symmetry orbits for repeated anchor tie checks."""
+
+    lattice: tuple[tuple[float, float, float], ...]
+    orbits: tuple[tuple[tuple[float, float, float], ...], ...]
 
 
 def _validate_lattice(lattice_vectors: Sequence[Sequence[float]]) -> list[list[float]]:
@@ -263,6 +273,75 @@ def closest_host_atom(
     )
 
 
+def prepare_cluster_orbits(
+    positions_frac: Sequence[Sequence[float]],
+    *,
+    lattice_vectors: Sequence[Sequence[float]],
+    host_species: Sequence[str],
+    host_positions_frac: Sequence[Sequence[float]],
+    symprec: float = SYMMETRY_TOLERANCE_ANG,
+) -> PreparedClusterOrbits:
+    """Precompute symmetry orbits for ``positions_frac`` on one host structure.
+
+    Callers that evaluate many candidate anchors (such as interactive anchor
+    editing in the UI) can call this once and reuse the result with
+    :func:`tied_cluster_orbits_for_anchor`.
+    """
+
+    lattice = _validate_lattice(lattice_vectors)
+    lattice_tuple = tuple((float(row[0]), float(row[1]), float(row[2])) for row in lattice)
+    if not positions_frac:
+        return PreparedClusterOrbits(lattice=lattice_tuple, orbits=())
+    operations = _symmetry_operations(
+        lattice_vectors=lattice,
+        host_species=host_species,
+        host_positions_frac=host_positions_frac,
+        symprec=symprec,
+    )
+    if operations is None or len(operations[1]) <= 1:
+        return PreparedClusterOrbits(lattice=lattice_tuple, orbits=())
+    orbits: list[tuple[tuple[float, float, float], ...]] = []
+    for position_frac in positions_frac:
+        equivalents = symmetry_orbit(
+            position_frac,
+            operations,
+            lattice_vectors=lattice,
+            tolerance=_ORBIT_TOLERANCE_ANG,
+        )
+        orbits.append(tuple((float(p[0]), float(p[1]), float(p[2])) for p in equivalents))
+    return PreparedClusterOrbits(lattice=lattice_tuple, orbits=tuple(orbits))
+
+
+def tied_cluster_orbits_for_anchor(
+    prepared: PreparedClusterOrbits,
+    *,
+    anchor_frac: Sequence[float],
+    atol: float = CLUSTER_ANCHOR_TIE_TOLERANCE_ANG,
+) -> list[TiedClusterOrbit]:
+    """Return starts in ``prepared`` with tied nearest-image orbit distances to ``anchor_frac``."""
+
+    if not prepared.orbits:
+        return []
+    anchor = wrap_fractional(anchor_frac)
+    tolerance = max(0.0, float(atol))
+    tied: list[TiedClusterOrbit] = []
+    for index, orbit in enumerate(prepared.orbits):
+        if len(orbit) <= 1:
+            continue
+        distances = nearest_image_distance_matrix([anchor], orbit, prepared.lattice)[0]
+        min_distance = float(np.min(distances))
+        tied_count = int(np.count_nonzero(distances <= min_distance + tolerance))
+        if tied_count >= 2:
+            tied.append(
+                TiedClusterOrbit(
+                    index=index,
+                    tied_count=tied_count,
+                    min_distance_ang=min_distance,
+                )
+            )
+    return tied
+
+
 def tied_cluster_orbit_positions(
     positions_frac: Sequence[Sequence[float]],
     *,
@@ -275,47 +354,19 @@ def tied_cluster_orbit_positions(
 ) -> list[TiedClusterOrbit]:
     """Return starts with tied nearest-image orbit distances to ``anchor_frac``.
 
-    When an anchor lies on a symmetry element (for example the origin, cell
-    centre, a rotation axis or a mirror plane), multiple distinct symmetry
-    copies of a start can lie at the same nearest-image distance (within
-    ``atol`` Angstrom) from the anchor.
+    Two or more distinct symmetry copies of a start can lie at the same
+    nearest-image distance (within ``atol`` Angstrom) from an anchor, making
+    the closest-image choice sensitive to tie-breaking order.
     """
 
-    if not positions_frac:
-        return []
-    lattice = _validate_lattice(lattice_vectors)
-    anchor = wrap_fractional(anchor_frac)
-    operations = _symmetry_operations(
-        lattice_vectors=lattice,
+    prepared = prepare_cluster_orbits(
+        positions_frac,
+        lattice_vectors=lattice_vectors,
         host_species=host_species,
         host_positions_frac=host_positions_frac,
         symprec=symprec,
     )
-    if operations is None or len(operations[1]) <= 1:
-        return []
-    tied: list[TiedClusterOrbit] = []
-    tolerance = max(0.0, float(atol))
-    for index, position_frac in enumerate(positions_frac):
-        equivalents = symmetry_orbit(
-            position_frac,
-            operations,
-            lattice_vectors=lattice,
-            tolerance=_ORBIT_TOLERANCE_ANG,
-        )
-        if len(equivalents) <= 1:
-            continue
-        distances = nearest_image_distance_matrix([anchor], equivalents, lattice)[0]
-        min_distance = float(np.min(distances))
-        tied_count = int(np.count_nonzero(distances <= min_distance + tolerance))
-        if tied_count >= 2:
-            tied.append(
-                TiedClusterOrbit(
-                    index=index,
-                    tied_count=tied_count,
-                    min_distance_ang=min_distance,
-                )
-            )
-    return tied
+    return tied_cluster_orbits_for_anchor(prepared, anchor_frac=anchor_frac, atol=atol)
 
 
 #: Decimal places of a position reported in the asymmetric unit: enough that

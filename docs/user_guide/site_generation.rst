@@ -340,10 +340,10 @@ not cluster relaxed endpoints, merge generated rows, decide which final sites
 are physically distinct, or replace post-relaxation analysis. If the active host
 has P1 symmetry (no non-trivial symmetry operations, or symmetry could not be
 detected), MuFinder informs you instead of opening the dialog. Inside the
-dialog, if the chosen anchor sits on a symmetric position where two or more
-symmetry-equivalent copies of a selected start lie at equal distance (within
-``10⁻⁴ Å``), an inline warning alerts you as you edit the anchor so you can
-pick a less symmetric anchor.
+dialog, if two or more symmetry-equivalent copies of a movable selected start
+lie at equal distance (within ``10⁻⁴ Å``) from the chosen anchor, an inline
+warning alerts you as you edit the anchor so you can move it slightly to avoid
+an arbitrary tie-break.
 
 Creating relaxation jobs
 ------------------------

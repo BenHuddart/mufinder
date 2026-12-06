@@ -1134,8 +1134,24 @@ def test_widget_defaults_match_service_constants_and_advanced_disclosure(qapp) -
     assert widget._random_advanced_toggle.isChecked()
     assert widget._random_max_attempts.isVisibleTo(widget)
 
-    widget.set_form_state({"method": "random", "random": {"max_attempts": 20_000}})
+    # Collapse manually, then switch to an empty project state: resets value & stays collapsed.
+    widget._random_advanced_toggle.click()
     qapp.processEvents()
+    assert not widget._random_advanced_toggle.isChecked()
+    assert widget._random_max_attempts.value() == 5000
+
+    widget.set_form_state({})
+    qapp.processEvents()
+    assert widget._random_max_attempts.value() == DEFAULT_RANDOM_MAX_ATTEMPTS == 20_000
+    assert not widget._random_advanced_toggle.isChecked()
+    assert not widget._random_max_attempts.isVisibleTo(widget)
+
+    # Non-empty state that omits max_attempts also resets to the default and collapses Advanced.
+    widget.set_form_state({"method": "random", "random": {"max_attempts": 7500}})
+    assert widget._random_advanced_toggle.isChecked()
+    widget.set_form_state({"method": "random", "random": {"count": 12}})
+    qapp.processEvents()
+    assert widget._random_max_attempts.value() == DEFAULT_RANDOM_MAX_ATTEMPTS == 20_000
     assert not widget._random_advanced_toggle.isChecked()
     assert not widget._random_max_attempts.isVisibleTo(widget)
     widget.close()
@@ -1220,9 +1236,54 @@ def test_widget_tables_expand_with_distribute_spare_column_width_and_format_labe
 
 
 def test_widget_delete_shortcuts_are_bound_on_site_table(qapp) -> None:
+    from PySide6.QtTest import QTest
+
     widget = MuonGenerationWidget()
+    widget.set_sites(
+        [
+            {
+                "id": "site-a",
+                "label": "Site A",
+                "method": "random",
+                "status": "generated",
+                "fractional": [0.1, 0.2, 0.3],
+            }
+        ]
+    )
+    widget.show()
+    widget.activateWindow()
+    widget._site_table.selectRow(0)
+    qapp.processEvents()
+
     assert widget._delete_shortcut.parent() is widget._site_table
     assert widget._backspace_shortcut.parent() is widget._site_table
+
+    emitted: list[list[str]] = []
+    widget.delete_candidates_requested.connect(lambda site_ids: emitted.append(list(site_ids)))
+
+    # With focus on _site_table, both Delete and Backspace dispatch removal.
+    widget._site_table.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(widget._site_table, Qt.Key.Key_Delete)
+    QTest.keyClick(widget._site_table, Qt.Key.Key_Backspace)
+    qapp.processEvents()
+    assert emitted == [["site-a"], ["site-a"]]
+
+    # With focus on a coordinate field or Max attempts spinbox, neither key triggers table removal.
+    emitted.clear()
+    widget._random_min_muon_atom.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(widget._random_min_muon_atom, Qt.Key.Key_Delete)
+    QTest.keyClick(widget._random_min_muon_atom, Qt.Key.Key_Backspace)
+
+    widget._random_advanced_toggle.setChecked(True)
+    qapp.processEvents()
+    widget._random_max_attempts.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(widget._random_max_attempts, Qt.Key.Key_Delete)
+    QTest.keyClick(widget._random_max_attempts, Qt.Key.Key_Backspace)
+    qapp.processEvents()
+    assert emitted == []
     widget.close()
 
 
@@ -1271,41 +1332,90 @@ def test_cluster_positions_guard_blocks_p1_host_before_opening_dialog(qapp, monk
     widget.close()
 
 
-def test_cluster_positions_dialog_warns_live_for_special_position_anchors(qapp) -> None:
+def test_cluster_positions_dialog_warns_live_for_tied_anchors_and_reuses_orbits(
+    qapp, monkeypatch
+) -> None:
     from tests.support.symmetry_hosts import cof2_host
 
     host = cof2_host()
+    prepare_calls: list[int] = []
+    tie_check_calls: list[list[float]] = []
+    real_prepare = widget_module.prepare_cluster_orbits
+    real_tie_check = widget_module.tied_cluster_orbits_for_anchor
+
+    def _counting_prepare(*args, **kwargs):
+        prepare_calls.append(1)
+        return real_prepare(*args, **kwargs)
+
+    def _counting_tie_check(*args, **kwargs):
+        tie_check_calls.append(list(kwargs["anchor_frac"]))
+        return real_tie_check(*args, **kwargs)
+
+    monkeypatch.setattr(widget_module, "prepare_cluster_orbits", _counting_prepare)
+    monkeypatch.setattr(widget_module, "tied_cluster_orbits_for_anchor", _counting_tie_check)
+
     dialog = _ClusterPositionsDialog(
         [
-            {"label": "Random Site 1", "fractional": [0.12, 0.23, 0.34]},
-            {"label": "Random Site 2", "fractional": [0.41, 0.08, 0.17]},
+            {"label": "Random Site 1", "status": "generated", "fractional": [0.12, 0.23, 0.34]},
+            {"label": "Random Site 2", "status": "generated", "fractional": [0.41, 0.08, 0.17]},
         ],
         host_structure=host,
     )
     dialog.show()
     qapp.processEvents()
 
-    # Default anchor (0, 0, 0) is a special position in CoF2 (P4_2/mnm) -> live tie warning.
+    # Orbits were prepared once on open; default anchor (0, 0, 0) ties in CoF2.
+    assert len(prepare_calls) == 1
+    assert len(tie_check_calls) == 1
     assert dialog._tie_warning.isVisibleTo(dialog)
+    assert "For this anchor" in dialog._tie_warning.text()
     assert "tied symmetry-equivalent copies" in dialog._tie_warning.text()
+    assert "Move the anchor slightly" in dialog._tie_warning.text()
 
-    # Moving to a general-position anchor breaks the ties and hides the warning live.
-    dialog._anchor_x.setValue(0.11)
-    dialog._anchor_y.setValue(0.24)
-    dialog._anchor_z.setValue(0.33)
-    qapp.processEvents()
-    assert not dialog._tie_warning.isVisibleTo(dialog)
-
-    # Choosing a general-position site from the Anchor dropdown keeps the warning hidden.
+    # Choosing a site from the Anchor dropdown updates the warning ONCE (not 4 times) and never
+    # recomputes symmetry orbits.
+    tie_check_calls.clear()
     dialog._anchor_source.setCurrentIndex(1)
     qapp.processEvents()
+    assert len(prepare_calls) == 1
+    assert len(tie_check_calls) == 1
     assert not dialog._tie_warning.isVisibleTo(dialog)
 
-    # Returning to a symmetric anchor (0.5, 0.5, 0.5) shows the warning again.
+    # Editing coordinates manually reuses precomputed orbits and restores the warning on a tie.
     dialog._anchor_source.setCurrentIndex(0)
     dialog._anchor_x.setValue(0.5)
     dialog._anchor_y.setValue(0.5)
     dialog._anchor_z.setValue(0.5)
     qapp.processEvents()
+    assert len(prepare_calls) == 1
     assert dialog._tie_warning.isVisibleTo(dialog)
+    dialog.close()
+
+
+def test_cluster_positions_dialog_excludes_staged_sites_from_tie_warning(qapp) -> None:
+    host = Structure(
+        label="Simple cubic",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    # The staged site at [0.12, 0.23, 0.34] would tie at (0, 0, 0), whereas the movable
+    # generated site at [0.5, 0.5, 0.5] has orbit size 1 and never ties.
+    dialog = _ClusterPositionsDialog(
+        [
+            {"label": "Staged Site 1", "status": "staged", "fractional": [0.12, 0.23, 0.34]},
+            {"label": "Fixed Site 1", "status": "generated", "fractional": [0.5, 0.5, 0.5]},
+        ],
+        host_structure=host,
+    )
+    dialog.show()
+    qapp.processEvents()
+
+    assert not dialog._tie_warning.isVisibleTo(dialog)
+    # Staged site remains selectable as an anchor choice.
+    assert [dialog._anchor_source.itemText(i) for i in range(dialog._anchor_source.count())] == [
+        "Manual anchor",
+        "Staged Site 1",
+        "Fixed Site 1",
+    ]
     dialog.close()

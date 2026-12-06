@@ -850,3 +850,61 @@ def test_manual_generation_close_to_host_atom_warns_and_can_cancel_or_proceed(
     assert "0.42 Å from Si1" in prompts[1][1]
     assert len(harness.document.sites) == 1
     assert harness.persisted == ["Muon sites were generated, but autosave failed."]
+
+
+def test_manual_generation_exact_one_angstrom_does_not_warn_and_sub_threshold_never_rounds_to_one(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 10 A cubic host with atom at x=0.2; manual start at x=0.3 has float distance 0.9999999999999998.
+    host = Structure(
+        label="TenA",
+        lattice_vectors=cubic_lattice(10.0),
+        species=["Si"],
+        fractional_positions=[[0.2, 0.0, 0.0]],
+    )
+    harness.service.add_structure(harness.document, host)
+    harness.document.project.host_structure_id = host.id
+
+    prompts: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        controller_module.workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, title, text, *_a, **_k: prompts.append((title, text)) or False,
+    )
+
+    harness.controller.generate(
+        "manual", {"coord_system": "fractional", "x": 0.3, "y": 0.0, "z": 0.0}
+    )
+    assert prompts == []
+    assert len(harness.document.sites) == 1
+
+    # Genuinely sub-threshold 0.999 A triggers the warning and never prints "1.00 Å".
+    harness.controller.generate(
+        "manual", {"coord_system": "cartesian", "x": 2.999, "y": 0.0, "z": 0.0}
+    )
+    assert len(prompts) == 1
+    assert "0.999 Å from Si1" in prompts[0][1]
+    assert "1.00 Å" not in prompts[0][1]
+
+
+def test_manual_generation_aborts_if_host_geometry_changes_during_confirmation(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = harness.document.structures[harness.document.project.host_structure_id]
+
+    def confirm_and_mutate_host(*_args, **_kwargs) -> bool:
+        host.fractional_positions = [[0.5, 0.5, 0.5]]
+        return True
+
+    monkeypatch.setattr(
+        controller_module.workflow_table_utils, "confirm_destructive", confirm_and_mutate_host
+    )
+
+    harness.controller.generate(
+        "manual", {"coord_system": "fractional", "x": 0.05, "y": 0.0, "z": 0.0}
+    )
+
+    assert harness.document.sites == {}
+    assert harness.persisted == []
+    assert harness.calls == []
+    assert harness.statuses == ["Active host structure changed; manual site was not added"]

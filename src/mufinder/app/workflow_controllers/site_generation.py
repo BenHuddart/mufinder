@@ -33,6 +33,7 @@ from mufinder.domain.models import MuonSite
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import uuid_list
 from mufinder.science.site_generation import (
+    MANUAL_CLOSE_ATOM_TOLERANCE_ANG,
     MANUAL_CLOSE_ATOM_WARNING_ANG,
     SiteGenerationError,
     closest_host_atom,
@@ -180,6 +181,32 @@ class SiteGenerationController:
         self._deps.refresh_journal_view()
         self._finish_status(method, parameters, created)
 
+    @staticmethod
+    def _host_geometry_snapshot(document: ProjectDocument | None) -> tuple | None:
+        """Capture active host identity and geometry for re-checking after a modal prompt."""
+
+        if document is None:
+            return None
+        host = active_host_structure(document)
+        if host is None:
+            return None
+        return (
+            host.id,
+            tuple(tuple(float(v) for v in row) for row in (host.lattice_vectors or ())),
+            tuple(str(symbol) for symbol in host.species),
+            tuple(tuple(float(v) for v in pos) for pos in host.fractional_positions),
+        )
+
+    @staticmethod
+    def _format_close_distance_ang(distance_ang: float, threshold_ang: float) -> str:
+        """Format a sub-threshold distance in Å so rounding never displays >= threshold."""
+
+        for decimals in (2, 3, 4, 6):
+            formatted = f"{distance_ang:.{decimals}f}"
+            if float(formatted) < threshold_ang:
+                return f"{formatted} Å"
+        return f"< {threshold_ang:.2f} Å"
+
     def _confirm_manual_position(
         self, document: ProjectDocument, parameters: dict, parent: QWidget
     ) -> bool:
@@ -188,6 +215,7 @@ class SiteGenerationController:
         host = active_host_structure(document)
         if host is None or not host.fractional_positions:
             return True
+        host_snapshot = self._host_geometry_snapshot(document)
         try:
             coords = [
                 float(parameters.get("x", 0.0)),
@@ -203,18 +231,35 @@ class SiteGenerationController:
             )
         except (SiteGenerationError, ValueError, TypeError):
             return True
-        if closest is None or closest.distance_ang >= MANUAL_CLOSE_ATOM_WARNING_ANG:
+        if (
+            closest is None
+            or closest.distance_ang
+            >= MANUAL_CLOSE_ATOM_WARNING_ANG - MANUAL_CLOSE_ATOM_TOLERANCE_ANG
+        ):
             return True
-        return workflow_table_utils.confirm_destructive(
+        distance_text = self._format_close_distance_ang(
+            closest.distance_ang, MANUAL_CLOSE_ATOM_WARNING_ANG
+        )
+        if not workflow_table_utils.confirm_destructive(
             parent,
             "Close to host atom",
-            f"This position is {closest.distance_ang:.2f} Å from {closest.label}, closer than "
+            f"This position is {distance_text} from {closest.label}, closer than "
             f"the {MANUAL_CLOSE_ATOM_WARNING_ANG:.1f} Å minimum muon-atom distance.",
             "Starting a relaxation this close to a host atom can cause numerical instability or "
             "unphysical forces.",
             accept_label="Add site anyway",
             reject_label="Cancel",
-        )
+        ):
+            return False
+        if (
+            self._deps.shutting_down()
+            or self._thread is not None
+            or self._context.document() is not document
+            or self._host_geometry_snapshot(document) != host_snapshot
+        ):
+            self._context.status_message("Active host structure changed; manual site was not added")
+            return False
+        return True
 
     def _start_thread(self, method: str, parameters: dict) -> None:
         document = self._context.document()
