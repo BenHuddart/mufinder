@@ -178,6 +178,7 @@ from mufinder.app.workflow_parameters import (
     workflow_basic_parameter_names,
 )
 from mufinder.app.workflow_submission import (
+    WorkflowSubmissionPlan,
     effective_row_status,
     workflow_row_state_is_configurable,
 )
@@ -859,6 +860,11 @@ class EnergyBarriersController(CompletedRowEditsController):
         """
 
         return True
+
+    def completed_jobs_to_run_again(self, plan: WorkflowSubmissionPlan) -> list[Job]:
+        """Return none: a path never reads ``edited``, so no completed job starts again."""
+
+        return []
 
     def dialog_parent(self) -> object:
         """Return the window the NEB dialog opens over."""
