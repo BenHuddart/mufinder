@@ -193,7 +193,6 @@ class MuonSitesDialog(StructureViewerDialog):
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setInterval(REFRESH_INTERVAL_MS)
         self._refresh_timer.timeout.connect(self.refresh_if_changed)
-        self._refresh_timer.start()
 
     # --- building -------------------------------------------------------------------
 
@@ -366,6 +365,15 @@ class MuonSitesDialog(StructureViewerDialog):
 
     def current_filter(self) -> SiteCatalogueFilter:
         return self._filter
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().showEvent(event)
+        # Only a shown catalogue follows the sites.
+        self._refresh_timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        self._refresh_timer.stop()
+        super().hideEvent(event)
 
     def refresh_if_changed(self) -> bool:
         """Reload the rows when a site record changed since they were read; ``True`` if so.

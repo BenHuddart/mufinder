@@ -282,6 +282,17 @@ def test_the_open_catalogue_follows_a_relaxation_reset_while_it_is_open(qapp, pr
     dialog.reject()
 
 
+def test_only_a_shown_catalogue_looks_for_changed_sites(qapp, project) -> None:
+    dialog = MuonSitesDialog(project.doc)
+    assert not dialog._refresh_timer.isActive()
+
+    dialog.show()
+    assert dialog._refresh_timer.isActive()
+    dialog.reject()
+
+    assert not dialog._refresh_timer.isActive()
+
+
 def test_a_refresh_resets_an_analysis_filter_whose_sites_went(qapp, project) -> None:
     dialog = _dialog(project.doc)
     dialog.analysis_combo.setCurrentIndex(dialog.analysis_combo.findData(project.workspace["id"]))
