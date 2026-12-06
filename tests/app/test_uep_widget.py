@@ -1021,7 +1021,7 @@ def test_uep_widget_result_cells_are_read_only(qapp) -> None:
         item = widget._table.item(0, column)
         assert item is not None
         assert not bool(item.flags() & Qt.ItemFlag.ItemIsEditable)
-    assert widget._table.item(0, widget._TOTAL_ENERGY_COLUMN).text() == "-1.500000"
+    assert widget._table.item(0, widget._TOTAL_ENERGY_COLUMN).text() == "-1.5"
 
 
 def test_uep_widget_supercell_shows_the_kpoint_adjustment(qapp) -> None:
@@ -1162,7 +1162,7 @@ def test_uep_blank_row_controls_are_named_row_n_and_refresh_on_removal(qapp) -> 
         "Configure row 2"
     )
     assert widget._table.cellWidget(1, widget._WIZARD_COLUMN).accessibleName() == (
-        "Open wizard for row 2"
+        "Open analysis for row 2"
     )
     assert widget._table.cellWidget(1, widget._REMOVE_COLUMN).accessibleName() == "Remove row 2"
 
@@ -1175,7 +1175,7 @@ def test_uep_blank_row_controls_are_named_row_n_and_refresh_on_removal(qapp) -> 
         "Configure row 1"
     )
     assert widget._table.cellWidget(0, widget._WIZARD_COLUMN).accessibleName() == (
-        "Open wizard for row 1"
+        "Open analysis for row 1"
     )
     assert widget._table.cellWidget(0, widget._REMOVE_COLUMN).accessibleName() == "Remove row 1"
 
@@ -1574,16 +1574,25 @@ def test_uep_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(
     qapp.processEvents()
     table = widget._table
 
-    # Empty table fills wide viewport with no blank right-hand gutter.
+    # Empty page shows the empty-state hint instead of the table.
+    assert widget._empty_rows_label is not None
+    assert widget._empty_rows_label.isVisible() is True
+    assert table.isVisible() is False
+
+    # Adding a row reveals the table and fills the wide viewport with no gutter.
+    widget._add_row()
+    qapp.processEvents()
+    assert widget._empty_rows_label.isVisible() is False
+    assert table.isVisible() is True
     assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
     assert table.horizontalScrollBar().maximum() == 0
 
     # Populating a row with a long energy value keeps every column whole and flush.
-    widget._add_row()
     widget.set_runtime_states(
         {widget._label_at_row(0): UepRunState(status="completed", total_energy=-12345.6789)}
     )
     qapp.processEvents()
+    assert table.item(0, widget._TOTAL_ENERGY_COLUMN).text() == "-12345.679"
     assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
     assert table.horizontalScrollBar().maximum() == 0
     assert table.columnWidth(widget._TOTAL_ENERGY_COLUMN) >= table.sizeHintForColumn(
@@ -1627,3 +1636,145 @@ def test_uep_table_preserves_dragged_label_width_across_resizes(designed_text_sc
     assert table.columnWidth(widget._LABEL_COLUMN) == 220
     assert table.horizontalScrollBar().maximum() > 0
     widget.close()
+
+
+def test_uep_widget_source_structure_selector_is_inline_and_shown_only_for_multiple_options(
+    qapp,
+) -> None:
+    from PySide6.QtWidgets import QGroupBox, QLabel
+
+    widget = UEPWidget()
+    widget.show()
+    qapp.processEvents()
+    try:
+        group_titles = [group.title() for group in widget.findChildren(QGroupBox)]
+        assert "Source Structure" not in group_titles
+        assert group_titles == ["UEP Source Jobs"]
+
+        # Hidden initially with 0 options.
+        assert widget._source_structure_container.isVisible() is False
+        assert widget.selected_source_structure_id() is None
+
+        # Empty source options keep the host prerequisite visible in the empty-state hint.
+        widget.set_source_structure_options(
+            [],
+            selected_id=None,
+            summary="Load a host structure before configuring the UEP workflow.",
+        )
+        qapp.processEvents()
+        assert widget._source_structure_container.isVisible() is False
+        assert widget._empty_rows_label is not None
+        assert (
+            widget._empty_rows_label.text()
+            == "Load a host structure before configuring the UEP workflow."
+        )
+
+        widget.set_source_structure_options([], selected_id=None)
+        qapp.processEvents()
+        assert (
+            widget._empty_rows_label.text()
+            == "Load a host structure first, then add a job to calculate its charge density."
+        )
+
+        # Hidden with 1 option, while still holding the selected structure id and restoring empty hint.
+        widget.set_source_structure_options(
+            [{"id": "host", "label": "Host structure"}],
+            selected_id="host",
+        )
+        qapp.processEvents()
+        assert widget._source_structure_container.isVisible() is False
+        assert widget.selected_source_structure_id() == "host"
+        assert widget.collect_state()["selected_source_structure_id"] == "host"
+        assert (
+            widget._empty_rows_label.text()
+            == "Add a job to calculate the host's charge density on the unit cell or a saved supercell."
+        )
+
+        # Shown with >=2 options, with buddy label, accessible name and tooltip.
+        widget.set_source_structure_options(
+            [
+                {"id": "host", "label": "Host structure"},
+                {"id": "relaxed", "label": "Relaxed — relax_1"},
+            ],
+            selected_id="relaxed",
+        )
+        qapp.processEvents()
+        assert widget._source_structure_container.isVisible() is True
+        assert widget.selected_source_structure_id() == "relaxed"
+        assert widget._source_structure_combo.accessibleName() == "Structure"
+        assert widget._source_structure_combo.toolTip() == "Relaxed — relax_1"
+        labels = [
+            label
+            for label in widget._source_structure_container.findChildren(QLabel)
+            if label.buddy() is widget._source_structure_combo
+        ]
+        assert len(labels) == 1
+        assert labels[0].text() == "Structure"
+
+        # Hidden again when pruned back to 1 option.
+        widget.set_source_structure_options(
+            [{"id": "relaxed", "label": "Relaxed — relax_1"}],
+            selected_id="relaxed",
+        )
+        qapp.processEvents()
+        assert widget._source_structure_container.isVisible() is False
+        assert widget.selected_source_structure_id() == "relaxed"
+    finally:
+        widget.close()
+
+
+def test_uep_widget_wording_empty_state_and_no_markdown_backticks(qapp, monkeypatch) -> None:
+    from PySide6.QtWidgets import QLabel
+
+    widget = UEPWidget()
+    widget.show()
+    qapp.processEvents()
+    try:
+        label_texts = [label.text() for label in widget.findChildren(QLabel)]
+        assert (
+            "Find candidate muon sites cheaply from the host's electrostatic potential: "
+            "one CASTEP calculation, then a search of the potential's minima."
+        ) in label_texts
+        assert (
+            "Add a job to calculate the host's charge density on the unit cell or a saved supercell."
+            in label_texts
+        )
+
+        # Click the visible Add job button rather than calling private helpers.
+        assert widget._add_row_button is not None
+        click_button(widget._add_row_button)
+        qapp.processEvents()
+
+        button = widget._table.cellWidget(0, widget._WIZARD_COLUMN)
+        assert isinstance(button, QPushButton)
+        assert button.text() == "Open analysis"
+        assert button.accessibleName() == "Open analysis for source_01"
+        assert button.toolTip() == (
+            "Complete the source job and ensure .den_fmt and .castep outputs are available first."
+        )
+        assert "`" not in button.toolTip()
+
+        # Open the row's Configure… dialog and verify the rendered intro text has no backticks.
+        dialog_labels: list[list[str]] = []
+        answer_parameter_dialogs(
+            monkeypatch,
+            on_open=lambda dialog: dialog_labels.append(
+                [label.text() for label in dialog.findChildren(QLabel)]
+            ),
+            accept=False,
+        )
+        configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
+        assert isinstance(configure_button, QPushButton)
+        click_button(configure_button)
+        qapp.processEvents()
+
+        assert len(dialog_labels) == 1
+        intro_matches = [text for text in dialog_labels[0] if ".den_fmt." in text]
+        assert intro_matches == [
+            "Included UEP source jobs: 'source_01'\n"
+            "UEP source jobs are CASTEP single-point calculations. "
+            "Formatted density output stays enabled because the UEP analysis requires .den_fmt."
+        ]
+        assert all("`" not in text for text in dialog_labels[0])
+    finally:
+        widget.close()

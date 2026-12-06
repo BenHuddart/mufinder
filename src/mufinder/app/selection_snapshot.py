@@ -26,7 +26,7 @@ rows are what is affected":
   rows the action applies to, undoing any platform collapse.
 
 A control that only ever acts on its own row (a row's Configure button, the
-UEP Open Wizard button) sets ``propagates_to_selection`` to False and does not
+UEP Open analysis button) sets ``propagates_to_selection`` to False and does not
 call resolve_target_keys(). It still keeps the selection across the focus
 change, so clicking it on a selected row leaves the highlight as it was.
 """

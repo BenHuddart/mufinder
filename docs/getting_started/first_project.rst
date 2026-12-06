@@ -260,12 +260,12 @@ candidates one by one.
 
    .. figure:: ../_generated/screenshots/uep_page.webp
       :alt: The UEP page with one completed source job on the CoF2 host and its
-            Open Wizard button.
+            Open analysis button.
 
       The completed UEP source job on CoF₂. Its charge density is a model
       density, not a CASTEP result.
 
-3. When the job completes, click ``Open wizard`` in its ``Analysis`` column.
+3. When the job completes, click ``Open analysis`` in its ``Analysis`` column.
 4. On the ``Batch search`` tab, accept the values shown and click ``Run
    batch search``. The table fills when the search ends.
 

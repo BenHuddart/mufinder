@@ -562,7 +562,7 @@ def test_switching_uep_source_structure_updates_row_states_and_survives_reopen(
         # Switch back to host: shows host's completed and running rows, and disables Run.
         _choose_source_structure(window, host, qapp)
         assert _uep_row_statuses(view) == ["completed", "running"]
-        assert view._table.item(0, view._TOTAL_ENERGY_COLUMN).text() == "-21.250000"
+        assert view._table.item(0, view._TOTAL_ENERGY_COLUMN).text() == "-21.25"
         assert view._table.cellWidget(0, view._WIZARD_COLUMN).isEnabled() is True
         assert view._run_local_button.isEnabled() is False
 
@@ -1314,7 +1314,8 @@ def test_importing_second_host_refreshes_uep_live_and_isolates_new_job_folder(
         # UEP page updated live without reopening: options, species, supercells, row states.
         assert _uep_source_option_ids(view) == [str(host_b.id)]
         assert view.selected_source_structure_id() == str(host_b.id)
-        assert view._source_structure_summary.text() == f"Using source structure: {host_b.label}"
+        assert view._source_structure_container.isVisible() is False
+        assert view._source_structure_container.isHidden() is True
         assert view._parameter_species_options == ("Mg", "O")
         assert view._supercells.options == []
         assert _uep_row_statuses(view) == ["ready"]
@@ -1809,13 +1810,15 @@ def test_promoting_relaxed_host_offers_promoted_host_as_uep_source(
         view = window._uep_view
 
         assert _uep_source_option_ids(view) == [str(host.id), str(relaxed.id)]
+        assert view._source_structure_container.isHidden() is False
 
         # Promote Relaxed — relax_1 to Active host (Decision A2): UEP offers [Relaxed — relax_1].
         _choose_active_host(window, relaxed.id, monkeypatch, qapp)
 
         assert _uep_source_option_ids(view) == [str(relaxed.id)]
         assert view.selected_source_structure_id() == str(relaxed.id)
-        assert view._source_structure_summary.text() == f"Using source structure: {relaxed.label}"
+        assert view._source_structure_container.isVisible() is False
+        assert view._source_structure_container.isHidden() is True
 
         saved_state = json.loads((doc.project_root / "state.json").read_text(encoding="utf-8"))
         assert "uep_form" in saved_state
