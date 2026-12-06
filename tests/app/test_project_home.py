@@ -23,6 +23,7 @@ from mufinder.app.cell_survey_widget import (
     CellSurveyWidget,
 )
 from mufinder.app.main_window import MainWindow
+from mufinder.app.muon_sites_dialog import GO_TO_MUON_SITES_TEXT
 from mufinder.app.project_home import ProjectHomeWidget
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import MuonSite, ProvenanceRecord, Result, utc_now
@@ -241,6 +242,36 @@ def test_return_and_double_click_on_a_site_open_the_site_catalogue_at_it(
     assert asked == [first, first, second]
     assert all(document.stopping_sites[site_id].pinned for site_id in asked)
     assert routes == []
+    home.close()
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["with-sites", "without-sites"])
+def test_the_sites_card_links_to_the_muon_sites_page_after_its_table(
+    qapp, tmp_path: Path, pinned: bool
+) -> None:
+    document = (
+        _pinned_project(tmp_path).document
+        if pinned
+        else ProjectService().create_project(tmp_path / "empty.mufinder", "Empty")
+    )
+    home = _home(document)
+    home.show()
+    qapp.processEvents()
+    routes: list[str] = []
+    home.route_requested.connect(routes.append)
+    link = home.go_to_muon_sites_button
+
+    assert link.isVisible()
+    assert link.text() == GO_TO_MUON_SITES_TEXT
+    assert link.accessibleName() == "Go to Muon Sites"
+    if pinned:
+        home.activateWindow()
+        home.sites_table.setFocus()
+        QTest.keyClick(home.sites_table, Qt.Key.Key_Tab)
+        assert QApplication.focusWidget() is link
+    link.click()
+
+    assert routes == ["muon_sites"]
     home.close()
 
 

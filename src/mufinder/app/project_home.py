@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.cell_survey_widget import CellSurveyWidget
+from mufinder.app.muon_sites_dialog import GO_TO_MUON_SITES_TEXT, MUON_SITES_ROUTE
 from mufinder.app.theme import (
     SPACING,
     card_margins,
@@ -222,6 +223,15 @@ class ProjectHomeWidget(QWidget):
         )
         self.sites_progress.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.sites_progress)
+        # Rows open the Site catalogue; this link opens the Muon Sites page.
+        self.go_to_muon_sites_button = QPushButton(GO_TO_MUON_SITES_TEXT, card)
+        self.go_to_muon_sites_button.setObjectName("overviewActionButton")
+        self.go_to_muon_sites_button.setAccessibleName("Go to Muon Sites")
+        self.go_to_muon_sites_button.setToolTip("Open the Muon Sites summary.")
+        self.go_to_muon_sites_button.clicked.connect(
+            lambda: self.route_requested.emit(MUON_SITES_ROUTE)
+        )
+        layout.addWidget(self.go_to_muon_sites_button, 0, Qt.AlignmentFlag.AlignLeft)
         return card
 
     def _build_activity(self, parent: QWidget) -> QFrame:

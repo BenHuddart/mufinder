@@ -33,7 +33,8 @@ Using the project home
    pinned to the Muon Sites summary. Select a row to pick out that site in the
    survey of the cell; double-click it, or press Return or Enter, to open it in
    the Site catalogue (see
-   :ref:`Browsing the sites <browsing-the-sites>`).
+   :ref:`Browsing the sites <browsing-the-sites>`). ``Go to Muon Sites →``,
+   below the table, opens the Muon Sites summary.
 3. **Look at the cell.** Turn the survey's 3D view with the mouse, or use the
    ``a``, ``b`` and ``c`` buttons beside ``Along:`` and ``Reset view`` (see
    `Survey of the cell`_).
@@ -74,7 +75,7 @@ The sections read from top to bottom:
        Wyckoff label and its energy above the lowest site of its charge state.
        With nothing pinned, one sentence says how far the search on the active
        host has got, for example ``7 candidate sites, 4 of 14 relaxed``, in
-       place of the table.
+       place of the table. The card ends with ``Go to Muon Sites →`` either way.
    * - Survey of the cell
      - The active host's cell with the pinned sites, or, with nothing pinned,
        the most refined positions found so far (see `Survey of the cell`_).
