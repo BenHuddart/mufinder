@@ -18,6 +18,7 @@ from mufinder.services.analysis_workspaces import (
     analysis_workspace_count,
     analysis_workspace_labels,
     analysis_workspaces,
+    apply_grouping_confirmation,
     default_workspace_state,
     delete_analysis_workspace,
     find_analysis_workspace,
@@ -33,7 +34,6 @@ from mufinder.services.analysis_workspaces import (
 )
 from mufinder.services.muon_sites_summary import (
     muon_sites_summary_snapshots,
-    store_muon_sites_summary_snapshot,
     unpin_muon_sites,
     workspace_job_ids,
 )
@@ -277,6 +277,27 @@ def test_pinning_stores_the_snapshot_under_its_charge_state(project) -> None:
     assert stored["host_structure_id"] == str(host.id)
 
 
+def test_applying_a_grouping_asks_first_only_for_a_pinned_analysis(project) -> None:
+    _service, doc, host = project
+    pinned = _workspace(host, charge_state=MUONIUM_CHARGE_STATE, name="Mu sites")
+    unpinned = _workspace(host, name="Other")
+    store_workspaces(doc, pinned, unpinned)
+    pin_analysis_workspace(doc, pinned["id"])
+
+    question = apply_grouping_confirmation(doc, pinned["id"])
+
+    assert question is not None
+    assert question.title == "Apply grouping"
+    assert question.text == "Apply this grouping to 'Mu sites'?"
+    assert question.detail == (
+        "Its muonium sites are pinned to the Muon Sites summary. The summary and the "
+        "workflows that list pinned sites will change to the new grouping."
+    )
+    assert question.accept_label == "Apply grouping"
+    assert apply_grouping_confirmation(doc, unpinned["id"]) is None
+    assert apply_grouping_confirmation(doc, str(uuid4())) is None
+
+
 def test_pinning_an_unknown_workspace_returns_none(project) -> None:
     _service, doc, _host = project
 
@@ -315,10 +336,10 @@ def test_pinning_a_charge_state_without_a_panel_is_refused(project) -> None:
 
 
 def test_unpinning_reports_whether_there_was_a_pin(project) -> None:
-    _service, doc, _host = project
-    store_muon_sites_summary_snapshot(
-        doc, POSITIVE_MUON_CHARGE_STATE, {"workspace_id": "ws", "sites": []}
-    )
+    _service, doc, host = project
+    workspace = _workspace(host)
+    store_workspaces(doc, workspace)
+    pin_analysis_workspace(doc, workspace["id"])
 
     assert unpin_muon_sites(doc, POSITIVE_MUON_CHARGE_STATE)
     assert muon_sites_summary_snapshots(doc) == {}

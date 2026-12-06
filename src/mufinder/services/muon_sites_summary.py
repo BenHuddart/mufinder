@@ -1,9 +1,13 @@
 """The pinned Muon Sites summary and the downstream sources it selects.
 
-The Muon Sites summary holds, per muon charge state, a snapshot of one relaxation
-analysis workspace's distinct clustered sites, pinned with "Pin to Summary".
-This module builds, stores and validates those snapshots, and resolves each
-pinned site to the relaxed :class:`~mufinder.domain.models.MuonSite` that
+The Muon Sites summary pins, per muon charge state, one relaxation analysis
+workspace with "Pin to Summary". The stored pin names the analysis and keeps the
+header an exported summary starts with; the pinned sites themselves are the
+analysis's :class:`~mufinder.domain.models.StoppingSite` records marked
+``pinned`` (:mod:`mufinder.services.stopping_sites`), so the summary follows the
+analysis's current grouping. This module builds, stores and validates the pins,
+reads the pinned records, and resolves each pinned site to the relaxed
+:class:`~mufinder.domain.models.MuonSite` that
 quantum corrections and energy barriers start from, through the same
 eligibility rules as :func:`~mufinder.services.source_candidates.eligible_quantum_source_candidates`.
 
@@ -29,6 +33,7 @@ from mufinder.domain.models import CalculationRun, ProvenanceRecord, Structure
 from mufinder.domain.text import space_group_text
 from mufinder.domain.workflows import stage_spec
 from mufinder.persistence.codec import to_jsonable, uuid_or_none
+from mufinder.persistence.migrations import SUMMARY_PIN_KEYS
 from mufinder.science.spglib_compat import SYMMETRY_TOLERANCE_ANG, host_symmetry
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_summary import muon_relaxation_job_for_row
@@ -240,7 +245,7 @@ def muon_sites_summary_empty_state(
 
 
 def muon_sites_summary_snapshots(document: ProjectDocument | None) -> dict[str, object]:
-    """Return the stored snapshots keyed by charge state (empty when none)."""
+    """Return the stored pins keyed by charge state (empty when none)."""
 
     if document is None:
         return {}
@@ -253,18 +258,29 @@ def store_muon_sites_summary_snapshot(
     charge_state: str,
     snapshot: Mapping[str, object] | None,
 ) -> None:
-    """Store ``snapshot`` as ``charge_state``'s pin, or remove the pin for ``None``."""
+    """Store ``snapshot`` as ``charge_state``'s pin, or remove the pin for ``None``.
+
+    Only the pin's :data:`~mufinder.persistence.migrations.SUMMARY_PIN_KEYS`
+    are kept. The stopping sites are then reconciled, which sets ``pinned`` on
+    the pinned analysis's records and clears it on the others.
+    """
 
     if document is None:
         return
+    # Deferred: ``stopping_sites`` imports this module.
+    from mufinder.services.stopping_sites import reconcile_stopping_sites
+
     snapshots = dict(muon_sites_summary_snapshots(document))
     if snapshot is None:
         snapshots.pop(charge_state, None)
     else:
-        serialized = to_jsonable(dict(snapshot))
+        serialized = to_jsonable(
+            {key: snapshot[key] for key in SUMMARY_PIN_KEYS if key in snapshot}
+        )
         if isinstance(serialized, dict):
             snapshots[charge_state] = serialized
     document.project.muon_sites_summary = snapshots
+    reconcile_stopping_sites(document)
 
 
 def unpin_muon_sites(document: ProjectDocument | None, charge_state: str) -> bool:
@@ -281,25 +297,46 @@ def validated_muon_sites_summary_snapshot(
     document: ProjectDocument | None,
     charge_state: str,
 ) -> dict[str, object] | None:
-    """Return ``charge_state``'s snapshot while it describes the active host.
+    """Return ``charge_state``'s pin with its pinned sites, while it describes the active host.
 
-    The snapshot is a decoupled copy of fractional positions in the analysed
-    host's cell, so it is hidden (``None``) once a different host is active, as
-    well as when it is missing or holds no sites.
+    The result is the stored pin (analysis id and name, host, grouping) with
+    ``sites``: the pinned records in rank order, each as ``cluster_index``,
+    ``fractional_position``, ``relative_energy_ev``, ``wyckoff_label`` and
+    ``representative_job_id``. Positions are fractional in the analysed host's
+    cell, so the pin is hidden (``None``) once a different host is active, as
+    well as when it is missing or has no pinned sites.
     """
 
+    pin = _validated_pin(document, charge_state)
+    if pin is None:
+        return None
+    sites = [
+        {
+            "cluster_index": site.cluster_index,
+            "fractional_position": list(site.fractional_position),
+            "relative_energy_ev": site.relative_energy_ev,
+            "wyckoff_label": site.wyckoff_label,
+            "representative_job_id": (
+                None if site.representative_job_id is None else str(site.representative_job_id)
+            ),
+        }
+        for site in pinned_muon_sites(document, charge_state)
+    ]
+    if not sites:
+        return None
+    return {**pin, "sites": sites}
+
+
+def _validated_pin(document: ProjectDocument | None, charge_state: str) -> dict[str, object] | None:
     if document is None:
         return None
-    snapshot = muon_sites_summary_snapshots(document).get(charge_state)
-    if not isinstance(snapshot, dict):
+    pin = muon_sites_summary_snapshots(document).get(charge_state)
+    if not isinstance(pin, dict):
         return None
     host_id = document.project.host_structure_id
-    if str(snapshot.get("host_structure_id", "")) != ("" if host_id is None else str(host_id)):
+    if str(pin.get("host_structure_id", "")) != ("" if host_id is None else str(host_id)):
         return None
-    sites = snapshot.get("sites")
-    if not isinstance(sites, list) or not sites:
-        return None
-    return snapshot
+    return pin
 
 
 def muon_site_wyckoff_labels(result: Mapping[str, object]) -> dict[int, str]:
@@ -465,7 +502,7 @@ def relaxed_sites_grouped_record(
     grouping = relaxed_site_grouping(clustering, host_structure)
     job_ids = workspace_job_ids(workspace)
     charge_state = canonical_charge_state(workspace.get("charge_state"))
-    sites = _ranked_sites(result)
+    sites = ranked_distinct_sites(result)
     return ProvenanceRecord(
         action="sites_grouped",
         workflow_stage=WorkflowStage.SITE_ANALYSIS,
@@ -506,7 +543,7 @@ def summary_export_header_lines(snapshot: Mapping[str, object]) -> list[str]:
     return lines
 
 
-def _ranked_sites(result: Mapping[str, object]) -> list[dict[str, object]]:
+def ranked_distinct_sites(result: Mapping[str, object]) -> list[dict[str, object]]:
     """Return a clustering result's distinct sites, lowest energy first.
 
     Sites without a relative energy come last, and the cluster index breaks ties.
@@ -557,16 +594,14 @@ def _ranked_sites(result: Mapping[str, object]) -> list[dict[str, object]]:
 def build_muon_sites_summary_snapshot(
     workspace: Mapping[str, object], host_structure: Structure | None = None
 ) -> dict[str, object] | None:
-    """Return the snapshot "Pin to Summary" stores for a clustered workspace.
+    """Return the pin "Pin to Summary" stores for a clustered workspace.
 
-    Each site records its cluster index, representative fractional position,
-    relative energy, Wyckoff label and the representative relaxation's job id,
-    which is what resolves the site to a relaxed muon site downstream. Sites are
-    ranked by relative energy (sites without one last, cluster index breaking
-    ties). The snapshot also keeps how the sites were grouped
-    (:func:`relaxed_site_grouping`, with the space group of ``host_structure``,
-    the workspace's host). Returns ``None`` when the workspace has no host or no
-    clusters.
+    The pin names the workspace (id and name), its charge state and host, and
+    how its sites were grouped (:func:`relaxed_site_grouping`, with the space
+    group of ``host_structure``, the workspace's host): the header an exported
+    summary starts with. The sites are the workspace's stopping-site records.
+    Returns ``None`` when the workspace has no host or no clusters with a
+    position.
     """
 
     # Key the snapshot to the workspace's own host, not the active project host:
@@ -580,8 +615,7 @@ def build_muon_sites_summary_snapshot(
     clusters = result.get("clusters") if isinstance(result, Mapping) else None
     if not isinstance(result, Mapping) or not isinstance(clusters, list) or not clusters:
         return None
-    sites = _ranked_sites(result)
-    if not sites:
+    if not ranked_distinct_sites(result):
         return None
     charge_state = (
         canonical_charge_state(workspace.get("charge_state")) or POSITIVE_MUON_CHARGE_STATE
@@ -591,7 +625,6 @@ def build_muon_sites_summary_snapshot(
         "workspace_id": str(workspace.get("id", "")),
         "workspace_name": str(workspace.get("name", "")).strip() or "Analysis workspace",
         "host_structure_id": host_structure_id,
-        "sites": sites,
         "grouping": relaxed_site_grouping(clustering, host_structure),  # type: ignore[arg-type]
     }
 
@@ -601,7 +634,7 @@ def build_muon_sites_summary_snapshot(
 
 @dataclass(frozen=True, slots=True)
 class PinnedMuonSite:
-    """One distinct site of a validated pinned snapshot, in energy-rank order."""
+    """One pinned stopping site of a validated pin, in energy-rank order."""
 
     charge_state: str
     rank: int
@@ -707,55 +740,41 @@ def relaxed_site_names(
 
 
 def pinned_muon_sites(document: ProjectDocument | None, charge_state: str) -> list[PinnedMuonSite]:
-    """Return the sites of ``charge_state``'s validated pin, in energy-rank order.
+    """Return the pinned stopping sites of ``charge_state``'s validated pin, in rank order.
 
-    A snapshot pinned before sites recorded ``representative_job_id`` takes it
-    from the pinned workspace's cluster with the same index, when that workspace
-    still exists; otherwise the site's job id stays ``None``.
+    They are the records of the pinned analysis marked ``pinned``
+    (:func:`~mufinder.services.stopping_sites.pinned_stopping_sites`), so they
+    follow the analysis's current grouping. A record whose representative
+    relaxation was started again or removed stays listed; downstream it no
+    longer resolves (:func:`pinned_source_selection`).
     """
 
-    snapshot = validated_muon_sites_summary_snapshot(document, charge_state)
-    if snapshot is None or document is None:
+    pin = _validated_pin(document, charge_state)
+    if pin is None or document is None:
         return []
-    workspace_id = str(snapshot.get("workspace_id", ""))
-    legacy_job_ids = _workspace_representative_job_ids(document, workspace_id)
-    sites: list[PinnedMuonSite] = []
-    for raw in snapshot.get("sites", []):
-        if not isinstance(raw, Mapping):
-            continue
-        try:
-            cluster_index = int(raw.get("cluster_index", 0))
-        except (TypeError, ValueError):
-            continue
-        position = raw.get("fractional_position")
-        try:
-            fractional = (float(position[0]), float(position[1]), float(position[2]))  # type: ignore[index]
-        except (TypeError, ValueError, IndexError, KeyError):
-            continue
-        raw_energy = raw.get("relative_energy_ev")
-        try:
-            energy = None if raw_energy is None else float(raw_energy)
-        except (TypeError, ValueError):
-            energy = None
-        if "representative_job_id" in raw:
-            job_id = uuid_or_none(raw.get("representative_job_id"))
-        else:
-            job_id = legacy_job_ids.get(cluster_index)
-        sites.append(
-            PinnedMuonSite(
-                charge_state=charge_state,
-                rank=len(sites) + 1,
-                cluster_index=cluster_index,
-                wyckoff_label=str(raw.get("wyckoff_label", "")).strip(),
-                relative_energy_ev=energy,
-                fractional_position=fractional,
-                workspace_id=workspace_id,
-                workspace_name=str(snapshot.get("workspace_name", "")).strip()
-                or "Analysis workspace",
-                representative_job_id=job_id,
-            )
+    # Deferred: ``stopping_sites`` imports this module.
+    from mufinder.services.stopping_sites import pinned_stopping_sites
+
+    workspace_id = str(pin.get("workspace_id", ""))
+    workspace_name = str(pin.get("workspace_name", "")).strip() or "Analysis workspace"
+    return [
+        PinnedMuonSite(
+            charge_state=charge_state,
+            rank=record.rank,
+            cluster_index=record.cluster_index or 0,
+            wyckoff_label=record.wyckoff_label,
+            relative_energy_ev=record.relative_energy_ev,
+            fractional_position=(
+                float(record.fractional_position[0]),
+                float(record.fractional_position[1]),
+                float(record.fractional_position[2]),
+            ),
+            workspace_id=workspace_id,
+            workspace_name=workspace_name,
+            representative_job_id=record.representative_job_id,
         )
-    return sites
+        for record in pinned_stopping_sites(document, charge_state, workspace_id)
+    ]
 
 
 def pinned_source_selection(
@@ -977,32 +996,6 @@ def downstream_site_scope(
 # --- helpers ----------------------------------------------------------------------
 
 
-def _workspace_representative_job_ids(
-    document: ProjectDocument, workspace_id: str
-) -> dict[int, UUID]:
-    workspace_uuid = uuid_or_none(workspace_id)
-    workspace = (
-        document.analysis_workspaces.get(workspace_uuid) if workspace_uuid is not None else None
-    )
-    if workspace is None:
-        return {}
-    clustering = workspace.clustering
-    result = clustering.get("result") if isinstance(clustering, Mapping) else None
-    clusters = result.get("clusters") if isinstance(result, Mapping) else None
-    job_ids: dict[int, UUID] = {}
-    for cluster in clusters if isinstance(clusters, list) else []:
-        if not isinstance(cluster, Mapping):
-            continue
-        try:
-            cluster_index = int(cluster.get("cluster_index", 0))
-        except (TypeError, ValueError):
-            continue
-        job_id = uuid_or_none(cluster.get("representative_job_id"))
-        if job_id is not None:
-            job_ids[cluster_index] = job_id
-    return job_ids
-
-
 def _candidate_charge_state(candidate: QuantumSourceCandidate) -> str | None:
     return charge_state_for_job(candidate.job)
 
@@ -1040,6 +1033,7 @@ __all__ = [
     "pinned_muon_sites",
     "pinned_source_selection",
     "pinned_sites_notice",
+    "ranked_distinct_sites",
     "set_show_every_relaxed_site",
     "show_every_relaxed_site",
     "store_muon_sites_summary_snapshot",

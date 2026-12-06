@@ -1,0 +1,12 @@
+{
+  "completed_at": null,
+  "convergence_achieved": true,
+  "definition_id": null,
+  "id": "c977175e-0899-4bb1-bc10-2657d1a2b799",
+  "job_id": "9c3310ed-7b24-41d4-ad68-e5cdc71ab4b7",
+  "result_id": "ba841be6-a805-4417-9a1a-7ca375f4b403",
+  "run_index": 1,
+  "started_at": null,
+  "status": "completed",
+  "warnings": []
+}

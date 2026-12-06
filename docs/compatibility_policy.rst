@@ -399,17 +399,25 @@ Compatibility ledger
      - Current project data, not deprecated. Row bindings, seed names and
        generated paths are stored under these keys, so the bare-id form may
        not change without a schema migration that rewrites them.
-   * - Pinned sites without ``representative_job_id``
-     - ``Project.muon_sites_summary`` (``project.json``), read by
-       ``mufinder.services.muon_sites_summary`` (``pinned_muon_sites``)
-     - A Muon Sites summary snapshot pinned before sites recorded their
-       cluster's representative relaxation job has no ``representative_job_id``
-       key. Such a site takes the job id from the cluster with the same index in
-       the pinned workspace while that workspace exists; otherwise it is
-       reported as no longer resolving, and re-pinning the analysis writes the
-       key. A site whose key is present but ``null`` is never repaired this way.
-     - Read-side repair. Keep until a saved-project schema version bump
-       includes a migration that adds the key to stored snapshots.
+   * - ``stopping_sites`` entities and the schema 10 summary pin shape
+     - ``entities/stopping_sites/*.json`` (``mufinder.persistence.project_codec``,
+       ``stopping_site_from_dict``) and ``Project.muon_sites_summary`` in
+       ``project.json``, both kept in step by
+       ``mufinder.services.stopping_sites.reconcile_stopping_sites``
+     - Each distinct stopping site is a durable ``StoppingSite`` record: a
+       cluster of a grouped analysis, or a relaxed site no grouped analysis
+       includes. A summary pin keeps only ``charge_state``, ``workspace_id``,
+       ``workspace_name``, ``host_structure_id`` and ``grouping``
+       (``SUMMARY_PIN_KEYS``); the pinned sites are the records of that
+       analysis, so the summary follows its current grouping. A pin whose
+       analysis is missing or holds no grouping is dropped when the project
+       loads or the workspaces change, and the card shows its empty state.
+       Malformed optional record fields decode to safe defaults. A project
+       saved before the records existed gets them when it loads, and the next
+       save writes them.
+     - Current project data, not deprecated. A build from before schema 10
+       ignores ``entities/stopping_sites`` and reads a pin with no ``sites`` as
+       pinning nothing.
    * - ``analysis_workspaces`` entities, ``Project.muon_sites_summary`` and
        ``relaxation_analysis_view_states`` UI state
      - ``entities/analysis_workspaces/*.json`` (``mufinder.persistence.project_codec``,
@@ -420,8 +428,9 @@ Compatibility ledger
      - Each relaxation-analysis workspace's scientific fields (``id``, ``name``,
        ``charge_state``, ``host_structure_id``, ``job_ids``, ``clustering``,
        ``position``, ``created_at``) are stored as a durable
-       ``RelaxationAnalysisWorkspace`` entity, and pinned Muon Sites summary
-       snapshots are stored per charge state on ``Project.muon_sites_summary``.
+       ``RelaxationAnalysisWorkspace`` entity, and each charge state's Muon
+       Sites summary pin, which names its analysis, is stored on
+       ``Project.muon_sites_summary``.
        Display-only per-workspace view state (``show_shifted_positions``,
        ``viewer_state``, ``displacement_state``) lives in
        ``ui_state["relaxation_analysis_view_states"][str(workspace_id)]`` when
@@ -1597,6 +1606,28 @@ their per-file atomic-write behaviour.
        save, unlike unknown ``entities/analysis_workspaces/*.json`` files which
        stay on disk); do not save a schema 9 project in an older build without a
        backup.
+   * - 9 to 10
+     - Muon Sites summary pins (``Project.muon_sites_summary`` in
+       ``project.json``) and new ``stopping_sites`` entities under
+       ``entities/stopping_sites/*.json``. Schema 9 froze a copy of the pinned
+       analysis's sites in each pin (``sites``). The step keeps each pin's
+       ``SUMMARY_PIN_KEYS`` and drops its ``sites`` copy; a pin that is not a
+       mapping is left as it is. The records are not built here: they need the
+       project's relaxation jobs, runs, results and site eligibility, which only
+       the services layer reads, so ``ProjectService.load_project`` runs
+       ``reconcile_stopping_sites`` on the decoded project at every schema
+       version. That reconcile builds the records, sets ``pinned`` on the
+       pinned analysis's records, refreshes each pin's ``grouping`` from its
+       analysis, and drops a pin whose analysis is missing or holds no grouping.
+       The summary then shows the analysis's current grouping, not the frozen
+       copy. The records and the reshaped manifest are written by the next save,
+       through the migration journal.
+     - ``mufinder.services.muon_sites_summary`` reads the pinned sites from
+       the records (``pinned_muon_sites``, ``validated_muon_sites_summary_snapshot``),
+       and the project summary counts them. A build from before schema 10 loads
+       a schema 10 project with every pin empty, and saving there keeps the
+       pins without sites; do not save a schema 10 project in an older build
+       without a backup.
 
 A schema bump adds ``PROJECT_SCHEMA_VERSION + 1``, one entry in
 ``_MIGRATIONS`` keyed by the version it upgrades from, a row in the table

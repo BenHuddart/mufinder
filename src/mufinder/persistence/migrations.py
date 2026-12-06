@@ -17,7 +17,7 @@ schema 1.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 import copy
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -742,10 +742,29 @@ def _resolve_legacy_workspace_ref(
     return canonical if canonical in entity_ids and canonical != value else None
 
 
-def _is_usable_summary_snapshot(value: object) -> bool:
-    """Return whether ``value`` has the minimal mapping structure of a summary pin."""
+def _has_grouping(workspace: Mapping[str, Any]) -> bool:
+    """Return whether an ``analysis_workspaces`` payload holds clusters."""
 
-    return isinstance(value, dict) and isinstance(value.get("sites"), list)
+    clustering = workspace.get("clustering")
+    result = clustering.get("result") if isinstance(clustering, Mapping) else None
+    clusters = result.get("clusters") if isinstance(result, Mapping) else None
+    return isinstance(clusters, list) and bool(clusters)
+
+
+def _is_usable_summary_snapshot(value: object, workspace_ids: Collection[str] = ()) -> bool:
+    """Return whether ``value`` has the minimal mapping structure of a summary pin.
+
+    A schema 9 pin holds its ``sites`` list; from schema 10 a pin holds no
+    sites and is usable while it names one of ``workspace_ids``, the grouped
+    analyses.
+    """
+
+    if not isinstance(value, dict):
+        return False
+    workspace_id = value.get("workspace_id")
+    return isinstance(value.get("sites"), list) or (
+        isinstance(workspace_id, str) and workspace_id.strip() in workspace_ids
+    )
 
 
 def _merged_workspace_view_state(
@@ -1021,11 +1040,21 @@ def move_analysis_workspaces_and_summary(
             manifest_summary = manifest.get("muon_sites_summary")
             merged = dict(manifest_summary) if isinstance(manifest_summary, dict) else {}
             summary_changed = False
+            # A pin without sites shows nothing unless its analysis holds a grouping.
+            known_workspaces = {
+                str(payload["id"]).strip()
+                for payload in entities.get("analysis_workspaces", [])
+                if isinstance(payload, dict) and payload.get("id") and _has_grouping(payload)
+            }
             for charge_state, snapshot in raw_snapshots.items():
                 key = str(charge_state)
-                if _is_usable_summary_snapshot(merged.get(key)) or not isinstance(snapshot, dict):
+                if _is_usable_summary_snapshot(merged.get(key), known_workspaces) or not isinstance(
+                    snapshot, dict
+                ):
                     continue
-                if isinstance(merged.get(key), dict) and not _is_usable_summary_snapshot(snapshot):
+                if isinstance(merged.get(key), dict) and not _is_usable_summary_snapshot(
+                    snapshot, known_workspaces
+                ):
                     continue
                 merged[key] = copy.deepcopy(snapshot)
                 summary_changed = True
@@ -1076,6 +1105,44 @@ def move_analysis_workspaces_and_summary(
     return changed
 
 
+#: Keys a stored Muon Sites summary pin keeps from schema 10: which analysis is
+#: pinned, on which host, and the header an exported summary CIF starts with.
+SUMMARY_PIN_KEYS = (
+    "charge_state",
+    "workspace_id",
+    "workspace_name",
+    "host_structure_id",
+    "grouping",
+)
+
+
+def _summary_pins_name_their_analysis(
+    manifest: dict[str, Any], _entities: EntityPayloads, _ui_state: dict[str, Any]
+) -> set[EntityKey]:
+    """Schema 9 to 10: a summary pin names its analysis; the sites become records.
+
+    Schema 9 stored each pin in ``manifest["muon_sites_summary"]`` with a frozen
+    copy of the analysis's sites (``sites``). From schema 10 every distinct site
+    is a durable ``entities/stopping_sites/<id>.json`` record and the pinned
+    analysis's records carry ``pinned``, so a pin keeps only
+    :data:`SUMMARY_PIN_KEYS` and its ``sites`` copy is dropped. The records
+    themselves, and their ``pinned`` flags, are built when the project loads by
+    ``mufinder.services.stopping_sites.reconcile_stopping_sites``, which reads
+    the whole document (relaxation jobs, runs and results) and so runs on the
+    decoded project rather than here; it also drops a pin whose analysis is
+    gone or holds no grouping. The manifest is rewritten by the schema upgrade
+    itself, so no entity key is reported.
+    """
+
+    summary = manifest.get("muon_sites_summary")
+    if not isinstance(summary, dict):
+        return set()
+    for charge_state, pin in list(summary.items()):
+        if isinstance(pin, dict):
+            summary[charge_state] = {key: pin[key] for key in SUMMARY_PIN_KEYS if key in pin}
+    return set()
+
+
 def _entities_step(
     step: Callable[[EntityPayloads, dict[str, Any]], set[EntityKey]],
 ) -> MigrationStep:
@@ -1096,5 +1163,6 @@ _MIGRATIONS: dict[int, MigrationStep] = {
     6: _entities_step(_job_states_collapse_to_four),
     7: _entities_step(_uep_batch_searches_become_results),
     8: _analysis_workspaces_and_summary_become_durable,
+    9: _summary_pins_name_their_analysis,
 }
 """The step that upgrades payloads saved at each version to the next one."""

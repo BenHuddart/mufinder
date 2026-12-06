@@ -54,6 +54,15 @@ from mufinder.services.project_service import ProjectDocument, ProjectService
 LOGGER = logging.getLogger(__name__)
 
 
+def _reconcile_stopping_sites(document: ProjectDocument, jobs: Sequence[Job]) -> None:
+    """Keep the stopping sites in step when a muon relaxation completes or is reset."""
+
+    # Deferred: ``stopping_sites`` reaches this module through the project service.
+    from mufinder.services.stopping_sites import reconcile_after_relaxation_change
+
+    reconcile_after_relaxation_change(document, jobs)
+
+
 @dataclass(frozen=True, slots=True)
 class SubmissionOutcome:
     """Summary of a batch submission request."""
@@ -686,6 +695,7 @@ class JobExecutionController:
                 record_job_finding(document, job, result)
             except Exception:  # noqa: BLE001 - the job has completed; the Journal must not undo that
                 LOGGER.exception("Could not record the finding of job %s", job.id)
+            _reconcile_stopping_sites(document, (job,))
         return True
 
     def fail_job(
@@ -855,6 +865,8 @@ class JobExecutionController:
                     removed_result=True,
                 )
             reset_job_ids.append(job.id)
+        if document is not None:
+            _reconcile_stopping_sites(document, [job for job in jobs if job.id in reset_job_ids])
         return tuple(reset_job_ids)
 
     def continue_ended_jobs(self, jobs: Sequence[Job]) -> tuple[UUID, ...]:

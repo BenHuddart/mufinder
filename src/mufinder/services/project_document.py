@@ -26,6 +26,7 @@ from mufinder.domain.models import (
     ProvenanceRecord,
     RelaxationAnalysisWorkspace,
     Result,
+    StoppingSite,
     Structure,
 )
 from mufinder.domain.workflows import (
@@ -52,6 +53,7 @@ class ProjectDocument:
     comparison_tables: dict[UUID, ComparisonTable] = field(default_factory=dict)
     generation_runs: dict[UUID, GenerationRun] = field(default_factory=dict)
     analysis_workspaces: dict[UUID, RelaxationAnalysisWorkspace] = field(default_factory=dict)
+    stopping_sites: dict[UUID, StoppingSite] = field(default_factory=dict)
     jobs: dict[UUID, Job] = field(default_factory=dict)
     provenance: list[ProvenanceRecord] = field(default_factory=list)
     ui_state: dict[str, Any] = field(default_factory=dict)

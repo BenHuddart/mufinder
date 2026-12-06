@@ -15,6 +15,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QDialog,
     QFrame,
     QLineEdit,
     QPushButton,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
 from mufinder.app import relaxation_analysis_widget as relaxation_analysis_widget_module
 from mufinder.app import relaxation_clustering_dialog as relaxation_clustering_dialog_module
 from mufinder.app import theme as theme_module
+from mufinder.app import workflow_table_utils
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
 from mufinder.app.export_dialogs import CASTEP_CELL_FORMAT, CIF_FORMAT
@@ -43,7 +45,7 @@ from mufinder.app.relaxation_clustering_dialog import (
 )
 from mufinder.domain.models import Structure
 from mufinder.science.relaxation_analysis import RelaxedMuonSite
-from mufinder.services.analysis_workspaces import default_workspace_state
+from mufinder.services.analysis_workspaces import GroupingConfirmation, default_workspace_state
 from mufinder.services.source_candidates import CompletedRelaxationAnalysisSource
 from mufinder.services.structure_export import RelaxedStructureExport
 from tests.support.qt import assert_tab_leaves_table
@@ -1636,6 +1638,89 @@ def test_clustering_dialog_regroups_once_edits_pause_and_applies_what_the_contro
         assert applied[-1]["connected_tolerance_ang"] == 5.0
         assert applied[-1]["result"]["cluster_labels"] == [1, 1, 1]
         assert applied[-1]["grouping"]["connected_tolerance_ang"] == 5.0
+    finally:
+        dialog.close()
+
+
+_PINNED_APPLY = GroupingConfirmation(
+    title="Apply grouping",
+    text="Apply this grouping to 'Relaxation analysis'?",
+    detail="Its positive muon sites are pinned to the Muon Sites summary.",
+    accept_label="Apply grouping",
+)
+
+
+def _pinned_clustering_dialog(host):
+    sites = [
+        _relaxed_site(host, (0.10, 0.10, 0.10), -10.0),
+        _relaxed_site(host, (0.25, 0.25, 0.25), -9.8),
+    ]
+    workspace = default_workspace_state(
+        name="Relaxation analysis",
+        charge_state="positive_muon",
+        host_structure_id=host.id,
+        job_ids=[],
+    )
+    return RelaxationClusteringDialog(
+        workspace=workspace, host_structure=host, sites=sites, apply_confirmation=_PINNED_APPLY
+    )
+
+
+def test_applying_to_a_pinned_analysis_asks_and_cancel_keeps_the_dialog_open(
+    qapp, answered_choices
+) -> None:
+    dialog = _pinned_clustering_dialog(host_structure())
+    applied: list[dict] = []
+    dialog.clustering_applied.connect(applied.append)
+    try:
+        dialog.show()
+        dialog._tolerance_input.setValue(5.0)
+
+        dialog._apply_button.click()
+
+        (prompt,) = answered_choices
+        assert prompt["title"] == "Apply grouping"
+        assert prompt["text"] == "Apply this grouping to 'Relaxation analysis'?"
+        assert prompt["detail"] == _PINNED_APPLY.detail
+        assert prompt["choices"] == [("apply", "Apply grouping"), ("cancel", "Cancel")]
+        assert (prompt["default"], prompt["escape"]) == ("cancel", "cancel")
+        assert applied == []
+        assert dialog.isVisible()
+        assert dialog._tolerance_input.value() == 5.0
+    finally:
+        dialog.close()
+
+
+def test_applying_to_a_pinned_analysis_applies_once_confirmed(qapp, monkeypatch) -> None:
+    dialog = _pinned_clustering_dialog(host_structure())
+    applied: list[dict] = []
+    dialog.clustering_applied.connect(applied.append)
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "apply")
+    try:
+        dialog.show()
+        dialog._apply_button.click()
+
+        assert len(applied) == 1
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        assert not dialog.isVisible()
+    finally:
+        dialog.close()
+
+
+def test_applying_to_an_unpinned_analysis_does_not_ask(qapp, answered_choices) -> None:
+    host = host_structure()
+    dialog = _clustering_dialog(
+        host,
+        [_relaxed_site(host, (0.10, 0.10, 0.10), -10.0)],
+    )
+    applied: list[dict] = []
+    dialog.clustering_applied.connect(applied.append)
+    try:
+        dialog.show()
+        dialog._apply_button.click()
+
+        assert answered_choices == []
+        assert len(applied) == 1
     finally:
         dialog.close()
 

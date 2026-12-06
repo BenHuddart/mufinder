@@ -1,0 +1,25 @@
+{
+  "cluster_id": null,
+  "generation_method": null,
+  "host_displacement_max": null,
+  "id": "b5fedcfe-6b08-44ba-b792-2363986e870f",
+  "initial_cartesian_position": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "initial_fractional_position": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "label": "high",
+  "properties": {},
+  "relaxation_run_id": "c977175e-0899-4bb1-bc10-2657d1a2b799",
+  "relaxed_fractional_position": null,
+  "source_generation_batch_id": null,
+  "source_structure_id": null,
+  "status": "relaxed",
+  "symmetry_label": null,
+  "total_energy_eV": -99.5
+}

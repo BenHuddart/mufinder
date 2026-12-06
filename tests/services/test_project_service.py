@@ -67,6 +67,7 @@ from tests.support.muon_sites import (
     clustered_workspace,
     pin_workspace,
     relaxation_job_id,
+    with_one_cluster,
 )
 from tests.support.structures import (
     add_relaxed_host,
@@ -2547,6 +2548,9 @@ _SCHEMA_8_ANALYSIS_FIXTURE = (
     Path(__file__).parents[1] / "fixtures" / "projects" / "schema_v8_analysis_workspaces"
 )
 _SCHEMA_8_FIRST_WS_ID = "8a1b2c3d-0000-4000-8000-000000000011"
+_SCHEMA_9_SUMMARY_FIXTURE = (
+    Path(__file__).parents[1] / "fixtures" / "projects" / "schema_v9_summary_pins"
+)
 
 
 def test_schema_8_analysis_workspaces_and_summary_migrate_on_load(tmp_path: Path) -> None:
@@ -2666,11 +2670,13 @@ def test_schema_9_project_with_legacy_ui_state_fallback_merges_and_cleans_on_sav
     )
 
     service, doc, host = _document_with_host(tmp_path)
-    existing_ws = default_workspace_state(
-        name="Durable positive",
-        charge_state=POSITIVE_MUON_CHARGE_STATE,
-        host_structure_id=host.id,
-        job_ids=[],
+    existing_ws = with_one_cluster(
+        default_workspace_state(
+            name="Durable positive",
+            charge_state=POSITIVE_MUON_CHARGE_STATE,
+            host_structure_id=host.id,
+            job_ids=[],
+        )
     )
     set_analysis_workspaces(doc, [existing_ws])
     store_muon_sites_summary_snapshot(
@@ -2687,19 +2693,21 @@ def test_schema_9_project_with_legacy_ui_state_fallback_merges_and_cleans_on_sav
         POSITIVE_MUON_CHARGE_STATE,
         {
             "workspace_id": existing_ws["id"],
+            "workspace_name": "Renamed",
             "host_structure_id": str(host.id),
-            "sites": [{"cluster_index": 1}],
         },
     )
     assert service.unsaved_changes(doc) is UnsavedChanges.ROUTINE
     service.save_project(doc)
 
     # Simulate an older pre-schema-9 build writing legacy ui_state keys on top of schema 9.
-    extra_ws = default_workspace_state(
-        name="Legacy muonium",
-        charge_state=MUONIUM_CHARGE_STATE,
-        host_structure_id=host.id,
-        job_ids=[],
+    extra_ws = with_one_cluster(
+        default_workspace_state(
+            name="Legacy muonium",
+            charge_state=MUONIUM_CHARGE_STATE,
+            host_structure_id=host.id,
+            job_ids=[],
+        )
     )
     state_path = doc.project_root / "state.json"
     state_payload = json.loads(state_path.read_text())
@@ -2892,25 +2900,25 @@ def test_fresh_service_journals_v9_ref_remapping_without_retired_top_level_keys(
         default_workspace_state,
         set_analysis_workspaces,
     )
-    from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
 
     service, doc, host = _document_with_host(tmp_path)
     canonical_id = str(workspace_uuid_from_raw("ws-mu"))
     ws = {
-        **default_workspace_state(
-            name="Muonium",
-            charge_state=MUONIUM_CHARGE_STATE,
-            host_structure_id=host.id,
-            job_ids=[],
+        **with_one_cluster(
+            default_workspace_state(
+                name="Muonium",
+                charge_state=MUONIUM_CHARGE_STATE,
+                host_structure_id=host.id,
+                job_ids=[],
+            )
         ),
         "id": canonical_id,
     }
     set_analysis_workspaces(doc, [ws])
-    store_muon_sites_summary_snapshot(
-        doc,
-        MUONIUM_CHARGE_STATE,
-        {"workspace_id": "ws-mu", "host_structure_id": str(host.id), "sites": []},
-    )
+    # A pin an older build saved under the workspace's legacy id, which loading remaps.
+    doc.project.muon_sites_summary = {
+        MUONIUM_CHARGE_STATE: {"workspace_id": "ws-mu", "host_structure_id": str(host.id)}
+    }
     service.save_project(doc)
 
     journal_calls: list[dict] = []
@@ -5216,3 +5224,105 @@ def test_a_job_run_in_a_saved_supercell_is_work_for_the_cells_host(tmp_path: Pat
 
     assert service.host_work(doc, host.id) == HostWork(supercells=1, jobs=1)
     assert service.host_work(doc, other.id) == HostWork()
+
+
+def test_schema_9_pins_become_stopping_site_records_on_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.muon_sites_summary import (
+        muon_sites_summary_snapshots,
+        pinned_muon_sites,
+    )
+
+    root = tmp_path / "schema_v9.mufinder"
+    shutil.copytree(_SCHEMA_9_SUMMARY_FIXTURE, root)
+    # The muonium pin names an analysis with no grouping; add one naming no analysis.
+    manifest = json.loads((root / "project.json").read_text())
+    manifest["muon_sites_summary"]["orphan"] = {"workspace_id": str(uuid4()), "sites": []}
+    (root / "project.json").write_text(json.dumps(manifest))
+    service = ProjectService()
+
+    migrated = service.load_project(root)
+
+    assert service.unsaved_changes(migrated) is UnsavedChanges.TIDYING
+    # Pins on a missing or ungrouped analysis are dropped; the rest keep their header.
+    assert list(muon_sites_summary_snapshots(migrated)) == [POSITIVE_MUON_CHARGE_STATE]
+    assert "sites" not in muon_sites_summary_snapshots(migrated)[POSITIVE_MUON_CHARGE_STATE]
+    # The summary follows the analysis's grouping, not the frozen copy.
+    sites = {site.label: site for site in migrated.sites.values()}
+    pinned = pinned_muon_sites(migrated, POSITIVE_MUON_CHARGE_STATE)
+    assert [site.representative_job_id for site in pinned] == [
+        relaxation_job_id(migrated, sites["low_a"]),
+        relaxation_job_id(migrated, sites["high"]),
+    ]
+    assert [site.wyckoff_label for site in pinned] == ["8c", "4b"]
+    assert len(migrated.stopping_sites) == 3
+
+    service.save_project(migrated)
+    saved = {path.stem for path in (root / "entities" / "stopping_sites").glob("*.json")}
+    assert saved == {str(site_id) for site_id in migrated.stopping_sites}
+
+    reloaded = service.load_project(root)
+    assert service.unsaved_changes(reloaded) is UnsavedChanges.NONE
+    assert reloaded.stopping_sites == migrated.stopping_sites
+
+    written: list[tuple[str, str]] = []
+    original = ProjectStore.write_entity
+
+    def spy(self, entity_type: str, entity_id: str, payload: dict):
+        written.append((entity_type, entity_id))
+        return original(self, entity_type, entity_id, payload)
+
+    monkeypatch.setattr(ProjectStore, "write_entity", spy)
+    service.save_project(reloaded)
+    assert written == []
+
+
+def test_a_stopping_site_removed_on_load_is_pruned_by_the_next_save(tmp_path: Path) -> None:
+    from mufinder.domain.models import STOPPING_SITE_SINGLE_RELAXATION_ORIGIN, StoppingSite
+    from tests.support.muon_sites import two_site_project
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "prune.mufinder", "Prune")
+    host = silicon_oxide_host()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    two_site_project(doc, host)
+    service.save_project(doc)
+    obsolete = StoppingSite(
+        origin_kind=STOPPING_SITE_SINGLE_RELAXATION_ORIGIN, representative_job_id=uuid4()
+    )
+    path = doc.project_root / "entities" / "stopping_sites" / f"{obsolete.id}.json"
+    path.write_text(json.dumps(to_jsonable(obsolete)))
+
+    loaded = service.load_project(doc.project_root)
+
+    assert obsolete.id not in loaded.stopping_sites
+    assert service.unsaved_changes(loaded) is UnsavedChanges.ROUTINE
+    service.save_project(loaded)
+    assert not path.exists()
+    assert service.unsaved_changes(service.load_project(doc.project_root)) is UnsavedChanges.NONE
+
+
+def test_a_pin_dropped_on_load_is_saved_quietly(tmp_path: Path) -> None:
+    from tests.support.muon_sites import two_site_project
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "pin.mufinder", "Pin")
+    host = silicon_oxide_host()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    two_site_project(doc, host)
+    service.save_project(doc)
+    manifest_path = doc.project_root / "project.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["muon_sites_summary"] = {"muonium": {"workspace_id": str(uuid4())}}
+    manifest_path.write_text(json.dumps(manifest))
+
+    loaded = service.load_project(doc.project_root)
+
+    assert loaded.project.muon_sites_summary == {}
+    assert service.unsaved_changes(loaded) is UnsavedChanges.ROUTINE
+    service.save_project(loaded)
+    assert json.loads(manifest_path.read_text())["muon_sites_summary"] == {}

@@ -895,6 +895,7 @@ def _analysis_facts(document: ProjectDocument) -> tuple[str, ...]:
     # Deferred: ``muon_sites_summary`` imports ``source_candidates``, which imports this module.
     from mufinder.services.analysis_workspaces import analysis_workspace_count
     from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+    from mufinder.services.stopping_sites import pinned_stopping_sites
 
     count = analysis_workspace_count(document)
     if not count:
@@ -902,8 +903,12 @@ def _analysis_facts(document: ProjectDocument) -> tuple[str, ...]:
     facts = [plural(count, "analysis workspace")]
     snapshots = muon_sites_summary_snapshots(document)
     for charge_state, snapshot in snapshots.items():
-        sites = snapshot.get("sites") if isinstance(snapshot, Mapping) else None
-        if isinstance(sites, list) and sites:
+        sites = (
+            pinned_stopping_sites(document, str(charge_state), snapshot.get("workspace_id"))
+            if isinstance(snapshot, Mapping)
+            else []
+        )
+        if sites:
             label = muon_charge_state_label(str(charge_state)).capitalize()
             facts.append(f"{label}: {plural(len(sites), 'distinct site')} pinned")
     return tuple(facts)
