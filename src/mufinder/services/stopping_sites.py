@@ -260,6 +260,24 @@ def pinned_sites_state(document: ProjectDocument | None) -> object:
     )
 
 
+def stopping_sites_state(document: ProjectDocument | None) -> object:
+    """Return a comparable value that changes whenever any site record does, notes aside.
+
+    The Site catalogue compares it to notice sites that a completing, reset or
+    removed relaxation changed while it is open; notes are typed in the
+    catalogue itself, so they are left out.
+    """
+
+    if document is None:
+        return None
+    payloads = []
+    for record in document.stopping_sites.values():
+        payload = to_jsonable(record)
+        payload.pop("notes", None)
+        payloads.append(payload)
+    return sorted(payloads, key=lambda payload: str(payload["id"]))
+
+
 def rename_stopping_site(document: ProjectDocument | None, site_id: UUID, name: str) -> bool:
     """Give a stopping site a custom name; a blank name restores the default.
 
@@ -1096,7 +1114,13 @@ def _row_facts(
         [record.representative_job_id] if record.representative_job_id else []
     )
     found_by = _generation_methods_text(
-        document, [_site_of_job(job_id, context) for job_id in members]
+        document,
+        [
+            _site_of_job(job_id, context)
+            # A reset representative leaves no row, but the record still names its site.
+            or (record.representative_site_id if job_id == record.representative_job_id else None)
+            for job_id in members
+        ],
     )
     if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN:
         origin: tuple[tuple[str, str], ...] = (
@@ -1233,7 +1257,7 @@ def site_relaxed_with_text(
         else:
             parts.append("Host cell")
     try:
-        values = source_relaxation_parameter_values(job, output_directory)
+        values = source_relaxation_parameter_values(job, output_directory, observed_only=True)
     except OSError:
         values = {}
     functional = _settings_value_text(values.get("xc_functional"))
@@ -1406,6 +1430,7 @@ __all__ = [
     "site_usage",
     "site_use_link_text",
     "store_site_catalogue_filter",
+    "stopping_sites_state",
     "stopping_site_by_key",
     "stopping_sites",
 ]

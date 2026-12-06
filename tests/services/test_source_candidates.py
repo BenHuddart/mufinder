@@ -526,6 +526,11 @@ def test_unreadable_source_param_defaults_only_muonium_to_spin_polarised(
 
     assert source_relaxation_parameter_values(job, lambda _job: tmp_path / job.label) == expected
     assert source_relaxation_parameter_values(job, lambda _job: None) == {}
+    # What the files show, for a fact about the run: no default is assumed.
+    observed = source_relaxation_parameter_values(
+        job, lambda _job: tmp_path / job.label, observed_only=True
+    )
+    assert observed == {}
 
 
 # --- energy-barrier sources ---------------------------------------------------

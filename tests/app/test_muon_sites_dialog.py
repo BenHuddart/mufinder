@@ -29,7 +29,7 @@ from mufinder.services.stopping_sites import (
     stopping_sites,
 )
 from tests.support.muon_sites import host_project, relaxation_job_id, two_site_project
-from tests.support.qt import open_and_take_focus
+from tests.support.qt import open_and_take_focus, pump_until
 
 
 @pytest.fixture
@@ -100,8 +100,9 @@ def test_pinned_only_is_on_by_default_with_pins_and_off_without(qapp, project) -
     assert not unpinned.pinned_only_box.isEnabled()
     assert len(unpinned.shown_rows()) == 3
     unpinned.reject()
-    # Closing without a pin keeps the stored choice: still on once a site is pinned.
-    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["pinned_only"] is True
+    # A visit that changed nothing stores nothing, and asks for no save.
+    assert SITE_CATALOGUE_STATE_KEY not in project.doc.ui_state
+    assert not unpinned.changed
 
     _pin(project)
     pinned = _dialog(project.doc)
@@ -132,6 +133,8 @@ def test_each_filter_narrows_the_table_and_clear_filters_shows_every_site(qapp, 
     assert [charge.itemText(index) for index in range(charge.count())] == ["All", "Positive muon"]
     charge.setCurrentIndex(1)
     assert len(dialog.shown_rows()) == 3
+    # The charge filter hides nothing now, but it is set, so it can be cleared.
+    assert dialog.clear_filters_button.isEnabled()
 
     dialog.search_edit.setText("nothing like it")
     assert dialog.shown_rows() == []
@@ -259,6 +262,53 @@ def test_a_stale_site_is_greyed_with_its_reason_in_the_facts(qapp, project) -> N
     dialog.reject()
 
 
+def test_the_open_catalogue_follows_a_relaxation_reset_while_it_is_open(qapp, project) -> None:
+    dialog = _dialog(project.doc)
+    selected = dialog.selected_row()
+    dialog.search_edit.setText("site")
+    assert not dialog.refresh_if_changed()
+
+    job = project.doc.jobs[relaxation_job_id(project.doc, project.low_a)]
+    job.status = JobStatus.DEFINED
+    reconcile_after_relaxation_change(project.doc, [job])
+
+    assert dialog.refresh_if_changed()
+    assert dialog.search_edit.text() == "site"
+    assert dialog.selected_row().site_id == selected.site_id
+    assert dialog.stale_label.isVisible()
+    # Typing notes changes no row, so it reloads nothing.
+    dialog.notes_edit.setPlainText("Still here")
+    assert not dialog.refresh_if_changed()
+    dialog.reject()
+
+
+def test_the_first_site_appears_in_an_open_empty_catalogue(qapp, tmp_path) -> None:
+    _service, doc, host = host_project(tmp_path, "Filling")
+    dialog = _dialog(doc)
+    assert dialog.go_to_muon_sites_button.isVisible()
+
+    two_site_project(doc, host)
+
+    assert dialog.refresh_if_changed()
+    assert not dialog.go_to_muon_sites_button.isVisible()
+    assert len(dialog.shown_rows()) == 3
+    dialog.reject()
+
+
+def test_an_ampersand_in_a_row_label_is_shown_not_taken_as_a_mnemonic(qapp, project) -> None:
+    first = _record(project.doc, "8c · site 1")
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine_definition",
+        parameters={"configuration": {"sources": [{"key": first.source_key, "label": "A & B"}]}},
+    )
+    project.doc.calculations[definition.id] = definition
+    dialog = _dialog(project.doc, site_id=first.id)
+
+    assert [button.text() for button in dialog.link_buttons] == ["Hyperfine Coupling: A && B →"]
+    dialog.reject()
+
+
 def test_the_filters_are_stored_when_the_dialog_closes_and_restored_next_time(
     qapp, project
 ) -> None:
@@ -307,10 +357,8 @@ def test_the_3d_view_is_made_only_once_the_dialog_is_shown(qapp, project) -> Non
     assert dialog.survey.viewer is None
 
     dialog.show()
-    QApplication.processEvents()
-    QApplication.processEvents()
 
-    assert dialog.survey.viewer is not None
+    assert pump_until(lambda: dialog.survey.viewer is not None)
     assert dialog.survey.highlighted_marker() == 0
     dialog.reject()
     assert dialog.viewers_shut_down()
@@ -369,7 +417,7 @@ def test_a_link_whose_row_is_not_listed_says_so(qapp) -> None:
 def test_the_action_has_ctrl_l_and_is_enabled_only_with_a_project(qapp) -> None:
     controller = _controller(qapp, _Page(found=True), [], [])
 
-    assert controller.open_action.text() == "Site c&atalogue…"
+    assert controller.open_action.text() == "&Site catalogue…"
     assert controller.open_action.shortcut() == QKeySequence("Ctrl+L")
     assert not controller.open_action.isEnabled()
     controller.set_project_open(True)

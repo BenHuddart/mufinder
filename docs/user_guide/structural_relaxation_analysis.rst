@@ -404,11 +404,11 @@ Above the table:
 - ``Charge`` and ``Analysis`` keep one charge state or one analysis;
 - ``Pinned only`` keeps the sites pinned to the Muon Sites summary. It is on
   until you turn it off, and has no effect, greyed out, while no site is pinned;
-- a count (``3 of 11 sites shown``) and ``Clear filters``, which shows every
-  site.
+- a count (``3 of 11 sites shown``) and ``Clear filters``, available while any
+  filter is set, which shows every site.
 
-MuFinder keeps the filters with the project and restores them the next time the
-catalogue opens. Opening the catalogue at a site the filters would hide clears
+MuFinder keeps the filters you change with the project and restores them the
+next time the catalogue opens. Opening the catalogue at a site the filters would hide clears
 them, so the site is shown.
 
 Select a site to see it on the right. The 3D view shows the host cell with the
@@ -435,6 +435,8 @@ Names and notes are kept with the project.
 A site whose representative relaxation was started again, reset or removed is
 **stale**: its row is greyed, and the facts panel says why. It stays in the
 catalogue, and on the summary if pinned, until the relaxation completes again.
+The open catalogue follows relaxations that complete, are reset or are removed
+while it is open, keeping its filters and the selected site.
 
 With no sites yet, the catalogue says so and offers ``Go to Muon Sites →``,
 which closes it and opens the Muon Sites page.

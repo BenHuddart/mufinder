@@ -14,7 +14,8 @@ facts panel. With no sites the dialog says so and offers ``Go to Muon Sites →`
 The rows, the filter predicate and the stored filters come from
 :mod:`mufinder.services.stopping_sites`; this module lays them out. The dialog
 browses: it neither pins nor unpins. The 3D view is created after the dialog's
-first paint.
+first paint. While open it follows site records that finishing jobs change, and
+it stores the filters only when the user changed them.
 
 :class:`SiteCatalogueController` opens the dialog from ``View > Site
 catalogue…`` (Ctrl+L), the navigator's ``Site catalogue…`` button and the
@@ -28,7 +29,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from PySide6.QtCore import QObject, QSignalBlocker, Qt
+from PySide6.QtCore import QObject, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -80,6 +81,7 @@ from mufinder.services.stopping_sites import (
     site_catalogue_survey_layer,
     site_relaxed_with_text,
     site_use_link_text,
+    stopping_sites_state,
     store_site_catalogue_filter,
 )
 
@@ -102,6 +104,8 @@ NO_SITE_SHOWN_TEXT = "No site matches the filters."
 NO_USE_TEXT = "No workflow uses this site yet."
 PINNED_ONLY_TEXT = "Pinned only"
 NOTHING_PINNED_TIP = "No site is pinned to the Muon Sites summary, so every site is shown."
+#: How often, in milliseconds, the open catalogue looks for sites changed by finishing jobs.
+REFRESH_INTERVAL_MS = 1000
 #: The key that opens the catalogue (Cmd+L on macOS).
 OPEN_SHORTCUT = QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_L)
 
@@ -176,8 +180,18 @@ class MuonSitesDialog(StructureViewerDialog):
         ):
             # Opened at a site the filters hide: show every site, so it is there.
             self._filter = self._filter.cleared()
+        # Only a filter the user changes is stored, so a visit that changes nothing saves nothing.
+        self._opening_filter = self._filter
         self._show_filter(self._filter)
         self._apply_filters(select=site_id)
+
+        # A relaxation that completes, resets or is removed while the catalogue is open
+        # changes the sites; the catalogue follows, keeping the filters and selection.
+        self._sites_state = stopping_sites_state(document)
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setInterval(REFRESH_INTERVAL_MS)
+        self._refresh_timer.timeout.connect(self.refresh_if_changed)
+        self._refresh_timer.start()
 
     # --- building -------------------------------------------------------------------
 
@@ -351,6 +365,30 @@ class MuonSitesDialog(StructureViewerDialog):
     def current_filter(self) -> SiteCatalogueFilter:
         return self._filter
 
+    def refresh_if_changed(self) -> bool:
+        """Reload the rows when a site record changed since they were read; ``True`` if so.
+
+        Nothing reloads while a name is being edited in the table.
+        """
+
+        state = stopping_sites_state(self._document)
+        if state == self._sites_state:
+            return False
+        if self.table.state() == QAbstractItemView.State.EditingState:
+            return False
+        self._sites_state = state
+        selected = self.selected_row()
+        had_rows = bool(self._rows)
+        self._relaxed_with_cache.clear()
+        self._reload_rows()
+        if not had_rows and self._rows:
+            # The first sites: the stored filters were never read against any.
+            self._filter = site_catalogue_filter(self._document, self._rows)
+            self._opening_filter = self._filter
+        self._show_filter(self._filter)
+        self._apply_filters(select=selected.site_id if selected is not None else None)
+        return True
+
     def _reload_rows(self) -> None:
         self._rows = site_browser_rows(self._document)
         self._stack.setCurrentIndex(0 if self._rows else 1)
@@ -414,6 +452,15 @@ class MuonSitesDialog(StructureViewerDialog):
         )
         self._apply_filters()
 
+    def _filter_is_active(self) -> bool:
+        site_filter = self._filter
+        return bool(
+            site_filter.search.strip()
+            or site_filter.charge_state
+            or site_filter.analysis
+            or (site_filter.pinned_only and self._any_pinned())
+        )
+
     def _clear_filters(self) -> None:
         self._filter = self._filter.cleared()
         self._show_filter(self._filter)
@@ -429,7 +476,7 @@ class MuonSitesDialog(StructureViewerDialog):
         self._shown = shown
         self._fill_table()
         self.count_label.setText(site_catalogue_count_text(len(shown), len(self._rows)))
-        self.clear_filters_button.setEnabled(len(shown) < len(self._rows))
+        self.clear_filters_button.setEnabled(self._filter_is_active())
         self.survey.set_survey(
             active_host_structure(self._document), site_catalogue_survey_layer(shown)
         )
@@ -502,7 +549,10 @@ class MuonSitesDialog(StructureViewerDialog):
         groups.insert(2, [("Relaxed with", relaxed_with)])
         self.fact_card.set_groups(groups)
         for use in row.uses:
-            button = QPushButton(site_use_link_text(use), self.facts_area.widget())
+            # A literal "&" in a row's label is not a mnemonic.
+            button = QPushButton(
+                site_use_link_text(use).replace("&", "&&"), self.facts_area.widget()
+            )
             button.setObjectName("overviewActionButton")
             button.setToolTip("Close the catalogue and open this row on its page.")
             button.clicked.connect(
@@ -547,6 +597,7 @@ class MuonSitesDialog(StructureViewerDialog):
         if rename_stopping_site(self._document, site_id, name):
             self.changed = True
         self._relaxed_with_cache.pop(site_id, None)
+        self._sites_state = stopping_sites_state(self._document)
         self._reload_rows()
         self._apply_filters(select=site_id)
 
@@ -566,7 +617,12 @@ class MuonSitesDialog(StructureViewerDialog):
     def done(self, result: int) -> None:  # noqa: D401 - Qt API override.
         """Store the filters, then finish."""
 
-        if self._rows and store_site_catalogue_filter(self._document, self._filter):
+        self._refresh_timer.stop()
+        if (
+            self._rows
+            and self._filter != self._opening_filter
+            and store_site_catalogue_filter(self._document, self._filter)
+        ):
             self.changed = True
         super().done(result)
 
@@ -593,7 +649,7 @@ class SiteCatalogueController(QObject):
         self._context = context
         self._show_page = show_page
         self._pages = pages
-        self.open_action = QAction("Site c&atalogue…", window)
+        self.open_action = QAction("&Site catalogue…", window)
         self.open_action.setShortcut(OPEN_SHORTCUT)
         self.open_action.setToolTip("Browse every muon site of the project.")
         self.open_action.setEnabled(False)

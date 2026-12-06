@@ -672,6 +672,8 @@ def serialize_quantum_sources(
 def source_relaxation_parameter_values(
     job: Job,
     output_directory: Callable[[Job], Path | None],
+    *,
+    observed_only: bool = False,
 ) -> dict[str, object]:
     """Return the settings a follow-on row inherits from its source relaxation.
 
@@ -680,7 +682,8 @@ def source_relaxation_parameter_values(
     treatment, so the follow-on calculation stays comparable with the
     relaxation. A file that is missing or does not parse contributes nothing,
     except that a muonium source without a readable ``.param`` is taken to be
-    spin-polarised, the default its relaxation is written with.
+    spin-polarised, the default its relaxation is written with, unless
+    ``observed_only`` asks for what the files show alone.
     """
 
     values: dict[str, object] = {}
@@ -719,7 +722,7 @@ def source_relaxation_parameter_values(
             assignments,
             parsed_cell.atomic_spins if parsed_cell is not None else None,
         )
-    elif charge_state_for_job(job) == MUONIUM_CHARGE_STATE:
+    elif not observed_only and charge_state_for_job(job) == MUONIUM_CHARGE_STATE:
         # Seed Spin Polarized to True so the dialog reflects the workflow's
         # open-shell default when the source .param is unavailable.
         values["spin_polarized"] = True

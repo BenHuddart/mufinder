@@ -571,6 +571,7 @@ def test_browser_rows_list_every_site_in_catalogue_order_with_their_facts(projec
 def test_browser_rows_name_a_deleted_analysis_and_the_stale_reason(project) -> None:
     _service, doc, host = project
     _low_a, _low_b, high, _workspace = two_site_project(doc, host)
+    high.generation_method = "random"
     high_record = next(
         r for r in _clusters(doc) if r.representative_job_id == relaxation_job_id(doc, high)
     )
@@ -584,6 +585,8 @@ def test_browser_rows_name_a_deleted_analysis_and_the_stale_reason(project) -> N
     row = next(row for row in site_browser_rows(doc) if row.site_id == high_record.id)
     assert row.analysis_name == DELETED_ANALYSIS_TEXT
     assert row.stale_reason == STALE_ANALYSIS_DELETED_REASON
+    # The reset representative still names the site it relaxed.
+    assert row.facts[1][0] == ("Found by", "random (1)")
 
 
 def test_browser_rows_link_each_use_to_its_page_and_row(project) -> None:

@@ -463,7 +463,11 @@ defined by two of these modules, and a pinned count may only fall.
        persists the project's ``ui_state`` when the dialog changed something,
        and then shows the requested page and selects the row
        (``select_rows_for_keys``), or says on the status bar that the row is
-       gone. The survey's viewer is built after the dialog's first paint
+       gone. While open, the dialog compares ``stopping_sites_state`` once a
+       second and reloads its rows when a record changed, keeping the filters
+       and selection; it stores the filters only when the user changed them,
+       so a visit that changes nothing saves nothing. The survey's viewer is
+       built after the dialog's first paint
        (``CellSurveyWidget.viewer_created``) and the dialog then resets its Tab
        order.
    * - ``mufinder.app.host_switch``
@@ -1289,7 +1293,7 @@ defined by two of these modules, and a pinned count may only fall.
        ``magnetic_field_results.magnetic_field_owner_forms``.
        The module also reads the records (``stopping_sites``,
        ``stopping_site_by_key``, ``pinned_stopping_sites``,
-       ``pinned_sites_state``), renames them and stores notes
+       ``pinned_sites_state``, ``stopping_sites_state``), renames them and stores notes
        (``rename_stopping_site``, ``set_site_notes``) and finds the downstream
        rows that use one (``site_usage``; each ``SiteUse`` names the page route
        and row key a link opens). For the Site catalogue it builds the browsing
