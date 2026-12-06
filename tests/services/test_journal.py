@@ -418,6 +418,12 @@ def test_journal_describes_cluster_positions_staging_and_removal() -> None:
             input_entity_ids=ids,
             output_entity_ids=ids,
         ),
+        _muon_sites_record(
+            "unstage_muon_relaxation_sites",
+            parameters=labels,
+            input_entity_ids=ids,
+            output_entity_ids=ids,
+        ),
         _muon_sites_record("delete_candidates", parameters=labels, input_entity_ids=ids),
     ]
 
@@ -433,6 +439,10 @@ def test_journal_describes_cluster_positions_staging_and_removal() -> None:
         (
             "Muon sites staged for relaxation",
             "Staged 2 generated muon sites for relaxation: Random Site 1, Random Site 2.",
+        ),
+        (
+            "Muon sites unstaged",
+            "Returned 2 staged muon sites to generated: Random Site 1, Random Site 2.",
         ),
         (
             "Generated muon sites removed",

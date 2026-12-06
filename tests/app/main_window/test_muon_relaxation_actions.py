@@ -541,7 +541,12 @@ def _stage_one_site_from_generation(window, tmp_path: Path, monkeypatch, charge_
         return generation_table.item(row, 2).text()
 
     window._muon_relaxation_controller.stage_sites(str(site.id))
-    assert generation_status() == "Staged"
+    expected_badges = {
+        ("positive_muon",): "Staged (μ⁺)",
+        ("muonium",): "Staged (Mu)",
+        ("positive_muon", "muonium"): "Staged (μ⁺, Mu)",
+    }
+    assert generation_status() == expected_badges[tuple(charge_states)]
     return site, generation_status
 
 
@@ -570,6 +575,7 @@ def test_generation_page_shows_a_site_generated_once_its_only_row_is_removed(
     assert generation_status() == "Generated"
     reloaded = ProjectService().load_project(window._document.project_root)
     assert reloaded.sites[site.id].status == "generated"
+    assert any(record.action == "unstage_muon_relaxation_sites" for record in reloaded.provenance)
     window.close()
 
 
@@ -582,11 +588,14 @@ def test_generation_page_keeps_a_site_staged_until_its_last_tab_row_is_removed(
     )
 
     _click_remove_on_only_row(window, "positive_muon")
-    assert generation_status() == "Staged"
+    assert generation_status() == "Staged (Mu)"
 
     _click_remove_on_only_row(window, "muonium")
     assert site.status == "generated"
     assert generation_status() == "Generated"
+    assert any(
+        record.action == "unstage_muon_relaxation_sites" for record in window._document.provenance
+    )
     window.close()
 
 
@@ -2153,3 +2162,102 @@ def test_muon_row_rename_and_configure_invalidate_relaxation_analysis(
         )
     )
     assert window._relaxation_analysis_context_stale is True
+
+
+def test_main_window_staging_inherits_supercell_per_host_and_stages_unstaged_all(
+    main_window, tmp_path: Path, monkeypatch
+) -> None:
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "muon_stage_supercell.mufinder", "MuonStageSupercell")
+    host_a = Structure(
+        label="Host A",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+        origin="imported",
+    )
+    host_b = Structure(
+        label="Host B",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+        origin="imported",
+    )
+    doc.structures[host_a.id] = host_a
+    doc.structures[host_b.id] = host_b
+    doc.project.host_structure_id = host_a.id
+    site_a1 = MuonSite(
+        label="Random Site 1",
+        status="generated",
+        initial_fractional_position=[0.1, 0.2, 0.3],
+        source_structure_id=host_a.id,
+        generation_method="random",
+    )
+    site_a2 = MuonSite(
+        label="Random Site 2",
+        status="generated",
+        initial_fractional_position=[0.4, 0.5, 0.6],
+        source_structure_id=host_a.id,
+        generation_method="random",
+    )
+    site_b1 = MuonSite(
+        label="Random Site 3",
+        status="generated",
+        initial_fractional_position=[0.2, 0.2, 0.2],
+        source_structure_id=host_b.id,
+        generation_method="random",
+    )
+    for site in (site_a1, site_a2, site_b1):
+        doc.sites[site.id] = site
+    service.save_project(doc)
+    assert window.open_project(doc.project_root)
+
+    class _PositiveChargeDialog:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def exec(self):
+            return main_window_module.QDialog.DialogCode.Accepted
+
+        def selected_charge_states(self):
+            return ("positive_muon",)
+
+    monkeypatch.setattr(
+        muon_relaxation_controller_module, "MuonChargeStateDialog", _PositiveChargeDialog
+    )
+
+    # With no rows selected on Generation, clicking "Create relaxation jobs…" stages both active-host starts.
+    gen_view = window._muon_generation_view
+    assert gen_view._create_jobs_btn.text() == "Create relaxation jobs…"
+    assert gen_view._create_jobs_btn.isEnabled()
+    gen_view._create_jobs_btn.click()
+
+    relax_view = window._muon_relaxation_view
+    assert relax_view._table.rowCount() == 2
+    assert relax_view.row_supercell_matrix(relax_view._row_id_at(0)) is None
+    assert not gen_view._create_jobs_btn.isEnabled()
+
+    # Set row 0's supercell to 2x2x2, add a 3rd site on Host A, and stage it -> inherits 2x2x2.
+    supercell_2x2x2 = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+    relax_view.set_row_supercell(relax_view._row_id_at(0), supercell_2x2x2)
+    site_a3 = MuonSite(
+        label="Random Site 4",
+        status="generated",
+        initial_fractional_position=[0.3, 0.3, 0.3],
+        source_structure_id=host_a.id,
+        generation_method="random",
+    )
+    window._document.sites[site_a3.id] = site_a3
+    window._refresh_muon_generation_table()
+    gen_view._create_jobs_btn.click()
+    assert relax_view._table.rowCount() == 3
+    assert relax_view.row_supercell_matrix(relax_view._row_id_at(2)) == supercell_2x2x2
+
+    # Switch active host to fresh Host B and stage site_b1 -> defaults back to Unit cell (None).
+    window._project_service.set_active_host_structure(window._document, host_b.id)
+    window._refresh_after_active_host_change()
+    gen_view._create_jobs_btn.click()
+    assert relax_view._table.rowCount() == 4
+    assert relax_view.row_supercell_matrix(relax_view._row_id_at(3)) is None
+    window.close()

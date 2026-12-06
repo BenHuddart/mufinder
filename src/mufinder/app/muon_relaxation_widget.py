@@ -17,7 +17,7 @@ and the read-only rows imported from calculations run outside MuFinder.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 from uuid import UUID
 
@@ -31,16 +31,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.adapter_common import IDENTITY_SUPERCELL, is_identity_supercell
 from mufinder.app.relaxation_adapter import (
     MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
     muon_charge_for_state,
     muon_charge_state_label,
 )
-from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow, SupercellMatrix
 from mufinder.app.theme import current_palette
 from mufinder.app.workflow_row_widget import RelaxationRowTableWidget, RowEntry
-from mufinder.app.workflow_table_utils import JobTableTabs, set_workflow_table_item
+from mufinder.app.workflow_table_utils import (
+    JobTableTabs,
+    selected_table_rows,
+    set_workflow_table_item,
+)
+from mufinder.domain.enums import JobStatus
 from mufinder.domain.text import plural
 
 
@@ -51,6 +57,38 @@ _CHARGE_STATE_TABS = (
     (POSITIVE_MUON_CHARGE_STATE, "Positive muon"),
     (MUONIUM_CHARGE_STATE, "Muonium"),
 )
+_ANALYSIS_WORKSPACE_ENABLED_TOOLTIP = (
+    "Create a structural-relaxation analysis workspace from the selected completed relaxations."
+)
+_ANALYSIS_WORKSPACE_DISABLED_TOOLTIP = (
+    "Select one or more completed relaxations to create an analysis workspace."
+)
+
+
+def _matrix_determinant_3x3(matrix: SupercellMatrix) -> int:
+    (a, b, c), (d, e, f), (g, h, i) = matrix
+    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+
+
+def _validated_supercell_matrix(value: object) -> SupercellMatrix | None:
+    """Return a valid 3x3 integer supercell matrix with non-zero determinant, or ``None``."""
+
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return None
+    parsed_rows: list[tuple[int, int, int]] = []
+    for row in value:
+        if not isinstance(row, (list, tuple)) or len(row) != 3:
+            return None
+        parsed_entries: list[int] = []
+        for entry in row:
+            if isinstance(entry, bool) or not isinstance(entry, int):
+                return None
+            parsed_entries.append(entry)
+        parsed_rows.append((parsed_entries[0], parsed_entries[1], parsed_entries[2]))
+    matrix: SupercellMatrix = (parsed_rows[0], parsed_rows[1], parsed_rows[2])
+    if _matrix_determinant_3x3(matrix) == 0:
+        return None
+    return matrix
 
 
 class _GroupedCoordinateHeader(QHeaderView):
@@ -182,6 +220,10 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
     }
     _ADD_ROW_TEXT = None
     _NO_ROWS_MESSAGE = "Create one or more jobs from generated muon sites first."
+    _EMPTY_ROWS_TEXT = (
+        "No muon relaxations are staged yet. Generate starting positions under "
+        "Muon Sites > Generation and choose Create relaxation jobs…."
+    )
     _READ_ONLY_ROW_TOOLTIP = _IMPORTED_ROW_TOOLTIP
 
     analysis_workspace_requested = Signal(object)
@@ -195,6 +237,10 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         # is the read-only marker; the batch id groups one import's rows.
         self._row_imported: set[int] = set()
         self._row_import_batch_ids: dict[int, UUID] = {}
+        self._active_host_structure_id: str | None = None
+        self._active_host_site_ids: frozenset[UUID] | None = None
+        self._last_supercell_matrices: dict[str, SupercellMatrix] = {}
+        self._last_seen_row_matrices: dict[int, SupercellMatrix | None] = {}
 
         self._create_analysis_button = QPushButton("Create analysis workspace from selection")
         self._build_layout(
@@ -208,6 +254,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         # The count label and run/remove buttons follow the table on show.
         self._charge_tabs.currentChanged.connect(lambda *_: self._refresh_batch_button_state())
         self._create_analysis_button.clicked.connect(self._create_analysis_workspace_from_selection)
+        self._refresh_batch_button_state()
 
     def _create_tables(self) -> tuple[QTableWidget, ...]:
         self._charge_tabs = JobTableTabs()
@@ -235,17 +282,121 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
     def _table_for_charge_state(self, charge_state: str) -> QTableWidget:
         return self._tables_by_charge_state.get(charge_state, self._table)
 
+    def _refresh_empty_rows_state(self) -> None:
+        if self._empty_rows_label is None:
+            return
+        has_rows = any(table.rowCount() > 0 for table in self._all_tables())
+        self._charge_tabs.setVisible(has_rows)
+        self._empty_rows_label.setVisible(not has_rows)
+
+    def _has_selected_completed_row(self) -> bool:
+        table = self._active_table()
+        return any(
+            self._row_status(row, table=table).strip().casefold() == JobStatus.COMPLETED.value
+            for row in selected_table_rows(table)
+        )
+
+    def _refresh_create_analysis_button_state(self) -> None:
+        if not hasattr(self, "_create_analysis_button"):
+            return
+        enabled = self._has_selected_completed_row()
+        self._create_analysis_button.setEnabled(enabled)
+        self._create_analysis_button.setToolTip(
+            _ANALYSIS_WORKSPACE_ENABLED_TOOLTIP if enabled else _ANALYSIS_WORKSPACE_DISABLED_TOOLTIP
+        )
+
+    def _refresh_batch_button_state(self) -> None:
+        super()._refresh_batch_button_state()
+        self._refresh_create_analysis_button_state()
+
+    def _refresh_all_rows(self) -> None:
+        super()._refresh_all_rows()
+        self._refresh_create_analysis_button_state()
+
+    def set_active_host_id(
+        self,
+        host_id: UUID | str | None,
+        *,
+        host_site_ids: Collection[UUID] | None = None,
+    ) -> None:
+        """Track the active host id so supercell inheritance stays scoped per host."""
+
+        self._active_host_structure_id = str(host_id) if host_id is not None else None
+        self._active_host_site_ids = frozenset(host_site_ids) if host_site_ids is not None else None
+
+    def _active_host_key(self) -> str:
+        return self._active_host_structure_id or ""
+
+    def _record_last_supercell_matrix(self, matrix: SupercellMatrix | None) -> None:
+        resolved = IDENTITY_SUPERCELL if matrix is None else _validated_supercell_matrix(matrix)
+        if resolved is None:
+            return
+        self._last_supercell_matrices[self._active_host_key()] = resolved
+
+    def default_supercell_matrix(self) -> SupercellMatrix:
+        """Return the default 3x3 supercell matrix for newly staged rows on the active host.
+
+        Uses the active host's remembered ``last_supercell_matrix`` when valid,
+        otherwise falls back to the last existing row's supercell matrix on the
+        active host, and finally to the unit cell (identity matrix).
+        """
+
+        remembered = self._last_supercell_matrices.get(self._active_host_key())
+        if remembered is not None:
+            return remembered
+        for entry in reversed(list(self._row_entries())):
+            site_id = self._row_site_ids.get(entry.row_id)
+            if self._active_host_site_ids is not None and site_id not in self._active_host_site_ids:
+                continue
+            row_matrix = self._supercells.matrices.get(entry.row_id)
+            if row_matrix is None:
+                return IDENTITY_SUPERCELL
+            validated = _validated_supercell_matrix(row_matrix)
+            if validated is not None:
+                return validated
+        return IDENTITY_SUPERCELL
+
+    def _sync_edited_row_supercells(self) -> None:
+        for row_id, matrix in self._supercells.matrices.items():
+            if (
+                row_id in self._last_seen_row_matrices
+                and self._last_seen_row_matrices[row_id] != matrix
+            ):
+                self._record_last_supercell_matrix(matrix)
+        self._last_seen_row_matrices = dict(self._supercells.matrices)
+
+    def set_row_supercell(
+        self,
+        row_id: int,
+        matrix: SupercellMatrix | None,
+        *,
+        message: str | None = None,
+    ) -> None:
+        self._record_last_supercell_matrix(matrix)
+        super().set_row_supercell(row_id, matrix, message=message)
+
+    def _emit_state(self) -> None:
+        if not self._restoring_form_state:
+            self._sync_edited_row_supercells()
+        super()._emit_state()
+
     def add_staged_sites(
         self,
         rows: list[dict[str, object]],
         *,
         charge_states: tuple[str, ...] = (POSITIVE_MUON_CHARGE_STATE,),
+        supercell_matrix: SupercellMatrix | None = None,
     ) -> None:
         normalized_charge_states = tuple(
             charge_state
             for charge_state in charge_states
             if charge_state in self._tables_by_charge_state
         ) or (POSITIVE_MUON_CHARGE_STATE,)
+        inherited = (
+            _validated_supercell_matrix(supercell_matrix) if supercell_matrix is not None else None
+        ) or self.default_supercell_matrix()
+        row_matrix = None if is_identity_supercell(inherited) else inherited
+        added_any = False
         for row_data in rows:
             raw_site_id = row_data.get("id")
             try:
@@ -267,7 +418,12 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                     fractional=(float(fractional[0]), float(fractional[1]), float(fractional[2])),
                     charge_state=charge_state,
                 )
+                self._supercells.matrices[row_id] = row_matrix
+                self._last_seen_row_matrices[row_id] = row_matrix
                 self._insert_row(row_id, self._unique_label(base_label, table=table), table=table)
+                added_any = True
+        if added_any:
+            self._record_last_supercell_matrix(inherited)
         self._emit_state()
 
     def _unique_label(self, base_label: str, *, table: QTableWidget) -> str:
@@ -311,6 +467,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._row_charge_states.pop(row_id, None)
         self._row_imported.discard(row_id)
         self._row_import_batch_ids.pop(row_id, None)
+        self._last_seen_row_matrices.pop(row_id, None)
 
     def _charge_state_at_row(self, row: int, *, table: QTableWidget | None = None) -> str:
         row_id = self._row_id_at(row, table=table)
@@ -499,10 +656,25 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                     ),
                 }
             )
-        return {"rows": rows}
+        state: dict[str, Any] = {"rows": rows}
+        if self._last_supercell_matrices:
+            state["last_supercell_matrix"] = {
+                host_key: [list(line) for line in matrix]
+                for host_key, matrix in self._last_supercell_matrices.items()
+            }
+        return state
 
     def set_form_state(self, state: dict[str, Any]) -> None:
         with self._restoring_form():
+            self._last_supercell_matrices = {}
+            raw_last_matrices = (
+                state.get("last_supercell_matrix", {}) if isinstance(state, dict) else {}
+            )
+            if isinstance(raw_last_matrices, Mapping):
+                for raw_host_id, raw_matrix in raw_last_matrices.items():
+                    validated = _validated_supercell_matrix(raw_matrix)
+                    if validated is not None:
+                        self._last_supercell_matrices[str(raw_host_id)] = validated
             raw_rows = state.get("rows", []) if isinstance(state, dict) else []
             for entry in raw_rows if isinstance(raw_rows, list) else []:
                 if not isinstance(entry, dict):
@@ -542,4 +714,5 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                     keep_unknown=row_id in self._row_imported,
                 )
                 self._insert_row(row_id, label, table=table)
+            self._last_seen_row_matrices = dict(self._supercells.matrices)
         self._fit_read_only_labels()

@@ -301,8 +301,10 @@ per relaxation.
 
       Four F-attached and six random starts, all selected.
 
-4. Click ``Create jobs from selected``. In ``Choose charge state`` keep
-   ``Positive muon`` and accept.
+4. Click ``Create jobs from selected…`` (or clear the selection and click
+   ``Create relaxation jobs…`` to stage every unstaged start for the active
+   host). In ``Choose charge state`` keep ``Positive muon`` and accept. The
+   staged rows show ``Staged (μ⁺)`` in the ``State`` column.
 
    .. figure:: ../_generated/screenshots/charge_state_dialog.webp
       :alt: The Choose Charge State dialog for ten selected initial positions,
@@ -314,7 +316,8 @@ per relaxation.
 
 5. Select ``Relaxations`` and open the ``Positive muon`` tab. Select every row
    and pick your saved supercell in one row's ``Supercell`` drop-down; when
-   asked, apply it to all the selected rows.
+   asked, apply it to all the selected rows. Further starts staged on this host
+   will inherit that supercell automatically.
 6. Click ``Configure selected parameters…`` to check the CASTEP settings and
    set ``Spin Polarized`` to ``True``. The rows inherit the project defaults,
    with an equivalent-density k-point grid for the supercell.

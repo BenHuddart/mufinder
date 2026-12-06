@@ -157,15 +157,21 @@ def test_muon_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(
     QApplication.processEvents()
     table = view._table
 
-    # Empty table fills wide viewport cleanly.
-    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
-    assert table.horizontalScrollBar().maximum() == 0
+    # Empty page shows the empty-state hint instead of the charge-state tabs.
+    assert view._empty_rows_label is not None
+    assert view._empty_rows_label.isVisible() is True
+    assert view._charge_tabs.isVisible() is False
 
-    # Populated row expands Total Energy and stays flush at wide viewport.
+    # Populated row reveals the tabs, expands Total Energy and stays flush at wide viewport.
     view.add_staged_sites(
         [{"id": str(uuid4()), "label": "Site 1", "fractional_position": [0.123, 0.456, 0.789]}],
         charge_states=("positive_muon", "muonium"),
     )
+    QApplication.processEvents()
+    assert view._empty_rows_label.isVisible() is False
+    assert view._charge_tabs.isVisible() is True
+    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
+    assert table.horizontalScrollBar().maximum() == 0
     view.set_runtime_states(
         {
             view._submission_key_at_row(0, table=t): RelaxationRunState(
@@ -205,6 +211,9 @@ def test_muon_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(
 
 def test_muon_table_preserves_dragged_supercell_width_across_resizes(designed_text_scale) -> None:
     view = MuonRelaxationWidget()
+    view.add_staged_sites(
+        [{"id": str(uuid4()), "label": "Site 1", "fractional_position": [0.1, 0.2, 0.3]}]
+    )
     view.resize(1280, 600)
     view.show()
     QApplication.processEvents()
@@ -2263,3 +2272,198 @@ def test_muon_relaxation_status_colors_follow_theme_on_inactive_charge_tabs(
                     ), (charge_state, mode, row, item.text())
     finally:
         widget.close()
+
+
+def test_muon_relaxation_empty_state_text_and_muonium_only_visibility(qapp) -> None:
+    widget = MuonRelaxationWidget()
+    widget.show()
+    qapp.processEvents()
+    try:
+        assert widget._empty_rows_label is not None
+        assert widget._empty_rows_label.text() == (
+            "No muon relaxations are staged yet. Generate starting positions under "
+            "Muon Sites > Generation and choose Create relaxation jobs…."
+        )
+        assert widget._empty_rows_label.isVisible() is True
+        assert widget._charge_tabs.isVisible() is False
+
+        # Staging a row on the Muonium tab alone hides the empty state and reveals the tabs.
+        widget.add_staged_sites(
+            [{"id": str(uuid4()), "label": "Mu Site 1", "fractional_position": [0.1, 0.2, 0.3]}],
+            charge_states=(MUONIUM_CHARGE_STATE,),
+        )
+        qapp.processEvents()
+        assert widget._empty_rows_label.isVisible() is False
+        assert widget._charge_tabs.isVisible() is True
+
+        # Removing that last row brings the empty-state hint back.
+        widget.remove_rows_for_keys(["muonium:Mu Site 1"])
+        qapp.processEvents()
+        assert widget._empty_rows_label.isVisible() is True
+        assert widget._charge_tabs.isVisible() is False
+    finally:
+        widget.close()
+
+
+def test_muon_relaxation_analysis_workspace_button_requires_completed_selection(qapp) -> None:
+    widget = MuonRelaxationWidget()
+    try:
+        assert not widget._create_analysis_button.isEnabled()
+        assert "completed" in widget._create_analysis_button.toolTip().lower()
+
+        widget.add_staged_sites(
+            [
+                {"id": str(uuid4()), "label": "Site 1", "fractional_position": [0.1, 0.2, 0.3]},
+                {"id": str(uuid4()), "label": "Site 2", "fractional_position": [0.4, 0.5, 0.6]},
+            ],
+            charge_states=(POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE),
+        )
+        widget.set_runtime_states(
+            {
+                "positivemuon:Site 1": RelaxationRunState(status="running"),
+                "positivemuon:Site 2": RelaxationRunState(status="completed"),
+                "muonium:Site 1": RelaxationRunState(status="ready"),
+                "muonium:Site 2": RelaxationRunState(status="failed"),
+            }
+        )
+        pos_table = widget._tables_by_charge_state[POSITIVE_MUON_CHARGE_STATE]
+        mu_table = widget._tables_by_charge_state[MUONIUM_CHARGE_STATE]
+
+        # Selecting only a running row keeps the button disabled.
+        pos_table.selectRow(0)
+        qapp.processEvents()
+        assert not widget._create_analysis_button.isEnabled()
+        assert "completed" in widget._create_analysis_button.toolTip().lower()
+
+        # Selecting a completed row enables the button.
+        pos_table.selectRow(1)
+        qapp.processEvents()
+        assert widget._create_analysis_button.isEnabled()
+
+        # Switching to the Muonium tab where no completed row is selected disables it again.
+        mu_table.selectRow(0)
+        widget._charge_tabs.setCurrentIndex(1)
+        qapp.processEvents()
+        assert not widget._create_analysis_button.isEnabled()
+
+        # Runtime state refresh transitioning the selected Muonium row to completed enables it.
+        widget.set_runtime_states(
+            {
+                "positivemuon:Site 1": RelaxationRunState(status="running"),
+                "positivemuon:Site 2": RelaxationRunState(status="completed"),
+                "muonium:Site 1": RelaxationRunState(status="completed"),
+                "muonium:Site 2": RelaxationRunState(status="failed"),
+            }
+        )
+        assert widget._create_analysis_button.isEnabled()
+    finally:
+        widget.close()
+
+
+def test_muon_relaxation_inherits_last_supercell_per_host_and_validates_persisted_state(
+    qapp,
+) -> None:
+    host_a = uuid4()
+    host_b = uuid4()
+    supercell_2x2x2 = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+    supercell_2x2x1 = ((2, 0, 0), (0, 2, 0), (0, 0, 1))
+
+    widget = MuonRelaxationWidget()
+    widget.set_supercell_options(
+        [
+            {"label": "2x2x2", "matrix": [list(r) for r in supercell_2x2x2]},
+            {"label": "2x2x1", "matrix": [list(r) for r in supercell_2x2x1]},
+        ]
+    )
+    widget.set_active_host_id(host_a, host_site_ids=set())
+
+    # Fresh host defaults to Unit cell (None in row matrices, identity recorded).
+    site_a1 = uuid4()
+    widget.add_staged_sites(
+        [{"id": str(site_a1), "label": "A1", "fractional_position": [0.1, 0.2, 0.3]}]
+    )
+    row_id_a1 = widget._row_id_at(0)
+    assert row_id_a1 is not None
+    assert widget.row_supercell_matrix(row_id_a1) is None
+
+    # Editing row supercell via set_row_supercell updates the active host's remembered matrix.
+    widget.set_row_supercell(row_id_a1, supercell_2x2x2)
+    site_a2 = uuid4()
+    widget.add_staged_sites(
+        [{"id": str(site_a2), "label": "A2", "fractional_position": [0.2, 0.3, 0.4]}]
+    )
+    row_id_a2 = widget._row_id_at(1)
+    assert row_id_a2 is not None
+    assert widget.row_supercell_matrix(row_id_a2) == supercell_2x2x2
+
+    # Editing row supercell via inline combo also updates the remembered matrix.
+    combo = widget._table.cellWidget(1, widget._SUPERCELL_COLUMN)
+    assert isinstance(combo, QComboBox)
+    idx_2x2x1 = combo.findText("2x2x1")
+    assert idx_2x2x1 >= 0
+    combo.setCurrentIndex(idx_2x2x1)
+    qapp.processEvents()
+    site_a3 = uuid4()
+    widget.add_staged_sites(
+        [{"id": str(site_a3), "label": "A3", "fractional_position": [0.3, 0.4, 0.5]}]
+    )
+    row_id_a3 = widget._row_id_at(2)
+    assert row_id_a3 is not None
+    assert widget.row_supercell_matrix(row_id_a3) == supercell_2x2x1
+
+    # Fresh second host does NOT inherit Host A's supercell; defaults to Unit cell.
+    site_b1 = uuid4()
+    widget.set_active_host_id(host_b, host_site_ids={site_b1})
+    widget.add_staged_sites(
+        [{"id": str(site_b1), "label": "B1", "fractional_position": [0.1, 0.1, 0.1]}]
+    )
+    row_id_b1 = widget._row_id_at(3)
+    assert row_id_b1 is not None
+    assert widget.row_supercell_matrix(row_id_b1) is None
+
+    # Persisted state round-trips last_supercell_matrix per host and ignores invalid entries.
+    saved = widget.collect_state()
+    assert saved["last_supercell_matrix"][str(host_a)] == [[2, 0, 0], [0, 2, 0], [0, 0, 1]]
+    assert saved["last_supercell_matrix"][str(host_b)] == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+
+    restored = MuonRelaxationWidget()
+    restored.set_form_state(
+        {
+            "rows": [],
+            "last_supercell_matrix": {
+                str(host_a): [[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+                "singular": [[1, 0, 0], [1, 0, 0], [0, 0, 1]],
+                "bools": [[True, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "floats": [[1.5, 0, 0], [0, 1, 0], [0, 0, 1]],
+            },
+        }
+    )
+    restored.set_active_host_id(host_a, host_site_ids=set())
+    assert restored.default_supercell_matrix() == supercell_2x2x2
+    restored.set_active_host_id("singular", host_site_ids=set())
+    assert restored.default_supercell_matrix() == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+
+    # Legacy fallback without last_supercell_matrix uses the last existing row on the active host.
+    legacy_site = uuid4()
+    legacy = MuonRelaxationWidget()
+    legacy.set_form_state(
+        {
+            "rows": [
+                {
+                    "site_id": str(legacy_site),
+                    "label": "Old 1",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                    "charge_state": "positive_muon",
+                    "supercell_matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+                }
+            ]
+        }
+    )
+    legacy.set_active_host_id(host_a, host_site_ids={legacy_site})
+    assert legacy.default_supercell_matrix() == supercell_2x2x2
+    legacy.set_active_host_id(host_b, host_site_ids=set())
+    assert legacy.default_supercell_matrix() == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+
+    widget.close()
+    restored.close()
+    legacy.close()

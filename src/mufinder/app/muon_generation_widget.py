@@ -55,6 +55,11 @@ from mufinder.app.workflow_table_utils import (
     create_workflow_table,
     distribute_spare_column_width,
 )
+from mufinder.domain.charge_states import (
+    MUONIUM_CHARGE_STATE,
+    POSITIVE_MUON_CHARGE_STATE,
+    canonical_charge_state,
+)
 from mufinder.domain.models import GENERATION_METHOD_LABELS, Structure
 from mufinder.domain.text import plural
 from mufinder.science.site_generation import (
@@ -74,6 +79,17 @@ from mufinder.science.spglib_compat import host_symmetry
 _RUN_GROUP_ROLE = Qt.ItemDataRole.UserRole + 1
 #: Context-menu action that copies a run's methods-section description.
 COPY_RUN_DESCRIPTION_TEXT = "Copy description"
+#: Staging button label when no site rows are selected (stages all unstaged active-host starts).
+CREATE_JOBS_ALL_TEXT = "Create relaxation jobs…"
+#: Staging button label when one or more site rows are selected.
+CREATE_JOBS_SELECTED_TEXT = "Create jobs from selected…"
+#: Canonical charge-state display order for the State column.
+_CHARGE_STATE_ORDER = (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE)
+#: Short badges shown inside ``Staged (...)`` in the State column.
+_CHARGE_STATE_BADGES = {
+    POSITIVE_MUON_CHARGE_STATE: "μ⁺",
+    MUONIUM_CHARGE_STATE: "Mu",
+}
 #: Spare-width weights for the generated-site table columns: Site, Method, State, fX, fY, fZ.
 _SITE_TABLE_FLEX_WEIGHTS = {0: 3, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1}
 #: Spare-width weights for the UEP sites picker: Source, Site, Size, E (eV), fX, fY, fZ.
@@ -399,6 +415,7 @@ class MuonGenerationWidget(QWidget):
         self._connect_signals()
         self._style_random_mode_rows()
         self._apply_generation_progress_style(completed=False)
+        self._update_create_jobs_button_state()
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
@@ -517,7 +534,7 @@ class MuonGenerationWidget(QWidget):
         self._delete_btn.setEnabled(False)
         self._delete_btn.clicked.connect(self._emit_delete_selected)
         action_row.addWidget(self._delete_btn)
-        self._create_jobs_btn = QPushButton("Create jobs from selected")
+        self._create_jobs_btn = QPushButton(CREATE_JOBS_ALL_TEXT)
         self._create_jobs_btn.setEnabled(False)
         action_row.addWidget(self._create_jobs_btn)
         action_row.addStretch(1)
@@ -794,7 +811,7 @@ class MuonGenerationWidget(QWidget):
         self._generation_progress.setVisible(not enabled)
         self._cluster_btn.setEnabled(enabled and bool(self._selected_site_ids()))
         self._delete_btn.setEnabled(enabled and bool(self._selected_site_ids()))
-        self._create_jobs_btn.setEnabled(enabled and bool(self._selected_site_ids()))
+        self._update_create_jobs_button_state()
 
     def set_generation_progress(
         self, generated: int, expected: int, message: str = "Generated %v/%m sites"
@@ -884,7 +901,7 @@ class MuonGenerationWidget(QWidget):
             self.delete_candidates_requested.emit(site_ids)
 
     def _emit_create_jobs_selected(self) -> None:
-        site_ids = self._selected_site_ids()
+        site_ids = self._selected_site_ids() or self._unstaged_active_host_site_ids()
         if site_ids:
             self.create_jobs_requested.emit(site_ids)
 
@@ -893,6 +910,7 @@ class MuonGenerationWidget(QWidget):
         self._sync_viewer_overlays()
         self._update_cluster_button_state()
         self._update_delete_button_state()
+        self._update_create_jobs_button_state()
 
     def _deselect_site_row(self, row: int) -> None:
         for column in range(self._site_table.columnCount()):
@@ -902,6 +920,7 @@ class MuonGenerationWidget(QWidget):
         self._sync_viewer_overlays()
         self._update_cluster_button_state()
         self._update_delete_button_state()
+        self._update_create_jobs_button_state()
 
     def _toggle_uep_cluster_row(self, row: int) -> None:
         index = self._uep_cluster_table.model().index(row, 0)
@@ -1129,7 +1148,10 @@ class MuonGenerationWidget(QWidget):
             [
                 str(row_data.get("label", "")),
                 self._display_generation_method(row_data.get("method", "")),
-                self._display_site_status(row_data.get("status", "")),
+                self._display_site_status(
+                    row_data.get("status", ""),
+                    row_data.get("staged_charge_states", ()),
+                ),
             ]
         ):
             item = QTableWidgetItem(value)
@@ -1232,6 +1254,7 @@ class MuonGenerationWidget(QWidget):
         """Store the active host and re-apply stale-row styling."""
         self._active_host = structure
         self._apply_stale_row_styling()
+        self._update_create_jobs_button_state()
 
     def set_host_structure(self, structure: Structure | None) -> None:
         """Render the active host structure in the preview viewer.
@@ -1246,6 +1269,7 @@ class MuonGenerationWidget(QWidget):
         """
         change = self._viewer_check.change(structure)
         self._host_structure = structure
+        self._update_create_jobs_button_state()
         if change.unchanged:
             return
         if change.spins_only:
@@ -1343,8 +1367,19 @@ class MuonGenerationWidget(QWidget):
             return ""
 
     @staticmethod
-    def _display_site_status(status: object) -> str:
+    def _display_site_status(status: object, staged_charge_states: Sequence[object] = ()) -> str:
         value = str(status or "").strip().lower()
+        if value == "relaxed":
+            return "Relaxed"
+        normalized_charges = {
+            canonical_charge_state(str(item))
+            for item in (staged_charge_states or ())
+            if item is not None and str(item).strip()
+        }
+        ordered_charges = [charge for charge in _CHARGE_STATE_ORDER if charge in normalized_charges]
+        if ordered_charges:
+            badges = ", ".join(_CHARGE_STATE_BADGES[charge] for charge in ordered_charges)
+            return f"Staged ({badges})"
         if not value:
             return ""
         labels = {
@@ -1420,10 +1455,65 @@ class MuonGenerationWidget(QWidget):
             self._generate_btn.isEnabled() and bool(self._selected_site_ids())
         )
 
+    def _active_host_site_rows(self) -> list[dict[str, Any]]:
+        active_host = self._active_host or self._host_structure
+        active_host_id = str(active_host.id) if active_host is not None else None
+        rows: list[dict[str, Any]] = []
+        for row in range(self._site_table.rowCount()):
+            item = self._site_table.item(row, 0)
+            payload = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+            if not isinstance(payload, dict):
+                continue
+            source_id = str(payload.get("source_structure_id", "")).strip()
+            if active_host_id is not None and source_id and source_id != active_host_id:
+                continue
+            rows.append(payload)
+        return rows
+
+    def _unstaged_active_host_site_ids(self) -> list[str]:
+        ids: list[str] = []
+        seen: set[str] = set()
+        for payload in self._active_host_site_rows():
+            raw_id = str(payload.get("id", "")).strip()
+            if not raw_id or raw_id in seen:
+                continue
+            status = str(payload.get("status", "")).strip().lower()
+            staged_charges = payload.get("staged_charge_states", ())
+            if status not in {"generated", "candidate"} or staged_charges:
+                continue
+            seen.add(raw_id)
+            ids.append(raw_id)
+        return ids
+
     def _update_create_jobs_button_state(self) -> None:
-        self._create_jobs_btn.setEnabled(
-            self._generate_btn.isEnabled() and bool(self._selected_site_ids())
-        )
+        selected = self._selected_site_ids()
+        controls_enabled = self._generate_btn.isEnabled()
+        if selected:
+            self._create_jobs_btn.setText(CREATE_JOBS_SELECTED_TEXT)
+            self._create_jobs_btn.setAccessibleName(CREATE_JOBS_SELECTED_TEXT)
+            self._create_jobs_btn.setToolTip(
+                f"Create muon relaxation jobs from {plural(len(selected), 'selected position')}."
+            )
+            self._create_jobs_btn.setEnabled(controls_enabled)
+            return
+        unstaged = self._unstaged_active_host_site_ids()
+        self._create_jobs_btn.setText(CREATE_JOBS_ALL_TEXT)
+        self._create_jobs_btn.setAccessibleName(CREATE_JOBS_ALL_TEXT)
+        if unstaged:
+            self._create_jobs_btn.setToolTip(
+                f"Create muon relaxation jobs for all {plural(len(unstaged), 'unstaged position')} "
+                "on the active host."
+            )
+            self._create_jobs_btn.setEnabled(controls_enabled)
+            return
+        if self._active_host_site_rows():
+            self._create_jobs_btn.setToolTip(
+                "All positions for the active host are already staged. "
+                "Select rows to stage them in another charge state."
+            )
+        else:
+            self._create_jobs_btn.setToolTip("Generate initial muon positions first.")
+        self._create_jobs_btn.setEnabled(False)
 
     def _manual_preview_row(self) -> dict[str, Any] | None:
         if self._host_structure is None:

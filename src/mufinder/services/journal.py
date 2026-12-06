@@ -402,6 +402,7 @@ def _entry_from_record(record: ProvenanceRecord) -> JournalEntry | None:
         "symmetry_unavailable": _symmetry_unavailable_entry,
         "cluster_candidate_positions": _cluster_positions_entry,
         "stage_muon_relaxation_sites": _stage_sites_entry,
+        "unstage_muon_relaxation_sites": _unstage_sites_entry,
         "delete_candidates": _delete_candidates_entry,
         "create_analysis_workspace": _create_analysis_workspace_entry,
         "group_relaxed_sites": _group_relaxed_sites_entry,
@@ -902,6 +903,18 @@ def _stage_sites_entry(record: ProvenanceRecord) -> JournalEntry:
         stamp_kind="milestone",
         title="Muon sites staged for relaxation",
         body=f"Staged {plural(count, 'generated muon site')} for relaxation{_site_labels_text(record)}.",
+    )
+
+
+def _unstage_sites_entry(record: ProvenanceRecord) -> JournalEntry:
+    count = len(record.output_entity_ids)
+    return _entry(
+        record,
+        stamp_kind="milestone",
+        title="Muon sites unstaged",
+        body=(
+            f"Returned {plural(count, 'staged muon site')} to generated{_site_labels_text(record)}."
+        ),
     )
 
 

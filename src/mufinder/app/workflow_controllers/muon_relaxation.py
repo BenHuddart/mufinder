@@ -41,7 +41,7 @@ from uuid import UUID
 from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 
 from mufinder.castep_io.output_parser import CastepResult
-from mufinder.domain.charge_states import MUON_RELAXATION_JOB_PREFIXES
+from mufinder.domain.charge_states import MUON_RELAXATION_JOB_PREFIXES, canonical_charge_state
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
@@ -80,6 +80,7 @@ from mufinder.workflow.muon_site import (
 from mufinder.workflow.naming import JobNameTooLongError
 from mufinder.workflow.types import JobSpec
 
+from mufinder.app import workflow_table_utils
 from mufinder.app.adapter_common import AdapterExpansion
 from mufinder.app.muon_generation_support import MuonChargeStateDialog
 from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
@@ -324,6 +325,29 @@ class MuonRelaxationController(RelaxationController):
 
     def _after_rows_changed(self) -> None:
         self._deps.refresh_relaxation_analysis()
+
+    def _sync_active_host_to_view(self) -> None:
+        setter = getattr(self._view, "set_active_host_id", None)
+        if not callable(setter):
+            return
+        document = self._context.document()
+        host_id = document.project.host_structure_id if document is not None else None
+        host_site_ids = (
+            frozenset(
+                site.id for site in document.sites.values() if site.source_structure_id == host_id
+            )
+            if document is not None and host_id is not None
+            else None
+        )
+        setter(host_id, host_site_ids=host_site_ids)
+
+    def refresh_view(self) -> None:
+        self._sync_active_host_to_view()
+        super().refresh_view()
+
+    def store_form_state(self, state: dict) -> None:
+        self._sync_active_host_to_view()
+        super().store_form_state(state)
 
     def _drop_recorded_cell_blocks(self, row: MuonRelaxationRow) -> tuple[str, ...]:
         if "species_mass" in row.parameter_values or "species_mass" in row.added_advanced:
@@ -634,13 +658,46 @@ class MuonRelaxationController(RelaxationController):
 
     # --- staging and site tracking ---
 
+    def _existing_staged_pairs(self, document: ProjectDocument) -> set[tuple[UUID, str]]:
+        """Return ``(site_id, charge_state)`` pairs already listed on the page or active definition."""
+
+        pairs: set[tuple[UUID, str]] = set()
+
+        def collect(rows: object) -> None:
+            if not isinstance(rows, list):
+                return
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    continue
+                site_id = uuid_or_none(row.get("site_id"))
+                if site_id is None:
+                    continue
+                charge = (
+                    canonical_charge_state(row.get("charge_state")) or POSITIVE_MUON_CHARGE_STATE
+                )
+                pairs.add((site_id, charge))
+
+        view_state = self._view.collect_state()
+        if isinstance(view_state, Mapping):
+            collect(view_state.get("rows", []))
+        form_state = document.ui_state.get(self.form_state_key, {})
+        if isinstance(form_state, Mapping):
+            collect(form_state.get("rows", []))
+        definition = self.active_definition()
+        if definition is not None:
+            config = definition.parameters.get("configuration", {})
+            if isinstance(config, Mapping):
+                collect(config.get("rows", []))
+        return pairs
+
     def stage_sites(self, raw_site_ids: object) -> None:
         """Stage generated sites as relaxation rows in the charge states the user picks.
 
         The sites must match the active host; a mismatch asks to switch hosts
-        first. The charge-state dialog then picks the charge states, the sites
-        are staged through the project service and added to the page, the
-        project is saved and the Relaxations page is shown.
+        first. The charge-state dialog then picks the charge states. Pairs
+        ``(site, charge_state)`` not yet staged are added without warning; when
+        one or more requested pairs already exist, ``confirm_choice`` offers
+        ``Skip existing`` (default/Escape) vs ``Create duplicate rows``.
         """
 
         parent = self._deps.dialog_parent()
@@ -648,7 +705,7 @@ class MuonRelaxationController(RelaxationController):
         if document is None:
             QMessageBox.information(parent, "No project", "Create or open a project first.")
             return
-        site_ids = uuid_list(raw_site_ids)
+        site_ids = list(dict.fromkeys(uuid_list(raw_site_ids)))
         if not site_ids:
             return
         project_service = self._context.project_service
@@ -663,7 +720,82 @@ class MuonRelaxationController(RelaxationController):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         charge_states = dialog.selected_charge_states()
-        staged = project_service.stage_generated_sites(document, site_ids)
+        stageable_sites = [
+            site
+            for site_id in site_ids
+            if (site := document.sites.get(site_id)) is not None
+            and site.status in {"generated", "candidate", "staged"}
+        ]
+        if not stageable_sites:
+            QMessageBox.information(
+                parent,
+                "No generated sites",
+                "Select one or more generated muon sites that have not already been staged.",
+            )
+            return
+
+        requested_pairs = [
+            (site, charge_state) for site in stageable_sites for charge_state in charge_states
+        ]
+        existing_pairs = self._existing_staged_pairs(document)
+        already_staged_pairs = [
+            pair for pair in requested_pairs if (pair[0].id, pair[1]) in existing_pairs
+        ]
+        missing_pairs = [
+            pair for pair in requested_pairs if (pair[0].id, pair[1]) not in existing_pairs
+        ]
+        skipped_count = 0
+        if already_staged_pairs:
+            if not missing_pairs:
+                if len(already_staged_pairs) == 1:
+                    site_only, charge_only = already_staged_pairs[0]
+                    prompt_text = (
+                        f"'{site_only.label}' is already staged for "
+                        f"{muon_charge_state_label(charge_only)}."
+                    )
+                else:
+                    prompt_text = (
+                        f"All {plural(len(already_staged_pairs), 'requested relaxation row')} "
+                        "are already staged."
+                    )
+                prompt_detail = (
+                    "Skip existing rows to leave the relaxations table unchanged, or create "
+                    "duplicate rows alongside them."
+                )
+            else:
+                prompt_text = (
+                    f"{plural(len(already_staged_pairs), 'requested relaxation row is', 'requested relaxation rows are')} "
+                    "already staged."
+                )
+                prompt_detail = (
+                    f"Skip existing rows to stage only the {plural(len(missing_pairs), 'remaining row')}, "
+                    "or create duplicate rows alongside the existing ones."
+                )
+            choice = workflow_table_utils.confirm_choice(
+                parent,
+                "Already staged",
+                prompt_text,
+                (("skip", "Skip existing"), ("duplicate", "Create duplicate rows")),
+                default="skip",
+                escape="skip",
+                detail=prompt_detail,
+            )
+            if choice != "duplicate":
+                if not missing_pairs:
+                    self._context.status_message(
+                        f"Skipped {plural(len(already_staged_pairs), 'existing relaxation row')}; "
+                        "nothing new to stage"
+                    )
+                    return
+                pairs_to_stage = missing_pairs
+                skipped_count = len(already_staged_pairs)
+            else:
+                pairs_to_stage = requested_pairs
+        else:
+            pairs_to_stage = requested_pairs
+
+        stage_site_ids = list(dict.fromkeys(site.id for site, _charge in pairs_to_stage))
+        staged = project_service.stage_generated_sites(document, stage_site_ids)
         if not staged:
             QMessageBox.information(
                 parent,
@@ -671,27 +803,53 @@ class MuonRelaxationController(RelaxationController):
                 "Select one or more generated muon sites that have not already been staged.",
             )
             return
-        rows = [
-            {
+        staged_ids = {site.id for site in staged}
+        self._sync_active_host_to_view()
+
+        def row_payload(site: object) -> dict[str, object]:
+            return {
                 "id": str(site.id),
                 "label": site.label,
                 "fractional_position": list(site.initial_fractional_position),
                 "method": site.generation_method or "",
             }
-            for site in staged
-        ]
-        self._view.add_staged_sites(rows, charge_states=charge_states)
+
+        used_charge_states = tuple(
+            charge_state
+            for charge_state in charge_states
+            if any(pair_charge == charge_state for _site, pair_charge in pairs_to_stage)
+        )
+        if len(pairs_to_stage) == len(staged) * len(used_charge_states):
+            self._view.add_staged_sites(
+                [row_payload(site) for site in staged], charge_states=used_charge_states
+            )
+        else:
+            for charge_state in used_charge_states:
+                charge_rows = [
+                    row_payload(site)
+                    for site, pair_charge in pairs_to_stage
+                    if pair_charge == charge_state and site.id in staged_ids
+                ]
+                if charge_rows:
+                    self._view.add_staged_sites(charge_rows, charge_states=(charge_state,))
         self._context.persist_ui_state(
             failure_message="Muon sites were staged, but autosave failed."
         )
         self._deps.refresh_generation_table()
+        self._deps.refresh_journal_view()
         self._deps.show_staged_sites()
-        charge_label = " and ".join(
-            muon_charge_state_label(charge_state) for charge_state in charge_states
-        )
-        self._context.status_message(
-            f"Staged {plural(len(staged), 'muon relaxation position')} for {charge_label}"
-        )
+        if skipped_count:
+            self._context.status_message(
+                f"Staged {plural(len(pairs_to_stage), 'muon relaxation row')}; "
+                f"skipped {plural(skipped_count, 'existing row')}"
+            )
+        else:
+            charge_label = " and ".join(
+                muon_charge_state_label(charge_state) for charge_state in used_charge_states
+            )
+            self._context.status_message(
+                f"Staged {plural(len(staged), 'muon relaxation position')} for {charge_label}"
+            )
 
     def site_ids_for_removed_rows(
         self, definitions: Sequence[CalculationDefinition], labels: Collection[str]
@@ -763,14 +921,16 @@ class MuonRelaxationController(RelaxationController):
     def drop_labelled_rows(self, keys: Collection[str]) -> bool:
         """Drop the rows, then return the sites no row lists any more to ``generated``.
 
-        The Generation page is rebuilt when a site changed. Returns whether one
-        of those sites is in the saved project.
+        The Generation page is rebuilt whenever a removed row referenced a site,
+        so both full unstaging and charge-state removal update its ``State``
+        column immediately. Returns whether an unstaged site is in the saved
+        project.
         """
 
         site_ids = self.site_ids_for_removed_rows(self.definitions(), keys)
         super().drop_labelled_rows(keys)
         unstaged = self.unstage_unlisted_sites(site_ids)
-        if unstaged:
+        if unstaged or site_ids:
             self._deps.refresh_generation_table()
         document = self._context.document()
         return (
@@ -812,14 +972,23 @@ class MuonRelaxationController(RelaxationController):
     def unstage_unlisted_sites(self, site_ids: Collection[UUID]) -> bool:
         """Return the staged ``site_ids`` no row lists any more to ``generated``.
 
-        Returns whether any site changed; see
+        Records ``unstage_muon_relaxation_sites`` provenance when any site
+        changes and returns whether any site changed; see
         :func:`~mufinder.services.site_generation_service.unstage_sites`.
         """
 
         document = self._context.document()
         if document is None:
             return False
-        return unstage_sites(document, site_ids, still_listed=self.listed_site_ids())
+        outcome = unstage_sites(document, site_ids, still_listed=self.listed_site_ids())
+        if not outcome.sites:
+            return False
+        append = getattr(self._context.project_service, "append_provenance", None)
+        if callable(append):
+            for record in outcome.provenance:
+                append(document, record)
+        self._deps.refresh_journal_view()
+        return True
 
     # --- submission contract ---
 
