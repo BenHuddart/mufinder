@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from mufinder.app.relaxation_types import SupercellMatrix
 from mufinder.castep_io.gui_metadata import (
@@ -40,6 +41,7 @@ from mufinder.castep_io.types import (
 from mufinder.domain.models import Project, Structure
 from mufinder.domain.text import plural
 from mufinder.science.kpoint_grids import equivalent_grid_for_supercell
+from mufinder.science.supercell import build_supercell_structure
 from mufinder.science.supercell_matching import detect_supercell_matrix_from_lattices
 from mufinder.workflow.bridge import StructureBridgeError, structure_to_spec
 from mufinder.workflow.types import (
@@ -358,6 +360,60 @@ def build_workflow_settings_template(
         forbidden=forbidden,
         kpoints_list_reset=(),
     )
+
+
+def template_from_values(
+    values: Mapping[str, object],
+    *,
+    context_label: str = "pristine-relaxation settings",
+) -> InputTemplate:
+    """Parse supercell-workflow row values into an :class:`InputTemplate`.
+
+    Refuses the structure-controlled cell keywords and ``fix_all_cell`` (which
+    row controls manage), and keeps ``kpoints_list_reset=None`` so a scalar
+    k-point grid or spacing inherits the relaxation/UEP merge semantics.
+    """
+
+    forbidden: dict[str, str] = {
+        name: f"{name} is controlled by the selected structure."
+        for name in STRUCTURE_CONTROLLED_CELL_KEYWORDS
+    }
+    forbidden["fix_all_cell"] = "fix_all_cell is controlled by the row controls."
+
+    return build_input_template(
+        values,
+        context_label=context_label,
+        forbidden=forbidden,
+        kpoints_list_reset=None,
+    )
+
+
+class SupercellRow(Protocol):
+    """Row configuration carrying an optional 3x3 supercell matrix."""
+
+    @property
+    def supercell_matrix(self) -> SupercellMatrix | None: ...
+
+
+def structure_for_row(host_structure: Structure, row: SupercellRow) -> Structure:
+    """Return ``host_structure`` expanded to ``row.supercell_matrix``, or unchanged for a unit cell."""
+
+    if is_identity_supercell(row.supercell_matrix):
+        return host_structure
+
+    matrix = row.supercell_matrix
+    if matrix is None:
+        return host_structure
+
+    structure, _spins = build_supercell_structure(
+        host_structure,
+        [list(line) for line in matrix],
+        atomic_spins=host_structure.properties.get("atomic_spins"),
+        propagation_vector=host_structure.properties.get("propagation_vector"),
+    )
+    token = supercell_label(matrix, unit_cell="unit cell", spell_out_custom=True)
+    structure.label = f"{host_structure.label}_{token}"
+    return structure
 
 
 def template_has_explicit_kpoints(template: InputTemplate) -> bool:

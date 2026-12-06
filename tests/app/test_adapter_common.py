@@ -31,8 +31,10 @@ from mufinder.app.adapter_common import (
     rescale_kpoint_grid,
     row_values_has_keyword,
     seed_workflow_defaults,
+    structure_for_row,
     kpoint_adjustment_status,
     supercell_label,
+    template_from_values,
     template_has_explicit_kpoints,
 )
 from mufinder.castep_io.types import BlockSection, SpeciesPotential
@@ -431,3 +433,36 @@ def test_a_row_setting_a_default_or_its_partner_does_not_inherit_it() -> None:
     assert "kpoint_mp_grid" not in inherited
     assert "kpoint_mp_spacing" not in inherited
     assert {"cut_off_energy", "basis_precision", "xc_functional"} <= inherited
+
+
+def test_template_from_values_locks_structure_keywords_and_fix_all_cell() -> None:
+    template = template_from_values({"kpoint_mp_grid": (2, 2, 2), "cut_off_energy": 450.0})
+    assert template.cell is not None
+    assert template.cell.kpoint_mp_grid == (2, 2, 2)
+    assert template.cell.kpoints_list is None
+
+    with pytest.raises(ValueError, match="fix_all_cell is controlled by the row controls."):
+        template_from_values({"fix_all_cell": True})
+    with pytest.raises(ValueError, match="lattice_cart is controlled by the selected structure."):
+        template_from_values({"lattice_cart": BlockSection("lattice_cart", ())})
+
+
+def test_structure_for_row_returns_host_for_identity_and_builds_supercell_otherwise() -> None:
+    from types import SimpleNamespace
+
+    host = _structure()
+    host.properties["atomic_spins"] = [1.0, -1.0]
+
+    assert structure_for_row(host, SimpleNamespace(supercell_matrix=None)) is host
+    assert (
+        structure_for_row(host, SimpleNamespace(supercell_matrix=((1, 0, 0), (0, 1, 0), (0, 0, 1))))
+        is host
+    )
+
+    expanded = structure_for_row(
+        host, SimpleNamespace(supercell_matrix=((2, 0, 0), (0, 1, 0), (0, 0, 1)))
+    )
+    assert expanded.label == "Si_2x1x1"
+    assert len(expanded.species) == 4
+    assert expanded.lattice_vectors[0] == pytest.approx([8.0, 0.0, 0.0])
+    assert expanded.properties["atomic_spins"] == pytest.approx([1.0, -1.0, 1.0, -1.0])

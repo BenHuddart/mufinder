@@ -24,6 +24,7 @@ from mufinder.castep_io.output_parser import parse_castep_mulliken_atomic_spins
 from mufinder.domain.constants import (
     ELEMENTARY_CHARGE_C,
     HBAR_J_S,
+    METRES_PER_ANGSTROM,
     MUON_MASS_KG,
     VACUUM_PERMITTIVITY_F_PER_M,
 )
@@ -589,7 +590,7 @@ class UepField:
         potential_ionic = np.real(
             np.sum(self._ionic_potential_g[:, :, :, None] * kernel, axis=(0, 1, 2))
         )
-        scale = _COULOMB_PREFactor * ELEMENTARY_CHARGE_C * 1e10
+        scale = _COULOMB_PREFactor * ELEMENTARY_CHARGE_C * (1.0 / METRES_PER_ANGSTROM)
         potential_electronic *= scale
         potential_ionic *= scale
         return (potential_electronic + potential_ionic, potential_electronic, potential_ionic)
@@ -608,10 +609,9 @@ class UepField:
         gradient_ionic = np.real(
             np.sum(self._ionic_potential_g[None, :, :, :, None] * derivative_kernel, axis=(1, 2, 3))
         ).T
-        # Match the Cartesian derivative of ``potential()`` with respect to
-        # Angstrom coordinates, as exposed by pymuon-suite after its optimizer
-        # length-unit conversion.
-        scale = _COULOMB_PREFactor * ELEMENTARY_CHARGE_C * 1e10
+        # ``_g_grid`` is in Å⁻¹ and the reciprocal-space potential is in e/Å,
+        # so scaling by e / (4π ε₀ · 1 Å) gives the gradient in eV/Å.
+        scale = _COULOMB_PREFactor * ELEMENTARY_CHARGE_C * (1.0 / METRES_PER_ANGSTROM)
         gradient_electronic *= scale
         gradient_ionic *= scale
         return (gradient_electronic + gradient_ionic, gradient_electronic, gradient_ionic)
@@ -634,10 +634,9 @@ class UepField:
                 self._ionic_potential_g[None, None, :, :, :, None] * second_kernel, axis=(2, 3, 4)
             )
         ).T
-        # Match the Cartesian second derivative of ``potential()`` with respect
-        # to Angstrom coordinates, as exposed by pymuon-suite after its
-        # optimizer length-unit conversion.
-        scale = _COULOMB_PREFactor * ELEMENTARY_CHARGE_C * 1e10
+        # ``_g_grid`` is in Å⁻¹ and the reciprocal-space potential is in e/Å,
+        # so scaling by e / (4π ε₀ · 1 Å) gives the Hessian in eV/Å².
+        scale = _COULOMB_PREFactor * ELEMENTARY_CHARGE_C * (1.0 / METRES_PER_ANGSTROM)
         hessian_electronic *= scale
         hessian_ionic *= scale
         return (hessian_electronic + hessian_ionic, hessian_electronic, hessian_ionic)
@@ -648,7 +647,7 @@ def potential_grid(field: UepField) -> UepPotentialGrid:
 
     grid = tuple(int(value) for value in field.source.density.grid)
     point_count = int(np.prod(grid))
-    scale = _COULOMB_PREFactor * ELEMENTARY_CHARGE_C * 1e10
+    scale = _COULOMB_PREFactor * ELEMENTARY_CHARGE_C * (1.0 / METRES_PER_ANGSTROM)
     total = (
         np.real(np.fft.ifftn(field._electron_potential_g + field._ionic_potential_g))
         * point_count
@@ -1213,7 +1212,11 @@ def zero_point_energy_ev(
     if particle_mass_kg <= 0.0:
         raise UepError("particle_mass_kg must be positive.")
 
-    hessian = np.asarray(hessian_ev_per_ang2, dtype=float) * 1e20 * ELEMENTARY_CHARGE_C
+    hessian = (
+        np.asarray(hessian_ev_per_ang2, dtype=float)
+        * (1.0 / METRES_PER_ANGSTROM) ** 2
+        * ELEMENTARY_CHARGE_C
+    )
     eigenvalues = np.linalg.eigvalsh(hessian)
     if np.any(eigenvalues < 0.0):
         return None

@@ -1935,6 +1935,192 @@ def magnetic_structure_builder_stylesheet() -> str:
         """
 
 
+#: Default colour of a newly created UEP electrostatic-potential isosurface layer.
+DEFAULT_UEP_ISOSURFACE_COLOR = "#dc2626"
+
+_SWATCH_LIGHT_TEXT = "#ffffff"
+_SWATCH_DARK_TEXT = "#1f1a17"
+
+
+def contrasting_swatch_text_color(fill: QColor) -> QColor:
+    """Return light or dark text colour with readable contrast over ``fill``."""
+
+    luminance = (0.2126 * fill.redF()) + (0.7152 * fill.greenF()) + (0.0722 * fill.blueF())
+    return QColor(_SWATCH_DARK_TEXT if luminance > 0.62 else _SWATCH_LIGHT_TEXT)
+
+
+def uep_analysis_tabs_stylesheet() -> str:
+    """Return the stylesheet for the UEP analysis window's top-level tabs."""
+
+    palette = current_palette()
+    return f"""
+            QTabWidget#uepAnalysisTabs::pane {{
+                border: 1px solid {palette.border};
+                border-radius: 14px;
+                top: -1px;
+                background: {palette.bg_surface};
+                margin-top: 0px;
+            }}
+            QTabWidget#uepAnalysisTabs QTabBar::tab {{
+                background: {palette.bg_surface_alt};
+                color: {palette.text_muted};
+                border: 1px solid {palette.border};
+                border-bottom: none;
+                border-top-left-radius: 12px;
+                border-top-right-radius: 12px;
+                padding: 10px 18px;
+                margin-right: 6px;
+                min-width: 148px;
+                font-family: "{body_font_family()}";
+                font-weight: 700;
+            }}
+            QTabWidget#uepAnalysisTabs QTabBar::tab:selected {{
+                background: {palette.bg_surface};
+                color: {palette.text_primary};
+                border-color: {palette.accent};
+            }}
+            QTabWidget#uepAnalysisTabs QTabBar::tab:hover:!selected {{
+                background: {palette.bg_surface};
+                color: {palette.text_primary};
+            }}
+            """
+
+
+def uep_isosurface_layer_button_stylesheet() -> str:
+    """Return the stylesheet for the UEP isosurface '+' and '−' layer buttons."""
+
+    palette = current_palette()
+    return (
+        "QPushButton#uepIsosurfaceLayerButton {"
+        "border: 1px solid rgba(0, 0, 0, 0.14);"
+        f"background: {palette.bg_surface_alt};"
+        f"color: {palette.text_primary};"
+        "border-radius: 7px;"
+        "font-size: 15px;"
+        "font-weight: 700;"
+        "padding: 0px;"
+        "}"
+        "QPushButton#uepIsosurfaceLayerButton:hover:!disabled {"
+        f"border-color: {palette.accent};"
+        "}"
+        "QPushButton#uepIsosurfaceLayerButton:pressed:!disabled {"
+        f"background: {palette.bg_surface};"
+        "}"
+        "QPushButton#uepIsosurfaceLayerButton:disabled {"
+        f"color: {palette.text_muted};"
+        f"background: {palette.bg_surface};"
+        "}"
+    )
+
+
+def uep_color_swatch_stylesheet(color: str) -> str:
+    """Return the stylesheet for a round colour swatch in the UEP viewer legend."""
+
+    return f"border-radius: 8px;border: 1px solid rgba(0, 0, 0, 0.14);background: {color};"
+
+
+def uep_color_button_stylesheet(color: str) -> str:
+    """Return the stylesheet for the UEP isosurface colour-picker button."""
+
+    return (
+        "min-width: 64px; "
+        f"border: 1px solid rgba(0, 0, 0, 0.14); background: {color}; "
+        f"color: {_SWATCH_LIGHT_TEXT};"
+    )
+
+
+def uep_slice_plane_dialog_stylesheet() -> str:
+    """Return the stylesheet for the UEP Add Slice Plane dialog."""
+
+    palette = current_palette()
+    return (
+        "QDialog {"
+        f"background: {palette.bg_primary};"
+        "}"
+        "QGroupBox {"
+        f"background: {palette.bg_surface};"
+        f"border: 1px solid {palette.border};"
+        "border-radius: 16px;"
+        "margin-top: 14px;"
+        "padding-top: 16px;"
+        "font-weight: 700;"
+        f"color: {palette.text_primary};"
+        "}"
+        "QGroupBox::title {"
+        "subcontrol-origin: margin;"
+        "left: 14px;"
+        "padding: 0 8px;"
+        f"color: {palette.text_primary};"
+        "}"
+        "QFrame#slicePlaneMethodCard {"
+        f"background: {palette.bg_surface_alt};"
+        f"border: 1px solid {palette.border};"
+        "border-radius: 14px;"
+        "}"
+        'QFrame#slicePlaneMethodCard[selected="true"] {'
+        f"background: {palette.bg_surface};"
+        f"border: 1px solid {palette.accent};"
+        "}"
+        'QFrame#slicePlaneMethodCard[unavailable="true"] {'
+        f"background: {palette.bg_primary};"
+        f"border: 1px solid {palette.border};"
+        "}"
+        "QRadioButton {"
+        "background: transparent;"
+        "font-size: 15px;"
+        "font-weight: 600;"
+        f"color: {palette.text_primary};"
+        "spacing: 10px;"
+        "padding-top: 4px;"
+        "padding-bottom: 4px;"
+        "min-height: 28px;"
+        "}"
+        "QRadioButton::indicator {"
+        "width: 16px;"
+        "height: 16px;"
+        "border-radius: 8px;"
+        f"border: 1px solid {palette.border};"
+        f"background: {palette.bg_surface};"
+        "}"
+        "QRadioButton::indicator:checked {"
+        f"background: {palette.accent};"
+        f"border: 1px solid {palette.accent_pressed};"
+        "}"
+        "QRadioButton::indicator:disabled {"
+        f"background: {palette.bg_surface_alt};"
+        f"border: 1px solid {palette.border};"
+        "}"
+        "QLabel#slicePlaneFieldHeading {"
+        "background: transparent;"
+        f"color: {palette.text_primary};"
+        "font-weight: 700;"
+        "}"
+        "QLabel#slicePlaneFieldHint {"
+        "background: transparent;"
+        "}"
+        "QWidget#slicePlaneGeometryBlock {"
+        "background: transparent;"
+        "}"
+        "QWidget#slicePlaneTripleInput {"
+        "background: transparent;"
+        "}"
+        "QPushButton {"
+        "padding: 8px 16px;"
+        "border-radius: 12px;"
+        f"border: 1px solid {palette.border};"
+        f"background: {palette.bg_surface_alt};"
+        f"color: {palette.text_primary};"
+        "font-weight: 600;"
+        "}"
+        "QPushButton:hover {"
+        f"background: {palette.bg_surface};"
+        "}"
+        "QPushButton:pressed {"
+        f"background: {palette.bg_primary};"
+        "}"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class TexturePreviewColors:
     """Colours of the magnetic texture preview for one canvas (light or dark).

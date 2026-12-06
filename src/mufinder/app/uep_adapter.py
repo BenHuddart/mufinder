@@ -11,10 +11,8 @@ from mufinder.app.adapter_common import (
     prepare_row,
     require_row_label,
     seed_workflow_defaults,
-)
-from mufinder.app.relaxation_adapter import (
-    _structure_for_row,
-    _template_from_values,
+    structure_for_row,
+    template_from_values,
 )
 from mufinder.app.uep_types import UepConfig
 from mufinder.domain.enums import WorkflowStage
@@ -45,7 +43,7 @@ def expand_uep_jobs(
     # With and without the project cutoff: a row that sets its own basis
     # precision does not inherit the cutoff (inherited_project_cutoff).
     defaults_by_cutoff = {
-        cutoff: _template_from_values(
+        cutoff: template_from_values(
             seed_workflow_defaults(
                 page_defaults,
                 project_xc_functional=project_xc_functional,
@@ -68,9 +66,9 @@ def expand_uep_jobs(
 
         prepared = prepare_row(
             label=label,
-            structure=_structure_for_row(host_structure, row),  # type: ignore[arg-type]
+            structure=structure_for_row(host_structure, row),
             parameter_values=row.parameter_values,
-            template_from_values=_template_from_values,
+            template_from_values=template_from_values,
             supercell_matrix=row.supercell_matrix,
             project_kpoint_grid=project_kpoint_grid,
             reference_lattice=reference_lattice,

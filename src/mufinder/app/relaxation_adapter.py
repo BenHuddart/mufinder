@@ -8,10 +8,8 @@ from typing import Mapping
 import numpy as np
 
 from mufinder.app.adapter_common import (
-    STRUCTURE_CONTROLLED_CELL_KEYWORDS,
     AdapterExpansion,
     KpointAdjustment,
-    build_input_template,
     claim_unique_name,
     inherited_project_cutoff,
     is_identity_supercell,
@@ -21,13 +19,13 @@ from mufinder.app.adapter_common import (
     require_row_label,
     row_values_has_keyword,
     seed_workflow_defaults,
-    supercell_label,
+    structure_for_row,
+    template_from_values,
 )
 from mufinder.app.relaxation_types import (
     MuonRelaxationConfig,
     MuonRelaxationRow,
     PristineRelaxationConfig,
-    PristineRelaxationRow,
     SupercellMatrix,
 )
 from mufinder.castep_io.types import (
@@ -76,48 +74,10 @@ from mufinder.science.kpoint_grids import (
     equivalent_grid_for_supercell,
     supercell_lattice_vectors,
 )
-from mufinder.science.supercell import build_supercell_structure
 from mufinder.domain.constants import MUON_MASS_AMU
 from mufinder.workflow.merge import merge_templates
 from mufinder.workflow.relaxation import RelaxationJobConfig, expand_relaxation_jobs
 from mufinder.workflow.types import CellTemplate, InputTemplate, JobSpec, ParamTemplate
-
-
-def _template_from_values(values: Mapping[str, object]) -> InputTemplate:
-    forbidden: dict[str, str] = {
-        name: f"{name} is controlled by the selected structure."
-        for name in STRUCTURE_CONTROLLED_CELL_KEYWORDS
-    }
-    forbidden["fix_all_cell"] = "fix_all_cell is controlled by the row controls."
-
-    return build_input_template(
-        values,
-        context_label="pristine-relaxation settings",
-        forbidden=forbidden,
-        kpoints_list_reset=None,
-    )
-
-
-def _matrix_token(matrix: SupercellMatrix | None) -> str:
-    return supercell_label(matrix, unit_cell="unit cell", spell_out_custom=True)
-
-
-def _structure_for_row(host_structure: Structure, row: PristineRelaxationRow) -> Structure:
-    if is_identity_supercell(row.supercell_matrix):
-        return host_structure
-
-    matrix = row.supercell_matrix
-    if matrix is None:
-        return host_structure
-
-    structure, _spins = build_supercell_structure(
-        host_structure,
-        [list(line) for line in matrix],
-        atomic_spins=host_structure.properties.get("atomic_spins"),
-        propagation_vector=host_structure.properties.get("propagation_vector"),
-    )
-    structure.label = f"{host_structure.label}_{_matrix_token(matrix)}"
-    return structure
 
 
 def _muon_supercell_fractional_position(
@@ -133,10 +93,7 @@ def _muon_supercell_fractional_position(
 
 
 def _structure_for_muon_row(host_structure: Structure, row: MuonRelaxationRow) -> Structure:
-    base = _structure_for_row(
-        host_structure,
-        PristineRelaxationRow(label=row.label, supercell_matrix=row.supercell_matrix),
-    )
+    base = structure_for_row(host_structure, row)
     muon_position = _muon_supercell_fractional_position(
         row.initial_fractional_position, row.supercell_matrix
     )
@@ -202,7 +159,7 @@ def _build_relaxation_default_templates(
     """
 
     def _template(values: Mapping[str, object], cutoff: float | None) -> InputTemplate:
-        built = _template_from_values(
+        built = template_from_values(
             seed_workflow_defaults(
                 values,
                 project_xc_functional=project_xc_functional,
@@ -294,9 +251,9 @@ def expand_pristine_relaxation_jobs(
         # and must stay enabled to guarantee -out.cell output files.
         prepared = prepare_row(
             label=label,
-            structure=_structure_for_row(host_structure, row),
+            structure=structure_for_row(host_structure, row),
             parameter_values=row.parameter_values,
-            template_from_values=_template_from_values,
+            template_from_values=template_from_values,
             supercell_matrix=row.supercell_matrix,
             project_kpoint_grid=project_kpoint_grid,
             reference_lattice=reference_lattice,
@@ -396,7 +353,7 @@ def expand_muon_relaxation_jobs(
             label=label,
             structure=_structure_for_muon_row(host_structure, row),
             parameter_values=row.parameter_values,
-            template_from_values=_template_from_values,
+            template_from_values=template_from_values,
             supercell_matrix=row.supercell_matrix,
             project_kpoint_grid=project_kpoint_grid,
             reference_lattice=reference_lattice,
