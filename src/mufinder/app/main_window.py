@@ -548,6 +548,10 @@ class MainWindow(QMainWindow):
                 note_kpoint_adjustments=lambda expansion: self._note_kpoint_adjustments(expansion),
                 refresh_journal_view=lambda: self._refresh_journal_view(),
                 shutting_down=lambda: self._shutting_down,
+                refresh_after_removal=lambda: (
+                    self._refresh_host_structure_view(),
+                    self._uep_controller.sync_to_source_structures(),
+                ),
             ),
             self._pristine_relaxation_view,
         )
@@ -592,12 +596,7 @@ class MainWindow(QMainWindow):
         )
         self._uep_view = UEPWidget()
         self._uep_view.row_supercell_edit_requested.connect(self._on_uep_supercell_edit_requested)
-        # UEP controller: one of the simpler migrations — no pre_submit_check, no
-        # submission_groups override, and a small build_result contributing only
-        # the ``density_available`` flag (no derived structures, no document
-        # mutation). Built here (after its view exists) and appended to the
-        # registry so completed castep_uep_source jobs route through its
-        # validate_artifacts (the den_fmt missing-output failure) and build_result.
+        # UEP controller: owns castep_uep_source validation, results, and source-structure sync.
         self._uep_controller = UepController(
             self._build_workflow_controller_context(),
             self._build_uep_deps(),
@@ -1400,18 +1399,24 @@ class MainWindow(QMainWindow):
         )
 
     def _save_project(self) -> None:
-        # The action is disabled with no project.
         if self._document is None:
             return
-
+        flush_views = self._dashboard_flush_pending
         self._uep_controller.flush_analysis_dialogs()
+        if flush_views and not getattr(self, "_shutting_down", False):
+            self._flush_dashboard(persist=False)
+        elif flush_views:
+            self._uep_controller.sync_to_source_structures()
         try:
             self._project_service.save_project(self._document)
         except (OSError, ValueError) as exc:
+            if flush_views:
+                self._request_dashboard_flush(
+                    failure_message=self._dashboard_autosave_failure_message
+                )
             QMessageBox.critical(self, "Save blocked", str(exc))
             return
         self._close_save_failed = False
-        # This wrote the whole document, so any coalesced flush is subsumed.
         self._dashboard_flush_pending = False
         self._dashboard_flush_timer.stop()
         self._dashboard_flush_deadline = None
@@ -1523,10 +1528,7 @@ class MainWindow(QMainWindow):
                 self._refresh_workflow_defaults(self._muon_relaxation_view)
                 self._refresh_muon_relaxation_rows()
             with trace.stage("uep rows"):
-                self._refresh_workflow_defaults(self._uep_view, supercells=False)
-                self._uep_controller.refresh_view()
-                self._uep_controller.refresh_source_structures()
-                self._refresh_workflow_supercell_options(self._uep_view)
+                self._uep_controller.sync_to_source_structures()
             with trace.stage("_refresh_convergence_overview"):
                 self._refresh_convergence_overview()
         finally:
@@ -1747,9 +1749,8 @@ class MainWindow(QMainWindow):
         self._dashboard_flush_deadline = candidate_deadline
         self._dashboard_flush_timer.start(max(0, int(round(delay_ms))))
 
-    def _flush_dashboard(self) -> None:
-        """Rebuild the dashboard views and persist the document, if a flush is due."""
-
+    def _flush_dashboard(self, *, persist: bool = True) -> None:
+        """Rebuild the dashboard views and optionally persist the document, if a flush is due."""
         self._dashboard_flush_timer.stop()
         self._dashboard_flush_deadline = None
         if not self._dashboard_flush_pending:
@@ -1759,9 +1760,8 @@ class MainWindow(QMainWindow):
             return
         self._dashboard_last_flush_at = time.monotonic()
         trace = PerfTrace(label="dashboard flush", logger=_LOG)
-        # _refresh_jobs_table refreshes the Job Dashboard and every controller
-        # with refreshes_on_dashboard_sync=True; downstream workflow controllers
-        # are timed individually below.
+        with trace.stage("_uep_sync_sources"):
+            self._uep_controller.sync_to_source_structures(refresh_rows=False, only_if_changed=True)
         with trace.stage("_refresh_jobs_table"):
             self._refresh_jobs_table()
         with trace.stage("_refresh_journal_view"):
@@ -1774,15 +1774,12 @@ class MainWindow(QMainWindow):
             if not controller.refreshes_on_dashboard_sync:
                 with trace.stage(f"refresh_{controller.route}"):
                     controller.refresh_view()
-        with trace.stage("_persist_document_ui_state"):
-            self._persist_document_ui_state(
-                failure_message=self._dashboard_autosave_failure_message
-            )
-        # The widgets the views released are deleted, and the window repainted, on
-        # the next event-loop pass, still inside the same freeze. The summary is
-        # logged from a zero-delay timer after that pass so its total covers them;
-        # forcing the deferred deletes here would destroy objects whose handlers
-        # may still be on the stack (a flush inside a confirmation's event loop).
+        if persist:
+            with trace.stage("_persist_document_ui_state"):
+                self._persist_document_ui_state(
+                    failure_message=self._dashboard_autosave_failure_message
+                )
+        # Log after the next event-loop pass so deferred deletes and repaints are timed too.
         QTimer.singleShot(
             0, self, partial(self._log_dashboard_flush_trace, trace, time.perf_counter())
         )
@@ -2425,8 +2422,9 @@ class MainWindow(QMainWindow):
         self._refresh_sweep_simulation_cells()
         self._pristine_relaxation_controller.sync_to_source_structure()
         self._refresh_workflow_defaults(self._pristine_relaxation_view)
+        self._uep_controller.sync_to_source_structures()
+        self._refresh_jobs_table()
         self._refresh_convergence_overview()
-        self._refresh_navigator()
         self._refresh_journal_view()
         self._set_active_route("host_structure")
         self.statusBar().showMessage(
@@ -3195,6 +3193,8 @@ class MainWindow(QMainWindow):
         self._refresh_host_structure_view()
         self._refresh_sweep_simulation_cells()
         self._pristine_relaxation_controller.sync_to_source_structure()
+        self._uep_controller.sync_to_source_structures()
+        self._refresh_jobs_table()
         self._refresh_muon_generation_table()
         self._refresh_muon_relaxation_rows()
         for view in (self._pristine_relaxation_view, self._muon_relaxation_view):

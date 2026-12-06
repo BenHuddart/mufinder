@@ -8,12 +8,13 @@ Every project service module works on a :class:`ProjectDocument`;
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from mufinder.domain.charge_states import MUON_RELAXATION_JOB_PREFIXES
-from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
@@ -63,6 +64,42 @@ def active_host_structure(document: ProjectDocument) -> Structure | None:
     if host_id is None:
         return None
     return document.structures.get(host_id)
+
+
+def _is_completed_converged_run(document: ProjectDocument, run_id: UUID | None) -> bool:
+    """Return whether ``run_id`` names a completed run whose convergence did not fail."""
+
+    if run_id is None:
+        return False
+    run = document.runs.get(run_id)
+    return (
+        run is not None
+        and run.status == JobStatus.COMPLETED
+        and run.convergence_achieved is not False
+    )
+
+
+def completed_relaxation_results(document: ProjectDocument) -> dict[UUID, datetime | None]:
+    """Return each structure a completed, converged calculation derived, with its result's time."""
+
+    created_at: dict[UUID, datetime | None] = {}
+    for result in document.results.values():
+        if not _is_completed_converged_run(document, result.calculation_run_id):
+            continue
+        for structure_id in result.derived_structure_ids:
+            created_at[structure_id] = result.created_at
+    return created_at
+
+
+def has_completed_relaxation_result(document: ProjectDocument, structure_id: UUID) -> bool:
+    """Return whether ``structure_id`` was derived by a completed, converged calculation run."""
+
+    for result in document.results.values():
+        if structure_id in result.derived_structure_ids and _is_completed_converged_run(
+            document, result.calculation_run_id
+        ):
+            return True
+    return False
 
 
 def pristine_host_structure(document: ProjectDocument | None) -> Structure | None:

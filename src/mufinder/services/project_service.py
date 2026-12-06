@@ -79,6 +79,7 @@ from mufinder.services.project_document import (
     append_provenance,
     active_definition as active_definition,
     active_host_structure,
+    completed_relaxation_results,
     definition_job_ids,
     definitions_for_stage as definitions_for_stage,
     job_for_mapping_key as job_for_mapping_key,
@@ -134,21 +135,6 @@ def _job_row_parameters(document: ProjectDocument, job: Job) -> dict[str, str]:
     return parameters
 
 
-def _completed_relaxation_results(document: ProjectDocument) -> dict[UUID, datetime | None]:
-    """Each structure a completed, converged calculation derived, with its result's time."""
-
-    created_at: dict[UUID, datetime | None] = {}
-    for result in document.results.values():
-        if not result.calculation_run_id:
-            continue
-        run = document.runs.get(result.calculation_run_id)
-        if run is None or run.status != JobStatus.COMPLETED or run.convergence_achieved is False:
-            continue
-        for structure_id in result.derived_structure_ids:
-            created_at[structure_id] = result.created_at
-    return created_at
-
-
 def _relaxed_host_names(document: ProjectDocument) -> dict[UUID, str]:
     """Name each relaxed host by the job that relaxed it, as its row shows it.
 
@@ -164,7 +150,7 @@ def _relaxed_host_names(document: ProjectDocument) -> dict[UUID, str]:
     """
 
     row_of_job = stage_row_labels(document, WorkflowStage.PRISTINE_RELAXATION)
-    completed = _completed_relaxation_results(document)
+    completed = completed_relaxation_results(document)
     jobs: dict[UUID, Job] = {}
     for structure in document.structures.values():
         if structure.origin != "pristine_relaxation" or structure.id not in completed:
@@ -203,7 +189,7 @@ def promotable_host_structures(document: ProjectDocument) -> list[PromotableHost
     results. Excludes supercell assets and all other derived structure origins.
     """
     # The structures a completed, converged run derived, with their result's time.
-    result_created_at = _completed_relaxation_results(document)
+    result_created_at = completed_relaxation_results(document)
     completed_ids = set(result_created_at)
 
     relaxed_names = _relaxed_host_names(document)
@@ -231,6 +217,20 @@ def promotable_host_structures(document: ProjectDocument) -> list[PromotableHost
                     created_at=created_at,
                     name=job_label,
                     short_label=short_label,
+                )
+            )
+        elif (
+            structure.origin == "pristine_relaxation"
+            and structure.id == document.project.host_structure_id
+        ):
+            promotable.append(
+                PromotableHost(
+                    structure_id=structure.id,
+                    label=structure.label,
+                    provenance_hint="",
+                    kind="relaxed",
+                    created_at=None,
+                    short_label=structure.label,
                 )
             )
 

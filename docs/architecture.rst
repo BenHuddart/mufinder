@@ -847,10 +847,11 @@ defined by two of these modules, and a pinned count may only fall.
        ``ProjectService``.
    * - ``mufinder.app.workflow_controllers.uep``
      - The UEP source-job cycle (``UepController``), the UEP page around it
-       and the analysis windows: the source-structure choice
+       and the analysis windows: the source-structure choice and live refresh
        (``refresh_source_structures``, ``select_source_structure``,
-       ``selected_source_structure``), keeping the page's form in
-       ``ui_state`` (``store_form_state``), Configure (``configure``), the
+       ``selected_source_structure``, ``sync_to_source_structures``), keeping
+       the page's form in ``ui_state`` (``store_form_state``), Configure
+       (``configure``), the
        row-removal hooks (``LabelledRowController``'s; see Row removal) and
        the jobs the active rows are bound to (``active_job_ids``); opening the
        analysis window of a completed source job or raising the one already
@@ -1433,15 +1434,18 @@ defined by two of these modules, and a pinned count may only fall.
        (``uep_analysis_state``, ``store_uep_analysis_state``).
    * - ``mufinder.services.uep_sources``
      - The structures a UEP source job can run on, the active host and then
-       its pristine relaxations (``uep_source_structures``), the UEP
-       page's choice among them in its form state
-       (``selected_uep_source_structure``, ``select_uep_source_structure``) and
-       the active UEP definition for a given source structure
+       its completed, converged pristine relaxations
+       (``uep_source_structures``), the UEP page's choice among them in its
+       form state (``selected_uep_source_structure``,
+       ``select_uep_source_structure``, ``normalize_uep_source_selection``)
+       and the active UEP definition for a given source structure
        (``uep_definition_for_structure``, delegating to
        ``project_document.active_definition`` with ``input_structure_id`` and
        returning ``None`` when that structure has no UEP definition yet). A
        choice counts only while it names one of those structures; otherwise
-       the page uses the active host. Storing the page's form
+       the page uses the active host and ``normalize_uep_source_selection``
+       drops the stale id from ``ui_state["uep_form"]`` before saving.
+       Storing the page's form
        (``store_uep_form_state``) never stores a structure the page does not
        offer: a report from a picker not yet filled for the project, as when a
        saved form is restored on opening, keeps a stored choice that is still

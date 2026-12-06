@@ -2023,3 +2023,57 @@ def test_pristine_controller_anchors_promoted_relaxed_host_to_parent_and_isolate
     )
     assert controller.source_structure() is relaxed
     assert controller.active_definition() is def_legacy
+
+
+def test_pristine_removal_refreshes_downstream_before_autosave_only_when_jobs_went(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import PristineRelaxationConfig, PristineRelaxationRow
+    from mufinder.services.job_file_cleanup import JobCleanupItem
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    job = _pristine_job(service, document, "pristine_relax_relax_1")
+    set_job_state(job, "completed")
+    row = PristineRelaxationRow(label="relax_1", parameter_values={})
+    service.register_pristine_relaxation_definition(
+        document,
+        input_structure_id=host.id,
+        parameters=serialize_pristine_relaxation_config(
+            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
+        ),
+        output_directory=document.project_root / "files" / "pristine_relaxation",
+        job_ids_by_label={"relax_1": str(job.id)},
+    )
+    service.save_project(document)
+
+    events: list[str] = []
+    view = FakeRelaxationView(
+        form_state={
+            "name_prefix": "pristine_relax",
+            "rows": [{"label": "relax_1", "fix_all_cell": False, "params": {}}],
+        }
+    )
+    controller = PristineRelaxationController(
+        make_context(
+            document=document,
+            project_service=service,
+            persisted=events,
+        ),
+        stub_relaxation_deps(refresh_after_removal=lambda: events.append("refresh")),
+        view,
+    )
+
+    # Removing an unrun row (no jobs) does not trigger refresh_after_removal.
+    controller.drop_removed_rows([JobCleanupItem(label="relax_unrun", key="relax_unrun", jobs=())])
+    assert "refresh" not in events
+
+    # Partial cleanup with a job calls refresh_after_removal before autosave.
+    events.clear()
+    controller.rows_kept_partly([JobCleanupItem(label="relax_1", key="relax_1", jobs=(job,))])
+    assert events == ["refresh", PristineRelaxationController.removal_autosave_failure]
+
+    # Full removal with a job calls refresh_after_removal before autosave.
+    events.clear()
+    controller.drop_removed_rows([JobCleanupItem(label="relax_1", key="relax_1", jobs=(job,))])
+    assert events == ["refresh", PristineRelaxationController.removal_autosave_failure]
