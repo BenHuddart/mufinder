@@ -45,7 +45,7 @@ from mufinder.services.site_generation_service import (
 )
 
 from mufinder.app import workflow_table_utils
-from mufinder.app.muon_generation_support import MuonGenerationThread
+from mufinder.app.muon_generation_support import MuonGenerationThread, host_geometry_snapshot
 from mufinder.app.muon_generation_widget import MuonGenerationWidget
 from mufinder.app.workflow_controllers.base import WorkflowControllerContext
 
@@ -187,15 +187,7 @@ class SiteGenerationController:
 
         if document is None:
             return None
-        host = active_host_structure(document)
-        if host is None:
-            return None
-        return (
-            host.id,
-            tuple(tuple(float(v) for v in row) for row in (host.lattice_vectors or ())),
-            tuple(str(symbol) for symbol in host.species),
-            tuple(tuple(float(v) for v in pos) for pos in host.fractional_positions),
-        )
+        return host_geometry_snapshot(active_host_structure(document))
 
     @staticmethod
     def _format_close_distance_ang(distance_ang: float, threshold_ang: float) -> str:
@@ -591,6 +583,22 @@ class SiteGenerationController:
 
         site_ids = uuid_list(payload.get("site_ids", []))
         anchor = payload.get("anchor_fractional", [])
+        expected_host_snapshot = payload.get("expected_host_snapshot")
+        if (
+            expected_host_snapshot is not None
+            and self._host_geometry_snapshot(document) != expected_host_snapshot
+        ):
+            QMessageBox.information(
+                parent,
+                "Host structure changed",
+                "The active host structure changed while Cluster positions was open, so no "
+                "positions were moved. Reopen Cluster positions… to cluster against the updated "
+                "host structure.",
+            )
+            self._context.status_message(
+                "Active host structure changed; positions were not clustered"
+            )
+            return
 
         try:
             clustered = self._context.project_service.cluster_candidate_positions(

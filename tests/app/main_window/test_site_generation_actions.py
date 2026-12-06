@@ -758,3 +758,52 @@ def test_main_window_manual_close_atom_prompts_before_adding(
     assert "0.40 Å from Si1" in prompts[0][1]
     assert window._document.sites == {}
     window.close()
+
+
+def test_opening_project_without_saved_generation_form_does_not_leak_previous_max_attempts(
+    main_window, qapp, tmp_path: Path
+) -> None:
+    window = main_window
+    service = ProjectService()
+
+    doc_a = service.create_project(tmp_path / "project_a.mufinder", "ProjectA")
+    service.add_structure(
+        doc_a,
+        Structure(
+            label="CubicSi",
+            lattice_vectors=[[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]],
+            species=["Si"],
+            fractional_positions=[[0.0, 0.0, 0.0]],
+        ),
+    )
+    doc_a.ui_state["muon_generation_form"] = {
+        "method": "random",
+        "random": {
+            "selection_mode": "count",
+            "count": 12,
+            "min_muon_muon": 1.2,
+            "min_muon_atom": 1.0,
+            "max_attempts": 7500,
+        },
+    }
+    service.save_project(doc_a)
+
+    doc_b = service.create_project(tmp_path / "project_b.mufinder", "ProjectB")
+    service.add_structure(doc_b, cof2_host())
+    service.save_project(doc_b)
+
+    assert window._open_project_from_path(doc_a.project_root)
+    qapp.processEvents()
+    view = window._muon_generation_view
+    assert view._random_by_count.isChecked()
+    assert view._random_max_attempts.value() == 7500
+    assert view._random_advanced_toggle.isChecked()
+
+    assert window._open_project_from_path(doc_b.project_root)
+    qapp.processEvents()
+    assert view._random_max_attempts.value() == 20_000
+    assert not view._random_advanced_toggle.isChecked()
+    assert "muon_generation_form" not in window._document.ui_state
+    reloaded_b = service.load_project(doc_b.project_root)
+    assert "muon_generation_form" not in reloaded_b.ui_state
+    window.close()

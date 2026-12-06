@@ -908,3 +908,37 @@ def test_manual_generation_aborts_if_host_geometry_changes_during_confirmation(
     assert harness.persisted == []
     assert harness.calls == []
     assert harness.statuses == ["Active host structure changed; manual site was not added"]
+
+
+def test_cluster_positions_aborts_when_expected_host_snapshot_is_stale(
+    harness: _Harness, messages
+) -> None:
+    from mufinder.app.muon_generation_support import host_geometry_snapshot
+
+    host = harness.document.structures[harness.document.project.host_structure_id]
+    stale_snapshot = host_geometry_snapshot(host)
+    site = MuonSite(
+        label="Candidate",
+        status="generated",
+        generation_method="manual",
+        initial_fractional_position=[0.1, 0.2, 0.3],
+        initial_cartesian_position=[0.8, 1.6, 2.4],
+    )
+    harness.document.sites[site.id] = site
+
+    # Mutate host geometry after the snapshot was taken.
+    host.fractional_positions = [[0.25, 0.25, 0.25]]
+
+    harness.controller.cluster_positions(
+        {
+            "site_ids": [str(site.id)],
+            "anchor_fractional": [0.9, 0.8, 0.7],
+            "expected_host_snapshot": stale_snapshot,
+        }
+    )
+
+    assert site.initial_fractional_position == pytest.approx([0.1, 0.2, 0.3])
+    assert harness.persisted == []
+    assert harness.calls == []
+    assert messages == [("information", "Host structure changed")]
+    assert harness.statuses == ["Active host structure changed; positions were not clustered"]

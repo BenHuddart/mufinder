@@ -39,6 +39,7 @@ from mufinder.app.atomic_structure_viewer import (
     viewer_atomic_spins,
 )
 from mufinder.app.decimal_input import DecimalLineEdit
+from mufinder.app.muon_generation_support import host_geometry_snapshot
 from mufinder.app.structure_render_guard import ViewerStructureCheck
 from mufinder.app.table_keyboard import keep_tab_on_chosen_option
 from mufinder.app.theme import (
@@ -701,7 +702,7 @@ class MuonGenerationWidget(QWidget):
             for child in row.findChildren(QWidget):
                 refresh_widget_style(child)
 
-    def _sync_random_count_spacing(self) -> None:
+    def _sync_random_count_spacing(self, *, emit_state: bool = True) -> None:
         if (
             self._restoring_form_state
             or not self._random_by_count.isChecked()
@@ -719,7 +720,7 @@ class MuonGenerationWidget(QWidget):
             )
         except SiteGenerationError:
             return
-        self.set_random_muon_muon_distance(spacing)
+        self.set_random_muon_muon_distance(spacing, emit_state=emit_state)
 
     def _apply_generation_progress_style(self, *, completed: bool) -> None:
         set_progress_bar_state(self._generation_progress, "complete" if completed else "active")
@@ -779,12 +780,13 @@ class MuonGenerationWidget(QWidget):
         self._generation_progress.setValue(min(bounded_generated, bounded_expected))
         self._generation_progress.setFormat(message)
 
-    def set_random_muon_muon_distance(self, distance: float) -> None:
+    def set_random_muon_muon_distance(self, distance: float, *, emit_state: bool = True) -> None:
         """Reflect the random-generation spacing used by the service in the UI."""
         previous = self._random_min_muon_muon.blockSignals(True)
         self._random_min_muon_muon.setValue(float(distance))
         self._random_min_muon_muon.blockSignals(previous)
-        self._emit_state()
+        if emit_state:
+            self._emit_state()
 
     def _emit_generate(self) -> None:
         method = self._current_method()
@@ -819,6 +821,7 @@ class MuonGenerationWidget(QWidget):
                 QMessageBox.information(self, "Host has P1 symmetry", message)
                 return
 
+        expected_host_snapshot = host_geometry_snapshot(self._host_structure)
         dialog = _ClusterPositionsDialog(
             site_rows,
             self,
@@ -826,12 +829,25 @@ class MuonGenerationWidget(QWidget):
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        self.cluster_positions_requested.emit(
-            {
-                "site_ids": site_ids,
-                "anchor_fractional": dialog.anchor_fractional(),
-            }
-        )
+        if (
+            expected_host_snapshot is not None
+            and host_geometry_snapshot(self._host_structure) != expected_host_snapshot
+        ):
+            QMessageBox.information(
+                self,
+                "Host structure changed",
+                "The active host structure changed while Cluster positions was open, so no "
+                "positions were moved. Reopen Cluster positions… to cluster against the updated "
+                "host structure.",
+            )
+            return
+        payload: dict[str, Any] = {
+            "site_ids": site_ids,
+            "anchor_fractional": dialog.anchor_fractional(),
+        }
+        if expected_host_snapshot is not None:
+            payload["expected_host_snapshot"] = expected_host_snapshot
+        self.cluster_positions_requested.emit(payload)
 
     def _emit_delete_selected(self) -> None:
         site_ids = self._selected_site_ids()
@@ -897,6 +913,8 @@ class MuonGenerationWidget(QWidget):
         }
 
     def _emit_state(self) -> None:
+        if self._restoring_form_state:
+            return
         self.form_state_changed.emit(self.collect_state())
 
     def collect_state(self) -> dict[str, Any]:
@@ -1231,7 +1249,7 @@ class MuonGenerationWidget(QWidget):
         self._near_element.blockSignals(previous)
         with self._viewer.batch_update():
             self._viewer.set_structure(structure)
-            self._sync_random_count_spacing()
+            self._sync_random_count_spacing(emit_state=False)
             self._sync_viewer_overlays()
         self._viewer_check.remember(structure)
 

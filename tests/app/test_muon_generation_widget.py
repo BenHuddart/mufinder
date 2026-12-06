@@ -1419,3 +1419,60 @@ def test_cluster_positions_dialog_excludes_staged_sites_from_tie_warning(qapp) -
         "Fixed Site 1",
     ]
     dialog.close()
+
+
+def test_cluster_positions_aborts_if_host_geometry_changes_while_dialog_is_open(
+    qapp, monkeypatch
+) -> None:
+    from tests.support.symmetry_hosts import cof2_host
+
+    widget = MuonGenerationWidget()
+    host = cof2_host()
+    widget.set_host_structure(host)
+    widget.set_sites(
+        [
+            {
+                "id": "site-a",
+                "label": "Site A",
+                "method": "random",
+                "status": "generated",
+                "fractional": [0.12, 0.23, 0.34],
+            }
+        ]
+    )
+    widget._site_table.selectRow(0)
+    qapp.processEvents()
+
+    class MutatingDialog:
+        def __init__(self, _rows, _parent=None, *, host_structure=None) -> None:
+            self._host = host_structure
+
+        def exec(self):
+            # Simulate an in-place relaxed-host refresh while the dialog is open.
+            self._host.lattice_vectors = [
+                [5.1, 0.0, 0.0],
+                [0.0, 5.1, 0.0],
+                [0.0, 0.0, 3.3],
+            ]
+            return QDialog.DialogCode.Accepted
+
+        def anchor_fractional(self):
+            return [0.11, 0.24, 0.33]
+
+    infos: list[tuple[str, str]] = []
+    monkeypatch.setattr(widget_module, "_ClusterPositionsDialog", MutatingDialog)
+    monkeypatch.setattr(
+        widget_module.QMessageBox,
+        "information",
+        lambda _parent, title, text: infos.append((title, text)),
+    )
+    emitted: list[dict] = []
+    widget.cluster_positions_requested.connect(lambda payload: emitted.append(dict(payload)))
+
+    widget._open_cluster_positions_dialog()
+
+    assert emitted == []
+    assert len(infos) == 1
+    assert infos[0][0] == "Host structure changed"
+    assert "Reopen Cluster positions…" in infos[0][1]
+    widget.close()
