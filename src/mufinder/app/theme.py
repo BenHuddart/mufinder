@@ -2319,6 +2319,10 @@ def _item_view_styles(p: MuFinderPalette) -> str:
         background: {p.bg_surface};
         alternate-background-color: {p.bg_surface_alt};
     }}
+    QListWidget::item {{
+        padding: {SPACING.xs}px;
+        min-height: 18px;
+    }}
     QTableWidget QTableCornerButton::section {{
         background: {p.bg_surface_alt};
         border: 0;
@@ -3306,8 +3310,10 @@ def _card_and_menu_styles(p: MuFinderPalette) -> str:
 def _indicator_styles(
     p: MuFinderPalette,
     check_glyph: str,
+    check_accent_glyph: str,
     check_muted_glyph: str,
     dash_glyph: str,
+    dash_accent_glyph: str,
     dot_glyph: str,
 ) -> str:
     # The same treatment is applied to standalone QCheckBox/QRadioButton widgets
@@ -3338,6 +3344,13 @@ def _indicator_styles(
         border-color: {p.accent};
         image: url("{check_glyph}");
     }}
+    QTreeView::indicator:checked:selected,
+    QTableView::indicator:checked:selected,
+    QListView::indicator:checked:selected {{
+        background: {p.bg_surface};
+        border-color: {p.bg_surface};
+        image: url("{check_accent_glyph}");
+    }}
     QCheckBox::indicator:checked:hover {{
         background: {p.accent_hover};
         border-color: {p.accent_hover};
@@ -3347,6 +3360,13 @@ def _indicator_styles(
         background: {p.accent};
         border-color: {p.accent};
         image: url("{dash_glyph}");
+    }}
+    QTreeView::indicator:indeterminate:selected,
+    QTableView::indicator:indeterminate:selected,
+    QListView::indicator:indeterminate:selected {{
+        background: {p.bg_surface};
+        border-color: {p.bg_surface};
+        image: url("{dash_accent_glyph}");
     }}
     QRadioButton::indicator:checked {{
         border-color: {p.accent};
@@ -3377,13 +3397,23 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
     arrow_down = _arrow_asset_path("down", p.text_primary)
     arrow_up = _arrow_asset_path("up", p.text_primary)
     check_glyph = _indicator_glyph_path("check", "#FFFFFF")
+    check_accent_glyph = _indicator_glyph_path("check", p.accent)
     check_muted_glyph = _indicator_glyph_path("check", p.text_muted)
     dash_glyph = _indicator_glyph_path("dash", "#FFFFFF")
+    dash_accent_glyph = _indicator_glyph_path("dash", p.accent)
     dot_glyph = _indicator_glyph_path("dot", p.accent)
     sections = (
         _base_widget_styles(p),
         _input_control_styles(p, arrow_up, arrow_down),
-        _indicator_styles(p, check_glyph, check_muted_glyph, dash_glyph, dot_glyph),
+        _indicator_styles(
+            p,
+            check_glyph,
+            check_accent_glyph,
+            check_muted_glyph,
+            dash_glyph,
+            dash_accent_glyph,
+            dot_glyph,
+        ),
         _item_view_styles(p),
         _panel_container_styles(p),
         _muon_generation_styles(p),

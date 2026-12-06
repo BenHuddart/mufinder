@@ -25,7 +25,7 @@ import numpy as np
 from ase.geometry import cell_to_cellpar
 import pytest
 import shiboken6
-from PySide6.QtCore import QThread, Qt
+from PySide6.QtCore import QPoint, QThread, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -4178,8 +4178,9 @@ def test_the_saved_state_holds_what_the_grid_cannot_give_back(qapp) -> None:
         "level_ev",
         "color",
         "managed_muon_key",
+        "visible",
     }
-    assert set(snapshot["slice_planes"][0]) == {"label", "plane"}
+    assert set(snapshot["slice_planes"][0]) == {"label", "plane", "visible"}
     assert "potential_grid" not in snapshot
     assert not hasattr(dialog, "potential_grid_ready")
     dialog.close()
@@ -5288,4 +5289,599 @@ def test_lazily_building_potential_tab_updates_screen_tab_order(
     dialog._tabs.setCurrentWidget(dialog._potential_tab)
 
     assert called == [dialog]
+    dialog.close()
+
+
+def _legend_checkboxes(dialog: UepAnalysisDialog) -> list[QCheckBox]:
+    checkboxes: list[QCheckBox] = []
+    layout = dialog._isosurface_legend_entries_layout
+    assert layout is not None
+    for index in range(layout.count()):
+        row = layout.itemAt(index).widget()
+        assert row is not None
+        found = row.findChildren(QCheckBox)
+        assert len(found) == 1
+        checkboxes.append(found[0])
+    return checkboxes
+
+
+def test_uep_wizard_hiding_only_isosurface_clears_viewer_keeps_mesh_and_dims_tab(
+    restore_app_theme, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    qapp = restore_app_theme
+    dialog = _si2_dialog()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    _show_level(dialog, 5.0)
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+    dialog.show()
+    qapp.processEvents()
+
+    original_mesh = dialog._isosurface_layers[0].mesh
+    assert original_mesh is not None
+    assert len(dialog._potential_viewer._isosurface_specs) == 1
+
+    checkboxes = _legend_checkboxes(dialog)
+    assert len(checkboxes) == 1
+    assert checkboxes[0].accessibleName() == "Show isosurface 1"
+    assert checkboxes[0].isChecked() is True
+    assert dialog._isosurface_layer_tabs.is_layer_visible(0) is True
+
+    started: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        dialog,
+        "_start_isosurface_mesh_calculation",
+        lambda *args, **kwargs: started.append((args, kwargs)),
+    )
+
+    # Uncheck the only isosurface via mouse click on its checkbox.
+    QTest.mouseClick(checkboxes[0], Qt.MouseButton.LeftButton)
+    qapp.processEvents()
+
+    assert dialog._isosurface_layers[0].visible is False
+    assert dialog._isosurface_layers[0].mesh is original_mesh
+    assert len(dialog._potential_viewer._isosurface_specs) == 0
+    assert dialog._isosurface_layer_tabs.is_layer_visible(0) is False
+    assert "(hidden)" in dialog._isosurface_layer_tabs.tabToolTip(0)
+
+    # Exercise painting the dimmed tab in both light and dark themes.
+    dialog._isosurface_layer_tabs.grab()
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    dialog._isosurface_layer_tabs.grab()
+
+    # Re-checking via Space restores the cached mesh immediately without a worker.
+    checkboxes[0].setFocus()
+    QTest.keyClick(checkboxes[0], Qt.Key.Key_Space)
+    qapp.processEvents()
+
+    assert started == []
+    assert dialog._isosurface_layers[0].visible is True
+    assert dialog._isosurface_layers[0].mesh is original_mesh
+    assert len(dialog._potential_viewer._isosurface_specs) == 1
+    assert dialog._isosurface_layer_tabs.is_layer_visible(0) is True
+    dialog.close()
+
+
+def test_uep_wizard_toggle_multiple_isosurfaces_and_slice_planes_by_click_and_space(
+    qapp,
+) -> None:
+    dialog = _si2_dialog()
+    grid = potential_grid(dialog._field)
+    dialog._apply_potential_grid_cache(grid)
+    dialog._set_isosurface_color("#dc2626", emit_state=False)
+    _show_level(dialog, 4.0)
+    dialog._add_isosurface_layer()
+    dialog._set_isosurface_color("#12ab34", emit_state=False)
+    _show_level(dialog, 8.0)
+
+    plane1 = plane_from_fractional_anchor_and_miller(
+        anchor_fractional=(0.0, 0.0, 0.2),
+        miller_indices=(0.0, 0.0, 1.0),
+        lattice_vectors=dialog._source.structure.lattice_vectors,
+        points_u=15,
+        points_v=15,
+    )
+    plane2 = plane_from_fractional_anchor_and_miller(
+        anchor_fractional=(0.0, 0.0, 0.7),
+        miller_indices=(0.0, 0.0, 1.0),
+        lattice_vectors=dialog._source.structure.lattice_vectors,
+        points_u=15,
+        points_v=15,
+    )
+    dialog._slice_planes = [
+        _SlicePlaneState(label="Plane 1", plane=plane1),
+        _SlicePlaneState(label="Plane 2", plane=plane2),
+    ]
+    dialog._resample_all_slice_planes()
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+    dialog.show()
+    qapp.processEvents()
+
+    checkboxes = _legend_checkboxes(dialog)
+    assert [cb.accessibleName() for cb in checkboxes] == [
+        "Show isosurface 1",
+        "Show isosurface 2",
+    ]
+    assert len(dialog._potential_viewer._isosurface_specs) == 2
+    assert len(dialog._potential_viewer._slice_specs) == 2
+
+    # Hide isosurface 1 via click on its legend label text, keep isosurface 2 visible.
+    first_row = dialog._isosurface_legend_entries_layout.itemAt(0).widget()
+    assert first_row is not None
+    first_label = first_row.findChildren(QLabel)[0]
+    QTest.mouseClick(first_label, Qt.MouseButton.LeftButton)
+    qapp.processEvents()
+
+    assert dialog._isosurface_layers[0].visible is False
+    assert dialog._isosurface_layers[1].visible is True
+    assert [spec.color for spec in dialog._potential_viewer._isosurface_specs] == ["#12ab34"]
+    assert dialog._isosurface_layer_tabs.is_layer_visible(0) is False
+    assert dialog._isosurface_layer_tabs.is_layer_visible(1) is True
+
+    # Hide isosurface 2 via Space as well -> 0 isosurfaces drawn.
+    checkboxes[1].setFocus()
+    QTest.keyClick(checkboxes[1], Qt.Key.Key_Space)
+    qapp.processEvents()
+    assert len(dialog._potential_viewer._isosurface_specs) == 0
+
+    # Re-show isosurface 1 via click -> only #dc2626 drawn.
+    QTest.mouseClick(checkboxes[0], Qt.MouseButton.LeftButton)
+    qapp.processEvents()
+    assert [spec.color for spec in dialog._potential_viewer._isosurface_specs] == ["#dc2626"]
+
+    # Toggle Plane 1 off via Space in _slice_plane_list, keeping Plane 2 visible.
+    plane1_sample = dialog._slice_planes[0].sample
+    plane2_sample = dialog._slice_planes[1].sample
+    assert plane1_sample is not None and plane2_sample is not None
+    dialog._slice_plane_list.setCurrentRow(0)
+    dialog._slice_plane_list.setFocus()
+    QTest.keyClick(dialog._slice_plane_list, Qt.Key.Key_Space)
+    qapp.processEvents()
+
+    assert dialog._slice_plane_list.item(0).checkState() == Qt.CheckState.Unchecked
+    assert dialog._slice_planes[0].visible is False
+    assert dialog._slice_planes[0].sample is plane1_sample
+    assert dialog._slice_planes[1].visible is True
+    assert len(dialog._potential_viewer._slice_specs) == 1
+
+    # Toggle Plane 2 off via clicking its checkbox indicator in the list viewport.
+    item1 = dialog._slice_plane_list.item(0)
+    item2 = dialog._slice_plane_list.item(1)
+    rect1 = dialog._slice_plane_list.visualItemRect(item1)
+    rect2 = dialog._slice_plane_list.visualItemRect(item2)
+    assert rect1.height() >= 22
+    assert rect2.height() >= 22
+    assert rect1.bottom() < rect2.top()
+    QTest.mouseClick(
+        dialog._slice_plane_list.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=QPoint(rect2.left() + 14, rect2.center().y()),
+    )
+    qapp.processEvents()
+
+    assert item2.checkState() == Qt.CheckState.Unchecked
+    assert dialog._slice_planes[1].visible is False
+    assert dialog._slice_planes[1].sample is plane2_sample
+    assert len(dialog._potential_viewer._slice_specs) == 0
+    # Saturation bounds stay intact and colorbar refreshes cleanly with all planes hidden.
+    assert dialog._slice_saturation_bounds is not None
+    dialog._refresh_slice_colorbar()
+    dialog.close()
+
+
+def test_uep_wizard_hide_atoms_in_front_clips_only_visible_slice_planes(qapp) -> None:
+    dialog = _si2_dialog()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    plane = plane_from_fractional_anchor_and_miller(
+        anchor_fractional=(0.0, 0.0, 0.1),
+        miller_indices=(0.0, 0.0, 1.0),
+        lattice_vectors=dialog._source.structure.lattice_vectors,
+        points_u=15,
+        points_v=15,
+    )
+    dialog._slice_planes = [_SlicePlaneState(label="Plane 1", plane=plane)]
+    dialog._resample_all_slice_planes()
+    cached_sample = dialog._slice_planes[0].sample
+    assert cached_sample is not None
+
+    dialog._slice_hide_atoms.setChecked(True)
+    qapp.processEvents()
+
+    viewer = dialog._potential_viewer
+    assert viewer is not None
+    positions = np.asarray(viewer._atoms.get_positions(), dtype=float)
+    assert len(positions) == 2
+    clipped_while_visible = viewer._hidden_atom_indexes_for_slices(positions)
+    assert bool(np.any(clipped_while_visible)) is True
+
+    # Hiding the plane unclips atoms immediately while retaining the cached sample.
+    dialog._slice_plane_list.item(0).setCheckState(Qt.CheckState.Unchecked)
+    qapp.processEvents()
+
+    assert dialog._slice_planes[0].visible is False
+    assert dialog._slice_planes[0].sample is cached_sample
+    assert len(viewer._slice_specs) == 0
+    clipped_while_hidden = viewer._hidden_atom_indexes_for_slices(positions)
+    assert bool(np.any(clipped_while_hidden)) is False
+
+    # Re-showing the plane restores clipping immediately using the cached sample.
+    dialog._slice_plane_list.item(0).setCheckState(Qt.CheckState.Checked)
+    qapp.processEvents()
+
+    assert dialog._slice_planes[0].visible is True
+    assert dialog._slice_planes[0].sample is cached_sample
+    assert len(viewer._slice_specs) == 1
+    assert np.array_equal(viewer._hidden_atom_indexes_for_slices(positions), clipped_while_visible)
+    dialog.close()
+
+
+def test_uep_wizard_selecting_hidden_isosurface_keeps_hidden_but_editing_reveals_it(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_isosurface_threads_inline(monkeypatch)
+    dialog = _si2_dialog()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    _show_level(dialog, 4.0)
+    dialog._add_isosurface_layer()
+    _show_level(dialog, 8.0)
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+    dialog.show()
+    qapp.processEvents()
+
+    # Hide layer 2 while on layer 1.
+    dialog._on_isosurface_tab_changed(0)
+    checkboxes = _legend_checkboxes(dialog)
+    checkboxes[1].setChecked(False)
+    qapp.processEvents()
+    assert dialog._isosurface_layers[1].visible is False
+
+    # Selecting tab 2 must keep layer 2 hidden.
+    dialog._on_isosurface_tab_changed(1)
+    qapp.processEvents()
+    assert dialog._active_isosurface_index == 1
+    assert dialog._isosurface_layers[1].visible is False
+    assert dialog._isosurface_layer_tabs.is_layer_visible(1) is False
+    assert _legend_checkboxes(dialog)[1].isChecked() is False
+    assert len(dialog._potential_viewer._isosurface_specs) == 1
+
+    # 1. Releasing the slider without changing its value keeps layer 2 hidden.
+    dialog._isosurface_slider.sliderReleased.emit()
+    qapp.processEvents()
+    assert dialog._isosurface_layers[1].visible is False
+    assert dialog._isosurface_layer_tabs.is_layer_visible(1) is False
+    assert _legend_checkboxes(dialog)[1].isChecked() is False
+
+    # 2. Moving the slider reveals layer 2 immediately.
+    dialog._isosurface_slider.setValue(
+        min(dialog._isosurface_slider.maximum(), dialog._isosurface_slider.value() + 200)
+    )
+    dialog._isosurface_slider.sliderReleased.emit()
+    qapp.processEvents()
+    assert dialog._isosurface_layers[1].visible is True
+    assert dialog._isosurface_layer_tabs.is_layer_visible(1) is True
+    assert _legend_checkboxes(dialog)[1].isChecked() is True
+    assert len(dialog._potential_viewer._isosurface_specs) == 2
+
+    # 3. Hide layer 2 again and commit via Return on eV above minimum input -> reveals layer 2.
+    _legend_checkboxes(dialog)[1].setChecked(False)
+    qapp.processEvents()
+    assert dialog._isosurface_layers[1].visible is False
+    dialog._isosurface_level_input.setFocus()
+    dialog._isosurface_level_input.setValue(6.5)
+    QTest.keyClick(dialog._isosurface_level_input, Qt.Key.Key_Return)
+    qapp.processEvents()
+    assert dialog._isosurface_layers[1].visible is True
+    assert dialog._isosurface_layer_tabs.is_layer_visible(1) is True
+    assert _legend_checkboxes(dialog)[1].isChecked() is True
+    assert len(dialog._potential_viewer._isosurface_specs) == 2
+
+    # Hide layer 2 again; cancelling QColorDialog keeps it hidden, accepting reveals it.
+    _legend_checkboxes(dialog)[1].setChecked(False)
+    qapp.processEvents()
+    monkeypatch.setattr(
+        "mufinder.app.uep_wizard.QColorDialog.getColor",
+        lambda *_args, **_kwargs: QColor(),
+    )
+    dialog._choose_isosurface_color()
+    assert dialog._isosurface_layers[1].visible is False
+
+    monkeypatch.setattr(
+        "mufinder.app.uep_wizard.QColorDialog.getColor",
+        lambda *_args, **_kwargs: QColor("#12ab34"),
+    )
+    dialog._choose_isosurface_color()
+    qapp.processEvents()
+    assert dialog._isosurface_layers[1].visible is True
+    assert dialog._isosurface_layers[1].color == "#12ab34"
+    assert dialog._isosurface_layer_tabs.is_layer_visible(1) is True
+    assert _legend_checkboxes(dialog)[1].isChecked() is True
+    assert len(dialog._potential_viewer._isosurface_specs) == 2
+    dialog.close()
+
+
+def test_uep_wizard_reshowing_hidden_isosurface_without_mesh_extracts_mesh(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_isosurface_threads_inline(monkeypatch)
+    dialog = _si2_dialog()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    dialog._isosurface_layers[0].level_ev = 5.0
+    dialog._isosurface_layers[0].mesh = None
+    dialog._isosurface_layers[0].visible = False
+    dialog._refresh_isosurface_layer_tabs()
+    dialog._sync_isosurface_viewer_layers()
+
+    checkbox = _legend_checkboxes(dialog)[0]
+    assert checkbox.isChecked() is False
+    assert dialog._isosurface_layers[0].mesh is None
+
+    checkbox.setChecked(True)
+    qapp.processEvents()
+
+    assert dialog._isosurface_layers[0].visible is True
+    assert dialog._isosurface_layers[0].mesh is not None
+    assert len(dialog._potential_viewer._isosurface_specs) == 1
+    dialog.close()
+
+
+def test_uep_wizard_selecting_hidden_plane_keeps_hidden_but_accepting_edit_reveals_it(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dialog = _si2_dialog()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    plane = _slice_plane_for_dialog(dialog)
+    dialog._slice_planes = [_SlicePlaneState(label="Plane 1", plane=plane, visible=False)]
+    dialog._resample_all_slice_planes()
+
+    # Selecting the hidden plane row must keep it hidden.
+    dialog._slice_plane_list.setCurrentRow(0)
+    qapp.processEvents()
+    assert dialog._slice_planes[0].visible is False
+    assert dialog._slice_plane_list.item(0).checkState() == Qt.CheckState.Unchecked
+    assert len(dialog._potential_viewer._slice_specs) == 0
+
+    # Cancelling Edit… keeps it hidden.
+    monkeypatch.setattr(_EditSlicePlaneDialog, "exec", lambda _self: QDialog.DialogCode.Rejected)
+    dialog._edit_selected_slice_plane()
+    assert dialog._slice_planes[0].visible is False
+    assert dialog._slice_plane_list.item(0).checkState() == Qt.CheckState.Unchecked
+
+    # Accepting Edit… turns the plane visible automatically.
+    edited_plane = plane_from_fractional_anchor_and_miller(
+        anchor_fractional=(0.0, 0.0, 0.5),
+        miller_indices=(0.0, 0.0, 1.0),
+        lattice_vectors=dialog._source.structure.lattice_vectors,
+        points_u=21,
+        points_v=21,
+    )
+    monkeypatch.setattr(_EditSlicePlaneDialog, "exec", lambda _self: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(_EditSlicePlaneDialog, "edited_plane", lambda _self: edited_plane)
+    dialog._edit_selected_slice_plane()
+    qapp.processEvents()
+
+    assert dialog._slice_planes[0].visible is True
+    assert dialog._slice_plane_list.item(0).checkState() == Qt.CheckState.Checked
+    assert len(dialog._potential_viewer._slice_specs) == 1
+    dialog.close()
+
+
+def test_uep_wizard_visibility_persists_round_trip_unvisited_potential_and_legacy_defaults(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_isosurface_threads_inline(monkeypatch)
+    first = _si2_dialog()
+    first._apply_potential_grid_cache(potential_grid(first._field))
+    _show_level(first, 4.0)
+    first._add_isosurface_layer()
+    _show_level(first, 8.0)
+    first._isosurface_layers[0].visible = False
+    first._isosurface_layers[1].visible = True
+    plane1 = _slice_plane_for_dialog(first)
+    plane2 = plane_from_fractional_anchor_and_miller(
+        anchor_fractional=(0.0, 0.0, 0.5),
+        miller_indices=(0.0, 0.0, 1.0),
+        lattice_vectors=first._source.structure.lattice_vectors,
+        points_u=15,
+        points_v=15,
+    )
+    first._slice_planes = [
+        _SlicePlaneState(label="Plane 1", plane=plane1, visible=False),
+        _SlicePlaneState(label="Plane 2", plane=plane2, visible=True),
+    ]
+    first._resample_all_slice_planes()
+    first._tabs.setCurrentWidget(first._batch_tab)
+    snapshot = first.state_snapshot()
+    first.close()
+
+    assert [entry["visible"] for entry in snapshot["isosurface_layers"]] == [False, True]
+    assert [entry["visible"] for entry in snapshot["slice_planes"]] == [False, True]
+
+    # 1. Reopen on Batch search and close WITHOUT visiting Potential -> visibility preserved.
+    unvisited = _si2_dialog(initial_state=snapshot)
+    assert unvisited._potential_tab_built is False
+    unvisited_snapshot = unvisited.state_snapshot()
+    unvisited.close()
+
+    assert [entry["visible"] for entry in unvisited_snapshot["isosurface_layers"]] == [False, True]
+    assert [entry["visible"] for entry in unvisited_snapshot["slice_planes"]] == [False, True]
+
+    # 2. Reopen and visit Potential -> checkboxes, tab bar dimming, and viewer overlays match.
+    reopened = _si2_dialog(initial_state=unvisited_snapshot)
+    reopened.show()
+    reopened._tabs.setCurrentWidget(reopened._potential_tab)
+    qapp.processEvents()
+
+    assert [layer.visible for layer in reopened._isosurface_layers] == [False, True]
+    assert [cb.isChecked() for cb in _legend_checkboxes(reopened)] == [False, True]
+    assert reopened._isosurface_layer_tabs.is_layer_visible(0) is False
+    assert reopened._isosurface_layer_tabs.is_layer_visible(1) is True
+    assert len(reopened._potential_viewer._isosurface_specs) == 1
+    assert [state.visible for state in reopened._slice_planes] == [False, True]
+    assert reopened._slice_plane_list.item(0).checkState() == Qt.CheckState.Unchecked
+    assert reopened._slice_plane_list.item(1).checkState() == Qt.CheckState.Checked
+    assert len(reopened._potential_viewer._slice_specs) == 1
+    reopened.close()
+
+    # 3. Legacy saved states omitting "visible" default to True for both layers and planes.
+    legacy = json.loads(json.dumps(snapshot))
+    for entry in legacy["isosurface_layers"]:
+        entry.pop("visible", None)
+    for entry in legacy["slice_planes"]:
+        entry.pop("visible", None)
+    restored_legacy = _si2_dialog(initial_state=legacy)
+    assert [layer.visible for layer in restored_legacy._isosurface_layers] == [True, True]
+    assert [state.visible for state in restored_legacy._slice_planes] == [True, True]
+    restored_legacy.close()
+
+
+def test_uep_wizard_rebuilding_legend_checkboxes_while_visible_updates_tab_order(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dialog = _si2_dialog()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+    dialog.show()
+    qapp.processEvents()
+
+    called: list[object] = []
+    real_set_tab_order = uep_wizard_module.set_screen_tab_order
+
+    def _record_tab_order(root, **kwargs) -> None:
+        called.append(root)
+        real_set_tab_order(root, **kwargs)
+
+    monkeypatch.setattr(uep_wizard_module, "set_screen_tab_order", _record_tab_order)
+    dialog._add_isosurface_layer()
+    qapp.processEvents()
+
+    assert dialog in called
+    assert [cb.accessibleName() for cb in _legend_checkboxes(dialog)] == [
+        "Show isosurface 1",
+        "Show isosurface 2",
+    ]
+    dialog.close()
+
+
+def test_uep_wizard_legend_checkbox_survives_in_place_during_editor_commit_and_refresh(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_isosurface_threads_inline(monkeypatch)
+    dialog = _si2_dialog()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    _show_level(dialog, 4.0)
+    dialog._add_isosurface_layer()
+    _show_level(dialog, 8.0)
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+    dialog.show()
+    qapp.processEvents()
+
+    original_checkboxes = _legend_checkboxes(dialog)
+    original_rows = list(dialog._isosurface_legend_rows)
+
+    # Focus the level editor, edit the value, and click directly on layer 1's legend checkbox:
+    # focus-out triggers editingFinished -> mesh refresh, which must update rows in-place
+    # so the checkbox stays attached and completes the click toggle.
+    dialog._isosurface_level_input.setFocus()
+    dialog._isosurface_level_input.setText("6.0")
+    QTest.mouseClick(original_checkboxes[0], Qt.MouseButton.LeftButton)
+    qapp.processEvents()
+
+    assert _legend_checkboxes(dialog) == original_checkboxes
+    assert dialog._isosurface_legend_rows == original_rows
+    assert all(shiboken6.isValid(cb) for cb in original_checkboxes)
+    assert dialog._isosurface_layers[0].visible is False
+    assert original_checkboxes[0].isChecked() is False
+    dialog.close()
+
+
+def test_uep_wizard_grid_finished_drains_queued_rebuilds_and_skips_in_flight_or_cached(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dialog = _si2_dialog()
+    grid = potential_grid(dialog._field)
+    dialog._apply_potential_grid_cache(grid)
+    _show_level(dialog, 4.0)
+    dialog._add_isosurface_layer()
+    dialog._isosurface_layers[1].level_ev = 8.0
+    dialog._isosurface_layers[1].mesh = None
+    dialog._isosurface_layers[1].visible = False
+    dialog._refresh_isosurface_layer_tabs()
+
+    started: list[tuple[float, int | None]] = []
+    monkeypatch.setattr(
+        dialog,
+        "_start_isosurface_mesh_calculation",
+        lambda level, *, layer_index=None: started.append((float(level), layer_index)),
+    )
+
+    # While a mesh worker is already in-flight for layer 2, toggling visible must not enqueue it.
+    dummy_mesh_thread = QThread(dialog)
+    dialog._isosurface_mesh_thread = dummy_mesh_thread
+    dialog._mesh_request_layer_key = dialog._isosurface_layers[1].key
+    dialog._ensure_isosurface_layer_mesh(1)
+    assert dialog._pending_isosurface_rebuilds == []
+    dialog._isosurface_mesh_thread = None
+    dialog._mesh_request_layer_key = None
+
+    # Queue a visibility rebuild behind an active grid thread; when the grid thread finishes,
+    # the queued rebuild must drain (skipping already-cached layer 1) so controls do not stick.
+    dummy_grid_thread = QThread(dialog)
+    dialog._isosurface_grid_thread = dummy_grid_thread
+    dialog._pending_isosurface_rebuilds = [(dialog._isosurface_layers[0].key, 4.0)]
+    dialog._ensure_isosurface_layer_mesh(1)
+    assert [key for key, _ in dialog._pending_isosurface_rebuilds] == [
+        dialog._isosurface_layers[0].key,
+        dialog._isosurface_layers[1].key,
+    ]
+
+    dialog._on_isosurface_grid_thread_finished()
+
+    assert dialog._isosurface_grid_thread is None
+    assert dialog._pending_isosurface_rebuilds == []
+    assert started == [(pytest.approx(8.0), 1)]
+    dialog.close()
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_uep_wizard_slice_plane_rows_have_clear_checkbox_height_and_selected_contrast(
+    restore_app_theme, mode: str
+) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, mode)
+    palette = current_palette()
+
+    dialog = _si2_dialog()
+    dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+    plane1 = _slice_plane_for_dialog(dialog)
+    plane2 = plane_from_fractional_anchor_and_miller(
+        anchor_fractional=(0.0, 0.0, 0.5),
+        miller_indices=(0.0, 0.0, 1.0),
+        lattice_vectors=dialog._source.structure.lattice_vectors,
+        points_u=15,
+        points_v=15,
+    )
+    dialog._slice_planes = [
+        _SlicePlaneState(label="Plane 1", plane=plane1, visible=True),
+        _SlicePlaneState(label="Plane 2", plane=plane2, visible=False),
+    ]
+    dialog._resample_all_slice_planes()
+    dialog._tabs.setCurrentWidget(dialog._potential_tab)
+    dialog.show()
+    dialog._slice_plane_list.setCurrentRow(0)
+    qapp.processEvents()
+
+    rect0 = dialog._slice_plane_list.visualItemRect(dialog._slice_plane_list.item(0))
+    rect1 = dialog._slice_plane_list.visualItemRect(dialog._slice_plane_list.item(1))
+    assert rect0.height() >= 22
+    assert rect1.height() >= 22
+    assert rect0.bottom() < rect1.top()
+
+    # Selected checked row's indicator box uses bg_surface so it contrasts with the accent highlight.
+    rendered = dialog._slice_plane_list.viewport().grab().toImage()
+    indicator_colors = {
+        rendered.pixelColor(x, y).name().lower()
+        for x in range(rect0.left() + 6, rect0.left() + 24)
+        for y in range(rect0.top() + 3, rect0.bottom() - 2)
+    }
+    assert palette.bg_surface.lower() in indicator_colors
+    assert palette.accent.lower() in indicator_colors
     dialog.close()

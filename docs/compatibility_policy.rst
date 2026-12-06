@@ -808,6 +808,14 @@ Compatibility ledger
        whole range becomes the default. It reads ``False`` only until then.
      - Keep until a saved-project schema version bump includes a migration, which needs the
        density to find each job's minimum.
+   * - Optional ``visible`` key on ``isosurface_layers`` and ``slice_planes`` entries
+     - ``uep_analysis_states`` UI state, written and read by ``mufinder.app.uep_wizard``
+     - Each entry in ``isosurface_layers`` and ``slice_planes`` stores a boolean ``visible``
+       display flag. Saved states that omit ``visible`` default to ``True`` in
+       ``UepAnalysisDialog._restore_initial_state`` so saved surfaces and planes stay visible
+       on load, and the next save writes ``visible`` explicitly.
+     - Current display key; keep the default-to-``True`` fallback for backwards compatibility
+       with saved states created without ``visible``.
    * - ``default_cut_off_*`` / ``default_kpoint_stress_threshold`` keys in
        project UI state
      - Top-level ``ui_state`` (``state.json``); removed by

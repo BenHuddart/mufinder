@@ -241,11 +241,16 @@ stay on that scale. The tab's controls, in order, are:
   remove surfaces. A higher level can be typed, up to the grid's maximum. A drag draws a
   coarse surface from every few points of the grid, and the surface from the whole grid
   follows once it stops. At a level no surface crosses, such as 0, even where the potential
-  is flat at its lowest, the tab draws none and says so;
+  is flat at its lowest, the tab draws none and says so. Unchecking a surface in the legend
+  hides it without removing it (dimming its numbered tab); editing a hidden surface's level
+  or colour shows it again;
 - ``Slice planes``: the list of planes. ``Add plane…`` defines one from one selected atom
   plus a normal, three selected atoms, or a best-fit plane through four or more selected
   atoms, using ``Shift``-click in the viewer (see :doc:`/user_guide/structure_viewer`).
-  ``Edit…`` or a double-click opens the selected plane, which can also be removed there;
+  ``Edit…`` or a double-click opens the selected plane, which can also be removed there.
+  Unchecking a plane in the list hides it (and stops ``Hide atoms in front of planes`` from
+  clipping against it) without removing it; accepting ``Edit…`` on a hidden plane shows it
+  again;
 - ``Slice saturation``: the colour window of every plane, from 0 to the same 95th percentile
   on the slider and up to the grid's maximum when typed, with a colorbar whose ``≤`` and
   ``≥`` mark limits that clip the potential on a plane;
