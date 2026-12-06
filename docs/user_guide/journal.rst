@@ -159,9 +159,9 @@ numbers in its summary line and in full on the expanded card.
        position, starts and ``ΔE (meV)``, and how the search was grouped.
    * - ``Relaxed sites grouped``
      - A grouping is applied to an analysis workspace
-     - ``Positive muon: 4 distinct sites; lowest 4c, next cluster 2 +112 meV``. Each
+     - ``Positive muon: 4 distinct sites; lowest 4c, next site 2 +112 meV``. Each
        site's position and ``ΔE (meV)``, the method, its tolerances and the space
-       group. A site is named by its Wyckoff label, or by its cluster without one.
+       group. A site is named by its Wyckoff label, or as ``site <n>`` without one.
    * - ``Magnetic field calculated``
      - A Magnetic Fields calculation gives new values
      - ``Field at 4c: 0.42 T (dipolar + contact)``, a range over equivalent sites
@@ -181,7 +181,7 @@ numbers in its summary line and in full on the expanded card.
        check, stamps the entry ``Attention``.
    * - ``Energy barrier calculated``
      - An Energy Barriers NEB job completes
-     - ``Barrier 8g · site 1 → 16m · site 2: 0.495 eV``. The charge state, reverse barrier, endpoint
+     - ``Barrier 8g · site 1 → 16m · site 2: 495 meV``. The charge state, reverse barrier, endpoint
        ``ΔE``, images and path length.
 
 ``ordering unchanged`` compares the sites of the same charge state and cell that

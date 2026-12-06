@@ -37,7 +37,7 @@ Running the workflow
 
 1. **Choose a method.** Open ``Muon Sites -> Generation`` and choose a
    ``Method`` in ``Generation Setup``: ``Random generation``, ``Attach muon to
-   element``, ``Custom coordinates``, or ``UEP clusters``.
+   element``, ``Custom coordinates``, or ``UEP sites``.
 2. **Set its parameters and generate.** Fill in the method's fields (see
    `Generation methods`_) and click ``Generate sites``. The progress bar under
    the buttons follows the generation, and the new rows appear in the table.
@@ -259,7 +259,7 @@ UEP analysis does not promote sites directly from the UEP wizard. After
 running a UEP batch search, whose minima are grouped when it ends (see
 :doc:`/user_guide/uep_workflow`):
 
-1. Choose ``UEP clusters`` as the ``Method``.
+1. Choose ``UEP sites`` as the ``Method``.
 2. In the table, select the rows to add; the viewer previews their
    positions over the host structure.
 3. Click ``Generate sites``.
@@ -279,8 +279,8 @@ Generating stores the selected rows as normal generated sites for full
 structural relaxation. MuFinder also keeps the source job, site number,
 representative member index, classification, energies, and grouping settings
 with each site, and prevents the same UEP site from being added twice. A new site
-is labelled ``UEP Site <n>``; one created before searches were grouped this way keeps
-its ``UEP Cluster <n>`` label and what it recorded.
+is labelled ``UEP site <n>``; one created in an older project keeps its stored
+label and metadata.
 
 Tidying generated rows
 ----------------------

@@ -221,3 +221,86 @@ def test_tab_leaves_the_site_table(qapp, tmp_path) -> None:
         assert_tab_leaves_table(dialog._site_table)
     finally:
         dialog.close()
+
+
+def test_dialog_matches_renumbered_uep_selection_by_source_and_position(qapp, tmp_path) -> None:
+    from dataclasses import replace
+
+    from mufinder.services.magnetic_field_sites import uep_cluster_muon_site_options
+    from mufinder.services.uep_results import UEP_BATCH_SEARCH_RESULT_TYPE
+
+    document = uep_cluster_document(tmp_path)
+    host = feo_host_structure()
+    (record,) = [
+        result
+        for result in document.results.values()
+        if result.result_type == UEP_BATCH_SEARCH_RESULT_TYPE
+    ]
+    # Two sites: Site 1 at (0.4, 0.4, 0.4) (row 0) and Site 2 at (0.1, 0.2, 0.3) (row 1).
+    record.data["results"] = [
+        {
+            "optimized_fractional_position": [0.4, 0.4, 0.4],
+            "optimized_position_ang": [1.2, 1.2, 1.2],
+        },
+        {
+            "optimized_fractional_position": [0.1, 0.2, 0.3],
+            "optimized_position_ang": [0.3, 0.6, 0.9],
+        },
+    ]
+    record.data["grouping"] = {
+        "clusters": [
+            {"cluster_index": 1, "size": 3, "representative_index": 0},
+            {"cluster_index": 2, "size": 4, "representative_index": 1},
+        ]
+    }
+    options = uep_cluster_muon_site_options(document, host)
+    assert [option.label for option in options] == ["UEP site 1", "UEP site 2"]
+    saved = replace(
+        options[1],
+        label="UEP cluster 5",
+        cluster_label="Cluster 5",
+        fractional_position=(0.1 + 5e-7, 0.2, 1.3),
+    )
+
+    dialog = MuonSiteSelectionDialog(document, host, saved)
+    try:
+        assert dialog._site_table.currentRow() == 1
+        assert dialog.selected_muon_site().label == "UEP site 2"
+    finally:
+        dialog.close()
+
+
+def test_dialog_keeps_unmatched_saved_selection_untouched_when_accepted(qapp, tmp_path) -> None:
+    from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE
+    from mufinder.services.magnetic_field_sites import MagneticMuonSiteOption
+
+    document = uep_cluster_document(tmp_path)
+    host = feo_host_structure()
+    saved = MagneticMuonSiteOption(
+        source=UEP_SITE_SOURCE,
+        label="UEP cluster 9",
+        source_label="UEP batch",
+        cluster_label="Cluster 9",
+        fractional_position=(0.25, 0.5, 0.75),
+        cartesian_position=(0.75, 1.5, 2.25),
+        properties={"source_job_id": "00000000-0000-0000-0000-000000000099"},
+    )
+
+    dialog = MuonSiteSelectionDialog(document, host, saved)
+    try:
+        assert dialog._site_table.rowCount() == 1
+        assert dialog._site_table.selectionModel().selectedRows() == []
+        assert "UEP site 9" in dialog._site_status.text()
+        dialog.accept()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        assert dialog.accepted_site() == saved
+    finally:
+        dialog.close()
+
+    replace_dialog = MuonSiteSelectionDialog(document, host, saved)
+    try:
+        replace_dialog._site_table.selectRow(0)
+        replace_dialog.accept()
+        assert replace_dialog.accepted_site().label == "UEP site 2"
+    finally:
+        replace_dialog.close()

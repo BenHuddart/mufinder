@@ -115,7 +115,7 @@ def test_attached_manual_and_uep_runs_are_described() -> None:
         "Attached to F, 1 start, 1 per atom, 1.0 Å from F, ≥ 0.8 Å from atoms, P4₂/mnm (16 ops)"
     )
     assert generation_runs.run_summary_line(manual) == "Custom coordinates, 1 start, fractional"
-    assert generation_runs.run_summary_line(uep) == "UEP clusters, 2 starts, from 'UEP search'"
+    assert generation_runs.run_summary_line(uep) == "UEP sites, 2 starts, from 'UEP search'"
     assert "1.0 Å from F" in generation_runs.run_methods_sentence(attached)
     assert generation_runs.run_methods_sentence(manual, host_label="CoF2") == (
         "The initial muon position in CoF2 was entered by hand at fractional coordinates "

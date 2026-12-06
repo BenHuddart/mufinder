@@ -25,7 +25,7 @@ from mufinder.services.project_document import ProjectDocument
 _METHOD_TITLES = {
     "random": "Random",
     "manual": "Custom coordinates",
-    "uep_clusters": "UEP clusters",
+    "uep_clusters": "UEP sites",
 }
 
 #: Site ``generation_method`` values that a run records as ``uep_clusters``.

@@ -276,7 +276,7 @@ candidates one by one.
       The batch search after twelve random starts: every start reached one site.
 
 The table lists the distinct sites as soon as the search ends, and their
-representatives can seed the ``UEP clusters`` generation method in
+representatives can seed the ``UEP sites`` generation method in
 the next stage. The UEP leaves the host atoms where they are, so in CoF₂ it
 misses the displacements around a positive muon; the relaxations below do not.
 See :doc:`/user_guide/uep_workflow`.

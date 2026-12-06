@@ -626,15 +626,22 @@ The selected site is normalized into one internal option containing a label,
 source, fractional coordinate, optional Cartesian coordinate, and optional
 distorted-structure reference. The available sources are:
 
-- ``UEP sites (unrelaxed estimate)``, using each site of a UEP batch search, at
+- ``UEP sites (unrelaxed estimate)``, using each site of a live UEP batch search, at
   its lowest-energy start as the optimizer found it, as ``UEP site <n>`` with its
-  group in the ``Group`` column, and the sites generated from them with the ``UEP
-  clusters`` method. The start's position is read in one cell, whatever supercell the
+  group in the ``Group`` column. A site generated with the ``UEP sites`` method is
+  also listed, labelled ``Generated UEP site <n>``, only when its source search is
+  gone or its host-cell fractional position differs from every live site of that
+  search (for example after ``Cluster positions…`` moves it to another equivalent
+  image). The start's position is read in one cell, whatever supercell the
   job ran on, and wrapped into it: the structure the search was configured on, or the
   host when that structure is not one host cell. A supercell job and a unit-cell job so
   give the same field for the same image. A saved selection keeps its stored host-cell
-  position if its UEP source job or source structure is later removed. Results already
-  calculated keep their numbers until they are calculated again.
+  position if its UEP source job or source structure is later removed. When a search is
+  regrouped and its site numbers change, ``Select muon site`` matches the saved
+  selection by source job and periodic-equivalent host-cell position; if no current
+  row matches, accepting the dialog without choosing another row keeps the saved
+  selection untouched. Results already calculated keep their numbers until they are
+  calculated again.
   A stored site whose generation method is ``uep_batch_cluster`` is not
   listed; it stays in the project and in the other workflows (see
   :doc:`/compatibility_policy`);

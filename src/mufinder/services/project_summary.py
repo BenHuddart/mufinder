@@ -861,7 +861,7 @@ def _candidate_facts(document: ProjectDocument) -> tuple[str, ...]:
     from_uep = sum((site.generation_method or "").startswith("uep_cluster") for site in sites)
     facts = [plural(len(sites), "candidate site")]
     if from_uep:
-        facts.append(f"{from_uep} from UEP clusters")
+        facts.append(f"{from_uep} from UEP sites")
     other_hosts = len(document.sites) - len(sites)
     if other_hosts:
         facts.append(f"{other_hosts} from a previous host")

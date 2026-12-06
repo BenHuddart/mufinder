@@ -38,8 +38,9 @@ from mufinder.services.magnetic_field_sites import (
     CUSTOM_SITE_SOURCE,
     RELAXATION_SITE_SOURCE,
     MagneticMuonSiteOption,
+    matching_muon_site_index,
     muon_site_options,
-    same_muon_site,
+    normalize_uep_site_label,
     site_cartesian_position,
     site_source_label,
 )
@@ -80,6 +81,7 @@ class MuonSiteSelectionDialog(QDialog):
         self._site_options: list[MagneticMuonSiteOption] = []
         self._accepted_site: MagneticMuonSiteOption | None = None
         self._current_site = current_site
+        self._keeping_unmatched_current_site = False
 
         self._site_source_combo = QComboBox()
         self._site_source_combo.addItem(site_source_label(UEP_SITE_SOURCE), UEP_SITE_SOURCE)
@@ -153,6 +155,8 @@ class MuonSiteSelectionDialog(QDialog):
             )
         option = self._selected_site_option()
         if option is None:
+            if self._keeping_unmatched_current_site and self._current_site is not None:
+                return self._current_site
             return None
         include = self._distortion_checkbox.isEnabled() and self._distortion_checkbox.isChecked()
         return replace(option, include_distortion=include)
@@ -293,14 +297,23 @@ class MuonSiteSelectionDialog(QDialog):
                 item.setData(_SITE_OPTION_ROLE, option)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self._site_table.setItem(row, column, item)
-        if self._site_table.rowCount():
-            selected_row = 0
-            if self._current_site is not None:
-                for row, option in enumerate(self._site_options):
-                    if same_muon_site(option, self._current_site):
-                        selected_row = row
-                        break
-            self._site_table.selectRow(selected_row)
+        source = self._site_source()
+        has_saved_for_source = (
+            self._current_site is not None and self._current_site.source == source
+        )
+        matched_row = (
+            matching_muon_site_index(self._site_options, self._current_site)
+            if has_saved_for_source
+            else None
+        )
+        self._keeping_unmatched_current_site = has_saved_for_source and matched_row is None
+        if matched_row is not None:
+            self._site_table.selectRow(matched_row)
+        elif self._keeping_unmatched_current_site:
+            self._site_table.clearSelection()
+            self._site_table.selectionModel().clearCurrentIndex()
+        elif self._site_table.rowCount():
+            self._site_table.selectRow(0)
         self._site_table.resizeRowsToContents()
 
     def _selected_site_option(self) -> MagneticMuonSiteOption | None:
@@ -328,6 +341,8 @@ class MuonSiteSelectionDialog(QDialog):
         self._distortion_requested = bool(checked)
 
     def _on_site_selection_changed(self) -> None:
+        if self._selected_site_option() is not None:
+            self._keeping_unmatched_current_site = False
         self._sync_distortion_controls()
         self._refresh_site_status()
 
@@ -343,6 +358,18 @@ class MuonSiteSelectionDialog(QDialog):
             return
         option = self._selected_site_option()
         if option is None:
+            if self._keeping_unmatched_current_site and self._current_site is not None:
+                label = (
+                    normalize_uep_site_label(self._current_site.label)
+                    if self._current_site.source == UEP_SITE_SOURCE
+                    else self._current_site.label
+                )
+                pos = self._current_site.fractional_position
+                self._site_status.setText(
+                    f"Muon site: keeping saved {label} at ({pos[0]:.4f}, {pos[1]:.4f}, "
+                    f"{pos[2]:.4f}) (not in current list; select a row to replace it)."
+                )
+                return
             kind = "UEP" if source == UEP_SITE_SOURCE else site_source_label(source).lower()
             self._site_status.setText(f"Muon site: no {kind} sites available.")
             return

@@ -202,7 +202,7 @@ GENERATION_METHOD_LABELS: dict[str, str] = {
     "random": "Random generation",
     "near_element": "Attach muon to element",
     "manual": "Custom coordinates",
-    "uep_clusters": "UEP clusters",
+    "uep_clusters": "UEP sites",
 }
 
 

@@ -1003,9 +1003,23 @@ Compatibility ledger
        schema 8 step copies it into the search's settings under the same name.
      - Current key. Rename only with a saved-project schema version bump whose
        migration rewrites both the form state and the stored settings.
+   * - ``uep_clusters`` and ``uep_cluster`` persisted method keys
+     - ``GenerationRun.method``, ``generate_candidates`` provenance,
+       ``MuonSite.generation_method``; ``GENERATION_METHOD_LABELS``
+       (``mufinder.domain.models``), ``mufinder.services.generation_runs``,
+       ``mufinder.services.project_summary``, ``mufinder.services.uep_results``
+     - The Generation method picker, run summaries and Project Home display
+       ``UEP sites`` and new generated rows are labelled ``UEP site <n>``,
+       while persisted keys remain ``uep_clusters`` (generation method) and
+       ``uep_cluster`` / ``uep_cluster_member`` (site ``generation_method``).
+       Saved selections labelled ``UEP cluster <n>`` / ``UEP Site <n>`` with
+       ``Cluster <n>`` display normalised as ``UEP site <n>`` in Magnetic Fields
+       without rewriting stored records.
+     - Current project data, not deprecated. Keep persisted keys unchanged
+       unless a saved-project schema migration rewrites them.
    * - ``hier`` and ``kmeans`` grouping values on sites, generation runs and
        Journal records
-     - ``MuonSite.properties`` of sites made from UEP clusters;
+     - ``MuonSite.properties`` of sites made from UEP sites;
        ``GenerationRun.parameters["grouping"]``; ``uep_minima_found`` provenance.
        Read by ``mufinder.services.generation_runs``
        (``_UEP_CLUSTERING_NAMES``) and ``mufinder.services.journal``
@@ -1015,9 +1029,11 @@ Compatibility ledger
        history, so they are not regrouped. Their methods sentence and Journal entry
        still name the old method, and an old Journal record's ``includes_zpe`` is
        still read. A Magnetic Fields selection saved as ``UEP cluster <n>`` keeps
-       that text until it is chosen again, and still matches today's ``UEP site <n>``
-       (``same_muon_site``); ``site_source`` stays ``uep_clustering``. Such a site also keeps its ``UEP Cluster <n>`` label, where a
-       new one reads ``UEP Site <n>``, and the field names ``cluster_index``,
+       that text until it is chosen again, displays normalised as ``UEP site <n>``,
+       and still matches today's ``UEP site <n>`` (``same_muon_site`` and
+       ``matching_muon_site_index``); ``site_source`` stays ``uep_clustering``.
+       Such a site also keeps its ``UEP Cluster <n>`` label, where a new one
+       reads ``UEP site <n>``, and the field names ``cluster_index``,
        ``cluster_size``, ``clusters``, ``uep_cluster`` and ``uep_source_key`` stay
        as they are in new records.
      - Current project data, not deprecated. These records say how a past result
@@ -1984,7 +2000,7 @@ table still label it as a UEP site. It is left off the ``UEP sites`` source of
 ``Select muon site`` (``UEP_CLUSTER_SITE_METHODS`` in
 ``mufinder.services.magnetic_field_sites``), so no shim or schema migration is
 needed; a field calculation for that position uses a custom site, or a site
-generated again with the ``UEP clusters`` method.
+generated again with the ``UEP sites`` method.
 
 The hierarchical and k-means clustering of relaxed sites lives in
 ``mufinder.science.feature_clustering`` and keeps no import alias in

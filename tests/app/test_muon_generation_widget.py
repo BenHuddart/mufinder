@@ -1023,6 +1023,17 @@ def test_rows_outside_every_group_follow_the_groups_without_a_header(qapp) -> No
     ]
 
 
+def test_method_combo_labels_uep_method_as_uep_sites(qapp) -> None:
+    from mufinder.domain.models import GENERATION_METHOD_LABELS
+
+    assert GENERATION_METHOD_LABELS["uep_clusters"] == "UEP sites"
+    widget = MuonGenerationWidget()
+    index = widget._method_combo.findData("uep_clusters")
+    assert index >= 0
+    assert widget._method_combo.itemText(index) == "UEP sites"
+    widget.close()
+
+
 def test_saved_uep_coordinate_warning_is_visible_and_clears(qapp) -> None:
     from mufinder.services.site_generation_service import UEP_COORDINATE_WARNING
 

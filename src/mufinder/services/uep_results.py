@@ -25,6 +25,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, dataclass
 import logging
+import math
 from typing import Any
 from uuid import UUID
 
@@ -35,7 +36,7 @@ from mufinder.persistence.migrations import (
     UEP_BATCH_SEARCH_RESULT_TYPE,
 )
 from mufinder.science.site_generation import SiteGenerationError
-from mufinder.science.uep import optimization_result_from_dict
+from mufinder.science.uep import optimization_result_from_dict, triple_from_payload
 from mufinder.science.uep_clustering import (
     UEP_GROUPING_METHOD,
     group_uep_minima,
@@ -279,20 +280,32 @@ def _group_row(
     if not isinstance(result, Mapping):
         return None
     # The group reports its representative in the asymmetric unit.
-    fractional = cluster.get(
-        "representative_fractional_position", result.get("optimized_fractional_position")
+    fractional = triple_from_payload(
+        cluster.get(
+            "representative_fractional_position", result.get("optimized_fractional_position")
+        )
     )
-    cartesian = cluster.get("representative_position_ang", result.get("optimized_position_ang"))
-    if not isinstance(fractional, (list, tuple)) or len(fractional) != 3:
-        return None
-    if not isinstance(cartesian, (list, tuple)) or len(cartesian) != 3:
+    cartesian = triple_from_payload(
+        cluster.get("representative_position_ang", result.get("optimized_position_ang"))
+    )
+    if fractional is None or cartesian is None:
         return None
     classification = _classification_label(result)
-    energies = {
-        "classical_energy_ev": result.get("classical_energy_ev"),
-        "zero_point_energy_ev": result.get("zero_point_energy_ev"),
-        "total_energy_ev": result.get("total_energy_ev"),
-    }
+    energies: dict[str, float | None] = {}
+    for key in ("classical_energy_ev", "zero_point_energy_ev", "total_energy_ev"):
+        raw = result.get(key)
+        if raw is None:
+            energies[key] = None
+            continue
+        if isinstance(raw, bool):
+            return None
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(value):
+            return None
+        energies[key] = value
     properties = {
         "clustering_method": grouping.get("clustering_method"),
         "threshold_ang": grouping.get("threshold_ang"),
@@ -317,10 +330,10 @@ def _group_row(
         "selection_kind": "cluster",
         "classification": classification,
         **energies,
-        "fractional_position": [float(value) for value in fractional],
-        "cartesian_position": [float(value) for value in cartesian],
+        "fractional_position": list(fractional),
+        "cartesian_position": list(cartesian),
         "generation_method": "uep_cluster",
-        "label": f"UEP Site {cluster_index}",
+        "label": f"UEP site {cluster_index}",
         "properties": properties,
     }
 
