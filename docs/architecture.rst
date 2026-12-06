@@ -552,6 +552,19 @@ defined by two of these modules, and a pinned count may only fall.
        ``set_direction_inputs``) and the labels of atom selectors, components
        and moments (``selector_label``, ``component_q_label``,
        ``component_moment_label``).
+   * - ``mufinder.app.relaxation_analysis_widget``
+     - The Relaxation Analysis page (``RelaxationAnalysisWidget``), its job
+       picker (``RelaxationAnalysisJobDialog``) and the out-of-date grouping
+       note helper (``grouping_out_of_date_note``). The page opens its two
+       analysis dialogs from their own modules: the clustering dialog
+       (``mufinder.app.relaxation_clustering_dialog``, holding
+       ``RelaxationClusteringDialog``, the worker thread for tolerance scans,
+       connected-component graph packing and shared Wyckoff/energy table
+       formatters) and the host-ion displacement dialog
+       (``mufinder.app.displacement_analysis_dialog``, holding
+       ``DisplacementAnalysisDialog``). Neither dialog imports the page; both
+       workspace state construction and display naming live in
+       ``mufinder.services.analysis_workspaces``.
    * - ``mufinder.app.selection_snapshot``
      - Targeting for in-row controls (``SelectionSnapshotPushButton``,
        ``SelectionSnapshotToolButton``, ``resolve_target_keys``): which rows an
@@ -1214,16 +1227,19 @@ defined by two of these modules, and a pinned count may only fall.
        removes a pin (``unpin_muon_sites``).
    * - ``mufinder.services.analysis_workspaces``
      - The relaxation analysis workspaces stored in the project's ``ui_state``:
-       reading and writing the list (``analysis_workspaces``, which returns
-       shallow copies, ``set_analysis_workspaces``, ``find_analysis_workspace``),
-       adding a workspace with its Journal record
-       (``add_analysis_workspace``), deleting one with the summary pins taken
-       from it (``delete_analysis_workspace``, ``pinned_charge_states``), the
-       host it was made for (``workspace_host``), recording an applied
-       grouping as a finding (``record_grouping_applied``) and pinning a
-       workspace to the Muon Sites summary, refused with a ``PinRefusal`` when
-       it has no grouping, was made for another host or has a charge state the
-       summary has no panel for (``pin_analysis_workspace``).
+       building a schema-versioned default workspace dict
+       (``default_workspace_state``, ``WORKSPACE_SCHEMA_VERSION``) and reading
+       its display name (``workspace_name``); reading and writing the list
+       (``analysis_workspaces``, which returns shallow copies,
+       ``set_analysis_workspaces``, ``find_analysis_workspace``), adding a
+       workspace with its Journal record (``add_analysis_workspace``), deleting
+       one with the summary pins taken from it (``delete_analysis_workspace``,
+       ``pinned_charge_states``), the host it was made for
+       (``workspace_host``), recording an applied grouping as a finding
+       (``record_grouping_applied``) and pinning a workspace to the Muon Sites
+       summary, refused with a ``PinRefusal`` when it has no grouping, was made
+       for another host or has a charge state the summary has no panel for
+       (``pin_analysis_workspace``).
    * - ``mufinder.services.analysis_grouping``
      - The grouping a relaxation analysis workspace stores: the ``clustering``
        mapping ``Apply clustering`` writes, with its grouping record
@@ -1459,10 +1475,11 @@ defined by two of these modules, and a pinned count may only fall.
      - The words for a generation run: its one-line summary
        (``run_summary_line``, also the Journal's line with the seed,
        ``run_journal_line``), its methods-section sentence
-       (``run_methods_sentence``), and the grouping of generated starts by run
-       for the Generation page (``generation_run_groups``), with starts made
-       before runs were recorded grouped as "Earlier starts" from their
-       ``properties``.
+       (``run_methods_sentence``), the grouping of generated starts by run for
+       the Generation page (``generation_run_groups``), with starts made before
+       runs were recorded grouped as "Earlier starts" from their ``properties``,
+       and the Generation table's site rows built in group order
+       (``generation_site_rows``).
    * - ``mufinder.workflow.naming``
      - Job names (``job_name``), normalised CASTEP seed-label comparison
        (``normalized_seed_label``, ``labels_share_seed_name``) and the remote

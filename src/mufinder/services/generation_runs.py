@@ -20,6 +20,7 @@ from mufinder.domain.models import GenerationRun, MuonSite
 from mufinder.domain.text import natural_sort_key, plural, space_group_text
 from mufinder.persistence import project_codec
 from mufinder.services.project_document import ProjectDocument
+from mufinder.services.site_generation_service import uep_site_coordinate_warning
 
 #: Name of each generation method as the summary line starts it.
 _METHOD_TITLES = {
@@ -406,11 +407,37 @@ def generation_run_groups(
     return groups
 
 
+def generation_site_rows(
+    groups: Sequence[GenerationRunGroup],
+    sites: Iterable[MuonSite],
+) -> list[dict[str, object]]:
+    """Return the Generation page's table rows for ``groups``, in group and label order."""
+
+    by_id = {site.id: site for site in sites}
+    return [
+        {
+            "id": str(site.id),
+            "label": site.label,
+            "method": site.generation_method or "",
+            "coordinate_warning": uep_site_coordinate_warning(site),
+            "status": site.status,
+            "fractional": site.initial_fractional_position,
+            "cartesian": site.initial_cartesian_position,
+            "source_structure_id": (
+                str(site.source_structure_id) if site.source_structure_id else ""
+            ),
+        }
+        for group in groups
+        for site in (by_id[site_id] for site_id in group.site_ids)
+    ]
+
+
 __all__ = [
     "EARLIER_STARTS_TITLE",
     "GenerationRunGroup",
     "generation_run_from_provenance",
     "generation_run_groups",
+    "generation_site_rows",
     "run_journal_line",
     "run_methods_sentence",
     "run_summary_line",

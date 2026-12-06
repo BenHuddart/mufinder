@@ -858,8 +858,8 @@ def _show_page(window, case: str) -> QWidget:
     ``WITH_AN_ANALYSIS`` is Muon Site Analysis given an analysis, which it shows as a tab.
     """
 
-    from mufinder.app.relaxation_analysis_widget import default_workspace_state
     from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.analysis_workspaces import default_workspace_state
     from tests.app.test_accessible_names import _SHOW_ROWS
 
     route = case.split(" (")[0]

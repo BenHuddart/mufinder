@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
 from mufinder.app.magnetic_structure_builder import MagneticStructureBuilderDialog
 from mufinder.app.quantum_analysis_dialog import QuantumPhononAnalysisDialog
-from mufinder.app.relaxation_analysis_widget import (
-    DisplacementAnalysisDialog,
-    RelaxationClusteringDialog,
-)
+from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
 from mufinder.app.supercell_dialog import SupercellEditorDialog
 from mufinder.app.viewer_dialog import StructureViewerDialog
 

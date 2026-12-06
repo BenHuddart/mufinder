@@ -474,7 +474,7 @@ class TestCoordinateFrames:
     """A row and a site both record host-frame coordinates, like native ones.
 
     An input cell states the muon position in the *supercell* frame. Every other
-    relaxation row takes this field from ``MuonSite.fractional_position`` in host
+    relaxation row takes this field from ``MuonSite.initial_fractional_position`` in host
     coordinates, and job expansion converts host to supercell on the way out, so
     storing supercell coordinates would both display wrong numbers and, if the
     row were ever re-expanded, transform them a second time.

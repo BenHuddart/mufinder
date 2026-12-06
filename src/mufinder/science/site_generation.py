@@ -241,9 +241,8 @@ def estimate_free_volume(
 ) -> float:
     """Estimate cell volume outside host-atom exclusion spheres.
 
-    This deterministic grid estimate is intentionally conservative and cheap
-    enough for UI use.  It replaces the old GUI-side ray-tracing estimate while
-    preserving the same volume model used to infer random-site spacings.
+    This deterministic grid estimate is conservative and cheap enough for UI
+    use while inferring random-site spacings.
     """
 
     lattice = _validate_lattice(lattice_vectors) if lattice_vectors else _identity_lattice()

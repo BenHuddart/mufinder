@@ -224,7 +224,7 @@ from mufinder.services.magnetic_field_results import (
     remove_magnetic_field_results,
     store_magnetic_field_results,
 )
-from mufinder.services.generation_runs import generation_run_groups
+from mufinder.services.generation_runs import generation_run_groups, generation_site_rows
 from mufinder.domain.routes import (
     magnetic_field_workspace_id_from_route,
     magnetic_field_workspace_route,
@@ -240,9 +240,6 @@ from mufinder.services.muon_sites_summary import (
     validated_muon_sites_summary_snapshot,
 )
 from mufinder.services.perf_trace import PerfTrace, StageTiming
-from mufinder.services.site_generation_service import (
-    uep_site_coordinate_warning,
-)
 from mufinder.services.project_service import (
     ProjectDocument,
     ProjectService,
@@ -2172,9 +2169,8 @@ class MainWindow(QMainWindow):
     def _build_convergence_cutoff_deps(self) -> ConvergenceCutoffDeps:
         """Build the cutoff controller's deps: shared convergence helpers.
 
-        These helpers stay on ``MainWindow`` because non-migrating convergence
-        code still calls them; the controller reaches them only through these
-        late-bound wrappers.
+        The cutoff controller reaches these window-owned convergence helpers
+        only through late-bound wrappers.
         """
 
         return ConvergenceCutoffDeps(
@@ -2225,13 +2221,12 @@ class MainWindow(QMainWindow):
     def _build_convergence_kpoint_deps(self) -> ConvergenceKpointDeps:
         """Build the k-point controller's deps: shared convergence helpers.
 
-        These helpers stay on ``MainWindow`` because non-migrating convergence
-        code still calls them; the controller reaches them only through these
-        late-bound wrappers. ``deserialize_convergence_config`` overlaps
-        ``ConvergenceCutoffDeps`` but the two sweeps deliberately keep separate
-        deps types. Cross-workflow job/definition readers live on the shared
-        context, not here; ``max_stress_for_job`` stays because only the two
-        convergence sweeps use it.
+        The k-point controller reaches these window-owned convergence helpers
+        only through late-bound wrappers. ``deserialize_convergence_config``
+        overlaps ``ConvergenceCutoffDeps`` but the two sweeps deliberately keep
+        separate deps types. Cross-workflow job/definition readers live on the
+        shared context, not here; ``max_stress_for_job`` stays because only the
+        two convergence sweeps use it.
         """
 
         return ConvergenceKpointDeps(
@@ -3118,23 +3113,7 @@ class MainWindow(QMainWindow):
             if site.status in {"generated", "candidate", "staged"}
         ]
         groups = generation_run_groups(self._document, candidates)
-        by_id = {site.id: site for site in candidates}
-        rows = [
-            {
-                "id": str(site.id),
-                "label": site.label,
-                "method": site.generation_method or "",
-                "coordinate_warning": uep_site_coordinate_warning(site),
-                "status": site.status,
-                "fractional": site.initial_fractional_position,
-                "cartesian": site.initial_cartesian_position,
-                "source_structure_id": (
-                    str(site.source_structure_id) if site.source_structure_id else ""
-                ),
-            }
-            for group in groups
-            for site in (by_id[site_id] for site_id in group.site_ids)
-        ]
+        rows = generation_site_rows(groups, candidates)
         self._muon_generation_view.set_sites(
             rows,
             groups=[

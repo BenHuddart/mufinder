@@ -24,25 +24,27 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app import relaxation_analysis_widget as relaxation_analysis_widget_module
+from mufinder.app import relaxation_clustering_dialog as relaxation_clustering_dialog_module
 from mufinder.app import theme as theme_module
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
+from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
 from mufinder.app.export_dialogs import CASTEP_CELL_FORMAT, CIF_FORMAT
-
 from mufinder.app.relaxation_analysis_widget import (
+    RelaxationAnalysisJobDialog,
+    RelaxationAnalysisWidget,
+)
+from mufinder.app.relaxation_clustering_dialog import (
     GRAPH_NODE_GID,
     _GRAPH_COMPONENT_GAP,
+    RelaxationClusteringDialog,
     _graph_component_layout,
     _graph_edge_strip,
     pack_graph_components,
-    CompletedRelaxationAnalysisSource,
-    DisplacementAnalysisDialog,
-    RelaxationAnalysisJobDialog,
-    RelaxationAnalysisWidget,
-    RelaxationClusteringDialog,
-    default_workspace_state,
 )
-from mufinder.science.relaxation_analysis import RelaxedMuonSite
 from mufinder.domain.models import Structure
+from mufinder.science.relaxation_analysis import RelaxedMuonSite
+from mufinder.services.analysis_workspaces import default_workspace_state
+from mufinder.services.source_candidates import CompletedRelaxationAnalysisSource
 from mufinder.services.structure_export import RelaxedStructureExport
 from tests.support.qt import assert_tab_leaves_table
 from tests.support.structures import host_structure
@@ -1651,10 +1653,10 @@ def test_a_failed_tolerance_scan_is_reported_and_the_button_works_again(qapp, mo
         raise ArithmeticError("singular cell")
 
     monkeypatch.setattr(
-        relaxation_analysis_widget_module, "scan_connected_component_tolerances", broken
+        relaxation_clustering_dialog_module, "scan_connected_component_tolerances", broken
     )
     monkeypatch.setattr(
-        relaxation_analysis_widget_module.QMessageBox,
+        relaxation_clustering_dialog_module.QMessageBox,
         "warning",
         lambda _parent, _title, text: warnings_shown.append(text),
     )

@@ -16,12 +16,10 @@ import pytest
 from PySide6.QtWidgets import QDialog, QLabel, QPushButton
 
 from mufinder.app import workflow_table_utils
+from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
 from mufinder.app.main_window import MainWindow
+from mufinder.app.relaxation_analysis_widget import grouping_out_of_date_note
 from mufinder.app.workflow_controllers import analysis_workspaces as controller_module
-from mufinder.app.relaxation_analysis_widget import (
-    DisplacementAnalysisDialog,
-    grouping_out_of_date_note,
-)
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job, Structure

@@ -10,13 +10,14 @@ from PySide6.QtWidgets import QPushButton
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.main_window import MainWindow
-from mufinder.app.relaxation_analysis_widget import (
-    RelaxationAnalysisWidget,
-    default_workspace_state,
-)
+from mufinder.app.relaxation_analysis_widget import RelaxationAnalysisWidget
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.models import Structure
-from mufinder.services.analysis_workspaces import analysis_workspaces, set_analysis_workspaces
+from mufinder.services.analysis_workspaces import (
+    analysis_workspaces,
+    default_workspace_state,
+    set_analysis_workspaces,
+)
 from mufinder.services.muon_sites_summary import (
     MUON_SITES_SUMMARY_SNAPSHOTS_KEY,
     store_muon_sites_summary_snapshot,
