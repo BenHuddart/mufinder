@@ -155,7 +155,21 @@ def test_materialize_writes_one_spin_polarised_magres_job_per_row(tmp_path: Path
     assert controller.materialize([key]) == [job]
 
 
-def test_configure_request_hides_workflow_controlled_parameters(tmp_path: Path) -> None:
+def test_configure_request_hides_workflow_controlled_parameters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.castep_io.schema as schema_module
+    from mufinder.castep_io.schema import CatalogSourceInfo, refresh_keyword_catalog
+    from tests.support.keyword_catalogs import write_complete_catalog
+
+    catalog = write_complete_catalog(tmp_path / "castep_keywords.json")
+    monkeypatch.setattr(
+        schema_module,
+        "_candidate_catalog_sources",
+        lambda: (CatalogSourceInfo(path=catalog, origin="setup"),),
+    )
+    refresh_keyword_catalog(allow_fallback=True)
+
     _document, controller, _view, key, _output_root = _setup(tmp_path)
 
     request = controller.configure_request([key])
@@ -168,6 +182,7 @@ def test_configure_request_hides_workflow_controlled_parameters(tmp_path: Path) 
         "task",
         "magres_task",
         "spin_polarized",
+        "write_formatted_density",
         "charge",
     }.isdisjoint(names)
 

@@ -18,8 +18,8 @@ Owns the hyperfine workflow: each relaxed muon source runs as one CASTEP
   the contact-shell inputs Magnetic Fields needs, from the source relaxation's
   Mulliken spins.
 - **Configure.** The Configure dialog edits the row's electronic settings; the
-  workflow-controlled parameters (task, magres task, spin polarisation, charge)
-  are not offered. It is editable unless a selected row's job is
+  workflow-controlled parameters (task, magres task, spin polarisation,
+  formatted density output, charge) are not offered. It is editable unless a selected row's job is
   active, or is a completed job whose inputs are missing.
 - **Changing a completed row.** A completed row runs again with other
   parameters through the shared route of

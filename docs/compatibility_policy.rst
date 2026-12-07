@@ -1428,11 +1428,12 @@ Compatibility ledger
        ``castep_hyperfine`` result's ``data``
      - Saved ``Result`` payloads; ``mufinder.services.hyperfine_results``,
        ``mufinder.app.workflow_controllers.hyperfine_coupling``
-     - New ``castep_hyperfine`` results store only CASTEP's PAW-reconstructed
-       ``magres`` coupling and contact-shell inputs. Older saved results that
-       also carry ``pseudo_spin_density_bohr3`` and ``pseudo_contact_field_T``
-       load cleanly and those two keys are ignored. No migration is required.
-     - Ignored legacy result keys. No migration needed.
+     - ``castep_hyperfine`` results store CASTEP's PAW-reconstructed ``magres``
+       coupling and contact-shell inputs without pseudo spin density fields.
+       Saved results carrying ``pseudo_spin_density_bohr3`` or
+       ``pseudo_contact_field_T`` load cleanly and both keys are ignored by the
+       view and the Magnetic Fields hand-off.
+     - Ignored data; no schema migration is required.
 
 Saved-project schema migrations
 -------------------------------
@@ -2325,12 +2326,11 @@ own code and tests called them.
 - ``rename_source``: rename the site in the Site catalogue
   (``mufinder.services.stopping_sites.rename_stopping_site``).
 
-The hyperfine pseudo-density fields and parameter below were removed without a
-deprecation period or a shim when Hyperfine Coupling switched to reading
-CASTEP's PAW-reconstructed ``.magres`` output exclusively (no longer writing or
-retrieving ``.den_fmt``). No project data depends on them, and
-``mufinder.science.hyperfine.spin_density_at`` remains intact as a pure science
-helper:
+Hyperfine Coupling reads CASTEP's PAW-reconstructed ``.magres`` output
+exclusively and does not write or retrieve ``.den_fmt``; the following
+pseudo-density fields and parameter are absent (no shim, and no persisted data
+depends on them), while ``mufinder.science.hyperfine.spin_density_at`` remains
+available as a pure science helper:
 
 - ``ParsedJobArtifacts.pseudo_spin_density_angstrom3`` and
   ``ParsedJobArtifacts.spin_density_error``

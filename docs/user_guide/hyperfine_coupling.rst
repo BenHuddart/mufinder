@@ -200,10 +200,11 @@ densities and needs a well-converged ground state. The dialog is titled
 parameters`` for a queued or running row, or a completed row whose input files
 are missing).
 
-The workflow sets ``TASK``, ``MAGRES_TASK``, ``SPIN_POLARIZED`` (in either
-spelling) and ``CHARGE`` (from the source's charge state) itself: the dialog
-does not offer them, and the source relaxation's values for them are not
-carried over. The k-point mesh matters
+The workflow controls ``TASK``, ``MAGRES_TASK``, ``SPIN_POLARIZED`` (in either
+spelling), ``WRITE_FORMATTED_DENSITY`` (kept off so no ``.den_fmt`` is written)
+and ``CHARGE`` (from the source's charge state) itself: the dialog does not
+offer them, and the source relaxation's values for them are not carried over.
+The k-point mesh matters
 more here than for a relaxation, especially in metals: Onuorah *et al.* found
 the contact field converged only with meshes equivalent to 16 × 16 × 16 for
 the bcc Fe unit cell.

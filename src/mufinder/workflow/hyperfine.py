@@ -30,13 +30,17 @@ from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate
 #: The muon's species label in every hyperfine job; its outputs are read by it.
 HYPERFINE_MUON_SPECIES = "H:mu"
 
-#: Parameters the workflow sets on every job; a row's settings may not override them.
+#: Parameters the workflow controls on every job; a row's settings may not override them.
 #: ``CHARGE`` follows the source relaxation's charge state, which the result records.
+#: ``write_formatted_density`` stays workflow-controlled and is explicitly cleared rather
+#: than emitted so hyperfine jobs rely exclusively on CASTEP's PAW-reconstructed ``.magres``
+#: output without generating a large ``.den_fmt`` that cluster retrieval skips.
 HYPERFINE_CONTROLLED_PARAM_KEYWORDS = (
     "task",
     "magres_task",
     "spin_polarized",
     "spin_polarised",
+    "write_formatted_density",
     "charge",
 )
 
@@ -92,7 +96,10 @@ def expand_hyperfine_jobs(
             keywords.append(KeywordAssignment("charge", 0 if muonium else 1))
         base = InputTemplate(
             cell=CellTemplate(extra_blocks=muon_species_blocks(config.muon_species)),
-            param=ParamTemplate(keywords=tuple(keywords)),
+            param=ParamTemplate(
+                keywords=tuple(keywords),
+                cleared_keywords=("write_formatted_density",),
+            ),
         )
         patch_template = compose_patch(base, overrides)
         patch = JobPatch(

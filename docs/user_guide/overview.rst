@@ -334,10 +334,9 @@ Hyperfine Coupling
 ~~~~~~~~~~~~~~~~~~
 
 ``Hyperfine Coupling`` runs one spin-polarised CASTEP ``MAGRES`` hyperfine job
-for each relaxed muon site and reports the muon's isotropic and dipolar
-hyperfine couplings and its contact field, with the contact field from the
-pseudo spin density alongside as a cross-check. A result's coupling can be
-handed to the Magnetic Fields forms that show its site. See
+for each relaxed muon site and reports the muon's PAW-reconstructed isotropic
+and dipolar hyperfine couplings and its contact field. A result's coupling can
+be handed to the Magnetic Fields forms that show its site. See
 :doc:`/user_guide/hyperfine_coupling` and
 :doc:`/user_guide/hyperfine_coupling_theory`.
 
