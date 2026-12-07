@@ -849,7 +849,9 @@ defined by two of these modules, and a pinned count may only fall.
        storing method); naming a row's site by its stopping-site record
        (``site_title``, ``site_names``); the row states, the jobs of a set of
        rows, what a row would write and the active-host check of the sites a
-       submission runs (``pre_submit_check``). Quantum Corrections and Hyperfine Coupling use it; a
+       submission runs (``pre_submit_check``: sites on more than one host,
+       found by ``ProjectService.hosts_of_relaxed_sites``, are refused with
+       one notice and no host switch). Quantum Corrections and Hyperfine Coupling use it; a
        workflow names its page title, the prompt it chooses sites with, its
        row's job, how a row's job config is built and expanded, and how its
        definition is registered and which stored sources it reads back
@@ -2768,8 +2770,9 @@ Controller summary
        row state is the shared projection of that job. ``materialize`` gives a
        new job whose seed directory already exists a fresh seed and records
        the legacy singlepoint's seed in ``singlepoint_seed_names_by_label``;
-       ``pre_submit_check`` checks the active definition against the active
-       host (``confirm_active_host``), refuses a row whose legacy singlepoint
+       ``pre_submit_check`` refuses a Run over sites on more than one host,
+       checks the sites a Run includes against the active host
+       (``confirm_active_host``), refuses a row whose legacy singlepoint
        is still active, and shows a one-line notice for a row an older
        version configured for DFPT or linear response, which runs as finite
        displacement like every row; ``build_result`` derives the muon ZPE,

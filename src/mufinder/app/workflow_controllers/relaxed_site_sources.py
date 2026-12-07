@@ -104,6 +104,21 @@ class RelaxedSiteSourceView(Protocol):
     def window(self) -> object: ...
 
 
+#: The title of the notice that refuses a Run over sites on more than one host.
+MIXED_HOSTS_TITLE = "Sites on more than one host"
+
+
+def mixed_hosts_message(host_labels: Sequence[str]) -> str:
+    """Say that the sites of a Run belong to the hosts ``host_labels`` and must run apart."""
+
+    quoted = [f"'{label}'" for label in host_labels]
+    names = quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} and {quoted[-1]}"
+    return (
+        f"These sites belong to {plural(len(host_labels), 'host structure')}, {names}, so "
+        "they cannot run together. Run each host's sites separately."
+    )
+
+
 class RelaxedSiteSourceController(CompletedRowEditsController):
     """A workflow with one row, and one job, per eligible relaxed muon site."""
 
@@ -491,11 +506,16 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
 
         A selection of only ``completed`` rows has nothing to run, and one
         notice says how to run such a row again (:meth:`nothing_to_run`).
-        Otherwise the sites of the rows going ahead, and their relaxed
-        structures, must belong to the active host; a mismatch the user does
-        not resolve refuses silently. Sites chosen for the page but not in
-        this Run are not checked: a page may list sites from more than one
-        host.
+        Otherwise the sites of the rows in this Run, and their relaxed
+        structures, must belong to one host
+        (:meth:`~mufinder.services.project_service.ProjectService.hosts_of_relaxed_sites`):
+        sites on more than one host are refused with one notice that names
+        the hosts (:func:`mixed_hosts_message`), and no host switch is
+        offered. Sites on one host other than the active one ask to switch
+        (``confirm_active_host``), and after a switch the Run is checked again
+        against the active host; a mismatch the user does not resolve refuses
+        silently. Sites chosen for the page but not in this Run are not
+        checked: a page may list sites from more than one host.
         """
 
         if self.nothing_to_run(keys):
@@ -510,13 +530,30 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         ]
         if not candidates:
             return True
-        return confirm_active_host(
-            self._context.project_service,
+        service = self._context.project_service
+        hosts = service.hosts_of_relaxed_sites(
+            document, [(candidate.structure.id, candidate.site.id) for candidate in candidates]
+        )
+        if len(hosts) > 1:
+            self._context.show_info(
+                MIXED_HOSTS_TITLE, mixed_hosts_message([host.label for host in hosts])
+            )
+            return False
+        structure_ids = list(dict.fromkeys(candidate.structure.id for candidate in candidates))
+        site_ids = list(dict.fromkeys(candidate.site.id for candidate in candidates))
+        if not confirm_active_host(
+            service,
             document,
-            structure_ids=list(dict.fromkeys(candidate.structure.id for candidate in candidates)),
-            site_ids=list(dict.fromkeys(candidate.site.id for candidate in candidates)),
+            structure_ids=structure_ids,
+            site_ids=site_ids,
             handle_structure_mismatch=self._deps.handle_structure_host_mismatch,
             handle_site_mismatch=self._deps.handle_site_host_mismatch,
+        ):
+            return False
+        # A switch answers the first mismatch only: the whole Run must now match.
+        return (
+            service.validate_structures_match_active_host(document, structure_ids) is None
+            and service.validate_sites_match_active_host(document, site_ids) is None
         )
 
     def build_states(self) -> dict[str, RelaxationRunState]:

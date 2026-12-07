@@ -16,7 +16,7 @@ import pytest
 
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationRun, Result
+from mufinder.domain.models import CalculationRun, Result, Structure
 from mufinder.services.hyperfine_results import NO_MULLIKEN_SPINS_WARNING
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.project_service import ProjectService
@@ -704,6 +704,100 @@ def test_an_edited_row_survives_a_save_and_reopen(
 
     assert reopened.build_states()[key].status == "edited"
     assert result.id in loaded.results
+
+
+def _host(label: str) -> Structure:
+    return Structure(
+        label=label,
+        origin="imported",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+
+
+def _two_host_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A Hyperfine Coupling page with siteA on 'Host A' (active) and siteB on 'Host B'."""
+
+    from mufinder.app.muon_sites_dialog import SiteChoice
+
+    infos: list[tuple[str, str]] = []
+    local = RecordingBackend()
+    document, controller, _view, key_a, _output_root = _setup(
+        tmp_path, infos=infos, local_backend=local
+    )
+    host_a, host_b = _host("Host A"), _host("Host B")
+    document.structures[host_a.id] = host_a
+    document.structures[host_b.id] = host_b
+    document.project.host_structure_id = host_a.id
+    site_b = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
+    key_b = str(site_b.id)
+    for key, host in ((key_a, host_a), (key_b, host_b)):
+        controller.candidate_by_key(key).structure.parent_structure_id = host.id
+        document.sites[UUID(key)].source_structure_id = host.id
+    switches: list[object] = []
+    controller._deps = HyperfineCouplingDeps(
+        handle_structure_host_mismatch=lambda mismatch: switches.append(mismatch) or False,
+        handle_site_host_mismatch=lambda mismatch: switches.append(mismatch) or False,
+        show_page=lambda _route: None,
+    )
+    _answer_catalogue(monkeypatch, SiteChoice((key_a, key_b)))
+    controller.add_sites()
+    return document, controller, key_a, key_b, infos, local, switches
+
+
+def test_a_run_over_sites_on_two_hosts_is_refused_with_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.workflow_controllers.relaxed_site_sources import MIXED_HOSTS_TITLE
+
+    document, controller, key_a, key_b, infos, local, switches = _two_host_page(
+        tmp_path, monkeypatch
+    )
+    jobs_before = set(document.jobs)
+
+    controller.submit([key_a, key_b], target="local")
+
+    assert infos == [
+        (
+            MIXED_HOSTS_TITLE,
+            "These sites belong to 2 host structures, 'Host A' and 'Host B', so they "
+            "cannot run together. Run each host's sites separately.",
+        )
+    ]
+    assert switches == []  # no host switch is offered
+    assert local.calls == []
+    assert controller.planned_jobs() == ()
+    assert set(document.jobs) == jobs_before
+    assert document.project.host_structure_id != UUID(key_b)
+
+
+def test_a_run_over_another_hosts_sites_offers_the_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _document, controller, _key_a, key_b, infos, local, switches = _two_host_page(
+        tmp_path, monkeypatch
+    )
+
+    controller.submit([key_b], target="local")
+
+    assert len(switches) == 1  # the switch prompt, declined here
+    assert infos == []
+    assert local.calls == []
+
+
+def test_a_run_over_the_active_hosts_sites_asks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _document, controller, key_a, _key_b, infos, local, switches = _two_host_page(
+        tmp_path, monkeypatch
+    )
+
+    controller.submit([key_a], target="local")
+
+    assert switches == []
+    assert infos == []
+    assert len(local.calls) == 1
 
 
 def test_running_only_an_unchanged_completed_row_says_how_to_run_it_again(

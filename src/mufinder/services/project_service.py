@@ -2689,6 +2689,29 @@ class ProjectService:
         )
         return structure
 
+    def hosts_of_relaxed_sites(
+        self, document: ProjectDocument, sources: Sequence[tuple[UUID, UUID]]
+    ) -> list[Structure]:
+        """Return the host structures ``sources`` belong to, each once, in order.
+
+        Each source is a relaxed structure and its site, as a Hyperfine
+        Coupling or Quantum Corrections row runs from: its host is where the
+        structure's ``parent_structure_id`` chain leads
+        (:meth:`resolve_underlying_host`), else the site's
+        ``source_structure_id``. A source whose host cannot be found adds none.
+        """
+
+        hosts: dict[UUID, Structure] = {}
+        for structure_id, site_id in sources:
+            host_id = self.resolve_underlying_host(document, structure_id)
+            if host_id is None:
+                site = document.sites.get(site_id)
+                host_id = site.source_structure_id if site is not None else None
+            host = document.structures.get(host_id) if host_id is not None else None
+            if host is not None:
+                hosts.setdefault(host.id, host)
+        return list(hosts.values())
+
     def resolve_underlying_host(self, document: ProjectDocument, structure_id: UUID) -> UUID | None:
         """Walk the parent_structure_id chain to find the host root.
 

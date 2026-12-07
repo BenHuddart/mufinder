@@ -178,7 +178,11 @@ analysis regrouped, stays greyed with the reason as its status and tooltip: it
 cannot run or be configured, and it can be removed.
 
 A Run checks that the sites it runs belong to the project's active host; sites
-on the page that the Run leaves out are not checked.
+on the page that the Run leaves out are not checked. Sites on one other host
+ask to switch the active host to it. A Run over sites on more than one host
+starts nothing: a message names the hosts and asks you to run each host's
+sites separately. Select one host's rows and choose ``Run selected locally``
+or ``Run selected on cluster``.
 
 Every site has one row. A site without a result shows ``–`` in the result columns.
 A completed result with no eligible site, for example because the relaxation was
