@@ -739,6 +739,7 @@ def _draw_split_bond_cylinder(
 _SPIN_ARROW_RESOLUTION = 18
 _SPIN_SHAFT_OPACITY = 0.88
 _SPIN_HEAD_OPACITY = 0.9
+_LINE_OVERLAY_ARROW_RESOLUTION = 20
 
 
 def _draw_spin_arrows(
@@ -1391,6 +1392,61 @@ def _build_pyvista_spin_arrow_mesh(pv, layout: _SpinArrowLayout):
     mesh = pv.PolyData(points, faces=cells.reshape(-1))
     mesh.point_data["spin_rgba"] = rgba.reshape(-1, 4)
     return mesh
+
+
+@cache
+def _line_overlay_cone_template(pv) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One unit cone along ``+x`` for line-overlay arrowheads: points, padded faces, index mask."""
+
+    head = pv.Cone(
+        radius=1.0,
+        height=1.0,
+        resolution=_LINE_OVERLAY_ARROW_RESOLUTION,
+        capping=True,
+    )
+    points = np.asarray(head.points, dtype=float)
+    faces = np.asarray(head.faces, dtype=np.int64)
+    return points, faces, _padded_cells_index_mask(faces)
+
+
+def _build_pyvista_line_segments_mesh(pv, starts: np.ndarray, ends: np.ndarray):
+    """One polyline mesh holding every ``(start, end)`` line segment."""
+
+    count = len(starts)
+    if count == 0:
+        return None
+    points = np.empty((2 * count, 3), dtype=float)
+    points[0::2] = starts
+    points[1::2] = ends
+    lines = np.empty((count, 3), dtype=np.int64)
+    lines[:, 0] = 2
+    lines[:, 1] = np.arange(0, 2 * count, 2, dtype=np.int64)
+    lines[:, 2] = np.arange(1, 2 * count, 2, dtype=np.int64)
+    return pv.PolyData(points, lines=lines.reshape(-1))
+
+
+def _build_pyvista_arrow_cones_mesh(
+    pv,
+    *,
+    centers: np.ndarray,
+    directions: np.ndarray,
+    heights: np.ndarray,
+    radius: float,
+):
+    """One surface mesh holding every cone arrowhead in a line-overlay style group."""
+
+    count = len(centers)
+    if count == 0:
+        return None
+    cone_points, cone_faces, index_mask = _line_overlay_cone_template(pv)
+    frames = _vtk_cone_frames(directions)
+    radii = np.full(count, float(radius), dtype=float)
+    scaled = cone_points[None, :, :] * np.stack([heights, radii, radii], axis=1)[:, None, :]
+    placed = np.einsum("nij,npj->npi", frames, scaled) + centers[:, None, :]
+    block_size = len(cone_points)
+    offsets = np.arange(count, dtype=np.int64)[:, None] * block_size
+    faces = cone_faces[None, :] + offsets * index_mask[None, :]
+    return pv.PolyData(placed.reshape(-1, 3), faces=faces.reshape(-1))
 
 
 def _pyvista_actor_dataset(actor: object | None):
@@ -2974,6 +3030,14 @@ class AtomicStructureViewer(QWidget):
             if self._selected_index is not None:
                 self.atom_selected.emit(self._selected_index)
 
+    def _species_label_for_atom(self, atom_index: int) -> str:
+        if self._structure is not None and 0 <= atom_index < len(self._structure.species):
+            label = str(self._structure.species[atom_index]).strip()
+            if label:
+                return label
+        assert self._atoms is not None
+        return str(self._atoms[atom_index].symbol)
+
     def _update_selection_label(self) -> None:
         if self._atoms is None or not self._selected_indexes:
             self._selection_label.setText("Selected atom: -")
@@ -2985,7 +3049,8 @@ class AtomicStructureViewer(QWidget):
             self._selection_label.setToolTip(selection_text)
             return
         entries = [
-            f"#{index + 1} {self._atoms[index].symbol}" for index in self._selected_indexes[:4]
+            f"#{index + 1} {self._species_label_for_atom(index)}"
+            for index in self._selected_indexes[:4]
         ]
         suffix = (
             "" if len(self._selected_indexes) <= 4 else f" +{len(self._selected_indexes) - 4} more"
@@ -2998,11 +3063,11 @@ class AtomicStructureViewer(QWidget):
         assert self._atoms is not None
         frac = self._atoms.get_scaled_positions(wrap=True)[atom_index]
         cart = self._atoms.get_positions()[atom_index]
-        symbol = self._atoms[atom_index].symbol
+        symbol = self._species_label_for_atom(atom_index)
         return (
             f"Selected atom: #{atom_index + 1} {symbol} | "
             f"f=({frac[0]:.4f}, {frac[1]:.4f}, {frac[2]:.4f}) | "
-            f"r=({cart[0]:.3f}, {cart[1]:.3f}, {cart[2]:.3f}) A"
+            f"r=({cart[0]:.3f}, {cart[1]:.3f}, {cart[2]:.3f}) Å"
         )
 
     def _to_atoms(self, structure: Structure) -> Atoms:
@@ -3917,54 +3982,78 @@ class AtomicStructureViewer(QWidget):
 
     def _draw_pyvista_line_overlays(self, plotter, pv) -> None:
         self._pyvista_line_overlay_actors = []
-        for index, spec in enumerate(self._line_overlay_specs):
-            direction = np.asarray(spec.end - spec.start, dtype=float)
+        grouped: dict[
+            tuple[tuple[float, float, float], float, float, bool],
+            list[tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]],
+        ] = {}
+        for spec in self._line_overlay_specs:
+            start = np.asarray(spec.start, dtype=float)
+            end = np.asarray(spec.end, dtype=float)
+            direction = end - start
             length = float(np.linalg.norm(direction))
             if length <= 1e-10:
                 continue
             unit = direction / length
             color = tuple(float(value) for value in spec.color)
+            width = float(spec.width)
+            alpha = float(spec.alpha)
+            arrow = bool(spec.arrow)
 
-            if spec.arrow:
+            if arrow:
                 head_length = min(max(length * 0.18, 0.18), length * 0.45)
-                shaft_end = np.asarray(spec.end, dtype=float) - unit * (0.68 * head_length)
+                shaft_end = end - unit * (0.68 * head_length)
+                cone_center = end - unit * (0.5 * head_length)
             else:
                 head_length = 0.0
-                shaft_end = np.asarray(spec.end, dtype=float)
+                shaft_end = end
+                cone_center = end
 
-            line = pv.Line(np.asarray(spec.start, dtype=float), shaft_end)
+            grouped.setdefault((color, width, alpha, arrow), []).append(
+                (start, shaft_end, cone_center, float(head_length), unit)
+            )
+
+        for group_index, ((color, width, alpha, arrow), segments) in enumerate(grouped.items()):
+            starts = np.asarray([segment[0] for segment in segments], dtype=float)
+            shaft_ends = np.asarray([segment[1] for segment in segments], dtype=float)
+            line_mesh = _build_pyvista_line_segments_mesh(pv, starts, shaft_ends)
+            if line_mesh is None:
+                continue
             line_actor = plotter.add_mesh(
-                line,
+                line_mesh,
                 color=color,
-                opacity=float(spec.alpha),
-                line_width=float(spec.width),
+                opacity=alpha,
+                line_width=width,
                 render_lines_as_tubes=True,
                 smooth_shading=True,
-                name=f"line-overlay-{index}",
+                name=f"line-overlay-{group_index}",
                 render=False,
             )
             self._pyvista_line_overlay_actors.append(line_actor)
 
-            if not spec.arrow:
+            if not arrow:
                 continue
 
-            cone = pv.Cone(
-                center=np.asarray(spec.end, dtype=float) - unit * (0.5 * head_length),
-                direction=unit,
-                height=float(head_length),
-                radius=max(0.06, 0.02 * float(spec.width)),
-                resolution=20,
-                capping=True,
+            cone_centers = np.asarray([segment[2] for segment in segments], dtype=float)
+            cone_heights = np.asarray([segment[3] for segment in segments], dtype=float)
+            cone_directions = np.asarray([segment[4] for segment in segments], dtype=float)
+            cone_mesh = _build_pyvista_arrow_cones_mesh(
+                pv,
+                centers=cone_centers,
+                directions=cone_directions,
+                heights=cone_heights,
+                radius=max(0.06, 0.02 * width),
             )
+            if cone_mesh is None:
+                continue
             cone_actor = plotter.add_mesh(
-                cone,
+                cone_mesh,
                 color=color,
-                opacity=float(spec.alpha),
+                opacity=alpha,
                 smooth_shading=True,
                 ambient=0.6,
                 diffuse=0.28,
                 specular=0.0,
-                name=f"line-overlay-arrow-{index}",
+                name=f"line-overlay-arrow-{group_index}",
                 render=False,
             )
             self._pyvista_line_overlay_actors.append(cone_actor)

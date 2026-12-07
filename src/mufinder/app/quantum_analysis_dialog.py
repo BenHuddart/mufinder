@@ -178,7 +178,7 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         self._zpe_note = zpe_note
         self._current_phonon_mode_row: int | None = None
         self._phonon_view_initialized = False
-        self._phonon_vectors_shown = False
+        self._drawn_phonon_vector_state: tuple[int, float, str, str] | None = None
         self._phonon_phase_radians = 0.0
         self._phonon_last_tick_seconds: float | None = None
         self._phonon_animation_timer = QTimer(self)
@@ -245,6 +245,17 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
                             item.setForeground(success_color)
         if hasattr(self, "_phonon_play_button") and hasattr(self, "_phonon_animation_status_label"):
             self._update_phonon_animation_controls(self._phonon_play_button.isChecked())
+        if (
+            getattr(self, "_phonon_show_vectors_checkbox", None) is not None
+            and self._phonon_show_vectors_checkbox.isChecked()
+            and self._drawn_phonon_vector_state is not None
+        ):
+            mode = self._selected_phonon_mode()
+            amplitude = float(self._phonon_amplitude_spin.value())
+            if mode is not None and self._drawn_phonon_vector_state != self._phonon_vector_state(
+                mode.mode_index, amplitude
+            ):
+                self._refresh_phonon_mode_view()
 
     @property
     def calculation(self) -> PhononCalculation:
@@ -722,8 +733,8 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
                 viewer.update_structure_geometry_preserving_view(self._phonon_structure)
             else:
                 viewer.set_structure(self._phonon_structure)
-                self._phonon_vectors_shown = False
-            self._show_phonon_vectors(viewer, None)
+                self._drawn_phonon_vector_state = None
+            self._clear_phonon_vectors(viewer)
             self._phonon_view_initialized = True
             return
 
@@ -739,25 +750,38 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         if not self._phonon_view_initialized or getattr(viewer, "_structure", None) is None:
             viewer.set_structure(structure)
             # A new structure starts without overlays.
-            self._phonon_vectors_shown = False
+            self._drawn_phonon_vector_state = None
             self._phonon_view_initialized = True
         else:
             viewer.update_structure_geometry_preserving_view(structure)
         if self._phonon_show_vectors_checkbox.isChecked():
-            self._show_phonon_vectors(viewer, self._phonon_vector_overlays(full_displacements))
+            vector_state = self._phonon_vector_state(mode.mode_index, amplitude)
+            if self._drawn_phonon_vector_state != vector_state:
+                overlays = self._phonon_vector_overlays(full_displacements)
+                if overlays or self._drawn_phonon_vector_state is not None:
+                    viewer.set_line_overlays(overlays or None)
+                self._drawn_phonon_vector_state = vector_state if overlays else None
         else:
-            self._show_phonon_vectors(viewer, None)
+            self._clear_phonon_vectors(viewer)
         if viewer.selected_atom_indices() != (self._muon_atom_index,):
             viewer.select_atoms([self._muon_atom_index])
 
-    def _show_phonon_vectors(
-        self, viewer: AtomicStructureViewer, overlays: list[dict[str, object]] | None
-    ) -> None:
+    def _phonon_vector_state(
+        self, mode_index: int, amplitude: float
+    ) -> tuple[int, float, str, str]:
+        return (
+            mode_index,
+            amplitude,
+            current_palette().accent,
+            STRUCTURE_OVERLAY_COLOURS.muon,
+        )
+
+    def _clear_phonon_vectors(self, viewer: AtomicStructureViewer) -> None:
         # Clearing vectors that are not drawn would only cost the viewer a render.
-        if overlays is None and not self._phonon_vectors_shown:
+        if self._drawn_phonon_vector_state is None:
             return
-        viewer.set_line_overlays(overlays)
-        self._phonon_vectors_shown = bool(overlays)
+        viewer.set_line_overlays(None)
+        self._drawn_phonon_vector_state = None
 
     def _structure_with_cartesian_displacements(self, displacements_ang: np.ndarray) -> Structure:
         cartesian = self._phonon_equilibrium_cartesian_positions + np.asarray(

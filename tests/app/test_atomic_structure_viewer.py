@@ -1933,3 +1933,134 @@ def test_atomic_structure_viewer_accepts_vector_moments(qapp) -> None:
     assert viewer._spins is not None
     assert viewer._spins.shape == (2, 3)
     viewer.close()
+
+
+def test_same_style_arrow_overlays_batch_into_bounded_actors(viewer) -> None:
+    pv = pytest.importorskip("pyvista")
+    viewer.set_structure(_magnetic_host())
+
+    host_arrows = [
+        {
+            "start": [float(index) * 0.2, 0.0, 0.0],
+            "end": [float(index) * 0.2 + 0.5, 0.3, -0.2],
+            "color": "#2563eb",
+            "width": 3.5,
+            "alpha": 0.72,
+            "arrow": True,
+        }
+        for index in range(40)
+    ]
+    muon_arrow = {
+        "start": [1.0, 1.0, 1.0],
+        "end": [1.0, 1.0, 2.0],
+        "color": "#ff1493",
+        "width": 6.0,
+        "alpha": 0.95,
+        "arrow": True,
+    }
+    plain_lines = [
+        {
+            "start": [0.0, float(index), 0.0],
+            "end": [0.0, float(index) + 1.0, 0.0],
+            "color": "#2563eb",
+            "width": 3.5,
+            "alpha": 0.72,
+            "arrow": False,
+        }
+        for index in range(3)
+    ]
+    zero_length_arrows = [
+        {
+            "start": [0.0, 0.0, 0.0],
+            "end": [0.0, 0.0, 0.0],
+            "color": "#2563eb",
+            "width": 3.5,
+            "alpha": 0.72,
+            "arrow": True,
+        },
+        {
+            "start": [1.0, 1.0, 1.0],
+            "end": [1.0 + 1e-12, 1.0, 1.0],
+            "color": "#10b981",
+            "width": 4.0,
+            "alpha": 0.8,
+            "arrow": True,
+        },
+    ]
+
+    viewer.set_line_overlays([*host_arrows, muon_arrow, *plain_lines, *zero_length_arrows])
+
+    # Three distinct non-empty style groups: host arrows (2 actors), muon arrow (2 actors),
+    # plain lines (1 actor); zero-length overlays produce no actors.
+    actors = viewer._pyvista_line_overlay_actors
+    assert len(actors) == 5
+
+    host_shaft_actor, host_cone_actor, muon_shaft_actor, muon_cone_actor, plain_line_actor = actors
+    assert host_shaft_actor.mesh.n_lines == 40
+    assert host_shaft_actor.mesh.n_points == 80
+    assert host_shaft_actor.kwargs["line_width"] == pytest.approx(3.5)
+    assert host_shaft_actor.kwargs["opacity"] == pytest.approx(0.72)
+    assert host_shaft_actor.kwargs["render_lines_as_tubes"] is True
+
+    unit_cone = pv.Cone(radius=1.0, height=1.0, resolution=20, capping=True)
+    assert host_cone_actor.mesh.n_cells == 40 * unit_cone.n_cells
+    assert host_cone_actor.mesh.n_points == 40 * unit_cone.n_points
+
+    assert muon_shaft_actor.mesh.n_lines == 1
+    assert muon_cone_actor.mesh.n_cells == unit_cone.n_cells
+    # Verify batched cone vertices match PyVista's pv.Cone directly.
+    expected_muon_cone = pv.Cone(
+        center=(1.0, 1.0, 2.0 - 0.5 * 0.18),
+        direction=(0.0, 0.0, 1.0),
+        height=0.18,
+        radius=max(0.06, 0.02 * 6.0),
+        resolution=20,
+        capping=True,
+    )
+    assert np.allclose(muon_cone_actor.mesh.points, expected_muon_cone.points, atol=1e-5)
+
+    assert plain_line_actor.mesh.n_lines == 3
+    assert plain_line_actor.mesh.n_points == 6
+
+    # Clearing removes every batched actor cleanly from the plotter.
+    viewer.set_line_overlays(None)
+    assert viewer._pyvista_line_overlay_actors == []
+    for actor in actors:
+        assert actor not in viewer._canvas.plotter._actors
+
+    # Only zero-length overlays add no actors.
+    viewer.set_line_overlays(zero_length_arrows)
+    assert viewer._pyvista_line_overlay_actors == []
+
+
+def test_selection_text_shows_structure_species_and_angstrom_unit(viewer) -> None:
+    structure = host_structure(
+        lattice=5.0,
+        species=("Gd", "Ru", "H:mu"),
+        positions=((0.0, 0.0, 0.0), (0.5, 0.5, 0.5), (0.25, 0.25, 0.25)),
+    )
+    viewer.set_structure(structure)
+
+    viewer.select_atom(2)
+    single_muon_text = viewer._selection_label.text()
+    assert single_muon_text.startswith("Selected atom: #3 H:mu | ")
+    assert "#3 X" not in single_muon_text
+    assert single_muon_text.endswith(") Å")
+    assert not single_muon_text.endswith(") A")
+    assert viewer._selection_label.toolTip() == single_muon_text
+
+    viewer.select_atom(0)
+    single_host_text = viewer._selection_label.text()
+    assert single_host_text.startswith("Selected atom: #1 Gd | ")
+    assert single_host_text.endswith(") Å")
+
+    viewer.select_atoms([0, 2])
+    multi_text = viewer._selection_label.text()
+    assert multi_text == "Selected atoms: 2 | #1 Gd, #3 H:mu"
+    assert "#3 X" not in multi_text
+    assert viewer._selection_label.toolTip() == multi_text
+
+    # Fallback to ASE symbol when _structure is unavailable.
+    viewer._structure = None
+    assert viewer._format_selection_text(0).startswith("Selected atom: #1 Gd | ")
+    assert viewer._format_selection_text(0).endswith(") Å")
