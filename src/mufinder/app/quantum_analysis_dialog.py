@@ -53,9 +53,9 @@ from mufinder.app.theme import (
     style_warning_text,
 )
 from mufinder.app.viewer_dialog import StructureViewerDialog
-from mufinder.app.workflow_row_widget import _PaddedCellDelegate
 from mufinder.app.workflow_table_utils import (
     NO_VALUE_TEXT,
+    apply_padded_table_rows,
     create_workflow_table,
     distribute_spare_column_width,
     format_energy_mev,
@@ -428,7 +428,7 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
             ("Mode", "Frequency (cm⁻¹)", "Muon participation", "Muon direction"),
             accessible_name="Phonon modes",
         )
-        _apply_padded_rows(self._phonon_mode_table)
+        apply_padded_table_rows(self._phonon_mode_table)
         self._phonon_mode_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._phonon_mode_table.setMinimumWidth(320)
         phonon_header = self._phonon_mode_table.horizontalHeader()
@@ -487,7 +487,7 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         self._neighbour_table = _quantum_analysis_table(
             ("Atom", "Species", "Distance (Å)", "|c|"), accessible_name="Muon's nearest atoms"
         )
-        _apply_padded_rows(self._neighbour_table)
+        apply_padded_table_rows(self._neighbour_table)
         self._neighbour_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         set_header_tooltips(
             self._neighbour_table,
@@ -655,19 +655,29 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         self._sync_selected_phonon_mode()
 
     def _scroll_muon_modes_into_view(self) -> None:
-        """Scroll every selected muon-dominant mode into view, then keep the default row visible."""
+        """Scroll selected muon-dominant modes into view, keeping the default row visible.
 
-        for row_index, mode_row in enumerate(self._phonon_mode_rows):
-            if not mode_row.muon_dominant:
-                continue
-            item = self._phonon_mode_table.item(row_index, 0)
-            if item is not None:
-                self._phonon_mode_table.scrollToItem(item)
+        Scrolling to the highest-index muon-dominant mode first and then ensuring
+        the default (lowest-frequency) muon mode is visible brings all three into
+        view whenever their span fits, and keeps the default mode at the top of
+        the viewport along with any nearby muon modes if host modes separate them
+        by more than one viewport height.
+        """
+
+        dominant_rows = [
+            row_index
+            for row_index, mode_row in enumerate(self._phonon_mode_rows)
+            if mode_row.muon_dominant
+        ]
+        if dominant_rows:
+            last_item = self._phonon_mode_table.item(dominant_rows[-1], 0)
+            if last_item is not None:
+                self._phonon_mode_table.scrollToItem(last_item)
         default_row = self._default_phonon_mode_row()
         if default_row >= 0:
-            item = self._phonon_mode_table.item(default_row, 0)
-            if item is not None:
-                self._phonon_mode_table.scrollToItem(item)
+            default_item = self._phonon_mode_table.item(default_row, 0)
+            if default_item is not None:
+                self._phonon_mode_table.scrollToItem(default_item)
 
     def _selected_phonon_mode_row(self) -> int | None:
         selected = sorted({index.row() for index in self._phonon_mode_table.selectedIndexes()})
@@ -1013,14 +1023,6 @@ def _quantum_analysis_table(headers: tuple[str, ...], *, accessible_name: str = 
     )
     table.horizontalHeader().setMinimumSectionSize(48)
     return table
-
-
-def _apply_padded_rows(table: QTableWidget) -> None:
-    """Install MuFinder's standard cell padding and 32 px row height on a data table."""
-
-    table.setItemDelegate(_PaddedCellDelegate(table))
-    table.verticalHeader().setDefaultSectionSize(32)
-    table.verticalHeader().setMinimumSectionSize(32)
 
 
 def _guidance_label(text: str, parent: QWidget | None = None) -> QLabel:

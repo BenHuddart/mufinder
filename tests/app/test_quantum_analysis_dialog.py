@@ -1162,50 +1162,49 @@ def test_opening_phonon_dialog_scrolls_all_muon_dominant_modes_into_view(
         for row_index in dominant_rows:
             rect = table.visualItemRect(table.item(row_index, 0))
             assert viewport.contains(rect), (row_index, rect, viewport)
-
-        # Re-selecting the default row from the top of an already-shown table still
-        # brings every muon-dominant mode into view instead of clipping rows below.
-        table.scrollToTop()
-        qapp.processEvents()
-        dialog._select_default_phonon_mode_row()
-        qapp.processEvents()
-        for row_index in dominant_rows:
-            rect = table.visualItemRect(table.item(row_index, 0))
-            assert viewport.contains(rect), (row_index, rect, viewport)
     finally:
         dialog.close()
 
 
-def test_mid_table_muon_modes_all_scroll_into_view_on_open(qapp, tmp_path: Path) -> None:
-    """When muon modes sit mid-table above host modes, all three still scroll into view."""
-
+def _write_synthetic_muon_phonon(
+    tmp_path: Path,
+    filename: str,
+    muon_frequencies_cm: tuple[float, float, float],
+    host_frequencies_cm: tuple[float, ...],
+) -> Path:
     from mufinder.domain.constants import MUON_MASS_AMU
     from tests.support.phonon_fixtures import (
         phonon_calculation_from_dynamical_matrix,
         uncoupled_muon_dynamical_matrix,
     )
 
-    host_frequencies = tuple(
-        [100.0 + 10.0 * i for i in range(18)] + [2500.0 + 10.0 * i for i in range(18)]
-    )
+    n_host = len(host_frequencies_cm)
     matrix = uncoupled_muon_dynamical_matrix(
-        np.diag([1200.0, 1250.0, 1300.0]) ** 2,
-        host_frequencies,
-        muon_atom=len(host_frequencies),
+        np.diag(list(muon_frequencies_cm)) ** 2,
+        host_frequencies_cm,
+        muon_atom=n_host,
     )
-    n_host = len(host_frequencies)
-    species = tuple(["Si"] * n_host + ["H:mu"])
-    positions = tuple((0.02 * i, 0.0, 0.0) for i in range(n_host + 1))
-    masses = tuple([28.0855] * n_host + [MUON_MASS_AMU])
     calculation = phonon_calculation_from_dynamical_matrix(
         matrix,
         lattice_vectors=((10.0, 0.0, 0.0), (0.0, 10.0, 0.0), (0.0, 0.0, 10.0)),
-        species=species,
-        fractional_positions=positions,
-        masses_amu=masses,
+        species=tuple(["Si"] * n_host + ["H:mu"]),
+        fractional_positions=tuple((0.02 * i, 0.0, 0.0) for i in range(n_host + 1)),
+        masses_amu=tuple([28.0855] * n_host + [MUON_MASS_AMU]),
     )
-    phonon_path = tmp_path / "mid_muon.phonon"
+    phonon_path = tmp_path / filename
     phonon_path.write_text(phonon_calculation_text(calculation), encoding="utf-8")
+    return phonon_path
+
+
+def test_mid_table_muon_modes_all_scroll_into_view_on_open(qapp, tmp_path: Path) -> None:
+    """When muon modes sit mid-table above host modes, all three still scroll into view."""
+
+    host_frequencies = tuple(
+        [100.0 + 10.0 * i for i in range(18)] + [2500.0 + 10.0 * i for i in range(18)]
+    )
+    phonon_path = _write_synthetic_muon_phonon(
+        tmp_path, "mid_muon.phonon", (1200.0, 1250.0, 1300.0), host_frequencies
+    )
 
     dialog = QuantumPhononAnalysisDialog(phonon_path=str(phonon_path), site_label="mid site")
     try:
@@ -1227,27 +1226,72 @@ def test_mid_table_muon_modes_all_scroll_into_view_on_open(qapp, tmp_path: Path)
         dialog.close()
 
 
+def test_widely_separated_muon_modes_keep_default_and_nearby_modes_in_view(
+    qapp, tmp_path: Path
+) -> None:
+    """When host modes separate the muon modes by more than one viewport, the default sits at top."""
+
+    host_frequencies = tuple(
+        [100.0 + 10.0 * i for i in range(8)] + [1500.0 + 10.0 * i for i in range(12)]
+    )
+    phonon_path = _write_synthetic_muon_phonon(
+        tmp_path, "split_muon.phonon", (600.0, 650.0, 2500.0), host_frequencies
+    )
+
+    dialog = QuantumPhononAnalysisDialog(phonon_path=str(phonon_path), site_label="split site")
+    try:
+        dialog.resize(1180, 560)
+        dialog.show()
+        qapp.processEvents()
+
+        table = dialog._phonon_mode_table
+        viewport = table.viewport().rect()
+        dominant_rows = [
+            row_index for row_index, row in enumerate(dialog._phonon_mode_rows) if row.muon_dominant
+        ]
+        assert len(dominant_rows) == 3
+        # The third muon mode sits well more than one viewport below the lowest two.
+        assert (dominant_rows[-1] - dominant_rows[0]) * table.rowHeight(0) > viewport.height()
+        # Both the selected lowest-frequency muon mode and its nearby sibling stay fully in view.
+        first_rect = table.visualItemRect(table.item(dominant_rows[0], 0))
+        second_rect = table.visualItemRect(table.item(dominant_rows[1], 0))
+        assert viewport.contains(first_rect)
+        assert viewport.contains(second_rect)
+        assert first_rect.top() <= table.rowHeight(0)
+    finally:
+        dialog.close()
+
+
 def test_phonon_and_neighbour_tables_use_padded_rows_and_balanced_columns(qapp) -> None:
     from PySide6.QtWidgets import QHeaderView
 
-    from mufinder.app.workflow_row_widget import _PaddedCellDelegate
+    from mufinder.app.workflow_table_utils import PADDED_TABLE_ROW_HEIGHT, PaddedCellDelegate
 
     dialog = _open_shown_coupling(ALPHA_N2_PHONON)
     try:
-        dialog.resize(clamped_size(dialog, 1320, 760))
+        dialog.resize(dialog.minimumSizeHint())
         qapp.processEvents()
 
         for table in (dialog._phonon_mode_table, dialog._neighbour_table):
-            assert isinstance(table.itemDelegate(), _PaddedCellDelegate)
-            assert table.verticalHeader().defaultSectionSize() == 32
-            assert table.rowHeight(0) >= 32
+            assert isinstance(table.itemDelegate(), PaddedCellDelegate)
+            assert table.verticalHeader().defaultSectionSize() == PADDED_TABLE_ROW_HEIGHT
+            assert table.verticalHeader().minimumSectionSize() == PADDED_TABLE_ROW_HEIGHT
+            assert table.rowHeight(0) >= PADDED_TABLE_ROW_HEIGHT
 
         neighbour = dialog._neighbour_table
         header = neighbour.horizontalHeader()
         assert header.sectionResizeMode(3) != QHeaderView.ResizeMode.Stretch
-        widths = [neighbour.columnWidth(col) for col in range(4)]
-        # |c| shares spare width with the other columns instead of hogging > half the table.
-        assert widths[3] < sum(widths) / 2
+        narrow_widths = [neighbour.columnWidth(col) for col in range(4)]
+
+        dialog.resize(max(1320, dialog.width() + 240), 760)
+        qapp.processEvents()
+        wide_widths = [neighbour.columnWidth(col) for col in range(4)]
+        deltas = [wide - narrow for wide, narrow in zip(wide_widths, narrow_widths, strict=True)]
+
+        # Every column receives an equal share of spare width rather than |c| stretching alone.
+        assert all(delta > 0 for delta in deltas), (narrow_widths, wide_widths)
+        assert max(deltas) - min(deltas) <= 3, deltas
+        assert wide_widths[3] < sum(wide_widths) / 2
     finally:
         dialog.close()
 

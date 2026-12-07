@@ -2330,3 +2330,31 @@ def test_set_flex_column_base_width_updates_floor_without_pinning(qapp) -> None:
     plain = _make_flex_test_table()
     workflow_table_utils.set_flex_column_base_width(plain, 0, 175)
     assert plain.columnWidth(0) == 175
+
+
+def test_apply_padded_table_rows_installs_padded_delegate_and_row_height(qapp) -> None:
+    table = create_workflow_table(
+        ("Name", "Value"),
+        default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
+        stretch_last_section=False,
+    )
+    table.setRowCount(1)
+    table.setItem(0, 0, QTableWidgetItem("Site 1"))
+    table.setItem(0, 1, QTableWidgetItem("1.234"))
+    unpadded_width = table.sizeHintForColumn(0)
+
+    workflow_table_utils.apply_padded_table_rows(table)
+    table.resizeRowsToContents()
+
+    assert isinstance(table.itemDelegate(), workflow_table_utils.PaddedCellDelegate)
+    assert (
+        table.verticalHeader().defaultSectionSize() == workflow_table_utils.PADDED_TABLE_ROW_HEIGHT
+    )
+    assert (
+        table.verticalHeader().minimumSectionSize() == workflow_table_utils.PADDED_TABLE_ROW_HEIGHT
+    )
+    assert table.rowHeight(0) >= workflow_table_utils.PADDED_TABLE_ROW_HEIGHT
+    assert (
+        table.sizeHintForColumn(0)
+        == unpadded_width + workflow_table_utils.PADDED_CELL_HORIZONTAL_PADDING
+    )
