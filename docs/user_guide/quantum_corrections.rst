@@ -171,7 +171,8 @@ relaxed sites.``
 
 ``Remove`` in the row menu, Delete or Backspace takes chosen sites that have
 not run off the page, after asking; the site stays in the Site catalogue and
-can be added again. A row with a job stays. A chosen site that goes stale
+can be added again, unless it is a stale site no other page uses, which leaves
+the catalogue with its name and notes. A row with a job stays. A chosen site that goes stale
 before it runs, because its relaxation was started again or removed or its
 analysis regrouped, stays greyed with the reason as its status and tooltip: it
 cannot run or be configured, and it can be removed.

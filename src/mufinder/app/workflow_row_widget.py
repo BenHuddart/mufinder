@@ -41,6 +41,7 @@ from typing import Any, Protocol
 import shiboken6
 from PySide6.QtCore import (
     QEvent,
+    QItemSelectionModel,
     QModelIndex,
     QPersistentModelIndex,
     QSignalBlocker,
@@ -2781,6 +2782,14 @@ class SourceTableWidget(QWidget):
 ADD_SITES_TEXT = "Add sites…"
 #: What a relaxed-site page's table says while it lists no site.
 NO_SITES_TEXT = "No sites yet. Choose Add sites… to pick relaxed sites."
+#: What removing chosen sites from a relaxed-site page does to the Site catalogue.
+REMOVAL_DETAIL_TEXT = "A removed site stays in the Site catalogue and can be added again."
+#: The same, when a stale site is among them: the catalogue keeps a stale site
+#: only while a page uses it.
+STALE_REMOVAL_DETAIL_TEXT = (
+    "A removed site stays in the Site catalogue and can be added again, except a "
+    "stale site no other page uses: it leaves the catalogue with its name and notes."
+)
 #: Why Configure does not apply to a chosen site that went stale.
 STALE_NOT_CONFIGURABLE_TEXT = "A stale site has no relaxation to configure from."
 
@@ -2896,11 +2905,29 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         if self._source_rows_valid and list(rows) == self._source_rows:
             return
         self._source_rows_valid = True
+        selected = {row.key for row in self._selected_source_rows() if row.key}
         self._set_source_rows(rows)
+        if selected:
+            # Rows added or reordered move the sites: the selection follows the
+            # sites, never the row places, so an action targets what was selected.
+            self._select_source_keys(selected)
         self._update_source_label(len(rows))
         if self._empty_sites_label is not None:
             self._sources_table.setVisible(bool(rows))
             self._empty_sites_label.setVisible(not rows)
+
+    def _select_source_keys(self, keys: Collection[str]) -> None:
+        table = self._sources_table
+        model = table.selectionModel()
+        rows = [index for index, row in enumerate(self._source_rows) if row.key in keys]
+        if [index.row() for index in model.selectedRows()] == rows:
+            return
+        model.clearSelection()
+        for row in rows:
+            model.select(
+                table.model().index(row, 0),
+                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+            )
 
     def _update_source_label(self, count: int) -> None:
         self._source_label.setText(f"Sites ({count})")
@@ -2953,11 +2980,12 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         if not keys:
             return
         count = plural(len(keys), "site")
+        stale = any(getattr(self._source_rows[row], "stale", False) for row in removable)
         if not workflow_table_utils.confirm_destructive(
             self,
             "Remove site" if len(keys) == 1 else "Remove sites",
             f"Remove {count} from {self._PAGE_TITLE}?",
-            "A removed site stays in the Site catalogue and can be added again.",
+            STALE_REMOVAL_DETAIL_TEXT if stale else REMOVAL_DETAIL_TEXT,
             f"Remove {count}",
         ):
             return

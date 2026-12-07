@@ -1039,6 +1039,30 @@ def test_removing_a_site_takes_its_inputs_off_the_definition(
     assert definition.input_structure_ids == [controller.candidate_by_key(key).structure.id]
 
 
+def test_a_stale_chosen_site_keeps_its_stored_entry_until_it_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.muon_sites_dialog import SiteChoice
+
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
+    _answer_catalogue(monkeypatch, SiteChoice((key,)))
+    controller.add_sites()
+    document.jobs[relaxation_job_id(document, document.sites[UUID(key)])].status = JobStatus.DEFINED
+    _answer_catalogue(monkeypatch, SiteChoice((str(other.id),)))
+    controller.add_sites()
+    definition = controller.active_definition()
+    stored = definition.parameters["configuration"]["sources"]
+    assert {entry["key"] for entry in stored} == {key, str(other.id)}
+
+    controller.remove_sources([key])
+
+    assert [entry["key"] for entry in definition.parameters["configuration"]["sources"]] == [
+        str(other.id)
+    ]
+    assert definition.input_site_ids == [other.id]
+
+
 def test_the_held_configured_record_describes_the_sites_at_the_first_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

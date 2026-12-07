@@ -651,9 +651,13 @@ def serialize_quantum_sources(
     repeated keys are stored once.
     """
 
+    # Read once for the batch: each lookup would otherwise list every candidate again.
+    candidates = eligible_quantum_source_candidates(document)
+    by_key = {candidate.key: candidate for candidate in candidates}
+    labels = quantum_source_labels_by_key(candidates)
     serialized: list[dict[str, object]] = []
     for key in dict.fromkeys(str(raw_key) for raw_key in keys):
-        candidate = quantum_source_candidate_by_key(document, key)
+        candidate = by_key.get(key)
         if candidate is None:
             continue
         serialized.append(
@@ -663,7 +667,7 @@ def serialize_quantum_sources(
                 "source_relaxation_run_id": str(candidate.run.id),
                 "source_relaxation_job_id": str(candidate.job.id),
                 "relaxed_structure_id": str(candidate.structure.id),
-                "label": quantum_source_label(document, candidate),
+                "label": labels.get(candidate.key, "site"),
                 "charge_state": charge_state_for_job(candidate.job),
             }
         )

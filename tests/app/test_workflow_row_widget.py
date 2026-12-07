@@ -22,10 +22,11 @@ from mufinder.app.theme import muted_text_brush
 from mufinder.app.workflow_row_widget import (
     NO_SITES_TEXT,
     STALE_NOT_CONFIGURABLE_TEXT,
+    STALE_REMOVAL_DETAIL_TEXT,
     RelaxedSiteSourceTableWidget,
 )
 from tests.support.qt import open_and_take_focus
-from tests.support.row_menu import install_fake_menu, open_row_menu
+from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
 
 STALE_REASON = "Its relaxation was run again, so this site no longer stands."
 
@@ -161,7 +162,7 @@ def test_removing_several_sites_counts_them_and_keeps_a_row_with_a_job(
     install_fake_menu(monkeypatch)
     widget._sources_table.selectAll()
 
-    open_row_menu(widget._sources_table).action("Remove").triggered.emit()
+    trigger(open_row_menu(widget._sources_table), "Remove")
 
     assert confirmed_destructive_actions[0]["title"] == "Remove sites"
     assert confirmed_destructive_actions[0]["text"] == f"Remove 2 sites from {title}?"
@@ -197,7 +198,7 @@ def test_the_row_menu_removes_the_site_it_opened_on_after_the_rows_reorder(
 
     # A refresh while the menu is open puts another site on the row it opened on.
     widget.set_sources([make_row("b", removable=True), make_row("a", removable=True)])
-    menu.action("Remove").triggered.emit()
+    trigger(menu, "Remove")
 
     assert removed == [["a"]]
     assert [row.key for row in widget._source_rows] == ["b"]
@@ -232,7 +233,7 @@ def test_the_row_menu_removes_a_chosen_site(page, monkeypatch, confirmed_destruc
     install_fake_menu(monkeypatch)
     widget._sources_table.selectRow(0)
 
-    open_row_menu(widget._sources_table).action("Remove").triggered.emit()
+    trigger(open_row_menu(widget._sources_table), "Remove")
 
     assert removed == [["a"]]
 
@@ -267,8 +268,31 @@ def test_the_row_menu_configures_no_stale_site(page, monkeypatch: pytest.MonkeyP
     assert configure.tooltip == STALE_NOT_CONFIGURABLE_TEXT
 
     widget._sources_table.selectAll()
-    open_row_menu(widget._sources_table).action("Configure… (1 of 2)").triggered.emit()
+    trigger(open_row_menu(widget._sources_table), "Configure… (1 of 2)")
     assert requested == [["a"]]
+
+
+def test_removing_a_stale_site_says_it_may_leave_the_catalogue(
+    page, confirmed_destructive_actions
+) -> None:
+    widget, make_row, _title = page
+    widget.set_sources([make_row("a", STALE_REASON, stale=True, removable=True)])
+    _remove_like_the_controller(widget)
+    widget._sources_table.selectRow(0)
+
+    widget._remove_selected_sources()
+
+    assert confirmed_destructive_actions[0]["detail"] == STALE_REMOVAL_DETAIL_TEXT
+
+
+def test_the_selection_follows_its_sites_when_rows_are_added_ahead(page) -> None:
+    widget, make_row, _title = page
+    widget.set_sources([make_row("b"), make_row("c")])
+    widget._sources_table.selectRow(1)
+
+    widget.set_sources([make_row("a"), make_row("b"), make_row("c")])
+
+    assert widget.selected_source_keys() == ["c"]
 
 
 def test_a_stale_chosen_site_is_greyed_with_the_reason(page) -> None:

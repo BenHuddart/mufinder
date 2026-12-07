@@ -295,11 +295,8 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         document = self._context.document()
         if document is None:
             return None
-        candidates = [
-            candidate
-            for key in source_keys
-            if (candidate := self.candidate_by_key(key)) is not None
-        ]
+        by_key = {candidate.key: candidate for candidate in self.candidates()}
+        candidates = [by_key[key] for key in dict.fromkeys(source_keys) if key in by_key]
         if not candidates:
             return None
         definition = self.active_definition()
@@ -344,13 +341,26 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
                 definition.input_site_ids.append(candidate.site.id)
         config = definition.parameters.setdefault("configuration", {})
         if isinstance(config, dict):
-            config["sources"] = serialize_quantum_sources(
+            previous = config.get("sources")
+            sources = serialize_quantum_sources(
                 document,
                 [
                     *self.stored_source_keys(config, definition),
                     *(candidate.key for candidate in candidates),
                 ],
             )
+            # A chosen site that went stale keeps its stored entry until it is
+            # removed, so removal still knows the inputs it used.
+            fresh = {str(entry.get("key")) for entry in sources}
+            chosen = set(selected_source_keys(definition))
+            sources.extend(
+                entry
+                for entry in (previous if isinstance(previous, list) else [])
+                if isinstance(entry, dict)
+                and str(entry.get("key")) in chosen
+                and str(entry.get("key")) not in fresh
+            )
+            config["sources"] = sources
             config[SELECTED_SOURCES_KEY] = list(
                 dict.fromkeys(
                     [
