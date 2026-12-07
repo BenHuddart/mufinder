@@ -41,6 +41,12 @@ from mufinder.services.magnetic_field_results import (
     magnetic_field_result,
 )
 from mufinder.services.project_service import ProjectDocument
+from mufinder.services.source_candidates import (
+    RESULT_ROW_PREFIX,
+    newest_results_for_calc_type,
+    result_row_key,
+    run_for_result,
+)
 from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE, HYPERFINE_MUON_SPECIES
 
 #: ``ui_state`` keys of the Magnetic Fields main form and saved workspaces.
@@ -59,13 +65,13 @@ NO_MULLIKEN_SPINS_WARNING = (
 )
 
 #: Prefix of a Hyperfine Coupling table key for a read-only historical or orphaned result row.
-HYPERFINE_RESULT_ROW_PREFIX = "result:"
+HYPERFINE_RESULT_ROW_PREFIX = RESULT_ROW_PREFIX
 
 
 def hyperfine_result_row_key(result_id: UUID | str) -> str:
     """Return the Hyperfine Coupling table key for a read-only result row."""
 
-    return f"{HYPERFINE_RESULT_ROW_PREFIX}{result_id}"
+    return result_row_key(result_id)
 
 
 def run_for_hyperfine_result(
@@ -73,16 +79,7 @@ def run_for_hyperfine_result(
 ) -> CalculationRun | None:
     """Return the calculation run owning ``result`` via ``calculation_run_id`` or ``run.result_id``."""
 
-    if document is None or result is None:
-        return None
-    if result.calculation_run_id is not None:
-        run = document.runs.get(result.calculation_run_id)
-        if run is not None:
-            return run
-    for run in document.runs.values():
-        if run.result_id == result.id:
-            return run
-    return None
+    return run_for_result(document, result)
 
 
 def newest_hyperfine_results(
@@ -91,30 +88,10 @@ def newest_hyperfine_results(
     """Return ``(newest result per job_id, standalone results with no job)``.
 
     Matches result ownership bidirectionally via both ``result.calculation_run_id``
-    and ``run.result_id == result.id`` (matching :func:`job_runs_and_results`).
+    and ``run.result_id == result.id``.
     """
 
-    if document is None:
-        return {}, []
-    run_by_result_id = {
-        run.result_id: run for run in document.runs.values() if run.result_id is not None
-    }
-    by_job: dict[UUID, Result] = {}
-    standalone: list[Result] = []
-    for result in hyperfine_results(document):
-        run = (
-            document.runs.get(result.calculation_run_id)
-            if result.calculation_run_id is not None
-            else None
-        ) or run_by_result_id.get(result.id)
-        job_id = run.job_id if run is not None else None
-        if job_id is None:
-            standalone.append(result)
-            continue
-        current = by_job.get(job_id)
-        if current is None or result.created_at >= current.created_at:
-            by_job[job_id] = result
-    return by_job, standalone
+    return newest_results_for_calc_type(document, HYPERFINE_CALC_TYPE)
 
 
 def mulliken_spins_in_structure_order(

@@ -842,15 +842,23 @@ defined by two of these modules, and a pinned count may only fall.
        ``source_candidates.remove_selected_sources``, then reconciling the
        stopping sites; the removal question names each site that leaves the
        Site catalogue, from ``stopping_sites.keys_leaving_catalogue``, the
-       rule the reconcile prunes by); the
+       rule the reconcile prunes by); row removal with jobs and read-only
+       historical/orphaned ``result:<id>`` result rows through the shared
+       ``WorkflowJobController.remove_keys`` contract (``jobs_for_keys``,
+       ``key_for_job``, ``keys_leaving_catalogue_for_removal``,
+       ``removal_items``, ``rows_kept_partly`` and ``drop_removed_rows``),
+       parameterised by narrow subclass hooks (``result_for_id``,
+       ``newest_results``, ``removal_jobs_for_key`` defaulting to
+       ``[row_job]``, ``drop_job_mappings_for_keys`` and
+       ``orphan_result_fallback_label``); the
        definition's "Configured …" record, held from ``add_sites`` and rebuilt
        from the definition at the first accepted run
        (``ProjectService.row_configure_record``); storing the sources on the workflow's definition
        (``ensure_definition``, which writes an existing definition's
        ``sources`` and ``selected_sources`` in ``store_sources``, the one
        storing method); naming a row's site by its stopping-site record
-       (``site_title``, ``site_names``); the row states, the jobs of a set of
-       rows, what a row would write and the active-host check of the sites a
+       (``site_title``, ``site_names``); the row states, what a row would write
+       and the active-host check of the sites a
        submission runs (``pre_submit_check``: sites on more than one host,
        found by ``ProjectService.hosts_of_relaxed_sites``, are refused with
        one notice and no host switch). Quantum Corrections and Hyperfine Coupling use it; a
@@ -1236,8 +1244,13 @@ defined by two of these modules, and a pinned count may only fall.
        labels, seed names and stored ``sources`` entries, the sites chosen
        for a relaxed-site page (``selected_source_keys``), taking chosen
        sources off it with the inputs only they used
-       (``remove_selected_sources``) and its rows
-       (``relaxed_site_row_keys``, ``relaxed_site_job_keys``), and
+       (``remove_selected_sources``), its rows
+       (``relaxed_site_row_keys``, ``relaxed_site_job_keys``), read-only
+       ``result:<id>`` result-row keys, bidirectional result-to-run lookups
+       and provenance-backed orphan site/charge labels
+       (``RESULT_ROW_PREFIX``, ``result_row_key``, ``run_for_result``,
+       ``newest_results_for_calc_type``, ``orphan_result_site_label``,
+       ``orphan_result_charge_label``), and
        the settings a follow-on row inherits from its source relaxation's
        input files (``source_relaxation_parameter_values``); the generated
        diffusion paths, their labels, stored form and preview supercell, the

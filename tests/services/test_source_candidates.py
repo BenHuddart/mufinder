@@ -23,11 +23,13 @@ from mufinder.domain.models import (
     Job,
     MuonSite,
     Result,
+    StoppingSite,
     Structure,
 )
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.project_summary import latest_run_for_job
 from mufinder.services.source_candidates import (
+    RESULT_ROW_PREFIX,
     remove_selected_sources,
     CompletedPristineJob,
     CompletedRelaxationAnalysisSource,
@@ -55,6 +57,9 @@ from mufinder.services.source_candidates import (
     keep_stored_path_keys,
     mixes_calculations,
     newest_completed_structure_id,
+    newest_results_for_calc_type,
+    orphan_result_charge_label,
+    orphan_result_site_label,
     pristine_displacement_reference_options,
     quantum_seed_name_for_key,
     quantum_source_candidate_by_key,
@@ -66,6 +71,8 @@ from mufinder.services.source_candidates import (
     quantum_source_corrected_relative_energies,
     quantum_source_relative_energies,
     relaxation_sources_for_labels,
+    result_row_key,
+    run_for_result,
     selected_energy_barrier_endpoint_keys,
     serialize_energy_barrier_neb_sources,
     serialize_energy_barrier_source_candidates,
@@ -1481,3 +1488,155 @@ def test_quantum_seed_name_for_key_preserves_unrecorded_legacy_bound_jobs(
     compacted = quantum_seed_name_for_key(document, empty_definition, key)
     assert compacted != legacy_seed
     assert len(compacted) == 128
+
+
+def test_result_row_key_and_bidirectional_run_lookup(document: ProjectDocument) -> None:
+    job = Job(
+        label="magres_1",
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="castep_hyperfine",
+        status=JobStatus.COMPLETED,
+    )
+    document.jobs[job.id] = job
+    direct_run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
+    direct_result = Result(
+        calculation_run_id=direct_run.id,
+        result_type="castep_hyperfine",
+        created_at=datetime(2026, 1, 1, 10, 0, 0),  # naive timestamp
+        data={"isotropic_mhz": -10.0},
+    )
+    reverse_result = Result(
+        calculation_run_id=None,
+        result_type="castep_hyperfine",
+        created_at=datetime(2026, 1, 1, 11, 0, 0, tzinfo=timezone.utc),
+        data={"isotropic_mhz": -20.0},
+    )
+    reverse_run = CalculationRun(
+        job_id=job.id, result_id=reverse_result.id, status=JobStatus.COMPLETED
+    )
+    standalone = Result(
+        calculation_run_id=None,
+        result_type="castep_hyperfine",
+        data={"isotropic_mhz": -30.0},
+    )
+    other_type = Result(
+        calculation_run_id=direct_run.id,
+        result_type="castep_quantum_phonon",
+        data={"muon_zpe_total_eV": 0.5},
+    )
+    document.runs[direct_run.id] = direct_run
+    document.runs[reverse_run.id] = reverse_run
+    for res in (direct_result, reverse_result, standalone, other_type):
+        document.results[res.id] = res
+
+    assert result_row_key(direct_result.id) == f"{RESULT_ROW_PREFIX}{direct_result.id}"
+    assert run_for_result(document, direct_result) is direct_run
+    assert run_for_result(document, reverse_result) is reverse_run
+    assert run_for_result(document, standalone) is None
+    assert run_for_result(None, direct_result) is None
+
+    by_job, standalone_list = newest_results_for_calc_type(document, "castep_hyperfine")
+    assert by_job == {job.id: reverse_result}
+    assert standalone_list == [standalone]
+    assert newest_results_for_calc_type(None, "castep_hyperfine") == ({}, [])
+
+
+def test_orphan_result_labels_support_result_data_and_definition_sources(
+    document: ProjectDocument,
+) -> None:
+    site = _add_relaxed_source(document, "O1", energy=-5.0, charge_state=MUONIUM_CHARGE_STATE)
+    site_key = str(site.id)
+    relax_job = document.jobs[document.runs[site.relaxation_run_id].job_id]
+    phonon_job = Job(
+        label="quantum_phonon_O1",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type="castep_quantum_phonon",
+        status=JobStatus.COMPLETED,
+    )
+    document.jobs[phonon_job.id] = phonon_job
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type="castep_quantum_phonon_set",
+        parameters={
+            "configuration": {
+                "sources": [
+                    {
+                        "key": site_key,
+                        "site_id": str(site.id),
+                        "source_relaxation_job_id": str(relax_job.id),
+                        "label": "Stored O1",
+                        "charge_state": MUONIUM_CHARGE_STATE,
+                    }
+                ]
+            }
+        },
+    )
+
+    # Result with no source metadata in result.data (Quantum Corrections phonon shape):
+    # resolves site and charge from the owning definition's configuration["sources"].
+    phonon_result = Result(result_type="castep_quantum_phonon", data={"muon_zpe_total_eV": 0.4})
+    assert (
+        orphan_result_site_label(
+            document,
+            phonon_result,
+            phonon_job,
+            {},
+            bound_def=definition,
+            bound_key=site_key,
+            fallback="Quantum phonon",
+        )
+        == "O1"
+    )
+    assert (
+        orphan_result_charge_label(
+            document,
+            phonon_result,
+            bound_def=definition,
+            bound_key=site_key,
+            fallback="–",
+        )
+        == "muonium"
+    )
+
+    # When the site entity itself is gone, configuration["sources"] still supplies its stored label.
+    document.sites.pop(site.id)
+    assert (
+        orphan_result_site_label(
+            document,
+            phonon_result,
+            phonon_job,
+            {},
+            bound_def=definition,
+            bound_key=site_key,
+            fallback="Quantum phonon",
+        )
+        == "Stored O1"
+    )
+
+    # StoppingSite record overrides stored source label when present.
+    record = StoppingSite(
+        name="Preferred site",
+        source_key=site_key,
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+    )
+    assert (
+        orphan_result_site_label(
+            document,
+            phonon_result,
+            phonon_job,
+            {},
+            records={site_key: record},
+            bound_def=definition,
+            bound_key=site_key,
+            fallback="Quantum phonon",
+        )
+        == "Preferred site"
+    )
+
+    # Standalone result with no provenance falls back cleanly.
+    bare_result = Result(result_type="castep_hyperfine", data={})
+    assert (
+        orphan_result_site_label(document, bare_result, None, {}, fallback="Hyperfine")
+        == "Hyperfine"
+    )
+    assert orphan_result_charge_label(document, bare_result, fallback="–") == "–"

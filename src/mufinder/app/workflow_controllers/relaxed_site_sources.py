@@ -22,13 +22,20 @@ muon site chosen for the page.
   :meth:`RelaxedSiteSourceController.row_phrase` name a row by its site's
   record name and charge state. The site is renamed in the Site catalogue only.
 - **Rows and jobs.** A row's state, the jobs of a set of rows, what a run
-  would write for a row and the active-host check before a submission.
+  would write for a row, the active-host check before a submission, job-to-row
+  lookup (including read-only historical/orphaned ``result:<id>`` rows), and
+  row removal via :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.remove_keys`.
 
 It subclasses
 :class:`~mufinder.app.workflow_controllers.completed_row_edits.CompletedRowEditsController`,
 which runs a completed row again with other parameters. A workflow names its
 page title, the prompt it chooses sites with, its row's job, how a row's job
-config is built and expanded, and how its definition is registered.
+config is built and expanded, how its definition is registered, and (when it
+shows read-only ``result:<id>`` rows or removes companion jobs) the narrow
+hooks :meth:`RelaxedSiteSourceController.result_for_id`,
+:meth:`RelaxedSiteSourceController.newest_results`,
+:meth:`RelaxedSiteSourceController.removal_jobs_for_key`, and
+:meth:`RelaxedSiteSourceController.drop_job_mappings_for_keys`.
 """
 
 from __future__ import annotations
@@ -39,28 +46,36 @@ from typing import Protocol
 from uuid import UUID
 
 from mufinder.castep_io.input_diff import JobInputTexts
-from mufinder.domain.models import CalculationDefinition, Job
+from mufinder.domain.enums import JobStatus
+from mufinder.domain.models import CalculationDefinition, Job, Result
 from mufinder.domain.text import plural
+from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.source_candidates import (
+    RESULT_ROW_PREFIX,
     SELECTED_SOURCES_KEY,
     QuantumSourceCandidate,
     charge_state_label_for_job,
     eligible_quantum_source_candidates,
+    orphan_result_site_label,
     quantum_source_candidate_by_key,
     relaxed_site_job_keys,
     remove_selected_sources,
+    result_row_key,
+    run_for_result,
     selected_source_keys,
     serialize_quantum_sources,
 )
 from mufinder.services.stopping_sites import (
     RelaxedSiteRow,
     SiteSelectionRequest,
+    keys_leaving_catalogue_for_rows,
     reconcile_stopping_sites,
     relaxed_site_rows,
     relaxed_site_selection_reason,
     site_record_names,
     site_relaxed_with_text,
+    stopping_sites_by_key,
 )
 from mufinder.workflow import StructureBridgeError, render_job
 from mufinder.workflow.types import JobSpec
@@ -73,6 +88,7 @@ from mufinder.app.workflow_controllers.base import (
     confirm_active_host,
 )
 from mufinder.app.workflow_controllers.completed_row_edits import CompletedRowEditsController
+from mufinder.app.workflow_controllers.labelled_rows import removed_row_keys
 from mufinder.app.workflow_dialogs import SourceConfigureResult
 from mufinder.app.workflow_submission import (
     EDITED_ROW_STATUS,
@@ -123,10 +139,14 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
     """A workflow with one row, and one job, per eligible relaxed muon site."""
 
     completed_row_noun = "site"
+    row_noun = "site"
+    removed_entry_noun = ("site", "sites")
     #: The page's name in its status and autosave failure messages (``Quantum Corrections``).
     page_title: str = ""
     #: The Site catalogue's title when it opens to choose sites for the page.
     site_selection_prompt: str = ""
+    #: Final fallback display label for an orphaned result whose site and job have no label.
+    orphan_result_fallback_label: str = ""
 
     def __init__(
         self,
@@ -137,6 +157,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         super().__init__(context)
         self._deps = deps
         self._view = view
+        self._orphan_removal_bindings: dict[str, tuple[UUID, str]] = {}
 
     # --- workflow hooks ---
 
@@ -176,6 +197,53 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         """Expand job configs into the specs the workflow writes, one per config."""
 
         raise NotImplementedError
+
+    def result_for_id(self, result_id: str) -> Result | None:
+        """Return the completed workflow result ``result_id`` names, if any.
+
+        Default: ``None`` (no read-only ``result:<id>`` orphan rows).
+        """
+
+        del result_id
+        return None
+
+    def newest_results(self, document: ProjectDocument) -> tuple[dict[UUID, Result], list[Result]]:
+        """Return ``(newest result per job_id, standalone results)`` for this workflow.
+
+        Default: ``({}, [])`` (no read-only ``result:<id>`` orphan rows).
+        """
+
+        del document
+        return {}, []
+
+    def removal_jobs_for_key(self, definition: CalculationDefinition | None, key: str) -> list[Job]:
+        """Return the jobs owned by row ``key`` in ``definition`` for row removal.
+
+        Default: ``[row_job]`` when :meth:`row_job` returns a job, else ``[]``.
+        Subclasses whose rows may also own companion jobs (such as a legacy
+        singlepoint alongside a phonon job) override this to include every job
+        removed with the row.
+        """
+
+        if definition is None:
+            return []
+        job = self.row_job(definition, key)
+        return [job] if job is not None else []
+
+    def drop_job_mappings_for_keys(
+        self, definition: CalculationDefinition, keys: Collection[str]
+    ) -> None:
+        """Remove ``keys`` from ``definition``'s job mappings.
+
+        Default: pops ``keys`` from :attr:`mapping_name`. Subclasses that store
+        additional per-row mappings (seed names, source runs, legacy companion
+        mappings) override this to drop them too.
+        """
+
+        mapping = definition.parameters.get(self.mapping_name)
+        if isinstance(mapping, dict):
+            for key in keys:
+                mapping.pop(key, None)
 
     # --- listing the sources ---
 
@@ -272,10 +340,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         if not gone:
             return
         if drop_job_mappings:
-            mapping = definition.parameters.get(self.mapping_name)
-            if isinstance(mapping, dict):
-                for key in gone:
-                    mapping.pop(key, None)
+            self.drop_job_mappings_for_keys(definition, gone)
         with_job = relaxed_site_job_keys(document, definition) - (
             gone if drop_job_mappings else set()
         )
@@ -622,21 +687,221 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         return states
 
     def jobs_for_keys(self, keys: list[object]) -> list[Job]:
-        """Return each row's job (see :meth:`row_job`) across every definition, once each."""
+        """Return each row's job: active definition for site rows, bound job for result rows."""
 
-        if self._context.document() is None:
+        document = self._context.document()
+        if document is None:
             return []
-        selected: list[Job] = []
+        active_def = self.active_definition()
+        jobs: list[Job] = []
         seen: set[UUID] = set()
-        str_keys = [str(key) for key in keys]
-        for definition in self.definitions():
-            for key in str_keys:
-                job = self.row_job(definition, key)
-                if job is None or job.id in seen:
-                    continue
-                selected.append(job)
+        for raw_key in keys:
+            key = str(raw_key)
+            if key.startswith(RESULT_ROW_PREFIX):
+                job = self._job_for_orphan_result_key(key)
+            else:
+                job = self.row_job(active_def, key) if active_def is not None else None
+            if job is not None and job.id not in seen:
+                jobs.append(job)
                 seen.add(job.id)
-        return selected
+        return jobs
+
+    def key_for_job(self, job_id: UUID) -> object | None:
+        """Return the table key of ``job_id``, including historical and orphaned results."""
+
+        document = self._context.document()
+        if document is None or (job := document.jobs.get(job_id)) is None:
+            return None
+        active_def = self.active_definition()
+        if active_def is not None:
+            for row in self.listed_rows(definition=active_def):
+                listed_job = self.row_job(active_def, row.key)
+                if listed_job is not None and listed_job.id == job_id:
+                    return row.key
+        if job.status != JobStatus.COMPLETED:
+            return None
+        newest_by_job, _standalone = self.newest_results(document)
+        result = newest_by_job.get(job_id)
+        return result_row_key(result.id) if result is not None else None
+
+    def _job_for_orphan_result_key(self, key: str) -> Job | None:
+        document = self._context.document()
+        if document is None or not key.startswith(RESULT_ROW_PREFIX):
+            return None
+        result = self.result_for_id(key.removeprefix(RESULT_ROW_PREFIX))
+        run = run_for_result(document, result)
+        if run is None or run.job_id is None:
+            return None
+        return document.jobs.get(run.job_id)
+
+    def keys_leaving_catalogue_for_removal(self, keys: Sequence[object]) -> set[str]:
+        """Return one table row key per stale site that leaves the Site catalogue when ``keys`` go together."""
+
+        document = self._context.document()
+        if document is None or not keys:
+            return set()
+        active_def = self.active_definition()
+        row_to_pair: dict[str, tuple[UUID, str]] = {}
+        for raw_key in keys:
+            key = str(raw_key).strip()
+            if not key:
+                continue
+            if key.startswith(RESULT_ROW_PREFIX):
+                job = self._job_for_orphan_result_key(key)
+                if job is None:
+                    continue
+                bound_def, bound_key = self.definition_and_key_for_job(job)
+                if bound_def is not None and bound_key:
+                    row_to_pair[key] = (bound_def.id, bound_key)
+            elif active_def is not None:
+                row_to_pair[key] = (active_def.id, key)
+        if not row_to_pair:
+            return set()
+        leaving_sources = keys_leaving_catalogue_for_rows(document, set(row_to_pair.values()))
+        # Return one representative row key per leaving site (preferring a non-read-only row)
+        # so bulk confirmation names each leaving catalogue site once.
+        representative: dict[str, str] = {}
+        for row_key, (_def_id, source_key) in row_to_pair.items():
+            if source_key not in leaving_sources:
+                continue
+            current = representative.get(source_key)
+            if current is None or (
+                current.startswith(RESULT_ROW_PREFIX) and not row_key.startswith(RESULT_ROW_PREFIX)
+            ):
+                representative[source_key] = row_key
+        return set(representative.values())
+
+    # --- row removal: the hooks of the base's ``remove_keys`` ---
+
+    def removal_items(self, keys: Sequence[object]) -> list[JobCleanupItem]:
+        """Return one clean-up item per job of each row in ``keys``, in table order.
+
+        A listed site row owns only the active definition's job(s)
+        (:meth:`removal_jobs_for_key`); a read-only ``result:<id>`` row owns
+        only that result and its own bound job. An unsubmitted row (or a
+        standalone result with no job) produces an item with no jobs so it
+        still flows through :meth:`drop_removed_rows`.
+        """
+
+        row_keys = [key for key in (str(raw).strip() for raw in keys) if key]
+        document = self._context.document()
+        if document is None:
+            return self.row_removal_items(row_keys, lambda _key: ())
+        active_def = self.active_definition()
+        candidates = self.candidates()
+        candidate_by_key = {candidate.key: candidate for candidate in candidates}
+        listed = self.listed_rows(candidates, active_def)
+        row_index_by_key = {row.key: index for index, row in enumerate(listed)}
+        listed_names = {row.key: row.name for row in listed}
+        names = site_record_names(document, candidates)
+        records = stopping_sites_by_key(document)
+        output_directory = self._context.definition_output_directory
+
+        def row_jobs(key: str) -> list[tuple[Job, Path | None]]:
+            if key.startswith(RESULT_ROW_PREFIX):
+                job = self._job_for_orphan_result_key(key)
+                if job is None:
+                    self._orphan_removal_bindings.pop(key, None)
+                    return []
+                bound_def, bound_key = self.definition_and_key_for_job(job)
+                if bound_def is not None and bound_key:
+                    self._orphan_removal_bindings[key] = (bound_def.id, bound_key)
+                else:
+                    self._orphan_removal_bindings.pop(key, None)
+                root = (
+                    output_directory(bound_def)
+                    if bound_def is not None
+                    else self.planned_output_root(None)
+                )
+                return [(job, root)]
+            if active_def is None:
+                return []
+            root = output_directory(active_def)
+            return [(job, root) for job in self.removal_jobs_for_key(active_def, key)]
+
+        def row_name(key: str) -> str:
+            candidate = candidate_by_key.get(key)
+            if candidate is not None:
+                label = listed_names.get(key) or names.get(key, "")
+                charge = charge_state_label_for_job(candidate.job)
+                row_index = row_index_by_key.get(key)
+                if label.strip():
+                    name = label.strip()
+                elif row_index is not None:
+                    name = workflow_table_utils.blank_row_name(row_index)
+                else:
+                    name = ""
+                if name:
+                    return f"{name}, {charge}" if charge else name
+            if key in listed_names and listed_names[key]:
+                return listed_names[key]
+            if key.startswith(RESULT_ROW_PREFIX):
+                result = self.result_for_id(key.removeprefix(RESULT_ROW_PREFIX))
+                if result is not None:
+                    job = self._job_for_orphan_result_key(key)
+                    bound_def, bound_key = (
+                        self.definition_and_key_for_job(job) if job is not None else (None, None)
+                    )
+                    return orphan_result_site_label(
+                        document,
+                        result,
+                        job,
+                        names,
+                        records=records,
+                        bound_def=bound_def,
+                        bound_key=bound_key,
+                        fallback=self.orphan_result_fallback_label or self.page_title or "Site",
+                    )
+            if active_def is not None:
+                for job in self.removal_jobs_for_key(active_def, key):
+                    if job.label.strip():
+                        return job.label.strip()
+            return key
+
+        return self.row_removal_items(row_keys, row_jobs, row_name=row_name)
+
+    def rows_kept_partly(self, cleaned: Sequence[JobCleanupItem]) -> None:
+        """Save when some jobs of a stayed row were deleted."""
+
+        self.autosave_after_removal()
+
+    def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
+        """Drop ``removed`` rows from their owning definitions, reconcile sites and save."""
+
+        document = self._context.document()
+        if document is None:
+            return
+        keys = removed_row_keys(removed)
+        source_keys: list[str] = []
+        for key in keys:
+            if key.startswith(RESULT_ROW_PREFIX):
+                try:
+                    result_id = UUID(key.removeprefix(RESULT_ROW_PREFIX))
+                except ValueError:
+                    continue
+                result = document.results.pop(result_id, None)
+                if result is not None:
+                    run = run_for_result(document, result)
+                    if run is not None and (run.job_id is None or run.job_id not in document.jobs):
+                        document.runs.pop(run.id, None)
+                binding = self._orphan_removal_bindings.pop(key, None)
+                if binding is not None:
+                    bound_def_id, bound_key = binding
+                    bound_def = document.calculations.get(bound_def_id)
+                    if bound_def is not None and not self.removal_jobs_for_key(
+                        bound_def, bound_key
+                    ):
+                        self.drop_sources_from_definition(
+                            document, bound_def, [bound_key], drop_job_mappings=True
+                        )
+            else:
+                source_keys.append(key)
+        if source_keys and (active_def := self.active_definition()) is not None:
+            self.drop_sources_from_definition(
+                document, active_def, source_keys, drop_job_mappings=True
+            )
+        reconcile_stopping_sites(document)
+        self.autosave_after_removal()
 
     def describe_rows(
         self, keys: list[object], *, also: Collection[UUID] = ()

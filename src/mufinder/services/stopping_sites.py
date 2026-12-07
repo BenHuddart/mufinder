@@ -90,12 +90,14 @@ from mufinder.services.source_candidates import (
     eligible_quantum_source_candidates,
     energy_barrier_generated_sources,
     muon_relaxation_rows_by_job,
+    newest_results_for_calc_type,
     quantum_source_relative_energies,
     relaxed_site_job_keys,
     relaxed_site_row_keys,
+    result_row_key,
     source_relaxation_parameter_values,
 )
-from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
+from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE, HYPERFINE_SET_CALC_TYPE
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 
 if TYPE_CHECKING:
@@ -453,10 +455,7 @@ def _downstream_uses(document: ProjectDocument) -> list[tuple[SiteUse, str, froz
 
 
 def _newest_hyperfine_results_by_job(document: ProjectDocument) -> Mapping[UUID, Result]:
-    # Deferred: ``hyperfine_results`` reaches this module through the magnetic-field results.
-    from mufinder.services.hyperfine_results import newest_hyperfine_results
-
-    by_job, _standalone = newest_hyperfine_results(document)
+    by_job, _standalone = newest_results_for_calc_type(document, HYPERFINE_CALC_TYPE)
     return by_job
 
 
@@ -466,9 +465,6 @@ def _hyperfine_result_row_key_for_definition(
     key: str,
     by_job: Mapping[UUID, Result],
 ) -> str:
-    # Deferred: ``hyperfine_results`` reaches this module through the magnetic-field results.
-    from mufinder.services.hyperfine_results import hyperfine_result_row_key
-
     mapping = definition.parameters.get("job_ids_by_label")
     if not isinstance(mapping, Mapping):
         return ""
@@ -479,7 +475,7 @@ def _hyperfine_result_row_key_for_definition(
     if job is None or job.status != JobStatus.COMPLETED:
         return ""
     result = by_job.get(job_id)
-    return hyperfine_result_row_key(result.id) if result is not None else ""
+    return result_row_key(result.id) if result is not None else ""
 
 
 def _magnetic_field_forms(
