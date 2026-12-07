@@ -68,9 +68,16 @@ from mufinder.app.workflow_submission import (
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.text import format_whole_mev, plural
 from mufinder.science.kpoint_grids import spacing_from_grid
+from mufinder.services.quantum_results import WARNING_MARK
 
 #: What a results cell shows while a value does not exist yet.
 NO_VALUE_TEXT = "–"
+
+
+def marked_result_value(text: str, warnings: Sequence[str]) -> str:
+    """Return a result cell's text, marked with ``⚠`` when its row carries a warning."""
+
+    return f"{text} {WARNING_MARK}" if warnings and text != NO_VALUE_TEXT else text
 
 
 def format_energy_mev(energy_ev: float | None, *, signed: bool = False) -> str:

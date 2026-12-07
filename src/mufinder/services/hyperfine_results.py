@@ -58,6 +58,40 @@ NO_MULLIKEN_SPINS_WARNING = (
     "The source relaxation has no Mulliken spins; the coupling cannot be handed to Magnetic Fields."
 )
 
+#: Prefix of a Hyperfine Coupling table key for a read-only historical or orphaned result row.
+HYPERFINE_RESULT_ROW_PREFIX = "result:"
+
+
+def hyperfine_result_row_key(result_id: UUID | str) -> str:
+    """Return the Hyperfine Coupling table key for a read-only result row."""
+
+    return f"{HYPERFINE_RESULT_ROW_PREFIX}{result_id}"
+
+
+def newest_hyperfine_results(
+    document: ProjectDocument | None,
+) -> tuple[dict[UUID, Result], list[Result]]:
+    """Return ``(newest result per job_id, standalone results with no job)``."""
+
+    if document is None:
+        return {}, []
+    by_job: dict[UUID, Result] = {}
+    standalone: list[Result] = []
+    for result in hyperfine_results(document):
+        run = (
+            document.runs.get(result.calculation_run_id)
+            if result.calculation_run_id is not None
+            else None
+        )
+        job_id = run.job_id if run is not None else None
+        if job_id is None:
+            standalone.append(result)
+            continue
+        current = by_job.get(job_id)
+        if current is None or result.created_at >= current.created_at:
+            by_job[job_id] = result
+    return by_job, standalone
+
 
 def mulliken_spins_in_structure_order(
     structure: Structure, castep_path: Path | None

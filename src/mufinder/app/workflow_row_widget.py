@@ -3155,15 +3155,28 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         if target_keys:
             self._execute_removal(target_keys)
 
+    def _selected_or_all_source_keys(self) -> list[str]:
+        """Return the rows the run buttons act on: non-read-only selected rows, else all non-read-only rows."""
+
+        selected_rows = self._selected_source_rows()
+        rows = selected_rows if selected_rows else self._source_rows
+        return [row.key for row in rows if row.key and not getattr(row, "read_only", False)]
+
     def _removal_catalogue_note(self, rows: Sequence[Any]) -> str:
-        site_rows = [row for row in rows if not getattr(row, "read_only", False)]
+        site_rows = [
+            row
+            for row in rows
+            if not getattr(row, "read_only", False) or getattr(row, "leaves_catalogue", False)
+        ]
         return removal_detail_text(site_rows, all_rows=self._source_rows) if site_rows else ""
 
     def _removal_statuses(self, matched: Sequence[tuple[int, Any]]) -> list[str]:
-        # A stale chosen site has no job; map it to "ready" so removal prompts do not
-        # claim it has a submitted job.
+        # A stale chosen site or a standalone result without a job has no job;
+        # map it to "ready" so removal prompts do not claim a submitted job exists.
         return [
-            "ready" if getattr(row, "stale", False) else self._source_row_status(index)
+            "ready"
+            if getattr(row, "stale", False) or getattr(row, "has_job", None) is False
+            else self._source_row_status(index)
             for index, row in matched
         ]
 

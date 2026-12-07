@@ -54,6 +54,7 @@ from mufinder.domain.models import (
     CalculationRun,
     Job,
     RelaxationAnalysisWorkspace,
+    Result,
     StoppingSite,
     utc_now,
 )
@@ -76,6 +77,7 @@ from mufinder.services.muon_sites_summary import (
 )
 from mufinder.services.project_document import (
     ProjectDocument,
+    active_definition,
     definitions_for_stage,
 )
 from mufinder.services.project_summary import muon_relaxation_row_jobs
@@ -93,6 +95,7 @@ from mufinder.services.source_candidates import (
     relaxed_site_row_keys,
     source_relaxation_parameter_values,
 )
+from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 
 if TYPE_CHECKING:
@@ -381,14 +384,43 @@ def _downstream_uses(document: ProjectDocument) -> list[tuple[SiteUse, str, froz
     """Return every downstream row with the source key and the jobs it starts from."""
 
     uses: list[tuple[SiteUse, str, frozenset[UUID]]] = []
+    active_hyperfine = active_definition(
+        document,
+        WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_SET_CALC_TYPE,
+    )
+    eligible_keys: set[str] | None = None
+    hyperfine_by_job: Mapping[UUID, Result] | None = None
     for definition in document.calculations.values():
         kind = _SOURCE_KEYED_STAGES.get(definition.workflow_stage)  # type: ignore[arg-type]
         if kind is None:
             continue
         labels = _stored_source_labels(definition)
+        with_job = (
+            relaxed_site_job_keys(document, definition)
+            if kind is SiteUseKind.HYPERFINE_COUPLING
+            else set()
+        )
         # The page's rows: the sites chosen for it and those it has a job for.
         for key in relaxed_site_row_keys(document, definition):
-            use = SiteUse(kind, str(definition.id), labels.get(key) or key, kind.value, key)
+            row_key = key
+            if kind is SiteUseKind.HYPERFINE_COUPLING:
+                if eligible_keys is None:
+                    eligible_keys = {
+                        candidate.key for candidate in eligible_quantum_source_candidates(document)
+                    }
+                if definition is not active_hyperfine or (
+                    key not in eligible_keys and key in with_job
+                ):
+                    if hyperfine_by_job is None:
+                        hyperfine_by_job = _newest_hyperfine_results_by_job(document)
+                    row_key = (
+                        _hyperfine_result_row_key_for_definition(
+                            document, definition, key, hyperfine_by_job
+                        )
+                        or key
+                    )
+            use = SiteUse(kind, str(definition.id), labels.get(key) or key, kind.value, row_key)
             uses.append((use, key, frozenset()))
     for source in energy_barrier_generated_sources(document):
         jobs = frozenset(
@@ -418,6 +450,36 @@ def _downstream_uses(document: ProjectDocument) -> list[tuple[SiteUse, str, froz
             use = SiteUse(SiteUseKind.MAGNETIC_FIELDS, owner, label, route)
             uses.append((use, "", jobs))
     return uses
+
+
+def _newest_hyperfine_results_by_job(document: ProjectDocument) -> Mapping[UUID, Result]:
+    # Deferred: ``hyperfine_results`` reaches this module through the magnetic-field results.
+    from mufinder.services.hyperfine_results import newest_hyperfine_results
+
+    by_job, _standalone = newest_hyperfine_results(document)
+    return by_job
+
+
+def _hyperfine_result_row_key_for_definition(
+    document: ProjectDocument,
+    definition: CalculationDefinition,
+    key: str,
+    by_job: Mapping[UUID, Result],
+) -> str:
+    # Deferred: ``hyperfine_results`` reaches this module through the magnetic-field results.
+    from mufinder.services.hyperfine_results import hyperfine_result_row_key
+
+    mapping = definition.parameters.get("job_ids_by_label")
+    if not isinstance(mapping, Mapping):
+        return ""
+    job_id = uuid_or_none(mapping.get(key))
+    if job_id is None:
+        return ""
+    job = document.jobs.get(job_id)
+    if job is None or job.status != JobStatus.COMPLETED:
+        return ""
+    result = by_job.get(job_id)
+    return hyperfine_result_row_key(result.id) if result is not None else ""
 
 
 def _magnetic_field_forms(

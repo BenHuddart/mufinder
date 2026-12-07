@@ -1331,12 +1331,284 @@ def test_standalone_orphaned_result_without_job_is_removable(tmp_path: Path) -> 
     controller.refresh_view()
     (orphan,) = view.sources[-1]
     assert orphan.read_only is True
+    assert orphan.has_job is False
     assert orphan.result_id == str(result.id)
     assert orphan.handoff_reason == ""
+    assert controller.submitted_job_count([orphan.key]) == 0
 
     controller.remove_keys([orphan.key])
     assert view.sources[-1] == []
     assert result.id not in document.results
+
+
+def test_refused_older_job_cleanup_preserves_older_job_and_result_when_removing_both_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from mufinder.app.muon_sites_dialog import SiteChoice
+    from mufinder.domain.models import utc_now
+    from mufinder.services.hyperfine_results import hyperfine_result_row_key
+
+    document, controller, view, key, output_root = _setup(tmp_path)
+    controller._context = replace(
+        controller._context,
+        prompt_job_file_disposition=lambda **_k: "delete",
+    )
+    # First definition: completed magres job whose folder is a symlink (cleanup refuses it).
+    (old_job,) = controller.materialize([key])
+    old_def = controller.active_definition()
+    assert old_def is not None
+    old_def.created_at = utc_now() - timedelta(minutes=10)
+    old_job.status = JobStatus.COMPLETED
+    old_run = CalculationRun(job_id=old_job.id, status=JobStatus.COMPLETED)
+    old_result = Result(
+        calculation_run_id=old_run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={"source_site_id": key, "charge_state": "positive_muon", "isotropic_mhz": -110.0},
+    )
+    old_run.result_id = old_result.id
+    document.runs[old_run.id] = old_run
+    document.results[old_result.id] = old_result
+
+    # Replace the older job's folder with a symlink pointing outside so file cleanup fails.
+    outside = tmp_path / "external_dir"
+    outside.mkdir()
+    old_dir = output_root / old_job.label
+    for child in list(old_dir.iterdir()):
+        child.unlink()
+    old_dir.rmdir()
+    old_dir.symlink_to(outside)
+
+    # Newer active definition that also lists the same site as an unsubmitted ready row.
+    active_def = controller.register_definition(
+        document,
+        input_structure_ids=[controller.candidate_by_key(key).structure.id],
+        input_site_ids=[UUID(key)],
+        parameters={
+            "sources": [],
+            "selected_sources": [key],
+            **controller.new_definition_parameters(),
+        },
+        output_directory=output_root,
+    )
+    active_def.created_at = utc_now()
+    _answer_catalogue(monkeypatch, SiteChoice((key,)))
+
+    controller.refresh_view()
+    old_row_key = hyperfine_result_row_key(old_result.id)
+    assert [row.key for row in view.sources[-1]] == [key, old_row_key]
+    assert controller.jobs_for_keys([key]) == []
+    assert controller.jobs_for_keys([old_row_key]) == [old_job]
+
+    # Select and remove both rows: the active row drops, while the refused older job & result stay.
+    controller.remove_keys([key, old_row_key])
+
+    assert old_job.id in document.jobs
+    assert old_result.id in document.results
+    assert old_def.parameters["job_ids_by_label"].get(key) == str(old_job.id)
+    assert [row.key for row in view.sources[-1]] == [old_row_key]
+
+
+def test_historical_read_only_result_uses_result_key_and_is_excluded_from_submission(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    from mufinder.domain.models import utc_now
+    from mufinder.services.hyperfine_results import hyperfine_result_row_key
+    from mufinder.services.source_candidates import serialize_quantum_sources
+
+    document, controller, view, key, output_root = _setup(tmp_path)
+    other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
+    other_key = str(other.id)
+
+    # Older definition has a completed result for eligible site `key`.
+    (old_job,) = controller.materialize([key])
+    old_def = controller.active_definition()
+    assert old_def is not None
+    old_def.created_at = utc_now() - timedelta(minutes=10)
+    old_job.status = JobStatus.COMPLETED
+    old_run = CalculationRun(job_id=old_job.id, status=JobStatus.COMPLETED)
+    old_result = Result(
+        calculation_run_id=old_run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={"source_site_id": key, "charge_state": "positive_muon", "isotropic_mhz": -95.0},
+    )
+    old_run.result_id = old_result.id
+    document.runs[old_run.id] = old_run
+    document.results[old_result.id] = old_result
+
+    # Active definition lists only `other_key` (ready), NOT `key`.
+    other_candidate = controller.candidate_by_key(other_key)
+    assert other_candidate is not None
+    active_def = controller.register_definition(
+        document,
+        input_structure_ids=[other_candidate.structure.id],
+        input_site_ids=[other.id],
+        parameters={
+            "sources": serialize_quantum_sources(document, [other_key]),
+            "selected_sources": [other_key],
+            **controller.new_definition_parameters(),
+        },
+        output_directory=output_root,
+    )
+    active_def.created_at = utc_now()
+
+    controller.refresh_view()
+    old_row_key = hyperfine_result_row_key(old_result.id)
+    assert [(row.key, row.read_only) for row in view.sources[-1]] == [
+        (other_key, False),
+        (old_row_key, True),
+    ]
+
+    # Submitting both the ready row and the historical read-only row submits ONLY the ready row.
+    described = controller.describe_rows([other_key, old_row_key])
+    assert described is not None
+    _def, _root, rows = described
+    assert [row_key for row_key, _spec, _existing in rows] == [other_key]
+    materialized = controller.materialize([other_key, old_row_key])
+    assert len(materialized) == 1
+    assert active_def.parameters["job_ids_by_label"] == {other_key: str(materialized[0].id)}
+
+
+def test_key_for_job_returns_result_row_key_for_historical_and_orphaned_jobs(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    from mufinder.domain.models import utc_now
+    from mufinder.services.hyperfine_results import hyperfine_result_row_key
+
+    document, controller, _view, key, output_root = _setup(tmp_path)
+    other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
+    other_key = str(other.id)
+
+    # Older definition completed job for `key`.
+    (old_job,) = controller.materialize([key])
+    old_def = controller.active_definition()
+    assert old_def is not None
+    old_def.created_at = utc_now() - timedelta(minutes=10)
+    old_job.status = JobStatus.COMPLETED
+    old_run = CalculationRun(job_id=old_job.id, status=JobStatus.COMPLETED)
+    old_result = Result(
+        calculation_run_id=old_run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={"source_site_id": key, "charge_state": "positive_muon", "isotropic_mhz": -90.0},
+    )
+    old_run.result_id = old_result.id
+    document.runs[old_run.id] = old_run
+    document.results[old_result.id] = old_result
+
+    # Active definition completed job for `other_key`.
+    other_candidate = controller.candidate_by_key(other_key)
+    assert other_candidate is not None
+    active_def = controller.register_definition(
+        document,
+        input_structure_ids=[other_candidate.structure.id],
+        input_site_ids=[other.id],
+        parameters={
+            "sources": [],
+            "selected_sources": [other_key],
+            **controller.new_definition_parameters(),
+        },
+        output_directory=output_root,
+    )
+    active_def.created_at = utc_now()
+    (active_job,) = controller.materialize([other_key])
+    active_job.status = JobStatus.COMPLETED
+    active_run = CalculationRun(job_id=active_job.id, status=JobStatus.COMPLETED)
+    active_result = Result(
+        calculation_run_id=active_run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={"source_site_id": other_key, "charge_state": "positive_muon", "isotropic_mhz": -80.0},
+    )
+    active_run.result_id = active_result.id
+    document.runs[active_run.id] = active_run
+    document.results[active_result.id] = active_result
+
+    assert controller.key_for_job(old_job.id) == hyperfine_result_row_key(old_result.id)
+    assert controller.key_for_job(active_job.id) == other_key
+
+    # Once `other`'s source relaxation is no longer eligible, `active_job` also routes to `result:<id>`.
+    document.jobs[relaxation_job_id(document, other)].status = JobStatus.DEFINED
+    assert controller.key_for_job(active_job.id) == hyperfine_result_row_key(active_result.id)
+
+
+def test_removing_last_use_orphaned_result_marks_leaves_catalogue_and_prunes_stale_site(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from mufinder.services.stopping_sites import reconcile_stopping_sites, stopping_sites_by_key
+
+    document, controller, view, key, _output_root = _setup(tmp_path)
+    controller._context = replace(
+        controller._context,
+        prompt_job_file_disposition=lambda **_k: "delete",
+    )
+    reconcile_stopping_sites(document)
+    record = stopping_sites_by_key(document)[key]
+    record.name = "Preferred site"
+    record.notes = "Keep these notes"
+
+    (job,) = controller.materialize([key])
+    job.status = JobStatus.COMPLETED
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
+    result = Result(
+        calculation_run_id=run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={"source_site_id": key, "charge_state": "positive_muon", "isotropic_mhz": -120.0},
+    )
+    run.result_id = result.id
+    document.runs[run.id] = run
+    document.results[result.id] = result
+
+    # Restart source relaxation so the StoppingSite becomes stale and is kept only by Hyperfine.
+    document.jobs[relaxation_job_id(document, document.sites[UUID(key)])].status = JobStatus.DEFINED
+    reconcile_stopping_sites(document)
+    assert key in stopping_sites_by_key(document)
+    assert stopping_sites_by_key(document)[key].stale_reason
+
+    controller.refresh_view()
+    (orphan,) = view.sources[-1]
+    assert orphan.read_only is True
+    assert orphan.has_job is True
+    assert orphan.label == "Preferred site"
+    assert orphan.leaves_catalogue is True
+
+    controller.remove_keys([orphan.key])
+    assert view.sources[-1] == []
+    assert job.id not in document.jobs
+    assert result.id not in document.results
+    assert key not in stopping_sites_by_key(document)
+
+
+def test_removal_items_reuses_one_listing_for_bulk_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.muon_sites_dialog import SiteChoice
+
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
+    third = add_relaxed_muon_site(document, label="siteC", species=("Fe", "Fe", "H:mu"))
+    keys = [key, str(other.id), str(third.id)]
+    _answer_catalogue(monkeypatch, SiteChoice(tuple(keys)))
+    controller.add_sites()
+
+    calls = 0
+    real_candidates = controller.candidates
+
+    def _counting_candidates():
+        nonlocal calls
+        calls += 1
+        return real_candidates()
+
+    monkeypatch.setattr(controller, "candidates", _counting_candidates)
+    items = controller.removal_items(keys)
+    assert [item.key for item in items] == keys
+    assert calls == 1
 
 
 def test_removing_a_site_takes_its_inputs_off_the_definition(

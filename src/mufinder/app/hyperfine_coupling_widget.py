@@ -33,6 +33,7 @@ from mufinder.app.workflow_table_utils import (
     SelectionFeedback,
     create_workflow_table,
     distribute_spare_column_width,
+    marked_result_value,
 )
 from mufinder.services.quantum_results import WARNING_MARK
 
@@ -100,6 +101,8 @@ class HyperfineSourceRow:
     removable: bool = True
     #: Whether removing the row takes its site out of the Site catalogue.
     leaves_catalogue: bool = False
+    #: Whether the row has a backing CASTEP job (``False`` for standalone results).
+    has_job: bool | None = None
 
 
 class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
@@ -226,7 +229,7 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
             row.label,
             row.charge_state,
             row.status,
-            _marked_value(row.isotropic, row),
+            marked_result_value(row.isotropic, row.warnings),
             row.contact_field,
             row.dipolar,
         )
@@ -257,12 +260,6 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         selected = self._selected_source_rows()
         if len(selected) == 1 and selected[0].result_id and not selected[0].handoff_reason:
             self.use_in_magnetic_fields_requested.emit(selected[0].result_id)
-
-
-def _marked_value(text: str, row: HyperfineSourceRow) -> str:
-    """Return a result cell's text, marked with ``⚠`` when the row carries a warning."""
-
-    return f"{text} {WARNING_MARK}" if row.warnings and text != NO_VALUE_TEXT else text
 
 
 def _hyperfine_row_tooltip(row: HyperfineSourceRow) -> str:

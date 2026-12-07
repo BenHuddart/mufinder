@@ -49,17 +49,19 @@ from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result
+from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result, StoppingSite
 from mufinder.domain.text import natural_sort_key, plural
 from mufinder.science.hyperfine import HyperfineError
 from mufinder.services.hyperfine_results import (
+    HYPERFINE_RESULT_ROW_PREFIX,
     NO_MULLIKEN_SPINS_WARNING,
     apply_magnetic_field_handoff,
     contact_shell_inputs,
     handoff_unavailable_reason,
     hyperfine_result_payload,
-    hyperfine_results,
+    hyperfine_result_row_key,
     mulliken_spins_in_structure_order,
+    newest_hyperfine_results,
     plan_magnetic_field_handoff,
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
@@ -68,12 +70,18 @@ from mufinder.services.job_results import parse_numeric
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
     charge_state_for_job,
+    charge_state_label_for_job,
     quantum_source_key,
     quantum_source_label,
     source_relaxation_parameter_values,
 )
 from mufinder.workflow import StructureBridgeError, structure_to_spec
-from mufinder.services.stopping_sites import reconcile_stopping_sites, site_record_names
+from mufinder.services.stopping_sites import (
+    keys_leaving_catalogue,
+    reconcile_stopping_sites,
+    site_record_names,
+    stopping_sites_by_key,
+)
 from mufinder.workflow.hyperfine import (
     HYPERFINE_CALC_TYPE,
     HYPERFINE_CONTROLLED_PARAM_KEYWORDS,
@@ -98,6 +106,7 @@ from mufinder.app.workflow_config_codecs import (
 )
 from mufinder.app.workflow_controllers.base import (
     ControllerResult,
+    WorkflowControllerContext,
     dedupe_jobs,
     output_predates_run,
     locked_configuration_reason,
@@ -123,7 +132,6 @@ _CONFIG_KEYWORD_NAMES = workflow_basic_parameter_names()
 _DEFAULT_ELEC_ENERGY_TOL = ValueWithUnit(1e-9, "eV")
 _JOB_MAPPING = "job_ids_by_label"
 _JOB_NAME_PREFIX = "hyperfine"
-_ORPHAN_RESULT_KEY_PREFIX = "result:"
 _EDITED_ROW_NOTE = "Parameters changed since this result; running the row again replaces it."
 _ORPHAN_ROW_NOTE = "No eligible site stands behind this result (read-only)."
 
@@ -182,6 +190,15 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
     _deps: HyperfineCouplingDeps
     _view: HyperfineCouplingWidget
 
+    def __init__(
+        self,
+        context: WorkflowControllerContext,
+        deps: HyperfineCouplingDeps,
+        view: HyperfineCouplingWidget,
+    ) -> None:
+        super().__init__(context, deps, view)
+        self._orphan_removal_bindings: dict[str, tuple[UUID, str]] = {}
+
     # --- sources and jobs ---
 
     def row_job(self, definition: CalculationDefinition | None, key: str) -> Job | None:
@@ -195,44 +212,48 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         return self.row_job(definition, key)
 
     def jobs_for_keys(self, keys: list[object]) -> list[Job]:
-        """Return each row's magres job across every definition, including unbound result rows."""
+        """Return each row's magres job: active definition for site rows, bound job for result rows."""
 
-        jobs = super().jobs_for_keys(keys)
         document = self._context.document()
         if document is None:
-            return jobs
-        seen = {job.id for job in jobs}
+            return []
+        active_def = self.active_definition()
+        jobs: list[Job] = []
+        seen: set[UUID] = set()
         for raw_key in keys:
             key = str(raw_key)
-            if not key.startswith(_ORPHAN_RESULT_KEY_PREFIX):
-                continue
-            job = self._job_for_orphan_result_key(key)
+            if key.startswith(HYPERFINE_RESULT_ROW_PREFIX):
+                job = self._job_for_orphan_result_key(key)
+            else:
+                job = self.row_job(active_def, key) if active_def is not None else None
             if job is not None and job.id not in seen:
                 jobs.append(job)
                 seen.add(job.id)
         return jobs
 
     def key_for_job(self, job_id: UUID) -> object | None:
-        """Return the table key of ``job_id``, including orphaned completed jobs."""
+        """Return the table key of ``job_id``, including historical and orphaned results."""
 
-        found = super().key_for_job(job_id)
-        if found is not None:
-            return found
         document = self._context.document()
         if document is None or (job := document.jobs.get(job_id)) is None:
             return None
-        _definition, bound_key = self.definition_and_key_for_job(job)
-        if bound_key is not None:
-            return bound_key
-        newest_by_job, _standalone = _newest_hyperfine_results(document)
+        active_def = self.active_definition()
+        if active_def is not None:
+            for row in self.listed_rows(definition=active_def):
+                listed_job = self.row_job(active_def, row.key)
+                if listed_job is not None and listed_job.id == job_id:
+                    return row.key
+        if job.status != JobStatus.COMPLETED:
+            return None
+        newest_by_job, _standalone = newest_hyperfine_results(document)
         result = newest_by_job.get(job_id)
-        return f"{_ORPHAN_RESULT_KEY_PREFIX}{result.id}" if result is not None else None
+        return hyperfine_result_row_key(result.id) if result is not None else None
 
     def _job_for_orphan_result_key(self, key: str) -> Job | None:
         document = self._context.document()
-        if document is None or not key.startswith(_ORPHAN_RESULT_KEY_PREFIX):
+        if document is None or not key.startswith(HYPERFINE_RESULT_ROW_PREFIX):
             return None
-        result = self.hyperfine_result(key.removeprefix(_ORPHAN_RESULT_KEY_PREFIX))
+        result = self.hyperfine_result(key.removeprefix(HYPERFINE_RESULT_ROW_PREFIX))
         if result is None or result.calculation_run_id is None:
             return None
         run = document.runs.get(result.calculation_run_id)
@@ -245,7 +266,9 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
     def removal_items(self, keys: Sequence[object]) -> list[JobCleanupItem]:
         """Return one clean-up item per job of each row in ``keys``, in table order.
 
-        An unsubmitted row (or a standalone result with no job) produces an item
+        A listed site row owns only the active definition's job; a read-only
+        ``result:<id>`` row owns only that result and its own bound job. An
+        unsubmitted row (or a standalone result with no job) produces an item
         with no jobs so it still flows through :meth:`drop_removed_rows`.
         """
 
@@ -253,43 +276,64 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         document = self._context.document()
         if document is None:
             return self.row_removal_items(row_keys, lambda _key: ())
-        listed_names = {row.key: row.name for row in self.listed_rows()}
-        definitions = self.definitions()
+        active_def = self.active_definition()
+        candidates = self.candidates()
+        candidate_by_key = {candidate.key: candidate for candidate in candidates}
+        listed = self.listed_rows(candidates, active_def)
+        row_index_by_key = {row.key: index for index, row in enumerate(listed)}
+        listed_names = {row.key: row.name for row in listed}
+        names = site_record_names(document, candidates)
+        records = stopping_sites_by_key(document)
         output_directory = self._context.definition_output_directory
 
         def row_jobs(key: str) -> list[tuple[Job, Path | None]]:
-            if key.startswith(_ORPHAN_RESULT_KEY_PREFIX):
+            if key.startswith(HYPERFINE_RESULT_ROW_PREFIX):
                 job = self._job_for_orphan_result_key(key)
                 if job is None:
+                    self._orphan_removal_bindings.pop(key, None)
                     return []
-                bound_def, _bound_key = self.definition_and_key_for_job(job)
+                bound_def, bound_key = self.definition_and_key_for_job(job)
+                if bound_def is not None and bound_key:
+                    self._orphan_removal_bindings[key] = (bound_def.id, bound_key)
+                else:
+                    self._orphan_removal_bindings.pop(key, None)
                 root = (
                     output_directory(bound_def)
                     if bound_def is not None
                     else self.planned_output_root(None)
                 )
                 return [(job, root)]
-            found: list[tuple[Job, Path | None]] = []
-            for definition in definitions:
-                job = self.row_job(definition, key)
-                if job is not None:
-                    found.append((job, output_directory(definition)))
-            return found
+            job = self.row_job(active_def, key) if active_def is not None else None
+            return [(job, output_directory(active_def))] if job is not None else []
 
         def row_name(key: str) -> str:
-            title = self.site_title(key)
-            if title:
-                return title
+            candidate = candidate_by_key.get(key)
+            if candidate is not None:
+                label = listed_names.get(key) or names.get(key, "")
+                charge = charge_state_label_for_job(candidate.job)
+                row_index = row_index_by_key.get(key)
+                if label.strip():
+                    name = label.strip()
+                elif row_index is not None:
+                    name = workflow_table_utils.blank_row_name(row_index)
+                else:
+                    name = ""
+                if name:
+                    return f"{name}, {charge}" if charge else name
             if key in listed_names and listed_names[key]:
                 return listed_names[key]
-            if key.startswith(_ORPHAN_RESULT_KEY_PREFIX):
-                result = self.hyperfine_result(key.removeprefix(_ORPHAN_RESULT_KEY_PREFIX))
+            if key.startswith(HYPERFINE_RESULT_ROW_PREFIX):
+                result = self.hyperfine_result(key.removeprefix(HYPERFINE_RESULT_ROW_PREFIX))
                 if result is not None:
-                    return _orphan_site_label(
-                        document, result, self._job_for_orphan_result_key(key), {}
+                    job = self._job_for_orphan_result_key(key)
+                    _bound_def, bound_key = (
+                        self.definition_and_key_for_job(job) if job is not None else (None, None)
                     )
-            for definition in definitions:
-                job = self.row_job(definition, key)
+                    return _orphan_site_label(
+                        document, result, job, names, records=records, bound_key=bound_key
+                    )
+            if active_def is not None:
+                job = self.row_job(active_def, key)
                 if job is not None and job.label.strip():
                     return job.label.strip()
             return key
@@ -302,7 +346,7 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         self.autosave_after_removal()
 
     def drop_removed_rows(self, removed: Sequence[JobCleanupItem]) -> None:
-        """Drop ``removed`` rows from every hyperfine definition, reconcile sites and save."""
+        """Drop ``removed`` rows from their owning hyperfine definitions, reconcile sites and save."""
 
         document = self._context.document()
         if document is None:
@@ -310,9 +354,9 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         keys = removed_row_keys(removed)
         source_keys: list[str] = []
         for key in keys:
-            if key.startswith(_ORPHAN_RESULT_KEY_PREFIX):
+            if key.startswith(HYPERFINE_RESULT_ROW_PREFIX):
                 try:
-                    result_id = UUID(key.removeprefix(_ORPHAN_RESULT_KEY_PREFIX))
+                    result_id = UUID(key.removeprefix(HYPERFINE_RESULT_ROW_PREFIX))
                 except ValueError:
                     continue
                 result = document.results.pop(result_id, None)
@@ -320,13 +364,20 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
                     run = document.runs.get(result.calculation_run_id)
                     if run is not None and (run.job_id is None or run.job_id not in document.jobs):
                         document.runs.pop(run.id, None)
+                binding = self._orphan_removal_bindings.pop(key, None)
+                if binding is not None:
+                    bound_def_id, bound_key = binding
+                    bound_def = document.calculations.get(bound_def_id)
+                    if bound_def is not None and self.row_job(bound_def, bound_key) is None:
+                        self.drop_sources_from_definition(
+                            document, bound_def, [bound_key], drop_job_mappings=True
+                        )
             else:
                 source_keys.append(key)
-        if source_keys:
-            for definition in self.definitions():
-                self.drop_sources_from_definition(
-                    document, definition, source_keys, drop_job_mappings=True
-                )
+        if source_keys and (active_def := self.active_definition()) is not None:
+            self.drop_sources_from_definition(
+                document, active_def, source_keys, drop_job_mappings=True
+            )
         reconcile_stopping_sites(document)
         self.autosave_after_removal()
 
@@ -747,14 +798,12 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         states = self.build_states()
         candidates = self.candidates()
         definition = self.active_definition()
-        newest_by_job, standalone_results = _newest_hyperfine_results(document)
+        newest_by_job, standalone_results = newest_hyperfine_results(document)
         listed_job_ids: set[UUID] = set()
         listed_result_ids: set[UUID] = set()
-        listed_keys: set[str] = set()
         source_rows: list[HyperfineSourceRow] = []
 
         for row in self.listed_rows(candidates, definition):
-            listed_keys.add(row.key)
             status = row.stale_reason or getattr(states.get(row.key), "status", "ready") or "ready"
             job = self.row_job(definition, row.key)
             result: Result | None = None
@@ -780,18 +829,20 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
                     stale=bool(row.stale_reason),
                     removable=True,
                     leaves_catalogue=row.leaves_catalogue,
+                    has_job=job is not None,
                 )
             )
 
         names = site_record_names(document, candidates)
+        records = stopping_sites_by_key(document)
         orphan_rows = self._rows_without_a_site(
             document,
             newest_by_job,
             standalone_results,
             listed_job_ids,
             listed_result_ids,
-            listed_keys,
             names,
+            records,
         )
         self._view.set_sources(source_rows + orphan_rows)
 
@@ -802,8 +853,8 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         standalone_results: Sequence[Result],
         listed_job_ids: set[UUID],
         listed_result_ids: set[UUID],
-        listed_keys: set[str],
         names: Mapping[str, str],
+        records: Mapping[str, StoppingSite],
     ) -> list[HyperfineSourceRow]:
         """Return read-only rows for completed hyperfine results without a listed site."""
 
@@ -814,33 +865,45 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
             job = document.jobs.get(job_id)
             if job is not None and job.status != JobStatus.COMPLETED:
                 continue
-            _bound_def, bound_key = (
+            bound_def, bound_key = (
                 self.definition_and_key_for_job(job) if job is not None else (None, None)
             )
-            key = (
-                bound_key
-                if bound_key and bound_key not in listed_keys
-                else f"{_ORPHAN_RESULT_KEY_PREFIX}{result.id}"
+            key = hyperfine_result_row_key(result.id)
+            label = _orphan_site_label(
+                document, result, job, names, records=records, bound_key=bound_key
             )
-            label = _orphan_site_label(document, result, job, names)
+            leaves_catalogue = bool(
+                bound_def is not None
+                and bound_key
+                and bound_key in keys_leaving_catalogue(document, bound_def, [bound_key])
+            )
             rows.append(
                 (
                     (job is None, natural_sort_key(label), str(result.id)),
-                    _orphan_row(document, result, key=key, label=label),
+                    _orphan_row(
+                        document,
+                        result,
+                        key=key,
+                        label=label,
+                        has_job=job is not None,
+                        leaves_catalogue=leaves_catalogue,
+                    ),
                 )
             )
         for result in standalone_results:
             if result.id in listed_result_ids:
                 continue
-            label = _orphan_site_label(document, result, None, names)
+            label = _orphan_site_label(document, result, None, names, records=records)
             rows.append(
                 (
                     (True, natural_sort_key(label), str(result.id)),
                     _orphan_row(
                         document,
                         result,
-                        key=f"{_ORPHAN_RESULT_KEY_PREFIX}{result.id}",
+                        key=hyperfine_result_row_key(result.id),
                         label=label,
+                        has_job=False,
+                        leaves_catalogue=False,
                     ),
                 )
             )
@@ -856,27 +919,6 @@ def _document_entity(entities: Mapping[UUID, object], raw_id: object):
         return entities.get(UUID(str(raw_id)))
     except ValueError:
         return None
-
-
-def _newest_hyperfine_results(document) -> tuple[dict[UUID, Result], list[Result]]:
-    """Return ``(newest result per job_id, standalone results with no job)``."""
-
-    by_job: dict[UUID, Result] = {}
-    standalone: list[Result] = []
-    for result in hyperfine_results(document):
-        run = (
-            document.runs.get(result.calculation_run_id)
-            if result.calculation_run_id is not None
-            else None
-        )
-        job_id = run.job_id if run is not None else None
-        if job_id is None:
-            standalone.append(result)
-            continue
-        current = by_job.get(job_id)
-        if current is None or result.created_at >= current.created_at:
-            by_job[job_id] = result
-    return by_job, standalone
 
 
 def _result_warnings(document, result: Result, handoff_reason: str) -> tuple[str, ...]:
@@ -925,14 +967,35 @@ def _result_fields(document, result: Result | None) -> dict[str, object]:
     }
 
 
-def _orphan_site_label(document, result: Result, job: Job | None, names: Mapping[str, str]) -> str:
-    """Return a display site label for an orphaned completed hyperfine result."""
+def _orphan_site_label(
+    document,
+    result: Result,
+    job: Job | None,
+    names: Mapping[str, str],
+    *,
+    records: Mapping[str, StoppingSite] | None = None,
+    bound_key: str | None = None,
+) -> str:
+    """Return a display site label for an orphaned or historical completed hyperfine result."""
 
+    by_key = records or {}
+    if bound_key:
+        record = by_key.get(bound_key)
+        if record is not None and record.name.strip():
+            return record.name.strip()
+        if names.get(bound_key):
+            return names[bound_key]
     data = result.data if isinstance(result.data, Mapping) else {}
     site = _document_entity(document.sites, data.get("source_site_id"))
     if site is not None:
         source_job = _document_entity(document.jobs, data.get("source_relaxation_job_id"))
-        site_label = names.get(quantum_source_key(document, site, source_job)) or site.label
+        source_key = quantum_source_key(document, site, source_job)
+        record = by_key.get(source_key)
+        site_label = (
+            names.get(source_key)
+            or (record.name.strip() if record is not None and record.name.strip() else "")
+            or site.label
+        )
         if site_label:
             return site_label
     if job is not None and job.label.strip():
@@ -940,7 +1003,15 @@ def _orphan_site_label(document, result: Result, job: Job | None, names: Mapping
     return "Hyperfine"
 
 
-def _orphan_row(document, result: Result, *, key: str, label: str) -> HyperfineSourceRow:
+def _orphan_row(
+    document,
+    result: Result,
+    *,
+    key: str,
+    label: str,
+    has_job: bool,
+    leaves_catalogue: bool = False,
+) -> HyperfineSourceRow:
     """Build a read-only table row for a completed hyperfine result with no eligible site."""
 
     data = result.data if isinstance(result.data, Mapping) else {}
@@ -960,6 +1031,8 @@ def _orphan_row(document, result: Result, *, key: str, label: str) -> HyperfineS
         notes=(_ORPHAN_ROW_NOTE,),
         read_only=True,
         removable=True,
+        leaves_catalogue=leaves_catalogue,
+        has_job=has_job,
     )
 
 

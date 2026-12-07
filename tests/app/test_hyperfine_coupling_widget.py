@@ -357,3 +357,113 @@ def test_declining_removal_via_row_x_changes_nothing(qapp, monkeypatch: pytest.M
 
     assert removed == []
     assert [row.key for row in widget._source_rows] == ["a"]
+
+
+def test_run_all_and_mixed_selection_exclude_read_only_rows(qapp) -> None:
+    widget = HyperfineCouplingWidget()
+    submitted: list[list[str]] = []
+    widget.submit_local_requested.connect(submitted.append)
+    widget.set_sources(
+        [
+            _source_row("ready_site", status="ready"),
+            _completed_row("result:old-1", read_only=True),
+        ]
+    )
+
+    # Run All (nothing selected) submits only the non-read-only row.
+    widget._sources_table.clearSelection()
+    widget._submit_local_button.click()
+    assert submitted == [["ready_site"]]
+
+    # Mixed selection of a ready row and a read-only historical result submits only the ready row.
+    widget._sources_table.selectAll()
+    widget._submit_local_button.click()
+    assert submitted == [["ready_site"], ["ready_site"]]
+
+
+def test_removing_read_only_row_leaving_catalogue_warns_by_name(
+    qapp, confirmed_destructive_actions
+) -> None:
+    widget = HyperfineCouplingWidget()
+    removed: list[list[str]] = []
+    widget.set_row_remover(
+        StubRowRemover(
+            lambda keys: removed.append(list(keys)),
+            submitted=lambda keys: len(keys),
+        )
+    )
+    widget.set_sources(
+        [
+            HyperfineSourceRow(
+                key="result:stale-1",
+                label="Preferred site",
+                charge_state="positive muon",
+                source_job="",
+                status="completed",
+                isotropic="-120.00",
+                contact_field="-0.4400",
+                dipolar="-10.00, 5.00, 5.00",
+                result_id="stale-1",
+                read_only=True,
+                removable=True,
+                leaves_catalogue=True,
+                has_job=True,
+            )
+        ]
+    )
+
+    widget._sources_table.cellWidget(0, widget._SOURCE_REMOVE_COLUMN).click()
+
+    assert len(confirmed_destructive_actions) == 1
+    assert (
+        "'Preferred site' leaves the Site catalogue with its name and notes: "
+        "it is stale and no other page uses it."
+    ) in confirmed_destructive_actions[0]["detail"]
+    assert removed == [["result:stale-1"]]
+
+
+def test_removing_standalone_result_reports_actual_job_counts(
+    qapp, confirmed_destructive_actions
+) -> None:
+    widget = HyperfineCouplingWidget()
+    removed: list[list[str]] = []
+    widget.set_row_remover(
+        StubRowRemover(
+            lambda keys: removed.append(list(keys)),
+            submitted=lambda keys: sum(key == "failed_site" for key in keys),
+        )
+    )
+    standalone = HyperfineSourceRow(
+        key="result:standalone-1",
+        label="Standalone",
+        charge_state="positive muon",
+        source_job="",
+        status="completed",
+        isotropic="-100.00",
+        contact_field="-0.3600",
+        dipolar="-10.00, 5.00, 5.00",
+        result_id="standalone-1",
+        read_only=True,
+        removable=True,
+        has_job=False,
+    )
+    failed = HyperfineSourceRow(
+        key="failed_site",
+        label="Failed site",
+        charge_state="positive muon",
+        source_job="relax-failed",
+        status="failed",
+        has_job=True,
+    )
+    widget.set_sources([standalone, failed])
+
+    # Standalone jobless result alone reports no submitted job.
+    widget._sources_table.cellWidget(0, widget._SOURCE_REMOVE_COLUMN).click()
+    assert len(confirmed_destructive_actions) == 1
+    assert "submitted job" not in confirmed_destructive_actions[0]["detail"]
+
+    # Mixed selection (1 standalone + 1 failed job) counts only the 1 real job.
+    widget._sources_table.selectAll()
+    widget._remove_selected_button.click()
+    assert len(confirmed_destructive_actions) == 2
+    assert "1 site already has a submitted job." in confirmed_destructive_actions[1]["detail"]
