@@ -50,7 +50,7 @@ def test_expands_one_spin_polarised_magres_job_per_site() -> None:
     assert "TASK : MAGRES" in param
     assert "MAGRES_TASK : HYPERFINE" in param
     assert "SPIN_POLARIZED : TRUE" in param
-    assert "WRITE_FORMATTED_DENSITY : TRUE" in param
+    assert "WRITE_FORMATTED_DENSITY" not in param
     assert "CHARGE : 1" in param
     assert "%BLOCK SPECIES_GAMMA" in cell
     assert "H:mu" in cell.split("%BLOCK SPECIES_GAMMA")[1]
@@ -82,7 +82,12 @@ def test_row_settings_are_layered_but_controlled_keywords_are_refused() -> None:
     )
     assert "ELEC_ENERGY_TOL : 1e-08 eV" in write_param(job.param_file)
 
-    for name, value in (("task", "SINGLEPOINT"), ("spin_polarized", False), ("charge", 0)):
+    for name, value in (
+        ("task", "SINGLEPOINT"),
+        ("spin_polarized", False),
+        ("write_formatted_density", True),
+        ("charge", 0),
+    ):
         override = ParamTemplate(keywords=(KeywordAssignment(name, value),))
         with pytest.raises(ValueError, match="set by the Hyperfine Coupling workflow"):
             expand_hyperfine_jobs(
@@ -95,6 +100,16 @@ def test_row_settings_are_layered_but_controlled_keywords_are_refused() -> None:
                 name_prefix="hyperfine",
                 user_overrides=InputTemplate(param=override),
             )
+
+    # Lower-precedence defaults carrying write_formatted_density are stripped.
+    (stripped,) = expand_hyperfine_jobs(
+        jobs=[HyperfineJobConfig(source=_source())],
+        name_prefix="hyperfine",
+        global_defaults=InputTemplate(
+            param=ParamTemplate(keywords=(KeywordAssignment("write_formatted_density", True),))
+        ),
+    )
+    assert "WRITE_FORMATTED_DENSITY" not in write_param(stripped.param_file)
 
     cleared = ParamTemplate(cleared_keywords=("spin_polarized",))
     with pytest.raises(ValueError, match="set by the Hyperfine Coupling workflow"):

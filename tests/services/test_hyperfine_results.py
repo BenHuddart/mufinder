@@ -90,7 +90,6 @@ def _result(shell: dict | None, *, site_job: str, structure_id: str) -> Result:
     )
     payload = hyperfine_result_payload(
         tensor,
-        pseudo_spin_density_angstrom3=None,
         shell=shell,
         source={
             "source_site_id": str(uuid4()),
@@ -304,3 +303,34 @@ def test_handoff_warns_when_the_form_shell_splits_a_tie_of_different_moments(
     assert "keeps 1 of the 2 magnetic ions" in main.warning
     assert "nnn = 2 includes them all" in main.warning
     assert workspace.warning == ""
+
+
+def test_hyperfine_result_payload_omits_pseudo_keys_and_ignores_legacy_pseudo_keys(
+    tmp_path: Path,
+) -> None:
+    relaxation_job, relaxed_structure = str(uuid4()), str(uuid4())
+    shell = contact_shell_inputs(_structure(), (2.2, -0.02, 2.0))
+    result = _result(shell, site_job=relaxation_job, structure_id=relaxed_structure)
+
+    assert "pseudo_spin_density_bohr3" not in result.data
+    assert "pseudo_contact_field_T" not in result.data
+
+    # Legacy saved results with pseudo_* keys still work for hand-off.
+    legacy = Result(
+        result_type=HYPERFINE_CALC_TYPE,
+        data={
+            **result.data,
+            "pseudo_spin_density_bohr3": -0.018,
+            "pseudo_contact_field_T": -0.9434,
+        },
+    )
+    document = _document(tmp_path)
+    document.ui_state["magnetic_field_form"] = {
+        "selected_muon_site": _site_state(job_id=relaxation_job),
+        "contact_nnn": 1,
+    }
+    assert handoff_unavailable_reason(legacy) == ""
+    (target,) = plan_magnetic_field_handoff(document, legacy)
+    assert target.coupling == pytest.approx(
+        per_bohr3_to_per_angstrom3(result.data["spin_density_bohr3"]) / 2.0
+    )

@@ -119,9 +119,7 @@ def _stage_rows(window, document) -> None:
 def _show_hyperfine_rows(window) -> None:
     view = window._hyperfine_coupling_view
     view.set_sources([HyperfineSourceRow("mu1", "mu1", "Positive muon", "relax-mu1", "ready")])
-    view.set_results(
-        [HyperfineResultRow("mu1", "mu1", "Positive muon", "1.0", "0.1", "0.0", "0.1", "0.0")]
-    )
+    view.set_results([HyperfineResultRow("mu1", "mu1", "Positive muon", "1.0", "0.1", "0.0")])
 
 
 def _show_quantum_rows(window) -> None:

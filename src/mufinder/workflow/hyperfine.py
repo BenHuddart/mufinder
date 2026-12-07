@@ -1,11 +1,10 @@
 """Hyperfine Coupling CASTEP workflow expansion.
 
 One ``TASK : MAGRES`` / ``MAGRES_TASK : HYPERFINE`` job per relaxed muon site.
-The job is spin polarised (CASTEP stops a hyperfine run that is not) and writes
-its formatted density, whose spin column gives the pseudo spin density at the
-muon alongside CASTEP's reconstructed tensor. The sources are the relaxed sites
-Quantum Corrections also starts from, so this module reuses its source record
-and eligibility check.
+The job is spin polarised (CASTEP stops a hyperfine run that is not) and uses
+CASTEP's PAW-reconstructed ``.magres`` hyperfine tensor directly. The sources
+are the relaxed sites Quantum Corrections also starts from, so this module
+reuses its source record and eligibility check.
 """
 
 from __future__ import annotations
@@ -31,8 +30,11 @@ from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate
 #: The muon's species label in every hyperfine job; its outputs are read by it.
 HYPERFINE_MUON_SPECIES = "H:mu"
 
-#: Parameters the workflow sets on every job; a row's settings may not override them.
+#: Parameters the workflow controls on every job; a row's settings may not override them.
 #: ``CHARGE`` follows the source relaxation's charge state, which the result records.
+#: ``write_formatted_density`` stays workflow-controlled and is explicitly cleared rather
+#: than emitted so hyperfine jobs rely exclusively on CASTEP's PAW-reconstructed ``.magres``
+#: output without generating a large ``.den_fmt`` that cluster retrieval skips.
 HYPERFINE_CONTROLLED_PARAM_KEYWORDS = (
     "task",
     "magres_task",
@@ -89,13 +91,15 @@ def expand_hyperfine_jobs(
             KeywordAssignment("task", "MAGRES"),
             KeywordAssignment("magres_task", "HYPERFINE"),
             KeywordAssignment("spin_polarized", True),
-            KeywordAssignment("write_formatted_density", True),
         ]
         if config.source.charge_state:
             keywords.append(KeywordAssignment("charge", 0 if muonium else 1))
         base = InputTemplate(
             cell=CellTemplate(extra_blocks=muon_species_blocks(config.muon_species)),
-            param=ParamTemplate(keywords=tuple(keywords)),
+            param=ParamTemplate(
+                keywords=tuple(keywords),
+                cleared_keywords=("write_formatted_density",),
+            ),
         )
         patch_template = compose_patch(base, overrides)
         patch = JobPatch(

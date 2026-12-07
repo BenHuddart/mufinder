@@ -74,8 +74,6 @@ class HyperfineResultRow:
     charge_state: str
     isotropic: str
     contact_field: str
-    pseudo_contact_field: str
-    ratio: str
     dipolar: str
     handoff_reason: str = ""
 
@@ -90,12 +88,6 @@ RESULT_COLUMNS: tuple[tuple[str, str], ...] = (
         "spin density, in the physical sign convention",
     ),
     ("B_c (T)", "Contact field at the muon, A_iso / (g_e γ_μ/2π)"),
-    (
-        "B_c pseudo (T)",
-        "Contact field from the pseudo spin density at the muon, without the core "
-        "reconstruction; empty when the formatted density could not be read",
-    ),
-    ("Reconstructed / pseudo", "B_c divided by B_c pseudo"),
     (
         "Dipolar (MHz)",
         "Principal values of the anisotropic (dipolar) part of the tensor, ascending",
@@ -149,9 +141,8 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         layout.addWidget(subtitle)
         summary = QLabel(
             "Each site runs as one spin-polarised CASTEP magres job. CASTEP reconstructs the "
-            "spin density at the muon from its projectors; the pseudo spin density from the "
-            "same job is shown beside it as a check. See the Hyperfine Coupling theory page in "
-            "the user guide."
+            "all-electron spin density at the muon from its PAW projectors and reports the "
+            "hyperfine tensor. See the Hyperfine Coupling theory page in the user guide."
         )
         summary.setWordWrap(True)
         style_hint_text(summary)
@@ -170,9 +161,9 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         sources_layout.addLayout(heading)
         source_hint = QLabel(
             "Each row starts from a completed muon relaxation and inherits its electronic "
-            "settings. The job is always spin polarised and writes its formatted density; every "
-            "setting is locked while the row's job is queued or running. A completed row can be "
-            "run again once one of its parameters is changed; its new result replaces the old one."
+            "settings. The job is always spin polarised; every setting is locked while the "
+            "row's job is queued or running. A completed row can be run again once one of its "
+            "parameters is changed; its new result replaces the old one."
         )
         source_hint.setWordWrap(True)
         style_hint_text(source_hint)
@@ -280,8 +271,6 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
                     row.charge_state,
                     row.isotropic,
                     row.contact_field,
-                    row.pseudo_contact_field,
-                    row.ratio,
                     row.dipolar,
                 )
                 for row in rows

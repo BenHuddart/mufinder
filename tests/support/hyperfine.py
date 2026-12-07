@@ -42,7 +42,6 @@ def add_hyperfine_handoff_result(
         result_type=HYPERFINE_CALC_TYPE,
         data=hyperfine_result_payload(
             tensor,
-            pseudo_spin_density_angstrom3=None,
             shell=shell,
             source={
                 "source_site_id": None,

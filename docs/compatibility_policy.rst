@@ -1424,6 +1424,16 @@ Compatibility ledger
        ``energy_barriers`` and Magnetic Fields entries are read as before.
      - Ignored data. Keep the key; drop the two entries only in a
        saved-project migration that has another reason to run.
+   * - ``pseudo_spin_density_bohr3`` and ``pseudo_contact_field_T`` in a
+       ``castep_hyperfine`` result's ``data``
+     - Saved ``Result`` payloads; ``mufinder.services.hyperfine_results``,
+       ``mufinder.app.workflow_controllers.hyperfine_coupling``
+     - ``castep_hyperfine`` results store CASTEP's PAW-reconstructed ``magres``
+       coupling and contact-shell inputs without pseudo spin density fields.
+       Saved results carrying ``pseudo_spin_density_bohr3`` or
+       ``pseudo_contact_field_T`` load cleanly and both keys are ignored by the
+       view and the Magnetic Fields hand-off.
+     - Ignored data; no schema migration is required.
 
 Saved-project schema migrations
 -------------------------------
@@ -2315,6 +2325,23 @@ own code and tests called them.
   pages have no scope to switch.
 - ``rename_source``: rename the site in the Site catalogue
   (``mufinder.services.stopping_sites.rename_stopping_site``).
+
+Hyperfine Coupling reads CASTEP's PAW-reconstructed ``.magres`` output
+exclusively and does not write or retrieve ``.den_fmt``; the following
+pseudo-density fields and parameter are absent (no shim, and no persisted data
+depends on them), while ``mufinder.science.hyperfine.spin_density_at`` remains
+available as a pure science helper:
+
+- ``ParsedJobArtifacts.pseudo_spin_density_angstrom3`` and
+  ``ParsedJobArtifacts.spin_density_error``
+  (``mufinder.services.job_artifacts``): ``collect_job_artifacts`` parses only
+  ``<seed>.magres`` for hyperfine jobs.
+- The ``pseudo_spin_density_angstrom3`` keyword argument of
+  ``hyperfine_result_payload`` (``mufinder.services.hyperfine_results``): call
+  ``hyperfine_result_payload(tensor, shell=..., source=...)``.
+- ``HyperfineResultRow.pseudo_contact_field`` and ``HyperfineResultRow.ratio``
+  (``mufinder.app.hyperfine_coupling_widget``): the Completed Results table
+  shows the reconstructed coupling, contact field and dipolar principal values.
 
 UEP generated-site coordinate frame
 -----------------------------------

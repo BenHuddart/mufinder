@@ -48,14 +48,19 @@ inside the core region of its own hydrogen pseudopotential, so the pseudo spin
 density at the muon is not the true one. The projector-augmented-wave (PAW)
 method reconstructs the all-electron density there from the pseudo
 wavefunctions (Bonhomme *et al.* 2012), and CASTEP's hyperfine calculation does
-this reconstruction. MuFinder reports both: the reconstructed value from the
-tensor and the pseudo value from the formatted density, evaluated at the muon
-by Fourier interpolation of the plane-wave density.
+this reconstruction. MuFinder uses CASTEP's PAW-reconstructed ``.magres``
+tensor exclusively — both for the results table and for the Magnetic Fields
+hand-off — and does not write or retrieve a ``.den_fmt`` pseudo-density grid
+for hyperfine jobs.
 
-Onuorah *et al.* (2018) found the reconstructed contact field 28–40 % larger
-than the pseudo one in Fe, Co and Ni. The pseudo value happened to sit closer
-to experiment, which they traced to a cancellation between the missing
-reconstruction and the missing zero-point motion of the muon.
+Onuorah *et al.* (2018) compared the PAW-reconstructed and smooth pseudo spin
+densities in Fe, Co and Ni and found the reconstructed contact field 28–40 %
+larger than the pseudo one. The pseudo value happened to sit closer to
+experiment in those elemental metals, which they traced to a fortuitous
+cancellation between the missing PAW core reconstruction and the missing
+zero-point motion of the muon (a cancellation that fails in muonium and
+transferred-hyperfine ligand sites). The benchmark tables below include the
+smooth pseudo values from ``.den_fmt`` for comparison against the literature.
 
 CASTEP's sign
 -------------
@@ -88,7 +93,7 @@ gyromagnetic ratio in ``SPECIES_GAMMA``:
    * - :math:`B_c`
      - 17.05 T
      - 16.4 T
-   * - :math:`\rho_s` pseudo
+   * - :math:`\rho_s` pseudo (``.den_fmt``, for comparison)
      - 0.258 :math:`a_0^{-3}`
      - :math:`1/\pi = 0.318\,a_0^{-3}` (exact)
 
@@ -108,10 +113,10 @@ k-point mesh and 0.1 eV smearing. The Fe moments converge to 2.20 μB.
    :widths: 34 22 22 22
 
    * - Quantity
-     - MuFinder
+     - CASTEP / MuFinder
      - Onuorah *et al.* 2018
      - Experiment
-   * - :math:`\rho_s` pseudo
+   * - :math:`\rho_s` pseudo (``.den_fmt``)
      - -0.0180 :math:`a_0^{-3}`
      - -0.0179 :math:`a_0^{-3}`
      -
@@ -119,11 +124,11 @@ k-point mesh and 0.1 eV smearing. The Fe moments converge to 2.20 μB.
      - -0.0228 :math:`a_0^{-3}`
      - -0.0238 :math:`a_0^{-3}`
      -
-   * - :math:`B_c` pseudo
+   * - :math:`B_c` pseudo (``.den_fmt``)
      - -0.94 T
      - -0.94 T
      -
-   * - :math:`B_c` reconstructed
+   * - :math:`B_c` reconstructed (reported by MuFinder)
      - -1.20 T
      - -1.25 T
      - -1.11 T

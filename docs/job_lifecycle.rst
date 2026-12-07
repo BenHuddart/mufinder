@@ -493,8 +493,9 @@ Retrieval flags
 Which secondary outputs a job produces is one value,
 :class:`~mufinder.services.job_artifacts.RetrievalFlags`: ``retrieve_den_fmt``
 (UEP source jobs), ``retrieve_out_cell`` (pristine and muon relaxations),
-``retrieve_phonon`` (quantum-phonon jobs) and ``retrieve_ts`` (transition-state
-and NEB jobs), set by ``RetrievalFlags.for_calc_type``, plus
+``retrieve_phonon`` (quantum-phonon jobs), ``retrieve_ts`` (transition-state
+and NEB jobs) and ``retrieve_magres`` (hyperfine jobs), set by
+``RetrievalFlags.for_calc_type``, plus
 ``task_farming_enabled`` and ``num_farms``, because a farmed run writes
 ``<seed>_farmNNN.<ext>``. ``submit_local_jobs`` takes a ``retrieval_for_job``
 callback, ``ClusterJobSubmission`` carries a ``retrieval`` field, and a cluster

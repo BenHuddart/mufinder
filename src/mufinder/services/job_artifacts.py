@@ -4,8 +4,7 @@ When a CASTEP job finishes, MuFinder parses several *secondary* output files
 beyond the primary ``.castep`` result: the relaxed ``-out.cell`` (relaxation
 workflows), the ``.phonon`` file plus its derived quantum quantities (quantum
 corrections), the ``.ts`` transition-state file (energy barriers), and the
-``.magres`` hyperfine tensors with the spin density at the muon from the
-``.den_fmt`` (hyperfine coupling). These
+``.magres`` hyperfine tensors (hyperfine coupling). These
 parses used to run twice on the GUI thread per completed job — once as a
 failure-detection guard in ``MainWindow._on_local_job_finished`` and again in
 the owning workflow controller's ``build_result`` — serializing N jobs'
@@ -36,7 +35,6 @@ from pathlib import Path
 from typing import Any
 
 from mufinder.castep_io.cell_parser import ParsedCell, parse_cell_file
-from mufinder.castep_io.charge_density import parse_formatted_density
 from mufinder.castep_io.magres import (
     HyperfineTensor,
     hyperfine_tensor_for_species,
@@ -44,7 +42,6 @@ from mufinder.castep_io.magres import (
 )
 from mufinder.castep_io.ts_parser import TransitionStatePath, parse_transition_state_file
 from mufinder.domain.workflows import calc_type_spec
-from mufinder.science.hyperfine import spin_density_at
 from mufinder.science.kpoint_grids import lattice_parameters
 from mufinder.science.quantum_phonons import (
     PhononCalculation,
@@ -105,12 +102,6 @@ class ParsedJobArtifacts:
     magres_error: str | None = None
     #: ``True`` when the requested ``.magres`` file was absent on disk.
     magres_missing: bool = False
-    #: Pseudo spin density at the muon, in Å^-3, from the job's ``.den_fmt``
-    #: and the muon position in its ``.cell``. ``None`` with
-    #: ``spin_density_error`` set when either could not be read; a missing
-    #: density is a warning, not a failure.
-    pseudo_spin_density_angstrom3: float | None = None
-    spin_density_error: str | None = None
 
     #: Source file paths the collector inspected (for diagnostics / provenance).
     out_cell_path: Path | None = None
@@ -184,7 +175,7 @@ class RetrievalFlags:
         UEP source jobs keep their ``.den_fmt``; pristine and muon relaxations
         their ``-out.cell``; quantum-phonon jobs their ``.phonon``;
         transition-state and NEB jobs their ``.ts``; and hyperfine jobs their
-        ``.magres`` and ``.den_fmt``. Every other calc type
+        ``.magres``. Every other calc type
         produces only the primary ``.castep``. The farm count is per job, not
         per calc type, so the caller supplies it.
         """
@@ -357,8 +348,6 @@ def collect_job_artifacts(
     magres: HyperfineTensor | None = None
     magres_error: str | None = None
     magres_missing = False
-    pseudo_spin_density: float | None = None
-    spin_density_error: str | None = None
     if want_magres:
         if magres_path is None or not magres_path.exists():
             magres_missing = True
@@ -372,11 +361,6 @@ def collect_job_artifacts(
                 # as the cell branch.
                 magres = None
                 magres_error = str(exc)
-        # The density only matters beside a tensor; a job without one fails anyway.
-        if output_dir is not None and magres is not None:
-            pseudo_spin_density, spin_density_error = _muon_pseudo_spin_density(
-                output_dir, seed_name
-            )
 
     return ParsedJobArtifacts(
         relaxed_cell=relaxed_cell,
@@ -392,38 +376,11 @@ def collect_job_artifacts(
         magres=magres,
         magres_error=magres_error,
         magres_missing=magres_missing,
-        pseudo_spin_density_angstrom3=pseudo_spin_density,
-        spin_density_error=spin_density_error,
         out_cell_path=out_cell_path,
         phonon_path=phonon_path,
         ts_path=ts_path,
         magres_path=magres_path,
     )
-
-
-def _muon_pseudo_spin_density(output_dir: Path, seed_name: str) -> tuple[float | None, str | None]:
-    """Return the pseudo spin density at the muon in Å^-3, or ``None`` and why not.
-
-    The muon position is read from the job's own ``.cell``, the input the run
-    used; the density from its ``.den_fmt``.
-    """
-
-    density_path = output_dir / f"{seed_name}.den_fmt"
-    if not density_path.exists():
-        return None, f"Formatted density {density_path.name} was not found."
-    try:
-        cell = parse_cell_file(output_dir / f"{seed_name}.cell", geometry_only=True)
-        muon_positions = [
-            position
-            for species, position in zip(cell.species, cell.fractional_positions, strict=True)
-            if species == HYPERFINE_MUON_SPECIES
-        ]
-        if len(muon_positions) != 1:
-            return None, f"Expected one {HYPERFINE_MUON_SPECIES} atom in {seed_name}.cell."
-        return spin_density_at(parse_formatted_density(density_path), muon_positions[0]), None
-    except Exception as exc:
-        # Never raise on the worker thread: an unreadable density is a warning.
-        return None, str(exc)
 
 
 __all__ = [

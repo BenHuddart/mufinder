@@ -1,12 +1,13 @@
-"""Muon hyperfine coupling from a CASTEP magres run and its spin density.
+"""Muon hyperfine coupling from a CASTEP magres run.
 
 The Hyperfine Coupling workflow runs one ``TASK : MAGRES`` /
 ``MAGRES_TASK : HYPERFINE`` job per muon site. CASTEP reconstructs the
 all-electron spin density at the muon with its PAW/GIPAW projectors and reports
-the hyperfine tensor in MHz. The same job writes the pseudo spin density on its
-FFT grid (``.den_fmt``); evaluated at the muon it gives the contact field without
-the reconstruction, the quantity Onuorah, Bonfà and De Renzi compare against the
-reconstructed one (Phys. Rev. B 97, 174414 (2018)).
+the hyperfine tensor in MHz. :func:`spin_density_at` also evaluates a formatted
+density grid (``.den_fmt``) at a fractional position by Fourier interpolation,
+giving the smooth pseudo spin density without the core reconstruction (as
+compared against the reconstructed density in Onuorah, Bonfà and De Renzi,
+Phys. Rev. B 97, 174414 (2018)).
 
 Conventions, checked against CASTEP 26.11 runs:
 

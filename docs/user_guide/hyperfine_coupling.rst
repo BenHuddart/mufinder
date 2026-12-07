@@ -19,14 +19,13 @@ muon's hyperfine tensor. MuFinder reads that tensor and reports:
 
 - the isotropic (Fermi contact) coupling :math:`A_\mathrm{iso}` in MHz, and the
   contact field :math:`B_c` in tesla that it corresponds to;
-- the principal values of the anisotropic (dipolar) part of the tensor, in MHz;
-- the contact field from the *pseudo* spin density at the muon, read from the
-  same job's formatted density without the PAW reconstruction, as a cross-check.
+- the principal values of the anisotropic (dipolar) part of the tensor, in MHz.
 
-Onuorah, Bonfà and De Renzi (2018) compared these two spin densities for muons
-in Fe, Co, Ni, MnSi and MnGe. The reconstructed one is the better-founded
-number; the pseudo one is 20–30 % smaller. A ratio far outside that range is a
-reason to check the job's convergence before using the result.
+CASTEP's ``.magres`` output already incorporates the PAW all-electron core
+reconstruction at the muon, so MuFinder uses it directly without writing or
+retrieving a formatted density file (``.den_fmt``). See
+:doc:`/user_guide/hyperfine_coupling_theory` for the PAW-versus-pseudo
+comparison and benchmark numbers in Fe and vacuum muonium.
 
 Before you start
 ----------------
@@ -64,8 +63,8 @@ Running the workflow
    ready row. The row's ``Status`` then follows the job.
 4. **Review the result.** When the job completes and its ``.magres`` file
    parses, a row appears under ``Completed Results`` (see
-   `Outputs and interpretation`_). Check the jobs dashboard for warnings: a
-   missing pseudo spin density, or a source relaxation without Mulliken spins.
+   `Outputs and interpretation`_). Check the Job Dashboard for warnings, such
+   as a source relaxation without Mulliken spins.
 5. **Optionally hand the coupling to Magnetic Fields.** Select one result and
    click ``Use in Magnetic Fields`` (see `Using the coupling in Magnetic
    Fields`_).
@@ -144,11 +143,14 @@ not run off the page, after asking; the site stays in the Site catalogue and
 can be added again. The one exception is a stale site the catalogue kept only
 for this row and no other page uses, such as one whose analysis was regrouped
 without it: it leaves with its name and notes, and the question names it. A
-stale site its analysis still groups, such as one whose relaxation was started
-again, stays. A row with a job stays. A chosen site that goes stale
-before it runs, because its relaxation was reset or its analysis regrouped,
-stays greyed with the reason as its status and tooltip: it cannot run or be
-configured (the run buttons say the row is stale), and it can be removed.
+stale cluster site whose analysis still groups it (for example, one whose
+representative relaxation was started again while the analysis still groups
+that cluster) stays; an ungrouped site whose relaxation was started again
+leaves with its name and notes when no other page uses it. A row with a job
+stays. A chosen site that goes stale before it runs, because its relaxation was
+started again or removed or its analysis regrouped, stays greyed with the
+reason as its status and tooltip: it cannot run or be configured (the run
+buttons say the row is stale), and it can be removed.
 
 A Run checks that the sites it runs belong to the project's active host; sites
 on the page that the Run leaves out are not checked. Sites on one other host
@@ -177,11 +179,6 @@ its definition:
    * - ``B_c (T)``
      - The contact field that :math:`A_\mathrm{iso}` corresponds to, to four
        decimals.
-   * - ``B_c pseudo (T)``
-     - The contact field from the pseudo spin density at the muon; empty when
-       the job wrote no readable formatted density.
-   * - ``Reconstructed / pseudo``
-     - ``B_c`` divided by ``B_c pseudo``.
    * - ``Dipolar (MHz)``
      - The three principal values of the traceless anisotropic part, in
        ascending order.
@@ -203,10 +200,11 @@ densities and needs a well-converged ground state. The dialog is titled
 parameters`` for a queued or running row, or a completed row whose input files
 are missing).
 
-The workflow sets ``TASK``, ``MAGRES_TASK``, ``SPIN_POLARIZED`` (in either
-spelling), ``WRITE_FORMATTED_DENSITY`` and ``CHARGE`` (from the source's charge
-state) itself: the dialog does not offer
-them, and the source relaxation's values for them are not carried over. The k-point mesh matters
+The workflow controls ``TASK``, ``MAGRES_TASK``, ``SPIN_POLARIZED`` (in either
+spelling), ``WRITE_FORMATTED_DENSITY`` (kept off so no ``.den_fmt`` is written)
+and ``CHARGE`` (from the source's charge state) itself: the dialog does not
+offer them, and the source relaxation's values for them are not carried over.
+The k-point mesh matters
 more here than for a relaxation, especially in metals: Onuorah *et al.* found
 the contact field converged only with meshes equivalent to 16 × 16 × 16 for
 the bcc Fe unit cell.
@@ -218,26 +216,23 @@ Each job is a fresh CASTEP run with:
 
 - ``TASK : MAGRES`` and ``MAGRES_TASK : HYPERFINE``;
 - ``SPIN_POLARIZED : TRUE`` (CASTEP stops a hyperfine run that is not spin
-  polarised) and ``WRITE_FORMATTED_DENSITY : TRUE``;
+  polarised);
 - ``CHARGE : 1`` for a diamagnetic muon and ``CHARGE : 0`` for muonium, with
   ``SPIN=1`` seeded on the muon of a muonium site so the run stays open-shell;
 - ``SPECIES_MASS`` and ``SPECIES_GAMMA`` for ``H:mu``. The gyromagnetic ratio is
   the CODATA muon value, so CASTEP scales the muon's tensor by the muon's
   gyromagnetic ratio rather than the proton's.
 
-The job writes ``<seed>.magres``, which holds the tensors, and
-``<seed>.den_fmt``, which holds the charge and spin density on CASTEP's fine
-grid. Both are retrieved from a cluster with the ``.castep`` output. The
-formatted density of a large supercell runs to hundreds of megabytes.
+The job writes ``<seed>.magres``, which holds the hyperfine tensors; it is
+retrieved from a cluster alongside the ``.castep`` output. No formatted density
+(``.den_fmt``) is written or retrieved.
 
 A job without a readable ``.magres`` from its own run fails. When CASTEP
 stopped before writing one, for example because the ground state did not
 converge, the Job Dashboard shows CASTEP's error; otherwise it shows
 ``Expected CASTEP magres output was not found``, ``Failed to read CASTEP magres
 output``, or, for a ``.magres`` older than the run, that the file predates
-this run. A missing or unreadable ``.den_fmt``, or one older than the run, does
-not fail the job: the ``B_c pseudo (T)`` cell stays empty and the run carries a
-warning.
+this run.
 
 Outputs and interpretation
 --------------------------
@@ -251,9 +246,6 @@ MuFinder converts CASTEP's tensor before showing it:
 - **Contact field.** :math:`B_c = A_\mathrm{iso} / (g_e\,\gamma_\mu/2\pi)`, with
   :math:`g_e = 2.0023` and :math:`\gamma_\mu/2\pi = 135.54` MHz/T, so 1 T of
   contact field is 271.4 MHz.
-- **Pseudo cross-check.** The spin density column of the formatted density is
-  evaluated at the muon by Fourier interpolation and turned into a field with
-  :math:`B_c = (2\mu_0/3)\,\mu_B\,\rho_s`.
 
 In a magnetic host the dipolar part of CASTEP's tensor is the dipolar field of
 the spin density inside the periodic supercell. Magnetic Fields computes the

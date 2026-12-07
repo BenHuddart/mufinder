@@ -2405,7 +2405,8 @@ rewriting a muon site's status, run id and total energy.
 
 **Parse once, off the GUI thread.** A completed job's secondary outputs (the
 relaxed ``-out.cell``, the ``.phonon`` file with its derived quantum
-quantities, and the ``.ts`` transition-state file) are parsed once, on the
+quantities, the ``.ts`` transition-state file and the ``.magres`` hyperfine
+tensor) are parsed once, on the
 runner worker thread. Each runner calls
 :func:`~mufinder.services.job_artifacts.collect_job_artifacts` after the primary
 ``.castep`` parse succeeds and delivers a
@@ -2438,7 +2439,9 @@ strings and never re-reads a file the carrier holds. The overrides are:
   including a ``PhononParseError`` from the ZPE, gamma-point or witness
   computation;
 - energy barriers: an NEB or transition-state job's ``.ts`` is missing or
-  unparseable.
+  unparseable;
+- hyperfine coupling: a magres job's ``.magres`` is missing, unparseable or
+  older than the current run.
 
 ``build_result`` therefore contributes only the success-path payload. A new
 failure check goes in the owning controller's ``validate_artifacts`` and reads
@@ -2824,7 +2827,7 @@ Controller summary
        :mod:`mufinder.services.source_candidates`. ``materialize`` expands
        through ``expand_hyperfine_jobs``; ``validate_artifacts`` fails a job
        without a readable ``.magres``; ``build_result`` stores the muon's
-       sign-corrected tensor, contact field and pseudo spin density, and the
+       sign-corrected tensor and contact field, and the
        contact-shell inputs from the source relaxation's Mulliken spins
        (:mod:`mufinder.services.hyperfine_results`, which plans and applies the
        hand-off to Magnetic Fields forms). ``use_in_magnetic_fields`` runs that
