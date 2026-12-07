@@ -305,7 +305,11 @@ def test_the_row_menu_configures_no_stale_site(page, monkeypatch: pytest.MonkeyP
     ],
 )
 def test_the_removal_question_says_which_sites_leave_the_catalogue(
-    page, confirmed_destructive_actions, leaving: tuple[str, ...], detail: str
+    page,
+    monkeypatch: pytest.MonkeyPatch,
+    confirmed_destructive_actions,
+    leaving: tuple[str, ...],
+    detail: str,
 ) -> None:
     widget, make_row, _title = page
     widget.set_sources(
@@ -316,12 +320,32 @@ def test_the_removal_question_says_which_sites_leave_the_catalogue(
             for key in ("a", "b", "c")
         ]
     )
-    _remove_like_the_controller(widget)
+    removed = _remove_like_the_controller(widget)
+    install_fake_menu(monkeypatch)
     widget._sources_table.selectAll()
 
-    widget._remove_selected_sources()
+    trigger(open_row_menu(widget._sources_table), "Remove")
 
     assert confirmed_destructive_actions[0]["detail"] == detail
+    assert removed == [["a", "b", "c"]]
+
+
+def test_a_row_that_stops_being_stale_loses_the_grey_and_the_reason(page) -> None:
+    widget, make_row, _title = page
+    widget.set_sources([make_row("a", STALE_REASON, stale=True, removable=True)])
+    table = widget._sources_table
+
+    # Its relaxation completes again: the table reuses the row's items.
+    widget.set_sources([make_row("a", removable=True)])
+
+    for column in range(table.columnCount()):
+        item = table.item(0, column)
+        if item is None:
+            continue
+        assert STALE_REASON not in item.toolTip()
+        if column != widget._SOURCE_STATUS_COLUMN:
+            # Back to the palette's text colour: no foreground of its own.
+            assert item.data(Qt.ItemDataRole.ForegroundRole) is None
 
 
 def test_a_stale_site_that_stays_in_the_catalogue_is_not_said_to_leave(page) -> None:

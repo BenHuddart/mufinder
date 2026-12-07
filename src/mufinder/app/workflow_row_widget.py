@@ -50,6 +50,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
+from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -2964,13 +2965,16 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         self._source_label.setText(f"Sites ({count})")
 
     def create_source_row_cells(self, row_index: int, row: Any) -> None:
-        # A chosen site that went stale is greyed, with the reason in every cell's tooltip.
-        if not getattr(row, "stale", False):
-            return
+        # A chosen site that went stale is greyed, with the reason in every cell's
+        # tooltip. The table reuses its items, so a row that is not stale clears
+        # the reason a stale row left in its place.
+        stale = bool(getattr(row, "stale", False))
         for column in range(self._sources_table.columnCount()):
             item = self._sources_table.item(row_index, column)
             if item is not None:
-                item.setToolTip(row.status)
+                item.setToolTip(row.status if stale else "")
+            if not stale:
+                continue
             widget = self._sources_table.cellWidget(row_index, column)
             if widget is not None:
                 widget.setEnabled(False)
@@ -2982,12 +2986,14 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
             return
         with QSignalBlocker(table):
             for row_index, row in enumerate(getattr(self, "_source_rows", ())):
-                if not getattr(row, "stale", False):
-                    continue
+                stale = bool(getattr(row, "stale", False))
                 for column in range(table.columnCount()):
                     item = table.item(row_index, column)
-                    if item is not None:
+                    if item is not None and stale:
                         item.setForeground(muted_text_brush())
+                    elif item is not None and column != self._SOURCE_STATUS_COLUMN:
+                        # A reused item drops the grey a stale row gave it.
+                        item.setForeground(QBrush())
 
     def _source_row_status(self, row: int) -> str:
         # A stale row's Status cell holds its reason; the actions read it as one word.

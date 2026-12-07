@@ -16,7 +16,7 @@ import pytest
 
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationRun, Result, Structure
+from mufinder.domain.models import CalculationRun, Result
 from mufinder.services.hyperfine_results import NO_MULLIKEN_SPINS_WARNING
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.project_service import ProjectService
@@ -35,6 +35,7 @@ from tests.support.muon_sites import (
     relaxation_job_id,
 )
 from tests.support.job_tables import answer_parameter_dialogs
+from tests.support.structures import host_structure
 from tests.support.parameter_dialogs import overlaps_at_the_shortest, record_parameter_dialog_intros
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "hyperfine"
@@ -706,16 +707,6 @@ def test_an_edited_row_survives_a_save_and_reopen(
     assert result.id in loaded.results
 
 
-def _host(label: str) -> Structure:
-    return Structure(
-        label=label,
-        origin="imported",
-        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
-        species=["Fe"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
-
-
 def _two_host_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A Hyperfine Coupling page with siteA on 'Host A' (active) and siteB on 'Host B'."""
 
@@ -726,7 +717,10 @@ def _two_host_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     document, controller, _view, key_a, _output_root = _setup(
         tmp_path, infos=infos, local_backend=local
     )
-    host_a, host_b = _host("Host A"), _host("Host B")
+    host_a, host_b = (
+        host_structure(label=label, species=("Fe",), positions=([0.0, 0.0, 0.0],))
+        for label in ("Host A", "Host B")
+    )
     document.structures[host_a.id] = host_a
     document.structures[host_b.id] = host_b
     document.project.host_structure_id = host_a.id
@@ -770,6 +764,25 @@ def test_a_run_over_sites_on_two_hosts_is_refused_with_why(
     assert controller.planned_jobs() == ()
     assert set(document.jobs) == jobs_before
     assert document.project.host_structure_id != UUID(key_b)
+
+
+def test_a_completed_row_on_another_host_does_not_stop_a_run_of_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document, controller, key_a, key_b, infos, _local, switches = _two_host_page(
+        tmp_path, monkeypatch
+    )
+    jobs_before = set(document.jobs)
+    controller.materialize([key_b])
+    (job_b,) = [document.jobs[job_id] for job_id in set(document.jobs) - jobs_before]
+    job_b.status = JobStatus.COMPLETED
+    assert controller.build_states()[key_b].status == "completed"
+
+    # Run with nothing selected: siteB's completed row does not run, so its host is not checked.
+    controller.submit([key_a, key_b], target="local")
+
+    assert infos == []
+    assert switches == []
 
 
 def test_a_run_over_another_hosts_sites_offers_the_switch(
@@ -1285,7 +1298,6 @@ def _stale_high_site(tmp_path: Path, variant: str):
         store_workspaces,
         two_site_project,
     )
-    from tests.support.structures import host_structure
 
     document, controller, view, _key, _output_root = _setup(tmp_path)
     host = host_structure()

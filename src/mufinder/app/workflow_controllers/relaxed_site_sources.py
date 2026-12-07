@@ -514,8 +514,10 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         offered. Sites on one host other than the active one ask to switch
         (``confirm_active_host``), and after a switch the Run is checked again
         against the active host; a mismatch the user does not resolve refuses
-        silently. Sites chosen for the page but not in this Run are not
-        checked: a page may list sites from more than one host.
+        silently. Sites chosen for the page but not in this Run, and rows in
+        it that cannot start (an unchanged completed row, an active or a
+        stale one), are not checked: a page may list sites from more than one
+        host.
         """
 
         if self.nothing_to_run(keys):
@@ -523,10 +525,15 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         document = self._context.document()
         if document is None:
             return True
+        # Only the rows that can start are checked: an unchanged completed row,
+        # an active one or a stale one is left out of the Run, as the submit
+        # filter leaves it out.
+        states = self.build_states()
         candidates = [
             candidate
             for key in dict.fromkeys(str(key) for key in keys)
-            if (candidate := self.candidate_by_key(key)) is not None
+            if (key not in states or workflow_row_state_is_ready(states, key))
+            and (candidate := self.candidate_by_key(key)) is not None
         ]
         if not candidates:
             return True
