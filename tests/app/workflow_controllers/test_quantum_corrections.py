@@ -44,7 +44,7 @@ from mufinder.app.workflow_controllers.quantum_corrections import (
     QuantumCorrectionsDeps,
 )
 
-from tests.support.muon_sites import choose_page_sites
+from tests.support.muon_sites import add_relaxed_muon_site, choose_page_sites
 from tests.support.jobs import set_job_state
 from tests.support.parameter_dialogs import record_parameter_dialog_intros
 from tests.support.quantum_corrections import (
@@ -160,9 +160,9 @@ def _displayed_witness(tmp_path: Path, data: dict) -> str:
 def test_quantum_controller_shows_the_corrected_energy_of_sites_with_a_result(
     tmp_path: Path,
 ) -> None:
-    """Hand-checked on the GdRu2Si2 numbers: site B is dE +0.257 with ZPE 0.654 against
-    site A's 0.558, so dE + ZPE is 0.257 + 0.654 - 0.558 = +0.353 eV, and a site with no
-    result shows a dash."""
+    """Hand-checked on the GdRu2Si2 numbers: site B is ΔE +0.257 with ZPE 0.654 against
+    site A's 0.558, so Δ(E + ZPE) is 0.257 + 0.654 - 0.558 = +0.353 eV once both sites
+    have results, and a dash while fewer than two comparable sites have results."""
 
     service = ProjectService()
     document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
@@ -177,21 +177,47 @@ def test_quantum_controller_shows_the_corrected_energy_of_sites_with_a_result(
     assert rows[key_b].corrected_energy == "–"
     assert rows[key_b].result_id == ""
 
-    job_a = _bind_phonon(service, document, definition, key_a, status=JobStatus.COMPLETED)
-    _store_phonon_result(document, job_a, {"muon_zpe_total_eV": 0.558})
-    controller.refresh_view()
-    rows = {row.key: row for row in controller._view.sources[-1]}
-    assert (rows[key_a].zpe, rows[key_a].corrected_energy) == ("0.558", "0.000")
-    assert (rows[key_b].zpe, rows[key_b].corrected_energy) == ("–", "–")
-
+    # Higher-energy site B completing alone must not show a moving-zero 0.000.
     job_b = _bind_phonon(service, document, definition, key_b, status=JobStatus.COMPLETED)
     result_b = _store_phonon_result(document, job_b, {"muon_zpe_total_eV": 0.654})
+    controller.refresh_view()
+    rows = {row.key: row for row in controller._view.sources[-1]}
+    assert (rows[key_a].zpe, rows[key_a].corrected_energy) == ("–", "–")
+    assert (rows[key_b].relative_energy, rows[key_b].zpe, rows[key_b].corrected_energy) == (
+        "+0.257",
+        "0.654",
+        "–",
+    )
+
+    job_a = _bind_phonon(service, document, definition, key_a, status=JobStatus.COMPLETED)
+    _store_phonon_result(document, job_a, {"muon_zpe_total_eV": 0.558})
     controller.refresh_view()
     rows = {row.key: row for row in controller._view.sources[-1]}
     assert (rows[key_a].zpe, rows[key_a].corrected_energy) == ("0.558", "0.000")
     assert (rows[key_b].zpe, rows[key_b].corrected_energy) == ("0.654", "+0.353")
     assert rows[key_b].result_id == str(result_b.id)
     assert rows[key_b].status == "completed"
+
+
+def test_a_single_site_project_shows_a_dash_for_corrected_energy(tmp_path: Path) -> None:
+    """A 1-site study (such as α-N₂ or CoF₂) shows its ZPE and ``–`` for Δ(E + ZPE)."""
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / "one_site.mufinder", "OneSite")
+    site = add_relaxed_muon_site(document, label="siteA", total_energy=-100.0)
+    output_root = document.project_root / "files" / "quantum_corrections"
+    controller = _quantum_document_controller(service, document, output_root)
+    key = str(site.id)
+    definition = controller.ensure_definition([key])
+    job = _bind_phonon(service, document, definition, key, status=JobStatus.COMPLETED)
+    _store_phonon_result(document, job, {"muon_zpe_total_eV": 0.576})
+
+    rows = _rows_by_key(controller)
+
+    assert len(rows) == 1
+    assert rows[key].relative_energy == "0.000"
+    assert rows[key].zpe == "0.576"
+    assert rows[key].corrected_energy == "–"
 
 
 def test_quantum_controller_flags_a_stored_warning_without_changing_the_numbers(
@@ -254,7 +280,7 @@ def _rows_by_key(controller) -> dict:
 def test_a_zpe_from_an_earlier_relaxation_run_is_marked_and_cannot_set_the_zero(
     tmp_path: Path,
 ) -> None:
-    """A's run moves on, so A leaves the ranking and B, at +0.353 from A before, becomes the zero."""
+    """A's run moves on, so A leaves the ranking; B alone drops to ``–`` without a second site."""
 
     service = ProjectService()
     document, definition, controller, key_a, key_b, _job = _two_sites_with_results(
@@ -269,7 +295,7 @@ def test_a_zpe_from_an_earlier_relaxation_run_is_marked_and_cannot_set_the_zero(
     assert rows[key_a].corrected_energy == "–"
     assert rows[key_a].result_id != ""
     assert any("earlier geometry" in note for note in rows[key_a].notes)
-    assert rows[key_b].corrected_energy == "0.000"
+    assert rows[key_b].corrected_energy == "–"
     assert rows[key_b].zpe_mark == ""
 
 
@@ -286,7 +312,7 @@ def test_a_zpe_whose_source_run_cannot_be_told_stays_out_of_the_ranking(tmp_path
     assert (rows[key_b].zpe, rows[key_b].zpe_mark) == ("0.654", "unconfirmed")
     assert rows[key_b].corrected_energy == "–"
     assert any("does not record" in note for note in rows[key_b].notes)
-    assert rows[key_a].corrected_energy == "0.000"
+    assert rows[key_a].corrected_energy == "–"
 
 
 def test_an_old_record_is_read_from_its_timestamps(tmp_path: Path) -> None:
@@ -373,7 +399,7 @@ def test_a_group_of_only_saddles_falls_back_to_them_and_says_so(tmp_path: Path) 
 
 
 def _ranked_in_each_view(document, controller, job) -> tuple[dict, dict]:
-    """Each site's ``dE + ZPE`` as the table and the Journal state it."""
+    """Each site's ``Δ(E + ZPE)`` as the table and the Journal state it."""
 
     table = {
         row.label: float(row.corrected_energy)
@@ -398,7 +424,7 @@ def _ranked_in_each_view(document, controller, job) -> tuple[dict, dict]:
 def test_a_stale_zpe_gives_the_same_ranking_in_the_table_and_the_journal(
     tmp_path: Path,
 ) -> None:
-    """Hand-checked: A's run moves on, so B alone is ranked, and is the zero."""
+    """Hand-checked: A's run moves on, leaving only B current, so neither view ranks B alone."""
 
     service = ProjectService()
     document, definition, controller, key_a, _key_b, job_b = _two_sites_with_results(
@@ -408,7 +434,34 @@ def test_a_stale_zpe_gives_the_same_ranking_in_the_table_and_the_journal(
 
     table, journal = _ranked_in_each_view(document, controller, job_b)
 
-    assert table == journal == {"siteB": 0.0}
+    assert table == journal == {}
+
+
+def test_a_stale_zpe_leaves_two_remaining_sites_ranked_the_same_in_table_and_journal(
+    tmp_path: Path,
+) -> None:
+    """With three sites A, B, C and A stale, B becomes the zero and C reads +0.100 in both views."""
+
+    service = ProjectService()
+    document, definition, controller, key_a, key_b, job_b = _two_sites_with_results(
+        service, tmp_path
+    )
+    # Match siteA/siteB's cell composition (Si, H:mu) so siteC sits in the same energy group.
+    site_c = add_relaxed_muon_site(
+        document, label="siteC", total_energy=-99.643, species=("Si", "H:mu")
+    )
+    key_c = str(site_c.id)
+    job_c = _bind_phonon(service, document, definition, key_c, status=JobStatus.COMPLETED)
+    _store_phonon_result(document, job_c, {"muon_zpe_total_eV": 0.654})
+    definition.parameters["phonon_source_run_ids_by_label"][key_a] = str(uuid4())
+
+    table, journal = _ranked_in_each_view(document, controller, job_b)
+
+    assert table == journal == {"siteB": 0.0, "siteC": 0.1}
+    rows = _rows_by_key(controller)
+    assert rows[key_a].corrected_energy == "–"
+    assert rows[key_b].corrected_energy == "0.000"
+    assert rows[key_c].corrected_energy == "+0.100"
 
 
 def test_a_flagged_saddle_gives_the_same_ranking_in_the_table_and_the_journal(
@@ -1641,7 +1694,7 @@ def test_changing_a_completed_row_asks_first_and_cancel_keeps_everything(
             "text": "Change the parameters of 'siteA, positive muon'? Running the row again "
             "replaces its phonon result.",
             "detail": "Running again deletes the phonon result, its ZPE and what the page "
-            "derives from it (dE + ZPE and the ranking), and clears the job's folder. Until "
+            "derives from it (Δ(E + ZPE) and the ranking), and clears the job's folder. Until "
             "that run's submission is accepted, the row keeps its current result, and setting "
             "the parameters back keeps it for good.",
             "accept": "Change parameters",

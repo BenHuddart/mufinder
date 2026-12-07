@@ -164,9 +164,9 @@ def _zpe_comparison(
     ranking: ZpeRanking,
     label: Any,
 ) -> list[dict[str, object]]:
-    """The sites ranked with ``candidate``, lowest ``ΔE + ZPE`` first.
+    """The sites ranked with ``candidate``, lowest ``Δ(E + ZPE)`` first.
 
-    ``ΔE`` is relative to the lowest of the sites compared, and ``ΔE + ZPE`` is the
+    ``ΔE`` is relative to the lowest of the sites compared, and ``Δ(E + ZPE)`` is the
     ranking's, so a flagged site can read below zero.
     """
 

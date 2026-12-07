@@ -1337,7 +1337,7 @@ def _quantum_corrected_entry(record: ProvenanceRecord) -> JournalEntry:
         detail_lines=tuple(lines),
         table=(
             JournalJobTable(
-                ("Site", "ΔE (eV)", "ZPE (eV)", "ΔE + ZPE (eV)"),
+                ("Site", "ΔE (eV)", "ZPE (eV)", "Δ(E + ZPE) (eV)"),
                 rows,
                 name="Sites compared with their zero-point energies",
                 first_number_column=1,

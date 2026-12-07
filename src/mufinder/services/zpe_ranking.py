@@ -87,8 +87,9 @@ class ZpeRanking:
     """Each relaxed site's phonon result and where it stands once its ZPE is counted.
 
     ``results`` holds only the sites with a result, by source key, and ``sources`` which
-    relaxation each of those read. ``corrected`` gives ``dE + ZPE``, ``None`` for a site
-    left out. ``flagged`` holds the sites with a non-positive muon mode.
+    relaxation each of those read. ``corrected`` gives ``Δ(E + ZPE)``, ``None`` for a site
+    left out or in a group with fewer than two comparable results. ``flagged`` holds the sites
+    with a non-positive muon mode.
     ``newest_results`` is :func:`newest_phonon_results`, including those of no listed site.
     """
 
@@ -105,7 +106,7 @@ class ZpeRanking:
         return None if result is None else parse_numeric(result.data.get("muon_zpe_total_eV"))
 
     def corrected_eV(self, key: str) -> float | None:
-        """Return a site's ``dE + ZPE``, or ``None`` when it is not ranked."""
+        """Return a site's ``Δ(E + ZPE)``, or ``None`` when it is not ranked."""
 
         return self.corrected.values.get(key)
 
@@ -127,7 +128,7 @@ class ZpeRanking:
         return () if result is None else phonon_warnings_from_result_data(result.data)
 
     def notes(self, key: str) -> tuple[str, ...]:
-        """Return the lines on why a site's ``dE + ZPE`` reads as it does."""
+        """Return the lines on why a site's ``Δ(E + ZPE)`` reads as it does."""
 
         source = self.sources.get(key)
         if source is PhononZpeSource.EARLIER:

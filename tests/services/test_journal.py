@@ -2251,6 +2251,7 @@ def test_a_quantum_entry_gives_the_zpe_and_the_ordering(changed, suffix: str) ->
         "Zero-point widths 0.18, 0.30 Å",
         "w1 -0.008",
     )
+    assert details.job_table.headers == ("Site", "ΔE (eV)", "ZPE (eV)", "Δ(E + ZPE) (eV)")
     assert details.job_table.rows == (
         ("4c", "0.000", "0.680", "0.000"),
         ("T_A", "0.112", "0.700", "0.132"),
@@ -2316,6 +2317,7 @@ def test_a_quantum_entry_marks_a_zpe_outside_the_ranking_and_a_flagged_row() -> 
         "This ZPE is from an earlier geometry.",
         "Not ranked: T_B (unconfirmed)",
     )
+    assert details.job_table.headers == ("Site", "ΔE (eV)", "ZPE (eV)", "Δ(E + ZPE) (eV)")
     assert details.job_table.rows == (
         ("T_A", "0.257", "0.100 ⚠", "-0.201 ⚠"),
         ("O", "0.000", "0.558", "0.000"),

@@ -300,7 +300,7 @@ def test_quantum_source_corrected_energies_add_the_zpe_within_each_group(
     assert corrected.values[str(b.id)] == pytest.approx(0.353)
     assert corrected.values[str(unrun.id)] is None
     assert corrected.values[str(no_energy.id)] is None
-    assert corrected.values[str(supercell.id)] == pytest.approx(0.0)
+    assert corrected.values[str(supercell.id)] is None
     assert corrected.values[str(muonium_low.id)] == pytest.approx(0.0)
     assert corrected.values[str(muonium_high.id)] == pytest.approx(0.2)
     assert corrected.zero_from_flagged == frozenset()
@@ -341,10 +341,41 @@ def test_a_group_of_only_flagged_sites_falls_back_to_them(document: ProjectDocum
         flagged_keys={str(low.id), str(high.id)},
     )
 
-    assert corrected.values[str(plain.id)] == pytest.approx(0.0)
+    assert corrected.values[str(plain.id)] is None
     assert corrected.values[str(low.id)] == pytest.approx(0.0)
     assert corrected.values[str(high.id)] == pytest.approx(0.4)
     assert corrected.zero_from_flagged == {str(low.id), str(high.id)}
+
+
+def test_fewer_than_two_comparable_results_in_a_group_are_not_ranked(
+    document: ProjectDocument,
+) -> None:
+    """A 1-site group or partial completion yields ``None`` and never enters ``zero_from_flagged``."""
+
+    low = _add_relaxed_source(document, "A", energy=-10.0)
+    high = _add_relaxed_source(document, "B", energy=-9.743)
+    no_energy = _add_relaxed_source(document, "C", energy=None)
+    sole_flagged = _add_relaxed_source(
+        document, "M1", energy=-8.1, charge_state=MUONIUM_CHARGE_STATE
+    )
+
+    corrected = quantum_source_corrected_relative_energies(
+        eligible_quantum_source_candidates(document),
+        {
+            # Only higher-energy B has a result in muon_plus (C has no finite energy).
+            str(high.id): 0.654,
+            str(no_energy.id): 0.500,
+            # M1 is the only site in muonium and is flagged.
+            str(sole_flagged.id): 0.200,
+        },
+        flagged_keys={str(sole_flagged.id)},
+    )
+
+    assert corrected.values[str(low.id)] is None
+    assert corrected.values[str(high.id)] is None
+    assert corrected.values[str(no_energy.id)] is None
+    assert corrected.values[str(sole_flagged.id)] is None
+    assert corrected.zero_from_flagged == frozenset()
 
 
 _T0 = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)

@@ -463,6 +463,7 @@ def test_a_phonon_result_records_the_site_zpe_and_its_modes(document, service) -
     assert record.parameters["mode_frequencies_cm"] == [3000.0]
     assert record.parameters["warnings"] == ["Check the muon mass."]
     # One site has nothing to be ordered against.
+    assert record.parameters["comparison"] == []
     assert record.parameters["ordering_changed"] is None
 
 
@@ -671,7 +672,7 @@ def test_a_row_run_in_a_newer_definition_replaces_its_older_zpe(document, servic
     _finish_phonon(document, service, jobs["A"], 0.6)
 
     record = _actions(document, "quantum_corrected")[-1]
-    assert [row["site_label"] for row in record.parameters["comparison"]] == ["A"]
+    assert record.parameters["comparison"] == []
     assert record.parameters["ordering_changed"] is None
 
 
@@ -692,7 +693,7 @@ def _sites_a_and_b(document: ProjectDocument) -> dict[str, Job]:
 
 
 def test_a_zpe_from_an_earlier_relaxation_stays_out_of_the_comparison(document, service) -> None:
-    """Hand-checked: without A, B alone is compared, so it is the zero and nothing is ordered."""
+    """Hand-checked: without A, B alone has no comparable partner, so neither is compared."""
 
     jobs = _sites_a_and_b(document)
     _move_on_relaxation(document, "A")
@@ -705,8 +706,7 @@ def test_a_zpe_from_an_earlier_relaxation_stays_out_of_the_comparison(document, 
     assert "earlier geometry" in first.parameters["ranking_notes"][0]
     assert first.parameters["comparison"] == []
     assert first.parameters["ordering_changed"] is None
-    assert [row["site_label"] for row in second.parameters["comparison"]] == ["B"]
-    assert second.parameters["comparison"][0]["corrected_energy_eV"] == 0.0
+    assert second.parameters["comparison"] == []
     assert second.parameters["not_ranked"] == ["A (earlier)"]
     assert second.parameters["ordering_changed"] is None
 
@@ -813,16 +813,18 @@ def test_a_rerun_that_brings_the_zpe_into_the_ranking_is_a_new_finding_the_same_
     definition = next(iter(document.calculations.values()))
     site = next(site for site in document.sites.values() if site.label == "A")
     current_run = definition.parameters["phonon_source_run_ids_by_label"][str(site.id)]
+    _finish_phonon(document, service, jobs["B"], 0.654)
     _move_on_relaxation(document, "A")
     _finish_phonon(document, service, jobs["A"], 0.558)
 
     definition.parameters["phonon_source_run_ids_by_label"][str(site.id)] = current_run
     _finish_phonon(document, service, jobs["A"], 0.558)
 
-    first, second = _actions(document, "quantum_corrected")
+    _b_record, first, second = _actions(document, "quantum_corrected")
     assert first.parameters["zpe_mark"] == "earlier"
+    assert first.parameters["comparison"] == []
     assert second.parameters["zpe_mark"] == ""
-    assert [row["site_label"] for row in second.parameters["comparison"]] == ["A"]
+    assert [row["site_label"] for row in second.parameters["comparison"]] == ["A", "B"]
 
 
 # --- site names: the Muon Sites name the pages show -------------------------------

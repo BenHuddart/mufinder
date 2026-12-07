@@ -254,7 +254,7 @@ def _muon_mode_texts(data: Mapping[str, object]) -> tuple[str, str]:
 
 
 def _result_cells(result: Result) -> dict[str, object]:
-    """Return a row's fields read from its stored phonon result, ``dE + ZPE`` aside."""
+    """Return a row's fields read from its stored phonon result, ``Δ(E + ZPE)`` aside."""
 
     data = result.data if isinstance(result.data, dict) else {}
     muon_modes, widths = _muon_mode_texts(data)
@@ -349,7 +349,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
     result_noun_plural = "phonon results"
     replaced_result_detail = (
         "Running again deletes the phonon result, its ZPE and what the page derives "
-        "from it (dE + ZPE and the ranking), and clears the job's folder. Until that "
+        "from it (Δ(E + ZPE) and the ranking), and clears the job's folder. Until that "
         "run's submission is accepted, the row keeps its current result, and setting "
         "the parameters back keeps it for good."
     )

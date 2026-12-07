@@ -72,9 +72,9 @@ def test_one_table_lists_a_site_with_its_result_and_a_dash_without(qapp) -> None
     assert [table.horizontalHeaderItem(column).text() for column in range(table.columnCount())] == [
         "Site",
         "Charge",
-        "dE (eV)",
+        "ΔE (eV)",
         "ZPE (eV)",
-        "dE + ZPE (eV)",
+        "Δ(E + ZPE) (eV)",
         "Widths (Å)",
         "w1",
         "Farms",
@@ -204,10 +204,11 @@ def test_source_table_selects_rows_by_key(qapp) -> None:
 
 
 def test_corrected_energy_header_says_its_zero_is_among_sites_with_a_result(qapp) -> None:
-    tooltip = dict(SITE_COLUMNS)["dE + ZPE (eV)"]
+    tooltip = dict(SITE_COLUMNS)["Δ(E + ZPE) (eV)"]
 
     assert "lowest such sum among sites with a result" in tooltip
     assert "non-positive muon mode" in tooltip
+    assert "at least two comparable sites" in tooltip
     assert "\n" not in tooltip
 
 

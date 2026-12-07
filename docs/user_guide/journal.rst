@@ -177,7 +177,7 @@ numbers in its summary line and in full on the expanded card.
      - A Quantum Corrections phonon job completes
      - ``ZPE at 8g · site 1: 0.558 eV; ordering unchanged``. The charge state, muon modes,
        zero-point widths and ``w1``. With two or more comparable sites, a table of
-       ``ΔE``, ``ZPE`` and ``ΔE + ZPE``. A phonon warning, such as the muon-mass
+       ``ΔE``, ``ZPE`` and ``Δ(E + ZPE)``. A phonon warning, such as the muon-mass
        check, stamps the entry ``Attention``.
    * - ``Energy barrier calculated``
      - An Energy Barriers NEB job completes

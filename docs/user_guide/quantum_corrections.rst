@@ -84,7 +84,8 @@ The page shows the flow as three numbered steps above one table of sites.
      job needs no files from an earlier run.
 
 3. **Results.** When the phonon job completes and its ``.phonon`` file parses, the
-   site's row fills in with ``ZPE``, ``dE + ZPE``, the widths and ``w1``
+   site's row fills in with ``ZPE``, ``Δ(E + ZPE)`` (once at least two comparable
+   sites have results), the widths and ``w1``
    (:doc:`/user_guide/quantum_corrections_theory` explains what they mean). Check
    the jobs dashboard for warnings, in particular the muon-mass warning (see
    `Muon mass`_).
@@ -133,7 +134,7 @@ tolerance. ``Configure…`` opens with the row's current parameters:
   (or how many completed sites a selection holds) whose phonon result running
   again replaces. ``Cancel`` is the default and keeps the row as it was.
 - Once you confirm, only the row's parameters change. Its status reads
-  ``edited``, and it keeps showing its result, ``dE + ZPE`` and ranking
+  ``edited``, and it keeps showing its result, ``Δ(E + ZPE)`` and ranking
   included, as does its analysis window, until it runs again. Setting the
   parameters back makes it ``completed`` again.
 - Running an ``edited`` row (``Run all`` includes it) starts its job again:
@@ -197,7 +198,7 @@ Every site has one row. A site without a result shows ``–`` in the result colu
 A completed result with no eligible site, for example because the relaxation was
 started again or removed, keeps a read-only row after the sites, labelled ``(no eligible
 site)``, with its ``ZPE``, widths and ``w1``. ``Open analysis`` still opens it. It has
-no energy to rank, so it takes no part in ``dE + ZPE``, and no job action reaches it.
+no energy to rank, so it takes no part in ``Δ(E + ZPE)``, and no job action reaches it.
 
 ``Site``
    The site's name in the Site catalogue: for a clustered site the Wyckoff
@@ -206,22 +207,24 @@ no energy to rank, so it takes no part in ``dE + ZPE``, and no job action reache
 ``Charge``
    The charge state of the source relaxation: ``positive muon`` or
    ``muonium``.
-``dE (eV)``
+``ΔE (eV)``
    The site's relaxed total energy relative to the lowest-energy eligible site
    with the same charge state and cell composition. Energies from different
    charge states or supercells are not comparable, so each such group has its
    own zero. In the full list, rows are ordered by charge state, then by
-   ``dE``.
+   ``ΔE``.
 ``ZPE (eV)``
    The total muon zero-point energy, ``½ħω`` summed over the three selected
    muon-dominated Gamma modes.
-``dE + ZPE (eV)``
+``Δ(E + ZPE) (eV)``
    The ranking once zero-point energy is counted: the site's relaxed total energy
    plus its muon ZPE, relative to the lowest such sum among the sites with a
    result and no non-positive muon mode, with the same charge state and cell
-   composition. Until every site in the group has a result, its zero can move as
-   more results arrive, and a site with ``dE`` above 0 can read ``0.000``. A site
-   with ``(earlier)`` or ``(unconfirmed)`` beside its ``ZPE`` shows ``–`` here. See
+   composition. Shown once at least two comparable sites have results; a group
+   with fewer than two comparable results shows ``–``. Until every site in the
+   group has a result, its zero can move as more results arrive, and a site with
+   ``ΔE`` above 0 can read ``0.000``. A site with ``(earlier)`` or
+   ``(unconfirmed)`` beside its ``ZPE`` shows ``–`` here. See
    `Ranking sites with zero-point energy`_.
 ``Widths (Å)``
    The muon's zero-point width ``sqrt(ħ / (2 m_μ ω))`` along each of those modes,
@@ -237,12 +240,12 @@ no energy to rank, so it takes no part in ``dE + ZPE``, and no job action reache
    status (see :ref:`singlepoint records <quantum-singlepoint-records>`). A site
    shows its result while this reads ``completed``.
 
-A ``⚠`` beside ``ZPE`` and ``dE + ZPE`` means the result was stored with a warning,
+A ``⚠`` beside ``ZPE`` and ``Δ(E + ZPE)`` means the result was stored with a warning,
 and the row's tooltip gives it: a selected muon mode with a non-positive frequency,
 which the total leaves out, or the wrong muon mass (see `Muon mass`_). The number is
 the stored one, but do not rank the site by it: a non-positive muon mode means the
 geometry is a saddle, not a minimum, and its total leaves that mode out. Such a site
-cannot set its group's zero: its ``dE + ZPE`` is read from the zero of the other
+cannot set its group's zero: its ``Δ(E + ZPE)`` is read from the zero of the other
 sites, and can be negative. If every ranked site in a group has such a mode, the zero
 is the lowest of them, and the row's tooltip says so. A wrong muon mass is flagged but
 keeps its place in the ranking.
@@ -250,7 +253,7 @@ keeps its place in the ranking.
 ``ZPE`` reads ``(earlier)`` when the phonon job read an earlier relaxation of the site
 than the one it now points at, for example after ``Continue relaxation…``. The sum
 would add a new energy to a ZPE from another geometry, so the row shows ``–`` under
-``dE + ZPE`` and takes no part in the ranking until its phonon job runs
+``Δ(E + ZPE)`` and takes no part in the ranking until its phonon job runs
 again. The Journal's comparison and the project survey follow the same ranking.
 MuFinder records the run each phonon job's inputs were written from. A job
 without that record is settled by its timestamps only where they prove the answer: a
@@ -279,7 +282,7 @@ selected row with a result.
 Ranking sites with zero-point energy
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``dE + ZPE`` uses the muon's three modes, not every mode of the cell, so it assumes
+``Δ(E + ZPE)`` uses the muon's three modes, not every mode of the cell, so it assumes
 that the host's own ZPE changes little between sites. In GdRu₂Si₂
 (:doc:`/user_guide/examples/gdru2si2`) the host part differs by 3 meV between the
 two sites: site 2 is +0.353 eV above site 1 with the muon's modes and +0.350 eV

@@ -232,7 +232,9 @@ modes in the supercell, below a host band that ends at 600 cm⁻¹.
 
 Quantum Corrections reads the three modes with the largest muon participation,
 the two bends and the antisymmetric stretch, each 99.7 % muon, and sums their
-zero-point energies to 0.689 eV. Möller's 0.73 eV is the zero-point energy of
+zero-point energies to 0.689 eV (``Δ(E + ZPE) (eV)`` shows ``–`` because only
+the 4c site has a phonon result; zero-point-corrected relative energies appear
+once at least two comparable sites have results). Möller's 0.73 eV is the zero-point energy of
 the whole complex, which adds the 0.036 eV of the fluorines' symmetric stretch
 (see :doc:`/user_guide/quantum_corrections` and
 :doc:`/user_guide/quantum_corrections_theory`).
