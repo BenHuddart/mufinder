@@ -947,6 +947,41 @@ def test_a_relaxation_that_completes_while_open_makes_its_site_usable(qapp, proj
     dialog.reject()
 
 
+def test_a_ticked_site_whose_record_names_another_source_gives_none(qapp, project) -> None:
+    import dataclasses
+
+    _pin(project)
+    dialog = _dialog(project.doc, select=_request(project.doc))
+    low_a = _record(project.doc, "8c · site 1")
+    high = str(project.high.id)
+
+    # Before the catalogue's next reload, the record's representative changes.
+    project.doc.stopping_sites[low_a.id] = dataclasses.replace(
+        low_a, source_key=str(project.low_b.id)
+    )
+
+    assert dialog.chosen_keys() == [high]
+    # Ticking another site again does not take the record's new source either.
+    dialog.set_chosen(_record(project.doc, "4b · site 2").id, False)
+    dialog.set_chosen(_record(project.doc, "4b · site 2").id, True)
+    assert dialog.chosen_keys() == [high]
+    dialog.reject()
+
+
+def test_the_first_sites_in_an_open_picker_ignore_the_saved_search(qapp, tmp_path) -> None:
+    _service, doc, host = host_project(tmp_path, "Filling")
+    doc.ui_state[SITE_CATALOGUE_STATE_KEY] = {"search": "matches nothing"}
+    dialog = _dialog(doc, select=_request(doc))
+    dialog.can_be_used_box.setChecked(False)
+
+    two_site_project(doc, host)
+
+    assert dialog.refresh_if_changed()
+    assert dialog.search_edit.text() == ""
+    assert len(dialog.shown_rows()) == 3
+    dialog.reject()
+
+
 def test_space_ticks_the_current_site(qapp, project) -> None:
     dialog = _dialog(project.doc, select=_request(project.doc))
     open_and_take_focus(dialog)

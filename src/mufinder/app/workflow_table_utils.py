@@ -1172,6 +1172,8 @@ def standard_row_actions(
     remove: Callable[[Sequence[int]], None] | None = None,
     confirm_parent: QWidget | None = None,
     run_blocked_reason: Callable[[Sequence[int]], str] | None = None,
+    configurable_row: Callable[[int], bool] | None = None,
+    not_configurable_reason: str = "",
 ) -> tuple[RowMenuAction, ...]:
     """Build the shared core of a job table's row menu.
 
@@ -1183,7 +1185,9 @@ def standard_row_actions(
     Run, Cancel and Inspect are offered when at least one selected row is in a
     state the action applies to. They receive only those rows, and for a mixed
     selection the entry says how many ("Cancel (2 of 5)"). Configure and Remove
-    apply to every selected row. Cancel asks for confirmation first (it needs
+    apply to every selected row, unless ``configurable_row`` says which rows
+    Configure applies to; it is then offered as Cancel is, and disabled with
+    ``not_configurable_reason`` as tooltip when no row qualifies. Cancel asks for confirmation first (it needs
     ``confirm_parent``); Remove is expected to confirm in the table's own
     removal path, which already knows what each row has at stake.
 
@@ -1272,7 +1276,24 @@ def standard_row_actions(
         )
 
     if configure is not None:
-        actions.append(RowMenuAction(CONFIGURE_ACTION_TEXT, bool, _rows(configure), on_rows=True))
+        actions.append(
+            RowMenuAction(
+                CONFIGURE_ACTION_TEXT,
+                bool,
+                _rows(configure),
+                on_rows=True,
+                applies_to_row=configurable_row,
+                tooltip_for=(
+                    None
+                    if configurable_row is None
+                    else lambda rows: (
+                        ""
+                        if any(configurable_row(int(row)) for row in rows)
+                        else not_configurable_reason
+                    )
+                ),
+            )
+        )
     if remove is not None:
         actions.append(RowMenuAction(REMOVE_ACTION_TEXT, bool, _rows(remove), on_rows=True))
     return tuple(actions)

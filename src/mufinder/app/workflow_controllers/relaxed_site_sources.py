@@ -49,6 +49,7 @@ from mufinder.services.source_candidates import (
     eligible_quantum_source_candidates,
     quantum_source_candidate_by_key,
     relaxed_site_job_keys,
+    remove_selected_sources,
     selected_source_keys,
     serialize_quantum_sources,
 )
@@ -248,9 +249,10 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         The page has confirmed the removal. Each row leaves the definition's
         ``selected_sources`` and ``sources`` with its stored parameters, and
         its site and structure leave the definition's inputs unless another
-        row still uses them (:meth:`_drop_unused_inputs`); the stopping-site
-        records are reconciled, so a stale record kept only for the row goes
-        at once. The project is saved.
+        row still uses them
+        (:func:`~mufinder.services.source_candidates.remove_selected_sources`);
+        the stopping-site records are reconciled, so a stale record kept only
+        for the row goes at once. The project is saved.
         """
 
         document = self._context.document()
@@ -266,19 +268,9 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         ]
         if not removed:
             return
-        config = definition.parameters.setdefault("configuration", {})
-        if isinstance(config, dict):
-            config[SELECTED_SOURCES_KEY] = [key for key in chosen if key not in removed]
-            stored = config.get("sources")
-            if isinstance(stored, list):
-                config["sources"] = [
-                    entry
-                    for entry in stored
-                    if not (isinstance(entry, dict) and str(entry.get("key")) in removed)
-                ]
+        remove_selected_sources(definition, removed, with_job)
         for key in removed:
             store_workflow_row_configuration(definition, key, None)
-        self._drop_unused_inputs(definition, removed, with_job)
         reconcile_stopping_sites(document)
         self.refresh_view()
         self._context.status_message(
@@ -287,57 +279,6 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         self._context.persist_ui_state(
             failure_message=f"Sites were removed from {self.page_title}, but autosave failed."
         )
-
-    def _drop_unused_inputs(
-        self,
-        definition: CalculationDefinition,
-        removed: Sequence[str],
-        with_job: Collection[str],
-    ) -> None:
-        """Take the sites and structures only ``removed`` rows used off ``definition``'s inputs.
-
-        The inputs are what a Run checks against the active host, so a removed
-        site from another host must not block one. A site is named by the
-        first part of its source key; a structure is dropped only when every
-        remaining row's source can still be read, so none is dropped that a
-        remaining row needs.
-        """
-
-        config = definition.parameters.get("configuration", {})
-        remaining = list(
-            dict.fromkeys(
-                [
-                    *selected_source_keys(definition),
-                    *with_job,
-                    *(
-                        self.stored_source_keys(config, definition)
-                        if isinstance(config, dict)
-                        else []
-                    ),
-                ]
-            )
-        )
-        kept_sites = {key.partition(":")[0] for key in remaining}
-        dropped_sites = {key.partition(":")[0] for key in removed} - kept_sites
-        definition.input_site_ids = [
-            site_id for site_id in definition.input_site_ids if str(site_id) not in dropped_sites
-        ]
-        remaining_candidates = [self.candidate_by_key(key) for key in remaining]
-        if any(candidate is None for candidate in remaining_candidates):
-            return
-        kept_structures = {
-            candidate.structure.id for candidate in remaining_candidates if candidate
-        }
-        dropped_structures = {
-            candidate.structure.id
-            for key in removed
-            if (candidate := self.candidate_by_key(key)) is not None
-        } - kept_structures
-        definition.input_structure_ids = [
-            structure_id
-            for structure_id in definition.input_structure_ids
-            if structure_id not in dropped_structures
-        ]
 
     # --- storing the sources on the definition ---
 
@@ -540,21 +481,30 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
 
         A selection of only ``completed`` rows has nothing to run, and one
         notice says how to run such a row again (:meth:`nothing_to_run`).
-        Otherwise the active definition's structures and sites must belong to
-        the active host; a mismatch the user does not resolve refuses silently.
+        Otherwise the sites of the rows going ahead, and their relaxed
+        structures, must belong to the active host; a mismatch the user does
+        not resolve refuses silently. Sites chosen for the page but not in
+        this Run are not checked: a page may list sites from more than one
+        host.
         """
 
         if self.nothing_to_run(keys):
             return False
         document = self._context.document()
-        definition = self.active_definition()
-        if document is None or definition is None:
+        if document is None:
+            return True
+        candidates = [
+            candidate
+            for key in dict.fromkeys(str(key) for key in keys)
+            if (candidate := self.candidate_by_key(key)) is not None
+        ]
+        if not candidates:
             return True
         return confirm_active_host(
             self._context.project_service,
             document,
-            structure_ids=definition.input_structure_ids,
-            site_ids=definition.input_site_ids,
+            structure_ids=list(dict.fromkeys(candidate.structure.id for candidate in candidates)),
+            site_ids=list(dict.fromkeys(candidate.site.id for candidate in candidates)),
             handle_structure_mismatch=self._deps.handle_structure_host_mismatch,
             handle_site_mismatch=self._deps.handle_site_host_mismatch,
         )

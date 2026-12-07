@@ -700,6 +700,32 @@ def test_quantum_controller_pre_submit_check_passes_when_host_matches(tmp_path: 
     assert mismatches == []
 
 
+def test_quantum_controller_pre_submit_check_reads_only_the_sites_going(tmp_path: Path) -> None:
+    """A site chosen for the page from another host does not block a Run that leaves it out."""
+
+    service = ProjectService()
+    document, definition, candidates, _output_root = _seed_quantum_document(service, tmp_path)
+    other_host = Structure(
+        label="other host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    document.structures[other_host.id] = other_host
+    definition.input_structure_ids.append(other_host.id)
+    mismatches: list[object] = []
+    deps = _stub_quantum_deps(
+        handle_structure_host_mismatch=lambda mismatch: mismatches.append(mismatch) or False,
+        handle_site_host_mismatch=lambda mismatch: mismatches.append(mismatch) or False,
+    )
+    controller = QuantumCorrectionsController(
+        make_context(document=document, project_service=service), deps, _FakeQuantumView()
+    )
+
+    assert controller.pre_submit_check(list(candidates)) is True
+    assert mismatches == []
+
+
 def test_quantum_controller_build_result_singlepoint_is_empty_but_handled(tmp_path: Path) -> None:
     """A legacy quantum-singlepoint job contributes an empty ControllerResult (base
     payload only), yet is still owned by the controller so it collects cleanly."""

@@ -838,8 +838,9 @@ defined by two of these modules, and a pinned count may only fall.
        one listing method, over ``stopping_sites.relaxed_site_rows``);
        choosing sites in the Site catalogue's select mode (``add_sites``,
        through ``muon_sites_dialog.choose_sites``) and taking chosen sites
-       with no job off the page (``remove_sources``, which drops the inputs
-       only those rows used and reconciles the stopping sites); the
+       with no job off the page (``remove_sources``, through
+       ``source_candidates.remove_selected_sources``, then reconciling the
+       stopping sites); the
        definition's "Configured …" record, held from ``add_sites`` and rebuilt
        from the definition at the first accepted run
        (``ProjectService.row_configure_record``); storing the sources on the workflow's definition
@@ -847,8 +848,8 @@ defined by two of these modules, and a pinned count may only fall.
        ``sources`` and ``selected_sources`` in ``store_sources``, the one
        storing method); naming a row's site by its stopping-site record
        (``site_title``, ``site_names``); the row states, the jobs of a set of
-       rows, what a row would write and the active-host check before a
-       submission. Quantum Corrections and Hyperfine Coupling use it; a
+       rows, what a row would write and the active-host check of the sites a
+       submission runs (``pre_submit_check``). Quantum Corrections and Hyperfine Coupling use it; a
        workflow names its page title, the prompt it chooses sites with, its
        row's job, how a row's job config is built and expanded, and how its
        definition is registered and which stored sources it reads back
@@ -1226,7 +1227,9 @@ defined by two of these modules, and a pinned count may only fall.
        ``quantum_source_key``), their relative energies with and without the
        muon ZPE,
        labels, seed names and stored ``sources`` entries, the sites chosen
-       for a relaxed-site page (``selected_source_keys``) and its rows
+       for a relaxed-site page (``selected_source_keys``), taking chosen
+       sources off it with the inputs only they used
+       (``remove_selected_sources``) and its rows
        (``relaxed_site_row_keys``, ``relaxed_site_job_keys``), and
        the settings a follow-on row inherits from its source relaxation's
        input files (``source_relaxation_parameter_values``); the generated

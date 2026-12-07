@@ -174,7 +174,10 @@ not run off the page, after asking; the site stays in the Site catalogue and
 can be added again. A row with a job stays. A chosen site that goes stale
 before it runs, because its relaxation was started again or removed or its
 analysis regrouped, stays greyed with the reason as its status and tooltip: it
-cannot run, and it can be removed.
+cannot run or be configured, and it can be removed.
+
+A Run checks that the sites it runs belong to the project's active host; sites
+on the page that the Run leaves out are not checked.
 
 Every site has one row. A site without a result shows ``–`` in the result columns.
 A completed result with no eligible site, for example because the relaxation was

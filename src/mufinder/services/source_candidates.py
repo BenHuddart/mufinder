@@ -689,6 +689,72 @@ def selected_source_keys(definition: CalculationDefinition | None) -> list[str]:
     return list(dict.fromkeys(str(key).strip() for key in raw if str(key).strip()))
 
 
+def remove_selected_sources(
+    definition: CalculationDefinition, removed: Sequence[str], kept: Iterable[str]
+) -> None:
+    """Take the chosen sources ``removed`` names off a relaxed-site ``definition``.
+
+    They leave ``selected_sources`` and the stored ``sources``, and their site
+    and relaxed structure leave the definition's inputs unless a source that
+    stays still uses them: the stored entries left, and ``kept`` (the keys of
+    the page's other rows, those with a job included). A site is named by the
+    first part of its source key. A structure is dropped only when every
+    source that stays has a stored entry naming its structure, so none a
+    remaining row needs is dropped.
+    """
+
+    gone = set(removed)
+    config = definition.parameters.setdefault("configuration", {})
+    if not isinstance(config, dict):
+        return
+    config[SELECTED_SOURCES_KEY] = [
+        key for key in selected_source_keys(definition) if key not in gone
+    ]
+    stored = config.get("sources")
+    entries = (
+        [entry for entry in stored if isinstance(entry, dict)] if isinstance(stored, list) else []
+    )
+    removed_entries = [entry for entry in entries if str(entry.get("key")) in gone]
+    remaining_entries = [entry for entry in entries if str(entry.get("key")) not in gone]
+    if isinstance(stored, list):
+        config["sources"] = [
+            entry
+            for entry in stored
+            if not (isinstance(entry, dict) and str(entry.get("key")) in gone)
+        ]
+    remaining_keys = {
+        *(str(key) for key in kept),
+        *config[SELECTED_SOURCES_KEY],
+        *(str(entry.get("key")) for entry in remaining_entries if entry.get("key")),
+    } - gone
+
+    kept_sites = {key.partition(":")[0] for key in remaining_keys} | {
+        str(entry.get("site_id")) for entry in remaining_entries if entry.get("site_id")
+    }
+    dropped_sites = {key.partition(":")[0] for key in gone} - kept_sites
+    definition.input_site_ids = [
+        site_id for site_id in definition.input_site_ids if str(site_id) not in dropped_sites
+    ]
+
+    structures_by_key = {
+        str(entry.get("key")): str(entry.get("relaxed_structure_id"))
+        for entry in remaining_entries
+        if entry.get("key") and entry.get("relaxed_structure_id")
+    }
+    if any(key not in structures_by_key for key in remaining_keys):
+        return
+    dropped_structures = {
+        str(entry.get("relaxed_structure_id"))
+        for entry in removed_entries
+        if entry.get("relaxed_structure_id")
+    } - set(structures_by_key.values())
+    definition.input_structure_ids = [
+        structure_id
+        for structure_id in definition.input_structure_ids
+        if str(structure_id) not in dropped_structures
+    ]
+
+
 def relaxed_site_row_keys(
     document: ProjectDocument | None, definition: CalculationDefinition | None
 ) -> list[str]:
@@ -1782,6 +1848,7 @@ __all__ = [
     "serialize_energy_barrier_source_candidates",
     "relaxed_site_job_keys",
     "relaxed_site_row_keys",
+    "remove_selected_sources",
     "selected_source_keys",
     "serialize_quantum_sources",
     "site_charge_state_relaxation_jobs",

@@ -517,10 +517,26 @@ class MuonSitesDialog(StructureViewerDialog):
         return record.source_key if record is not None else ""
 
     def _choose(self, site_ids: Sequence[UUID]) -> None:
-        """Make ``site_ids`` the ticked sites, each with the source it was ticked for."""
+        """Make ``site_ids`` the ticked sites.
+
+        Each keeps the source it named when it was ticked; a newly ticked site
+        takes the one its record names now.
+        """
 
         self._chosen = list(site_ids)
-        self._chosen_sources = {site_id: self._source_key(site_id) for site_id in self._chosen}
+        self._chosen_sources = {
+            site_id: self._chosen_sources.get(site_id) or self._source_key(site_id)
+            for site_id in self._chosen
+        }
+
+    def _choice_is_valid(self, site_id: UUID, rows: dict[UUID, SiteBrowserRow]) -> bool:
+        """Whether ticked ``site_id`` can still be used, for the source it was ticked for."""
+
+        return (
+            site_id in rows
+            and not self.selection_reason(rows[site_id])
+            and self._source_key(site_id) == self._chosen_sources.get(site_id)
+        )
 
     def _keep_valid_choices(self) -> None:
         """Untick a site the reload made unusable, or whose record now names another source.
@@ -529,20 +545,21 @@ class MuonSitesDialog(StructureViewerDialog):
         """
 
         rows = {row.site_id: row for row in self._rows}
-        self._choose(
-            [
-                site_id
-                for site_id in self._chosen
-                if site_id in rows
-                and not self.selection_reason(rows[site_id])
-                and self._source_key(site_id) == self._chosen_sources.get(site_id)
-            ]
-        )
+        self._choose([site_id for site_id in self._chosen if self._choice_is_valid(site_id, rows)])
 
     def chosen_keys(self) -> list[str]:
-        """The source keys of the sites ticked in select mode, each once."""
+        """The source keys of the sites ticked in select mode, each once.
 
-        return chosen_source_keys(self._document, self.chosen_sites())
+        Read against the project as it is now: a ticked site that can no
+        longer be used, or whose record names another source than the one
+        ticked, gives none.
+        """
+
+        rows = {row.site_id: row for row in self._rows}
+        return chosen_source_keys(
+            self._document,
+            [site_id for site_id in self.chosen_sites() if self._choice_is_valid(site_id, rows)],
+        )
 
     def set_chosen(self, site_id: UUID, chosen: bool) -> None:
         """Tick or untick ``site_id`` in select mode; a site the page cannot use stays unticked.
@@ -592,8 +609,9 @@ class MuonSitesDialog(StructureViewerDialog):
         self._reload_rows()
         if self._select is not None:
             self._keep_valid_choices()
-        if not had_rows and self._rows and not self._filter_edited:
-            # The first sites: the stored filters were never read against any.
+        if not had_rows and self._rows and not self._filter_edited and self._select is None:
+            # The first sites: the stored filters were never read against any. Select
+            # mode keeps its default filters, so a saved search never hides a site there.
             self._filter = site_catalogue_filter(self._document, self._rows)
             self._opening_filter = self._filter
         # A charge state or analysis whose last site went shows "All", and filters as it.

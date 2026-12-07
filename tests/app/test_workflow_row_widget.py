@@ -19,7 +19,11 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.hyperfine_coupling_widget import HyperfineCouplingWidget, HyperfineSourceRow
 from mufinder.app.quantum_corrections_widget import QuantumCorrectionsWidget, QuantumSourceRow
 from mufinder.app.theme import muted_text_brush
-from mufinder.app.workflow_row_widget import NO_SITES_TEXT, RelaxedSiteSourceTableWidget
+from mufinder.app.workflow_row_widget import (
+    NO_SITES_TEXT,
+    STALE_NOT_CONFIGURABLE_TEXT,
+    RelaxedSiteSourceTableWidget,
+)
 from tests.support.qt import open_and_take_focus
 from tests.support.row_menu import install_fake_menu, open_row_menu
 
@@ -247,6 +251,23 @@ def test_configure_never_targets_a_stale_site(page) -> None:
     assert button.isEnabled()
     button.click()
 
+    assert requested == [["a"]]
+
+
+def test_the_row_menu_configures_no_stale_site(page, monkeypatch: pytest.MonkeyPatch) -> None:
+    widget, make_row, _title = page
+    widget.set_sources([make_row("a"), make_row("b", STALE_REASON, stale=True, removable=True)])
+    requested: list[list[str]] = []
+    widget.configure_requested.connect(lambda keys: requested.append(list(keys)))
+    install_fake_menu(monkeypatch)
+
+    widget._sources_table.selectRow(1)
+    configure = open_row_menu(widget._sources_table, row=1).action("Configure…")
+    assert configure is not None and configure.enabled is False
+    assert configure.tooltip == STALE_NOT_CONFIGURABLE_TEXT
+
+    widget._sources_table.selectAll()
+    open_row_menu(widget._sources_table).action("Configure… (1 of 2)").triggered.emit()
     assert requested == [["a"]]
 
 

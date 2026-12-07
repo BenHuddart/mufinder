@@ -2693,12 +2693,18 @@ class SourceTableWidget(QWidget):
             configure=lambda _rows: self._emit_batch_configure(),
             remove=remove,
             confirm_parent=self,
+            **self._configure_menu_rule(),
         )
         bind_row_context_menu(
             self._sources_table,
             key_for_row=self._source_key_at_row,
             actions=(*core_actions, *extra_actions, *self.job_files_menu.row_actions(self)),
         )
+
+    def _configure_menu_rule(self) -> dict[str, Any]:
+        """Which rows the row menu's Configure applies to; default: every selected row."""
+
+        return {}
 
     # -- table -------------------------------------------------------------
 
@@ -2775,6 +2781,8 @@ class SourceTableWidget(QWidget):
 ADD_SITES_TEXT = "Add sites…"
 #: What a relaxed-site page's table says while it lists no site.
 NO_SITES_TEXT = "No sites yet. Choose Add sites… to pick relaxed sites."
+#: Why Configure does not apply to a chosen site that went stale.
+STALE_NOT_CONFIGURABLE_TEXT = "A stale site has no relaxation to configure from."
 
 
 class RelaxedSiteSourceTableWidget(SourceTableWidget):
@@ -2850,6 +2858,15 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
             self._sources_table, self._remove_selected_sources, action="removing sites"
         )
+
+    def _configure_menu_rule(self) -> dict[str, Any]:
+        return {
+            "configurable_row": lambda row: (
+                0 <= row < len(self._source_rows)
+                and not getattr(self._source_rows[row], "stale", False)
+            ),
+            "not_configurable_reason": STALE_NOT_CONFIGURABLE_TEXT,
+        }
 
     def _update_actions(self) -> None:
         super()._update_actions()

@@ -143,8 +143,11 @@ buttons.
 not run off the page, after asking; the site stays in the Site catalogue and
 can be added again. A row with a job stays. A chosen site that goes stale
 before it runs, because its relaxation was reset or its analysis regrouped,
-stays greyed with the reason as its status and tooltip: it cannot run, and it
-can be removed.
+stays greyed with the reason as its status and tooltip: it cannot run or be
+configured, and it can be removed.
+
+A Run checks that the sites it runs belong to the project's active host; sites
+on the page that the Run leaves out are not checked.
 
 ``Completed Results`` has one row per completed job; hover a column header for
 its definition:

@@ -28,6 +28,7 @@ from mufinder.domain.models import (
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.project_summary import latest_run_for_job
 from mufinder.services.source_candidates import (
+    remove_selected_sources,
     CompletedPristineJob,
     CompletedRelaxationAnalysisSource,
     charge_state_for_job,
@@ -1355,3 +1356,66 @@ def test_the_bare_key_stays_with_its_charge_state_after_a_reset(document: Projec
     assert [candidate.key for candidate in eligible_quantum_source_candidates(document)] == [
         f"{site.id}:muonium"
     ]
+
+
+def test_removing_a_chosen_source_drops_the_inputs_only_it_used() -> None:
+    """A removed site's host structure goes even while another chosen site is stale."""
+
+    kept_site, stale_site, gone_site = uuid4(), uuid4(), uuid4()
+    kept_structure, gone_structure = uuid4(), uuid4()
+
+    def entry(site: UUID, structure: UUID) -> dict[str, object]:
+        return {"key": str(site), "site_id": str(site), "relaxed_structure_id": str(structure)}
+
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine",
+        parameters={
+            "configuration": {
+                "sources": [
+                    entry(kept_site, kept_structure),
+                    entry(stale_site, kept_structure),
+                    entry(gone_site, gone_structure),
+                ],
+                "selected_sources": [str(kept_site), str(stale_site), str(gone_site)],
+            }
+        },
+        input_structure_ids=[kept_structure, gone_structure],
+        input_site_ids=[kept_site, stale_site, gone_site],
+    )
+
+    remove_selected_sources(definition, [str(gone_site)], kept=[str(kept_site)])
+
+    config = definition.parameters["configuration"]
+    assert config["selected_sources"] == [str(kept_site), str(stale_site)]
+    assert [source["key"] for source in config["sources"]] == [str(kept_site), str(stale_site)]
+    assert definition.input_site_ids == [kept_site, stale_site]
+    assert definition.input_structure_ids == [kept_structure]
+
+
+def test_removing_a_source_keeps_a_structure_a_row_without_an_entry_may_need() -> None:
+    kept_site, gone_site, structure = uuid4(), uuid4(), uuid4()
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type="quantum",
+        parameters={
+            "configuration": {
+                "sources": [
+                    {
+                        "key": str(gone_site),
+                        "site_id": str(gone_site),
+                        "relaxed_structure_id": str(structure),
+                    }
+                ],
+                "selected_sources": [str(gone_site)],
+            }
+        },
+        input_structure_ids=[structure],
+        input_site_ids=[kept_site, gone_site],
+    )
+
+    # A row with a job whose stored entry predates structure ids.
+    remove_selected_sources(definition, [str(gone_site)], kept=[str(kept_site)])
+
+    assert definition.input_site_ids == [kept_site]
+    assert definition.input_structure_ids == [structure]

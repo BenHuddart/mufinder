@@ -1064,18 +1064,46 @@ def test_sites_added_before_a_reopen_are_recorded_at_the_first_run(
 ) -> None:
     from mufinder.app.muon_sites_dialog import SiteChoice
 
-    document, controller, _view, key, _output_root = _setup(tmp_path)
+    document, controller, _view, key, output_root = _setup(tmp_path)
     _answer_catalogue(monkeypatch, SiteChoice((key,)))
     controller.add_sites()
+    service = ProjectService()
+    service.save_project(document)
     # The session that held the record ends before the sites run.
-    controller._held_records.clear()
-    records_before = len(document.provenance)
+    loaded = service.load_project(document.project_root)
+    relaxation = loaded.jobs[relaxation_job_id(loaded, loaded.sites[UUID(key)])]
+    view = _FakeView()
+    reopened = HyperfineCouplingController(
+        make_context(
+            document=loaded,
+            project_service=service,
+            definition_output_directory=lambda _definition: output_root,
+            job_output_directory=lambda job: (
+                tmp_path / "relax" if job.id == relaxation.id else output_root / job.label
+            ),
+        ),
+        HyperfineCouplingDeps(
+            handle_structure_host_mismatch=lambda _m: True,
+            handle_site_host_mismatch=lambda _m: True,
+            show_page=lambda _route: None,
+        ),
+        view,  # type: ignore[arg-type]
+    )
+    reopened.refresh_view()
+    assert [row.key for row in view.sources[-1]] == [key]
+    records_before = len(loaded.provenance)
 
-    controller.write_held_records()
+    jobs = reopened.plan_jobs([key])
+    accepted = reopened.accept_submission([key], None, jobs, (), lambda _jobs: ([], []))
 
-    (record,) = document.provenance[records_before:]
+    assert accepted is not None and len(accepted.jobs) == 1
+    (record,) = [
+        record
+        for record in loaded.provenance[records_before:]
+        if record.action.startswith("configure")
+    ]
     assert record.description == "Configured Hyperfine Coupling with 1 relaxed site"
-    assert record.output_entity_ids == [controller.active_definition().id]
+    assert record.output_entity_ids == [reopened.active_definition().id]
 
 
 def test_an_existing_project_lists_exactly_its_rows_with_jobs(tmp_path: Path) -> None:
