@@ -23,6 +23,7 @@ from mufinder.app.workflow_row_widget import (
     NO_SITES_TEXT,
     REMOVAL_DETAIL_TEXT,
     STALE_NOT_CONFIGURABLE_TEXT,
+    STALE_REMOVAL_DETAIL_TEXT,
     RelaxedSiteSourceTableWidget,
     removal_detail_text,
 )
@@ -348,11 +349,165 @@ def test_a_row_that_stops_being_stale_loses_the_grey_and_the_reason(page) -> Non
             assert item.data(Qt.ItemDataRole.ForegroundRole) is None
 
 
-def test_a_stale_site_that_stays_in_the_catalogue_is_not_said_to_leave(page) -> None:
+def test_a_stale_site_that_stays_in_the_catalogue_is_not_said_to_leave_or_be_readdable(
+    page,
+) -> None:
     _widget, make_row, _title = page
     row = make_row("a", STALE_REPRESENTATIVE_REASON, stale=True, removable=True)
 
-    assert removal_detail_text([row]) == REMOVAL_DETAIL_TEXT
+    detail = removal_detail_text([row])
+    assert detail == STALE_REMOVAL_DETAIL_TEXT
+    assert "can be added again" not in detail
+
+
+@pytest.mark.parametrize(
+    ("specs", "expected"),
+    [
+        (
+            [("a", False, False), ("b", True, False)],
+            "The stale site stays in the Site catalogue. "
+            "The other site stays in the Site catalogue and can be added again.",
+        ),
+        (
+            [("a", False, False), ("b", False, False), ("c", True, False)],
+            "The stale site stays in the Site catalogue. "
+            "The other sites stay in the Site catalogue and can be added again.",
+        ),
+        (
+            [("a", False, False), ("b", True, False), ("c", True, False)],
+            "The stale sites stay in the Site catalogue. "
+            "The other site stays in the Site catalogue and can be added again.",
+        ),
+        (
+            [("a", True, True), ("b", True, False)],
+            "'8c · a' leaves the Site catalogue with its name and notes: it is stale and no "
+            "other page uses it. The other stale site stays in the Site catalogue.",
+        ),
+        (
+            [("a", True, True), ("b", True, False), ("c", True, False)],
+            "'8c · a' leaves the Site catalogue with its name and notes: it is stale and no "
+            "other page uses it. The other stale sites stay in the Site catalogue.",
+        ),
+        (
+            [("a", True, True), ("b", True, False), ("c", False, False)],
+            "'8c · a' leaves the Site catalogue with its name and notes: it is stale and no "
+            "other page uses it. The other stale site stays in the Site catalogue. "
+            "The remaining site stays in the Site catalogue and can be added again.",
+        ),
+        (
+            [
+                ("a", True, True),
+                ("b", True, False),
+                ("c", True, False),
+                ("d", False, False),
+                ("e", False, False),
+            ],
+            "'8c · a' leaves the Site catalogue with its name and notes: it is stale and no "
+            "other page uses it. The other stale sites stay in the Site catalogue. "
+            "The remaining sites stay in the Site catalogue and can be added again.",
+        ),
+    ],
+)
+def test_removal_detail_text_distinguishes_live_and_stale_staying_sites(
+    page, specs: list[tuple[str, bool, bool]], expected: str
+) -> None:
+    _widget, make_row, _title = page
+    rows = [
+        make_row(
+            key,
+            STALE_REPRESENTATIVE_REASON if stale else "ready",
+            stale=stale,
+            removable=True,
+            leaves_catalogue=leaves,
+        )
+        for key, stale, leaves in specs
+    ]
+
+    assert removal_detail_text(rows) == expected
+
+
+def test_removal_detail_text_disambiguates_leaving_sites_by_charge_state(page) -> None:
+    _widget, make_row, _title = page
+    pos = make_row(
+        "pos",
+        STALE_REASON,
+        label="4d · site 2",
+        charge_state="positive muon",
+        stale=True,
+        removable=True,
+        leaves_catalogue=True,
+    )
+    muo = make_row(
+        "muo",
+        STALE_REASON,
+        label="4d · site 2",
+        charge_state="muonium",
+        stale=True,
+        removable=True,
+        leaves_catalogue=True,
+    )
+    other = make_row(
+        "other",
+        STALE_REASON,
+        label="8c · site 1",
+        charge_state="muonium",
+        stale=True,
+        removable=True,
+        leaves_catalogue=True,
+    )
+
+    # Removing one charge state when the page lists both qualifies it.
+    assert removal_detail_text([pos], all_rows=[pos, muo]) == (
+        "'4d · site 2' (positive muon) leaves the Site catalogue with its name and notes: "
+        "it is stale and no other page uses it."
+    )
+    # Removing both charge states qualifies each.
+    assert removal_detail_text([pos, muo]) == (
+        "'4d · site 2' (positive muon) and '4d · site 2' (muonium) leave the Site catalogue "
+        "with their names and notes: they are stale and no other page uses them."
+    )
+    # A different site in another charge state does not force a charge qualifier.
+    assert removal_detail_text([pos], all_rows=[pos, other]) == (
+        "'4d · site 2' leaves the Site catalogue with its name and notes: it is stale and "
+        "no other page uses it."
+    )
+
+
+def test_the_removal_question_disambiguates_charge_state_on_a_dual_charge_page(
+    page, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    widget, make_row, _title = page
+    widget.set_sources(
+        [
+            make_row(
+                "pos",
+                STALE_REASON,
+                label="4d · site 2",
+                charge_state="positive muon",
+                stale=True,
+                removable=True,
+                leaves_catalogue=True,
+            ),
+            make_row(
+                "muo",
+                "ready",
+                label="4d · site 2",
+                charge_state="muonium",
+                stale=False,
+                removable=True,
+            ),
+        ]
+    )
+    _remove_like_the_controller(widget)
+    install_fake_menu(monkeypatch)
+    widget._sources_table.selectRow(0)
+
+    trigger(open_row_menu(widget._sources_table, row=0), "Remove")
+
+    assert confirmed_destructive_actions[0]["detail"] == (
+        "'4d · site 2' (positive muon) leaves the Site catalogue with its name and notes: "
+        "it is stale and no other page uses it."
+    )
 
 
 STALE_REASONS = (

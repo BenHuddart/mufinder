@@ -1025,7 +1025,9 @@ class SiteCatalogueController(QObject):
     project is open. ``context`` gives the open project, saves it, reports in
     the status bar and finds a relaxation's files. ``show_page`` opens a
     navigator route, and the page ``pages.widget_for`` returns for it selects
-    a link's row (``select_rows_for_keys``).
+    a link's row (``select_rows_for_keys``). ``on_changed``, when given, runs
+    after saving whenever the dialog reports changes so open pages refresh at
+    once.
     """
 
     def __init__(
@@ -1034,12 +1036,15 @@ class SiteCatalogueController(QObject):
         context: WorkflowControllerContext,
         show_page: Callable[[str], bool],
         pages: PageRegistry,
+        *,
+        on_changed: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(window)
         self._window = window
         self._context = context
         self._show_page = show_page
         self._pages = pages
+        self._on_changed = on_changed
         self.open_action = QAction("&Site catalogue…", window)
         self.open_action.setShortcut(OPEN_SHORTCUT)
         self.open_action.setToolTip("Browse every muon site of the project.")
@@ -1075,6 +1080,8 @@ class SiteCatalogueController(QObject):
             self._context.persist_ui_state(
                 failure_message="The Site catalogue's changes were not saved"
             )
+            if self._on_changed is not None:
+                self._on_changed()
         if requested is not None:
             self.open_route(*requested)
 

@@ -1439,7 +1439,7 @@ def test_a_chosen_site_whose_relaxation_row_is_removed_reads_that_its_relaxation
 def test_removing_a_stale_site_says_what_happens_to_it_and_that_happens(
     tmp_path: Path, variant: str, leaves: bool
 ) -> None:
-    from mufinder.app.workflow_row_widget import REMOVAL_DETAIL_TEXT, removal_detail_text
+    from mufinder.app.workflow_row_widget import STALE_REMOVAL_DETAIL_TEXT, removal_detail_text
     from mufinder.services.stopping_sites import stopping_sites_by_key
 
     document, controller, view, key = _stale_high_site(tmp_path, variant)
@@ -1458,12 +1458,12 @@ def test_removing_a_stale_site_says_what_happens_to_it_and_that_happens(
         )
         assert record.id not in document.stopping_sites
     else:
-        assert detail == REMOVAL_DETAIL_TEXT
+        assert detail == STALE_REMOVAL_DETAIL_TEXT
         assert record.id in document.stopping_sites
 
 
 def test_a_stale_site_another_page_uses_stays_when_one_page_removes_it(tmp_path: Path) -> None:
-    from mufinder.app.workflow_row_widget import REMOVAL_DETAIL_TEXT, removal_detail_text
+    from mufinder.app.workflow_row_widget import STALE_REMOVAL_DETAIL_TEXT, removal_detail_text
     from mufinder.domain.models import CalculationDefinition
     from mufinder.services.stopping_sites import stopping_sites_by_key
 
@@ -1480,7 +1480,7 @@ def test_a_stale_site_another_page_uses_stays_when_one_page_removes_it(tmp_path:
     controller.refresh_view()
     (row,) = view.sources[-1]
 
-    assert removal_detail_text([row]) == REMOVAL_DETAIL_TEXT
+    assert removal_detail_text([row]) == STALE_REMOVAL_DETAIL_TEXT
     controller.remove_sources([key])
     assert record.id in document.stopping_sites
 
