@@ -648,7 +648,11 @@ def test_quantum_phonon_analysis_dialog_lists_modes_and_calculates_pair_matrices
     assert dialog._phonon_animation_timer.interval() == 20
     assert dialog._phonon_play_button.text() == "Play animation"
     assert dialog._phonon_animation_status_label.text() == "Animation paused"
+    assert dialog._phonon_play_button.objectName() == "phononAnimationButton"
+    assert dialog._phonon_play_button.property("animationRunning") == "false"
+    assert dialog._phonon_animation_status_label.property("animationRunning") == "false"
     assert dialog._phonon_play_button.styleSheet() == ""
+    assert dialog._phonon_animation_status_label.styleSheet() == ""
     assert (
         dialog._phonon_play_button.minimumWidth()
         >= dialog._phonon_play_button.fontMetrics().horizontalAdvance("Pause animation")
@@ -695,13 +699,13 @@ def test_quantum_phonon_analysis_dialog_lists_modes_and_calculates_pair_matrices
     help_buttons = dialog.findChildren(QToolButton, "quantumAnalysisHelpButton")
     assert len(help_buttons) == 1
     rendered_math = [label.math() for label in dialog.findChildren(MathLabel)]
-    assert r"C_{ab}\;(\AA^2)" in rendered_math
+    assert r"C_{ab}\;(\mathrm{\AA}^2)" in rendered_math
     assert r"\rho_{ab}" in rendered_math
 
     hint_texts = [
         label.text() for label in dialog.findChildren(QLabel) if label.objectName() == "hintText"
     ]
-    assert any("embedded viewer" in text for text in hint_texts)
+    assert not any("embedded viewer" in text for text in hint_texts)
     assert any("zero-point motion" in text for text in hint_texts)
 
     dialog.close()
@@ -731,7 +735,10 @@ def test_quantum_analysis_phonon_mode_viewer_animates_and_resets(
     assert dialog._phonon_animation_timer.isActive()
     assert dialog._phonon_play_button.text() == "Pause animation"
     assert dialog._phonon_animation_status_label.text() == "Animation running"
-    assert current_palette().success in dialog._phonon_play_button.styleSheet()
+    assert dialog._phonon_play_button.property("animationRunning") == "true"
+    assert dialog._phonon_animation_status_label.property("animationRunning") == "true"
+    assert dialog._phonon_play_button.styleSheet() == ""
+    assert dialog._phonon_animation_status_label.styleSheet() == ""
     dialog._phonon_last_tick_seconds = 10.0
     monkeypatch.setattr(quantum_analysis_dialog_module, "perf_counter", lambda: 10.5)
 
@@ -755,6 +762,10 @@ def test_quantum_analysis_phonon_mode_viewer_animates_and_resets(
     assert not dialog._phonon_animation_timer.isActive()
     assert dialog._phonon_play_button.text() == "Play animation"
     assert dialog._phonon_animation_status_label.text() == "Animation paused"
+    assert dialog._phonon_play_button.property("animationRunning") == "false"
+    assert dialog._phonon_animation_status_label.property("animationRunning") == "false"
+    assert dialog._phonon_play_button.styleSheet() == ""
+    assert dialog._phonon_animation_status_label.styleSheet() == ""
     paused = np.asarray(dialog._phonon_viewer._structure.fractional_positions, dtype=float)
     assert np.allclose(paused, equilibrium)
 
@@ -1109,6 +1120,230 @@ def test_phonon_viewer_batches_multi_atom_vectors_and_formats_muon_selection(qap
         # 41 atoms (1 muon + 40 host atoms) collapse to 2 style groups = 4 actors, not 82.
         assert len(dialog._phonon_viewer._line_overlay_specs) == 41
         assert len(dialog._phonon_viewer._pyvista_line_overlay_actors) == 4
+    finally:
+        dialog.close()
+
+
+def test_phonon_modes_tab_omits_duplicate_heading_and_mechanism_paragraph(
+    qapp, tmp_path: Path
+) -> None:
+    dialog = _open_dialog(tmp_path)
+    try:
+        tabs = dialog.findChild(QTabWidget, "quantumAnalysisTabs")
+        phonon_tab = tabs.widget(0)
+        labels = [label.text() for label in phonon_tab.findChildren(QLabel)]
+
+        assert "Phonon mode viewer" not in labels
+        assert not any("Inspect all Gamma-point phonon modes" in text for text in labels)
+        assert phonon_tab.layout().itemAt(0).widget() is dialog._principal_zpe_label
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("phonon_path", [GDRU2SI2_SITE2_PHONON, ALPHA_N2_PHONON])
+def test_opening_phonon_dialog_scrolls_all_muon_dominant_modes_into_view(
+    qapp, phonon_path: Path
+) -> None:
+    dialog = QuantumPhononAnalysisDialog(
+        phonon_path=str(phonon_path),
+        site_label="site",
+    )
+    try:
+        dialog.resize(1180, 720)
+        dialog.show()
+        qapp.processEvents()
+
+        table = dialog._phonon_mode_table
+        viewport = table.viewport().rect()
+        dominant_rows = [
+            row_index for row_index, row in enumerate(dialog._phonon_mode_rows) if row.muon_dominant
+        ]
+        assert len(dominant_rows) == 3
+        for row_index in dominant_rows:
+            rect = table.visualItemRect(table.item(row_index, 0))
+            assert viewport.contains(rect), (row_index, rect, viewport)
+    finally:
+        dialog.close()
+
+
+def _write_synthetic_muon_phonon(
+    tmp_path: Path,
+    filename: str,
+    muon_frequencies_cm: tuple[float, float, float],
+    host_frequencies_cm: tuple[float, ...],
+) -> Path:
+    from mufinder.domain.constants import MUON_MASS_AMU
+    from tests.support.phonon_fixtures import (
+        phonon_calculation_from_dynamical_matrix,
+        uncoupled_muon_dynamical_matrix,
+    )
+
+    n_host = len(host_frequencies_cm)
+    matrix = uncoupled_muon_dynamical_matrix(
+        np.diag(list(muon_frequencies_cm)) ** 2,
+        host_frequencies_cm,
+        muon_atom=n_host,
+    )
+    calculation = phonon_calculation_from_dynamical_matrix(
+        matrix,
+        lattice_vectors=((10.0, 0.0, 0.0), (0.0, 10.0, 0.0), (0.0, 0.0, 10.0)),
+        species=tuple(["Si"] * n_host + ["H:mu"]),
+        fractional_positions=tuple((0.02 * i, 0.0, 0.0) for i in range(n_host + 1)),
+        masses_amu=tuple([28.0855] * n_host + [MUON_MASS_AMU]),
+    )
+    phonon_path = tmp_path / filename
+    phonon_path.write_text(phonon_calculation_text(calculation), encoding="utf-8")
+    return phonon_path
+
+
+def test_mid_table_muon_modes_all_scroll_into_view_on_open(qapp, tmp_path: Path) -> None:
+    """When muon modes sit mid-table above host modes, all three still scroll into view."""
+
+    host_frequencies = tuple(
+        [100.0 + 10.0 * i for i in range(18)] + [2500.0 + 10.0 * i for i in range(18)]
+    )
+    phonon_path = _write_synthetic_muon_phonon(
+        tmp_path, "mid_muon.phonon", (1200.0, 1250.0, 1300.0), host_frequencies
+    )
+
+    dialog = QuantumPhononAnalysisDialog(phonon_path=str(phonon_path), site_label="mid site")
+    try:
+        dialog.resize(1180, 560)
+        dialog.show()
+        qapp.processEvents()
+
+        table = dialog._phonon_mode_table
+        viewport = table.viewport().rect()
+        dominant_rows = [
+            row_index for row_index, row in enumerate(dialog._phonon_mode_rows) if row.muon_dominant
+        ]
+        assert len(dominant_rows) == 3
+        assert dominant_rows[-1] < table.rowCount() - 10
+        for row_index in dominant_rows:
+            rect = table.visualItemRect(table.item(row_index, 0))
+            assert viewport.contains(rect), (row_index, rect, viewport)
+    finally:
+        dialog.close()
+
+
+def test_widely_separated_muon_modes_keep_default_and_nearby_modes_in_view(
+    qapp, tmp_path: Path
+) -> None:
+    """When host modes separate the muon modes by more than one viewport, the default sits at top."""
+
+    host_frequencies = tuple(
+        [100.0 + 10.0 * i for i in range(8)] + [1500.0 + 10.0 * i for i in range(12)]
+    )
+    phonon_path = _write_synthetic_muon_phonon(
+        tmp_path, "split_muon.phonon", (600.0, 650.0, 2500.0), host_frequencies
+    )
+
+    dialog = QuantumPhononAnalysisDialog(phonon_path=str(phonon_path), site_label="split site")
+    try:
+        dialog.resize(1180, 560)
+        dialog.show()
+        qapp.processEvents()
+
+        table = dialog._phonon_mode_table
+        viewport = table.viewport().rect()
+        dominant_rows = [
+            row_index for row_index, row in enumerate(dialog._phonon_mode_rows) if row.muon_dominant
+        ]
+        assert len(dominant_rows) == 3
+        # The third muon mode sits well more than one viewport below the lowest two.
+        assert (dominant_rows[-1] - dominant_rows[0]) * table.rowHeight(0) > viewport.height()
+        # Both the selected lowest-frequency muon mode and its nearby sibling stay fully in view.
+        first_rect = table.visualItemRect(table.item(dominant_rows[0], 0))
+        second_rect = table.visualItemRect(table.item(dominant_rows[1], 0))
+        assert viewport.contains(first_rect)
+        assert viewport.contains(second_rect)
+        assert first_rect.top() <= table.rowHeight(0)
+    finally:
+        dialog.close()
+
+
+def test_phonon_and_neighbour_tables_use_padded_rows_and_balanced_columns(qapp) -> None:
+    from PySide6.QtWidgets import QHeaderView
+
+    from mufinder.app.workflow_table_utils import PADDED_TABLE_ROW_HEIGHT, PaddedCellDelegate
+
+    dialog = _open_shown_coupling(ALPHA_N2_PHONON)
+    try:
+        dialog.resize(dialog.minimumSizeHint())
+        qapp.processEvents()
+
+        for table in (dialog._phonon_mode_table, dialog._neighbour_table):
+            assert isinstance(table.itemDelegate(), PaddedCellDelegate)
+            assert table.verticalHeader().defaultSectionSize() == PADDED_TABLE_ROW_HEIGHT
+            assert table.verticalHeader().minimumSectionSize() == PADDED_TABLE_ROW_HEIGHT
+            assert table.rowHeight(0) >= PADDED_TABLE_ROW_HEIGHT
+
+        neighbour = dialog._neighbour_table
+        header = neighbour.horizontalHeader()
+        assert header.sectionResizeMode(3) != QHeaderView.ResizeMode.Stretch
+        narrow_widths = [neighbour.columnWidth(col) for col in range(4)]
+
+        dialog.resize(max(1320, dialog.width() + 240), 760)
+        qapp.processEvents()
+        wide_widths = [neighbour.columnWidth(col) for col in range(4)]
+        deltas = [wide - narrow for wide, narrow in zip(wide_widths, narrow_widths, strict=True)]
+
+        # Every column receives an equal share of spare width rather than |c| stretching alone.
+        assert all(delta > 0 for delta in deltas), (narrow_widths, wide_widths)
+        assert max(deltas) - min(deltas) <= 3, deltas
+        assert wide_widths[3] < sum(wide_widths) / 2
+    finally:
+        dialog.close()
+
+
+def test_coupling_tensors_and_help_use_consistent_math_and_typography(
+    qapp, tmp_path: Path, monkeypatch
+) -> None:
+    dialog = _open_dialog(tmp_path)
+    try:
+        _show_tab(dialog, "Muon coupling")
+        covariance_math = next(
+            label
+            for label in dialog.findChildren(MathLabel)
+            if label.math() == r"C_{ab}\;(\mathrm{\AA}^2)"
+        )
+        assert covariance_math._line_widgets
+        assert covariance_math._line_widgets[0].objectName() == "mathRenderedLine"
+
+        help_dialog = _open_help_dialog_from_tab(qapp, dialog, monkeypatch, 1)
+        try:
+            text = " ".join(label.text() for label in help_dialog.findChildren(QLabel))
+            assert "between −1 and 0" in text
+            assert "closer to −1" in text
+            assert "from −1 (strongly correlated)" in text
+            assert "-1" not in text
+            assert "10⁻⁴" in text
+            assert "1e-4" not in text
+            assert "reported in Å²." in text
+            assert "Å squared" not in text
+        finally:
+            help_dialog.close()
+    finally:
+        dialog.close()
+
+
+def test_phonon_animation_controls_follow_theme_without_inline_stylesheets(
+    restore_app_theme, tmp_path: Path
+) -> None:
+    qapp = restore_app_theme
+    apply_theme(qapp, THEME_LIGHT)
+    qapp.processEvents()
+    dialog = _open_dialog(tmp_path)
+    try:
+        dialog._phonon_animation_timer.setInterval(60_000)
+        dialog._phonon_play_button.click()
+        for mode in (THEME_DARK, THEME_LIGHT):
+            apply_theme(qapp, mode)
+            qapp.processEvents()
+            assert dialog._phonon_play_button.property("animationRunning") == "true"
+            assert dialog._phonon_animation_status_label.property("animationRunning") == "true"
+            assert dialog._phonon_play_button.styleSheet() == ""
+            assert dialog._phonon_animation_status_label.styleSheet() == ""
     finally:
         dialog.close()
 

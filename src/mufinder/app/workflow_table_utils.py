@@ -12,7 +12,9 @@ from PySide6.QtCore import (
     QEvent,
     QItemSelectionModel,
     QMetaObject,
+    QModelIndex,
     QObject,
+    QPersistentModelIndex,
     QPoint,
     QSignalBlocker,
     QSize,
@@ -37,6 +39,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QStatusBar,
+    QStyleOptionViewItem,
+    QStyledItemDelegate,
     QTabBar,
     QTabWidget,
     QTableWidget,
@@ -461,6 +465,32 @@ def confirm_row_removal(
         " ".join(details),
         f"Remove {plural(count, *noun)}",
     )
+
+
+#: Room a content-sized column keeps beside its widest cell.
+PADDED_CELL_HORIZONTAL_PADDING = 10
+
+#: Standard row height for padded workflow and analysis tables.
+PADDED_TABLE_ROW_HEIGHT = 32
+
+
+class PaddedCellDelegate(QStyledItemDelegate):
+    """Widens every cell's size hint, so a content-sized column does not crowd its text."""
+
+    def sizeHint(  # noqa: N802 - Qt API naming.
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> QSize:
+        return super().sizeHint(option, index) + QSize(PADDED_CELL_HORIZONTAL_PADDING, 0)
+
+
+def apply_padded_table_rows(
+    table: QTableWidget, *, row_height: int = PADDED_TABLE_ROW_HEIGHT
+) -> None:
+    """Install MuFinder's padded cell delegate and standard row height on ``table``."""
+
+    table.setItemDelegate(PaddedCellDelegate(table))
+    table.verticalHeader().setDefaultSectionSize(row_height)
+    table.verticalHeader().setMinimumSectionSize(row_height)
 
 
 class _MaximumHeightTable(TabStopTable):

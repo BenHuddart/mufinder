@@ -42,10 +42,7 @@ import shiboken6
 from PySide6.QtCore import (
     QEvent,
     QItemSelectionModel,
-    QModelIndex,
-    QPersistentModelIndex,
     QSignalBlocker,
-    QSize,
     Qt,
     QTimer,
     Signal,
@@ -62,8 +59,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
-    QStyledItemDelegate,
-    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -114,11 +109,13 @@ from mufinder.app.workflow_parameters import (
 from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_table_utils import (
     EXPORT_RELAXED_STRUCTURE_ACTION_TEXT,
+    PaddedCellDelegate,
     REMOVE_ACTION_TEXT,
     REMOVE_SELECTED_TEXT,
     RowMenuAction,
     SelectionFeedback,
     SupercellColumn,
+    apply_padded_table_rows,
     bind_delete_shortcuts,
     bind_row_context_menu,
     cancelled_jobs_text,
@@ -154,17 +151,8 @@ from mufinder.workflow.naming import (
 
 _LOCKED_LABEL_TOOLTIP = "Job label is locked once this row has been queued for execution."
 
-#: Room a content-sized column keeps beside its widest cell.
-_CELL_PADDING = 10
-
-
-class _PaddedCellDelegate(QStyledItemDelegate):
-    """Widens every cell's size hint, so a content-sized column does not crowd its text."""
-
-    def sizeHint(  # noqa: N802 - Qt API naming.
-        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
-    ) -> QSize:
-        return super().sizeHint(option, index) + QSize(_CELL_PADDING, 0)
+#: Re-exported for sibling workflow tables that still import the legacy private name.
+_PaddedCellDelegate = PaddedCellDelegate
 
 
 #: The label a row's label cell last held, so a refused edit can put it back.
@@ -630,14 +618,13 @@ class RowTableWidget(QWidget):
         # editable table overrides): extended multi-select, in-place editing,
         # a fixed row height, per-column resize modes, and a non-stretching
         # last (Remove) column.
-        table.setItemDelegate(_PaddedCellDelegate(table))
+        apply_padded_table_rows(table)
         table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         table.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked
             | QAbstractItemView.EditTrigger.EditKeyPressed
             | QAbstractItemView.EditTrigger.SelectedClicked
         )
-        table.verticalHeader().setDefaultSectionSize(32)
         header = table.horizontalHeader()
         header.setStretchLastSection(False)
         for column in range(len(headers)):

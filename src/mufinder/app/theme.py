@@ -637,6 +637,34 @@ def progress_bar_colours(p: MuFinderPalette) -> dict[str, ProgressBarColours]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class ActiveToggleColours:
+    """Colours of an active toggle button, with readable ink over its fill."""
+
+    fill: str
+    hover_fill: str
+    text: str
+
+
+def active_toggle_colours(p: MuFinderPalette) -> ActiveToggleColours:
+    """Return the fill, hover fill and ink of an active toggle button for ``p``.
+
+    The ink is whichever of ``p.text_primary`` and ``p.bg_surface`` gives the
+    higher contrast on ``p.success`` (at least 4.5:1 in both light and dark
+    themes), and ``hover_fill`` shifts slightly away from that ink so hovering
+    keeps full legibility.
+    """
+
+    fill = p.success
+    ink = max((p.text_primary, p.bg_surface), key=lambda colour: _contrast_ratio(colour, fill))
+    away = p.text_primary if ink == p.bg_surface else p.bg_surface
+    return ActiveToggleColours(
+        fill=fill,
+        hover_fill=_mixed_colour(fill, away, 0.88),
+        text=ink,
+    )
+
+
 _CURRENT_PALETTE: MuFinderPalette = light_palette()
 _TABLE_CORNER_STYLER: "_TableCornerStyler | None" = None
 _FOCUS_RING_TRACKER: "_FocusRingTracker | None" = None
@@ -1666,6 +1694,26 @@ def style_small_checked_tool_button(button: QToolButton) -> None:
     """Tag a small checkable tool button for shared feature-dialog styling."""
 
     button.setObjectName("mufinderCheckedToolButton")
+
+
+def style_phonon_animation_controls(button: QAbstractButton, status_label: QLabel) -> None:
+    """Tag the phonon-animation toggle button and status label for theme styling."""
+
+    button.setObjectName("phononAnimationButton")
+    status_label.setObjectName("phononAnimationStatusLabel")
+    set_phonon_animation_running(button, status_label, False)
+
+
+def set_phonon_animation_running(
+    button: QAbstractButton, status_label: QLabel, running: bool
+) -> None:
+    """Switch the phonon-animation button and status label between running and paused styles."""
+
+    state = "true" if running else "false"
+    button.setProperty("animationRunning", state)
+    status_label.setProperty("animationRunning", state)
+    refresh_widget_style(button)
+    refresh_widget_style(status_label)
 
 
 def use_square_top_table_corners(table: QTableWidget | QTreeWidget) -> None:
@@ -2869,6 +2917,7 @@ def _button_styles(p: MuFinderPalette) -> str:
     # Standard dialog buttons (OK, Cancel, Yes, No, also inside QMessageBox)
     # stay plain like every other MuFinder button. Without this, a Linux
     # desktop's platform theme makes Fusion add an icon to each one.
+    animation = active_toggle_colours(p)
     return f"""
     QDialogButtonBox {{
         dialogbuttonbox-buttons-have-icons: 0;
@@ -2952,6 +3001,17 @@ def _button_styles(p: MuFinderPalette) -> str:
         border-color: {p.border};
         color: {p.text_muted};
         font-weight: normal;
+    }}
+    QPushButton#phononAnimationButton[animationRunning="true"] {{
+        background: {animation.fill};
+        color: {animation.text};
+        border: 1px solid {animation.fill};
+        font-weight: 700;
+    }}
+    QPushButton#phononAnimationButton[animationRunning="true"]:hover,
+    QPushButton#phononAnimationButton[animationRunning="true"]:pressed {{
+        background: {animation.hover_fill};
+        border-color: {animation.hover_fill};
     }}
     QToolButton#sectionToggleButton {{
         border: none;
@@ -3213,6 +3273,15 @@ def _label_styles(p: MuFinderPalette, heading_font: str) -> str:
     }}
     QLabel#journalStamp[stampKind="danger"] {{
         background: {p.danger};
+    }}
+    QLabel#phononAnimationStatusLabel {{
+        color: {p.text_muted};
+        font-weight: 600;
+        padding: 0px {SPACING.xs}px;
+    }}
+    QLabel#phononAnimationStatusLabel[animationRunning="true"] {{
+        color: {p.success};
+        font-weight: 700;
     }}
     """
 
