@@ -64,11 +64,12 @@ def compact_job_name(
     """Return :func:`job_name`, compacting with a short digest if it exceeds ``max_length``.
 
     Used for machine-composed job names (such as NEB paths combining two
-    endpoint site labels) where valid user labels can legitimately combine past
-    :data:`MAX_JOB_NAME_LENGTH`. Short names are returned unchanged; longer
-    ones keep a readable truncated head plus an 8-character SHA-256 hex digest
-    of the full normalised name so distinct pairs stay unique and within
-    ``max_length``.
+    endpoint site labels, or follow-on Hyperfine Coupling and Quantum
+    Corrections jobs derived from read-only source site labels) where valid
+    upstream labels can exceed :data:`MAX_JOB_NAME_LENGTH`. Short names are
+    returned unchanged; longer ones keep a readable truncated head plus an
+    8-character SHA-256 hex digest of the full normalised name so distinct
+    inputs stay unique and within ``max_length``.
     """
 
     if max_length < 10:
@@ -80,6 +81,39 @@ def compact_job_name(
     head_limit = max_length - len(digest) - 1
     head = full[:head_limit].rstrip("_") or full[:head_limit]
     return f"{head}_{digest}"
+
+
+def compact_suffixed_job_name(
+    base: str,
+    suffix: str,
+    *,
+    max_length: int = MAX_JOB_NAME_LENGTH,
+) -> str:
+    """Return ``base`` with ``suffix`` appended, compacting with a digest if it exceeds ``max_length``.
+
+    Used when a fresh-directory or collision-disambiguation suffix (such as
+    ``_phonon``, ``_phonon_2``, or ``_2``) is appended to a CASTEP seed name.
+    Names that already fit within ``max_length`` are returned unchanged as
+    ``job_name(base, suffix)``; longer ones keep a truncated head, an
+    8-character SHA-256 hex digest of the full normalised name, and the
+    normalised suffix so distinct seeds stay collision-free and within
+    ``max_length``.
+    """
+
+    if max_length < 10:
+        raise ValueError("max_length must be at least 10 to fit a prefix and 8-character digest.")
+    full = job_name(base, suffix)
+    if len(full) <= max_length:
+        return full
+    clean_suffix = normalized_seed_label(suffix)
+    if clean_suffix:
+        digest = hashlib.sha256(full.encode("utf-8")).hexdigest()[:8]
+        tail = f"_{digest}_{clean_suffix}"
+        head_limit = max_length - len(tail)
+        if head_limit >= 1:
+            head = full[:head_limit].rstrip("_") or full[:head_limit]
+            return f"{head}{tail}"
+    return compact_job_name(base, suffix, max_length=max_length)
 
 
 def job_name_length_problem(

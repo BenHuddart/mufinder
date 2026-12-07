@@ -12,6 +12,7 @@ from mufinder.workflow.naming import (
     JobNameTooLongError,
     cluster_workflow_directory_fragment,
     compact_job_name,
+    compact_suffixed_job_name,
     job_name,
     job_name_length_problem,
     labels_share_seed_name,
@@ -159,3 +160,32 @@ def test_compact_job_name_keeps_short_names_and_deterministically_compacts_overl
 
     with pytest.raises(ValueError, match="at least 10"):
         compact_job_name("barrier", "siteA", max_length=9)
+
+
+def test_compact_suffixed_job_name_preserves_short_seeds_and_bounds_overlong_ones() -> None:
+    assert compact_suffixed_job_name("quantum_siteA", "phonon") == "quantum_siteA_phonon"
+    assert compact_suffixed_job_name("quantum_siteA", "phonon_2") == "quantum_siteA_phonon_2"
+    assert compact_suffixed_job_name("hyperfine_siteA", "2") == "hyperfine_siteA_2"
+
+    # Exact 128-character suffixed seed stays unchanged.
+    exact_base = "quantum_" + "s" * (MAX_JOB_NAME_LENGTH - len("quantum_") - len("_phonon"))
+    assert compact_suffixed_job_name(exact_base, "phonon") == f"{exact_base}_phonon"
+
+    # Two overlong seeds sharing the first 120 chars keep distinct bounded suffixed seeds.
+    shared = "quantum_" + "s" * 112
+    first = compact_suffixed_job_name(f"{shared}_alpha", "phonon")
+    second = compact_suffixed_job_name(f"{shared}_beta", "phonon")
+    third = compact_suffixed_job_name(f"{shared}_alpha", "phonon_2")
+    for candidate, suffix in ((first, "_phonon"), (second, "_phonon"), (third, "_phonon_2")):
+        assert len(candidate) <= MAX_JOB_NAME_LENGTH
+        assert candidate.endswith(suffix)
+        validate_job_folder_name(candidate)
+    assert len({first, second, third}) == 3
+    assert first == compact_suffixed_job_name(f"{shared}_alpha", "phonon")
+
+    # Falls back to compact_job_name when suffix alone would leave no room for a head.
+    fallback = compact_suffixed_job_name("quantum_" + "s" * 20, "very_long_suffix", max_length=12)
+    assert len(fallback) <= 12
+
+    with pytest.raises(ValueError, match="at least 10"):
+        compact_suffixed_job_name("quantum_siteA", "phonon", max_length=9)

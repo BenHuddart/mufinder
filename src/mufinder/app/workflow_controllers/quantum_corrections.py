@@ -119,6 +119,7 @@ from mufinder.workflow.quantum import (
 )
 from mufinder.workflow.naming import (
     JobNameTooLongError,
+    compact_suffixed_job_name,
     validate_job_folder_name,
 )
 from mufinder.workflow.types import JobSpec
@@ -204,12 +205,12 @@ def _write_job_directory(job_spec: JobSpec, output_root: Path, *, seed_name: str
 
 
 def _fresh_seed_name(seed_name: str, *, output_root: Path, taken: set[str]) -> str:
-    """Return a seed derived from ``seed_name`` that no directory or other row uses."""
+    """Return a bounded seed derived from ``seed_name`` that no directory or other row uses."""
 
-    candidate = f"{seed_name}_phonon"
+    candidate = compact_suffixed_job_name(seed_name, "phonon")
     index = 2
     while candidate in taken or os.path.lexists(output_root / candidate):
-        candidate = f"{seed_name}_phonon_{index}"
+        candidate = compact_suffixed_job_name(seed_name, f"phonon_{index}")
         index += 1
     return candidate
 

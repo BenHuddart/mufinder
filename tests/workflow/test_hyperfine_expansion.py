@@ -117,3 +117,43 @@ def test_requires_jobs_and_labels() -> None:
         expand_hyperfine_jobs(
             jobs=[HyperfineJobConfig(source=_source(label="  "))], name_prefix="hyperfine"
         )
+
+
+def test_expand_hyperfine_jobs_bounds_overlong_labels_deterministically_without_collisions() -> (
+    None
+):
+    from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
+
+    shared_prefix = "imported_" + "x" * 111  # 120 characters
+    first_label = f"{shared_prefix}_alpha"
+    second_label = f"{shared_prefix}_beta"
+    muonium_label = f"{shared_prefix}_alpha_muonium"
+    duplicate_label = f"{shared_prefix}_alpha_2"
+
+    first, second, muonium, duplicate = expand_hyperfine_jobs(
+        jobs=[
+            HyperfineJobConfig(source=_source(label=first_label)),
+            HyperfineJobConfig(source=_source(label=second_label)),
+            HyperfineJobConfig(source=_source(label=muonium_label, charge_state="muonium")),
+            HyperfineJobConfig(source=_source(label=duplicate_label)),
+        ],
+        name_prefix="hyperfine",
+    )
+
+    names = [job.name for job in (first, second, muonium, duplicate)]
+    for name in names:
+        assert len(name) <= MAX_JOB_NAME_LENGTH
+        assert name.startswith("hyperfine_")
+        validate_job_folder_name(name)
+    assert len(set(names)) == 4
+    assert first.provenance["label"] == first_label
+    assert second.provenance["label"] == second_label
+    assert muonium.provenance["label"] == muonium_label
+    assert duplicate.provenance["label"] == duplicate_label
+
+    # Ordinary labels whose hyperfine_<label> fits within 128 chars remain unchanged.
+    exact_118 = "s" * (MAX_JOB_NAME_LENGTH - len("hyperfine_"))
+    (unchanged,) = expand_hyperfine_jobs(
+        jobs=[HyperfineJobConfig(source=_source(label=exact_118))], name_prefix="hyperfine"
+    )
+    assert unchanged.name == f"hyperfine_{exact_118}"

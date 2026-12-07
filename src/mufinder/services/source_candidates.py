@@ -82,7 +82,7 @@ from mufinder.workflow.energy_barriers import (
     merge_serialized_sources,
 )
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
-from mufinder.workflow.naming import job_name
+from mufinder.workflow.naming import compact_job_name
 from mufinder.workflow.quantum import quantum_source_eligibility
 
 #: ``ui_state`` key of the Energy Barriers form, which holds the generated paths.
@@ -638,7 +638,7 @@ def quantum_seed_name_for_key(
     candidate = quantum_source_candidate_by_key(document, key)
     if candidate is None:
         return "quantum"
-    return job_name("quantum", quantum_source_label(document, candidate))
+    return compact_job_name("quantum", quantum_source_label(document, candidate))
 
 
 def serialize_quantum_sources(

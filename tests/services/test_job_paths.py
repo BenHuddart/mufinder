@@ -607,5 +607,24 @@ def test_free_job_seed_skips_names_on_disk_and_reserved_names(tmp_path: Path) ->
     assert free_job_seed("other", tmp_path, reserved={"other"}) == "other_2"
 
 
+def test_free_job_seed_bounds_overlong_collision_suffixes(tmp_path: Path) -> None:
+    from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
+
+    long_seed = "hyperfine_" + "s" * (MAX_JOB_NAME_LENGTH - len("hyperfine_"))
+    (tmp_path / long_seed).mkdir()
+
+    second = free_job_seed(long_seed, tmp_path)
+    third = free_job_seed(long_seed, tmp_path, reserved={second})
+
+    assert second != long_seed
+    assert third not in {long_seed, second}
+    assert second.endswith("_2")
+    assert third.endswith("_3")
+    assert len(second) <= MAX_JOB_NAME_LENGTH
+    assert len(third) <= MAX_JOB_NAME_LENGTH
+    validate_job_folder_name(second)
+    validate_job_folder_name(third)
+
+
 def test_job_output_files_returns_empty_for_overlong_seed_name(tmp_path: Path) -> None:
     assert job_output_files(tmp_path, tmp_path, "x" * 300) == []

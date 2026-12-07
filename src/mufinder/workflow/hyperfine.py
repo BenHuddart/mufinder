@@ -24,7 +24,7 @@ from mufinder.domain.workflows import (
 
 from ._common import require_jobs
 from .merge import compose_patch, resolve_job
-from .naming import job_name
+from .naming import compact_job_name
 from .quantum import QuantumPhononSource, muon_species_blocks, seed_muonium_spin
 from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate
 
@@ -122,7 +122,7 @@ def expand_hyperfine_jobs(
         provenance.update(config.source.provenance)
         resolved.append(
             resolve_job(
-                name=job_name(name_prefix, label),
+                name=compact_job_name(name_prefix, label),
                 base_structure=structure,
                 workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
                 global_defaults=global_defaults,
