@@ -2804,21 +2804,65 @@ ADD_SITES_TEXT = "Add sites…"
 NO_SITES_TEXT = "No sites yet. Choose Add sites… to pick relaxed sites."
 #: What removing chosen sites from a relaxed-site page does to the Site catalogue.
 REMOVAL_DETAIL_TEXT = "A removed site stays in the Site catalogue and can be added again."
+#: What removing chosen stale sites that stay in the Site catalogue does to it.
+STALE_REMOVAL_DETAIL_TEXT = "A removed stale site stays in the Site catalogue."
 
 
-def removal_detail_text(rows: Sequence[Any]) -> str:
+def _row_charge_label(row: Any) -> str:
+    charge = str(getattr(row, "charge_state", "") or "").strip()
+    return "" if charge in ("", "-", "–", "—") else charge
+
+
+def _ambiguous_labels(rows: Sequence[Any]) -> set[str]:
+    charges_by_label: dict[str, set[str]] = {}
+    for row in rows:
+        charge = _row_charge_label(row)
+        if charge:
+            charges_by_label.setdefault(row.label, set()).add(charge)
+    return {label for label, charges in charges_by_label.items() if len(charges) > 1}
+
+
+def _leaving_site_name(row: Any, ambiguous: set[str]) -> str:
+    charge = _row_charge_label(row)
+    if row.label in ambiguous and charge:
+        return f"'{row.label}' ({charge})"
+    return f"'{row.label}'"
+
+
+def removal_detail_text(rows: Sequence[Any], *, all_rows: Sequence[Any] | None = None) -> str:
     """Say what removing ``rows`` from a relaxed-site page does to the Site catalogue.
 
     A row's ``leaves_catalogue`` (from
     :func:`~mufinder.services.stopping_sites.keys_leaving_catalogue`) says
     whether its site leaves: a stale site no grouping or relaxation backs and
-    no other page uses. Every other site stays.
+    no other page uses. Every other site stays, though a stale site cannot be
+    selected in ``Add sites…`` again while stale.
+
+    ``all_rows`` is the page's full row list (defaulting to ``rows``); when a
+    site name appears in more than one charge state across ``all_rows`` and
+    ``rows``, leaving sites with that name are qualified by charge state
+    (``'4d · site 2' (positive muon)``).
     """
 
-    leaving = [row.label for row in rows if getattr(row, "leaves_catalogue", False)]
+    leaving = [row for row in rows if getattr(row, "leaves_catalogue", False)]
+    staying_rows = [row for row in rows if not getattr(row, "leaves_catalogue", False)]
+    stale_staying = sum(1 for row in staying_rows if getattr(row, "stale", False))
+    live_staying = len(staying_rows) - stale_staying
+
     if not leaving:
-        return REMOVAL_DETAIL_TEXT
-    names = [f"'{name}'" for name in leaving]
+        if not stale_staying:
+            return REMOVAL_DETAIL_TEXT
+        if not live_staying:
+            return STALE_REMOVAL_DETAIL_TEXT
+        stale = "The stale site stays" if stale_staying == 1 else "The stale sites stay"
+        live = "The other site stays" if live_staying == 1 else "The other sites stay"
+        return (
+            f"{stale} in the Site catalogue. {live} in the Site catalogue and can be added again."
+        )
+
+    scope = rows if all_rows is None else (*all_rows, *rows)
+    ambiguous = _ambiguous_labels(scope)
+    names = [_leaving_site_name(row, ambiguous) for row in leaving]
     listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
     if len(leaving) == 1:
         text = (
@@ -2830,10 +2874,18 @@ def removal_detail_text(rows: Sequence[Any]) -> str:
             f"{listed} leave the Site catalogue with their names and notes: they are stale "
             "and no other page uses them."
         )
-    staying = len(rows) - len(leaving)
-    if staying:
-        stays = "The other site stays" if staying == 1 else "The other sites stay"
-        text += f" {stays} in the Site catalogue and can be added again."
+    if stale_staying and live_staying:
+        stale = "The other stale site stays" if stale_staying == 1 else "The other stale sites stay"
+        live = "The remaining site stays" if live_staying == 1 else "The remaining sites stay"
+        text += (
+            f" {stale} in the Site catalogue. {live} in the Site catalogue and can be added again."
+        )
+    elif stale_staying:
+        stale = "The other stale site stays" if stale_staying == 1 else "The other stale sites stay"
+        text += f" {stale} in the Site catalogue."
+    elif live_staying:
+        live = "The other site stays" if live_staying == 1 else "The other sites stay"
+        text += f" {live} in the Site catalogue and can be added again."
     return text
 
 
@@ -3045,7 +3097,9 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
             self,
             "Remove site" if len(keys) == 1 else "Remove sites",
             f"Remove {count} from {self._PAGE_TITLE}?",
-            removal_detail_text([self._source_rows[row] for row in removable]),
+            removal_detail_text(
+                [self._source_rows[row] for row in removable], all_rows=self._source_rows
+            ),
             f"Remove {count}",
         ):
             return

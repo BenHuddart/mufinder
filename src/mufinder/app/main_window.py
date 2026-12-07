@@ -836,7 +836,11 @@ class MainWindow(QMainWindow):
         self._main_stack.addWidget(self._journal_view)
         self._page_registry = self._build_page_registry()
         self._site_catalogue = SiteCatalogueController(
-            self, self._build_workflow_controller_context(), self.show_page, self._page_registry
+            self,
+            self._build_workflow_controller_context(),
+            self.show_page,
+            self._page_registry,
+            on_changed=lambda: self._refresh_pinned_site_consumers(include_summary=True),
         )
         self._project_navigator.site_catalogue_requested.connect(self._site_catalogue.open)
         self._home_page.site_catalogue_requested.connect(self._site_catalogue.open)
@@ -2427,11 +2431,8 @@ class MainWindow(QMainWindow):
         summary_view = getattr(self, "_muon_sites_summary_view", None)
         if summary_view is None:
             return
-        host = (
-            self._project_service.active_host_structure(self._document)
-            if self._document is not None
-            else None
-        )
+        doc = self._document
+        host = self._project_service.active_host_structure(doc) if doc is not None else None
         snapshots = {
             state: validated_muon_sites_summary_snapshot(self._document, state)
             for state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE)
@@ -2443,16 +2444,13 @@ class MainWindow(QMainWindow):
                 state, snapshot=snapshot, host_structure=host, empty_state=empty_states.get(state)
             )
 
-    def _refresh_pinned_site_consumers(self) -> None:
-        # Hyperfine coupling, quantum corrections and energy barriers list the
-        # pinned sites by default, so a pin change re-renders them; the Magnetic
-        # Fields site dialog reads the pins each time it opens.
-        for controller in (
-            self._hyperfine_coupling_controller,
-            self._quantum_corrections_controller,
-            self._energy_barriers_controller,
-        ):
-            controller.refresh_view()
+    def _refresh_pinned_site_consumers(self, *, include_summary: bool = False) -> None:
+        self._hyperfine_coupling_controller.refresh_view()
+        self._quantum_corrections_controller.refresh_view()
+        self._energy_barriers_controller.refresh_view()
+        if include_summary:
+            self._refresh_muon_sites_summary()
+            self._sync_project_home()
 
     def _on_convergence_form_state_changed(self, state: dict) -> None:
         if self._document is None or self._shutting_down:

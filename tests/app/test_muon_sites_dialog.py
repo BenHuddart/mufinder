@@ -33,6 +33,7 @@ from mufinder.app.muon_sites_dialog import (
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition
+from mufinder.domain.workflows import HYPERFINE_SET_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
 from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
 from mufinder.services.stopping_sites import (
     NOT_GROUPED_ANALYSIS,
@@ -854,6 +855,114 @@ def test_what_the_catalogue_changed_is_saved_and_a_link_opens_its_page(
     assert saved == [doc]
     assert _record(doc, "Saved name") is not None
     assert window._project_navigator.current_route() == "muon_sites"
+
+
+def test_on_changed_runs_only_when_the_catalogue_changed(qapp, project, monkeypatch) -> None:
+    from PySide6.QtWidgets import QWidget
+
+    page, shown, messages, persisted, changed = _Page(found=True), [], [], [], []
+    context = SimpleNamespace(
+        status_message=messages.append,
+        document=lambda: project.doc,
+        persist_ui_state=lambda **kwargs: persisted.append(kwargs),
+        job_output_directory=lambda _job: None,
+    )
+    pages = SimpleNamespace(widget_for=lambda route: page)
+    window = QWidget()
+    controller = SiteCatalogueController(
+        window,
+        context,  # type: ignore[arg-type]
+        lambda route: (shown.append(route), True)[1],
+        pages,  # type: ignore[arg-type]
+        on_changed=lambda: changed.append(True),
+    )
+
+    monkeypatch.setattr(MuonSitesDialog, "exec", lambda _dialog: 0)
+    controller.open()
+    assert persisted == []
+    assert changed == []
+
+    def rename_and_link(dialog: MuonSitesDialog) -> int:
+        dialog.rename(dialog.shown_rows()[0].site_id, "Renamed site")
+        dialog.go_to_muon_sites_button.click()
+        return int(QDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(MuonSitesDialog, "exec", rename_and_link)
+    controller.open()
+    assert len(persisted) == 1
+    assert changed == [True]
+    assert shown == ["muon_sites"]
+
+
+@pytest.mark.parametrize(
+    ("route", "stage", "calc_type", "view_attr"),
+    [
+        (
+            "hyperfine_coupling",
+            WorkflowStage.HYPERFINE_COUPLING,
+            HYPERFINE_SET_CALC_TYPE,
+            "_hyperfine_coupling_view",
+        ),
+        (
+            "quantum_corrections",
+            WorkflowStage.QUANTUM_CORRECTIONS,
+            QUANTUM_PHONON_SET_CALC_TYPE,
+            "_quantum_corrections_view",
+        ),
+    ],
+)
+def test_renaming_a_site_refreshes_the_open_relaxed_site_page_immediately(
+    qapp,
+    window_with_sites,
+    route: str,
+    stage: WorkflowStage,
+    calc_type: str,
+    view_attr: str,
+) -> None:
+    window, doc = window_with_sites.window, window_with_sites.doc
+    first = _record(doc, "8c · site 1")
+    definition = CalculationDefinition(
+        workflow_stage=stage,
+        calc_type=calc_type,
+        parameters=_chosen(first, "8c · site 1"),
+    )
+    doc.calculations[definition.id] = definition
+    assert window.show_page(route)
+    view = getattr(window, view_attr)
+    assert view._sources_table.item(0, 0).text() == "8c · site 1"
+
+    window_with_sites.steps.append(lambda dialog: dialog.rename(first.id, "Interstitial site"))
+    window._site_catalogue.open()
+
+    assert window._project_navigator.current_route() == route
+    assert view._sources_table.item(0, 0).text() == "Interstitial site"
+
+
+def test_renaming_a_site_refreshes_project_home_and_muon_sites_summary(
+    qapp, window_with_sites, monkeypatch
+) -> None:
+    window, doc = window_with_sites.window, window_with_sites.doc
+    first = _record(doc, "8c · site 1")
+    refreshed: list[str] = []
+    real_home = window._sync_project_home
+    real_summary = window._refresh_muon_sites_summary
+
+    def track_home() -> None:
+        refreshed.append("home")
+        real_home()
+
+    def track_summary() -> None:
+        refreshed.append("summary")
+        real_summary()
+
+    monkeypatch.setattr(window, "_sync_project_home", track_home)
+    monkeypatch.setattr(window, "_refresh_muon_sites_summary", track_summary)
+    window_with_sites.steps.append(lambda dialog: dialog.rename(first.id, "Renamed"))
+
+    window._site_catalogue.open()
+
+    assert "home" in refreshed
+    assert "summary" in refreshed
 
 
 # --- select mode ------------------------------------------------------------------------
