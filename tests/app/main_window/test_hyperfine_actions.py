@@ -9,54 +9,10 @@ import pytest
 from PySide6.QtWidgets import QMessageBox
 
 from mufinder.app import workflow_table_utils
-from mufinder.castep_io.magres import hyperfine_tensor_for_species, parse_magres_hyperfine
-from mufinder.domain.models import Result, Structure
-from mufinder.services.hyperfine_results import contact_shell_inputs, hyperfine_result_payload
+from mufinder.domain.models import Result
 from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE
+from tests.support.hyperfine import add_hyperfine_handoff_result, hyperfine_selected_site
 from tests.support.main_window import open_project_with_host
-
-FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "hyperfine"
-
-
-def _hyperfine_result(document, relaxation_job_id: str, *, tied: bool = False) -> Result:
-    # ``tied`` puts the muon halfway between the two Fe, whose moments differ.
-    relaxed = Structure(
-        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
-        species=["Fe", "Fe", "H:mu"],
-        fractional_positions=[
-            [0.0, 0.0, 0.0],
-            [0.5, 0.0, 0.0] if tied else [0.1, 0.0, 0.0],
-            [0.25, 0.0, 0.0] if tied else [0.25, 0.25, 0.25],
-        ],
-    )
-    tensor = hyperfine_tensor_for_species(
-        parse_magres_hyperfine(FIXTURES / "fe_tetrahedral_muon.magres"), "H:mu"
-    )
-    result = Result(
-        result_type=HYPERFINE_CALC_TYPE,
-        data=hyperfine_result_payload(
-            tensor,
-            pseudo_spin_density_angstrom3=None,
-            shell=contact_shell_inputs(relaxed, (2.2, 2.0, 0.0)),
-            source={
-                "source_site_id": None,
-                "source_relaxation_job_id": relaxation_job_id,
-                "relaxed_structure_id": str(relaxed.id),
-                "charge_state": "positive_muon",
-            },
-        ),
-    )
-    document.results[result.id] = result
-    return result
-
-
-def _selected_site(relaxation_job_id: str) -> dict:
-    return {
-        "source": "relaxation_clustering",
-        "label": "Analysis cluster 1",
-        "fractional_position": [0.25, 0.25, 0.25],
-        "properties": {"cluster": {"representative_job_id": relaxation_job_id}},
-    }
 
 
 def test_use_in_magnetic_fields_confirms_before_replacing_a_coupling(
@@ -65,9 +21,9 @@ def test_use_in_magnetic_fields_confirms_before_replacing_a_coupling(
     window = main_window
     _service, document, _host = open_project_with_host(window, tmp_path)
     relaxation_job_id = str(uuid4())
-    _hyperfine_result(document, relaxation_job_id)
+    add_hyperfine_handoff_result(document, relaxation_job_id)
     document.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": _selected_site(relaxation_job_id),
+        "selected_muon_site": hyperfine_selected_site(relaxation_job_id),
         "hyperfine_coupling": "-0.5",
         "hyperfine_coupling_unit": "T_per_muB",
     }
@@ -112,7 +68,7 @@ def test_use_in_magnetic_fields_without_a_matching_form_says_so(
 ) -> None:
     window = main_window
     _service, document, _host = open_project_with_host(window, tmp_path)
-    result = _hyperfine_result(document, str(uuid4()))
+    result = add_hyperfine_handoff_result(document, str(uuid4()))
     document.ui_state["magnetic_field_form"] = {"selected_muon_site": None}
     messages: list[str] = []
     monkeypatch.setattr(
@@ -134,7 +90,7 @@ def test_use_in_magnetic_fields_sees_the_site_an_unedited_form_and_workspace_sho
     window = main_window
     _service, document, _host = open_project_with_host(window, tmp_path)
     relaxation_job_id = str(uuid4())
-    result = _hyperfine_result(document, relaxation_job_id)
+    result = add_hyperfine_handoff_result(document, relaxation_job_id)
     # Neither the main page nor the saved workspace has been edited, though each
     # page shows a default site matching this hyperfine result.
     document.ui_state.pop("magnetic_field_form", None)
@@ -146,11 +102,11 @@ def test_use_in_magnetic_fields_sees_the_site_an_unedited_form_and_workspace_sho
     workspace_widget = window._magnetic_field_workspace_widgets[workspace_id]
     shown_main = {
         **window._magnetic_field_view.collect_state(),
-        "selected_muon_site": _selected_site(relaxation_job_id),
+        "selected_muon_site": hyperfine_selected_site(relaxation_job_id),
     }
     shown_workspace = {
         **workspace_widget.collect_state(),
-        "selected_muon_site": _selected_site(relaxation_job_id),
+        "selected_muon_site": hyperfine_selected_site(relaxation_job_id),
     }
     monkeypatch.setattr(window._magnetic_field_view, "collect_state", lambda: dict(shown_main))
     monkeypatch.setattr(workspace_widget, "collect_state", lambda: dict(shown_workspace))
@@ -186,9 +142,9 @@ def test_use_in_magnetic_fields_warns_when_the_form_shell_splits_a_tie(
     window = main_window
     _service, document, _host = open_project_with_host(window, tmp_path)
     relaxation_job_id = str(uuid4())
-    result = _hyperfine_result(document, relaxation_job_id, tied=True)
+    result = add_hyperfine_handoff_result(document, relaxation_job_id, tied=True)
     document.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": _selected_site(relaxation_job_id),
+        "selected_muon_site": hyperfine_selected_site(relaxation_job_id),
         "contact_nnn": 1,
     }
     messages: list[str] = []
@@ -212,16 +168,16 @@ def test_use_in_magnetic_fields_skips_invalid_shell_and_names_it(
     window = main_window
     _service, document, _host = open_project_with_host(window, tmp_path)
     relaxation_job_id = str(uuid4())
-    result = _hyperfine_result(document, relaxation_job_id)
+    result = add_hyperfine_handoff_result(document, relaxation_job_id)
     document.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": _selected_site(relaxation_job_id),
+        "selected_muon_site": hyperfine_selected_site(relaxation_job_id),
     }
     document.ui_state["magnetic_field_workspaces"] = [
         {
             "id": "ws-invalid-shell",
             "title": "Narrow shell",
             "form": {
-                "selected_muon_site": _selected_site(relaxation_job_id),
+                "selected_muon_site": hyperfine_selected_site(relaxation_job_id),
                 "contact_rcont": 0.5,
             },
         }
@@ -248,9 +204,9 @@ def test_use_in_magnetic_fields_reports_autosave_failure_in_status_bar(
     window = main_window
     _service, document, _host = open_project_with_host(window, tmp_path)
     relaxation_job_id = str(uuid4())
-    result = _hyperfine_result(document, relaxation_job_id)
+    result = add_hyperfine_handoff_result(document, relaxation_job_id)
     document.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": _selected_site(relaxation_job_id),
+        "selected_muon_site": hyperfine_selected_site(relaxation_job_id),
     }
     monkeypatch.setattr(
         window._project_service,

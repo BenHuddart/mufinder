@@ -2333,6 +2333,7 @@ class MainWindow(QMainWindow):
             show_page=lambda route: self.show_page(route),
             store_unedited_magnetic_field_forms=lambda: self._store_unedited_magnetic_field_forms(),
             refresh_magnetic_field_view=lambda: self._refresh_magnetic_field_view(),
+            shutting_down=lambda: self._shutting_down,
         )
 
     def _build_quantum_corrections_deps(self) -> QuantumCorrectionsDeps:

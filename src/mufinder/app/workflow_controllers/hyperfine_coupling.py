@@ -130,8 +130,9 @@ class HyperfineCouplingDeps:
     The host-mismatch handlers ask whether to switch the active host (shared
     with every host-guarded workflow); ``show_page`` opens a navigator route;
     ``store_unedited_magnetic_field_forms`` records any unedited Magnetic
-    Fields forms before hand-off; and ``refresh_magnetic_field_view`` refreshes
-    the Magnetic Fields page and its workspaces afterwards.
+    Fields forms before hand-off; ``refresh_magnetic_field_view`` refreshes the
+    Magnetic Fields page and its workspaces afterwards; and ``shutting_down``
+    reports whether the window is closing.
     """
 
     handle_structure_host_mismatch: Callable[[object], bool]
@@ -139,6 +140,7 @@ class HyperfineCouplingDeps:
     show_page: Callable[[str], object]
     store_unedited_magnetic_field_forms: Callable[[], None]
     refresh_magnetic_field_view: Callable[[], None]
+    shutting_down: Callable[[], bool]
 
 
 class HyperfineCouplingController(RelaxedSiteSourceController):
@@ -346,7 +348,7 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
 
     def _use_in_magnetic_fields_impl(self, result_id: str) -> None:
         document = self._context.document()
-        if document is None:
+        if document is None or self._deps.shutting_down():
             return
         result = self.hyperfine_result(result_id)
         if result is None:

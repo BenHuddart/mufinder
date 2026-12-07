@@ -29,6 +29,11 @@ from mufinder.app.workflow_controllers.hyperfine_coupling import (
 )
 
 from tests.support.controllers import RecordingBackend, completed_castep_result, make_context
+from tests.support.hyperfine import (
+    HYPERFINE_FIXTURES as FIXTURES,
+    add_hyperfine_handoff_result,
+    hyperfine_selected_site,
+)
 from tests.support.muon_sites import (
     choose_page_sites,
     add_relaxed_muon_site,
@@ -37,8 +42,6 @@ from tests.support.muon_sites import (
 from tests.support.job_tables import answer_parameter_dialogs
 from tests.support.structures import host_structure
 from tests.support.parameter_dialogs import overlaps_at_the_shortest, record_parameter_dialog_intros
-
-FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "hyperfine"
 
 _MULLIKEN = """
      Atomic Populations (Mulliken)
@@ -77,6 +80,7 @@ def _deps(
     show_page=lambda _route: None,
     store_unedited_magnetic_field_forms=lambda: None,
     refresh_magnetic_field_view=lambda: None,
+    shutting_down=lambda: False,
 ) -> HyperfineCouplingDeps:
     return HyperfineCouplingDeps(
         handle_structure_host_mismatch=handle_structure_host_mismatch,
@@ -84,6 +88,7 @@ def _deps(
         show_page=show_page,
         store_unedited_magnetic_field_forms=store_unedited_magnetic_field_forms,
         refresh_magnetic_field_view=refresh_magnetic_field_view,
+        shutting_down=shutting_down,
     )
 
 
@@ -93,6 +98,7 @@ def _setup(
     mulliken: bool = True,
     store_unedited_magnetic_field_forms=lambda: None,
     refresh_magnetic_field_view=lambda: None,
+    shutting_down=lambda: False,
     **context,
 ):
     service = ProjectService()
@@ -120,6 +126,7 @@ def _setup(
         _deps(
             store_unedited_magnetic_field_forms=store_unedited_magnetic_field_forms,
             refresh_magnetic_field_view=refresh_magnetic_field_view,
+            shutting_down=shutting_down,
         ),
         view,  # type: ignore[arg-type]
     )
@@ -1426,57 +1433,6 @@ def test_a_stale_site_another_page_uses_stays_when_one_page_removes_it(tmp_path:
 # --- Magnetic Fields hand-off ------------------------------------------------------------
 
 
-def _handoff_result(
-    document,
-    relaxation_job_id_str: str,
-    *,
-    with_shell: bool = True,
-    tied: bool = False,
-) -> Result:
-    from mufinder.castep_io.magres import hyperfine_tensor_for_species, parse_magres_hyperfine
-    from mufinder.domain.models import Structure
-    from mufinder.services.hyperfine_results import contact_shell_inputs, hyperfine_result_payload
-
-    relaxed = Structure(
-        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
-        species=["Fe", "Fe", "H:mu"],
-        fractional_positions=[
-            [0.0, 0.0, 0.0],
-            [0.5, 0.0, 0.0] if tied else [0.1, 0.0, 0.0],
-            [0.25, 0.0, 0.0] if tied else [0.25, 0.25, 0.25],
-        ],
-    )
-    tensor = hyperfine_tensor_for_species(
-        parse_magres_hyperfine(FIXTURES / "fe_tetrahedral_muon.magres"), "H:mu"
-    )
-    shell = contact_shell_inputs(relaxed, (2.2, 2.0, 0.0)) if with_shell else None
-    result = Result(
-        result_type=HYPERFINE_CALC_TYPE,
-        data=hyperfine_result_payload(
-            tensor,
-            pseudo_spin_density_angstrom3=None,
-            shell=shell,
-            source={
-                "source_site_id": None,
-                "source_relaxation_job_id": relaxation_job_id_str,
-                "relaxed_structure_id": str(relaxed.id),
-                "charge_state": "positive_muon",
-            },
-        ),
-    )
-    document.results[result.id] = result
-    return result
-
-
-def _handoff_site_state(relaxation_job_id_str: str) -> dict[str, object]:
-    return {
-        "source": "relaxation_clustering",
-        "label": "Analysis cluster 1",
-        "fractional_position": [0.25, 0.25, 0.25],
-        "properties": {"cluster": {"representative_job_id": relaxation_job_id_str}},
-    }
-
-
 def test_use_in_magnetic_fields_runs_callbacks_persists_and_reports_skipped_shells(
     tmp_path: Path,
 ) -> None:
@@ -1491,16 +1447,16 @@ def test_use_in_magnetic_fields_runs_callbacks_persists_and_reports_skipped_shel
         store_unedited_magnetic_field_forms=lambda: events.append("store"),
         refresh_magnetic_field_view=lambda: events.append("refresh"),
     )
-    result = _handoff_result(document, relaxation_id)
+    result = add_hyperfine_handoff_result(document, relaxation_id)
     document.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": _handoff_site_state(relaxation_id),
+        "selected_muon_site": hyperfine_selected_site(relaxation_id),
     }
     document.ui_state["magnetic_field_workspaces"] = [
         {
             "id": "ws-bad",
             "title": "Tiny radius",
             "form": {
-                "selected_muon_site": _handoff_site_state(relaxation_id),
+                "selected_muon_site": hyperfine_selected_site(relaxation_id),
                 "contact_rcont": 0.5,
             },
         }
@@ -1521,6 +1477,46 @@ def test_use_in_magnetic_fields_runs_callbacks_persists_and_reports_skipped_shel
     assert "\n\nSkipped:\nTiny radius:" in message
 
 
+def test_use_in_magnetic_fields_is_a_no_op_while_shutting_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import workflow_table_utils
+
+    events: list[str] = []
+    infos: list[tuple[str, str]] = []
+    persisted: list[str] = []
+    prompts: list[tuple] = []
+    relaxation_id = "00000000-0000-0000-0000-000000000004"
+    document, controller, _view, _key, _output_root = _setup(
+        tmp_path,
+        infos=infos,
+        persisted=persisted,
+        store_unedited_magnetic_field_forms=lambda: events.append("store"),
+        refresh_magnetic_field_view=lambda: events.append("refresh"),
+        shutting_down=lambda: True,
+    )
+    result = add_hyperfine_handoff_result(document, relaxation_id)
+    document.ui_state["magnetic_field_form"] = {
+        "selected_muon_site": hyperfine_selected_site(relaxation_id),
+        "hyperfine_coupling": "-0.5",
+        "hyperfine_coupling_unit": "T_per_muB",
+    }
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda *_args, **_kwargs: prompts.append((_args, _kwargs)) or True,
+    )
+
+    controller.use_in_magnetic_fields(str(result.id))
+
+    assert events == []
+    assert prompts == []
+    assert infos == []
+    assert persisted == []
+    assert document.ui_state["magnetic_field_form"]["hyperfine_coupling"] == "-0.5"
+    assert document.ui_state["magnetic_field_form"]["hyperfine_coupling_unit"] == "T_per_muB"
+
+
 def test_use_in_magnetic_fields_reports_unavailable_result_without_refreshing(
     tmp_path: Path,
 ) -> None:
@@ -1534,7 +1530,9 @@ def test_use_in_magnetic_fields_reports_unavailable_result_without_refreshing(
         store_unedited_magnetic_field_forms=lambda: events.append("store"),
         refresh_magnetic_field_view=lambda: events.append("refresh"),
     )
-    result = _handoff_result(document, "00000000-0000-0000-0000-000000000002", with_shell=False)
+    result = add_hyperfine_handoff_result(
+        document, "00000000-0000-0000-0000-000000000002", with_shell=False
+    )
 
     controller.use_in_magnetic_fields(str(result.id))
 
@@ -1559,7 +1557,7 @@ def test_use_in_magnetic_fields_ignores_missing_result_and_guards_unexpected_err
     controller.use_in_magnetic_fields("not-a-uuid")
     assert events == []
 
-    result = _handoff_result(document, "00000000-0000-0000-0000-000000000003")
+    result = add_hyperfine_handoff_result(document, "00000000-0000-0000-0000-000000000003")
     reported: list[tuple[str | None, BaseException]] = []
     monkeypatch.setattr(
         action_errors,
