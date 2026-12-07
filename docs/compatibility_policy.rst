@@ -2339,9 +2339,12 @@ available as a pure science helper:
 - The ``pseudo_spin_density_angstrom3`` keyword argument of
   ``hyperfine_result_payload`` (``mufinder.services.hyperfine_results``): call
   ``hyperfine_result_payload(tensor, shell=..., source=...)``.
-- ``HyperfineResultRow.pseudo_contact_field`` and ``HyperfineResultRow.ratio``
-  (``mufinder.app.hyperfine_coupling_widget``): the Completed Results table
-  shows the reconstructed coupling, contact field and dipolar principal values.
+- ``HyperfineResultRow``, ``RESULT_COLUMNS`` and
+  ``HyperfineCouplingWidget.set_results``
+  (``mufinder.app.hyperfine_coupling_widget``): the separate Completed Results
+  table is replaced by inline result columns on ``HyperfineSourceRow`` in the
+  unified ``Hyperfine Jobs`` table (``HYPERFINE_COLUMNS``); persisted projects
+  and ``Result`` records are unchanged.
 
 UEP generated-site coordinate frame
 -----------------------------------

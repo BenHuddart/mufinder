@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, is_dataclass, replace
 from typing import Any, Protocol
 
 import shiboken6
@@ -2894,6 +2894,8 @@ def removal_detail_text(rows: Sequence[Any], *, all_rows: Sequence[Any] | None =
 STALE_ROW_STATUS = "stale"
 #: Why Configure does not apply to a chosen site that went stale.
 STALE_NOT_CONFIGURABLE_TEXT = "A stale site has no relaxation to configure from."
+#: Why Configure does not apply to a read-only result whose source site is no longer eligible.
+READ_ONLY_NOT_CONFIGURABLE_TEXT = "No eligible site stands behind this result."
 
 
 class RelaxedSiteSourceTableWidget(SourceTableWidget):
@@ -2901,19 +2903,17 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
 
     Quantum Corrections and Hyperfine Coupling list the sites chosen for them
     with the same table behaviour on top of :class:`SourceTableWidget`: an
-    ``Add sites…`` button beside the source count label
-    (:attr:`add_sites_requested`), an empty-table text that names it, a
-    read-only Site cell (a site is renamed in the Site catalogue), a chosen
-    site that went stale greyed with the reason, and the confirmed removal of
-    chosen sites not yet run (``Remove`` in the row menu, Delete and
-    Backspace; :attr:`remove_requested`).
+    ``Add sites…`` button (:attr:`add_sites_requested`), an empty-table text
+    that names it, a read-only Site cell (a site is renamed in the Site
+    catalogue), a chosen site that went stale greyed with the reason, and
+    confirmed row removal (``Remove`` in the row menu, Delete, Backspace, and
+    optionally a per-row remove button and :class:`RowRemover`).
 
-    Besides what :class:`SourceTableWidget` asks for, a subclass builds
-    ``_source_label``, places :meth:`_make_add_sites_button` beside it and
-    :meth:`_make_empty_sites_label` with the table, binds the row menu with
-    :meth:`_remove_action` among its extra actions, and calls
-    :meth:`_bind_remove_keys`. Its source rows carry ``label``, ``stale`` and
-    ``removable``.
+    When :attr:`_ALLOWS_JOB_REMOVAL` is false, only chosen sites not yet run
+    are removed (emitting :attr:`remove_requested`); when true, every row —
+    unsubmitted, with a job, stale or read-only — can be removed through the
+    wired :class:`RowRemover` (:meth:`set_row_remover`) after confirming with
+    :func:`confirm_removal_with_jobs`.
     """
 
     add_sites_requested = Signal()
@@ -2922,6 +2922,10 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
     _source_label: QLabel
     #: The page's name in the removal question (``Hyperfine Coupling``).
     _PAGE_TITLE = ""
+    #: Optional fixed-width column holding the per-row ``x`` remove button.
+    _SOURCE_REMOVE_COLUMN: int | None = None
+    #: Whether rows with jobs can be removed through :meth:`set_row_remover`.
+    _ALLOWS_JOB_REMOVAL: bool = False
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -2929,9 +2933,16 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         # unchanged rebuild (and keeps the selection across dashboard flushes).
         self._source_rows_valid = False
         self._empty_sites_label: QLabel | None = None
+        #: Removes rows with their jobs (:meth:`set_row_remover`); ``None`` emits ``remove_requested``.
+        self._row_remover: RowRemover | None = None
+
+    def set_row_remover(self, remover: RowRemover) -> None:
+        """Remove rows with their jobs through ``remover`` (the controller's ``remove_keys``)."""
+
+        self._row_remover = remover
 
     def _make_add_sites_button(self, parent: QWidget) -> QPushButton:
-        """Return the ``Add sites…`` button, for the subclass to place beside its count label."""
+        """Return the ``Add sites…`` button, for the subclass to place in its controls."""
 
         button = QPushButton(ADD_SITES_TEXT, parent)
         button.setAccessibleName("Add sites")
@@ -2950,10 +2961,16 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         return self._empty_sites_label
 
     def _remove_action(self) -> RowMenuAction:
-        """The row menu's ``Remove``: for chosen sites that have not run."""
+        """The row menu's ``Remove``, keyed so reordering while open keeps the target."""
 
         # Keyed, not row-indexed: the table can rebuild while the menu is open
         # (a relaxation finishing reorders it), and the keys still name the sites.
+        if self._ALLOWS_JOB_REMOVAL:
+            return RowMenuAction(
+                REMOVE_ACTION_TEXT,
+                bool,
+                lambda keys: self._remove_source_keys([str(key) for key in keys]),
+            )
         return RowMenuAction(
             REMOVE_ACTION_TEXT,
             lambda keys: any(self._key_is_removable(str(key)) for key in keys),
@@ -2970,20 +2987,34 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
             self._sources_table, self._remove_selected_sources, action="removing sites"
         )
 
+    def _row_is_configurable_target(self, row: Any) -> bool:
+        return bool(
+            row.key and not getattr(row, "stale", False) and not getattr(row, "read_only", False)
+        )
+
     def _configure_menu_rule(self) -> dict[str, Any]:
         return {
             "configurable_row": lambda row: (
                 0 <= row < len(self._source_rows)
-                and not getattr(self._source_rows[row], "stale", False)
+                and self._row_is_configurable_target(self._source_rows[row])
             ),
-            "not_configurable_reason": STALE_NOT_CONFIGURABLE_TEXT,
+            "not_configurable_reason": lambda rows: (
+                READ_ONLY_NOT_CONFIGURABLE_TEXT
+                if rows
+                and all(
+                    0 <= row < len(self._source_rows)
+                    and getattr(self._source_rows[row], "read_only", False)
+                    for row in rows
+                )
+                else STALE_NOT_CONFIGURABLE_TEXT
+            ),
         }
 
     def _update_actions(self) -> None:
         super()._update_actions()
-        # A stale site has no relaxation to start from, so Configure cannot open it.
+        # A stale or read-only row has no eligible relaxation to configure from.
         selected = self._selected_source_rows()
-        if selected and all(getattr(row, "stale", False) for row in selected):
+        if selected and not any(self._row_is_configurable_target(row) for row in selected):
             self._batch_configure_button.setEnabled(False)
 
     def _emit_batch_configure(self) -> None:
@@ -2991,12 +3022,31 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
             keys = [
                 row.key
                 for row in self._selected_source_rows()
-                if row.key and not getattr(row, "stale", False)
+                if self._row_is_configurable_target(row)
             ]
             if keys:
                 getattr(self, self._CONFIGURE_SIGNAL).emit(keys)
 
         run_guarded_action("configuring selected rows", _configure, parent=self)
+
+    def _focused_source_cell(self) -> tuple[str, int] | None:
+        """Return ``(row.key, column)`` when keyboard focus sits on a row cell widget."""
+
+        window = self.window()
+        focused = window.focusWidget() if window is not None else None
+        if focused is None:
+            return None
+        table = self._sources_table
+        if not table.isAncestorOf(focused):
+            return None
+        for row_index, row in enumerate(self._source_rows):
+            if not row.key:
+                continue
+            for column in range(table.columnCount()):
+                cell = table.cellWidget(row_index, column)
+                if cell is not None and (cell is focused or cell.isAncestorOf(focused)):
+                    return (row.key, column)
+        return None
 
     def set_sources(self, rows: Sequence[Any]) -> None:
         """Replace the displayed source rows, skipping the rebuild when unchanged.
@@ -3008,6 +3058,7 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
             return
         self._source_rows_valid = True
         selected = {row.key for row in self._selected_source_rows() if row.key}
+        focused_cell = self._focused_source_cell()
         self._set_source_rows(rows)
         if selected:
             # Rows added or reordered move the sites: the selection follows the
@@ -3017,6 +3068,16 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         if self._empty_sites_label is not None:
             self._sources_table.setVisible(bool(rows))
             self._empty_sites_label.setVisible(not rows)
+        if focused_cell is not None and self._sources_table.isVisible():
+            focused_key, focused_column = focused_cell
+            for row_index, row in enumerate(self._source_rows):
+                if row.key == focused_key:
+                    cell = self._sources_table.cellWidget(row_index, focused_column)
+                    if cell is not None and cell.isEnabled():
+                        cell.setFocus(Qt.FocusReason.OtherFocusReason)
+                    elif self._sources_table.isEnabled():
+                        self._sources_table.setFocus(Qt.FocusReason.OtherFocusReason)
+                    break
 
     def _select_source_keys(self, keys: Collection[str]) -> None:
         table = self._sources_table
@@ -3032,22 +3093,45 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
             )
 
     def _update_source_label(self, count: int) -> None:
-        self._source_label.setText(f"Sites ({count})")
+        if hasattr(self, "_source_label"):
+            self._source_label.setText(f"Sites ({count})")
 
     def create_source_row_cells(self, row_index: int, row: Any) -> None:
         # A chosen site that went stale is greyed, with the reason in every cell's
         # tooltip. The table reuses its items, so a row that is not stale clears
         # the reason a stale row left in its place.
+        table = self._sources_table
         stale = bool(getattr(row, "stale", False))
-        for column in range(self._sources_table.columnCount()):
-            item = self._sources_table.item(row_index, column)
+        read_only = bool(getattr(row, "read_only", False))
+        for column in range(table.columnCount()):
+            item = table.item(row_index, column)
             if item is not None:
                 item.setToolTip(row.status if stale else "")
-            if not stale:
+            if column == self._SOURCE_REMOVE_COLUMN:
                 continue
-            widget = self._sources_table.cellWidget(row_index, column)
-            if widget is not None:
+            widget = table.cellWidget(row_index, column)
+            if widget is not None and (stale or read_only):
                 widget.setEnabled(False)
+                if read_only and column == self._SOURCE_CONFIGURE_COLUMN:
+                    widget.setToolTip(READ_ONLY_NOT_CONFIGURABLE_TEXT)
+        if self._SOURCE_REMOVE_COLUMN is not None:
+            self._create_source_remove_button(row_index, row)
+
+    def _create_source_remove_button(self, row_index: int, row: Any) -> None:
+        table = self._sources_table
+        remove_button = SelectionSnapshotToolButton(table)
+        remove_button.selection_snapshot_key = row.key
+        remove_button.setText("x")
+        remove_button.setAutoRaise(True)
+        name_row_control(remove_button, "Remove", self.source_row_label(row), row=row_index)
+        remove_button.setToolTip(f"Remove this site from {self._PAGE_TITLE}.")
+        remove_button.clicked.connect(
+            lambda _checked=False, btn=remove_button, key=row.key: run_guarded_action(
+                "removing sites", self._remove_button_clicked, btn, key, parent=self
+            )
+        )
+        assert self._SOURCE_REMOVE_COLUMN is not None
+        table.setCellWidget(row_index, self._SOURCE_REMOVE_COLUMN, remove_button)
 
     def _reapply_source_status_colors(self) -> None:
         super()._reapply_source_status_colors()
@@ -3072,6 +3156,8 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         return super()._source_row_status(row)
 
     def _key_is_removable(self, key: str) -> bool:
+        if self._ALLOWS_JOB_REMOVAL:
+            return any(row.key == key for row in self._source_rows)
         return any(
             row.key == key and bool(getattr(row, "removable", False)) for row in self._source_rows
         )
@@ -3080,17 +3166,146 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         rows = sorted({index.row() for index in self._sources_table.selectedIndexes()})
         self._remove_source_keys(self._source_keys_at_rows(rows))
 
-    def _remove_source_keys(self, keys: Sequence[str]) -> None:
-        """Remove the chosen sites ``keys`` name that have not run, after confirming.
+    def _remove_button_clicked(self, button: SelectionSnapshotToolButton, key: str) -> None:
+        snapshot_keys = [
+            k
+            for row in button.selection_snapshot_rows
+            if (k := self._source_key_at_row(row)) is not None
+        ]
+        target_keys = resolve_target_keys(
+            button,
+            clicked_key=key,
+            snapshot_keys=snapshot_keys,
+            eligibility=self._key_is_removable,
+            parent=self,
+            action="Remove",
+            confirm_unprompted=lambda: self._confirm_removal([key]),
+            consequence=self._removal_consequence,
+        )
+        if target_keys:
+            self._execute_removal(target_keys)
 
-        Read against the rows as they are now. A row with a job stays: its
-        site has been run on this page.
+    def _selected_or_all_source_keys(self) -> list[str]:
+        """Return the rows the run buttons act on: non-read-only selected rows, else all non-read-only rows."""
+
+        selected_rows = self._selected_source_rows()
+        rows = selected_rows if selected_rows else self._source_rows
+        return [row.key for row in rows if row.key and not getattr(row, "read_only", False)]
+
+    def _removal_catalogue_note(self, rows: Sequence[Any]) -> str:
+        batch_leaving: set[str] | None = None
+        checker = getattr(self._row_remover, "keys_leaving_catalogue_for_removal", None)
+        if callable(checker):
+            batch_leaving = set(checker([row.key for row in rows]))
+        effective_rows = [
+            replace(row, leaves_catalogue=row.key in batch_leaving)
+            if batch_leaving is not None and is_dataclass(row) and hasattr(row, "leaves_catalogue")
+            else row
+            for row in rows
+        ]
+        site_rows = [
+            row
+            for row in effective_rows
+            if not getattr(row, "read_only", False) or getattr(row, "leaves_catalogue", False)
+        ]
+        return removal_detail_text(site_rows, all_rows=self._source_rows) if site_rows else ""
+
+    def _removal_statuses(self, matched: Sequence[tuple[int, Any]]) -> list[str]:
+        # A stale chosen site or a standalone result without a job has no job;
+        # map it to "ready" so removal prompts do not claim a submitted job exists.
+        return [
+            "ready"
+            if getattr(row, "stale", False) or getattr(row, "has_job", None) is False
+            else self._source_row_status(index)
+            for index, row in matched
+        ]
+
+    def _confirm_removal(self, keys: Sequence[str]) -> bool:
+        rows_by_key = {row.key: (index, row) for index, row in enumerate(self._source_rows)}
+        matched = [rows_by_key[key] for key in keys if key in rows_by_key]
+        if not matched:
+            return False
+        note = self._removal_catalogue_note([row for _index, row in matched])
+        statuses = self._removal_statuses(matched)
+        if self._row_remover is not None:
+            return confirm_removal_with_jobs(
+                self,
+                len(matched),
+                statuses,
+                self._row_remover.cancelled_job_count(keys),
+                noun=("site", "sites"),
+                submitted_jobs=self._row_remover.submitted_job_count(keys),
+                note=note,
+            )
+        submitted = sum(workflow_row_has_submitted_job(status) for status in statuses)
+        return confirm_row_removal(
+            self,
+            len(matched),
+            noun=("site", "sites"),
+            submitted_count=submitted,
+            note=note,
+        )
+
+    def _removal_consequence(self, keys: Sequence[str]) -> str:
+        """Say what removing ``keys`` cancels, deletes or removes from the catalogue."""
+
+        rows_by_key = {row.key: (index, row) for index, row in enumerate(self._source_rows)}
+        matched = [rows_by_key[key] for key in keys if key in rows_by_key]
+        if not matched:
+            return ""
+        parts: list[str] = []
+        statuses = self._removal_statuses(matched)
+        if self._row_remover is not None:
+            cancelling = self._row_remover.cancelled_job_count(keys)
+            submitted_jobs = self._row_remover.submitted_job_count(keys)
+            displayed_submitted = _displayed_submitted_count(statuses, cancelling)
+            parts.append(cancelled_jobs_text(cancelling))
+            settled = max(submitted_jobs, displayed_submitted) - cancelling
+            if settled > 0:
+                parts.append(submitted_jobs_text(settled))
+        else:
+            submitted = sum(workflow_row_has_submitted_job(status) for status in statuses)
+            if submitted > 0:
+                parts.append(submitted_jobs_text(submitted))
+        note = self._removal_catalogue_note([row for _index, row in matched])
+        if note:
+            parts.append(note)
+        said = " ".join(part for part in parts if part)
+        if not said or said.startswith("'"):
+            return said
+        return said[:1].lower() + said[1:]
+
+    def _execute_removal(self, keys: Sequence[str]) -> None:
+        rows_by_key = {row.key: index for index, row in enumerate(self._source_rows)}
+        removable = [rows_by_key[key] for key in keys if key in rows_by_key]
+        if not removable:
+            return
+        if self._row_remover is not None:
+            self._row_remover.remove_keys(keys)
+        else:
+            self.remove_requested.emit(list(keys))
+        remaining = {row.key for row in self._source_rows}
+        gone = [row for row, key in zip(removable, keys, strict=True) if key not in remaining]
+        if gone:
+            focus_table_after_removal(self._sources_table, gone[0])
+
+    def _remove_source_keys(self, keys: Sequence[str]) -> None:
+        """Remove the sites ``keys`` name after confirming.
+
+        With :attr:`_ALLOWS_JOB_REMOVAL`, every listed row can be removed
+        (including rows with jobs and read-only completed results). Otherwise
+        only chosen sites that have not run are removed.
         """
 
         rows_by_key = {row.key: index for index, row in enumerate(self._source_rows)}
         keys = [key for key in dict.fromkeys(keys) if self._key_is_removable(key)]
         removable = [rows_by_key[key] for key in keys]
         if not keys:
+            return
+        if self._ALLOWS_JOB_REMOVAL:
+            if not self._confirm_removal(keys):
+                return
+            self._execute_removal(keys)
             return
         count = plural(len(keys), "site")
         if not workflow_table_utils.confirm_destructive(

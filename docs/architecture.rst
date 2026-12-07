@@ -1987,15 +1987,16 @@ attributes, so each widget keeps its own signal names. It implements three
 public hooks: ``source_row_values`` (the text of the leading columns),
 ``create_source_row_cells`` (its own cells) and ``refresh_source_actions``
 (its own actions for the selected rows). Quantum corrections and hyperfine
-coupling share ``RelaxedSiteSourceTableWidget`` on top of it, which adds the
-source count label with ``Add sites…`` beside it, the empty-table text, a
-read-only site label, a greyed stale row and the confirmed removal of a chosen
-site that has not run (the row menu's ``Remove``, Delete and Backspace);
-quantum corrections shows
-its flow as steps above one table with the result columns and no Configure column,
-and hyperfine coupling adds the ``Use in Magnetic Fields`` action;
-energy barriers adds the endpoint pair that generates paths, the View column, path
-removal and the NEB inspector, and its view is created lazily (see
+coupling share ``RelaxedSiteSourceTableWidget`` on top of it, which adds
+``Add sites…``, the empty-table text, a read-only site label, a greyed stale
+row and confirmed row removal (unsubmitted-only by default, or full row-and-job
+removal through ``set_row_remover`` and ``confirm_removal_with_jobs`` with an
+optional per-row remove control); quantum corrections shows its flow as steps
+above one table with the result columns and no Configure column, and hyperfine
+coupling shows one Convergence/Relaxation-style table with inline results,
+per-row Configure and remove controls, ``Use in Magnetic Fields`` and a bottom
+``Run Jobs`` group; energy barriers adds the endpoint pair that generates paths,
+path removal and the NEB inspector, and its view is created lazily (see
 Construction).
 
 Sweep convergence widgets
@@ -2839,8 +2840,16 @@ Controller summary
        source rows and, through ``CompletedRowEditsController``, owns its
        Configure dialog (``configure_sources``); it names the row's magres job,
        the parameters the workflow sets itself and the hyperfine result the
-       question and notice speak of. A coupling the hand-off already wrote into
-       a Magnetic Fields form is left as it is when the row runs again.
+       question and notice speak of. Rows (unsubmitted, with a magres job, or
+       read-only completed results whose source relaxation is no longer
+       eligible) are removed through the shared ``remove_keys`` procedure
+       (``removal_items`` and ``drop_removed_rows``, which cleans up job
+       folders/records, drops each removed row only from its owning hyperfine
+       definition — the active definition for a current source row, or the
+       older owning definition for a historical ``result:<id>`` row —
+       reconciles stopping sites and saves). A coupling the hand-off already
+       wrote into a Magnetic Fields form is left as it is when the row runs
+       again.
    * - ``EnergyBarriersController``
      - Keyed by diffusion-path source key, stamped on each spec as
        ``provenance={"source_key": key}``. ``materialize`` aligns the endpoints
@@ -2965,7 +2974,7 @@ Row removal
 
 ``WorkflowJobController.remove_keys(keys, rows_alongside)`` is the controller procedure for
 removing a page's rows with their jobs. The convergence sweeps, Pristine
-Relaxation, both Muon Relaxations tabs, UEP and Energy Barriers remove their
+Relaxation, both Muon Relaxations tabs, UEP, Hyperfine Coupling and Energy Barriers remove their
 rows through it. The page has confirmed the
 removal, and both the confirmation and the multi-row removal scope prompt say
 how many of the rows' jobs are queued or

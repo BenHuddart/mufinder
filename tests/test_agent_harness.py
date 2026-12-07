@@ -74,7 +74,7 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 3416
+PINNED_MAIN_WINDOW_LINES = 3414
 PINNED_MAIN_WINDOW_METHODS = 139
 
 
@@ -551,8 +551,8 @@ LITERAL_STYLE_CALLS = ("setContentsMargins", "setSpacing", "setPixelSize")
 #: "none" and not a step on a scale, so a call whose literals are all zero is not
 #: counted. Pages move to the scales when they are next rebuilt: lower the count then.
 PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
-    "setContentsMargins": 72,
-    "setSpacing": 114,
+    "setContentsMargins": 69,
+    "setSpacing": 110,
     "setPixelSize": 4,
 }
 
@@ -2618,10 +2618,12 @@ ROW_REMOVAL_HOMES: dict[str, tuple[frozenset[str], str]] = {
                 "confirm_removal_with_jobs: confirm_row_removal",
                 "RowTableWidget._confirm_removal: confirm_row_removal",
                 "RowTableWidget._confirm_removal: confirm_removal_with_jobs",
+                "RelaxedSiteSourceTableWidget._confirm_removal: confirm_row_removal",
+                "RelaxedSiteSourceTableWidget._confirm_removal: confirm_removal_with_jobs",
             }
         ),
-        "The row table's confirmation before it hands its rows to the procedure: Pristine "
-        "Relaxation, Muon Relaxations and UEP.",
+        "The row and relaxed-site tables' confirmations before they hand their rows to the "
+        "procedure: Pristine Relaxation, Muon Relaxations, UEP and Hyperfine Coupling.",
     ),
     "app/sweep_convergence_widget.py": (
         frozenset({"SweepConvergenceWidget._confirm_removal: confirm_row_removal"}),

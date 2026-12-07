@@ -745,9 +745,7 @@ class MainWindow(QMainWindow):
         self._hyperfine_coupling_view.add_sites_requested.connect(
             self._hyperfine_coupling_controller.add_sites
         )
-        self._hyperfine_coupling_view.remove_requested.connect(
-            self._hyperfine_coupling_controller.remove_sources
-        )
+        self._hyperfine_coupling_view.set_row_remover(self._hyperfine_coupling_controller)
         self._hyperfine_coupling_view.configure_requested.connect(
             self._hyperfine_coupling_controller.configure_sources
         )

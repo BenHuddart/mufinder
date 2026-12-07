@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog
 from mufinder.app.energy_barriers_widget import EnergyBarrierSourceRow
-from mufinder.app.hyperfine_coupling_widget import HyperfineResultRow, HyperfineSourceRow
+from mufinder.app.hyperfine_coupling_widget import HyperfineSourceRow
 from mufinder.app.magnetic_analysis_dialogs import NuclearRelaxationDialog
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.quantum_corrections_widget import QuantumSourceRow
@@ -119,7 +119,6 @@ def _stage_rows(window, document) -> None:
 def _show_hyperfine_rows(window) -> None:
     view = window._hyperfine_coupling_view
     view.set_sources([HyperfineSourceRow("mu1", "mu1", "Positive muon", "relax-mu1", "ready")])
-    view.set_results([HyperfineResultRow("mu1", "mu1", "Positive muon", "1.0", "0.1", "0.0")])
 
 
 def _show_quantum_rows(window) -> None:
@@ -359,7 +358,7 @@ def test_census_counts_the_row_controls_of_every_page_that_lists_rows(
         "uep": window._uep_view._table,
         "muon_relaxations": window._muon_relaxation_view._table,
         "polarisation": window._polarisation_view._sources_table,
-        "hyperfine_coupling": window._hyperfine_coupling_view._results_table,
+        "hyperfine_coupling": window._hyperfine_coupling_view._sources_table,
         "quantum_corrections": window._quantum_corrections_view._sources_table,
         "energy_barriers": window._energy_barriers_view._sources_table,
     }

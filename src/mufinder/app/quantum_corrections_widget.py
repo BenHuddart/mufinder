@@ -25,6 +25,7 @@ from mufinder.app.workflow_submission import (
 from mufinder.app.workflow_table_utils import (
     SelectionFeedback,
     create_workflow_table,
+    marked_result_value,
     set_header_tooltips,
 )
 from mufinder.services.quantum_results import WARNING_MARK
@@ -203,12 +204,13 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
         self.set_sources([])
 
     def source_row_values(self, row: QuantumSourceRow) -> tuple[str, ...]:
+        zpe = marked_result_value(row.zpe, row.warnings)
         return (
             row.label,
             row.charge_state,
             row.relative_energy,
-            f"{_marked(row.zpe, row)} ({row.zpe_mark})" if row.zpe_mark else _marked(row.zpe, row),
-            _marked(row.corrected_energy, row),
+            f"{zpe} ({row.zpe_mark})" if row.zpe_mark else zpe,
+            marked_result_value(row.corrected_energy, row.warnings),
             row.widths,
             row.witness,
             row.num_farms_display,
@@ -291,12 +293,6 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
         selected = self._selected_source_rows()
         if len(selected) == 1 and selected[0].result_id:
             self.analysis_requested.emit(selected[0].result_id)
-
-
-def _marked(text: str, row: QuantumSourceRow) -> str:
-    """Return a number's cell text, with the mark when its result carries a warning."""
-
-    return f"{text} {WARNING_MARK}" if row.warnings and text != NO_VALUE_TEXT else text
 
 
 def _configurable(rows: Sequence[QuantumSourceRow]) -> list[QuantumSourceRow]:

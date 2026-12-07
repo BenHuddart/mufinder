@@ -28,7 +28,7 @@ def test_use_in_magnetic_fields_confirms_before_replacing_a_coupling(
         "hyperfine_coupling_unit": "T_per_muB",
     }
     window._hyperfine_coupling_controller.refresh_view()
-    window._hyperfine_coupling_view._results_table.selectRow(0)
+    window._hyperfine_coupling_view._sources_table.selectRow(0)
     prompts: list[tuple] = []
     answers = [False, True]
     monkeypatch.setattr(
@@ -340,7 +340,7 @@ def _source_row(window, key: str):
 
 
 def _result_keys(window) -> list[str]:
-    return [row.key for row in window._hyperfine_coupling_view._result_rows]
+    return [row.result_id for row in window._hyperfine_coupling_view._source_rows if row.result_id]
 
 
 def _files(directory: Path) -> dict[str, bytes]:
@@ -517,4 +517,259 @@ def test_running_an_unchanged_completed_row_says_how_to_run_it_again(
     ]
     assert submitted == []
     assert result.id in doc.results
+    window.close()
+
+
+def test_site_catalogue_used_in_selection_enables_use_in_magnetic_fields(
+    main_window, tmp_path: Path
+) -> None:
+    from mufinder.services.hyperfine_results import contact_shell_inputs, hyperfine_result_payload
+    from mufinder.castep_io.magres import hyperfine_tensor_for_species, parse_magres_hyperfine
+    from tests.support.hyperfine import HYPERFINE_FIXTURES
+
+    window = main_window
+    doc, candidate, _job, result, _directory, _field = _completed_hyperfine_row(window, tmp_path)
+    # Give the completed result valid contact-shell moments so hand-off is enabled.
+    tensor = hyperfine_tensor_for_species(
+        parse_magres_hyperfine(HYPERFINE_FIXTURES / "fe_tetrahedral_muon.magres"), "H:mu"
+    )
+    shell = contact_shell_inputs(candidate.structure, (2.2, 2.0, 0.0))
+    result.data = hyperfine_result_payload(
+        tensor,
+        shell=shell,
+        source={
+            "source_site_id": str(candidate.site.id),
+            "source_relaxation_job_id": str(candidate.job.id),
+            "relaxed_structure_id": str(candidate.structure.id),
+            "charge_state": "positive_muon",
+        },
+    )
+    window._hyperfine_coupling_controller.refresh_view()
+    view = window._hyperfine_coupling_view
+    view._sources_table.clearSelection()
+    assert not view._use_in_magnetic_fields_button.isEnabled()
+
+    # Exact navigation step the Site catalogue's "Used in" link performs.
+    assert view.select_rows_for_keys({candidate.key}) is True
+    assert view._use_in_magnetic_fields_button.isEnabled()
+    window.close()
+
+
+def test_site_catalogue_used_in_route_selects_active_and_historical_hyperfine_rows(
+    main_window, tmp_path: Path
+) -> None:
+    from datetime import timedelta
+
+    from mufinder.castep_io.magres import hyperfine_tensor_for_species, parse_magres_hyperfine
+    from mufinder.domain.enums import JobStatus
+    from mufinder.domain.models import CalculationRun, utc_now
+    from mufinder.services.hyperfine_results import (
+        contact_shell_inputs,
+        hyperfine_result_payload,
+        hyperfine_result_row_key,
+    )
+    from mufinder.services.source_candidates import serialize_quantum_sources
+    from mufinder.services.stopping_sites import (
+        SiteUseKind,
+        reconcile_stopping_sites,
+        site_usage,
+        stopping_sites_by_key,
+    )
+    from tests.support.hyperfine import HYPERFINE_FIXTURES
+    from tests.support.muon_sites import add_relaxed_muon_site
+
+    window = main_window
+    doc, candidate_a, _job_a, result_a, _directory, _field = _completed_hyperfine_row(
+        window, tmp_path
+    )
+    controller = window._hyperfine_coupling_controller
+    tensor = hyperfine_tensor_for_species(
+        parse_magres_hyperfine(HYPERFINE_FIXTURES / "fe_tetrahedral_muon.magres"), "H:mu"
+    )
+
+    def _fill_handoff(result: Result, candidate) -> None:
+        shell = contact_shell_inputs(candidate.structure, (2.2, 2.0, 0.0))
+        result.data = hyperfine_result_payload(
+            tensor,
+            shell=shell,
+            source={
+                "source_site_id": str(candidate.site.id),
+                "source_relaxation_job_id": str(candidate.job.id),
+                "relaxed_structure_id": str(candidate.structure.id),
+                "charge_state": "positive_muon",
+            },
+        )
+
+    _fill_handoff(result_a, candidate_a)
+
+    # Make the first definition older (holding siteA as a historical completed result),
+    # then create a newer active definition with a completed result for siteB.
+    old_def = controller.active_definition()
+    assert old_def is not None
+    old_def.created_at = utc_now() - timedelta(minutes=10)
+
+    site_b = add_relaxed_muon_site(doc, label="siteB", species=("Fe", "Fe", "H:mu"))
+    candidate_b = controller.candidate_by_key(str(site_b.id))
+    assert candidate_b is not None
+    active_def = controller.register_definition(
+        doc,
+        input_structure_ids=[candidate_b.structure.id],
+        input_site_ids=[site_b.id],
+        parameters={
+            "sources": serialize_quantum_sources(doc, [candidate_b.key]),
+            "selected_sources": [candidate_b.key],
+            **controller.new_definition_parameters(),
+        },
+        output_directory=doc.project_root / "files" / "hyperfine_coupling",
+    )
+    active_def.created_at = utc_now()
+    (job_b,) = controller.materialize([candidate_b.key])
+    job_b.status = JobStatus.COMPLETED
+    run_b = CalculationRun(job_id=job_b.id, status=JobStatus.COMPLETED)
+    result_b = Result(calculation_run_id=run_b.id, result_type=HYPERFINE_CALC_TYPE, data={})
+    _fill_handoff(result_b, candidate_b)
+    run_b.result_id = result_b.id
+    doc.runs[run_b.id] = run_b
+    doc.results[result_b.id] = result_b
+
+    reconcile_stopping_sites(doc)
+    controller.refresh_view()
+    view = window._hyperfine_coupling_view
+    records = stopping_sites_by_key(doc)
+
+    # Active completed site -> Site catalogue Used in link routes to bare source_key.
+    uses_b = [
+        u
+        for u in site_usage(doc, records[candidate_b.key])
+        if u.kind is SiteUseKind.HYPERFINE_COUPLING
+    ]
+    assert len(uses_b) == 1
+    assert uses_b[0].row_key == candidate_b.key
+    view._sources_table.clearSelection()
+    window._site_catalogue.open_route(uses_b[0].route, uses_b[0].row_key, uses_b[0].label)
+    assert view.selected_source_keys() == [candidate_b.key]
+    assert view._use_in_magnetic_fields_button.isEnabled()
+
+    # Historical completed site -> Site catalogue Used in link routes to result:<id>.
+    uses_a = [
+        u
+        for u in site_usage(doc, records[candidate_a.key])
+        if u.kind is SiteUseKind.HYPERFINE_COUPLING
+    ]
+    assert len(uses_a) == 1
+    assert uses_a[0].row_key == hyperfine_result_row_key(result_a.id)
+    view._sources_table.clearSelection()
+    window._site_catalogue.open_route(uses_a[0].route, uses_a[0].row_key, uses_a[0].label)
+    assert view.selected_source_keys() == [hyperfine_result_row_key(result_a.id)]
+    assert view._use_in_magnetic_fields_button.isEnabled()
+    window.close()
+
+
+def test_removing_a_completed_hyperfine_row_cleans_up_job_and_keeps_site_in_catalogue(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    from mufinder.services.stopping_sites import reconcile_stopping_sites, stopping_sites_by_key
+
+    window = main_window
+    doc, candidate, job, result, directory, _field = _completed_hyperfine_row(window, tmp_path)
+    reconcile_stopping_sites(doc)
+    assert candidate.key in stopping_sites_by_key(doc)
+    assert directory.is_dir()
+
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda *_args, **_kwargs: "delete",
+    )
+    view = window._hyperfine_coupling_view
+    view._sources_table.selectRow(0)
+    view._remove_selected_button.click()
+
+    assert len(confirmed_destructive_actions) == 1
+    assert "already has a submitted job" in confirmed_destructive_actions[0]["detail"]
+    assert view._sources_table.rowCount() == 0
+    assert job.id not in doc.jobs
+    assert result.id not in doc.results
+    assert not directory.exists()
+    # The relaxed site remains in the Site catalogue.
+    assert candidate.key in stopping_sites_by_key(doc)
+    window.close()
+
+
+def test_bulk_removing_active_and_historical_rows_of_stale_site_warns_that_it_leaves_catalogue(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    from datetime import timedelta
+
+    from mufinder.domain.enums import JobStatus
+    from mufinder.domain.models import utc_now
+    from mufinder.services.hyperfine_results import hyperfine_result_row_key
+    from mufinder.services.stopping_sites import reconcile_stopping_sites, stopping_sites_by_key
+    from tests.support.muon_sites import add_relaxed_muon_site
+
+    window = main_window
+    _service, doc, _host = open_project_with_host(window, tmp_path)
+    site = add_relaxed_muon_site(doc, label="siteA", species=("Fe", "Fe", "H:mu"))
+    controller = window._hyperfine_coupling_controller
+    candidate = controller.candidate_by_key(str(site.id))
+    assert candidate is not None
+    (old_job,) = controller.materialize([candidate.key])
+    directory = window._job_output_directory(old_job)
+    old_result = _complete_with_result(doc, old_job, directory, isotropic=12.5)
+    reconcile_stopping_sites(doc)
+    record = stopping_sites_by_key(doc)[candidate.key]
+    record.name = "Preferred site"
+    record.notes = "Keep these notes"
+
+    # Make the first definition older (holding the completed job), then add a newer active
+    # definition that also selects the same site as an unsubmitted row.
+    old_def = controller.active_definition()
+    assert old_def is not None
+    old_def.created_at = utc_now() - timedelta(minutes=10)
+    active_def = controller.register_definition(
+        doc,
+        input_structure_ids=[candidate.structure.id],
+        input_site_ids=[candidate.site.id],
+        parameters={
+            "sources": [],
+            "selected_sources": [candidate.key],
+            **controller.new_definition_parameters(),
+        },
+        output_directory=doc.project_root / "files" / "hyperfine_coupling",
+    )
+    active_def.created_at = utc_now()
+
+    # Reset the source relaxation so the StoppingSite goes stale and is kept alive by BOTH rows.
+    doc.jobs[candidate.job.id].status = JobStatus.DEFINED
+    reconcile_stopping_sites(doc)
+    assert stopping_sites_by_key(doc)[candidate.key].stale_reason
+
+    controller.refresh_view()
+    view = window._hyperfine_coupling_view
+    assert [row.key for row in view._source_rows] == [
+        candidate.key,
+        hyperfine_result_row_key(old_result.id),
+    ]
+    # Neither row alone drops the last use of the stale site.
+    assert [row.leaves_catalogue for row in view._source_rows] == [False, False]
+
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda *_args, **_kwargs: "delete",
+    )
+    view._sources_table.selectAll()
+    view._remove_selected_button.click()
+
+    assert len(confirmed_destructive_actions) == 1
+    detail = confirmed_destructive_actions[0]["detail"]
+    assert (
+        "'Preferred site' leaves the Site catalogue with its name and notes: "
+        "it is stale and no other page uses it."
+    ) in detail
+    assert detail.count("'Preferred site'") == 1
+    assert view._sources_table.rowCount() == 0
+    assert old_job.id not in doc.jobs
+    assert old_result.id not in doc.results
+    assert candidate.key not in stopping_sites_by_key(doc)
     window.close()

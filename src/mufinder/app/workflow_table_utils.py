@@ -68,9 +68,16 @@ from mufinder.app.workflow_submission import (
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.text import format_whole_mev, plural
 from mufinder.science.kpoint_grids import spacing_from_grid
+from mufinder.services.quantum_results import WARNING_MARK
 
 #: What a results cell shows while a value does not exist yet.
 NO_VALUE_TEXT = "–"
+
+
+def marked_result_value(text: str, warnings: Sequence[str]) -> str:
+    """Return a result cell's text, marked with ``⚠`` when its row carries a warning."""
+
+    return f"{text} {WARNING_MARK}" if warnings and text != NO_VALUE_TEXT else text
 
 
 def format_energy_mev(energy_ev: float | None, *, signed: bool = False) -> str:
@@ -1178,7 +1185,7 @@ def standard_row_actions(
     confirm_parent: QWidget | None = None,
     run_blocked_reason: Callable[[Sequence[int]], str] | None = None,
     configurable_row: Callable[[int], bool] | None = None,
-    not_configurable_reason: str = "",
+    not_configurable_reason: str | Callable[[Sequence[int]], str] = "",
 ) -> tuple[RowMenuAction, ...]:
     """Build the shared core of a job table's row menu.
 
@@ -1294,7 +1301,11 @@ def standard_row_actions(
                     else lambda rows: (
                         ""
                         if any(configurable_row(int(row)) for row in rows)
-                        else not_configurable_reason
+                        else (
+                            not_configurable_reason([int(row) for row in rows])
+                            if callable(not_configurable_reason)
+                            else not_configurable_reason
+                        )
                     )
                 ),
             )

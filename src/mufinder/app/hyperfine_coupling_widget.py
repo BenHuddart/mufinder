@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import Signal
@@ -16,72 +17,36 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app.theme import style_hint_text, style_section_subtitle, style_section_title
-from mufinder.app.workflow_row_widget import RelaxedSiteSourceTableWidget
+from mufinder.app.action_errors import guard_action
+from mufinder.app.theme import (
+    card_margins,
+    form_spacing,
+    page_margins,
+    style_hint_text,
+    style_section_subtitle,
+    style_section_title,
+)
+from mufinder.app.workflow_row_widget import RelaxedSiteSourceTableWidget, _PaddedCellDelegate
 from mufinder.app.workflow_table_utils import (
+    NO_VALUE_TEXT,
+    REMOVE_SELECTED_TEXT,
     SelectionFeedback,
     create_workflow_table,
-    fill_workflow_table,
-    selected_table_rows,
-    set_header_tooltips,
+    distribute_spare_column_width,
+    marked_result_value,
 )
-
-# Header tooltips for the source table, keyed by header label.
-_SOURCE_HEADER_TOOLTIPS: dict[str, str] = {
-    "Site": "The site's name, as the Site catalogue gives it; rename it there",
-    "Charge": "Charge state of the source relaxation: positive muon or muonium",
-    "Source Job": "The muon relaxation the row was built from",
-    "Status": (
-        "Status of the row's magres job; edited when its parameters changed since its result."
-    ),
-    "Parameters": (
-        "Configure the row; locked while its job is queued or running. Changing a completed "
-        "row's parameters replaces its result when it runs again."
-    ),
-}
+from mufinder.services.quantum_results import WARNING_MARK
 
 USE_IN_MAGNETIC_FIELDS_TEXT = "Use in Magnetic Fields"
 
-
-@dataclass(frozen=True, slots=True)
-class HyperfineSourceRow:
-    """One relaxed-site source displayed in the Hyperfine Coupling view."""
-
-    key: str
-    label: str
-    charge_state: str
-    source_job: str
-    status: str
-    configured: bool = False
-    #: A chosen site that went stale before it ran: greyed, ``status`` says why.
-    stale: bool = False
-    #: A chosen site that has not run, which ``Remove`` takes off the page.
-    removable: bool = False
-    #: Whether removing the row takes its site out of the Site catalogue.
-    leaves_catalogue: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class HyperfineResultRow:
-    """One completed hyperfine result, as display text built by the controller.
-
-    ``handoff_reason`` is empty when the result can be handed to Magnetic
-    Fields and otherwise says why not.
-    """
-
-    key: str
-    site: str
-    charge_state: str
-    isotropic: str
-    contact_field: str
-    dipolar: str
-    handoff_reason: str = ""
-
-
-#: Completed Results column headers and their tooltips, in column order.
-RESULT_COLUMNS: tuple[tuple[str, str], ...] = (
-    ("Site", "The relaxed site the magres job ran on, named as in the jobs table"),
-    ("Charge state", "Charge state of the source relaxation"),
+#: Unified Hyperfine Jobs table column headers and tooltips, in column order.
+HYPERFINE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("Site", "The site's name, as the Site catalogue gives it; rename it there"),
+    ("Charge", "Charge state of the source relaxation: positive muon or muonium"),
+    (
+        "Status",
+        "Status of the row's magres job; edited when its parameters changed since its result.",
+    ),
     (
         "A_iso (MHz)",
         "Isotropic (Fermi-contact) muon hyperfine coupling from CASTEP's PAW-reconstructed "
@@ -92,16 +57,56 @@ RESULT_COLUMNS: tuple[tuple[str, str], ...] = (
         "Dipolar (MHz)",
         "Principal values of the anisotropic (dipolar) part of the tensor, ascending",
     ),
+    (
+        "Parameters",
+        "Configure the row; locked while its job is queued or running. Changing a completed "
+        "row's parameters replaces its result when it runs again.",
+    ),
+    ("", "Remove this site and any magres job it has from Hyperfine Coupling"),
 )
 
 
-class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
-    """Display eligible relaxed muon sources and their completed hyperfine couplings.
+@dataclass(frozen=True, slots=True)
+class HyperfineSourceRow:
+    """One site in the Hyperfine Coupling table: its job and, once complete, its result.
 
-    The source table comes from :class:`RelaxedSiteSourceTableWidget`. The
-    results table lists one row per completed magres job; "Use in Magnetic
-    Fields" asks for the selected result's coupling to be handed over.
+    Every display field is formatted text built by the controller. Pre-completion
+    result cells hold ``NO_VALUE_TEXT`` (``–``). ``result_id`` names the completed
+    result handed to Magnetic Fields; ``handoff_reason`` is empty when the result
+    can be handed over and otherwise says why not. ``warnings`` mark the row with
+    ``⚠`` and appear in the row tooltip alongside ``notes`` and ``source_job``.
+    ``read_only`` marks a completed result whose source relaxation is no longer
+    eligible: it stays visible, usable in Magnetic Fields (when it has contact-shell
+    moments) and removable, while its Parameters control is disabled.
     """
+
+    key: str
+    label: str
+    charge_state: str
+    source_job: str
+    status: str
+    isotropic: str = NO_VALUE_TEXT
+    contact_field: str = NO_VALUE_TEXT
+    dipolar: str = NO_VALUE_TEXT
+    result_id: str = ""
+    handoff_reason: str = ""
+    warnings: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+    configured: bool = False
+    #: A chosen site that went stale before it ran: greyed, ``status`` says why.
+    stale: bool = False
+    #: A completed result whose source relaxation is no longer eligible.
+    read_only: bool = False
+    #: Every row on Hyperfine Coupling can be removed (unsubmitted or with a job).
+    removable: bool = True
+    #: Whether removing the row takes its site out of the Site catalogue.
+    leaves_catalogue: bool = False
+    #: Whether the row has a backing CASTEP job (``False`` for standalone results).
+    has_job: bool | None = None
+
+
+class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
+    """Unified Convergence/Relaxation-style table for Hyperfine Coupling jobs and results."""
 
     configure_requested = Signal(object)
     submit_local_requested = Signal(list)
@@ -110,8 +115,10 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
     inspect_failed_requested = Signal(object)
     use_in_magnetic_fields_requested = Signal(str)
 
-    _SOURCE_STATUS_COLUMN = 3
-    _SOURCE_CONFIGURE_COLUMN = 4
+    _SOURCE_STATUS_COLUMN = 2
+    _SOURCE_CONFIGURE_COLUMN = 6
+    _SOURCE_REMOVE_COLUMN = 7
+    _ALLOWS_JOB_REMOVAL = True
     _SOURCE_WORKFLOW_LABEL = "Hyperfine Coupling"
     _CONFIGURE_SIGNAL = "configure_requested"
     _SUBMIT_LOCAL_SIGNAL = "submit_local_requested"
@@ -122,84 +129,89 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         super().__init__(parent)
         self.setAccessibleName("Hyperfine Coupling workflow")
         self._source_rows: list[HyperfineSourceRow]
-        self._result_rows: list[HyperfineResultRow] = []
-        self._result_rows_valid = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
 
         title = QLabel("Hyperfine Coupling")
         style_section_title(title)
         layout.addWidget(title)
         subtitle = QLabel(
-            "The contact hyperfine field of each distinct relaxed site, and the hyperfine "
-            "tensor of a muonium state."
+            "Compute the Fermi-contact field and hyperfine tensor of relaxed muon sites "
+            "with CASTEP magres."
         )
         subtitle.setWordWrap(True)
         style_section_subtitle(subtitle)
         layout.addWidget(subtitle)
-        summary = QLabel(
-            "Each site runs as one spin-polarised CASTEP magres job. CASTEP reconstructs the "
-            "all-electron spin density at the muon from its PAW projectors and reports the "
-            "hyperfine tensor. See the Hyperfine Coupling theory page in the user guide."
-        )
-        summary.setWordWrap(True)
-        style_hint_text(summary)
-        layout.addWidget(summary)
 
         sources_group = QGroupBox("Hyperfine Jobs")
         sources_layout = QVBoxLayout(sources_group)
-        sources_layout.setContentsMargins(10, 8, 10, 8)
-        sources_layout.setSpacing(6)
-        heading = QHBoxLayout()
-        self._source_label = QLabel("Sites (0)")
-        style_section_title(self._source_label)
-        heading.addWidget(self._source_label)
-        heading.addWidget(self._make_add_sites_button(sources_group))
-        heading.addStretch(1)
-        sources_layout.addLayout(heading)
-        source_hint = QLabel(
-            "Each row starts from a completed muon relaxation and inherits its electronic "
-            "settings. The job is always spin polarised; every setting is locked while the "
-            "row's job is queued or running. A completed row can be run again once one of its "
-            "parameters is changed; its new result replaces the old one."
-        )
-        source_hint.setWordWrap(True)
-        style_hint_text(source_hint)
-        sources_layout.addWidget(source_hint)
+        sources_layout.setContentsMargins(card_margins())
+        sources_layout.setSpacing(form_spacing())
+
         self._sources_table = create_workflow_table(
-            ("Site", "Charge", "Source Job", "Status", "Parameters"),
-            resize_to_contents_columns=(4,),
+            tuple(header for header, _tip in HYPERFINE_COLUMNS),
+            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
+            stretch_last_section=False,
             accessible_name="Hyperfine Jobs",
         )
-        set_header_tooltips(self._sources_table, _SOURCE_HEADER_TOOLTIPS)
+        self._sources_table.setItemDelegate(_PaddedCellDelegate(self._sources_table))
+        self._sources_table.verticalHeader().setDefaultSectionSize(32)
+        header = self._sources_table.horizontalHeader()
+        header.setSectionResizeMode(self._SOURCE_REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
+        self._sources_table.setColumnWidth(self._SOURCE_REMOVE_COLUMN, 34)
+        for column, (_title, tooltip) in enumerate(HYPERFINE_COLUMNS):
+            header_item = self._sources_table.horizontalHeaderItem(column)
+            if header_item is not None and tooltip:
+                header_item.setToolTip(tooltip)
+        distribute_spare_column_width(self._sources_table, {0: 2, 5: 2})
         self._sources_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._sources_table.itemSelectionChanged.connect(self._update_actions)
-        sources_layout.addWidget(self._sources_table)
-        sources_layout.addWidget(self._make_empty_sites_label(sources_group))
-
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
-        self._batch_configure_button = QPushButton("Configure selected parameters…")
-        self._selection_count_label = QLabel("")
-        style_hint_text(self._selection_count_label)
-        self._submit_local_button = QPushButton()
-        self._submit_cluster_button = QPushButton()
-        self._batch_configure_button.clicked.connect(self._emit_batch_configure)
-        self._submit_local_button.clicked.connect(self._emit_submit_local)
-        self._submit_cluster_button.clicked.connect(self._emit_submit_cluster)
-        actions.addWidget(self._submit_local_button)
-        actions.addWidget(self._submit_cluster_button)
-        actions.addStretch(1)
-        actions.addWidget(self._selection_count_label)
-        actions.addWidget(self._batch_configure_button)
-        sources_layout.addLayout(actions)
-
-        # Only a chosen site that has not run is removed; a failed row is run again.
         self._sources_table.setToolTip(
             "Right-click selected rows to run, cancel, inspect, configure, or remove them."
         )
+        sources_layout.addWidget(self._sources_table, 1)
+        sources_layout.addWidget(self._make_empty_sites_label(sources_group), 1)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(form_spacing())
+        actions.addWidget(self._make_add_sites_button(sources_group))
+        self._use_in_magnetic_fields_button = QPushButton(
+            USE_IN_MAGNETIC_FIELDS_TEXT, sources_group
+        )
+        self._use_in_magnetic_fields_button.clicked.connect(self._emit_use_in_magnetic_fields)
+        actions.addWidget(self._use_in_magnetic_fields_button)
+        actions.addStretch(1)
+        self._selection_count_label = QLabel("", sources_group)
+        style_hint_text(self._selection_count_label)
+        actions.addWidget(self._selection_count_label)
+        self._remove_selected_button = QPushButton(REMOVE_SELECTED_TEXT, sources_group)
+        self._remove_selected_button.clicked.connect(
+            guard_action("removing sites", self._remove_selected_sources, parent=self)
+        )
+        actions.addWidget(self._remove_selected_button)
+        self._batch_configure_button = QPushButton("Configure selected parameters…", sources_group)
+        self._batch_configure_button.clicked.connect(self._emit_batch_configure)
+        actions.addWidget(self._batch_configure_button)
+        sources_layout.addLayout(actions)
+        layout.addWidget(sources_group, 1)
+
+        run_group = QGroupBox("Run Jobs")
+        run_layout = QVBoxLayout(run_group)
+        run_layout.setContentsMargins(card_margins())
+        run_row = QHBoxLayout()
+        run_row.setSpacing(form_spacing())
+        run_row.addStretch(1)
+        self._submit_local_button = QPushButton(run_group)
+        self._submit_cluster_button = QPushButton(run_group)
+        self._submit_local_button.clicked.connect(self._emit_submit_local)
+        self._submit_cluster_button.clicked.connect(self._emit_submit_cluster)
+        run_row.addWidget(self._submit_local_button)
+        run_row.addWidget(self._submit_cluster_button)
+        run_layout.addLayout(run_row)
+        layout.addWidget(run_group)
+
         self._bind_source_row_menu(extra_actions=(self._remove_action(),))
         self._bind_remove_keys()
         self._sources_feedback = SelectionFeedback(
@@ -208,91 +220,32 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
             run_local_button=self._submit_local_button,
             run_cluster_button=self._submit_cluster_button,
             status_for_row=self._source_row_status,
+            selection_buttons=(self._remove_selected_button,),
         )
-        layout.addWidget(sources_group)
         self.set_sources([])
 
-        results_group = QGroupBox("Completed Results")
-        results_layout = QVBoxLayout(results_group)
-        results_layout.setContentsMargins(10, 8, 10, 8)
-        results_layout.setSpacing(6)
-        self._result_label = QLabel("Completed hyperfine calculations")
-        style_section_title(self._result_label)
-        results_layout.addWidget(self._result_label)
-        result_hint = QLabel(
-            "One row per completed magres job. Select a row and use Use in Magnetic Fields to "
-            "fill the Hyperfine coupling of every Magnetic Fields form that shows the same site."
-        )
-        result_hint.setWordWrap(True)
-        style_hint_text(result_hint)
-        results_layout.addWidget(result_hint)
-        self._results_table = create_workflow_table(
-            tuple(title for title, _tip in RESULT_COLUMNS),
-            stretch_last_section=False,
-            accessible_name="Completed Results",
-        )
-        self._results_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        results_header = self._results_table.horizontalHeader()
-        for column, (_title, tooltip) in enumerate(RESULT_COLUMNS):
-            mode = (
-                QHeaderView.ResizeMode.Stretch
-                if column == 0
-                else QHeaderView.ResizeMode.ResizeToContents
-            )
-            results_header.setSectionResizeMode(column, mode)
-            header_item = self._results_table.horizontalHeaderItem(column)
-            if header_item is not None:
-                header_item.setToolTip(tooltip)
-        self._results_table.itemSelectionChanged.connect(self._update_handoff_button)
-        results_layout.addWidget(self._results_table)
-        result_actions = QHBoxLayout()
-        result_actions.addStretch(1)
-        self._use_in_magnetic_fields_button = QPushButton(USE_IN_MAGNETIC_FIELDS_TEXT)
-        self._use_in_magnetic_fields_button.clicked.connect(self._emit_use_in_magnetic_fields)
-        result_actions.addWidget(self._use_in_magnetic_fields_button)
-        results_layout.addLayout(result_actions)
-        layout.addWidget(results_group, 1)
-        layout.addStretch(1)
-        self._update_handoff_button()
-
-    def set_results(self, rows: list[HyperfineResultRow]) -> None:
-        """Replace the displayed result rows, skipping the rebuild when unchanged."""
-
-        if self._result_rows_valid and list(rows) == self._result_rows:
-            return
-        self._result_rows = list(rows)
-        self._result_rows_valid = True
-        self._result_label.setText(f"Completed hyperfine calculations ({len(rows)})")
-        fill_workflow_table(
-            self._results_table,
-            [
-                (
-                    row.site,
-                    row.charge_state,
-                    row.isotropic,
-                    row.contact_field,
-                    row.dipolar,
-                )
-                for row in rows
-            ],
-        )
-        if self._results_table.rowCount() > 0:
-            for column in range(1, len(RESULT_COLUMNS)):
-                self._results_table.resizeColumnToContents(column)
-        self._update_handoff_button()
-
     def source_row_values(self, row: HyperfineSourceRow) -> tuple[str, ...]:
-        return (row.label, row.charge_state, row.source_job, row.status)
+        return (
+            row.label,
+            row.charge_state,
+            row.status,
+            marked_result_value(row.isotropic, row.warnings),
+            row.contact_field,
+            row.dipolar,
+        )
 
-    def _selected_result_row(self) -> HyperfineResultRow | None:
-        rows = selected_table_rows(self._results_table)
-        if len(rows) != 1 or not (0 <= rows[0] < len(self._result_rows)):
-            return None
-        return self._result_rows[rows[0]]
+    def create_source_row_cells(self, row_index: int, row: HyperfineSourceRow) -> None:
+        super().create_source_row_cells(row_index, row)
+        tooltip = _hyperfine_row_tooltip(row)
+        for column in range(self._sources_table.columnCount()):
+            item = self._sources_table.item(row_index, column)
+            if item is not None:
+                item.setToolTip(tooltip)
 
-    def _update_handoff_button(self) -> None:
-        row = self._selected_result_row()
-        if row is None:
+    def refresh_source_actions(self, selected_rows: Sequence[HyperfineSourceRow]) -> None:
+        super().refresh_source_actions(selected_rows)
+        row = selected_rows[0] if len(selected_rows) == 1 else None
+        if row is None or not row.result_id:
             reason = "Select one completed result."
         else:
             reason = row.handoff_reason
@@ -304,6 +257,17 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         )
 
     def _emit_use_in_magnetic_fields(self) -> None:
-        row = self._selected_result_row()
-        if row is not None and not row.handoff_reason:
-            self.use_in_magnetic_fields_requested.emit(row.key)
+        selected = self._selected_source_rows()
+        if len(selected) == 1 and selected[0].result_id and not selected[0].handoff_reason:
+            self.use_in_magnetic_fields_requested.emit(selected[0].result_id)
+
+
+def _hyperfine_row_tooltip(row: HyperfineSourceRow) -> str:
+    """Return what a row's cells show on hover: stale reason, warnings, notes and source job."""
+
+    lines = [row.status] if row.stale else []
+    lines.extend(f"{WARNING_MARK} {warning}" for warning in row.warnings)
+    lines.extend(row.notes)
+    if row.source_job:
+        lines.append(f"Source job: {row.source_job}")
+    return "\n".join(lines)
