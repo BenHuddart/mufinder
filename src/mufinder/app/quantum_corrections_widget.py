@@ -225,8 +225,9 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
     def refresh_source_actions(self, selected_rows: Sequence[QuantumSourceRow]) -> None:
         super().refresh_source_actions(selected_rows)
         sites = self._site_rows()
+        # A stale site cannot be configured: it has no relaxation to start from.
         self._batch_configure_button.setEnabled(
-            bool(sites) and (not selected_rows or any(row.key for row in selected_rows))
+            bool(_configurable(sites)) and (not selected_rows or bool(_configurable(selected_rows)))
         )
         # An edited row still holds its completed result until it runs again.
         completed = sum(row.status in {"completed", EDITED_ROW_STATUS} for row in sites)
@@ -266,16 +267,19 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
         )
 
     def _emit_configure_targets(self) -> None:
-        """Emit the selected sites, else those that can be configured, else every site."""
+        """Emit the selected sites, else those that can be configured, else every site.
 
-        if self._selected_source_rows():
-            keys = self.selected_source_keys()
+        A stale site is never a target.
+        """
+
+        selected = self._selected_source_rows()
+        if selected:
+            keys = [row.key for row in _configurable(selected)]
         else:
+            sites = _configurable(self._site_rows())
             keys = [
-                row.key
-                for row in self._site_rows()
-                if row.status in CONFIGURABLE_WORKFLOW_ROW_STATUSES
-            ] or [row.key for row in self._site_rows()]
+                row.key for row in sites if row.status in CONFIGURABLE_WORKFLOW_ROW_STATUSES
+            ] or [row.key for row in sites]
         if keys:
             self.configure_requested.emit(keys)
 
@@ -289,6 +293,12 @@ def _marked(text: str, row: QuantumSourceRow) -> str:
     """Return a number's cell text, with the mark when its result carries a warning."""
 
     return f"{text} {WARNING_MARK}" if row.warnings and text != NO_VALUE_TEXT else text
+
+
+def _configurable(rows: Sequence[QuantumSourceRow]) -> list[QuantumSourceRow]:
+    """The rows of ``rows`` that name a site Configure can open: not stale."""
+
+    return [row for row in rows if row.key and not row.stale]
 
 
 def _row_tooltip(row: QuantumSourceRow) -> str:

@@ -2833,15 +2833,15 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
     def _remove_action(self) -> RowMenuAction:
         """The row menu's ``Remove``: for chosen sites that have not run."""
 
+        # Keyed, not row-indexed: the table can rebuild while the menu is open
+        # (a relaxation finishing reorders it), and the keys still name the sites.
         return RowMenuAction(
             REMOVE_ACTION_TEXT,
-            bool,
-            lambda rows: self._remove_source_rows([int(row) for row in rows]),
-            on_rows=True,
-            applies_to_row=self._row_is_removable,
-            tooltip_for=lambda rows: (
+            lambda keys: any(self._key_is_removable(str(key)) for key in keys),
+            lambda keys: self._remove_source_keys([str(key) for key in keys]),
+            tooltip_for=lambda keys: (
                 ""
-                if any(self._row_is_removable(int(row)) for row in rows)
+                if any(self._key_is_removable(str(key)) for key in keys)
                 else "Only a site that has not been run can be removed."
             ),
         )
@@ -2850,6 +2850,25 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
             self._sources_table, self._remove_selected_sources, action="removing sites"
         )
+
+    def _update_actions(self) -> None:
+        super()._update_actions()
+        # A stale site has no relaxation to start from, so Configure cannot open it.
+        selected = self._selected_source_rows()
+        if selected and all(getattr(row, "stale", False) for row in selected):
+            self._batch_configure_button.setEnabled(False)
+
+    def _emit_batch_configure(self) -> None:
+        def _configure() -> None:
+            keys = [
+                row.key
+                for row in self._selected_source_rows()
+                if row.key and not getattr(row, "stale", False)
+            ]
+            if keys:
+                getattr(self, self._CONFIGURE_SIGNAL).emit(keys)
+
+        run_guarded_action("configuring selected rows", _configure, parent=self)
 
     def set_sources(self, rows: Sequence[Any]) -> None:
         """Replace the displayed source rows, skipping the rebuild when unchanged.
@@ -2895,23 +2914,25 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
                     if item is not None:
                         item.setForeground(muted_text_brush())
 
-    def _row_is_removable(self, row: int) -> bool:
-        return 0 <= row < len(self._source_rows) and bool(
-            getattr(self._source_rows[row], "removable", False)
+    def _key_is_removable(self, key: str) -> bool:
+        return any(
+            row.key == key and bool(getattr(row, "removable", False)) for row in self._source_rows
         )
 
     def _remove_selected_sources(self) -> None:
         rows = sorted({index.row() for index in self._sources_table.selectedIndexes()})
-        self._remove_source_rows(rows)
+        self._remove_source_keys(self._source_keys_at_rows(rows))
 
-    def _remove_source_rows(self, rows: Sequence[int]) -> None:
-        """Remove the chosen sites at ``rows`` that have not run, after confirming.
+    def _remove_source_keys(self, keys: Sequence[str]) -> None:
+        """Remove the chosen sites ``keys`` name that have not run, after confirming.
 
-        A row with a job stays: its site has been run on this page.
+        Read against the rows as they are now. A row with a job stays: its
+        site has been run on this page.
         """
 
-        removable = [row for row in rows if self._row_is_removable(row)]
-        keys = [self._source_rows[row].key for row in removable]
+        rows_by_key = {row.key: index for index, row in enumerate(self._source_rows)}
+        keys = [key for key in dict.fromkeys(keys) if self._key_is_removable(key)]
+        removable = [rows_by_key[key] for key in keys]
         if not keys:
             return
         count = plural(len(keys), "site")

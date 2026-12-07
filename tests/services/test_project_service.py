@@ -4805,6 +4805,42 @@ def test_a_relaxation_definitions_configured_record_is_rebuilt_as_registration_w
     assert service.row_configure_record(empty) is None
 
 
+@pytest.mark.parametrize(
+    ("register", "description"),
+    [
+        ("register_hyperfine_definition", "Configured Hyperfine Coupling with 1 relaxed site"),
+        (
+            "register_quantum_phonon_definition",
+            "Configured Quantum Corrections with 1 relaxed site",
+        ),
+    ],
+)
+def test_a_relaxed_site_definitions_configured_record_is_rebuilt_as_registration_wrote_it(
+    tmp_path: Path, register: str, description: str
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "rebuilt.mufinder", "Rebuilt")
+    site = add_relaxed_muon_site(document, label="siteA")
+    held: list = []
+    definition = getattr(service, register)(
+        document,
+        input_structure_ids=[next(iter(document.structures))],
+        input_site_ids=[site.id],
+        parameters={"sources": [{"key": str(site.id)}], "selected_sources": [str(site.id)]},
+        output_directory=document.project_root / "files" / "relaxed_sites",
+        hold_record=held.append,
+    )
+
+    rebuilt = service.row_configure_record(definition)
+
+    (original,) = held
+    assert document.provenance == []
+    assert (rebuilt.action, rebuilt.description) == (original.action, description)
+    assert rebuilt.description == original.description
+    assert rebuilt.parameters == original.parameters
+    assert rebuilt.input_entity_ids == original.input_entity_ids
+
+
 def _magnetic_host_document(tmp_path: Path):
     service = ProjectService()
     document = service.create_project(tmp_path / "magnetic.mufinder", "Magnetic")

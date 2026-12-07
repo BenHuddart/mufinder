@@ -1891,10 +1891,12 @@ class ProjectService:
 
         Rebuilt from ``definition`` as it is now, with an empty job map, for a
         workflow that holds the record until a submission is accepted. Covers
-        the pristine- and muon-relaxation, UEP and convergence-sweep
-        definitions; ``None`` for any other (whose held record is written as it
-        was), and for a muon-relaxation definition with no rows, whose
-        registration records nothing.
+        the pristine- and muon-relaxation, UEP, convergence-sweep, Quantum
+        Corrections and Hyperfine Coupling definitions (the last two count
+        their input sites, which ``Add sites…`` and removal keep current);
+        ``None`` for any other (whose held record is written as it was), and
+        for a muon-relaxation definition with no rows, whose registration
+        records nothing.
         """
 
         stage = definition.workflow_stage
@@ -1934,6 +1936,18 @@ class ProjectService:
                 stage_spec(WorkflowStage.CONVERGENCE_KPOINT).configure_action or "",
                 f"Configured k-point convergence with {plural(len(sweep_values), 'grid value')}",
                 {"job_ids_by_grid": {}, **sweep_context},
+            ),
+            WorkflowStage.QUANTUM_CORRECTIONS: (
+                stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).configure_action or "",
+                "Configured Quantum Corrections with "
+                f"{plural(len(definition.input_site_ids), 'relaxed site')}",
+                {"job_ids_by_label": {}},
+            ),
+            WorkflowStage.HYPERFINE_COUPLING: (
+                stage_spec(WorkflowStage.HYPERFINE_COUPLING).configure_action or "",
+                "Configured Hyperfine Coupling with "
+                f"{plural(len(definition.input_site_ids), 'relaxed site')}",
+                {"job_ids_by_label": {}},
             ),
         }
         if stage not in records or (stage == WorkflowStage.MUON_RELAXATION and not rows):

@@ -143,7 +143,7 @@ def test_delete_keys_remove_a_chosen_site_that_has_not_run_after_confirming(
 
 
 def test_removing_several_sites_counts_them_and_keeps_a_row_with_a_job(
-    page, confirmed_destructive_actions
+    page, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
 ) -> None:
     widget, make_row, title = page
     widget.set_sources(
@@ -154,9 +154,10 @@ def test_removing_several_sites_counts_them_and_keeps_a_row_with_a_job(
         ]
     )
     removed = _remove_like_the_controller(widget)
+    install_fake_menu(monkeypatch)
     widget._sources_table.selectAll()
 
-    widget._remove_selected_sources()
+    open_row_menu(widget._sources_table).action("Remove").triggered.emit()
 
     assert confirmed_destructive_actions[0]["title"] == "Remove sites"
     assert confirmed_destructive_actions[0]["text"] == f"Remove 2 sites from {title}?"
@@ -169,12 +170,33 @@ def test_declining_the_removal_changes_nothing(page, monkeypatch: pytest.MonkeyP
     widget.set_sources([make_row("a", removable=True)])
     removed = _remove_like_the_controller(widget)
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
+    open_and_take_focus(widget)
     widget._sources_table.selectRow(0)
+    widget._sources_table.setFocus()
+    QApplication.processEvents()
 
-    widget._remove_selected_sources()
+    QTest.keyClick(widget._sources_table, Qt.Key.Key_Delete)
 
     assert removed == []
     assert [row.key for row in widget._source_rows] == ["a"]
+
+
+def test_the_row_menu_removes_the_site_it_opened_on_after_the_rows_reorder(
+    page, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    widget, make_row, _title = page
+    widget.set_sources([make_row("a", removable=True), make_row("b", removable=True)])
+    removed = _remove_like_the_controller(widget)
+    install_fake_menu(monkeypatch)
+    widget._sources_table.selectRow(0)
+    menu = open_row_menu(widget._sources_table)
+
+    # A refresh while the menu is open puts another site on the row it opened on.
+    widget.set_sources([make_row("b", removable=True), make_row("a", removable=True)])
+    menu.action("Remove").triggered.emit()
+
+    assert removed == [["a"]]
+    assert [row.key for row in widget._source_rows] == ["b"]
 
 
 def test_a_row_with_a_job_is_not_removed_and_nothing_is_asked(
@@ -209,6 +231,23 @@ def test_the_row_menu_removes_a_chosen_site(page, monkeypatch, confirmed_destruc
     open_row_menu(widget._sources_table).action("Remove").triggered.emit()
 
     assert removed == [["a"]]
+
+
+def test_configure_never_targets_a_stale_site(page) -> None:
+    widget, make_row, _title = page
+    widget.set_sources([make_row("a"), make_row("b", STALE_REASON, stale=True, removable=True)])
+    requested: list[list[str]] = []
+    widget.configure_requested.connect(lambda keys: requested.append(list(keys)))
+    button = widget._batch_configure_button
+
+    widget._sources_table.selectRow(1)
+    assert not button.isEnabled()
+
+    widget._sources_table.selectAll()
+    assert button.isEnabled()
+    button.click()
+
+    assert requested == [["a"]]
 
 
 def test_a_stale_chosen_site_is_greyed_with_the_reason(page) -> None:

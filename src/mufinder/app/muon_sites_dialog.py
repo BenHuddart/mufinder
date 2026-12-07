@@ -205,6 +205,8 @@ class MuonSitesDialog(StructureViewerDialog):
         # The check-box column comes first in select mode; the site's columns follow.
         self._offset = 1 if select is not None else 0
         self._chosen: list[UUID] = []
+        # The source each ticked site named when ticked: a reload never swaps it.
+        self._chosen_sources: dict[UUID, str] = {}
         self.setWindowTitle(select.prompt if select is not None else SITE_CATALOGUE_TITLE)
         self.setObjectName("siteCatalogueDialog")
         self._document = document
@@ -256,7 +258,7 @@ class MuonSitesDialog(StructureViewerDialog):
             site_catalogue_filter(document, self._rows) if select is None else SiteCatalogueFilter()
         )
         if select is not None:
-            self._chosen = preselected_sites(document, self._rows, select)
+            self._choose(preselected_sites(document, self._rows, select))
         # Only a filter the user changes is stored, so a visit that changes nothing saves
         # nothing; an edit is compared with the stored filter, not this visit's opening one.
         self._opening_filter = self._filter
@@ -510,6 +512,33 @@ class MuonSitesDialog(StructureViewerDialog):
         chosen = set(self._chosen)
         return [row.site_id for row in self._rows if row.site_id in chosen]
 
+    def _source_key(self, site_id: UUID) -> str:
+        record = self._document.stopping_sites.get(site_id) if self._document is not None else None
+        return record.source_key if record is not None else ""
+
+    def _choose(self, site_ids: Sequence[UUID]) -> None:
+        """Make ``site_ids`` the ticked sites, each with the source it was ticked for."""
+
+        self._chosen = list(site_ids)
+        self._chosen_sources = {site_id: self._source_key(site_id) for site_id in self._chosen}
+
+    def _keep_valid_choices(self) -> None:
+        """Untick a site the reload made unusable, or whose record now names another source.
+
+        The page is given the source the user ticked, never a different one.
+        """
+
+        rows = {row.site_id: row for row in self._rows}
+        self._choose(
+            [
+                site_id
+                for site_id in self._chosen
+                if site_id in rows
+                and not self.selection_reason(rows[site_id])
+                and self._source_key(site_id) == self._chosen_sources.get(site_id)
+            ]
+        )
+
     def chosen_keys(self) -> list[str]:
         """The source keys of the sites ticked in select mode, each once."""
 
@@ -527,11 +556,11 @@ class MuonSitesDialog(StructureViewerDialog):
         if row is None or (chosen and self.selection_reason(row)):
             return
         if chosen and not self._select.many:
-            self._chosen = [site_id]
+            self._choose([site_id])
         elif chosen and site_id not in self._chosen:
-            self._chosen = [*self._chosen, site_id]
+            self._choose([*self._chosen, site_id])
         elif not chosen:
-            self._chosen = [item for item in self._chosen if item != site_id]
+            self._choose([item for item in self._chosen if item != site_id])
         self._refresh_checks()
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
@@ -558,7 +587,11 @@ class MuonSitesDialog(StructureViewerDialog):
         selected = self.selected_row()
         had_rows = bool(self._rows)
         self._relaxed_with_cache.clear()
+        if self._select is not None:
+            self._select.refresh_reason()
         self._reload_rows()
+        if self._select is not None:
+            self._keep_valid_choices()
         if not had_rows and self._rows and not self._filter_edited:
             # The first sites: the stored filters were never read against any.
             self._filter = site_catalogue_filter(self._document, self._rows)

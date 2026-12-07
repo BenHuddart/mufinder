@@ -2303,6 +2303,19 @@ relaxation-analysis workspaces and summary pins into durable storage; read them
 through ``mufinder.services.analysis_workspaces.analysis_workspaces`` and
 ``mufinder.services.muon_sites_summary.muon_sites_summary_snapshots``.
 
+The ``RelaxedSiteSourceController`` methods below (``mufinder.app.workflow_controllers.relaxed_site_sources``)
+were removed without a deprecation period or a shim when Hyperfine Coupling and
+Quantum Corrections began listing the sites chosen for them. ``mufinder.app`` is
+not in the API reference, no project data depends on them, and only MuFinder's
+own code and tests called them.
+
+- ``listed_candidates_and_scope`` and ``tracked_row_keys``: use ``listed_rows``,
+  which reads ``mufinder.services.stopping_sites.relaxed_site_rows``.
+- ``set_show_every_site``: use ``add_sites`` and ``remove_sources``; the two
+  pages have no scope to switch.
+- ``rename_source``: rename the site in the Site catalogue
+  (``mufinder.services.stopping_sites.rename_stopping_site``).
+
 UEP generated-site coordinate frame
 -----------------------------------
 

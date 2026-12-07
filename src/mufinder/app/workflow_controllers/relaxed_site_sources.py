@@ -246,9 +246,11 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         """Take the chosen sites ``keys`` name off the page; a row with a job stays.
 
         The page has confirmed the removal. Each row leaves the definition's
-        ``selected_sources`` and ``sources`` with its stored parameters; the
-        stopping-site records are reconciled, so a stale record kept only for
-        the row goes at once. The project is saved.
+        ``selected_sources`` and ``sources`` with its stored parameters, and
+        its site and structure leave the definition's inputs unless another
+        row still uses them (:meth:`_drop_unused_inputs`); the stopping-site
+        records are reconciled, so a stale record kept only for the row goes
+        at once. The project is saved.
         """
 
         document = self._context.document()
@@ -276,6 +278,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
                 ]
         for key in removed:
             store_workflow_row_configuration(definition, key, None)
+        self._drop_unused_inputs(definition, removed, with_job)
         reconcile_stopping_sites(document)
         self.refresh_view()
         self._context.status_message(
@@ -284,6 +287,57 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         self._context.persist_ui_state(
             failure_message=f"Sites were removed from {self.page_title}, but autosave failed."
         )
+
+    def _drop_unused_inputs(
+        self,
+        definition: CalculationDefinition,
+        removed: Sequence[str],
+        with_job: Collection[str],
+    ) -> None:
+        """Take the sites and structures only ``removed`` rows used off ``definition``'s inputs.
+
+        The inputs are what a Run checks against the active host, so a removed
+        site from another host must not block one. A site is named by the
+        first part of its source key; a structure is dropped only when every
+        remaining row's source can still be read, so none is dropped that a
+        remaining row needs.
+        """
+
+        config = definition.parameters.get("configuration", {})
+        remaining = list(
+            dict.fromkeys(
+                [
+                    *selected_source_keys(definition),
+                    *with_job,
+                    *(
+                        self.stored_source_keys(config, definition)
+                        if isinstance(config, dict)
+                        else []
+                    ),
+                ]
+            )
+        )
+        kept_sites = {key.partition(":")[0] for key in remaining}
+        dropped_sites = {key.partition(":")[0] for key in removed} - kept_sites
+        definition.input_site_ids = [
+            site_id for site_id in definition.input_site_ids if str(site_id) not in dropped_sites
+        ]
+        remaining_candidates = [self.candidate_by_key(key) for key in remaining]
+        if any(candidate is None for candidate in remaining_candidates):
+            return
+        kept_structures = {
+            candidate.structure.id for candidate in remaining_candidates if candidate
+        }
+        dropped_structures = {
+            candidate.structure.id
+            for key in removed
+            if (candidate := self.candidate_by_key(key)) is not None
+        } - kept_structures
+        definition.input_structure_ids = [
+            structure_id
+            for structure_id in definition.input_structure_ids
+            if structure_id not in dropped_structures
+        ]
 
     # --- storing the sources on the definition ---
 

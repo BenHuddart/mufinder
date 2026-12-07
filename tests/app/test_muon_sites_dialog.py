@@ -910,6 +910,43 @@ def test_one_mode_keeps_a_single_site(qapp, project) -> None:
     dialog.reject()
 
 
+def test_a_ticked_site_that_goes_stale_while_open_is_unticked(qapp, project) -> None:
+    _pin(project)
+    dialog = _dialog(project.doc, select=_request(project.doc))
+    assert dialog.accept_button.text() == "Add 2 sites"
+
+    job = project.doc.jobs[relaxation_job_id(project.doc, project.high)]
+    job.status = JobStatus.DEFINED
+    reconcile_after_relaxation_change(project.doc, [job])
+
+    assert dialog.refresh_if_changed()
+    assert dialog.chosen_keys() == [str(project.low_a.id)]
+    assert dialog.accept_button.text() == "Add 1 site"
+    dialog.reject()
+
+
+def test_a_relaxation_that_completes_while_open_makes_its_site_usable(qapp, project) -> None:
+    _pin(project)
+    job = project.doc.jobs[relaxation_job_id(project.doc, project.high)]
+    job.status = JobStatus.DEFINED
+    reconcile_after_relaxation_change(project.doc, [job])
+    dialog = _dialog(project.doc, select=_request(project.doc))
+    dialog.can_be_used_box.setChecked(False)
+    assert "4b · site 2" not in [
+        row.name for row in dialog.shown_rows() if not dialog.selection_reason(row)
+    ]
+
+    job.status = JobStatus.COMPLETED
+    reconcile_after_relaxation_change(project.doc, [job])
+
+    assert dialog.refresh_if_changed()
+    (row,) = [row for row in dialog.shown_rows() if row.name == "4b · site 2"]
+    assert dialog.selection_reason(row) == ""
+    dialog.set_chosen(row.site_id, True)
+    assert str(project.high.id) in dialog.chosen_keys()
+    dialog.reject()
+
+
 def test_space_ticks_the_current_site(qapp, project) -> None:
     dialog = _dialog(project.doc, select=_request(project.doc))
     open_and_take_focus(dialog)

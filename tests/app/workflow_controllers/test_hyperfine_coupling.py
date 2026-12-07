@@ -1020,6 +1020,64 @@ def test_removing_a_site_takes_off_only_a_chosen_site_without_a_job(
     assert statuses[-1] == "Removed 1 site from Hyperfine Coupling"
 
 
+def test_removing_a_site_takes_its_inputs_off_the_definition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.muon_sites_dialog import SiteChoice
+
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
+    _answer_catalogue(monkeypatch, SiteChoice((key, str(other.id))))
+    controller.add_sites()
+    definition = controller.active_definition()
+    assert set(definition.input_site_ids) == {UUID(key), other.id}
+
+    controller.remove_sources([str(other.id)])
+
+    # A Run checks these against the active host, so a removed site must not linger.
+    assert definition.input_site_ids == [UUID(key)]
+    assert definition.input_structure_ids == [controller.candidate_by_key(key).structure.id]
+
+
+def test_the_held_configured_record_describes_the_sites_at_the_first_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.muon_sites_dialog import SiteChoice
+
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
+    _answer_catalogue(monkeypatch, SiteChoice((key, str(other.id))))
+    controller.add_sites()
+    controller.remove_sources([str(other.id)])
+    records_before = len(document.provenance)
+
+    controller.write_held_records()
+
+    (record,) = document.provenance[records_before:]
+    assert record.description == "Configured Hyperfine Coupling with 1 relaxed site"
+    assert other.id not in record.input_entity_ids
+    assert record.parameters["configuration"]["selected_sources"] == [key]
+
+
+def test_sites_added_before_a_reopen_are_recorded_at_the_first_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.muon_sites_dialog import SiteChoice
+
+    document, controller, _view, key, _output_root = _setup(tmp_path)
+    _answer_catalogue(monkeypatch, SiteChoice((key,)))
+    controller.add_sites()
+    # The session that held the record ends before the sites run.
+    controller._held_records.clear()
+    records_before = len(document.provenance)
+
+    controller.write_held_records()
+
+    (record,) = document.provenance[records_before:]
+    assert record.description == "Configured Hyperfine Coupling with 1 relaxed site"
+    assert record.output_entity_ids == [controller.active_definition().id]
+
+
 def test_an_existing_project_lists_exactly_its_rows_with_jobs(tmp_path: Path) -> None:
     from mufinder.services.source_candidates import SELECTED_SOURCES_KEY, serialize_quantum_sources
 

@@ -1632,7 +1632,9 @@ class SiteSelectionRequest:
     """What a page asks of the Site catalogue when it opens it to choose sites.
 
     ``prompt`` is the dialog's title (``Select sites for hyperfine coupling``).
-    ``reason`` says why the page cannot use a site, ``""`` when it can.
+    ``reason`` says why the page cannot use a site, ``""`` when it can; one
+    with a ``refresh()`` method (:class:`RelaxedSiteReason`) re-reads the
+    project each time the catalogue reloads its sites (:meth:`refresh_reason`).
     ``on_page`` holds the source keys the page already lists; those sites
     cannot be chosen again. With ``many`` any number of sites may be chosen
     and every pinned site the page can use starts chosen; otherwise one.
@@ -1645,6 +1647,13 @@ class SiteSelectionRequest:
     many: bool = True
     verb: str = "Add"
     noun: tuple[str, str] = ("site", "sites")
+
+    def refresh_reason(self) -> None:
+        """Let :attr:`reason` re-read the project, when it can; the catalogue calls it on reload."""
+
+        refresh = getattr(self.reason, "refresh", None)
+        if callable(refresh):
+            refresh()
 
     def accept_label(self, count: int) -> str:
         """Return the accept button's text for ``count`` chosen sites: ``Add 2 sites``."""
@@ -1708,30 +1717,45 @@ def chosen_source_keys(document: ProjectDocument | None, site_ids: Iterable[UUID
     return keys
 
 
-def relaxed_site_selection_reason(
-    document: ProjectDocument | None,
-) -> Callable[[StoppingSite], str]:
-    """Return why Hyperfine Coupling or Quantum Corrections cannot use a site, ``""`` when it can.
+class RelaxedSiteReason:
+    """Why Hyperfine Coupling or Quantum Corrections cannot use a site, ``""`` when it can.
 
     A stale site gives its stale reason; a site whose representative is not an
-    eligible relaxed site cannot be started from.
+    eligible relaxed site cannot be started from. The eligible sites are read
+    once, and again on :meth:`refresh`, so a relaxation that completes while
+    the catalogue is open makes its site usable there.
     """
 
-    eligible = {candidate.key for candidate in eligible_quantum_source_candidates(document)}
+    def __init__(self, document: ProjectDocument | None) -> None:
+        self._document = document
+        self._eligible: set[str] = set()
+        self.refresh()
 
-    def reason(record: StoppingSite) -> str:
+    def refresh(self) -> None:
+        """Read the eligible relaxed sites again."""
+
+        self._eligible = {
+            candidate.key for candidate in eligible_quantum_source_candidates(self._document)
+        }
+
+    def __call__(self, record: StoppingSite) -> str:
         if record.stale_reason:
             return record.stale_reason
-        if not record.source_key or record.source_key not in eligible:
+        if not record.source_key or record.source_key not in self._eligible:
             return NOT_ELIGIBLE_REASON
         return ""
 
-    return reason
+
+def relaxed_site_selection_reason(document: ProjectDocument | None) -> RelaxedSiteReason:
+    """Return why Hyperfine Coupling or Quantum Corrections cannot use a site (:class:`RelaxedSiteReason`)."""
+
+    return RelaxedSiteReason(document)
 
 
 __all__ = [
     "NOT_ELIGIBLE_REASON",
     "ON_PAGE_REASON",
+    "RelaxedSiteReason",
     "RelaxedSiteRow",
     "SiteSelectionRequest",
     "chosen_source_keys",
