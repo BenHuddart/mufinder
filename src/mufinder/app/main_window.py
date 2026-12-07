@@ -214,10 +214,6 @@ from mufinder.services.job_results import (
 from mufinder.services.job_progress import JobProgressMonitor
 from mufinder.services.local_runner import LocalJobRunner
 from mufinder.app import workflow_table_utils
-from mufinder.services.hyperfine_results import (
-    apply_magnetic_field_handoff,
-    plan_magnetic_field_handoff,
-)
 from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_PAGE_OWNER,
     attach_magnetic_field_results,
@@ -260,7 +256,6 @@ from mufinder.services.source_candidates import (
     quantum_seed_name_for_key,
 )
 from mufinder.services.structure_export import relaxed_structure_export_for_job_id
-from mufinder.science.hyperfine import HyperfineError
 from mufinder.science.structure_io import StructureLoadError
 
 
@@ -766,7 +761,7 @@ class MainWindow(QMainWindow):
             self._hyperfine_coupling_view, self._hyperfine_coupling_controller
         )
         self._hyperfine_coupling_view.use_in_magnetic_fields_requested.connect(
-            self._on_use_hyperfine_in_magnetic_fields
+            self._hyperfine_coupling_controller.use_in_magnetic_fields
         )
         self._quantum_corrections_view = QuantumCorrectionsWidget()
         # Quantum-corrections controller: one phonon job per relaxed site. Built
@@ -2336,6 +2331,9 @@ class MainWindow(QMainWindow):
             handle_structure_host_mismatch=lambda m: self._handle_structure_host_mismatch(m),
             handle_site_host_mismatch=lambda m: self._handle_site_host_mismatch(m),
             show_page=lambda route: self.show_page(route),
+            store_unedited_magnetic_field_forms=lambda: self._store_unedited_magnetic_field_forms(),
+            refresh_magnetic_field_view=lambda: self._refresh_magnetic_field_view(),
+            shutting_down=lambda: self._shutting_down,
         )
 
     def _build_quantum_corrections_deps(self) -> QuantumCorrectionsDeps:
@@ -2997,69 +2995,6 @@ class MainWindow(QMainWindow):
                 self._on_magnetic_field_workspace_form_state_changed(
                     workspace_id, widget.collect_state()
                 )
-
-    def _on_use_hyperfine_in_magnetic_fields(self, result_id: str) -> None:
-        """Fill the Hyperfine coupling of every Magnetic Fields form showing the result's site.
-
-        Nothing changes when no form shows the site. A form holding a different
-        coupling is overwritten only after confirmation; a form whose contact
-        shell cannot give a coupling is skipped and named.
-        """
-
-        if self._document is None or self._shutting_down:
-            return
-        result = self._hyperfine_coupling_controller.hyperfine_result(result_id)
-        if result is None:
-            return
-        title = "Use in Magnetic Fields"
-        self._store_unedited_magnetic_field_forms()
-        try:
-            targets = plan_magnetic_field_handoff(self._document, result)
-        except HyperfineError as exc:
-            QMessageBox.information(self, title, str(exc))
-            return
-        if not targets:
-            QMessageBox.information(
-                self,
-                title,
-                "No Magnetic Fields form shows this muon site. Select the site on the Magnetic "
-                "Fields page or in a saved workspace first; nothing was changed.",
-            )
-            return
-        overwritten = [target for target in targets if target.overwrites]
-        if overwritten:
-            listing = "\n".join(
-                f"  - {target.title}: {target.existing_display} → {target.new_text} Å⁻³"
-                for target in overwritten
-            )
-            if not workflow_table_utils.confirm_destructive(
-                self,
-                "Replace hyperfine coupling",
-                "These Magnetic Fields forms already hold a different hyperfine coupling:",
-                detail=f"{listing}\n\nReplace it with the computed value?",
-                accept_label="Replace",
-            ):
-                return
-        changed = apply_magnetic_field_handoff(self._document, targets)
-        self._refresh_magnetic_field_view()
-        self._persist_document_ui_state(
-            failure_message="The hyperfine coupling was handed to Magnetic Fields, but autosave failed."
-        )
-        lines = [
-            f"{target.title}: {target.new_text} Å⁻³"
-            for target in targets
-            if target.coupling is not None
-        ]
-        skipped = [f"{target.title}: {target.error}" for target in targets if target.error]
-        ambiguous = [f"{target.title}: {target.warning}" for target in targets if target.warning]
-        message = f"Filled the hyperfine coupling of {plural(changed, 'Magnetic Fields form')}."
-        if lines:
-            message += "\n\n" + "\n".join(lines)
-        if ambiguous:
-            message += "\n\nWarning:\n" + "\n".join(ambiguous)
-        if skipped:
-            message += "\n\nSkipped:\n" + "\n".join(skipped)
-        QMessageBox.information(self, title, message)
 
     def _on_uep_supercell_edit_requested(self, payload: object) -> None:
         self._edit_row_supercell(
