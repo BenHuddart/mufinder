@@ -399,7 +399,8 @@ catalogue is modal: close it with ``Close`` or Escape.
 
 The table has one row per site, with the columns ``Site`` (its name),
 ``Charge``, ``Wyckoff``, ``ΔE (meV)`` (its relative energy, as the analysis
-workspace gives it), ``Members`` (how many relaxations the grouping put in the cluster),
+workspace gives it), ``Members`` (how many relaxations the grouping put in the
+cluster; ``—`` for a stale site, below, and such sites sort together after every count),
 ``Analysis`` (the workspace it came from, or ``Not grouped``) and ``Pinned``
 (whether it is on the Muon Sites summary). Rows come positive muon first, then
 muonium; within each, the clusters analysis by analysis in rank order, then the
@@ -451,8 +452,12 @@ To rename a site, click ``Rename…`` or double-click its name. A blank name giv
 Names and notes are kept with the project.
 
 A site whose representative relaxation was started again, reset or removed is
-**stale**: its row is greyed, and the facts panel says why. It stays in the
-catalogue, and on the summary if pinned, until the relaxation completes again.
+**stale**: its row is greyed, ``Members`` reads ``—`` because its cluster is
+gone, ``Found by`` counts the representative alone, and the facts panel says why.
+While that relaxation is started again or removed, the reason says so, however
+the site became stale: removing it alone or together with other members reads
+the same. It stays in the catalogue, and on the summary if pinned, until the
+relaxation completes again.
 The open catalogue follows relaxations that complete, are reset or are removed
 while it is open, keeping its filters and the selected site.
 

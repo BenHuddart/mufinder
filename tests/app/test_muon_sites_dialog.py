@@ -36,6 +36,7 @@ from mufinder.domain.models import CalculationDefinition
 from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
 from mufinder.services.stopping_sites import (
     NOT_GROUPED_ANALYSIS,
+    SITE_CATALOGUE_COLUMNS,
     SITE_CATALOGUE_STATE_KEY,
     STALE_REPRESENTATIVE_REASON,
     ON_PAGE_REASON,
@@ -527,6 +528,12 @@ def test_a_stale_site_is_greyed_with_its_reason_in_the_facts(qapp, project) -> N
     item = dialog.table.item(0, 0)
     assert item.toolTip() == f"Stale: {STALE_REPRESENTATIVE_REASON}"
     assert item.foreground().color() != dialog.table.item(1, 0).foreground().color()
+    # A stale site counts no members.
+    members = SITE_CATALOGUE_COLUMNS.index("Members")
+    assert (dialog.table.item(0, members).text(), dialog.table.item(1, members).text()) == (
+        "—",
+        "1",
+    )
     assert dialog.stale_label.isVisible()
     assert dialog.stale_label.text() == f"This site is stale. {STALE_REPRESENTATIVE_REASON}"
     dialog.select_site(dialog.shown_rows()[1].site_id)

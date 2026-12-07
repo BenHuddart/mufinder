@@ -45,7 +45,7 @@ from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.project_service import ProjectService
 from mufinder.services.source_candidates import eligible_quantum_source_candidates
 from mufinder.services.stopping_sites import (
-    STALE_GROUPING_CLEARED_REASON,
+    STALE_RELAXATION_REASON,
     rename_stopping_site,
     set_site_notes,
     stopping_sites,
@@ -818,6 +818,7 @@ def test_a_job_in_two_analyses_keeps_the_first_record_a_downstream_row_uses(proj
     # Both groupings are cleared together, so the named record is the one kept, stale.
     (kept,) = [record for record in stopping_sites(doc) if record.source_key == key]
     assert (kept.id, kept.name, kept.notes) == (named.id, "Interstitial", "Seen at 5 K.")
-    assert kept.stale_reason == STALE_GROUPING_CLEARED_REASON
+    # Its relaxation is gone, and that reason wins over the cleared grouping.
+    assert kept.stale_reason == STALE_RELAXATION_REASON
     for workspace in (first, second):
         assert find_analysis_workspace(doc, workspace["id"])["clustering"]["result"] is None

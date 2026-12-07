@@ -161,7 +161,8 @@ def _cell_texts(row: SiteBrowserRow) -> tuple[str, ...]:
         row.wyckoff_label or "—",
         # The column header carries the unit.
         format_whole_mev(row.relative_energy_ev, missing="—").removesuffix(" meV"),
-        str(row.member_count),
+        # A stale site counts no members.
+        "—" if row.member_count is None else str(row.member_count),
         row.analysis_name,
         "Yes" if row.pinned else "No",
     )
