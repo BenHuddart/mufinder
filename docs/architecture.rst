@@ -1886,7 +1886,11 @@ plus label — at ``MAX_JOB_NAME_LENGTH`` characters, refusing an overlong label
 when typed, showing an inline warning under ``Job name prefix`` when the prefix
 or any editable row exceeds the limit, and refusing submission before planning
 for the rows being submitted; ``compact_job_name`` deterministically compacts
-overlong generated Energy Barriers NEB folder seeds to ``MAX_JOB_NAME_LENGTH``;
+overlong generated Energy Barriers NEB, Hyperfine Coupling and Quantum
+Corrections seeds to ``MAX_JOB_NAME_LENGTH`` (while preserving unrecorded
+inferred directories of existing quantum jobs), and ``compact_suffixed_job_name``
+keeps collision-suffixed (``free_job_seed``) and fresh ``_phonon`` seeds within
+``MAX_JOB_NAME_LENGTH``;
 ``WorkflowJobController.plan_new_job`` and ``plan_move`` enforce
 ``validate_job_folder_name`` with suffix headroom ``MAX_JOB_FOLDER_NAME_LENGTH``
 and ``WorkflowJobController.submit`` and ``accept_submission`` turn

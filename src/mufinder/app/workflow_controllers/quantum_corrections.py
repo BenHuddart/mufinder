@@ -118,7 +118,9 @@ from mufinder.workflow.quantum import (
     expand_quantum_phonon_jobs,
 )
 from mufinder.workflow.naming import (
+    MAX_JOB_NAME_LENGTH,
     JobNameTooLongError,
+    compact_suffixed_job_name,
     validate_job_folder_name,
 )
 from mufinder.workflow.types import JobSpec
@@ -204,12 +206,12 @@ def _write_job_directory(job_spec: JobSpec, output_root: Path, *, seed_name: str
 
 
 def _fresh_seed_name(seed_name: str, *, output_root: Path, taken: set[str]) -> str:
-    """Return a seed derived from ``seed_name`` that no directory or other row uses."""
+    """Return a bounded seed derived from ``seed_name`` that no directory or other row uses."""
 
-    candidate = f"{seed_name}_phonon"
+    candidate = compact_suffixed_job_name(seed_name, "phonon")
     index = 2
     while candidate in taken or os.path.lexists(output_root / candidate):
-        candidate = f"{seed_name}_phonon_{index}"
+        candidate = compact_suffixed_job_name(seed_name, f"phonon_{index}")
         index += 1
     return candidate
 
@@ -968,15 +970,23 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         stored_seed = stored.get(key) if isinstance(stored, dict) else None
         has_saved_seed = isinstance(stored_seed, str) and bool(stored_seed.strip())
         seed_name = self.seed_name_for_key(definition, key)
-        validate_job_folder_name(seed_name, allow_suffix_headroom=has_saved_seed)
         reserved = self.reserved_names(output_root)
-        if not os.path.lexists(output_root / seed_name) and seed_name not in reserved:
-            return seed_name
         taken = {
             str(value)
             for other, value in (stored if isinstance(stored, dict) else {}).items()
             if other != key
         }
+        if has_saved_seed:
+            validate_job_folder_name(seed_name, allow_suffix_headroom=True)
+        elif max(len(seed_name), len(seed_name.encode("utf-8"))) > MAX_JOB_NAME_LENGTH:
+            # An unrecorded overlong seed belongs to an existing legacy job (such as a
+            # legacy singlepoint); keep its inferred folder untouched and allocate a fresh
+            # bounded phonon seed for the new job.
+            return _fresh_seed_name(seed_name, output_root=output_root, taken=taken | reserved)
+        else:
+            validate_job_folder_name(seed_name, allow_suffix_headroom=False)
+        if not os.path.lexists(output_root / seed_name) and seed_name not in reserved:
+            return seed_name
         return _fresh_seed_name(seed_name, output_root=output_root, taken=taken | reserved)
 
     def plan_jobs(self, keys: list[object]) -> list[Job]:

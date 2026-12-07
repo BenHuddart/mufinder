@@ -37,7 +37,7 @@ from mufinder.domain.charge_states import (
     muon_relaxation_charge_state,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.workflows import ROW_JOB_MAPPING_KEYS
+from mufinder.domain.workflows import ROW_JOB_MAPPING_KEYS, stage_spec
 from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
@@ -82,7 +82,7 @@ from mufinder.workflow.energy_barriers import (
     merge_serialized_sources,
 )
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
-from mufinder.workflow.naming import job_name
+from mufinder.workflow.naming import compact_job_name, job_name
 from mufinder.workflow.quantum import quantum_source_eligibility
 
 #: ``ui_state`` key of the Energy Barriers form, which holds the generated paths.
@@ -617,6 +617,25 @@ def quantum_source_label(
     return labels.get(candidate.key, "site")
 
 
+_QUANTUM_JOB_MAPPINGS = stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).all_job_mapping_keys
+
+
+def _definition_binds_quantum_job_for_key(
+    definition: CalculationDefinition | None,
+    key: str,
+) -> bool:
+    if definition is None:
+        return False
+    for mapping_name in _QUANTUM_JOB_MAPPINGS:
+        mapping = definition.parameters.get(mapping_name)
+        if not isinstance(mapping, Mapping):
+            continue
+        raw = mapping.get(key)
+        if raw is not None and str(raw).strip():
+            return True
+    return False
+
+
 def quantum_seed_name_for_key(
     document: ProjectDocument | None,
     definition: CalculationDefinition | None,
@@ -624,9 +643,14 @@ def quantum_seed_name_for_key(
 ) -> str:
     """Return the seed name a quantum-corrections row's phonon job runs under.
 
-    The name recorded in the definition's ``job_seed_names_by_label`` wins;
-    otherwise it is derived from the source's display label, or ``"quantum"``
-    when the source is no longer eligible.
+    The name recorded in the definition's ``job_seed_names_by_label`` wins.
+    Otherwise, when ``definition`` already binds a quantum job to ``key`` with
+    no saved seed entry (such as a legacy singlepoint or pre-seed-map phonon
+    job), the uncompacted ``job_name("quantum", <label>)`` is returned so its
+    existing directory keeps resolving. For new rows with no bound job yet, the
+    seed is compacted deterministically via :func:`compact_job_name` to stay
+    within the 128-character CASTEP seed limit. Returns ``"quantum"`` when the
+    source is no longer eligible.
     """
 
     mapping = (
@@ -638,7 +662,10 @@ def quantum_seed_name_for_key(
     candidate = quantum_source_candidate_by_key(document, key)
     if candidate is None:
         return "quantum"
-    return job_name("quantum", quantum_source_label(document, candidate))
+    label = quantum_source_label(document, candidate)
+    if _definition_binds_quantum_job_for_key(definition, key):
+        return job_name("quantum", label)
+    return compact_job_name("quantum", label)
 
 
 def serialize_quantum_sources(

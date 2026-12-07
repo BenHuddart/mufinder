@@ -3154,8 +3154,10 @@ def test_quantum_controller_submits_max_length_120_char_site_label_and_fresh_see
     expected_seed = f"quantum_{label_120}"
     assert (output_root / expected_seed / f"{expected_seed}.cell").is_file()
 
-    # When that folder already exists on disk for a fresh submission, suffix headroom allows
-    # the "_phonon" seed (135 chars <= 200) cleanly too.
+    # When that folder already exists on disk for a fresh submission, the "_phonon" seed is
+    # compacted deterministically so it still stays within the 128-character CASTEP seed limit.
+    from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, compact_suffixed_job_name
+
     second_service = ProjectService()
     second_doc, _second_def, second_candidates, second_root = _seed_quantum_document(
         second_service, tmp_path / "fresh_seed"
@@ -3178,7 +3180,9 @@ def test_quantum_controller_submits_max_length_120_char_site_label_and_fresh_see
     second_controller.submit([second_key], target="local")
     assert second_warnings == []
     assert len(second_local.calls) == 1
-    fresh_seed = f"{expected_seed}_phonon"
+    fresh_seed = compact_suffixed_job_name(expected_seed, "phonon")
+    assert len(fresh_seed) <= MAX_JOB_NAME_LENGTH
+    assert fresh_seed.endswith("_phonon")
     assert (second_root / fresh_seed / f"{fresh_seed}.cell").is_file()
 
 
@@ -3186,9 +3190,9 @@ def test_quantum_controller_planned_seed_handles_overlong_legacy_seed_without_en
     tmp_path: Path,
 ) -> None:
     service = ProjectService()
-    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
-    key, candidate = next(iter(candidates.items()))
-    document.sites[candidate.site.id].label = "s" * 300
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key = next(iter(candidates))
+    definition.parameters["job_seed_names_by_label"] = {key: "quantum_" + "s" * 300}
     warnings: list[tuple[str, str]] = []
     errors: list[tuple[str, BaseException]] = []
     local = RecordingBackend()
@@ -3209,7 +3213,7 @@ def test_quantum_controller_planned_seed_handles_overlong_legacy_seed_without_en
     assert errors == []
     assert len(warnings) == 1
     assert warnings[0][0] == "Job name too long"
-    assert "128-character limit" in warnings[0][1]
+    assert "200-character limit" in warnings[0][1]
 
 
 def test_quantum_controller_allows_suffix_headroom_for_saved_legacy_seed(tmp_path: Path) -> None:
@@ -3259,3 +3263,136 @@ def test_a_chosen_site_that_goes_stale_before_it_runs_stays_greyed_with_why(
     assert (stale.relative_energy, stale.source_job) == ("–", "")
     assert (rows[other].stale, rows[other].removable) == (False, True)
     assert controller.describe_rows([key]) is None
+
+
+def test_quantum_controller_bounds_overlong_imported_labels_muonium_and_fresh_phonon_seeds(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
+    from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
+    from tests.support.muon_sites import add_second_charge_state_relaxation
+
+    service = ProjectService()
+    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    first_key, second_key = list(candidates)[:2]
+    first_site = document.sites[candidates[first_key].site.id]
+    second_site = document.sites[candidates[second_key].site.id]
+    shared_prefix = "imported_" + "q" * 111  # 120 characters
+    first_site.label = f"{shared_prefix}_alpha"
+    second_site.label = f"{shared_prefix}_beta"
+
+    # Also relax the first site in muonium to cover the charge-qualified key.
+    _muonium_job, muonium_key = add_second_charge_state_relaxation(
+        document, first_site, charge_state=MUONIUM_CHARGE_STATE
+    )
+
+    # Pre-create the first site's primary seed folder so it must take a fresh _phonon seed.
+    primary_seed = quantum_seed_name_for_key(document, None, first_key)
+    (output_root / primary_seed).mkdir(parents=True, exist_ok=True)
+
+    warnings: list[tuple[str, str]] = []
+    local = RecordingBackend()
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        local_backend=local,
+    )
+    controller._context = replace(
+        controller._context,
+        show_warning=lambda title, text: warnings.append((title, text)),
+    )
+
+    controller.submit([first_key, second_key, muonium_key], target="local")
+
+    assert warnings == []
+    assert len(local.calls) == 1
+    submitted_jobs, _kwargs = local.calls[0]
+    assert len(submitted_jobs) == 3
+    definition = controller.active_definition()
+    assert definition is not None
+    seed_map = definition.parameters["job_seed_names_by_label"]
+    seeds = [seed_map[key] for key in (first_key, second_key, muonium_key)]
+    assert len(set(seeds)) == 3
+    assert seeds[0] != primary_seed
+    assert seeds[0].endswith("_phonon")
+    for seed in seeds:
+        assert len(seed) <= MAX_JOB_NAME_LENGTH
+        assert seed.startswith("quantum_")
+        validate_job_folder_name(seed)
+        assert (output_root / seed / f"{seed}.cell").is_file()
+        assert (output_root / seed / f"{seed}.param").is_file()
+
+
+def test_quantum_controller_preserves_overlong_legacy_singlepoint_dir_and_bounds_new_phonon_seed(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.job_paths import (
+        QUANTUM_SINGLEPOINT_JOB_MAPPING,
+        QUANTUM_SINGLEPOINT_SEED_MAPPING,
+        job_output_directory,
+    )
+    from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
+
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key = next(iter(candidates))
+    label = "s" * 121
+    document.sites[candidates[key].site.id].label = label
+    legacy_seed = f"quantum_{label}"
+    legacy_dir = output_root / legacy_seed
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / f"{legacy_seed}.castep").write_text("legacy output\n", encoding="utf-8")
+
+    # Legacy singlepoint bound with no saved job_seed_names_by_label / singlepoint_seed_names_by_label.
+    singlepoint = _quantum_job(service, document, legacy_seed, QUANTUM_SINGLEPOINT_CALC_TYPE)
+    set_job_state(singlepoint, JobStatus.COMPLETED)
+    definition.parameters.pop("job_seed_names_by_label", None)
+    definition.parameters[QUANTUM_SINGLEPOINT_JOB_MAPPING] = {key: str(singlepoint.id)}
+
+    def resolve_dir(doc, job):
+        return job_output_directory(
+            doc,
+            job,
+            quantum_seed_name=lambda owner, row: quantum_seed_name_for_key(doc, owner, row),
+        )
+
+    assert resolve_dir(document, singlepoint) == legacy_dir
+    assert (resolve_dir(document, singlepoint) / f"{legacy_seed}.castep").is_file()
+
+    # Submitting a new phonon job allocates a bounded <= 128-char fresh _phonon seed and
+    # records singlepoint_seed_names_by_label so the legacy singlepoint keeps its folder.
+    warnings: list[tuple[str, str]] = []
+    local = RecordingBackend()
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        local_backend=local,
+    )
+    controller._context = replace(
+        controller._context,
+        show_warning=lambda title, text: warnings.append((title, text)),
+    )
+
+    controller.submit([key], target="local")
+
+    assert warnings == []
+    assert len(local.calls) == 1
+    (submitted_jobs, _kwargs) = local.calls[0]
+    (phonon_job,) = submitted_jobs
+    phonon_seed = definition.parameters["job_seed_names_by_label"][key]
+    assert len(phonon_seed) <= MAX_JOB_NAME_LENGTH
+    assert phonon_seed.endswith("_phonon")
+    validate_job_folder_name(phonon_seed)
+    assert (output_root / phonon_seed / f"{phonon_seed}.cell").is_file()
+    assert (output_root / phonon_seed / f"{phonon_seed}.param").is_file()
+    assert definition.parameters[QUANTUM_SINGLEPOINT_SEED_MAPPING][key] == legacy_seed
+    assert resolve_dir(document, singlepoint) == legacy_dir
+    assert resolve_dir(document, phonon_job) == output_root / phonon_seed
+
+    # Both directory resolutions survive save and reload.
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+    assert resolve_dir(reloaded, reloaded.jobs[singlepoint.id]) == legacy_dir
+    assert resolve_dir(reloaded, reloaded.jobs[phonon_job.id]) == output_root / phonon_seed

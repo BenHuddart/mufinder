@@ -363,7 +363,10 @@ Each row's phonon job is written to its own seed directory under
 ``files/quantum_corrections/<seed>/`` in the project. The seed is
 ``quantum_<site label>``; for a site relaxed in both charge states, the charge
 state the site was not first relaxed in adds its prefix, as in
-``quantum_O1_muonium``:
+``quantum_O1_muonium``. If a generated seed (or a fresh ``_phonon`` seed when a
+directory already exists) would exceed 128 characters, MuFinder deterministically
+compacts it with a short hash of the full name so distinct sites stay unique and
+within the CASTEP seed limit:
 
 - ``TASK : PHONON``, ``PHONON_METHOD : FINITEDISPLACEMENT`` and
   ``CONTINUATION : DEFAULT`` (a new run when the directory holds no ``.check``

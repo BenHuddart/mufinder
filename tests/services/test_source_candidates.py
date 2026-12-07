@@ -1419,3 +1419,65 @@ def test_removing_a_source_keeps_a_structure_a_row_without_an_entry_may_need() -
 
     assert definition.input_site_ids == [kept_site]
     assert definition.input_structure_ids == [structure]
+
+
+def test_quantum_seed_name_for_key_bounds_overlong_and_muonium_labels_without_collisions(
+    document: ProjectDocument,
+) -> None:
+    from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
+
+    shared_prefix = "imported_" + "a" * 111  # 120 characters
+    first = _add_relaxed_source(document, f"{shared_prefix}_alpha", energy=-10.0)
+    second = _add_relaxed_source(document, f"{shared_prefix}_beta", energy=-9.0)
+    duplicate = _add_relaxed_source(document, f"{shared_prefix}_alpha", energy=-8.0)
+    _relax_in_other_charge_state(document, first, MUONIUM_CHARGE_STATE, energy=-12.0)
+    muonium_key = f"{first.id}:muonium"
+
+    seeds = {
+        "first": quantum_seed_name_for_key(document, None, str(first.id)),
+        "second": quantum_seed_name_for_key(document, None, str(second.id)),
+        "duplicate": quantum_seed_name_for_key(document, None, str(duplicate.id)),
+        "muonium": quantum_seed_name_for_key(document, None, muonium_key),
+    }
+
+    for seed in seeds.values():
+        assert len(seed) <= MAX_JOB_NAME_LENGTH
+        assert seed.startswith("quantum_")
+        validate_job_folder_name(seed)
+    assert len(set(seeds.values())) == len(seeds)
+    # Deterministic on repeated reads.
+    assert quantum_seed_name_for_key(document, None, str(first.id)) == seeds["first"]
+    assert quantum_seed_name_for_key(document, None, muonium_key) == seeds["muonium"]
+
+    # Ordinary labels whose quantum_<label> fits within 128 chars remain unchanged.
+    short = _add_relaxed_source(document, "O1", energy=-7.0)
+    assert quantum_seed_name_for_key(document, None, str(short.id)) == "quantum_O1"
+
+
+def test_quantum_seed_name_for_key_preserves_unrecorded_legacy_bound_jobs(
+    document: ProjectDocument,
+) -> None:
+    label = "s" * 121
+    site = _add_relaxed_source(document, label, energy=-10.0)
+    key = str(site.id)
+    legacy_seed = f"quantum_{label}"
+
+    # An existing legacy singlepoint or pre-seed-map phonon job with no saved seed
+    # keeps its inferred uncompacted directory name so existing files stay reachable.
+    for mapping_name in ("singlepoint_job_ids_by_label", "phonon_job_ids_by_label"):
+        definition = CalculationDefinition(
+            workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+            calc_type="castep_quantum_phonon_set",
+            parameters={mapping_name: {key: str(uuid4())}},
+        )
+        assert quantum_seed_name_for_key(document, definition, key) == legacy_seed
+
+    # A new unbound row compacts to <= 128 characters.
+    empty_definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type="castep_quantum_phonon_set",
+        parameters={},
+    )
+    compacted = quantum_seed_name_for_key(document, empty_definition, key)
+    assert compacted != legacy_seed
+    assert len(compacted) == 128

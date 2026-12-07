@@ -37,7 +37,7 @@ from mufinder.domain.workflows import (
     SWEEP_JOB_MAPPING_KEYS,
     stage_spec,
 )
-from mufinder.workflow.naming import job_name
+from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, compact_suffixed_job_name, job_name
 
 if TYPE_CHECKING:
     from mufinder.services.project_service import ProjectDocument
@@ -388,7 +388,9 @@ def free_job_seed(seed: str, parent: Path, reserved: Collection[str] = ()) -> st
 
     A job's folder is named for its seed, so this is the name a job takes when the one it
     would have had is in use. ``reserved`` names count as in use too: the folders of
-    planned jobs, which are not on disk yet.
+    planned jobs, which are not on disk yet. Suffixed names that would exceed
+    :data:`~mufinder.workflow.naming.MAX_JOB_NAME_LENGTH` are deterministically compacted
+    so collision suffixes stay within the CASTEP seed limit.
     """
 
     def in_use(name: str) -> bool:
@@ -397,9 +399,13 @@ def free_job_seed(seed: str, parent: Path, reserved: Collection[str] = ()) -> st
     if not in_use(seed):
         return seed
     index = 2
-    while in_use(f"{seed}_{index}"):
+    while True:
+        candidate = f"{seed}_{index}"
+        if len(candidate.encode("utf-8")) > MAX_JOB_NAME_LENGTH:
+            candidate = compact_suffixed_job_name(seed, str(index))
+        if not in_use(candidate):
+            return candidate
         index += 1
-    return f"{seed}_{index}"
 
 
 def job_seed_name(job: Job, output_directory: Callable[[Job], Path | None]) -> str:

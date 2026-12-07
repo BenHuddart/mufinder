@@ -20,7 +20,7 @@ from mufinder.domain.workflows import (
 
 from ._common import require_jobs
 from .merge import compose_patch, resolve_job
-from .naming import job_name
+from .naming import compact_job_name
 from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate, StructureSpec
 
 QUANTUM_DEFAULT_NONSCF_EIGENVALUE_TOL = ValueWithUnit(1e-9, "eV")
@@ -231,7 +231,7 @@ def expand_quantum_phonon_jobs(
 
         resolved.append(
             resolve_job(
-                name=job_name(name_prefix, label),
+                name=compact_job_name(name_prefix, label),
                 base_structure=structure,
                 workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
                 global_defaults=clean_global_defaults,

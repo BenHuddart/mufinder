@@ -541,3 +541,27 @@ def test_quantum_source_eligibility_off_the_site_link_checks_the_run_belongs_to_
         **_eligibility_inputs(site=site, run=None, job=job), site_link=False
     )
     assert verdict.eligible is False
+
+
+def test_expand_quantum_phonon_jobs_bounds_overlong_labels_without_collisions() -> None:
+    from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
+
+    shared_prefix = "imported_" + "q" * 111  # 120 characters
+    first_label = f"{shared_prefix}_alpha"
+    second_label = f"{shared_prefix}_beta"
+
+    first, second = expand_quantum_phonon_jobs(
+        jobs=(
+            QuantumPhononJobConfig(source=_source(label=first_label)),
+            QuantumPhononJobConfig(source=_source(label=second_label)),
+        ),
+        name_prefix="quantum_phonon",
+    )
+
+    assert len(first.name) <= MAX_JOB_NAME_LENGTH
+    assert len(second.name) <= MAX_JOB_NAME_LENGTH
+    assert first.name != second.name
+    validate_job_folder_name(first.name)
+    validate_job_folder_name(second.name)
+    assert first.provenance["label"] == first_label
+    assert second.provenance["label"] == second_label

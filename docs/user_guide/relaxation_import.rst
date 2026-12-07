@@ -180,7 +180,9 @@ Each imported run gets its own folder in the project:
 The seed name is kept. When a folder of that name already exists, because runs in
 different folders share a seed or a folder is imported twice, the new job's seed
 gets a numeric suffix (``<seed>_2``) and its files are named to match, so no run
-overwrites another. ``original_inputs/`` keeps the input files' own names.
+overwrites another (if appending ``_2``, ``_3``, … would exceed the 128-character
+CASTEP seed limit, MuFinder deterministically compacts the stem with a short hash
+while keeping the numeric suffix). ``original_inputs/`` keeps the input files' own names.
 
 The same holds the other way round. A native row whose folder name matches an
 imported run's, such as ``Site 1`` beside an imported ``positivemuon_Site_1``, gets

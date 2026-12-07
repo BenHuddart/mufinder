@@ -1576,3 +1576,91 @@ def test_use_in_magnetic_fields_ignores_missing_result_and_guards_unexpected_err
     assert reported[0][0] == "using hyperfine coupling in Magnetic Fields"
     assert isinstance(reported[0][1], RuntimeError)
     assert str(reported[0][1]) == "boom"
+
+
+def test_submit_bounds_overlong_imported_labels_including_muonium_and_collisions(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
+    from mufinder.workflow.naming import (
+        MAX_JOB_NAME_LENGTH,
+        compact_job_name,
+        validate_job_folder_name,
+    )
+    from tests.support.muon_sites import add_second_charge_state_relaxation
+
+    warnings: list[tuple[str, str]] = []
+    local = RecordingBackend()
+    document, controller, _view, first_key, output_root = _setup(
+        tmp_path,
+        local_backend=local,
+    )
+    controller._context = replace(
+        controller._context,
+        show_warning=lambda title, text: warnings.append((title, text)),
+    )
+    shared_prefix = "imported_" + "h" * 111  # 120 characters
+    host = host_structure()
+    document.structures[host.id] = host
+    document.project.host_structure_id = host.id
+    first_site = document.sites[UUID(first_key)]
+    first_site.label = f"{shared_prefix}_alpha"
+
+    second_site = add_relaxed_muon_site(
+        document, label=f"{shared_prefix}_beta", species=("Fe", "Fe", "H:mu")
+    )
+    # Also relax the first site in muonium to exercise the charge-qualified key.
+    _muonium_job, muonium_key = add_second_charge_state_relaxation(
+        document,
+        first_site,
+        charge_state=MUONIUM_CHARGE_STATE,
+        species=("Fe", "Fe", "H:mu"),
+    )
+    for structure in document.structures.values():
+        if structure.id != host.id:
+            structure.parent_structure_id = host.id
+    for site in document.sites.values():
+        site.source_structure_id = host.id
+
+    controller.submit([first_key, str(second_site.id), muonium_key], target="local")
+
+    assert warnings == []
+    assert len(local.calls) == 1
+    submitted_jobs, _kwargs = local.calls[0]
+    assert len(submitted_jobs) == 3
+    labels = [job.label for job in submitted_jobs]
+    assert len(set(labels)) == 3
+    for label in labels:
+        assert len(label) <= MAX_JOB_NAME_LENGTH
+        assert label.startswith("hyperfine_")
+        validate_job_folder_name(label)
+        assert (output_root / label / f"{label}.cell").is_file()
+        assert (output_root / label / f"{label}.param").is_file()
+
+    # A colliding folder/job on disk for an overlong seed also stays within 128 chars.
+    third_site = add_relaxed_muon_site(
+        document, label=f"{shared_prefix}_gamma", species=("Fe", "Fe", "H:mu")
+    )
+    for structure in document.structures.values():
+        if structure.id != host.id:
+            structure.parent_structure_id = host.id
+    third_site.source_structure_id = host.id
+    colliding_name = compact_job_name("hyperfine", third_site.label)
+    (output_root / colliding_name).mkdir(parents=True, exist_ok=True)
+    ProjectService().add_job(
+        document,
+        label=colliding_name,
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_CALC_TYPE,
+    )
+    controller.submit([str(third_site.id)], target="local")
+    assert warnings == []
+    assert len(local.calls) == 2
+    suffixed = local.calls[1][0][0].label
+    assert suffixed != colliding_name
+    assert suffixed.endswith("_2")
+    assert len(suffixed) <= MAX_JOB_NAME_LENGTH
+    validate_job_folder_name(suffixed)
+    assert (output_root / suffixed / f"{suffixed}.cell").is_file()
