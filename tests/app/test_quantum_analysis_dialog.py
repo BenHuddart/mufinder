@@ -936,6 +936,183 @@ def test_phonon_mode_muon_dominant_colors_follow_theme(restore_app_theme, tmp_pa
         dialog.close()
 
 
+def test_phonon_animation_ticks_do_not_rebuild_fixed_vector_overlays(
+    restore_app_theme, tmp_path: Path, monkeypatch
+) -> None:
+    qapp = restore_app_theme
+    apply_theme(qapp, THEME_LIGHT)
+    qapp.processEvents()
+
+    overlay_calls: list[object] = []
+    build_calls: list[int] = []
+    real_set_overlays = quantum_analysis_dialog_module.AtomicStructureViewer.set_line_overlays
+    real_build_overlays = QuantumPhononAnalysisDialog._phonon_vector_overlays
+
+    def counting_set_overlays(viewer, overlays) -> None:
+        overlay_calls.append(overlays)
+        real_set_overlays(viewer, overlays)
+
+    def counting_build_overlays(self, displacements_ang):
+        build_calls.append(len(displacements_ang))
+        return real_build_overlays(self, displacements_ang)
+
+    monkeypatch.setattr(
+        quantum_analysis_dialog_module.AtomicStructureViewer,
+        "set_line_overlays",
+        counting_set_overlays,
+    )
+    monkeypatch.setattr(
+        QuantumPhononAnalysisDialog,
+        "_phonon_vector_overlays",
+        counting_build_overlays,
+    )
+
+    dialog = _open_dialog(tmp_path)
+    try:
+        dialog.show()
+        qapp.processEvents()
+        # Prevent real wall-clock timer ticks from racing during processEvents(); ticks
+        # below are delivered deterministically via the timer's timeout signal.
+        dialog._phonon_animation_timer.setInterval(60_000)
+
+        assert overlay_calls == []
+        assert build_calls == []
+        assert dialog._phonon_viewer._pyvista_line_overlay_actors == []
+
+        # Ticking Show vectors computes and applies overlays once, creating batched actors.
+        dialog._phonon_show_vectors_checkbox.setChecked(True)
+        qapp.processEvents()
+        assert len(overlay_calls) == 1
+        assert len(build_calls) == 1
+        initial_actors = list(dialog._phonon_viewer._pyvista_line_overlay_actors)
+        assert len(initial_actors) == 4
+        initial_actor_ids = [id(actor) for actor in initial_actors]
+
+        # Playing and advancing multiple animation ticks moves the atoms while reusing
+        # the exact same overlay actors without recomputing or re-setting overlays.
+        now = {"t": 10.0}
+        monkeypatch.setattr(quantum_analysis_dialog_module, "perf_counter", lambda: now["t"])
+        dialog._phonon_play_button.click()
+        assert dialog._phonon_animation_timer.isActive()
+        assert len(overlay_calls) == 1
+        assert len(build_calls) == 1
+
+        positions_seen: list[np.ndarray] = []
+        for step in range(1, 5):
+            now["t"] = 10.0 + 0.1 * step
+            dialog._phonon_animation_timer.timeout.emit()
+            positions_seen.append(
+                np.asarray(dialog._phonon_viewer._structure.fractional_positions, dtype=float)
+            )
+            assert [
+                id(actor) for actor in dialog._phonon_viewer._pyvista_line_overlay_actors
+            ] == initial_actor_ids
+        assert not np.allclose(positions_seen[0], positions_seen[-1])
+        assert len(overlay_calls) == 1
+        assert len(build_calls) == 1
+
+        # Changing amplitude updates overlays immediately with new actors.
+        dialog._phonon_amplitude_spin.setValue(0.50)
+        assert len(overlay_calls) == 2
+        assert len(build_calls) == 2
+        assert [
+            id(actor) for actor in dialog._phonon_viewer._pyvista_line_overlay_actors
+        ] != initial_actor_ids
+
+        # Switching phonon mode updates overlays immediately.
+        dialog._phonon_mode_table.selectRow(0)
+        qapp.processEvents()
+        assert len(overlay_calls) == 3
+        assert len(build_calls) == 3
+
+        # Switching theme invalidates the cached palette accent and refreshes overlays.
+        apply_theme(qapp, THEME_DARK)
+        qapp.processEvents()
+        assert len(overlay_calls) == 4
+        assert len(build_calls) == 4
+
+        # Unticking Show vectors clears overlays once; further ticks do not touch overlays.
+        dialog._phonon_show_vectors_checkbox.setChecked(False)
+        assert len(overlay_calls) == 5
+        assert overlay_calls[-1] is None
+        assert dialog._phonon_viewer._line_overlay_specs == []
+        assert dialog._phonon_viewer._pyvista_line_overlay_actors == []
+
+        now["t"] = 10.6
+        dialog._phonon_animation_timer.timeout.emit()
+        assert len(overlay_calls) == 5
+
+        # Re-ticking Show vectors restores overlays immediately.
+        dialog._phonon_show_vectors_checkbox.setChecked(True)
+        assert len(overlay_calls) == 6
+        assert len(build_calls) == 5
+        assert len(dialog._phonon_viewer._pyvista_line_overlay_actors) == 4
+    finally:
+        dialog.close()
+
+
+def test_theme_change_after_closing_phonon_dialog_does_not_refresh_shutdown_viewer(
+    restore_app_theme, tmp_path: Path, monkeypatch
+) -> None:
+    qapp = restore_app_theme
+    apply_theme(qapp, THEME_LIGHT)
+    qapp.processEvents()
+
+    dialog = _open_dialog(tmp_path)
+    dialog.show()
+    qapp.processEvents()
+    dialog._phonon_show_vectors_checkbox.setChecked(True)
+    qapp.processEvents()
+    assert dialog._phonon_viewer._pyvista_line_overlay_actors
+
+    dialog.close()
+    qapp.processEvents()
+    assert dialog.viewers_shut_down()
+
+    refreshes: list[object] = []
+    overlay_calls: list[object] = []
+    monkeypatch.setattr(
+        dialog,
+        "_refresh_phonon_mode_view",
+        lambda: refreshes.append("refresh"),
+    )
+    monkeypatch.setattr(
+        dialog._phonon_viewer,
+        "set_line_overlays",
+        lambda overlays: overlay_calls.append(overlays),
+    )
+
+    apply_theme(qapp, THEME_DARK)
+    qapp.processEvents()
+
+    assert refreshes == []
+    assert overlay_calls == []
+
+
+def test_phonon_viewer_batches_multi_atom_vectors_and_formats_muon_selection(qapp) -> None:
+    dialog = QuantumPhononAnalysisDialog(
+        phonon_path=str(GDRU2SI2_SITE2_PHONON),
+        site_label="GdRu2Si2 site 2",
+    )
+    try:
+        dialog.show()
+        qapp.processEvents()
+
+        selection_text = dialog._phonon_viewer._selection_label.text()
+        assert selection_text.startswith("Selected atom: #41 H:mu | ")
+        assert "#41 X" not in selection_text
+        assert selection_text.endswith(") Å")
+
+        dialog._phonon_show_vectors_checkbox.setChecked(True)
+        qapp.processEvents()
+
+        # 41 atoms (1 muon + 40 host atoms) collapse to 2 style groups = 4 actors, not 82.
+        assert len(dialog._phonon_viewer._line_overlay_specs) == 41
+        assert len(dialog._phonon_viewer._pyvista_line_overlay_actors) == 4
+    finally:
+        dialog.close()
+
+
 def _incomplete_toy():
     from dataclasses import replace
 

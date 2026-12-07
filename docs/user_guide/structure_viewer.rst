@@ -55,8 +55,9 @@ The selection
 ~~~~~~~~~~~~~
 
 The line under the view describes the selection. One selected atom shows its
-number and element, its fractional position ``f`` and its Cartesian position
-``r`` in Å (``Selected atom: #2 Co | f=(…) | r=(…) A``). Several selected atoms
+number and species label (including any suffix, such as ``H:mu``), its
+fractional position ``f`` and its Cartesian position ``r`` in Å
+(``Selected atom: #2 Co | f=(…) | r=(…) Å``). Several selected atoms
 show their count and the first four (``Selected atoms: 6 | #1 Co, #2 Co, …``),
 with ``+N more`` for the rest. A line too long for the viewer's width ends in
 an ellipsis, with the full text in its tooltip. Selected atoms are highlighted
