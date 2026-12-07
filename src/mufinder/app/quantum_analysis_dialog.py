@@ -9,7 +9,7 @@ from time import perf_counter
 
 import numpy as np
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractScrollArea,
@@ -42,17 +42,22 @@ from mufinder.app.theme import (
     STRUCTURE_OVERLAY_COLOURS,
     card_margins,
     current_palette,
+    form_spacing,
     is_theme_change_event,
     page_margins,
     reading_scroll_area,
+    set_phonon_animation_running,
     style_hint_text,
+    style_phonon_animation_controls,
     style_section_title,
     style_warning_text,
 )
 from mufinder.app.viewer_dialog import StructureViewerDialog
+from mufinder.app.workflow_row_widget import _PaddedCellDelegate
 from mufinder.app.workflow_table_utils import (
     NO_VALUE_TEXT,
     create_workflow_table,
+    distribute_spare_column_width,
     format_energy_mev,
     fill_workflow_table,
     format_three_figures,
@@ -177,6 +182,7 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         self._zpe_mark = zpe_mark
         self._zpe_note = zpe_note
         self._current_phonon_mode_row: int | None = None
+        self._initial_phonon_scroll_done = False
         self._phonon_view_initialized = False
         self._drawn_phonon_vector_state: tuple[int, float, str, str] | None = None
         self._phonon_vectors_have_overlays = False
@@ -187,8 +193,8 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         self._phonon_animation_timer.timeout.connect(self._advance_phonon_animation)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
 
         title = QLabel(site_label)
         style_section_title(title)
@@ -221,6 +227,17 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
 
         self._populate_phonon_mode_table()
         self._select_default_phonon_mode_row()
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt API naming.
+        """Scroll all muon-dominant modes into view once the table has its shown geometry."""
+
+        super().showEvent(event)
+        if not self._initial_phonon_scroll_done:
+            self._initial_phonon_scroll_done = True
+            if self._selected_phonon_mode_row() == self._default_phonon_mode_row():
+                if layout := self.layout():
+                    layout.activate()
+                self._scroll_muon_modes_into_view()
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
         """Re-apply palette-derived mode-table foregrounds on a theme change."""
@@ -329,20 +346,9 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         tab = QWidget()
         tab.setObjectName("quantumAnalysisTabPage")
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(8)
+        layout.setContentsMargins(card_margins())
+        layout.setSpacing(form_spacing())
 
-        title = QLabel("Phonon mode viewer")
-        style_section_title(title)
-        layout.addWidget(title)
-        layout.addWidget(
-            _guidance_label(
-                "Inspect all Gamma-point phonon modes for the muonated structure. "
-                "Selecting a row updates the embedded viewer; animation oscillates the structure while keeping "
-                "the full-amplitude mode vectors as a fixed reference.",
-                tab,
-            )
-        )
         self._principal_zpe_label = QLabel(self.principal_zpe_text(), tab)
         self._principal_zpe_label.setObjectName("principalZpeLabel")
         self._principal_zpe_label.setWordWrap(True)
@@ -355,7 +361,7 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
 
         controls = QHBoxLayout()
         controls.setContentsMargins(0, 0, 0, 0)
-        controls.setSpacing(8)
+        controls.setSpacing(form_spacing())
         amplitude_label = QLabel("Amplitude (Å)")
         controls.addWidget(amplitude_label)
         self._phonon_amplitude_spin = QDoubleSpinBox(tab)
@@ -409,7 +415,9 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         self._phonon_play_button.setFixedHeight(play_button_fixed_height)
         controls.addWidget(self._phonon_reset_button)
         self._phonon_animation_status_label = QLabel(tab)
-        self._phonon_animation_status_label.setObjectName("phononAnimationStatusLabel")
+        style_phonon_animation_controls(
+            self._phonon_play_button, self._phonon_animation_status_label
+        )
         controls.addWidget(self._phonon_animation_status_label)
         self._update_phonon_animation_controls(False)
         controls.addStretch(1)
@@ -420,6 +428,7 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
             ("Mode", "Frequency (cm⁻¹)", "Muon participation", "Muon direction"),
             accessible_name="Phonon modes",
         )
+        _apply_padded_rows(self._phonon_mode_table)
         self._phonon_mode_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._phonon_mode_table.setMinimumWidth(320)
         phonon_header = self._phonon_mode_table.horizontalHeader()
@@ -439,8 +448,8 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
 
     def _build_correlation_tab(self, tab: QWidget) -> None:
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(8)
+        layout.setContentsMargins(card_margins())
+        layout.setSpacing(form_spacing())
 
         layout.addLayout(
             _section_header(
@@ -478,13 +487,8 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         self._neighbour_table = _quantum_analysis_table(
             ("Atom", "Species", "Distance (Å)", "|c|"), accessible_name="Muon's nearest atoms"
         )
+        _apply_padded_rows(self._neighbour_table)
         self._neighbour_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        # Each column keeps its header's size hint, which leaves room for the sort
-        # arrow, and the last takes the spare width; stretching every column split
-        # the width evenly and let the arrow cover a long label.
-        self._neighbour_table.horizontalHeader().setSectionResizeMode(
-            _NEIGHBOUR_CORRELATION_COLUMN, QHeaderView.ResizeMode.Stretch
-        )
         set_header_tooltips(
             self._neighbour_table,
             {
@@ -504,6 +508,10 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         self._neighbour_table.horizontalHeaderItem(_NEIGHBOUR_CORRELATION_COLUMN).setData(
             Qt.ItemDataRole.InitialSortOrderRole, Qt.SortOrder.DescendingOrder.value
         )
+        # Keep every column at least as wide as its padded content and header
+        # (including the sort arrow), and divide spare width evenly across the
+        # four columns rather than stretching |c| into blank space.
+        distribute_spare_column_width(self._neighbour_table, (0, 1, 2, 3))
         content.addWidget(self._neighbour_table, 1)
 
         tensor_column = QVBoxLayout()
@@ -643,7 +651,23 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         # Select without the table's signal, then refresh the viewer once.
         with QSignalBlocker(self._phonon_mode_table):
             self._phonon_mode_table.selectRow(row)
+        self._scroll_muon_modes_into_view()
         self._sync_selected_phonon_mode()
+
+    def _scroll_muon_modes_into_view(self) -> None:
+        """Scroll every selected muon-dominant mode into view, then keep the default row visible."""
+
+        for row_index, mode_row in enumerate(self._phonon_mode_rows):
+            if not mode_row.muon_dominant:
+                continue
+            item = self._phonon_mode_table.item(row_index, 0)
+            if item is not None:
+                self._phonon_mode_table.scrollToItem(item)
+        default_row = self._default_phonon_mode_row()
+        if default_row >= 0:
+            item = self._phonon_mode_table.item(default_row, 0)
+            if item is not None:
+                self._phonon_mode_table.scrollToItem(item)
 
     def _selected_phonon_mode_row(self) -> int | None:
         selected = sorted({index.row() for index in self._phonon_mode_table.selectedIndexes()})
@@ -665,28 +689,19 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         self._refresh_phonon_mode_view()
 
     def _update_phonon_animation_controls(self, playing: bool) -> None:
-        palette = current_palette()
         if playing:
             self._phonon_play_button.setText("Pause animation")
             self._phonon_play_button.setToolTip(
                 "Animation is running. Click to pause the phonon mode."
             )
-            self._phonon_play_button.setStyleSheet(
-                f"QPushButton {{ background-color: {palette.success}; color: white; border: 2px solid {palette.success}; font-weight: 700; }}"
-                f"QPushButton:hover {{ background-color: {palette.success}; }}"
-            )
             self._phonon_animation_status_label.setText("Animation running")
-            self._phonon_animation_status_label.setStyleSheet(
-                f"color: {palette.success}; font-weight: 700; padding: 0 6px;"
-            )
         else:
             self._phonon_play_button.setText("Play animation")
             self._phonon_play_button.setToolTip("Start the phonon mode animation.")
-            self._phonon_play_button.setStyleSheet("")
             self._phonon_animation_status_label.setText("Animation paused")
-            self._phonon_animation_status_label.setStyleSheet(
-                f"color: {palette.text_muted}; font-weight: 600; padding: 0 6px;"
-            )
+        set_phonon_animation_running(
+            self._phonon_play_button, self._phonon_animation_status_label, playing
+        )
 
     def _toggle_phonon_animation(self, playing: bool) -> None:
         self._update_phonon_animation_controls(playing)
@@ -847,7 +862,9 @@ class _CouplingTensors(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(SPACING.sm)
         self.covariance_table = _matrix_table("Covariance tensor")
-        layout.addWidget(_tensor_box("Covariance", r"C_{ab}\;(\AA^2)", self.covariance_table))
+        layout.addWidget(
+            _tensor_box("Covariance", r"C_{ab}\;(\mathrm{\AA}^2)", self.covariance_table)
+        )
         self.correlation_table = _matrix_table("Correlation tensor")
         layout.addWidget(_tensor_box("Correlation", r"\rho_{ab}", self.correlation_table))
 
@@ -937,8 +954,8 @@ class QuantumAnalysisHelpDialog(QDialog):
         self.resize(660, 560)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
 
         title_label = QLabel(title)
         style_section_title(title_label)
@@ -950,7 +967,7 @@ class QuantumAnalysisHelpDialog(QDialog):
         content.setObjectName("quantumAnalysisHelpContent")
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
-        content_layout.setSpacing(12)
+        content_layout.setSpacing(SPACING.md)
 
         for paragraph in definition.get("paragraphs", ()):
             content_layout.addWidget(_guidance_label(str(paragraph), content))
@@ -998,6 +1015,14 @@ def _quantum_analysis_table(headers: tuple[str, ...], *, accessible_name: str = 
     return table
 
 
+def _apply_padded_rows(table: QTableWidget) -> None:
+    """Install MuFinder's standard cell padding and 32 px row height on a data table."""
+
+    table.setItemDelegate(_PaddedCellDelegate(table))
+    table.verticalHeader().setDefaultSectionSize(32)
+    table.verticalHeader().setMinimumSectionSize(32)
+
+
 def _guidance_label(text: str, parent: QWidget | None = None) -> QLabel:
     label = QLabel(text, parent)
     label.setWordWrap(True)
@@ -1008,11 +1033,11 @@ def _guidance_label(text: str, parent: QWidget | None = None) -> QLabel:
 def _section_header(title: str, guidance: str, callback) -> QHBoxLayout:
     row = QHBoxLayout()
     row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(8)
+    row.setSpacing(SPACING.sm)
 
     text_column = QVBoxLayout()
     text_column.setContentsMargins(0, 0, 0, 0)
-    text_column.setSpacing(2)
+    text_column.setSpacing(SPACING.xs)
     title_label = QLabel(title)
     style_section_title(title_label)
     text_column.addWidget(title_label)
@@ -1032,7 +1057,7 @@ def _section_header(title: str, guidance: str, callback) -> QHBoxLayout:
 def _symbol_row(symbol: str, meaning: str, parent: QWidget) -> QHBoxLayout:
     row = QHBoxLayout()
     row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(8)
+    row.setSpacing(SPACING.sm)
     symbol_widget = MathLabel(symbol, display_mode=False, parent=parent)
     symbol_widget.setMinimumWidth(80)
     row.addWidget(symbol_widget, 0, Qt.AlignmentFlag.AlignTop)
@@ -1107,8 +1132,8 @@ def _correlation_help_definition() -> dict[str, object]:
         "paragraphs": (
             "The covariance matrix estimates how zero-point displacements of two atoms are coupled by the parsed Gamma-point phonon modes. MuFinder reports the tensor for the muon and the selected atom, or for any two atoms through 'Other pair…'.",
             "The correlation matrix normalizes each covariance component by the corresponding auto-covariances, so values are dimensionless and easier to compare across atom pairs.",
-            "The w2 witness is minus the magnitude of the pair-covariance trace, normalized by the geometric mean of the two auto-covariance traces. It lies between -1 and 0, with values closer to -1 indicating more strongly correlated zero-point motion, and is intended as a comparative diagnostic rather than a standalone proof of many-body quantum behavior. The table lists its size, |c| = −w2, from 0 to 1.",
-            "Here w2 is the harmonic (phonon-covariance) estimate of the positional entanglement witness w2 = −|c| of Gomilšek et al., where c is the Pearson correlation of the muon and nuclear displacements. The sum runs over every stable mode; modes with imaginary frequencies are left out. On the α-N₂ phonon run of that paper this gives |c| = 0.30 and 0.31 for the two nitrogens nearest the muon, against 0.30(4) from path-integral molecular dynamics. The paper's harmonic ≈ 0.26 sums only the modes that carry some muon motion (a participation of at least 1e-4), so it leaves out the soft host modes that widen each nitrogen's motion.",
+            "The w2 witness is minus the magnitude of the pair-covariance trace, normalized by the geometric mean of the two auto-covariance traces. It lies between −1 and 0, with values closer to −1 indicating more strongly correlated zero-point motion, and is intended as a comparative diagnostic rather than a standalone proof of many-body quantum behavior. The table lists its size, |c| = −w2, from 0 to 1.",
+            "Here w2 is the harmonic (phonon-covariance) estimate of the positional entanglement witness w2 = −|c| of Gomilšek et al., where c is the Pearson correlation of the muon and nuclear displacements. The sum runs over every stable mode; modes with imaginary frequencies are left out. On the α-N₂ phonon run of that paper this gives |c| = 0.30 and 0.31 for the two nitrogens nearest the muon, against 0.30(4) from path-integral molecular dynamics. The paper's harmonic ≈ 0.26 sums only the modes that carry some muon motion (a participation of at least 10⁻⁴), so it leaves out the soft host modes that widen each nitrogen's motion.",
         ),
         "equations": (
             r"C_{ab}^{ij}=\sum_n \frac{\hbar}{2\omega_n\sqrt{m_am_b}} e_{an}^i e_{bn}^{j*}",
@@ -1116,12 +1141,12 @@ def _correlation_help_definition() -> dict[str, object]:
             r"w_2=-\frac{\left|\mathrm{Tr}\,C_{ab}\right|}{\sqrt{\mathrm{Tr}\,C_{aa}\,\mathrm{Tr}\,C_{bb}}}",
         ),
         "symbols": (
-            (r"C_{ab}", "Covariance tensor between atoms a and b, reported in Å squared."),
+            (r"C_{ab}", "Covariance tensor between atoms a and b, reported in Å²."),
             (r"\rho_{ab}", "Normalized correlation tensor between atoms a and b."),
             (r"e_{an}^i", "Cartesian phonon eigenvector component for atom a in mode n."),
             (
                 r"w_2",
-                "Pairwise witness: the normalized covariance trace, from -1 (strongly correlated) to 0.",
+                "Pairwise witness: the normalized covariance trace, from −1 (strongly correlated) to 0.",
             ),
         ),
     }

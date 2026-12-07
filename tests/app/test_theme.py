@@ -2309,3 +2309,47 @@ def test_uep_theme_helpers_follow_current_palette_and_swatch_contrast(restore_ap
     assert theme_module.contrasting_swatch_text_color(QColor("#f5e6a3")) == QColor("#1f1a17")
     assert "#12ab34" in theme_module.uep_color_swatch_stylesheet("#12ab34")
     assert "#12ab34" in theme_module.uep_color_button_stylesheet("#12ab34")
+
+
+@pytest.mark.parametrize("palette", [theme_module.light_palette(), theme_module.dark_palette()])
+def test_phonon_animation_toggle_colours_stay_readable_in_both_themes(palette) -> None:
+    colours = theme_module.active_toggle_colours(palette)
+    contrast = theme_module._contrast_ratio
+
+    assert colours.fill == palette.success
+    assert colours.hover_fill != colours.fill
+    assert contrast(colours.text, colours.fill) >= 4.5
+    assert contrast(colours.text, colours.hover_fill) >= 4.5
+    assert contrast(palette.success, palette.bg_primary) >= 4.5
+
+
+def test_phonon_animation_controls_use_theme_stylesheet_and_dynamic_property(
+    restore_app_theme,
+) -> None:
+    qapp = restore_app_theme
+    button = QPushButton("Play animation")
+    label = QLabel("Animation paused")
+
+    theme_module.style_phonon_animation_controls(button, label)
+    assert button.objectName() == "phononAnimationButton"
+    assert label.objectName() == "phononAnimationStatusLabel"
+    assert button.property("animationRunning") == "false"
+    assert label.property("animationRunning") == "false"
+    assert button.styleSheet() == ""
+    assert label.styleSheet() == ""
+
+    theme_module.set_phonon_animation_running(button, label, True)
+    assert button.property("animationRunning") == "true"
+    assert label.property("animationRunning") == "true"
+    assert button.styleSheet() == ""
+    assert label.styleSheet() == ""
+
+    for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
+        theme_module.apply_theme(qapp, mode)
+        palette = theme_module.current_palette()
+        colours = theme_module.active_toggle_colours(palette)
+        sheet = qapp.styleSheet()
+        assert 'QPushButton#phononAnimationButton[animationRunning="true"]' in sheet
+        assert 'QLabel#phononAnimationStatusLabel[animationRunning="true"]' in sheet
+        assert colours.fill in sheet
+        assert colours.text in sheet
