@@ -1268,10 +1268,11 @@ defined by two of these modules, and a pinned count may only fall.
        (``zpe_ranking``), read by the Quantum Corrections table, the Journal's ZPE
        comparison and the project survey: each site's result, the newest of its row's
        job in the current definition while that job is completed; which relaxation it
-       read (``phonon_zpe_source_state``); and ``dE + ZPE``
-       (``quantum_source_corrected_relative_energies``), which leaves out a ZPE not tied
-       to the current relaxation and keeps a non-positive muon mode from setting the
-       zero.
+       read (``phonon_zpe_source_state``); and ``Δ(E + ZPE)``
+       (``quantum_source_corrected_relative_energies``), which requires at least two
+       comparable results in a ``(charge_state, composition)`` group, leaves out a ZPE
+       not tied to the current relaxation and keeps a non-positive muon mode from
+       setting the zero.
    * - ``mufinder.services.structure_comparison``
      - Building a saved comparison table from completed pristine relaxations
        (``build_comparison_table``, ``comparison_inputs``): the values-only

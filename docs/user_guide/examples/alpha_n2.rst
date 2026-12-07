@@ -146,6 +146,8 @@ Once the phonon job completes, the site's row holds the harmonic answer.
 - ``ZPE (eV)`` is 0.576: the sum of 0.170 eV for the longitudinal mode L, along
   the complex, and 0.201 and 0.205 eV for the two transverse modes across it.
   Gomilšek *et al.* give 0.17, 0.20 and 0.20 eV, 0.58 eV in total.
+- ``Δ(E + ZPE) (eV)`` shows ``–`` because only one site is present; zero-point-corrected
+  relative energies appear once at least two comparable sites have results.
 - The row's tooltip lists L at 2749.6 cm⁻¹ and the transverse modes at
   3246.4 and 3301.1 cm⁻¹, within the ranges the paper reports (about
   2700–2950 and 3200–3400 cm⁻¹). The two transverse modes are not

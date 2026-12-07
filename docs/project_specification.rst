@@ -574,8 +574,9 @@ Quantum corrections
   submission until it finishes or is cancelled.
 - Parsed results persist the selected muon-dominated modes, per-mode and total
   zero-point energy, witness metrics, output files and source relaxation
-  provenance. The page lists each site once, with its result and its energy
-  corrected by the muon ZPE, ``dE + ZPE``. ``Open analysis`` on a selected site
+  provenance. The page lists each site once, with its result and—once at least
+  two comparable sites have results—its zero-point-corrected relative energy,
+  ``Δ(E + ZPE)``. ``Open analysis`` on a selected site
   opens an interactive window with a
   ``Phonon modes`` tab (all Gamma-point modes, the muon-dominated subset
   highlighted, one selected mode synchronized to a muonated-structure viewer

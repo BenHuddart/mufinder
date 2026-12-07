@@ -661,7 +661,7 @@ Compatibility ledger
        ``phonon_zpe_source_state`` (``mufinder.services.source_candidates``)
      - ``materialize`` records the relaxation run each phonon job's inputs were
        written from. A job with no entry is settled by its timestamps where they
-       prove the answer, and is otherwise unconfirmed and left out of ``dE + ZPE``.
+       prove the answer, and is otherwise unconfirmed and left out of ``Δ(E + ZPE)``.
      - Read-time shim for stored jobs. Keep while projects may hold such jobs; a
        job gains an entry the next time its inputs are written.
    * - ``recommended_cutoff_*`` project fields

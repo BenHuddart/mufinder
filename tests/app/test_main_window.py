@@ -4083,7 +4083,8 @@ def test_main_window_quantum_sources_show_energy_relative_to_comparable_minimum(
         [str(site.id) for site in (low, high, muonium, supercell)],
     )
     table = window._quantum_corrections_view._sources_table
-    assert table.horizontalHeaderItem(2).text() == "dE (eV)"
+    assert table.horizontalHeaderItem(2).text() == "ΔE (eV)"
+    assert table.horizontalHeaderItem(4).text() == "Δ(E + ZPE) (eV)"
     shown = {
         table.item(row, 0).text(): table.item(row, 2).text() for row in range(table.rowCount())
     }

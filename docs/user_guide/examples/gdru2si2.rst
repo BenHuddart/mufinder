@@ -189,7 +189,7 @@ both. The phonon job of each pinned site (see
 .. figure:: ../../_generated/screenshots/gdru2si2_quantum_corrections.webp
    :alt: The Quantum Corrections page with both pinned sites completed with
          4 farms: site 1 with a ZPE of 0.558 eV and w1 -0.008, and site 2 with
-         dE +0.257 eV, a ZPE of 0.654 eV, dE + ZPE +0.353 eV and w1 -0.008.
+         ΔE +0.257 eV, a ZPE of 0.654 eV, Δ(E + ZPE) +0.353 eV and w1 -0.008.
 
    The paper's phonons of the two sites. Counting zero-point energy widens the gap
    between them from 0.257 to 0.353 eV.

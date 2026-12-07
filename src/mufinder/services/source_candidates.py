@@ -508,8 +508,9 @@ def phonon_zpe_source_state(
 class CorrectedEnergies:
     """Relative zero-point-corrected energies, and whose zero is set by flagged sources.
 
-    ``values`` maps each source key to its energy, ``None`` for a source left out.
-    ``zero_from_flagged`` holds the keys in groups where only flagged sources take part.
+    ``values`` maps each source key to its ``Δ(E + ZPE)`` energy, ``None`` for a source left
+    out or in a group with fewer than two comparable results. ``zero_from_flagged`` holds the
+    keys in ranked groups where only flagged sources take part.
     """
 
     values: dict[str, float | None]
@@ -525,11 +526,13 @@ def quantum_source_corrected_relative_energies(
 
     The corrected energy is the relaxation's absolute final total energy plus the
     muon ZPE of the source's phonon result. The groups are those of
-    :func:`quantum_source_relative_energies`, and only sources with both numbers take
-    part; any other maps to ``None``. Each group's zero is its lowest corrected energy
-    among sources outside ``flagged_keys``, whose total may leave a mode out, and a
-    flagged source is read from that zero too. A group of only flagged sources takes
-    its zero from them.
+    :func:`quantum_source_relative_energies`, and only sources with both numbers (and a
+    finite sum) take part; any other maps to ``None``. A group is ranked only once at
+    least two of its sources take part, so a group with fewer than two comparable results
+    maps every source to ``None`` and never enters ``zero_from_flagged``. Each ranked
+    group's zero is its lowest corrected energy among sources outside ``flagged_keys``,
+    whose total may leave a mode out, and a flagged source is read from that zero too. A
+    ranked group of only flagged sources takes its zero from them.
     """
 
     sums: dict[str, tuple[object, float]] = {}
@@ -543,16 +546,27 @@ def quantum_source_corrected_relative_energies(
         total = float(energy) + float(zpe)
         if np.isfinite(total):
             sums[candidate.key] = (quantum_source_energy_group(candidate), total)
-    # Sorting on (flagged, total) makes a flagged source the zero only when its group has no other.
+    group_counts: Counter[object] = Counter(group for group, _total in sums.values())
+    # Only groups with at least two comparable results are ranked. Sorting on (flagged, total)
+    # makes a flagged source the zero only when its group has no other.
     zeros: dict[object, tuple[bool, float]] = {}
     for key, (group, total) in sums.items():
+        if group_counts[group] < 2:
+            continue
         rank = (key in flagged_keys, total)
         zeros[group] = min(rank, zeros.get(group, rank))
     return CorrectedEnergies(
         values={
-            key: sums[key][1] - zeros[sums[key][0]][1] if key in sums else None for key in keys
+            key: (
+                sums[key][1] - zeros[sums[key][0]][1]
+                if key in sums and sums[key][0] in zeros
+                else None
+            )
+            for key in keys
         },
-        zero_from_flagged=frozenset(key for key, (group, _t) in sums.items() if zeros[group][0]),
+        zero_from_flagged=frozenset(
+            key for key, (group, _t) in sums.items() if group in zeros and zeros[group][0]
+        ),
     )
 
 
