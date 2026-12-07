@@ -239,7 +239,7 @@ def test_downstream_scope_lists_pinned_sites_then_tracked_ones(project) -> None:
     assert scope.pinned_label(str(low_b.id)) == ""
 
 
-def test_a_relaxed_site_is_named_by_its_muon_sites_name_else_its_own_label(project) -> None:
+def test_a_relaxed_site_is_named_by_its_site_record_else_its_own_label(project) -> None:
     _service, doc, host = project
     low_a, low_b, high, workspace = two_site_project(doc, host)
     _pin(doc, workspace)
@@ -247,10 +247,11 @@ def test_a_relaxed_site_is_named_by_its_muon_sites_name_else_its_own_label(proje
     by_key = {candidate.key: candidate for candidate in candidates}
     scope = downstream_site_scope(doc, QUANTUM_CORRECTIONS_SCOPE, candidates)
 
+    # The Site catalogue's record name, else the site's own label.
     assert relaxed_site_names(doc) == {
-        str(low_a.id): "8c · cluster 1",
+        str(low_a.id): "8c · site 1",
         str(low_b.id): "low_b",
-        str(high.id): "4b · cluster 2",
+        str(high.id): "4b · site 2",
     }
     assert relaxed_site_names(doc, hop=True)[str(high.id)] == "4b · site 2"
     assert scope.site_name(by_key[str(high.id)]) == "4b · cluster 2"
@@ -258,11 +259,11 @@ def test_a_relaxed_site_is_named_by_its_muon_sites_name_else_its_own_label(proje
     assert scope.site_name(by_key[str(low_b.id)]) == "low_b"
 
     # A page showing every relaxed site lists them by their own labels; the names the
-    # Journal writes with stay the Muon Sites names.
+    # Journal writes with stay the record names.
     set_show_every_relaxed_site(doc, QUANTUM_CORRECTIONS_SCOPE, True)
     every = downstream_site_scope(doc, QUANTUM_CORRECTIONS_SCOPE, candidates)
     assert every.site_name(by_key[str(high.id)]) == "high"
-    assert relaxed_site_names(doc)[str(high.id)] == "4b · cluster 2"
+    assert relaxed_site_names(doc)[str(high.id)] == "4b · site 2"
 
 
 def test_show_every_relaxed_site_lists_every_eligible_site(project) -> None:

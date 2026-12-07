@@ -37,6 +37,7 @@ from mufinder.domain.charge_states import (
     muon_relaxation_charge_state,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.workflows import ROW_JOB_MAPPING_KEYS
 from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
@@ -61,7 +62,7 @@ from mufinder.science.relaxation_analysis import (
     muon_fractional_position_from_cell,
 )
 from mufinder.science.supercell import build_supercell_structure
-from mufinder.services.job_paths import job_seed_name
+from mufinder.services.job_paths import QUANTUM_SINGLEPOINT_JOB_MAPPING, job_seed_name
 from mufinder.services.job_results import total_energy_for_job
 from mufinder.services.project_document import (
     ProjectDocument,
@@ -650,9 +651,13 @@ def serialize_quantum_sources(
     repeated keys are stored once.
     """
 
+    # Read once for the batch: each lookup would otherwise list every candidate again.
+    candidates = eligible_quantum_source_candidates(document)
+    by_key = {candidate.key: candidate for candidate in candidates}
+    labels = quantum_source_labels_by_key(candidates)
     serialized: list[dict[str, object]] = []
     for key in dict.fromkeys(str(raw_key) for raw_key in keys):
-        candidate = quantum_source_candidate_by_key(document, key)
+        candidate = by_key.get(key)
         if candidate is None:
             continue
         serialized.append(
@@ -662,11 +667,146 @@ def serialize_quantum_sources(
                 "source_relaxation_run_id": str(candidate.run.id),
                 "source_relaxation_job_id": str(candidate.job.id),
                 "relaxed_structure_id": str(candidate.structure.id),
-                "label": quantum_source_label(document, candidate),
+                "label": labels.get(candidate.key, "site"),
                 "charge_state": charge_state_for_job(candidate.job),
             }
         )
     return serialized
+
+
+#: The key, in a Hyperfine Coupling or Quantum Corrections definition's
+#: ``configuration``, of the source keys chosen for the page with ``Add sites…``.
+SELECTED_SOURCES_KEY = "selected_sources"
+
+
+def selected_source_keys(definition: CalculationDefinition | None) -> list[str]:
+    """Return the source keys chosen for a relaxed-site page, in the order they were chosen.
+
+    Read from ``definition``'s ``configuration["selected_sources"]``; a
+    missing or malformed list reads as none, and a key repeated is given once.
+    """
+
+    config = definition.parameters.get("configuration") if definition is not None else None
+    raw = config.get(SELECTED_SOURCES_KEY) if isinstance(config, Mapping) else None
+    if not isinstance(raw, list):
+        return []
+    return list(dict.fromkeys(str(key).strip() for key in raw if str(key).strip()))
+
+
+def remove_selected_sources(
+    definition: CalculationDefinition, removed: Sequence[str], kept: Iterable[str]
+) -> None:
+    """Take the chosen sources ``removed`` names off a relaxed-site ``definition``.
+
+    They leave ``selected_sources`` and the stored ``sources``, and their site
+    and relaxed structure leave the definition's inputs unless a source that
+    stays still uses them: the stored entries left, and ``kept`` (the keys of
+    the page's other rows, those with a job included). A site is named by the
+    first part of its source key. A structure is dropped only when every
+    source that stays has a stored entry naming its structure, so none a
+    remaining row needs is dropped.
+    """
+
+    gone = set(removed)
+    config = definition.parameters.setdefault("configuration", {})
+    if not isinstance(config, dict):
+        return
+    config[SELECTED_SOURCES_KEY] = [
+        key for key in selected_source_keys(definition) if key not in gone
+    ]
+    stored = config.get("sources")
+    entries = (
+        [entry for entry in stored if isinstance(entry, dict)] if isinstance(stored, list) else []
+    )
+    removed_entries = [entry for entry in entries if str(entry.get("key")) in gone]
+    remaining_entries = [entry for entry in entries if str(entry.get("key")) not in gone]
+    if isinstance(stored, list):
+        config["sources"] = [
+            entry
+            for entry in stored
+            if not (isinstance(entry, dict) and str(entry.get("key")) in gone)
+        ]
+    remaining_keys = {
+        *(str(key) for key in kept),
+        *config[SELECTED_SOURCES_KEY],
+        *(str(entry.get("key")) for entry in remaining_entries if entry.get("key")),
+    } - gone
+
+    kept_sites = {key.partition(":")[0] for key in remaining_keys} | {
+        str(entry.get("site_id")) for entry in remaining_entries if entry.get("site_id")
+    }
+    dropped_sites = {key.partition(":")[0] for key in gone} - kept_sites
+    definition.input_site_ids = [
+        site_id for site_id in definition.input_site_ids if str(site_id) not in dropped_sites
+    ]
+
+    structures_by_key = {
+        str(entry.get("key")): str(entry.get("relaxed_structure_id"))
+        for entry in remaining_entries
+        if entry.get("key") and entry.get("relaxed_structure_id")
+    }
+    if any(key not in structures_by_key for key in remaining_keys):
+        return
+    dropped_structures = {
+        str(entry.get("relaxed_structure_id"))
+        for entry in removed_entries
+        if entry.get("relaxed_structure_id")
+    } - set(structures_by_key.values())
+    definition.input_structure_ids = [
+        structure_id
+        for structure_id in definition.input_structure_ids
+        if str(structure_id) not in dropped_structures
+    ]
+
+
+def relaxed_site_row_keys(
+    document: ProjectDocument | None, definition: CalculationDefinition | None
+) -> list[str]:
+    """Return the source keys of a relaxed-site page's rows.
+
+    A Hyperfine Coupling or Quantum Corrections page lists the sites chosen
+    for it (:func:`selected_source_keys`), then every other row ``definition``
+    binds to a job the project still holds. Rows that were only listed or
+    configured, never submitted, are not rows.
+    """
+
+    if document is None or definition is None:
+        return []
+    return list(
+        dict.fromkeys(
+            [*selected_source_keys(definition), *_relaxed_site_job_keys(document, definition)]
+        )
+    )
+
+
+def relaxed_site_job_keys(
+    document: ProjectDocument | None, definition: CalculationDefinition | None
+) -> set[str]:
+    """Return the row keys ``definition`` binds to a job the project still holds.
+
+    A Quantum Corrections row's job is its phonon job, or the single point an
+    older version ran for it.
+    """
+
+    return set(_relaxed_site_job_keys(document, definition))
+
+
+def _relaxed_site_job_keys(
+    document: ProjectDocument | None, definition: CalculationDefinition | None
+) -> list[str]:
+    if document is None or definition is None:
+        return []
+    keys: list[str] = []
+    for mapping_name in (*ROW_JOB_MAPPING_KEYS, QUANTUM_SINGLEPOINT_JOB_MAPPING):
+        mapping = definition.parameters.get(mapping_name)
+        for key, raw_job_id in mapping.items() if isinstance(mapping, dict) else ():
+            try:
+                job_id = UUID(str(raw_job_id))
+            except ValueError:
+                continue
+            if job_id in document.jobs and str(key) not in keys:
+                keys.append(str(key))
+    return keys
 
 
 def source_relaxation_parameter_values(
@@ -1658,6 +1798,7 @@ def completed_pristine_relaxation_jobs(
 
 
 __all__ = [
+    "SELECTED_SOURCES_KEY",
     "CompletedPristineJob",
     "CompletedRelaxationAnalysisSource",
     "ENERGY_BARRIERS_FORM_STATE_KEY",
@@ -1709,6 +1850,10 @@ __all__ = [
     "selected_energy_barrier_endpoint_keys",
     "serialize_energy_barrier_neb_sources",
     "serialize_energy_barrier_source_candidates",
+    "relaxed_site_job_keys",
+    "relaxed_site_row_keys",
+    "remove_selected_sources",
+    "selected_source_keys",
     "serialize_quantum_sources",
     "site_charge_state_relaxation_jobs",
     "site_key_charge_state",

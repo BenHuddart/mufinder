@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app.pinned_sites_scope import PinnedSitesScopeBar
 from mufinder.app.theme import style_hint_text, style_section_subtitle, style_section_title
 from mufinder.app.workflow_row_widget import RelaxedSiteSourceTableWidget
 from mufinder.app.workflow_table_utils import (
@@ -29,7 +28,7 @@ from mufinder.app.workflow_table_utils import (
 
 # Header tooltips for the source table, keyed by header label.
 _SOURCE_HEADER_TOOLTIPS: dict[str, str] = {
-    "Site": "Pinned summary label, or the relaxed site's label (double-click to rename)",
+    "Site": "The site's name, as the Site catalogue gives it; rename it there",
     "Charge": "Charge state of the source relaxation: positive muon or muonium",
     "Source Job": "The muon relaxation the row was built from",
     "Status": (
@@ -54,7 +53,12 @@ class HyperfineSourceRow:
     source_job: str
     status: str
     configured: bool = False
-    pinned_label: str = ""
+    #: A chosen site that went stale before it ran: greyed, ``status`` says why.
+    stale: bool = False
+    #: A chosen site that has not run, which ``Remove`` takes off the page.
+    removable: bool = False
+    #: Whether removing the row takes its site out of the Site catalogue.
+    leaves_catalogue: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,13 +112,10 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
     """
 
     configure_requested = Signal(object)
-    source_label_renamed = Signal(str, str)
     submit_local_requested = Signal(list)
     submit_cluster_requested = Signal(list)
     cancel_requested = Signal(object)
     inspect_failed_requested = Signal(object)
-    show_every_site_toggled = Signal(bool)
-    open_muon_sites_requested = Signal()
     use_in_magnetic_fields_requested = Signal(str)
 
     _SOURCE_STATUS_COLUMN = 3
@@ -123,6 +124,7 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
     _CONFIGURE_SIGNAL = "configure_requested"
     _SUBMIT_LOCAL_SIGNAL = "submit_local_requested"
     _SUBMIT_CLUSTER_SIGNAL = "submit_cluster_requested"
+    _PAGE_TITLE = "Hyperfine Coupling"
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -159,9 +161,13 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         sources_layout = QVBoxLayout(sources_group)
         sources_layout.setContentsMargins(10, 8, 10, 8)
         sources_layout.setSpacing(6)
-        self._source_label = QLabel("Pinned muon sites")
+        heading = QHBoxLayout()
+        self._source_label = QLabel("Sites (0)")
         style_section_title(self._source_label)
-        sources_layout.addWidget(self._source_label)
+        heading.addWidget(self._source_label)
+        heading.addWidget(self._make_add_sites_button(sources_group))
+        heading.addStretch(1)
+        sources_layout.addLayout(heading)
         source_hint = QLabel(
             "Each row starts from a completed muon relaxation and inherits its electronic "
             "settings. The job is always spin polarised and writes its formatted density; every "
@@ -171,10 +177,6 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         source_hint.setWordWrap(True)
         style_hint_text(source_hint)
         sources_layout.addWidget(source_hint)
-        self._site_scope = PinnedSitesScopeBar(sources_group)
-        self._site_scope.show_every_site_toggled.connect(self.show_every_site_toggled)
-        self._site_scope.open_muon_sites_requested.connect(self.open_muon_sites_requested)
-        sources_layout.addWidget(self._site_scope)
         self._sources_table = create_workflow_table(
             ("Site", "Charge", "Source Job", "Status", "Parameters"),
             resize_to_contents_columns=(4,),
@@ -182,13 +184,9 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         )
         set_header_tooltips(self._sources_table, _SOURCE_HEADER_TOOLTIPS)
         self._sources_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self._sources_table.setEditTriggers(
-            QAbstractItemView.EditTrigger.DoubleClicked
-            | QAbstractItemView.EditTrigger.EditKeyPressed
-        )
         self._sources_table.itemSelectionChanged.connect(self._update_actions)
-        self._sources_table.itemChanged.connect(self._on_source_item_changed)
         sources_layout.addWidget(self._sources_table)
+        sources_layout.addWidget(self._make_empty_sites_label(sources_group))
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
@@ -207,12 +205,12 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         actions.addWidget(self._batch_configure_button)
         sources_layout.addLayout(actions)
 
-        # Rows come from completed relaxations, so there is no Remove; a failed
-        # row is run again from its row.
+        # Only a chosen site that has not run is removed; a failed row is run again.
         self._sources_table.setToolTip(
-            "Right-click selected rows to run, cancel, inspect, or configure them."
+            "Right-click selected rows to run, cancel, inspect, configure, or remove them."
         )
-        self._bind_source_row_menu()
+        self._bind_source_row_menu(extra_actions=(self._remove_action(),))
+        self._bind_remove_keys()
         self._sources_feedback = SelectionFeedback(
             self._sources_table,
             count_label=self._selection_count_label,
@@ -221,6 +219,7 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
             status_for_row=self._source_row_status,
         )
         layout.addWidget(sources_group)
+        self.set_sources([])
 
         results_group = QGroupBox("Completed Results")
         results_layout = QVBoxLayout(results_group)
@@ -294,7 +293,7 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         self._update_handoff_button()
 
     def source_row_values(self, row: HyperfineSourceRow) -> tuple[str, ...]:
-        return (row.pinned_label or row.label, row.charge_state, row.source_job, row.status)
+        return (row.label, row.charge_state, row.source_job, row.status)
 
     def _selected_result_row(self) -> HyperfineResultRow | None:
         rows = selected_table_rows(self._results_table)

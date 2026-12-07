@@ -217,3 +217,20 @@ def two_site_project(
     )
     store_workspaces(doc, workspace)
     return low_a, low_b, high, workspace
+
+
+def choose_page_sites(controller: object, keys: Sequence[object]) -> None:
+    """Add ``keys`` to a relaxed-site page as ``Add sites…`` does, without the dialog.
+
+    ``controller`` is a Hyperfine Coupling or Quantum Corrections controller; the
+    Site catalogue's select mode is replaced for the call by one that returns
+    ``keys``.
+    """
+
+    from unittest import mock
+
+    from mufinder.app import muon_sites_dialog
+
+    choice = muon_sites_dialog.SiteChoice(tuple(str(key) for key in keys))
+    with mock.patch.object(muon_sites_dialog, "choose_sites", lambda *_a, **_k: choice):
+        controller.add_sites()  # type: ignore[attr-defined]

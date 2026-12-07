@@ -389,8 +389,9 @@ the relaxed positions into distinct sites.
    The pinned sites. The example project also relaxed the starts as muonium,
    which fills the second card.
 
-The pinned sites are what Magnetic Fields, Quantum Corrections and Energy
-Barriers list by default. ``Open in Analysis →`` returns to the workspace.
+The pinned sites are what Magnetic Fields and Energy Barriers list by
+default, and what ``Add sites…`` on Quantum Corrections and Hyperfine Coupling
+offers ticked. ``Open in Analysis →`` returns to the workspace.
 Clustering methods, Wyckoff assignment and displacement analysis are in
 :doc:`/user_guide/structural_relaxation_analysis`.
 
@@ -462,7 +463,7 @@ Where to go next
   zero-point motion and a hop between 4c sites, and compares each number with
   the literature.
 - :doc:`/user_guide/quantum_corrections` estimates the muon's zero-point
-  energy at each relaxed site from Gamma-point phonon calculations;
+  energy at each site you add to it from Gamma-point phonon calculations;
   :doc:`/user_guide/examples/alpha_n2` shows its analysis window.
 - :doc:`/user_guide/energy_barriers` builds climbing-image NEB calculations
   between two relaxed sites; :doc:`/user_guide/examples/gdru2si2` runs one on

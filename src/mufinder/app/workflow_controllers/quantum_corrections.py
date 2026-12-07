@@ -86,13 +86,9 @@ from mufinder.services.job_paths import (
     QUANTUM_SINGLEPOINT_JOB_MAPPING,
     QUANTUM_SINGLEPOINT_SEED_MAPPING,
 )
-from mufinder.services.muon_sites_summary import (
-    QUANTUM_CORRECTIONS_SCOPE,
-)
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
     charge_state_for_job,
-    charge_state_label_for_job,
     quantum_seed_name_for_key,
     quantum_source_label,
     quantum_source_relative_energies,
@@ -138,7 +134,6 @@ from mufinder.app.workflow_config_codecs import (
     num_farms_from_extras,
     source_row_parameter_values,
     workflow_row_configuration,
-    workflow_row_configuration_exists,
 )
 from mufinder.app.workflow_controllers.base import (
     ControllerResult,
@@ -309,18 +304,17 @@ class QuantumCorrectionsDeps:
     """The window-side handles the quantum-corrections controller needs.
 
     The host-mismatch handlers ask whether to switch the active host (shared
-    with every host-guarded workflow). ``refresh_site_label_views`` refreshes the
-    other pages that list a renamed site, ``show_warning`` says why an analysis window
-    cannot open, and ``shutting_down`` stops a rename saving during teardown. Everything else the controller reads from
-    the shared :class:`~mufinder.app.workflow_controllers.base.WorkflowControllerContext`
+    with every host-guarded workflow), ``show_page`` opens a navigator route,
+    and ``show_warning`` says why an analysis window cannot open. Everything
+    else the controller reads from the shared
+    :class:`~mufinder.app.workflow_controllers.base.WorkflowControllerContext`
     or the service layer.
     """
 
     handle_structure_host_mismatch: Callable[[object], bool]
     handle_site_host_mismatch: Callable[[object], bool]
-    refresh_site_label_views: Callable[[], None]
+    show_page: Callable[[str], object]
     show_warning: Callable[[str, str], object]
-    shutting_down: Callable[[], bool]
 
 
 @dataclass(frozen=True)
@@ -346,9 +340,8 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         "Only eligible muon sites that are ready, failed, stopped or cancelled can be submitted."
     )
     fixed_keyword_names = _EXCLUDED_KEYWORD_NAMES
-    site_scope = QUANTUM_CORRECTIONS_SCOPE
     page_title = "Quantum Corrections"
-    site_label_job_prefix = "quantum"
+    site_selection_prompt = "Select sites for quantum corrections"
     job_mapping_names = (QUANTUM_SINGLEPOINT_JOB_MAPPING, PHONON_JOB_MAPPING, "job_ids_by_label")
     result_noun = "phonon result"
     result_noun_plural = "phonon results"
@@ -1247,21 +1240,6 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
 
     # --- view contract ---
 
-    def tracked_row_keys(
-        self,
-        definition: CalculationDefinition | None,
-        candidates: Sequence[QuantumSourceCandidate],
-    ) -> list[str]:
-        """Keep every site this workflow already tracks, including legacy single-point jobs."""
-
-        return [
-            candidate.key
-            for candidate in candidates
-            if self.phonon_job_for_key(definition, candidate.key) is not None
-            or self.legacy_singlepoint_job_for_key(definition, candidate.key) is not None
-            or workflow_row_configuration_exists(definition, candidate.key)
-        ]
-
     def refresh_view(self) -> None:
         """Rebuild the table: one row per listed site, with its result's columns.
 
@@ -1274,7 +1252,6 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         document = self._context.document()
         self._close_analysis_of_removed_results()
         if document is None:
-            self._view.set_site_scope(show_every_site=False)
             self._view.set_sources([])
             return
 
@@ -1285,23 +1262,43 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         definition = self.active_definition()
         ranking = zpe_ranking(document, candidates)
         relative_energies = quantum_source_relative_energies(candidates)
-        scope, listed = self.listed_candidates_and_scope(candidates, definition)
-        self._view.set_site_scope(show_every_site=scope.show_every_site, notice=scope.notice)
-        for candidate in listed:
+        for listed in self.listed_rows(candidates, definition):
+            candidate = listed.candidate
+            _params, _advanced, extras = workflow_row_configuration(definition, listed.key)
+            if candidate is None:
+                # A chosen site that is no longer an eligible relaxed site, before it ran.
+                source_rows.append(
+                    QuantumSourceRow(
+                        key=listed.key,
+                        label=listed.name,
+                        charge_state=listed.charge_label,
+                        relative_energy=NO_VALUE_TEXT,
+                        displacements="",
+                        source_job="",
+                        num_farms_display=str(num_farms_from_extras(extras)),
+                        status=listed.stale_reason,
+                        stale=True,
+                        removable=True,
+                        leaves_catalogue=listed.leaves_catalogue,
+                    )
+                )
+                continue
             state = quantum_states.get(candidate.key)
-            _params, _advanced, extras = workflow_row_configuration(definition, candidate.key)
             row = QuantumSourceRow(
                 key=candidate.key,
-                label=candidate.site.label or candidate.job.label,
-                charge_state=charge_state_label_for_job(candidate.job),
+                label=listed.name,
+                charge_state=listed.charge_label,
                 relative_energy=_format_three_decimals(
                     relative_energies.get(candidate.key), signed=True
                 ),
                 displacements=str(3 * len(candidate.structure.species)),
                 source_job=candidate.job.label,
                 num_farms_display=str(num_farms_from_extras(extras)),
-                status=getattr(state, "status", "ready") or "ready",
-                pinned_label=scope.pinned_label(candidate.key),
+                # A chosen site that went stale shows why as its status.
+                status=listed.stale_reason or getattr(state, "status", "ready") or "ready",
+                stale=bool(listed.stale_reason),
+                removable=not listed.has_job,
+                leaves_catalogue=listed.leaves_catalogue,
             )
             result = ranking.results.get(candidate.key)
             if result is not None:

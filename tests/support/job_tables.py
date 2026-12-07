@@ -58,6 +58,7 @@ from mufinder.services.project_service import ProjectDocument, ProjectService, U
 from tests.support.energy_barriers import seed_energy_barriers_document
 from tests.support.jobs import set_job_state
 from tests.support.main_window import fake_local_submission, flush_dashboard
+from tests.support.muon_sites import choose_page_sites
 from tests.support.qt import (
     click_button,
     focus_widget,
@@ -87,8 +88,9 @@ class JobTable:
 
     ``route`` is the page the rows are put on; the dashboard's jobs come from
     that page's rows. ``fixed_rows`` is how many rows a table of project sources
-    always lists (the scene's project gives it that many); ``None`` when rows
-    are added. ``remove_text`` names the removal action on the row control and
+    lists (the scene's project gives it that many; ``add_rows`` adds them where
+    the page lists only the sites chosen for it); ``None`` when rows are added
+    one by one. ``remove_text`` names the removal action on the row control and
     in the menu. ``not_applicable`` maps a baseline clause to the reason it does
     not apply to this table.
     """
@@ -130,6 +132,18 @@ def _click_add(text: str) -> Callable[[MainWindow, int], None]:
     return add
 
 
+def _choose_sites(controller_name: str) -> Callable[[MainWindow, int], None]:
+    """Add ``count`` relaxed sites to a page that lists the sites chosen with ``Add sites…``."""
+
+    def add(window: MainWindow, count: int) -> None:
+        controller = getattr(window, controller_name)
+        listed = {row.key for row in controller.listed_rows()}
+        keys = [c.key for c in controller.candidates() if c.key not in listed][:count]
+        choose_page_sites(controller, keys)
+
+    return add
+
+
 def _add_muon_rows(window: MainWindow, count: int) -> None:
     view = window._muon_relaxation_view
     listed = view._tables_by_charge_state[POSITIVE_MUON_CHARGE_STATE].rowCount()
@@ -160,7 +174,10 @@ def _page(view_name: str) -> Callable[[MainWindow], QWidget]:
 
 
 #: Why a clause does not apply, shared by the tables it holds for.
-NO_REMOVAL = "Its rows are the project's eligible sources, so it has no Remove."
+NO_REMOVAL = (
+    "A row with a job stays; only a chosen site that has not run is removed, which the "
+    "page's widget tests cover."
+)
 NO_FILE_QUESTION = "Dismiss leaves the job and its folder in the project; there is nothing to ask."
 SOURCE_CONFIGURE_ONLY = "It has no per-row Configure; Configure acts on the selection."
 NO_RUN_BUTTONS = "It has no run buttons; its run entry is the row's Resubmit…."
@@ -267,6 +284,7 @@ JOB_TABLES: dict[str, JobTable] = {
             route="hyperfine_coupling",
             view=_page("_hyperfine_coupling_view"),
             table=_private("_hyperfine_coupling_view", "_sources_table"),
+            add_rows=_choose_sites("_hyperfine_coupling_controller"),
             count_label=_private("_hyperfine_coupling_view", "_selection_count_label"),
             fixed_rows=2,
             not_applicable=_SOURCE_NOT_REMOVABLE,
@@ -277,6 +295,7 @@ JOB_TABLES: dict[str, JobTable] = {
             route="quantum_corrections",
             view=_page("_quantum_corrections_view"),
             table=_private("_quantum_corrections_view", "_sources_table"),
+            add_rows=_choose_sites("_quantum_corrections_controller"),
             fixed_rows=2,
             not_applicable={
                 **_SOURCE_NOT_REMOVABLE,
@@ -424,6 +443,7 @@ def put_table_on_show(window: MainWindow, entry: JobTable) -> None:
     QApplication.processEvents()
     page = window._main_stack.currentWidget()
     for box in page.findChildren(QCheckBox):
+        # Energy Barriers still scopes its rows to the pinned sites.
         if box.text() == "Show every relaxed site" and box.isVisible() and not box.isChecked():
             box.click()
     if entry.tab is not None:

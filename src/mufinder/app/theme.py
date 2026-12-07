@@ -2946,6 +2946,13 @@ def _button_styles(p: MuFinderPalette) -> str:
     QPushButton#overviewActionButton:hover {{
         background: {p.bg_surface_alt};
     }}
+    /* A disabled link (the Site catalogue's Used in links while choosing
+       sites) takes the plain disabled button look, so it does not read as clickable. */
+    QPushButton#overviewActionButton:disabled {{
+        border-color: {p.border};
+        color: {p.text_muted};
+        font-weight: normal;
+    }}
     QToolButton#sectionToggleButton {{
         border: none;
         background: transparent;

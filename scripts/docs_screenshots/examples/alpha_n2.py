@@ -31,6 +31,7 @@ from __future__ import annotations
 
 # The render module configures Qt and VTK, so it is imported before them.
 from ..render import (
+    add_sites,
     PROJECT_ROOT,
     XC_FUNCTIONAL,
     Dialog,
@@ -207,6 +208,8 @@ def pinned_key(window: MainWindow) -> str:
     """The key of the Quantum Corrections page's one row, the pinned site."""
 
     window._quantum_corrections_controller.refresh_view()
+    if not window._quantum_corrections_view._source_rows:
+        add_sites(window, window._quantum_corrections_controller)
     (row,) = window._quantum_corrections_view._source_rows
     return row.key
 

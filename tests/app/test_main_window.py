@@ -39,7 +39,7 @@ import mufinder.castep_io.schema as schema_module
 from mufinder.app.main_window import MainWindow
 from mufinder.app.project_navigator import PROJECT_HOME_ROUTE
 from tests.support.main_window import answer_new_project, select_route
-from tests.support.muon_sites import add_relaxed_muon_site
+from tests.support.muon_sites import add_relaxed_muon_site, choose_page_sites
 from mufinder.services.muon_sites_summary import (
     ENERGY_BARRIERS_SCOPE,
     QUANTUM_CORRECTIONS_SCOPE,
@@ -1875,59 +1875,6 @@ def test_main_window_materialize_quantum_corrections_repairs_stale_suffixed_job_
     output_dir = window._job_output_directory(stale_job)
     assert output_dir is not None
     assert output_dir.name == "quantum_siteA"
-
-    window.close()
-
-
-def test_main_window_quantum_corrections_allows_editing_eligible_site_name(
-    qapp, tmp_path: Path
-) -> None:
-    window = MainWindow()
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "quantum_rename_doc.mufinder", "Quantum Rename")
-    window._document = doc
-    set_show_every_relaxed_site(doc, QUANTUM_CORRECTIONS_SCOPE, True)
-
-    relaxed_structure = Structure(
-        label="site relaxed",
-        origin="muon_relaxation",
-        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
-        species=["Si", "H:mu"],
-        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
-        properties={"source_workflow_stage": WorkflowStage.MUON_RELAXATION.value},
-    )
-    doc.structures[relaxed_structure.id] = relaxed_structure
-
-    source_job = Job(
-        label="mu-site",
-        workflow_stage=WorkflowStage.MUON_RELAXATION,
-        calc_type="castep_positivemuon_relaxation",
-        status=JobStatus.COMPLETED,
-    )
-    doc.jobs[source_job.id] = source_job
-    run = CalculationRun(
-        job_id=source_job.id, status=JobStatus.COMPLETED, convergence_achieved=True
-    )
-    result = Result(
-        calculation_run_id=run.id,
-        result_type=source_job.calc_type,
-        data={"total_energy": -1.0},
-        derived_structure_ids=[relaxed_structure.id],
-    )
-    run.result_id = result.id
-    doc.runs[run.id] = run
-    doc.results[result.id] = result
-    site = MuonSite(label="siteA", status="relaxed", relaxation_run_id=run.id, total_energy_eV=-1.0)
-    doc.sites[site.id] = site
-
-    window._quantum_corrections_controller.refresh_view()
-    item = window._quantum_corrections_view._sources_table.item(0, 0)
-
-    assert item is not None
-    item.setText("Renamed Site")
-
-    assert doc.sites[site.id].label == "Renamed Site"
-    assert window._quantum_corrections_view._sources_table.item(0, 0).text() == "Renamed Site"
 
     window.close()
 
@@ -4131,7 +4078,10 @@ def test_main_window_quantum_sources_show_energy_relative_to_comparable_minimum(
     assert relative[str(muonium.id)] == pytest.approx(0.0)
     assert relative[str(supercell.id)] == pytest.approx(0.0)
 
-    window._quantum_corrections_controller.refresh_view()
+    choose_page_sites(
+        window._quantum_corrections_controller,
+        [str(site.id) for site in (low, high, muonium, supercell)],
+    )
     table = window._quantum_corrections_view._sources_table
     assert table.horizontalHeaderItem(2).text() == "dE (eV)"
     shown = {

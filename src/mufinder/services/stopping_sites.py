@@ -31,7 +31,7 @@ representative relaxation job.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 import logging
@@ -50,6 +50,7 @@ from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import (
     STOPPING_SITE_CLUSTER_ORIGIN,
     STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+    CalculationDefinition,
     CalculationRun,
     Job,
     RelaxationAnalysisWorkspace,
@@ -73,17 +74,23 @@ from mufinder.services.muon_sites_summary import (
     relaxed_site_grouping,
     relaxed_site_name,
 )
-from mufinder.services.project_document import ProjectDocument, definitions_for_stage
+from mufinder.services.project_document import (
+    ProjectDocument,
+    definitions_for_stage,
+)
 from mufinder.services.project_summary import muon_relaxation_row_jobs
 from mufinder.services.source_candidates import (
     CompletedRelaxationAnalysisSource,
     QuantumSourceCandidate,
     charge_state_for_job,
+    charge_state_label_for_job,
     completed_muon_relaxation_sources,
     eligible_quantum_source_candidates,
     energy_barrier_generated_sources,
     muon_relaxation_rows_by_job,
     quantum_source_relative_energies,
+    relaxed_site_job_keys,
+    relaxed_site_row_keys,
     source_relaxation_parameter_values,
 )
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
@@ -218,15 +225,47 @@ def stopping_site_by_key(document: ProjectDocument | None, key: str) -> Stopping
 
     if document is None or not str(key).strip():
         return None
-    matches = [
-        record for record in stopping_sites(document, all_hosts=True) if record.source_key == key
-    ]
-    if not matches:
-        return None
-    return min(
-        matches,
-        key=lambda record: (not record.pinned, bool(record.stale_reason)),
-    )
+    return stopping_sites_by_key(document).get(key)
+
+
+def stopping_sites_by_key(document: ProjectDocument | None) -> dict[str, StoppingSite]:
+    """Return :func:`stopping_site_by_key` of every source key a record carries, read once."""
+
+    if document is None:
+        return {}
+    found: dict[str, StoppingSite] = {}
+    for record in stopping_sites(document, all_hosts=True):
+        if not record.source_key:
+            continue
+        held = found.get(record.source_key)
+        if held is None or (not record.pinned, bool(record.stale_reason)) < (
+            not held.pinned,
+            bool(held.stale_reason),
+        ):
+            found[record.source_key] = record
+    return found
+
+
+def site_record_names(
+    document: ProjectDocument | None, candidates: Sequence[QuantumSourceCandidate]
+) -> dict[str, str]:
+    """Return the name of each of ``candidates``' sites, by source key.
+
+    The name of the stopping site that carries the candidate's key
+    (:func:`stopping_site_by_key`): ``8g · site 1`` by default, or the name
+    given in the Site catalogue. A candidate with no record yet is named by
+    :func:`~mufinder.services.muon_sites_summary.relaxed_site_name`.
+    """
+
+    records = stopping_sites_by_key(document)
+    return {
+        candidate.key: (
+            record.name
+            if (record := records.get(candidate.key)) is not None and record.name.strip()
+            else relaxed_site_name(candidate)
+        )
+        for candidate in candidates
+    }
 
 
 def pinned_stopping_sites(
@@ -343,16 +382,11 @@ def _downstream_uses(document: ProjectDocument) -> list[tuple[SiteUse, str, froz
         kind = _SOURCE_KEYED_STAGES.get(definition.workflow_stage)  # type: ignore[arg-type]
         if kind is None:
             continue
-        config = definition.parameters.get("configuration")
-        sources = config.get("sources") if isinstance(config, Mapping) else None
-        for source in sources if isinstance(sources, list) else ():
-            if not isinstance(source, Mapping):
-                continue
-            key = str(source.get("key", "")).strip()
-            if key:
-                label = str(source.get("label", "")).strip() or key
-                use = SiteUse(kind, str(definition.id), label, kind.value, key)
-                uses.append((use, key, frozenset()))
+        labels = _stored_source_labels(definition)
+        # The page's rows: the sites chosen for it and those it has a job for.
+        for key in relaxed_site_row_keys(document, definition):
+            use = SiteUse(kind, str(definition.id), labels.get(key) or key, kind.value, key)
+            uses.append((use, key, frozenset()))
     for source in energy_barrier_generated_sources(document):
         jobs = frozenset(
             job_id
@@ -403,14 +437,64 @@ def _field_site_job_ids(properties: object) -> tuple[UUID, ...]:
     return site_source_job_ids(properties if isinstance(properties, Mapping) else None)
 
 
-def _usage_index(document: ProjectDocument) -> _UsageIndex:
+def _usage_index(
+    document: ProjectDocument,
+    without: tuple[UUID, Collection[str]] | None = None,
+) -> _UsageIndex:
+    """Index the downstream uses; ``without`` leaves out a page's rows ``(definition id, keys)``."""
+
     keys: set[str] = set()
     job_ids: set[UUID] = set()
-    for _use, key, jobs in _downstream_uses(document):
+    for use, key, jobs in _downstream_uses(document):
+        if without is not None and use.owner == str(without[0]) and key in without[1]:
+            continue
         if key:
             keys.add(key)
         job_ids |= jobs
     return _UsageIndex(frozenset(keys), frozenset(job_ids))
+
+
+def _kept_record_stays(record: StoppingSite, usage: _UsageIndex) -> bool:
+    """Whether a record no grouping or relaxation backs stays: while a downstream row uses it."""
+
+    return usage.uses(record)
+
+
+def keys_leaving_catalogue(
+    document: ProjectDocument | None,
+    definition: CalculationDefinition | None,
+    keys: Collection[str],
+) -> set[str]:
+    """Return those of ``keys`` whose site leaves the Site catalogue once ``definition`` drops them.
+
+    A site leaves when its record is kept only because a downstream row uses
+    it (no grouping or relaxation backs it any more) and no row other than
+    ``definition``'s rows of ``keys`` uses it: the next
+    :func:`reconcile_stopping_sites` prunes it by the same rule. A site whose
+    record a grouping or relaxation still backs stays, stale or not.
+    """
+
+    if document is None or definition is None or not keys:
+        return set()
+    wanted = set(keys)
+    kept = [
+        record
+        for record in document.stopping_sites.values()
+        if record.source_key in wanted and record.stale_reason in _ORPHAN_REASONS
+    ]
+    if not kept:
+        return set()
+    backed = {
+        record.source_key
+        for record in document.stopping_sites.values()
+        if record.source_key in wanted and record.stale_reason not in _ORPHAN_REASONS
+    }
+    usage = _usage_index(document, without=(definition.id, wanted))
+    return {
+        record.source_key
+        for record in kept
+        if record.source_key not in backed and not _kept_record_stays(record, usage)
+    }
 
 
 def site_usage(document: ProjectDocument | None, site: StoppingSite) -> list[SiteUse]:
@@ -949,7 +1033,7 @@ def reconcile_stopping_sites(document: ProjectDocument | None) -> set[UUID]:
             continue
         if usage is None:
             usage = _usage_index(document)
-        if not usage.uses(record):
+        if not _kept_record_stays(record, usage):
             continue
         record.stale_reason = _orphan_reason(document, record, grouped_job_ids)
         record.pinned = False
@@ -990,6 +1074,107 @@ def reconcile_after_relaxation_change(
         reconcile_stopping_sites(document)
     except Exception:  # noqa: BLE001 - the job change stands; the records catch up at the next reconcile.
         LOGGER.exception("Could not reconcile the stopping sites")
+
+
+# --- the rows of a relaxed-site page --------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class RelaxedSiteRow:
+    """One row of a Hyperfine Coupling or Quantum Corrections page.
+
+    ``candidate`` is the eligible relaxed site the row starts from, ``None``
+    once there is none. ``charge_label`` is its charge state as the Charge
+    column shows it. ``has_job`` says whether the page has a job for the row;
+    a row without one is a chosen site that can be taken off the page.
+    ``stale_reason`` says why a chosen site with no job yet can no longer be
+    run (its relaxation was started again or removed, or its analysis was
+    regrouped without it); ``""`` for a row that can. ``leaves_catalogue``
+    says whether removing the row takes its site out of the Site catalogue
+    (:func:`keys_leaving_catalogue`).
+    """
+
+    key: str
+    name: str
+    candidate: QuantumSourceCandidate | None
+    charge_label: str = ""
+    has_job: bool = False
+    stale_reason: str = ""
+    leaves_catalogue: bool = False
+
+
+def relaxed_site_rows(
+    document: ProjectDocument | None,
+    definition: CalculationDefinition | None,
+    candidates: Sequence[QuantumSourceCandidate] | None = None,
+) -> list[RelaxedSiteRow]:
+    """Return the rows a relaxed-site page lists, in table order.
+
+    The page's rows are the sites chosen for it and those it has a job for
+    (:func:`~mufinder.services.source_candidates.relaxed_site_row_keys`). A
+    row whose site is an eligible relaxed site comes in ``candidates`` order
+    (default: every eligible site), named by :func:`site_record_names`. A
+    chosen site with no job whose site is no longer eligible, or whose record
+    is stale, follows, named by its record and greyed with the record's
+    reason. A row with a job whose site is no longer eligible is not listed.
+    """
+
+    if document is None or definition is None:
+        return []
+    if candidates is None:
+        candidates = eligible_quantum_source_candidates(document)
+    keys = relaxed_site_row_keys(document, definition)
+    with_job = relaxed_site_job_keys(document, definition)
+    wanted = set(keys)
+    records = stopping_sites_by_key(document)
+    listed = [candidate for candidate in candidates if candidate.key in wanted]
+    names = site_record_names(document, listed)
+    rows: list[RelaxedSiteRow] = []
+    stale: list[RelaxedSiteRow] = []
+    for candidate in listed:
+        record = records.get(candidate.key)
+        reason = (
+            record.stale_reason
+            if record is not None and record.stale_reason and candidate.key not in with_job
+            else ""
+        )
+        row = RelaxedSiteRow(
+            candidate.key,
+            names[candidate.key],
+            candidate,
+            charge_state_label_for_job(candidate.job),
+            candidate.key in with_job,
+            reason,
+        )
+        (stale if reason else rows).append(row)
+    labels = _stored_source_labels(definition)
+    eligible = {candidate.key for candidate in candidates}
+    for key in keys:
+        if key in eligible or key in with_job:
+            continue
+        record = records.get(key)
+        name = (record.name if record is not None else "") or labels.get(key) or key
+        reason = (record.stale_reason if record is not None else "") or STALE_RELAXATION_REASON
+        charge = muon_charge_state_label(record.charge_state) if record is not None else ""
+        stale.append(RelaxedSiteRow(key, name, None, charge, False, reason))
+    leaving = keys_leaving_catalogue(
+        document, definition, [row.key for row in stale if not row.has_job]
+    )
+    if leaving:
+        stale = [
+            replace(row, leaves_catalogue=True) if row.key in leaving else row for row in stale
+        ]
+    return rows + stale
+
+
+def _stored_source_labels(definition: CalculationDefinition) -> dict[str, str]:
+    config = definition.parameters.get("configuration")
+    sources = config.get("sources") if isinstance(config, Mapping) else None
+    return {
+        str(source.get("key", "")).strip(): str(source.get("label", "")).strip()
+        for source in (sources if isinstance(sources, list) else ())
+        if isinstance(source, Mapping) and str(source.get("label", "")).strip()
+    }
 
 
 # --- browsing ----------------------------------------------------------------
@@ -1185,22 +1370,26 @@ def _cluster_size(record: StoppingSite, clusters: Mapping[int, Mapping[str, obje
 def _page_row_names(document: ProjectDocument) -> dict[tuple[SiteUseKind, str], str]:
     """Each downstream row's name as its page gives it, by kind and row key.
 
-    Hyperfine Coupling and Quantum Corrections name a row by its site as their
-    Site column does; Energy Barriers names a path as its paths table does.
+    Hyperfine Coupling and Quantum Corrections name a row by its site's record
+    (:func:`site_record_names`), as their Site column does; Energy Barriers
+    names a path as its paths table does.
     """
 
-    # Deferred: these reach this module through the summary and the source candidates.
+    # Deferred: this reaches this module through the summary and the source candidates.
     from mufinder.services.energy_barrier_names import energy_barrier_hop_names
-    from mufinder.services.muon_sites_summary import downstream_site_scope
 
     names: dict[tuple[SiteUseKind, str], str] = {}
     candidates = eligible_quantum_source_candidates(document)
+    record_names = site_record_names(document, candidates)
+    records = stopping_sites_by_key(document)
     for kind in (SiteUseKind.HYPERFINE_COUPLING, SiteUseKind.QUANTUM_CORRECTIONS):
-        scope = downstream_site_scope(document, kind.value, candidates)
-        for candidate in candidates:
-            name = scope.site_name(candidate).strip()
-            if name:
-                names[(kind, candidate.key)] = name
+        # A row whose site is no longer an eligible relaxed site keeps its record's name.
+        for key, record in records.items():
+            if record.name.strip():
+                names[(kind, key)] = record.name.strip()
+        for key, name in record_names.items():
+            if name.strip():
+                names[(kind, key)] = name.strip()
     for key, name in energy_barrier_hop_names(document).items():
         names[(SiteUseKind.ENERGY_BARRIERS, key)] = name
     return names
@@ -1490,7 +1679,152 @@ def site_catalogue_survey_layer(rows: Sequence[SiteBrowserRow]) -> SurveyLayer |
     return SurveyLayer("muon_sites", "", markers)
 
 
+# --- choosing sites ----------------------------------------------------------
+
+#: Why a site cannot be chosen on a page that already lists it.
+ON_PAGE_REASON = "It is already on this page."
+#: Why a relaxed-site page cannot use a site whose representative has no eligible relaxation.
+NOT_ELIGIBLE_REASON = "It has no completed relaxation to start from."
+
+
+@dataclass(frozen=True)
+class SiteSelectionRequest:
+    """What a page asks of the Site catalogue when it opens it to choose sites.
+
+    ``prompt`` is the dialog's title (``Select sites for hyperfine coupling``).
+    ``reason`` says why the page cannot use a site, ``""`` when it can; one
+    with a ``refresh()`` method (:class:`RelaxedSiteReason`) re-reads the
+    project each time the catalogue reloads its sites (:meth:`refresh_reason`).
+    ``on_page`` holds the source keys the page already lists; those sites
+    cannot be chosen again. With ``many`` any number of sites may be chosen
+    and every pinned site the page can use starts chosen; otherwise one.
+    ``verb`` and ``noun`` word the accept button (:meth:`accept_label`).
+    """
+
+    prompt: str
+    reason: Callable[[StoppingSite], str]
+    on_page: frozenset[str] = frozenset()
+    many: bool = True
+    verb: str = "Add"
+    noun: tuple[str, str] = ("site", "sites")
+
+    def refresh_reason(self) -> None:
+        """Let :attr:`reason` re-read the project, when it can; the catalogue calls it on reload."""
+
+        refresh = getattr(self.reason, "refresh", None)
+        if callable(refresh):
+            refresh()
+
+    def accept_label(self, count: int) -> str:
+        """Return the accept button's text for ``count`` chosen sites: ``Add 2 sites``."""
+
+        if count <= 0:
+            return f"{self.verb} {self.noun[1] if self.many else self.noun[0]}"
+        return f"{self.verb} {plural(count, *self.noun)}"
+
+
+def site_selection_reason(
+    document: ProjectDocument | None, row: SiteBrowserRow, request: SiteSelectionRequest
+) -> str:
+    """Return why ``request``'s page cannot use ``row``'s site, ``""`` when it can."""
+
+    record = document.stopping_sites.get(row.site_id) if document is not None else None
+    if record is None:
+        return STALE_RELAXATION_REASON
+    if record.source_key and record.source_key in request.on_page:
+        return ON_PAGE_REASON
+    return request.reason(record)
+
+
+def preselected_sites(
+    document: ProjectDocument | None,
+    rows: Sequence[SiteBrowserRow],
+    request: SiteSelectionRequest,
+) -> list[UUID]:
+    """Return the sites that start chosen: with ``many``, every pinned site the page can use.
+
+    A site whose source key an earlier one already carries is left out.
+    """
+
+    if not request.many:
+        return []
+    chosen: list[UUID] = []
+    keys: set[str] = set()
+    for row in rows:
+        record = document.stopping_sites.get(row.site_id) if document is not None else None
+        if (
+            record is None
+            or not row.pinned
+            or record.source_key in keys
+            or site_selection_reason(document, row, request)
+        ):
+            continue
+        chosen.append(row.site_id)
+        keys.add(record.source_key)
+    return chosen
+
+
+def chosen_source_keys(document: ProjectDocument | None, site_ids: Iterable[UUID]) -> list[str]:
+    """Return the source keys of the sites ``site_ids`` name, each once, in order."""
+
+    if document is None:
+        return []
+    keys: list[str] = []
+    for site_id in site_ids:
+        record = document.stopping_sites.get(site_id)
+        if record is not None and record.source_key and record.source_key not in keys:
+            keys.append(record.source_key)
+    return keys
+
+
+class RelaxedSiteReason:
+    """Why Hyperfine Coupling or Quantum Corrections cannot use a site, ``""`` when it can.
+
+    A stale site gives its stale reason; a site whose representative is not an
+    eligible relaxed site cannot be started from. The eligible sites are read
+    once, and again on :meth:`refresh`, so a relaxation that completes while
+    the catalogue is open makes its site usable there.
+    """
+
+    def __init__(self, document: ProjectDocument | None) -> None:
+        self._document = document
+        self._eligible: set[str] = set()
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Read the eligible relaxed sites again."""
+
+        self._eligible = {
+            candidate.key for candidate in eligible_quantum_source_candidates(self._document)
+        }
+
+    def __call__(self, record: StoppingSite) -> str:
+        if record.stale_reason:
+            return record.stale_reason
+        if not record.source_key or record.source_key not in self._eligible:
+            return NOT_ELIGIBLE_REASON
+        return ""
+
+
+def relaxed_site_selection_reason(document: ProjectDocument | None) -> RelaxedSiteReason:
+    """Return why Hyperfine Coupling or Quantum Corrections cannot use a site (:class:`RelaxedSiteReason`)."""
+
+    return RelaxedSiteReason(document)
+
+
 __all__ = [
+    "NOT_ELIGIBLE_REASON",
+    "ON_PAGE_REASON",
+    "RelaxedSiteReason",
+    "RelaxedSiteRow",
+    "SiteSelectionRequest",
+    "chosen_source_keys",
+    "preselected_sites",
+    "relaxed_site_rows",
+    "relaxed_site_selection_reason",
+    "site_record_names",
+    "site_selection_reason",
+    "stopping_sites_by_key",
     "DELETED_ANALYSIS_TEXT",
     "MAGNETIC_FIELDS_ROUTE",
     "NOT_GROUPED_ANALYSIS",
@@ -1508,6 +1842,7 @@ __all__ = [
     "SiteUse",
     "SiteUseKind",
     "default_cluster_site_name",
+    "keys_leaving_catalogue",
     "pinned_sites_state",
     "pinned_stopping_sites",
     "reconcile_after_relaxation_change",

@@ -10,7 +10,6 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QPushButton
 
 from mufinder.app.magnetic_site_dialog import MuonSiteSelectionDialog
 from mufinder.app.pinned_sites_scope import (
-    CHANGE_ON_MUON_SITES_TEXT,
     GO_TO_MUON_SITES_TEXT,
     SHOW_EVERY_RELAXED_SITE_TEXT,
     PinnedSitesScopeBar,
@@ -19,7 +18,6 @@ from mufinder.services.muon_sites_summary import (
     ENERGY_BARRIERS_SCOPE,
     MAGNETIC_FIELDS_SCOPE,
     NO_PINNED_SITES_NOTICE,
-    QUANTUM_CORRECTIONS_SCOPE,
     build_muon_sites_summary_snapshot,
     show_every_relaxed_site,
     store_muon_sites_summary_snapshot,
@@ -74,14 +72,6 @@ def _muon_sites_link(widget) -> QPushButton:
     )
 
 
-def _quantum_site_labels(window) -> list[str]:
-    table = window._quantum_corrections_view._sources_table
-    return [table.item(row, 0).text() for row in range(table.rowCount())]
-
-
-# --- scope bar ------------------------------------------------------------------
-
-
 def test_scope_bar_shows_the_notice_only_for_the_pinned_list(qapp) -> None:
     bar = PinnedSitesScopeBar()
     toggles: list[bool] = []
@@ -98,102 +88,6 @@ def test_scope_bar_shows_the_notice_only_for_the_pinned_list(qapp) -> None:
         assert toggles == [False]
     finally:
         bar.deleteLater()
-
-
-# --- quantum corrections ------------------------------------------------------
-
-
-def test_quantum_corrections_lists_the_pinned_sites_by_default(qapp, tmp_path: Path) -> None:
-    from mufinder.services.analysis_workspaces import analysis_workspaces
-
-    window, _service, doc, host = _window_with_host(tmp_path)
-    try:
-        _relaxed_copies(doc, host)
-        _pin(doc, analysis_workspaces(doc)[0])
-
-        window._quantum_corrections_controller.refresh_view()
-
-        assert _quantum_site_labels(window) == ["8c · cluster 1", "4b · cluster 2"]
-        assert window._quantum_corrections_view._source_label.text() == ("2 pinned from Muon Sites")
-    finally:
-        window.close()
-
-
-def test_quantum_corrections_show_every_relaxed_site_toggle_persists(qapp, tmp_path: Path) -> None:
-    from mufinder.services.analysis_workspaces import analysis_workspaces
-
-    window, _service, doc, host = _window_with_host(tmp_path)
-    try:
-        _relaxed_copies(doc, host)
-        _pin(doc, analysis_workspaces(doc)[0])
-        window._quantum_corrections_controller.refresh_view()
-
-        _scope_checkbox(window._quantum_corrections_view).click()
-
-        assert show_every_relaxed_site(doc, QUANTUM_CORRECTIONS_SCOPE)
-        assert sorted(_quantum_site_labels(window)) == ["high", "low_a", "low_b"]
-        assert window._quantum_corrections_view._source_label.text() == "3 relaxed sites"
-
-        _scope_checkbox(window._quantum_corrections_view).click()
-
-        assert not show_every_relaxed_site(doc, QUANTUM_CORRECTIONS_SCOPE)
-        assert _quantum_site_labels(window) == ["8c · cluster 1", "4b · cluster 2"]
-    finally:
-        window.close()
-
-
-def test_quantum_corrections_without_a_pin_links_to_the_muon_sites_page(
-    qapp, tmp_path: Path
-) -> None:
-    window, _service, doc, host = _window_with_host(tmp_path)
-    try:
-        _relaxed_copies(doc, host)
-        window._quantum_corrections_controller.refresh_view()
-
-        assert _quantum_site_labels(window) == []
-        assert window._quantum_corrections_view._site_scope.notice_text() == NO_PINNED_SITES_NOTICE
-
-        next(
-            button
-            for button in window._quantum_corrections_view.findChildren(QPushButton)
-            if button.text() == CHANGE_ON_MUON_SITES_TEXT
-        ).click()
-
-        assert window._main_stack.currentWidget() is window._muon_sites_summary_view
-    finally:
-        window.close()
-
-
-def test_pinning_refreshes_the_quantum_corrections_list(qapp, tmp_path: Path) -> None:
-    window, _service, doc, host = _window_with_host(tmp_path)
-    try:
-        _low_a, _low_b, _high, workspace = _relaxed_copies(doc, host)
-        window._quantum_corrections_controller.refresh_view()
-        assert _quantum_site_labels(window) == []
-
-        window._analysis_workspaces_controller.pin_to_summary(str(workspace["id"]))
-
-        assert _quantum_site_labels(window) == ["8c · cluster 1", "4b · cluster 2"]
-    finally:
-        window.close()
-
-
-def test_a_configured_unpinned_site_stays_in_the_quantum_list(qapp, tmp_path: Path) -> None:
-    window, _service, doc, host = _window_with_host(tmp_path)
-    try:
-        _low_a, low_b, _high, workspace = _relaxed_copies(doc, host)
-        _pin(doc, workspace)
-        window._quantum_corrections_controller.ensure_definition([str(low_b.id)])
-        definition = window._quantum_corrections_controller.active_definition()
-        definition.parameters.setdefault("configuration", {})["row_settings"] = {
-            str(low_b.id): {"params": {}, "advanced_params": {}, "extras": {}}
-        }
-
-        window._quantum_corrections_controller.refresh_view()
-
-        assert _quantum_site_labels(window) == ["8c · cluster 1", "4b · cluster 2", "low_b"]
-    finally:
-        window.close()
 
 
 # --- energy barriers ----------------------------------------------------------

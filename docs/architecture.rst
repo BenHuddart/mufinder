@@ -456,7 +456,14 @@ defined by two of these modules, and a pinned count may only fall.
        (``site_browser_rows``), the filter and its stored state, the choices,
        sort keys, count text, use links and the survey layer it hands its
        ``CellSurveyWidget``; renames and notes go through
-       ``rename_stopping_site`` and ``set_site_notes``. It is modal and records
+       ``rename_stopping_site`` and ``set_site_notes``. In select mode
+       (``choose_sites`` with a ``SiteSelectionRequest``) it chooses sites
+       for a page instead: a leading check column, the pinned sites the page
+       can use ticked (``preselected_sites``), ``Can be used here`` hiding
+       the rest or greying them with the reason (``site_selection_reason``),
+       an accept button that counts the chosen sites, and no rename, notes,
+       links or stored filter; it returns the chosen source keys
+       (``SiteChoice``). It is modal and records
        what it changed (``changed``) and the page a ``Used in`` link asked for
        (``requested_route``). The controller owns ``View > Site catalogue…``
        (Ctrl+L), opens the dialog from it, the navigator's button and the
@@ -655,9 +662,9 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.pinned_sites_scope``
      - The "Show every relaxed site" check box, pinned-sites notice and
        ``Go to Muon Sites →`` link above a downstream site list
-       (``PinnedSitesScopeBar``), shared by quantum corrections, energy
-       barriers and the Magnetic Fields muon-site dialog. A page with steps keeps
-       the link in view as ``Change on Muon Sites →`` (``link_always_shown``).
+       (``PinnedSitesScopeBar``), shared by energy barriers and the Magnetic
+       Fields muon-site dialog. A page with steps can keep the link in view as
+       ``Change on Muon Sites →`` (``link_always_shown``).
    * - ``mufinder.app.workflow_steps``
      - The numbered step rows at the top of a page that shows its flow
        (``WorkflowSteps``): number, title, where the step stands and its actions.
@@ -825,19 +832,32 @@ defined by two of these modules, and a pinned count may only fall.
        Energy Barriers uses it for its paths.
    * - ``mufinder.app.workflow_controllers.relaxed_site_sources``
      - Rows that are relaxed muon sites (``RelaxedSiteSourceController``,
-       subclassing ``CompletedRowEditsController``): listing the eligible
-       sources in the page's pinned-site scope with the sources it already
-       tracks (``listed_candidates_and_scope``) and switching that scope
-       (``set_show_every_site``); storing the sources on the workflow's
-       definition (``ensure_definition``, which writes an existing
-       definition's ``sources`` in ``store_sources``); naming a row's site
-       (``site_title``, ``site_names``) and renaming it (``rename_source``);
-       the row states, the jobs of a set of rows, what a row would write and
-       the active-host check before a submission. Quantum Corrections and
-       Hyperfine Coupling use it; a workflow names its pinned-site scope, its
-       page title, its row's job, how a row's job config is built and
-       expanded, and how its definition is registered and which stored
-       sources it reads back.
+       subclassing ``CompletedRowEditsController``): listing the page's rows,
+       the sites chosen for it and those it has a job for, a chosen site that
+       went stale before it ran greyed with the reason (``listed_rows``, the
+       one listing method, over ``stopping_sites.relaxed_site_rows``);
+       choosing sites in the Site catalogue's select mode (``add_sites``,
+       through ``muon_sites_dialog.choose_sites``) and taking chosen sites
+       with no job off the page (``remove_sources``, through
+       ``source_candidates.remove_selected_sources``, then reconciling the
+       stopping sites; the removal question names each site that leaves the
+       Site catalogue, from ``stopping_sites.keys_leaving_catalogue``, the
+       rule the reconcile prunes by); the
+       definition's "Configured …" record, held from ``add_sites`` and rebuilt
+       from the definition at the first accepted run
+       (``ProjectService.row_configure_record``); storing the sources on the workflow's definition
+       (``ensure_definition``, which writes an existing definition's
+       ``sources`` and ``selected_sources`` in ``store_sources``, the one
+       storing method); naming a row's site by its stopping-site record
+       (``site_title``, ``site_names``); the row states, the jobs of a set of
+       rows, what a row would write and the active-host check of the sites a
+       submission runs (``pre_submit_check``: sites on more than one host,
+       found by ``ProjectService.hosts_of_relaxed_sites``, are refused with
+       one notice and no host switch). Quantum Corrections and Hyperfine Coupling use it; a
+       workflow names its page title, the prompt it chooses sites with, its
+       row's job, how a row's job config is built and expanded, and how its
+       definition is registered and which stored sources it reads back
+       (``stored_source_keys``).
    * - ``mufinder.app.workflow_controllers.sweep_convergence``
      - The cycle the two convergence sweeps share
        (``SweepConvergenceController``), including storing a configured
@@ -1210,7 +1230,11 @@ defined by two of these modules, and a pinned count may only fall.
        relaxed in (``site_charge_state_relaxation_jobs``,
        ``quantum_source_key``), their relative energies with and without the
        muon ZPE,
-       labels, seed names and stored ``sources`` entries, and
+       labels, seed names and stored ``sources`` entries, the sites chosen
+       for a relaxed-site page (``selected_source_keys``), taking chosen
+       sources off it with the inputs only they used
+       (``remove_selected_sources``) and its rows
+       (``relaxed_site_row_keys``, ``relaxed_site_job_keys``), and
        the settings a follow-on row inherits from its source relaxation's
        input files (``source_relaxation_parameter_values``); the generated
        diffusion paths, their labels, stored form and preview supercell, the
@@ -1268,14 +1292,12 @@ defined by two of these modules, and a pinned count may only fall.
        ``pinned_sites_by_representative``), every charge state's pinned sites
        in display order (``all_pinned_muon_sites``), and the per-workflow "Show every relaxed
        site" choice (kept in ``ui_state["downstream_show_every_relaxed_site"]``)
-       and notice that decide which sites quantum corrections,
-       energy barriers and magnetic fields list (``downstream_site_scope``).
-       It owns the one name a relaxed site goes by (``relaxed_site_name``: its
-       Muon Sites name when pinned, else its own label): a page asks its scope
-       (``DownstreamSiteScope.site_name``, or ``hop_site_name`` for an Energy
-       Barriers hop) and the Journal's writers ask ``relaxed_site_names``, which
-       keeps a pinned site's name whatever a page's "Show every relaxed site"
-       choice.
+       and notice that decide which sites energy barriers and magnetic fields
+       list (``downstream_site_scope``). Energy Barriers names a hop's ends
+       through its scope (``DownstreamSiteScope.hop_site_name``); the Journal's
+       writers ask ``relaxed_site_names``, which names a relaxed site as
+       Quantum Corrections and Hyperfine Coupling do: by its stopping-site
+       record (``stopping_sites.site_record_names``), else its own label.
        The snapshot keeps how the sites were grouped (``relaxed_site_grouping``:
        method, tolerances, symmetry tolerance and space group), which the
        summary card and its CIF export state; the module also builds the
@@ -1312,7 +1334,16 @@ defined by two of these modules, and a pinned count may only fall.
        (``site_catalogue_survey_layer``) and keeps the filter in
        ``ui_state["muon_sites_dialog"]`` (``site_catalogue_filter``,
        ``store_site_catalogue_filter``), dropping a stored value that names
-       nothing listed.
+       nothing listed. For the catalogue's select mode it holds the request
+       (``SiteSelectionRequest``), why a page cannot use a site
+       (``site_selection_reason``, ``relaxed_site_selection_reason``), the
+       sites that start chosen (``preselected_sites``) and their source keys
+       (``chosen_source_keys``). For Quantum Corrections and Hyperfine
+       Coupling it lists a page's rows (``relaxed_site_rows``,
+       ``RelaxedSiteRow``) and names them by their records
+       (``site_record_names``, ``stopping_sites_by_key``); a page's rows are
+       its ``selected_sources`` and the sites it has a job for
+       (``source_candidates.relaxed_site_row_keys``), which are also its uses.
    * - ``mufinder.services.energy_barrier_names``
      - How the Energy Barriers page names its generated paths
        (``energy_barrier_hop_names``): the endpoints' site names joined by an
@@ -1940,7 +1971,9 @@ public hooks: ``source_row_values`` (the text of the leading columns),
 ``create_source_row_cells`` (its own cells) and ``refresh_source_actions``
 (its own actions for the selected rows). Quantum corrections and hyperfine
 coupling share ``RelaxedSiteSourceTableWidget`` on top of it, which adds the
-source count label, the pinned-sites scope bar and the editable site label;
+source count label with ``Add sites…`` beside it, the empty-table text, a
+read-only site label, a greyed stale row and the confirmed removal of a chosen
+site that has not run (the row menu's ``Remove``, Delete and Backspace);
 quantum corrections shows
 its flow as steps above one table with the result columns and no Configure column,
 and hyperfine coupling adds the ``Use in Magnetic Fields`` action;
@@ -2739,8 +2772,9 @@ Controller summary
        row state is the shared projection of that job. ``materialize`` gives a
        new job whose seed directory already exists a fresh seed and records
        the legacy singlepoint's seed in ``singlepoint_seed_names_by_label``;
-       ``pre_submit_check`` checks the active definition against the active
-       host (``confirm_active_host``), refuses a row whose legacy singlepoint
+       ``pre_submit_check`` refuses a Run over sites on more than one host,
+       checks the sites a Run includes against the active host
+       (``confirm_active_host``), refuses a row whose legacy singlepoint
        is still active, and shows a one-line notice for a row an older
        version configured for DFPT or linear response, which runs as finite
        displacement like every row; ``build_result`` derives the muon ZPE,

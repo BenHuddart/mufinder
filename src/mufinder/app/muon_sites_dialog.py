@@ -13,9 +13,20 @@ facts panel. With no sites the dialog says so and offers ``Go to Muon Sites →`
 
 The rows, the filter predicate and the stored filters come from
 :mod:`mufinder.services.stopping_sites`; this module lays them out. The dialog
-browses: it neither pins nor unpins. The 3D view is created after the dialog's
-first paint. While open it follows site records that finishing jobs change, and
-it stores the filters only when the user changed them.
+neither pins nor unpins. The 3D view is created after the dialog's first
+paint. While open it follows site records that finishing jobs change, and in
+browse mode it stores the filters only when the user changed them.
+
+**Select mode.** A page opens the dialog to choose sites with
+:func:`choose_sites` and a
+:class:`~mufinder.services.stopping_sites.SiteSelectionRequest`: the title is
+the request's prompt, a leading check-box column chooses sites (any number, or
+one), every pinned site the page can use and does not list yet starts ticked,
+and ``Can be used here`` (on) hides the sites the page cannot use; with it off
+they are greyed, the reason in their tooltip, and cannot be ticked. The accept
+button counts the chosen sites (``Add 2 sites``); ``Cancel`` changes nothing.
+In select mode the dialog renames nothing, keeps its notes read-only, offers
+no ``Used in`` links and neither reads nor stores the browse filters.
 
 :class:`SiteCatalogueController` opens the dialog from ``View > Site
 catalogue…`` (Ctrl+L), the navigator's ``Site catalogue…`` button and the
@@ -26,6 +37,7 @@ opens the page a link names.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -35,6 +47,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDialogButtonBox,
     QHBoxLayout,
     QHeaderView,
@@ -73,6 +86,9 @@ from mufinder.services.stopping_sites import (
     SITE_CATALOGUE_COLUMNS,
     SiteBrowserRow,
     SiteCatalogueFilter,
+    SiteSelectionRequest,
+    chosen_source_keys,
+    preselected_sites,
     rename_stopping_site,
     set_site_notes,
     site_browser_rows,
@@ -82,6 +98,7 @@ from mufinder.services.stopping_sites import (
     site_catalogue_sort_key,
     site_catalogue_survey_layer,
     site_relaxed_with_text,
+    site_selection_reason,
     site_use_link_text,
     stopping_sites_state,
     store_site_catalogue_filter,
@@ -105,6 +122,8 @@ MUON_SITES_ROUTE = "muon_sites"
 NO_SITE_SHOWN_TEXT = "No site matches the filters."
 NO_USE_TEXT = "No workflow uses this site yet."
 PINNED_ONLY_TEXT = "Pinned only"
+#: The select-mode filter that hides the sites the calling page cannot use.
+CAN_BE_USED_HERE_TEXT = "Can be used here"
 NOTHING_PINNED_TIP = "No site is pinned to the Muon Sites summary, so every site is shown."
 #: How often, in milliseconds, the open catalogue looks for sites changed by finishing jobs.
 REFRESH_INTERVAL_MS = 1000
@@ -148,14 +167,28 @@ def _cell_texts(row: SiteBrowserRow) -> tuple[str, ...]:
     )
 
 
+@dataclass(frozen=True)
+class SiteChoice:
+    """What the Site catalogue gave back in select mode.
+
+    ``keys`` are the chosen sites' source keys, each once, in table order;
+    empty when the dialog was cancelled. ``requested_route`` is the page the
+    empty state's link asked for, ``""`` when none.
+    """
+
+    keys: tuple[str, ...] = ()
+    requested_route: str = ""
+
+
 class MuonSitesDialog(StructureViewerDialog):
-    """The ``Site catalogue`` in browse mode.
+    """The ``Site catalogue``, to browse the sites or, with ``select``, to choose some.
 
     ``relaxed_with`` returns the ``Relaxed with`` fact of a row (it reads the
     relaxation's files, so it is asked only for the row shown). After the
     dialog finishes, :attr:`changed` says whether a name, notes or the filters
     changed, and :attr:`requested_route` names the page a link asked for, as
-    ``(route, row key, row label)``.
+    ``(route, row key, row label)``. In select mode :meth:`chosen_keys` gives
+    the chosen sites.
     """
 
     def __init__(
@@ -164,10 +197,17 @@ class MuonSitesDialog(StructureViewerDialog):
         *,
         site_id: UUID | None = None,
         relaxed_with: Callable[[SiteBrowserRow], str] | None = None,
+        select: SiteSelectionRequest | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(SITE_CATALOGUE_TITLE)
+        self._select = select
+        # The check-box column comes first in select mode; the site's columns follow.
+        self._offset = 1 if select is not None else 0
+        self._chosen: list[UUID] = []
+        # The source each ticked site named when ticked: a reload never swaps it.
+        self._chosen_sources: dict[UUID, str] = {}
+        self.setWindowTitle(select.prompt if select is not None else SITE_CATALOGUE_TITLE)
         self.setObjectName("siteCatalogueDialog")
         self._document = document
         self._relaxed_with = relaxed_with or (lambda _row: "—")
@@ -190,8 +230,17 @@ class MuonSitesDialog(StructureViewerDialog):
         self.rename_button = buttons.addButton("Rename…", QDialogButtonBox.ButtonRole.ActionRole)
         self.rename_button.setToolTip("Give the selected site a name of your own.")
         self.rename_button.clicked.connect(self._rename_selected)
-        self.close_button = buttons.addButton(QDialogButtonBox.StandardButton.Close)
-        self.close_button.setDefault(True)
+        self.accept_button: QPushButton | None = None
+        if select is None:
+            self.close_button = buttons.addButton(QDialogButtonBox.StandardButton.Close)
+            self.close_button.setDefault(True)
+        else:
+            self.close_button = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+            self.accept_button = buttons.addButton(
+                select.accept_label(0), QDialogButtonBox.ButtonRole.AcceptRole
+            )
+            self.accept_button.setDefault(True)
+            buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         # No explicit minimum size: the layout sets it from what its widgets need, so
@@ -203,7 +252,13 @@ class MuonSitesDialog(StructureViewerDialog):
         )
 
         self._reload_rows()
-        self._filter = site_catalogue_filter(document, self._rows)
+        # Select mode starts from the default filters and never stores them, so the
+        # pinned sites it ticks are the ones it shows.
+        self._filter = (
+            site_catalogue_filter(document, self._rows) if select is None else SiteCatalogueFilter()
+        )
+        if select is not None:
+            self._choose(preselected_sites(document, self._rows, select))
         # Only a filter the user changes is stored, so a visit that changes nothing saves
         # nothing; an edit is compared with the stored filter, not this visit's opening one.
         self._opening_filter = self._filter
@@ -255,6 +310,15 @@ class MuonSitesDialog(StructureViewerDialog):
         self.pinned_only_box.setToolTip("Show only the sites pinned to the Muon Sites summary.")
         self.pinned_only_box.toggled.connect(self._on_filters_changed)
         counts.addWidget(self.pinned_only_box)
+        self.can_be_used_box = QCheckBox(CAN_BE_USED_HERE_TEXT, page)
+        self.can_be_used_box.setChecked(True)
+        self.can_be_used_box.setToolTip(
+            "Show only the sites this page can use. Off: the others are greyed, with the "
+            "reason in their tooltip."
+        )
+        self.can_be_used_box.toggled.connect(lambda _checked: self._apply_filters())
+        self.can_be_used_box.setVisible(self._select is not None)
+        counts.addWidget(self.can_be_used_box)
         counts.addStretch(1)
         self.count_label = QLabel(page)
         style_hint_text(self.count_label)
@@ -266,7 +330,9 @@ class MuonSitesDialog(StructureViewerDialog):
         left.addLayout(counts)
 
         self.table = create_workflow_table(
-            SITE_CATALOGUE_COLUMNS,
+            (self._select.verb, *SITE_CATALOGUE_COLUMNS)
+            if self._select is not None
+            else SITE_CATALOGUE_COLUMNS,
             selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
             editable=True,
             default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
@@ -279,13 +345,17 @@ class MuonSitesDialog(StructureViewerDialog):
             | QAbstractItemView.EditTrigger.EditKeyPressed
         )
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(_SITE_COLUMN, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(self._site_column, QHeaderView.ResizeMode.Stretch)
         # A long analysis name is shortened in its cell, whole in the tooltip, so the
         # table never scrolls sideways for it.
-        header.setSectionResizeMode(_ANALYSIS_COLUMN, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(self._analysis_column, QHeaderView.ResizeMode.Fixed)
         header.resizeSection(
-            _ANALYSIS_COLUMN, self.table.fontMetrics().averageCharWidth() * _ANALYSIS_CHARACTERS
+            self._analysis_column,
+            self.table.fontMetrics().averageCharWidth() * _ANALYSIS_CHARACTERS,
         )
+        if self._select is not None:
+            # Space ticks the current row's site, whichever cell has the focus.
+            self.table.installEventFilter(self)
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(False)
@@ -348,6 +418,8 @@ class MuonSitesDialog(StructureViewerDialog):
         self.notes_edit.setAccessibleName("Site notes")
         self.notes_edit.setPlaceholderText("Notes on this site")
         self.notes_edit.setTabChangesFocus(True)
+        # Choosing sites changes nothing else, so the notes are only read there.
+        self.notes_edit.setReadOnly(self._select is not None)
         self.notes_edit.setFixedHeight(self.notes_edit.fontMetrics().lineSpacing() * 5)
         self.notes_edit.textChanged.connect(self._on_notes_changed)
         notes_label.setBuddy(self.notes_edit)
@@ -419,6 +491,95 @@ class MuonSitesDialog(StructureViewerDialog):
     def current_filter(self) -> SiteCatalogueFilter:
         return self._filter
 
+    @property
+    def _site_column(self) -> int:
+        return _SITE_COLUMN + self._offset
+
+    @property
+    def _analysis_column(self) -> int:
+        return _ANALYSIS_COLUMN + self._offset
+
+    def selection_reason(self, row: SiteBrowserRow) -> str:
+        """In select mode, why the calling page cannot use ``row``'s site; ``""`` when it can."""
+
+        if self._select is None:
+            return ""
+        return site_selection_reason(self._document, row, self._select)
+
+    def chosen_sites(self) -> list[UUID]:
+        """The sites ticked in select mode, in the catalogue's order."""
+
+        chosen = set(self._chosen)
+        return [row.site_id for row in self._rows if row.site_id in chosen]
+
+    def _source_key(self, site_id: UUID) -> str:
+        record = self._document.stopping_sites.get(site_id) if self._document is not None else None
+        return record.source_key if record is not None else ""
+
+    def _choose(self, site_ids: Sequence[UUID]) -> None:
+        """Make ``site_ids`` the ticked sites.
+
+        Each keeps the source it named when it was ticked; a newly ticked site
+        takes the one its record names now.
+        """
+
+        self._chosen = list(site_ids)
+        self._chosen_sources = {
+            site_id: self._chosen_sources.get(site_id) or self._source_key(site_id)
+            for site_id in self._chosen
+        }
+
+    def _choice_is_valid(self, site_id: UUID, rows: dict[UUID, SiteBrowserRow]) -> bool:
+        """Whether ticked ``site_id`` can still be used, for the source it was ticked for."""
+
+        return (
+            site_id in rows
+            and not self.selection_reason(rows[site_id])
+            and self._source_key(site_id) == self._chosen_sources.get(site_id)
+        )
+
+    def _keep_valid_choices(self) -> None:
+        """Untick a site the reload made unusable, or whose record now names another source.
+
+        The page is given the source the user ticked, never a different one.
+        """
+
+        rows = {row.site_id: row for row in self._rows}
+        self._choose([site_id for site_id in self._chosen if self._choice_is_valid(site_id, rows)])
+
+    def chosen_keys(self) -> list[str]:
+        """The source keys of the sites ticked in select mode, each once.
+
+        Read against the project as it is now: a ticked site that can no
+        longer be used, or whose record names another source than the one
+        ticked, gives none.
+        """
+
+        rows = {row.site_id: row for row in self._rows}
+        return chosen_source_keys(
+            self._document,
+            [site_id for site_id in self.chosen_sites() if self._choice_is_valid(site_id, rows)],
+        )
+
+    def set_chosen(self, site_id: UUID, chosen: bool) -> None:
+        """Tick or untick ``site_id`` in select mode; a site the page cannot use stays unticked.
+
+        With ``one``, ticking a site unticks the others.
+        """
+
+        if self._select is None:
+            return
+        row = next((item for item in self._rows if item.site_id == site_id), None)
+        if row is None or (chosen and self.selection_reason(row)):
+            return
+        if chosen and not self._select.many:
+            self._choose([site_id])
+        elif chosen and site_id not in self._chosen:
+            self._choose([*self._chosen, site_id])
+        elif not chosen:
+            self._choose([item for item in self._chosen if item != site_id])
+        self._refresh_checks()
+
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
         # Only a shown catalogue follows the sites.
@@ -443,9 +604,14 @@ class MuonSitesDialog(StructureViewerDialog):
         selected = self.selected_row()
         had_rows = bool(self._rows)
         self._relaxed_with_cache.clear()
+        if self._select is not None:
+            self._select.refresh_reason()
         self._reload_rows()
-        if not had_rows and self._rows and not self._filter_edited:
-            # The first sites: the stored filters were never read against any.
+        if self._select is not None:
+            self._keep_valid_choices()
+        if not had_rows and self._rows and not self._filter_edited and self._select is None:
+            # The first sites: the stored filters were never read against any. Select
+            # mode keeps its default filters, so a saved search never hides a site there.
             self._filter = site_catalogue_filter(self._document, self._rows)
             self._opening_filter = self._filter
         # A charge state or analysis whose last site went shows "All", and filters as it.
@@ -457,7 +623,7 @@ class MuonSitesDialog(StructureViewerDialog):
     def _reload_rows(self) -> None:
         self._rows = site_browser_rows(self._document)
         self._stack.setCurrentIndex(0 if self._rows else 1)
-        self.rename_button.setVisible(bool(self._rows))
+        self.rename_button.setVisible(bool(self._rows) and self._select is None)
         charges, analyses = site_catalogue_choices(self._rows)
         for combo, choices in ((self.charge_combo, charges), (self.analysis_combo, analyses)):
             current = combo.currentData()
@@ -476,7 +642,13 @@ class MuonSitesDialog(StructureViewerDialog):
 
     def _filtered(self, site_filter: SiteCatalogueFilter) -> list[SiteBrowserRow]:
         any_pinned = self._any_pinned()
-        return [row for row in self._rows if site_filter.matches(row, any_pinned=any_pinned)]
+        usable_only = self._select is not None and self.can_be_used_box.isChecked()
+        return [
+            row
+            for row in self._rows
+            if site_filter.matches(row, any_pinned=any_pinned)
+            and not (usable_only and self.selection_reason(row))
+        ]
 
     # --- filters --------------------------------------------------------------------
 
@@ -529,12 +701,15 @@ class MuonSitesDialog(StructureViewerDialog):
             or site_filter.charge_state
             or site_filter.analysis
             or (site_filter.pinned_only and self._any_pinned())
+            or (self._select is not None and self.can_be_used_box.isChecked())
         )
 
     def _clear_filters(self) -> None:
         self._filter = self._filter.cleared()
         self._filter_edited = True
         self._show_filter(self._filter)
+        with QSignalBlocker(self.can_be_used_box):
+            self.can_be_used_box.setChecked(False)
         self._apply_filters()
 
     def _apply_filters(self, *, select: UUID | None = None) -> None:
@@ -546,6 +721,7 @@ class MuonSitesDialog(StructureViewerDialog):
             shown.sort(key=lambda row: site_catalogue_sort_key(row, column), reverse=descending)
         self._shown = shown
         self._fill_table()
+        self._refresh_accept_button()
         self.count_label.setText(site_catalogue_count_text(len(shown), len(self._rows)))
         self.clear_filters_button.setEnabled(self._filter_is_active())
         self.survey.set_survey(
@@ -562,23 +738,73 @@ class MuonSitesDialog(StructureViewerDialog):
                 self.table.clearSelection()
                 self.table.setRowCount(len(self._shown))
                 for index, row in enumerate(self._shown):
+                    reason = self.selection_reason(row)
+                    if self._select is not None:
+                        self.table.setItem(index, 0, self._check_item(row, reason))
                     for column, text in enumerate(_cell_texts(row)):
                         item = QTableWidgetItem(text)
                         item.setData(_SITE_ID_ROLE, row.site_id)
                         flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-                        if column == _SITE_COLUMN:
+                        if column == _SITE_COLUMN and self._select is None:
                             flags |= Qt.ItemFlag.ItemIsEditable
                         item.setFlags(flags)
                         tips = [text] if column == _ANALYSIS_COLUMN else []
-                        if row.stale_reason:
+                        if reason:
+                            item.setForeground(muted_text_brush())
+                            tips.append(reason)
+                        elif row.stale_reason:
                             item.setForeground(muted_text_brush())
                             tips.append(f"Stale: {row.stale_reason}")
                         if tips:
                             item.setToolTip("\n".join(tips))
-                        self.table.setItem(index, column, item)
+                        self.table.setItem(index, column + self._offset, item)
         finally:
             self._filling = False
         self._fit_table_width()
+
+    def _check_item(self, row: SiteBrowserRow, reason: str) -> QTableWidgetItem:
+        """The select-mode check box of ``row``: greyed, with the reason, when it cannot be chosen."""
+
+        item = QTableWidgetItem("")
+        item.setData(_SITE_ID_ROLE, row.site_id)
+        item.setCheckState(
+            Qt.CheckState.Checked if row.site_id in self._chosen else Qt.CheckState.Unchecked
+        )
+        if reason:
+            # Selectable, so the row still shows its facts, but not enabled: never ticked.
+            item.setFlags(Qt.ItemFlag.ItemIsSelectable)
+            item.setToolTip(reason)
+        else:
+            item.setFlags(
+                Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+                | Qt.ItemFlag.ItemIsUserCheckable
+            )
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{self._select.verb} {row.name}")
+        return item
+
+    def _refresh_checks(self) -> None:
+        self._filling = True
+        try:
+            with QSignalBlocker(self.table):
+                for index, row in enumerate(self._shown):
+                    item = self.table.item(index, 0)
+                    if item is not None:
+                        item.setCheckState(
+                            Qt.CheckState.Checked
+                            if row.site_id in self._chosen
+                            else Qt.CheckState.Unchecked
+                        )
+        finally:
+            self._filling = False
+        self._refresh_accept_button()
+
+    def _refresh_accept_button(self) -> None:
+        if self._select is None or self.accept_button is None:
+            return
+        count = len(self.chosen_keys())
+        self.accept_button.setText(self._select.accept_label(count))
+        self.accept_button.setEnabled(count > 0)
 
     def _fit_table_width(self) -> None:
         """Keep the table wide enough for every column, the Site column shortened.
@@ -588,15 +814,22 @@ class MuonSitesDialog(StructureViewerDialog):
 
         site = self.table.fontMetrics().averageCharWidth() * _SITE_CHARACTERS
         site = max(site, self.table.horizontalHeader().minimumSectionSize())
-        self.table.setMinimumWidth(table_natural_width(self.table, shortened={_SITE_COLUMN: site}))
+        self.table.setMinimumWidth(
+            table_natural_width(self.table, shortened={self._site_column: site})
+        )
 
     def _sort_by(self, column: int) -> None:
+        column -= self._offset
+        if column < 0:
+            # The check-box column does not sort.
+            return
         descending = self._sort is not None and self._sort == (column, False)
         self._sort = (column, descending)
         header = self.table.horizontalHeader()
         header.setSortIndicatorShown(True)
         header.setSortIndicator(
-            column, Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder
+            column + self._offset,
+            Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder,
         )
         self._apply_filters()
 
@@ -645,6 +878,8 @@ class MuonSitesDialog(StructureViewerDialog):
             button.setAccessibleName(text)
             button.setObjectName("overviewActionButton")
             button.setToolTip("Close the catalogue and open this row on its page.")
+            # Choosing sites opens no other page.
+            button.setEnabled(self._select is None)
             button.clicked.connect(
                 lambda _checked=False, use=use: self._request_route(
                     use.route, use.row_key, use.label
@@ -666,6 +901,17 @@ class MuonSitesDialog(StructureViewerDialog):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
         if watched is self.facts_area.viewport() and event.type() == QEvent.Type.Resize:
             self._fit_link_texts()
+        if (
+            watched is self.table
+            and self._select is not None
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() == Qt.Key.Key_Space
+            and self.table.state() != QAbstractItemView.State.EditingState
+        ):
+            row = self.selected_row()
+            if row is not None:
+                self.set_chosen(row.site_id, row.site_id not in self._chosen)
+            return True
         return super().eventFilter(watched, event)
 
     def _fit_link_texts(self) -> None:
@@ -718,10 +964,14 @@ class MuonSitesDialog(StructureViewerDialog):
         self._apply_filters(select=site_id)
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
-        if self._filling or item.column() != _SITE_COLUMN:
+        if self._filling:
             return
         site_id = item.data(_SITE_ID_ROLE)
-        if isinstance(site_id, UUID):
+        if not isinstance(site_id, UUID):
+            return
+        if self._select is not None and item.column() == 0:
+            self.set_chosen(site_id, item.checkState() == Qt.CheckState.Checked)
+        elif self._select is None and item.column() == _SITE_COLUMN:
             self.rename(site_id, item.text())
 
     # --- leaving --------------------------------------------------------------------
@@ -735,12 +985,36 @@ class MuonSitesDialog(StructureViewerDialog):
 
         self._refresh_timer.stop()
         if (
-            self._filter_edited
+            self._select is None
+            and self._filter_edited
             and self._filter != self._opening_filter
             and store_site_catalogue_filter(self._document, self._filter)
         ):
             self.changed = True
         super().done(result)
+
+
+def choose_sites(
+    document: ProjectDocument,
+    request: SiteSelectionRequest,
+    *,
+    relaxed_with: Callable[[SiteBrowserRow], str] | None = None,
+    parent: QWidget | None = None,
+) -> SiteChoice:
+    """Open the Site catalogue in select mode for ``request`` and return what was chosen.
+
+    Kept as a module-level function so tests replace it instead of driving a
+    modal dialog; callers look it up on the module at call time.
+    """
+
+    dialog = MuonSitesDialog(document, relaxed_with=relaxed_with, select=request, parent=parent)
+    try:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        route = dialog.requested_route
+        keys = tuple(dialog.chosen_keys()) if accepted and route is None else ()
+    finally:
+        dialog.deleteLater()
+    return SiteChoice(keys, route[0] if route is not None else "")
 
 
 class SiteCatalogueController(QObject):
@@ -816,10 +1090,13 @@ class SiteCatalogueController(QObject):
 
 
 __all__ = [
+    "CAN_BE_USED_HERE_TEXT",
     "EMPTY_TEXT",
     "GO_TO_MUON_SITES_TEXT",
     "MuonSitesDialog",
     "OPEN_SHORTCUT",
     "SITE_CATALOGUE_TITLE",
     "SiteCatalogueController",
+    "SiteChoice",
+    "choose_sites",
 ]

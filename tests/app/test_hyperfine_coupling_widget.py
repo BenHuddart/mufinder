@@ -23,14 +23,13 @@ from tests.support.row_menu import (
 )
 
 
-def _source_row(key: str = "site-a", status: str = "ready", pinned: str = "") -> HyperfineSourceRow:
+def _source_row(key: str = "site-a", status: str = "ready") -> HyperfineSourceRow:
     return HyperfineSourceRow(
         key=key,
         label="Site A",
         charge_state="Positive muon",
         source_job="relax-a",
         status=status,
-        pinned_label=pinned,
     )
 
 
@@ -99,21 +98,16 @@ def test_use_in_magnetic_fields_needs_one_result_that_can_be_handed_over(qapp) -
     assert emitted == ["ok"]
 
 
-def test_source_rows_rename_in_place_unless_pinned(qapp) -> None:
+def test_source_rows_are_counted_and_named_read_only(qapp) -> None:
+    # A site is renamed in the Site catalogue, so the Site cell does not edit.
     widget = HyperfineCouplingWidget()
-    renamed: list[tuple[str, str]] = []
-    widget.source_label_renamed.connect(lambda key, label: renamed.append((key, label)))
-    widget.set_site_scope(show_every_site=True)
-    widget.set_sources([_source_row("a"), _source_row("b", pinned="Mu1")])
+    assert widget._source_label.text() == "Sites (0)"
+    widget.set_sources([_source_row("a"), _source_row("b")])
 
-    assert widget._source_label.text() == "Eligible relaxed sites (2)"
-    editable = widget._sources_table.item(0, 0)
-    pinned = widget._sources_table.item(1, 0)
-    assert editable.flags() & Qt.ItemFlag.ItemIsEditable
-    assert not pinned.flags() & Qt.ItemFlag.ItemIsEditable
-    assert pinned.text() == "Mu1"
-    editable.setText("Renamed")
-    assert renamed == [("a", "Renamed")]
+    assert widget._source_label.text() == "Sites (2)"
+    assert widget._sources_table.item(1, 0).text() == "Site A"
+    assert not widget._sources_table.item(0, 0).flags() & Qt.ItemFlag.ItemIsEditable
+    assert "Site catalogue" in widget._sources_table.horizontalHeaderItem(0).toolTip()
 
 
 def test_the_page_has_no_reset_button(qapp) -> None:
@@ -138,8 +132,8 @@ def test_an_ended_row_menu_runs_and_configures_without_reset(qapp, monkeypatch, 
     menu = open_row_menu(widget._sources_table, row=0)
 
     assert_offers_no_reset(menu)
-    # Rows come from completed relaxations, so there is no Remove.
-    assert "Remove" not in menu.texts()
+    # A row with a job stays on the page, so Remove is offered but disabled.
+    assert menu.action("Remove").enabled is False
     trigger(menu, "Run on cluster")
     trigger(menu, "Configure…")
     assert submitted == [["a"]]

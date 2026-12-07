@@ -133,7 +133,7 @@ says how the batch stands: ``3 of 10 completed`` while jobs are still running,
 Entries use the names the rest of MuFinder shows. A calculation is named by
 its workflow and its row in that workflow's table (``pristine relaxation
 relax_1``, ``muonium relaxation Random Site 1``, ``phonon calculation for
-24d · cluster 1``, ``hyperfine calculation for 24d · cluster 1``); a
+24d · site 1``, ``hyperfine calculation for 24d · site 1``); a
 calculation whose record names no row, such as a
 convergence point, is named by its job name. A phonon or hyperfine calculation
 names its site as described under `Site names`_. Where it ran is ``this
@@ -175,7 +175,7 @@ numbers in its summary line and in full on the expanded card.
        their weights, its end time and damping.
    * - ``Zero-point energy calculated``
      - A Quantum Corrections phonon job completes
-     - ``ZPE at 8g · cluster 1: 0.558 eV; ordering unchanged``. The charge state, muon modes,
+     - ``ZPE at 8g · site 1: 0.558 eV; ordering unchanged``. The charge state, muon modes,
        zero-point widths and ``w1``. With two or more comparable sites, a table of
        ``ΔE``, ``ZPE`` and ``ΔE + ZPE``. A phonon warning, such as the muon-mass
        check, stamps the entry ``Attention``.
@@ -220,21 +220,21 @@ Site names
 
 An entry names a relaxed muon site as the page it comes from shows it:
 
-- A site pinned to the Muon Sites summary takes its summary name
-  (``24d · cluster 1``) in phonon and hyperfine calculations, zero-point
-  energies and a magnetic field calculated at a pinned cluster. An energy
-  barrier names its ends as Energy Barriers names a hop
-  (``8g · site 1 → 16m · site 2``).
-- A site that is not pinned, such as a manual site never grouped, keeps its own
-  label (``Manual Site 1``), and a field at a cluster that is not pinned keeps
-  the name the Magnetic Fields page lists it by.
+- A phonon or hyperfine calculation and a zero-point energy name the site as
+  the Site catalogue does (``24d · site 1``); a site the catalogue has no
+  record of, such as a manual site never grouped, keeps its own label
+  (``Manual Site 1``). An energy barrier names its ends as Energy Barriers
+  names a hop (``8g · site 1 → 16m · site 2``).
+- A magnetic field calculated at a pinned cluster takes the cluster's summary
+  name (``24d · cluster 1``), and a field at a cluster that is not pinned
+  keeps the name the Magnetic Fields page lists it by.
 - A phonon or hyperfine calculation of a site relaxed in its second charge
   state adds that charge state (``Manual Site 1 (muonium)``), so the site's
   two rows read apart.
 
-A pinned site keeps its summary name in the Journal when a page shows every
-relaxed site. An entry keeps the names it was written with: pinning, re-pinning
-or regrouping later leaves older entries as they read.
+An entry keeps the names it was written with: renaming a site in the Site
+catalogue, pinning, re-pinning or regrouping later leaves older entries as
+they read.
 
 What the Journal includes
 ~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -324,8 +324,8 @@ class HostWork:
 def _quantum_row_site_name(document: ProjectDocument, key: str) -> str | None:
     """Return the name the Quantum Corrections page gives row ``key``'s site, or ``None``.
 
-    The site's :func:`~mufinder.services.muon_sites_summary.relaxed_site_name`,
-    its Muon Sites name when pinned; a source relaxed in the site's second
+    The site's name from :func:`~mufinder.services.muon_sites_summary.relaxed_site_names`,
+    its stopping-site record's name; a source relaxed in the site's second
     charge state adds that charge state (``"Site 1 (muonium)"``), so one site's
     two rows read apart. ``None`` when the row's source is no longer eligible.
     """
@@ -418,6 +418,18 @@ def _known_input_structure(
     if input_structure_id is None or input_structure_id not in document.structures:
         raise ValueError("input_structure_id must reference a known structure.")
     return input_structure_id
+
+
+def _relaxed_sites_text(configuration: object, input_site_ids: Sequence[UUID]) -> str:
+    """Count a relaxed-site page's sites as its Journal card does: one per stored source.
+
+    A site relaxed in two charge states is two sources over one input site.
+    Without a ``sources`` list the input sites are counted.
+    """
+
+    sources = configuration.get("sources") if isinstance(configuration, Mapping) else None
+    count = len(sources) if isinstance(sources, list) else len(input_site_ids)
+    return plural(count, "relaxed site")
 
 
 def _require_known_inputs(
@@ -1891,10 +1903,12 @@ class ProjectService:
 
         Rebuilt from ``definition`` as it is now, with an empty job map, for a
         workflow that holds the record until a submission is accepted. Covers
-        the pristine- and muon-relaxation, UEP and convergence-sweep
-        definitions; ``None`` for any other (whose held record is written as it
-        was), and for a muon-relaxation definition with no rows, whose
-        registration records nothing.
+        the pristine- and muon-relaxation, UEP, convergence-sweep, Quantum
+        Corrections and Hyperfine Coupling definitions (the last two count
+        their stored sources, which ``Add sites…`` and removal keep current);
+        ``None`` for any other (whose held record is written as it was), and
+        for a muon-relaxation definition with no rows, whose registration
+        records nothing.
         """
 
         stage = definition.workflow_stage
@@ -1934,6 +1948,18 @@ class ProjectService:
                 stage_spec(WorkflowStage.CONVERGENCE_KPOINT).configure_action or "",
                 f"Configured k-point convergence with {plural(len(sweep_values), 'grid value')}",
                 {"job_ids_by_grid": {}, **sweep_context},
+            ),
+            WorkflowStage.QUANTUM_CORRECTIONS: (
+                stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).configure_action or "",
+                "Configured Quantum Corrections with "
+                f"{_relaxed_sites_text(configuration, definition.input_site_ids)}",
+                {"job_ids_by_label": {}},
+            ),
+            WorkflowStage.HYPERFINE_COUPLING: (
+                stage_spec(WorkflowStage.HYPERFINE_COUPLING).configure_action or "",
+                "Configured Hyperfine Coupling with "
+                f"{_relaxed_sites_text(configuration, definition.input_site_ids)}",
+                {"job_ids_by_label": {}},
             ),
         }
         if stage not in records or (stage == WorkflowStage.MUON_RELAXATION and not rows):
@@ -2040,7 +2066,9 @@ class ProjectService:
             stage=WorkflowStage.QUANTUM_CORRECTIONS,
             calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
             action=stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).configure_action or "",
-            description=f"Configured Quantum Corrections with {plural(len(input_site_ids), 'relaxed site')}",
+            description=(
+                f"Configured Quantum Corrections with {_relaxed_sites_text(snapshot, input_site_ids)}"
+            ),
             configuration=snapshot,
             output_directory=output_directory,
             extra_parameters={"job_ids_by_label": dict(job_ids_by_label or {})},
@@ -2063,13 +2091,17 @@ class ProjectService:
         """Persist one Hyperfine Coupling configuration (one magres job per relaxed site)."""
 
         _require_known_inputs(document, input_structure_ids, input_site_ids)
+        configuration = to_jsonable(parameters)
         return self._register_definition(
             document,
             stage=WorkflowStage.HYPERFINE_COUPLING,
             calc_type=HYPERFINE_SET_CALC_TYPE,
             action=stage_spec(WorkflowStage.HYPERFINE_COUPLING).configure_action or "",
-            description=f"Configured Hyperfine Coupling with {plural(len(input_site_ids), 'relaxed site')}",
-            configuration=to_jsonable(parameters),
+            description=(
+                "Configured Hyperfine Coupling with "
+                f"{_relaxed_sites_text(configuration, input_site_ids)}"
+            ),
+            configuration=configuration,
             output_directory=output_directory,
             extra_parameters={"job_ids_by_label": {}},
             input_structure_ids=input_structure_ids,
@@ -2674,6 +2706,29 @@ class ProjectService:
             ),
         )
         return structure
+
+    def hosts_of_relaxed_sites(
+        self, document: ProjectDocument, sources: Sequence[tuple[UUID, UUID]]
+    ) -> list[Structure]:
+        """Return the host structures ``sources`` belong to, each once, in order.
+
+        Each source is a relaxed structure and its site, as a Hyperfine
+        Coupling or Quantum Corrections row runs from: its host is where the
+        structure's ``parent_structure_id`` chain leads
+        (:meth:`resolve_underlying_host`), else the site's
+        ``source_structure_id``. A source whose host cannot be found adds none.
+        """
+
+        hosts: dict[UUID, Structure] = {}
+        for structure_id, site_id in sources:
+            host_id = self.resolve_underlying_host(document, structure_id)
+            if host_id is None:
+                site = document.sites.get(site_id)
+                host_id = site.source_structure_id if site is not None else None
+            host = document.structures.get(host_id) if host_id is not None else None
+            if host is not None:
+                hosts.setdefault(host.id, host)
+        return list(hosts.values())
 
     def resolve_underlying_host(self, document: ProjectDocument, structure_id: UUID) -> UUID | None:
         """Walk the parent_structure_id chain to find the host root.

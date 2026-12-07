@@ -747,8 +747,11 @@ class MainWindow(QMainWindow):
             self._hyperfine_coupling_view,
         )
         self._workflow_controllers.append(self._hyperfine_coupling_controller)
-        self._hyperfine_coupling_view.source_label_renamed.connect(
-            self._hyperfine_coupling_controller.rename_source
+        self._hyperfine_coupling_view.add_sites_requested.connect(
+            self._hyperfine_coupling_controller.add_sites
+        )
+        self._hyperfine_coupling_view.remove_requested.connect(
+            self._hyperfine_coupling_controller.remove_sources
         )
         self._hyperfine_coupling_view.configure_requested.connect(
             self._hyperfine_coupling_controller.configure_sources
@@ -758,12 +761,6 @@ class MainWindow(QMainWindow):
         )
         self._hyperfine_coupling_view.submit_cluster_requested.connect(
             lambda values: self._hyperfine_coupling_controller.submit(values, target="cluster")
-        )
-        self._hyperfine_coupling_view.show_every_site_toggled.connect(
-            self._hyperfine_coupling_controller.set_show_every_site
-        )
-        self._hyperfine_coupling_view.open_muon_sites_requested.connect(
-            lambda: self._set_active_route("muon_sites")
         )
         self._connect_workflow_row_actions(
             self._hyperfine_coupling_view, self._hyperfine_coupling_controller
@@ -789,20 +786,17 @@ class MainWindow(QMainWindow):
         self._quantum_corrections_view.submit_cluster_requested.connect(
             lambda values: self._quantum_corrections_controller.submit(values, target="cluster")
         )
-        self._quantum_corrections_view.show_every_site_toggled.connect(
-            self._quantum_corrections_controller.set_show_every_site
+        self._quantum_corrections_view.add_sites_requested.connect(
+            self._quantum_corrections_controller.add_sites
         )
-        self._quantum_corrections_view.open_muon_sites_requested.connect(
-            lambda: self._set_active_route("muon_sites")
+        self._quantum_corrections_view.remove_requested.connect(
+            self._quantum_corrections_controller.remove_sources
         )
         self._connect_workflow_row_actions(
             self._quantum_corrections_view, self._quantum_corrections_controller
         )
         self._quantum_corrections_view.configure_requested.connect(
             self._quantum_corrections_controller.configure_sources
-        )
-        self._quantum_corrections_view.source_label_renamed.connect(
-            self._quantum_corrections_controller.rename_source
         )
         self._quantum_corrections_view.analysis_requested.connect(
             self._quantum_corrections_controller.open_analysis
@@ -2341,8 +2335,7 @@ class MainWindow(QMainWindow):
         return HyperfineCouplingDeps(
             handle_structure_host_mismatch=lambda m: self._handle_structure_host_mismatch(m),
             handle_site_host_mismatch=lambda m: self._handle_site_host_mismatch(m),
-            refresh_site_label_views=self._refresh_views_after_site_rename,
-            shutting_down=lambda: self._shutting_down,
+            show_page=lambda route: self.show_page(route),
         )
 
     def _build_quantum_corrections_deps(self) -> QuantumCorrectionsDeps:
@@ -2351,15 +2344,9 @@ class MainWindow(QMainWindow):
         return QuantumCorrectionsDeps(
             handle_structure_host_mismatch=lambda m: self._handle_structure_host_mismatch(m),
             handle_site_host_mismatch=lambda m: self._handle_site_host_mismatch(m),
-            refresh_site_label_views=self._refresh_views_after_site_rename,
+            show_page=lambda route: self.show_page(route),
             show_warning=lambda title, text: QMessageBox.warning(self, title, text),
-            shutting_down=lambda: self._shutting_down,
         )
-
-    def _refresh_views_after_site_rename(self) -> None:
-        self._refresh_pinned_site_consumers()
-        self._refresh_muon_sites_summary()
-        self._refresh_magnetic_field_view()
 
     def _build_energy_barriers_deps(self) -> EnergyBarriersDeps:
         """Build the energy-barriers (NEB) controller's deps: its window dialogs."""

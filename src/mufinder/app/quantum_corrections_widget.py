@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app.pinned_sites_scope import PinnedSitesScopeBar
 from mufinder.app.theme import form_spacing, page_margins, style_section_title
 from mufinder.app.workflow_row_widget import RelaxedSiteSourceTableWidget
 from mufinder.app.workflow_steps import WorkflowSteps
@@ -35,7 +34,7 @@ NO_VALUE_TEXT = "–"
 
 #: The table's column headers and one-line tooltips, in column order.
 SITE_COLUMNS: tuple[tuple[str, str], ...] = (
-    ("Site", "Pinned summary label, or the relaxed site's label (double-click to rename)"),
+    ("Site", "The site's name, as the Site catalogue gives it; rename it there"),
     ("Charge", "Charge state of the source relaxation: positive muon or muonium"),
     (
         "dE (eV)",
@@ -68,7 +67,10 @@ class QuantumSourceRow:
     ``result_id`` names the result ``Open Analysis`` opens, empty without one;
     ``warnings`` are those stored with that result. ``zpe_mark`` says when the ZPE may
     not belong to the site's current geometry (``earlier`` or ``unconfirmed``), and
-    ``notes`` are further lines for the row tooltip.
+    ``notes`` are further lines for the row tooltip. ``stale`` marks a chosen site that
+    went stale before it ran (greyed, ``status`` says why); ``removable`` a chosen site
+    that has not run, which ``Remove`` takes off the page; ``leaves_catalogue`` whether
+    removing it takes its site out of the Site catalogue.
 
     An empty ``key`` marks a result with no eligible site: a read-only row
     that no job action reaches and only ``Open Analysis`` acts on.
@@ -82,7 +84,6 @@ class QuantumSourceRow:
     source_job: str
     num_farms_display: str
     status: str
-    pinned_label: str = ""
     zpe: str = NO_VALUE_TEXT
     corrected_energy: str = NO_VALUE_TEXT
     widths: str = NO_VALUE_TEXT
@@ -92,25 +93,25 @@ class QuantumSourceRow:
     warnings: tuple[str, ...] = ()
     zpe_mark: str = ""
     notes: tuple[str, ...] = ()
+    stale: bool = False
+    removable: bool = False
+    leaves_catalogue: bool = False
 
 
 class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
     """The flow as three steps (Sites, Run, Results) above one table of sites.
 
-    The table, its targeting, the editable site label and the row menu come from
-    :class:`RelaxedSiteSourceTableWidget`; this widget adds the steps and the
-    result columns.
+    The table, its targeting, ``Add sites…``, the removal of a chosen site and
+    the row menu come from :class:`RelaxedSiteSourceTableWidget`; this widget
+    adds the steps and the result columns.
     """
 
     configure_requested = Signal(object)
-    source_label_renamed = Signal(str, str)
     submit_local_requested = Signal(list)
     submit_cluster_requested = Signal(list)
     cancel_requested = Signal(object)
     inspect_failed_requested = Signal(object)
     analysis_requested = Signal(str)
-    show_every_site_toggled = Signal(bool)
-    open_muon_sites_requested = Signal()
     open_energy_barriers_requested = Signal()
 
     _SOURCE_STATUS_COLUMN = 8
@@ -119,6 +120,7 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
     _CONFIGURE_SIGNAL = "configure_requested"
     _SUBMIT_LOCAL_SIGNAL = "submit_local_requested"
     _SUBMIT_CLUSTER_SIGNAL = "submit_cluster_requested"
+    _PAGE_TITLE = "Quantum Corrections"
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -137,10 +139,8 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
 
         sites_step = steps.add_step("Sites")
         self._source_label = sites_step.status
-        self._site_scope = PinnedSitesScopeBar(self, link_always_shown=True)
-        self._site_scope.show_every_site_toggled.connect(self.show_every_site_toggled)
-        self._site_scope.open_muon_sites_requested.connect(self.open_muon_sites_requested)
-        sites_step.actions.addWidget(self._site_scope, 1)
+        sites_step.actions.addWidget(self._make_add_sites_button(self))
+        sites_step.actions.addStretch(1)
 
         run_step = steps.add_step("Run")
         self._run_status_label = run_step.status
@@ -184,18 +184,13 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
         )
         set_header_tooltips(self._sources_table, dict(SITE_COLUMNS))
         self._sources_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self._sources_table.setEditTriggers(
-            QAbstractItemView.EditTrigger.DoubleClicked
-            | QAbstractItemView.EditTrigger.EditKeyPressed
-        )
         self._sources_table.itemSelectionChanged.connect(self._update_actions)
-        self._sources_table.itemChanged.connect(self._on_source_item_changed)
-        # Rows here are derived from completed relaxations, so there is no
-        # Remove; a failed row is run again from its row.
+        # Only a chosen site that has not run is removed; a failed row is run again.
         self._sources_table.setToolTip(
-            "Right-click selected rows to run, cancel, inspect, or configure them."
+            "Right-click selected rows to run, cancel, inspect, configure, or remove them."
         )
-        self._bind_source_row_menu()
+        self._bind_source_row_menu(extra_actions=(self._remove_action(),))
+        self._bind_remove_keys()
         self._sources_feedback = SelectionFeedback(
             self._sources_table,
             run_local_button=self._submit_local_button,
@@ -203,13 +198,13 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
             status_for_row=self._source_row_status,
         )
         layout.addWidget(self._sources_table, 1)
+        layout.addWidget(self._make_empty_sites_label(self), 1)
 
-        self._update_source_label(0)
-        self._update_actions()
+        self.set_sources([])
 
     def source_row_values(self, row: QuantumSourceRow) -> tuple[str, ...]:
         return (
-            row.pinned_label or row.label,
+            row.label,
             row.charge_state,
             row.relative_energy,
             f"{_marked(row.zpe, row)} ({row.zpe_mark})" if row.zpe_mark else _marked(row.zpe, row),
@@ -232,13 +227,16 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
     def refresh_source_actions(self, selected_rows: Sequence[QuantumSourceRow]) -> None:
         super().refresh_source_actions(selected_rows)
         sites = self._site_rows()
+        # A stale site cannot be configured: it has no relaxation to start from.
         self._batch_configure_button.setEnabled(
-            bool(sites) and (not selected_rows or any(row.key for row in selected_rows))
+            bool(_configurable(sites)) and (not selected_rows or bool(_configurable(selected_rows)))
         )
-        # An edited row still holds its completed result until it runs again.
-        completed = sum(row.status in {"completed", EDITED_ROW_STATUS} for row in sites)
+        # An edited row still holds its completed result until it runs again. A
+        # stale site can never complete, so it is not counted.
+        runnable = [row for row in sites if not row.stale]
+        completed = sum(row.status in {"completed", EDITED_ROW_STATUS} for row in runnable)
         self._run_status_label.setText(
-            f"{completed} of {len(sites)} completed" if sites else "No sites to run"
+            f"{completed} of {len(runnable)} completed" if runnable else "No sites to run"
         )
 
         has_results = any(row.result_id for row in self._source_rows)
@@ -268,26 +266,24 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
 
     def _update_source_label(self, _count: int) -> None:
         count = len(self._site_rows())
-        if self._show_every_site:
-            self._source_label.setText(f"{count} relaxed site{'' if count == 1 else 's'}")
-            return
-        pinned = sum(bool(row.pinned_label) for row in self._source_rows)
-        text = f"{pinned} pinned from Muon Sites"
-        if count > pinned:
-            text += f", {count - pinned} more already set up"
-        self._source_label.setText(text)
+        self._source_label.setText(
+            f"{count} site{'' if count == 1 else 's'}" if count else "No sites yet"
+        )
 
     def _emit_configure_targets(self) -> None:
-        """Emit the selected sites, else those that can be configured, else every site."""
+        """Emit the selected sites, else those that can be configured, else every site.
 
-        if self._selected_source_rows():
-            keys = self.selected_source_keys()
+        A stale site is never a target.
+        """
+
+        selected = self._selected_source_rows()
+        if selected:
+            keys = [row.key for row in _configurable(selected)]
         else:
+            sites = _configurable(self._site_rows())
             keys = [
-                row.key
-                for row in self._site_rows()
-                if row.status in CONFIGURABLE_WORKFLOW_ROW_STATUSES
-            ] or [row.key for row in self._site_rows()]
+                row.key for row in sites if row.status in CONFIGURABLE_WORKFLOW_ROW_STATUSES
+            ] or [row.key for row in sites]
         if keys:
             self.configure_requested.emit(keys)
 
@@ -303,15 +299,20 @@ def _marked(text: str, row: QuantumSourceRow) -> str:
     return f"{text} {WARNING_MARK}" if row.warnings and text != NO_VALUE_TEXT else text
 
 
+def _configurable(rows: Sequence[QuantumSourceRow]) -> list[QuantumSourceRow]:
+    """The rows of ``rows`` that name a site Configure can open: not stale."""
+
+    return [row for row in rows if row.key and not row.stale]
+
+
 def _row_tooltip(row: QuantumSourceRow) -> str:
     """Return what a row's cells show on hover: what the table has no column for."""
 
-    lines = [f"{WARNING_MARK} {warning}" for warning in row.warnings]
+    lines = [row.status] if row.stale else []
+    lines.extend(f"{WARNING_MARK} {warning}" for warning in row.warnings)
     lines.extend(row.notes)
     if not row.key:
         lines.append("No eligible site stands behind this result, so it is kept but not ranked.")
-    if row.pinned_label:
-        lines.append(f"Relaxed site: {row.label}")
     if row.displacements:
         lines.append(f"Displacements: {row.displacements}")
     if row.source_job:

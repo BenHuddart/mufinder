@@ -3,11 +3,11 @@
 Owns the hyperfine workflow: each relaxed muon source runs as one CASTEP
 ``TASK : MAGRES`` / ``MAGRES_TASK : HYPERFINE`` job.
 
-- **Sources and rows.** Rows are the eligible relaxed muon sites from
-  :mod:`mufinder.services.source_candidates`, scoped to the pinned sites like
-  Quantum Corrections. A row is bound to its job through the definition's
-  ``job_ids_by_label``; its state is that job's projected status, or ``ready``.
-  Listing, storing, naming and renaming the sources is the shared work of
+- **Sources and rows.** Rows are the relaxed muon sites chosen for the page
+  with ``Add sites…``, and those it has a job for, like Quantum Corrections. A
+  row is bound to its job through the definition's ``job_ids_by_label``; its
+  state is that job's projected status, or ``ready``. Listing, choosing,
+  storing and naming the sources is the shared work of
   :class:`~mufinder.app.workflow_controllers.relaxed_site_sources.RelaxedSiteSourceController`.
 - **Materialize.** :meth:`HyperfineCouplingController.materialize` builds a
   config per ready row, expands them through ``expand_hyperfine_jobs`` and
@@ -55,19 +55,15 @@ from mufinder.services.hyperfine_results import (
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_results import parse_numeric
-from mufinder.services.muon_sites_summary import (
-    HYPERFINE_COUPLING_SCOPE,
-    DownstreamSiteScope,
-)
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
     charge_state_for_job,
-    charge_state_label_for_job,
     quantum_source_key,
     quantum_source_label,
     source_relaxation_parameter_values,
 )
 from mufinder.workflow import StructureBridgeError, structure_to_spec
+from mufinder.services.stopping_sites import site_record_names
 from mufinder.workflow.hyperfine import (
     HYPERFINE_CALC_TYPE,
     HYPERFINE_CONTROLLED_PARAM_KEYWORDS,
@@ -120,15 +116,12 @@ class HyperfineCouplingDeps:
     """The window-side handles the hyperfine controller needs.
 
     The host-mismatch handlers ask whether to switch the active host (shared
-    with every host-guarded workflow). ``refresh_site_label_views`` refreshes
-    the other pages that list a renamed site, and ``shutting_down`` stops a
-    rename saving during teardown.
+    with every host-guarded workflow); ``show_page`` opens a navigator route.
     """
 
     handle_structure_host_mismatch: Callable[[object], bool]
     handle_site_host_mismatch: Callable[[object], bool]
-    refresh_site_label_views: Callable[[], None]
-    shutting_down: Callable[[], bool]
+    show_page: Callable[[str], object]
 
 
 class HyperfineCouplingController(RelaxedSiteSourceController):
@@ -143,9 +136,8 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         "Only eligible muon sites that are ready, failed, stopped or cancelled can be submitted."
     )
     fixed_keyword_names = HYPERFINE_CONTROLLED_PARAM_KEYWORDS
-    site_scope = HYPERFINE_COUPLING_SCOPE
     page_title = "Hyperfine Coupling"
-    site_label_job_prefix = _JOB_NAME_PREFIX
+    site_selection_prompt = "Select sites for hyperfine coupling"
     result_noun = "hyperfine result"
     result_noun_plural = "hyperfine results"
     replaced_result_detail = (
@@ -528,7 +520,6 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
 
         document = self._context.document()
         if document is None:
-            self._view.set_site_scope(show_every_site=False)
             self._view.set_sources([])
             self._view.set_results([])
             return
@@ -536,23 +527,27 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         states = self.build_states()
         candidates = self.candidates()
         definition = self.active_definition()
-        scope, listed = self.listed_candidates_and_scope(candidates, definition)
-        self._view.set_site_scope(show_every_site=scope.show_every_site, notice=scope.notice)
         source_rows = [
             HyperfineSourceRow(
-                key=candidate.key,
-                label=candidate.site.label or candidate.job.label,
-                charge_state=charge_state_label_for_job(candidate.job),
-                source_job=candidate.job.label,
-                status=getattr(states.get(candidate.key), "status", "ready") or "ready",
-                configured=workflow_row_configuration_exists(definition, candidate.key),
-                pinned_label=scope.pinned_label(candidate.key),
+                key=row.key,
+                label=row.name,
+                charge_state=row.charge_label,
+                source_job=row.candidate.job.label if row.candidate is not None else "",
+                # A chosen site that went stale shows why as its status.
+                status=row.stale_reason
+                or getattr(states.get(row.key), "status", "ready")
+                or "ready",
+                configured=workflow_row_configuration_exists(definition, row.key),
+                stale=bool(row.stale_reason),
+                removable=not row.has_job,
+                leaves_catalogue=row.leaves_catalogue,
             )
-            for candidate in listed
+            for row in self.listed_rows(candidates, definition)
         ]
         self._view.set_sources(source_rows)
+        names = site_record_names(document, candidates)
         self._view.set_results(
-            [_result_row(document, result, scope) for result in hyperfine_results(document)]
+            [_result_row(document, result, names) for result in hyperfine_results(document)]
         )
 
 
@@ -567,17 +562,18 @@ def _document_entity(entities: Mapping[UUID, object], raw_id: object):
         return None
 
 
-def _result_row(document, result: Result, scope: DownstreamSiteScope) -> HyperfineResultRow:
-    """Return ``result``'s row, naming its site as the jobs table names the source."""
+def _result_row(document, result: Result, names: Mapping[str, str]) -> HyperfineResultRow:
+    """Return ``result``'s row, naming its site as the jobs table names the source.
+
+    ``names`` are the eligible sites' record names by source key.
+    """
 
     data = result.data if isinstance(result.data, Mapping) else {}
     site_label = ""
     site = _document_entity(document.sites, data.get("source_site_id"))
     if site is not None:
         source_job = _document_entity(document.jobs, data.get("source_relaxation_job_id"))
-        site_label = (
-            scope.pinned_label(quantum_source_key(document, site, source_job)) or site.label
-        )
+        site_label = names.get(quantum_source_key(document, site, source_job)) or site.label
     if not site_label:
         run = (
             document.runs.get(result.calculation_run_id)

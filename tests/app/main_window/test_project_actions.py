@@ -19,6 +19,7 @@ from mufinder.app.main_window import MainWindow
 from mufinder.castep_setup import CastepSetup
 from mufinder.domain.models import Structure
 from mufinder.services.project_service import ProjectService
+from tests.support.muon_sites import choose_page_sites
 from tests.support.main_window import answer_new_project, select_route
 from tests.support.qt import shown_text
 
@@ -624,8 +625,14 @@ def _seed_downstream_views_project(window, tmp_path: Path, name: str):
     )
     run.result_id = result.id
     doc.results[result.id] = result
-    window._hyperfine_coupling_controller.set_show_every_site(True)
-    window._quantum_corrections_controller.set_show_every_site(True)
+    choose_page_sites(
+        window._hyperfine_coupling_controller,
+        [c.key for c in window._hyperfine_coupling_controller.candidates()],
+    )
+    choose_page_sites(
+        window._quantum_corrections_controller,
+        [c.key for c in window._quantum_corrections_controller.candidates()],
+    )
     window._energy_barriers_controller.set_show_every_site(True)
     service.save_project(doc)
 

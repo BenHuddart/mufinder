@@ -1214,16 +1214,16 @@ def test_a_phonon_job_record_names_its_site_as_quantum_corrections_shows_it(
     service.record_job_terminal_event(doc, action="job_failed", job=phonons[0])
     failed = doc.provenance[-1]
 
-    names = ["24d · cluster 1", "Manual Site 2", "Manual Site 1 (muonium)"]
-    # The Muon Sites name when pinned; otherwise the site's own label, and a source
+    names = ["24d · site 1", "Manual Site 2", "Manual Site 1 (muonium)"]
+    # The Site catalogue's record name; otherwise the site's own label, and a source
     # relaxed in the site's second charge state says which.
     assert [job["row_label"] for job in submitted["jobs"]] == names
-    assert failed.parameters["row_label"] == "24d · cluster 1"
+    assert failed.parameters["row_label"] == "24d · site 1"
     assert (
         build_journal("Names", [failed])
         .days[0]
         .entries[0]
-        .body.startswith("Phonon calculation for 24d · cluster 1 failed on this computer.")
+        .body.startswith("Phonon calculation for 24d · site 1 failed on this computer.")
     )
 
 
@@ -1286,13 +1286,13 @@ def test_a_hyperfine_job_record_names_its_site_as_hyperfine_coupling_shows_it(
     dismissed = doc.provenance[-1]
 
     names = [
-        "24d · cluster 1",
+        "24d · site 1",
         "Manual Site 2",
         "Manual Site 1 (muonium)",
         "Attached-F Site 1_muonium",
     ]
     assert [job["row_label"] for job in submitted["jobs"]] == names
-    assert failed.parameters["row_label"] == "24d · cluster 1"
+    assert failed.parameters["row_label"] == "24d · site 1"
     assert reset.parameters["row_label"] == "Manual Site 1 (muonium)"
     assert dismissed.parameters["row_label"] == "Manual Site 2"
     assert [
@@ -1300,7 +1300,7 @@ def test_a_hyperfine_job_record_names_its_site_as_hyperfine_coupling_shows_it(
         for day in build_journal("Names", [failed, reset, dismissed]).days
         for entry in day.entries
     ] == [
-        "Hyperfine calculation for 24d · cluster 1 failed on this computer.",
+        "Hyperfine calculation for 24d · site 1 failed on this computer.",
         "Reset hyperfine calculation for Manual Site 1 (muonium) back to the ready-to-submit state.",
         "Dismissed hyperfine calculation for Manual Site 2 from the Job Dashboard.",
     ]
@@ -4803,6 +4803,72 @@ def test_a_relaxation_definitions_configured_record_is_rebuilt_as_registration_w
         output_directory=document.project_root / "files" / "muon_relaxation",
     )
     assert service.row_configure_record(empty) is None
+
+
+@pytest.mark.parametrize(
+    ("register", "description"),
+    [
+        ("register_hyperfine_definition", "Configured Hyperfine Coupling with 1 relaxed site"),
+        (
+            "register_quantum_phonon_definition",
+            "Configured Quantum Corrections with 1 relaxed site",
+        ),
+    ],
+)
+def test_a_relaxed_site_definitions_configured_record_is_rebuilt_as_registration_wrote_it(
+    tmp_path: Path, register: str, description: str
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "rebuilt.mufinder", "Rebuilt")
+    site = add_relaxed_muon_site(document, label="siteA")
+    held: list = []
+    definition = getattr(service, register)(
+        document,
+        input_structure_ids=[next(iter(document.structures))],
+        input_site_ids=[site.id],
+        parameters={"sources": [{"key": str(site.id)}], "selected_sources": [str(site.id)]},
+        output_directory=document.project_root / "files" / "relaxed_sites",
+        hold_record=held.append,
+    )
+
+    rebuilt = service.row_configure_record(definition)
+
+    (original,) = held
+    assert document.provenance == []
+    assert (rebuilt.action, rebuilt.description) == (original.action, description)
+    assert rebuilt.description == original.description
+    assert rebuilt.parameters == original.parameters
+    assert rebuilt.input_entity_ids == original.input_entity_ids
+
+
+@pytest.mark.parametrize(
+    ("register", "page"),
+    [
+        ("register_hyperfine_definition", "Hyperfine Coupling"),
+        ("register_quantum_phonon_definition", "Quantum Corrections"),
+    ],
+)
+def test_a_relaxed_site_definitions_record_counts_a_site_once_per_charge_state(
+    tmp_path: Path, register: str, page: str
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "charges.mufinder", "Charges")
+    site = add_relaxed_muon_site(document, label="siteA")
+    keys = [str(site.id), f"{site.id}:muonium"]
+    held: list = []
+    definition = getattr(service, register)(
+        document,
+        input_structure_ids=[next(iter(document.structures))],
+        # One site relaxed in two charge states is two rows, as the Journal card counts them.
+        input_site_ids=[site.id],
+        parameters={"sources": [{"key": key} for key in keys], "selected_sources": keys},
+        output_directory=document.project_root / "files" / "relaxed_sites",
+        hold_record=held.append,
+    )
+
+    expected = f"Configured {page} with 2 relaxed sites"
+    assert held[0].description == expected
+    assert service.row_configure_record(definition).description == expected
 
 
 def _magnetic_host_document(tmp_path: Path):

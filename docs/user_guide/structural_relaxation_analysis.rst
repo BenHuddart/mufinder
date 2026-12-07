@@ -428,10 +428,11 @@ listed sites, the selected one ringed. Below it the facts panel gives:
 - ``Position``, the fractional coordinates, and ``Wyckoff``, the label with its
   multiplicity;
 - ``Used in``: one link for each workflow row that uses the site, for example
-  ``Hyperfine Coupling: 4c · cluster 1 →``, from Hyperfine Coupling, Quantum
+  ``Hyperfine Coupling: 4c · site 1 →``, from Hyperfine Coupling, Quantum
   Corrections, Energy Barriers and Magnetic Fields. Each link names the row as
-  its page does: a site's name in the Hyperfine Coupling and Quantum Corrections
-  tables, a path's name (``4c · site 1 → 4d · site 2``) in Energy Barriers, and
+  its page does: the site's own name in the Hyperfine Coupling and Quantum
+  Corrections tables, which list the sites chosen for them and those they have
+  a job for, a path's name (``4c · site 1 → 4d · site 2``) in Energy Barriers, and
   the saved workspace's title in Magnetic Fields. A link too long for the panel
   is shortened, and given whole in its tooltip. A link closes the catalogue and
   selects that row on its page;
@@ -448,6 +449,36 @@ while it is open, keeping its filters and the selected site.
 
 With no sites yet, the catalogue says so and offers ``Go to Muon Sites →``,
 which closes it and opens the Muon Sites page.
+
+.. _choosing-sites:
+
+Choosing sites for a page
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. figure:: ../_generated/screenshots/site_catalogue_select_dialog.webp
+   :alt: The Site catalogue opened from Hyperfine Coupling's Add sites…, with an Add
+         column of check boxes, the pinned CoF₂ sites ticked and Can be used here on.
+
+   ``Add sites…`` on Hyperfine Coupling in the CoF₂ example: every pinned site
+   is ticked, and the button counts them.
+
+``Add sites…`` on :doc:`/user_guide/hyperfine_coupling` and
+:doc:`/user_guide/quantum_corrections` opens the catalogue to choose the sites
+that page works on. Its title says what for (``Select sites for hyperfine
+coupling``), and it differs from browsing in these ways:
+
+- a first column, ``Add``, holds a check box per site; Space ticks or unticks
+  the selected site;
+- every pinned site the page can use and does not list yet starts ticked;
+- ``Can be used here``, beside ``Pinned only`` and on when the catalogue opens,
+  keeps only the sites the page can use. Turn it off to see the others greyed,
+  with the reason in their tooltip (``It is already on this page.``, ``It has
+  no completed relaxation to start from.``, or why the site is stale); they
+  cannot be ticked;
+- the button counts the ticked sites (``Add 1 site``, ``Add 2 sites``) and adds
+  them to the page; ``Cancel`` or Escape changes nothing;
+- the filters start from their defaults and are not kept; the site's name,
+  notes and ``Used in`` links are shown but cannot be changed or followed.
 
 Exporting to CIF
 ----------------

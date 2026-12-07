@@ -45,6 +45,7 @@ from __future__ import annotations
 
 # The render module configures Qt and VTK, so it is imported before them.
 from ..render import (
+    add_sites,
     XC_FUNCTIONAL,
     Dialog,
     Floating,
@@ -922,6 +923,7 @@ def _build_results(directory: Path, *, running_pristine: bool = False) -> Path:
 
         window._set_active_route("quantum_corrections")
         quantum = window._quantum_corrections_controller
+        add_sites(window, quantum)
         positive = [
             candidate
             for candidate in quantum.candidates()
@@ -1541,6 +1543,16 @@ SCENES: dict[str, Scene] = {
         None,
         Dialog(
             lambda window: window._site_catalogue.open(),
+            kind="MuonSitesDialog",
+            size=(1240, 860),
+            prepare=frame_viewers,
+        ),
+    ),
+    "site_catalogue_select_dialog": Scene(
+        results_project,
+        "hyperfine_coupling",
+        Dialog(
+            lambda window: window._hyperfine_coupling_controller.add_sites(),
             kind="MuonSitesDialog",
             size=(1240, 860),
             prepare=frame_viewers,
