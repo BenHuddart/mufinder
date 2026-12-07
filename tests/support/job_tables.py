@@ -58,7 +58,7 @@ from mufinder.services.project_service import ProjectDocument, ProjectService, U
 from tests.support.energy_barriers import seed_energy_barriers_document
 from tests.support.jobs import set_job_state
 from tests.support.main_window import fake_local_submission, flush_dashboard
-from tests.support.muon_sites import choose_page_sites
+from tests.support.muon_sites import add_relaxed_muon_site, choose_page_sites
 from tests.support.qt import (
     click_button,
     focus_widget,
@@ -286,8 +286,12 @@ JOB_TABLES: dict[str, JobTable] = {
             table=_private("_hyperfine_coupling_view", "_sources_table"),
             add_rows=_choose_sites("_hyperfine_coupling_controller"),
             count_label=_private("_hyperfine_coupling_view", "_selection_count_label"),
-            fixed_rows=2,
-            not_applicable=_SOURCE_NOT_REMOVABLE,
+            not_applicable={
+                "completed_row_dialog_read_only": COMPLETED_ROW_EDITS,
+                "blank_rows_run_nothing": NO_FREE_TEXT_ROW,
+                "blank_row_controls_named": NO_FREE_TEXT_ROW,
+                "accessible_names": CENSUS,
+            },
         ),
         JobTable(
             name="quantum_corrections",
@@ -474,6 +478,14 @@ def open_job_table(
     document, _definition, _source, _root = seed_energy_barriers_document(
         service, tmp_path, paths=3
     )
+    if entry.name == "hyperfine_coupling":
+        # Three-row removal clauses (e.g. every_question_before_any_change) need a third relaxed site.
+        host = document.structures[document.project.host_structure_id]
+        site_c = add_relaxed_muon_site(document, label="siteC", species=("Si", "Si", "H:mu"))
+        site_c.source_structure_id = host.id
+        run_c = document.runs[site_c.relaxation_run_id]
+        result_c = document.results[run_c.result_id]
+        document.structures[result_c.derived_structure_ids[0]].parent_structure_id = host.id
     window._document = document
     window._refresh_ui_after_project_change()
     # No process owns these jobs, so the periodic check must not end them meanwhile.

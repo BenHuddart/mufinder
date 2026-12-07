@@ -60,13 +60,9 @@ Species          Ion Spin      s       p       d       f      Total   Charge (e)
 class _FakeView:
     def __init__(self) -> None:
         self.sources: list[list] = []
-        self.results: list[list] = []
 
     def set_sources(self, rows) -> None:
         self.sources.append(list(rows))
-
-    def set_results(self, rows) -> None:
-        self.results.append(list(rows))
 
     def window(self) -> None:
         return None
@@ -270,14 +266,18 @@ def test_build_result_stores_the_coupling_and_contact_shell(
 
     from mufinder.domain.models import Result
 
+    job.status = JobStatus.COMPLETED
     result = Result(calculation_run_id=run.id, result_type=job.calc_type, data=payload)
+    run.result_id = result.id
     document.results[result.id] = result
     controller.refresh_view()
-    (row,) = view.results[-1]
-    assert row.site == "siteA"
+    (row,) = view.sources[-1]
+    assert row.label == "siteA"
     assert row.isotropic == "-324.21"
     assert row.contact_field == "-1.1946"
+    assert row.result_id == str(result.id)
     assert row.handoff_reason == ""
+    assert row.warnings == ()
 
 
 def test_build_result_warns_without_mulliken_spins(tmp_path: Path) -> None:
@@ -337,7 +337,11 @@ def test_results_name_a_site_by_its_record_as_the_jobs_table_does(tmp_path: Path
     record = stopping_site_by_key(document, key)
     assert record is not None
     choose_page_sites(controller, [key])
+    (job,) = controller.materialize([key])
+    job.status = JobStatus.COMPLETED
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
     result = Result(
+        calculation_run_id=run.id,
         result_type=HYPERFINE_CALC_TYPE,
         data={
             "source_site_id": key,
@@ -345,15 +349,16 @@ def test_results_name_a_site_by_its_record_as_the_jobs_table_does(tmp_path: Path
             "charge_state": "positive_muon",
         },
     )
+    run.result_id = result.id
+    document.runs[run.id] = run
     document.results[result.id] = result
 
     controller.refresh_view()
 
     (source,) = view.sources[-1]
-    (row,) = view.results[-1]
     # The record's name, 12d · site 1, not the relaxed site's own label.
     assert source.label == record.name == "12d · site 1"
-    assert row.site == source.label
+    assert source.result_id == str(result.id)
     # A new Journal entry names the site the same way.
     candidate = controller.candidate_by_key(key)
     assert controller.site_names([candidate]) == ["'12d · site 1' (positive muon)"]
@@ -365,6 +370,7 @@ def test_results_name_a_site_by_its_record_as_the_jobs_table_does(tmp_path: Path
 def test_legacy_saved_result_with_pseudo_keys_loads_and_renders_cleanly(tmp_path: Path) -> None:
     document, controller, view, key, output_root = _setup(tmp_path)
     (job,) = controller.materialize([key])
+    job.status = JobStatus.COMPLETED
     run = _run(document, job)
     legacy_result = Result(
         calculation_run_id=run.id,
@@ -381,6 +387,7 @@ def test_legacy_saved_result_with_pseudo_keys_loads_and_renders_cleanly(tmp_path
             "contact_shell": None,
         },
     )
+    run.result_id = legacy_result.id
     document.results[legacy_result.id] = legacy_result
     service = ProjectService()
     service.save_project(document)
@@ -403,11 +410,12 @@ def test_legacy_saved_result_with_pseudo_keys_loads_and_renders_cleanly(tmp_path
     )
     reloaded_controller.refresh_view()
 
-    (row,) = reloaded_view.results[-1]
-    assert row.site == "siteA"
+    (row,) = reloaded_view.sources[-1]
+    assert row.label == "siteA"
     assert row.isotropic == "-324.21"
     assert row.contact_field == "-1.1946"
     assert row.dipolar == "-137.61, 68.80, 68.81"
+    assert row.warnings == (NO_MULLIKEN_SPINS_WARNING,)
     assert not hasattr(row, "pseudo_contact_field")
     assert not hasattr(row, "ratio")
 
@@ -480,11 +488,10 @@ def test_materialize_gives_a_row_its_own_folder_when_another_job_has_that_name(
 _LOOSER_TOLERANCE = {"elec_energy_tol": ValueWithUnit(1e-8, "eV")}
 
 _REPLACE_DETAIL = (
-    "Running again deletes the hyperfine result and its row in Completed Results, and "
-    "clears the job's folder. Until that run's submission is accepted, the row keeps its "
-    "current result, and setting the parameters back keeps it for good. A coupling already "
-    "used in Magnetic Fields stays as it is until 'Use in Magnetic Fields' is run again on "
-    "the new result."
+    "Running again deletes the hyperfine result and clears the job's folder. Until that "
+    "run's submission is accepted, the row keeps its current result, and setting the "
+    "parameters back keeps it for good. A coupling already used in Magnetic Fields stays "
+    "as it is until 'Use in Magnetic Fields' is run again on the new result."
 )
 
 
@@ -740,8 +747,9 @@ def test_a_confirmed_change_keeps_the_result_until_the_row_runs_again(
     assert controller.build_states()[key].status == "edited"
     (source,) = view.sources[-1]
     assert source.status == "edited"
-    # The result keeps its row in Completed Results until the row runs again.
-    assert [row.key for row in view.results[-1]] == [str(result.id)]
+    # The row keeps its inline result until it runs again.
+    assert source.result_id == str(result.id)
+    assert source.isotropic == "12.50"
     request = controller.configure_request([key])
     assert request.read_only is False
     assert request.row_values[0]["elec_energy_tol"] == ValueWithUnit(1e-8, "eV")
@@ -1174,33 +1182,161 @@ def test_go_to_muon_sites_from_the_empty_catalogue_opens_that_page(
     assert controller.active_definition() is None
 
 
-def test_removing_a_site_takes_off_only_a_chosen_site_without_a_job(
+def test_every_listed_hyperfine_row_is_removable_and_remove_keys_removes_both(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from dataclasses import replace
+
     from mufinder.app.muon_sites_dialog import SiteChoice
     from mufinder.services.source_candidates import selected_source_keys
 
     statuses: list[str] = []
-    document, controller, view, key, _output_root = _setup(tmp_path, statuses=statuses)
+    document, controller, view, key, output_root = _setup(tmp_path, statuses=statuses)
+    controller._context = replace(
+        controller._context,
+        prompt_job_file_disposition=lambda **_k: "delete",
+    )
     other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
     other_key = str(other.id)
     _answer_catalogue(monkeypatch, SiteChoice((key, other_key)))
     controller.add_sites()
-    controller.materialize([key])
+    (job,) = controller.materialize([key])
+    job.status = JobStatus.COMPLETED
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
+    result = Result(
+        calculation_run_id=run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={"source_site_id": key, "charge_state": "positive_muon", "isotropic_mhz": -100.0},
+    )
+    run.result_id = result.id
+    document.runs[run.id] = run
+    document.results[result.id] = result
     controller.refresh_view()
     assert [(row.key, row.removable) for row in view.sources[-1]] == [
-        (key, False),
+        (key, True),
         (other_key, True),
     ]
+    job_dir = output_root / job.label
+    assert job_dir.is_dir()
 
-    controller.remove_sources([key, other_key])
+    controller.remove_keys([key, other_key])
 
-    assert [row.key for row in view.sources[-1]] == [key]
+    assert view.sources[-1] == []
+    assert job.id not in document.jobs
+    assert result.id not in document.results
+    assert not job_dir.exists()
     definition = controller.active_definition()
-    assert selected_source_keys(definition) == [key]
-    stored = definition.parameters["configuration"]["sources"]
-    assert other_key not in [entry["key"] for entry in stored]
-    assert statuses[-1] == "Removed 1 site from Hyperfine Coupling"
+    assert selected_source_keys(definition) == []
+    assert definition.parameters["configuration"]["sources"] == []
+    assert definition.parameters["job_ids_by_label"] == {}
+    # Relaxed sites remain in the project's sites / Site catalogue.
+    assert UUID(key) in document.sites and other.id in document.sites
+
+
+def test_remove_keys_cancels_active_magres_job_and_keeps_row_when_file_question_cancelled(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    cancelled: list[list] = []
+    document, controller, view, key, output_root = _setup(tmp_path)
+    (job,) = controller.materialize([key])
+    job.status = JobStatus.ACTIVE
+    job_dir = output_root / job.label
+    assert job_dir.is_dir()
+
+    # Cancelling the file disposition prompt leaves job, files and row untouched.
+    controller._context = replace(
+        controller._context,
+        prompt_job_file_disposition=lambda **_k: None,
+        cancel_jobs=lambda jobs: cancelled.append(list(jobs)),
+    )
+    controller.remove_keys([key])
+    assert cancelled == []
+    assert job.id in document.jobs
+    assert job_dir.is_dir()
+
+    # Choosing delete cancels the active job, removes its folder and drops the row.
+    def _cancel(jobs) -> None:
+        cancelled.append(list(jobs))
+        for item in jobs:
+            item.status = JobStatus.ENDED
+
+    controller._context = replace(
+        controller._context,
+        prompt_job_file_disposition=lambda **_k: "delete",
+        cancel_jobs=_cancel,
+    )
+    controller.remove_keys([key])
+    assert [[j.id for j in batch] for batch in cancelled] == [[job.id]]
+    assert job.id not in document.jobs
+    assert not job_dir.exists()
+    assert view.sources[-1] == []
+
+
+def test_orphaned_completed_result_stays_visible_read_only_and_removable(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    document, controller, view, key, output_root = _setup(tmp_path)
+    controller._context = replace(
+        controller._context,
+        prompt_job_file_disposition=lambda **_k: "delete",
+    )
+    (job,) = controller.materialize([key])
+    job.status = JobStatus.COMPLETED
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
+    result = Result(
+        calculation_run_id=run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={
+            "source_site_id": key,
+            "charge_state": "positive_muon",
+            "isotropic_mhz": -324.21,
+            "contact_field_T": -1.1946,
+            "dipolar_principal_mhz": [-137.61, 68.80, 68.81],
+            "contact_shell": None,
+        },
+    )
+    run.result_id = result.id
+    document.runs[run.id] = run
+    document.results[result.id] = result
+    # Make the source relaxation no longer eligible (reset to DEFINED).
+    document.jobs[relaxation_job_id(document, document.sites[UUID(key)])].status = JobStatus.DEFINED
+
+    controller.refresh_view()
+    (orphan,) = view.sources[-1]
+    assert orphan.read_only is True
+    assert orphan.removable is True
+    assert orphan.status == "completed"
+    assert orphan.isotropic == "-324.21"
+    assert orphan.result_id == str(result.id)
+    assert orphan.warnings == (NO_MULLIKEN_SPINS_WARNING,)
+    assert any("No eligible site" in note for note in orphan.notes)
+
+    job_dir = output_root / job.label
+    assert job_dir.is_dir()
+    controller.remove_keys([orphan.key])
+    assert view.sources[-1] == []
+    assert job.id not in document.jobs
+    assert result.id not in document.results
+    assert not job_dir.exists()
+
+
+def test_standalone_orphaned_result_without_job_is_removable(tmp_path: Path) -> None:
+    document, controller, view, _key, _output_root = _setup(tmp_path)
+    result = add_hyperfine_handoff_result(document, "00000000-0000-0000-0000-000000000009")
+
+    controller.refresh_view()
+    (orphan,) = view.sources[-1]
+    assert orphan.read_only is True
+    assert orphan.result_id == str(result.id)
+    assert orphan.handoff_reason == ""
+
+    controller.remove_keys([orphan.key])
+    assert view.sources[-1] == []
+    assert result.id not in document.results
 
 
 def test_removing_a_site_takes_its_inputs_off_the_definition(

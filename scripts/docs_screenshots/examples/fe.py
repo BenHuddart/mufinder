@@ -388,7 +388,7 @@ def fe_hyperfine_project(directory: Path) -> Path:
 def select_first_result(page: QWidget) -> None:
     """Select the first completed result, so Use in Magnetic Fields is enabled."""
 
-    page._results_table.selectRow(0)
+    page._sources_table.selectRow(0)
 
 
 SCENES: dict[str, Scene] = {
@@ -480,7 +480,7 @@ SCENES: dict[str, Scene] = {
     "fe_hyperfine_coupling_page": Scene(
         fe_hyperfine_project,
         "hyperfine_coupling",
-        Page("_hyperfine_coupling_view", (1100, 820), prepare=select_first_result),
+        Page("_hyperfine_coupling_view", (1100, 420), prepare=select_first_result),
     ),
     "fe_magnetic_workspaces": Scene(
         octahedral_project, "magnetic_fields", Window((1280, 1140)), setup=save_both_workspaces

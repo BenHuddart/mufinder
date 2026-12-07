@@ -143,10 +143,13 @@ def test_delete_keys_remove_a_chosen_site_that_has_not_run_after_confirming(
     QApplication.processEvents()
     QTest.keyClick(widget._sources_table, key)
 
+    expected_text = (
+        "Remove 1 site?" if widget._ALLOWS_JOB_REMOVAL else f"Remove 1 site from {title}?"
+    )
     assert confirmed_destructive_actions == [
         {
             "title": "Remove site",
-            "text": f"Remove 1 site from {title}?",
+            "text": expected_text,
             "detail": "A removed site stays in the Site catalogue and can be added again.",
             "accept_label": "Remove 1 site",
             "reject_label": "Cancel",
@@ -157,7 +160,7 @@ def test_delete_keys_remove_a_chosen_site_that_has_not_run_after_confirming(
     assert widget._sources_table.hasFocus()
 
 
-def test_removing_several_sites_counts_them_and_keeps_a_row_with_a_job(
+def test_removing_several_sites_counts_them_and_respects_job_removal_policy(
     page, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
 ) -> None:
     widget, make_row, title = page
@@ -175,9 +178,15 @@ def test_removing_several_sites_counts_them_and_keeps_a_row_with_a_job(
     trigger(open_row_menu(widget._sources_table), "Remove")
 
     assert confirmed_destructive_actions[0]["title"] == "Remove sites"
-    assert confirmed_destructive_actions[0]["text"] == f"Remove 2 sites from {title}?"
-    assert removed == [["a", "c"]]
-    assert [row.key for row in widget._source_rows] == ["b"]
+    if widget._ALLOWS_JOB_REMOVAL:
+        assert confirmed_destructive_actions[0]["text"] == "Remove 3 sites?"
+        assert "1 site already has a submitted job." in confirmed_destructive_actions[0]["detail"]
+        assert removed == [["a", "b", "c"]]
+        assert widget._source_rows == []
+    else:
+        assert confirmed_destructive_actions[0]["text"] == f"Remove 2 sites from {title}?"
+        assert removed == [["a", "c"]]
+        assert [row.key for row in widget._source_rows] == ["b"]
 
 
 def test_declining_the_removal_changes_nothing(page, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,26 +223,37 @@ def test_the_row_menu_removes_the_site_it_opened_on_after_the_rows_reorder(
     assert [row.key for row in widget._source_rows] == ["b"]
 
 
-def test_a_row_with_a_job_is_not_removed_and_nothing_is_asked(
+def test_a_row_with_a_job_follows_the_pages_removal_policy(
     page, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
 ) -> None:
     widget, make_row, _title = page
     widget.set_sources([make_row("a", "completed")])
     removed = _remove_like_the_controller(widget)
-    open_and_take_focus(widget)
-    widget._sources_table.selectRow(0)
-    widget._sources_table.setFocus()
-    QApplication.processEvents()
-
-    QTest.keyClick(widget._sources_table, Qt.Key.Key_Delete)
     install_fake_menu(monkeypatch)
+    widget._sources_table.selectRow(0)
     menu = open_row_menu(widget._sources_table)
-
-    assert confirmed_destructive_actions == []
-    assert removed == []
     remove = menu.action("Remove")
-    assert remove is not None and remove.enabled is False
-    assert remove.tooltip == "Only a site that has not been run can be removed."
+    assert remove is not None
+
+    if widget._ALLOWS_JOB_REMOVAL:
+        assert remove.enabled is True
+        open_and_take_focus(widget)
+        widget._sources_table.selectRow(0)
+        widget._sources_table.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(widget._sources_table, Qt.Key.Key_Delete)
+        assert len(confirmed_destructive_actions) == 1
+        assert removed == [["a"]]
+    else:
+        open_and_take_focus(widget)
+        widget._sources_table.selectRow(0)
+        widget._sources_table.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(widget._sources_table, Qt.Key.Key_Delete)
+        assert confirmed_destructive_actions == []
+        assert removed == []
+        assert remove.enabled is False
+        assert remove.tooltip == "Only a site that has not been run can be removed."
 
 
 def test_the_row_menu_removes_a_chosen_site(page, monkeypatch, confirmed_destructive_actions):
@@ -601,7 +621,10 @@ def test_a_stale_chosen_site_is_greyed_with_the_reason(page) -> None:
             assert item.foreground().color().name() == muted
         cell = table.cellWidget(1, column)
         if cell is not None:
-            assert not cell.isEnabled()
+            if column == widget._SOURCE_REMOVE_COLUMN:
+                assert cell.isEnabled()
+            else:
+                assert not cell.isEnabled()
     assert STALE_REASON in [
         table.item(1, c).text() for c in range(table.columnCount()) if table.item(1, c)
     ]

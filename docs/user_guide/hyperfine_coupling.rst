@@ -50,23 +50,24 @@ Running the workflow
 
 1. **Open the page and add sites.** Select ``Hyperfine Coupling`` in the
    workflow navigator; it sits before ``Magnetic Fields``. Click ``Add sites…``
-   beside the ``Sites`` count: the Site catalogue opens to choose sites (see
-   :ref:`choosing-sites`), with every pinned site the page can use already
+   in the controls bar below the table: the Site catalogue opens to choose sites
+   (see :ref:`choosing-sites`), with every pinned site the page can use already
    ticked. Click ``Add N sites``; the ``Hyperfine Jobs`` table lists them with
-   ``Status`` = ``ready``.
+   ``Status`` = ``ready`` and dashes (``–``) in the result columns.
 2. **Configure before submitting.** Click a row's ``Configure…`` button, or
    select several rows and click ``Configure selected parameters…``. The
    settings start from the source relaxation (see `Configuration dialog`_) and
    are locked only while the row's job is queued or running.
 3. **Submit.** Select the rows and click ``Run selected locally`` or
-   ``Run selected on cluster``; with nothing selected the buttons submit every
-   ready row. The row's ``Status`` then follows the job.
+   ``Run selected on cluster`` in ``Run Jobs``; with nothing selected the
+   buttons submit every ready row. The row's ``Status`` then follows the job.
 4. **Review the result.** When the job completes and its ``.magres`` file
-   parses, a row appears under ``Completed Results`` (see
-   `Outputs and interpretation`_). Check the Job Dashboard for warnings, such
-   as a source relaxation without Mulliken spins.
-5. **Optionally hand the coupling to Magnetic Fields.** Select one result and
-   click ``Use in Magnetic Fields`` (see `Using the coupling in Magnetic
+   parses, its ``A_iso (MHz)``, ``B_c (T)`` and ``Dipolar (MHz)`` columns fill
+   in on the same row (see `Outputs and interpretation`_). Warnings — such as a
+   source relaxation without Mulliken spins — mark the row with ``⚠`` and appear
+   in the row's tooltip and on the Job Dashboard.
+5. **Optionally hand the coupling to Magnetic Fields.** Select one completed row
+   and click ``Use in Magnetic Fields`` (see `Using the coupling in Magnetic
    Fields`_).
 
 A queued or running row's parameters are locked; ``Configure…`` then opens
@@ -87,13 +88,13 @@ cutoff. ``Configure…`` opens with the row's current parameters:
   running again replaces. ``Cancel`` is the default and keeps the row as it
   was.
 - Once you confirm, only the row's parameters change. Its status reads
-  ``edited``, and its result stays under ``Completed Results`` until it runs
-  again. Setting the parameters back makes it ``completed`` again.
+  ``edited``, and the row keeps its inline result until it runs again. Setting
+  the parameters back makes it ``completed`` again.
 - Running an ``edited`` row starts its job again: once the submission dialog
-  is accepted, its result is removed from ``Completed Results`` and its folder
-  is cleared, and the new run's result appears when it completes. Cancelling
-  the submission dialog leaves the result and files as they were. If the new
-  run fails, the row reads ``failed`` with no result, like any failed row.
+  is accepted, its result is cleared and its folder is emptied, and the new
+  run's numbers appear on the row when it completes. Cancelling the submission
+  dialog leaves the result and files as they were. If the new run fails, the
+  row reads ``failed`` with dashes in its result columns, like any failed row.
 - Running a ``completed`` row whose parameters are unchanged runs nothing: when
   every selected site is such a row, a ``Nothing to run`` notice says to change
   one of its parameters with ``Configure…`` first.
@@ -101,7 +102,7 @@ cutoff. ``Configure…`` opens with the row's current parameters:
 A coupling already copied into a Magnetic Fields form with ``Use in Magnetic
 Fields`` is that form's own input: it stays as it is, with the form's field
 results, when the row is changed or runs again. To use the new result, select
-it under ``Completed Results`` and click ``Use in Magnetic Fields`` again.
+the completed row and click ``Use in Magnetic Fields`` again.
 
 A row is ``edited`` when a parameter it stores is written differently from the
 inputs its job ran with, or the run had a parameter from ``Add parameter`` that
@@ -125,44 +126,11 @@ The workflow page
    ``Use in Magnetic Fields``.
 
 ``Hyperfine Jobs`` lists the sites chosen for the page with ``Add sites…``,
-and every site the page has a job for; the heading counts them
-(``Sites (2)``). With no site the table gives way to
-``No sites yet. Choose Add sites… to pick relaxed sites.`` Its columns are
-``Site`` (the site's name in the Site catalogue, such as ``8c · site 1``;
-rename it there), ``Charge``
-(``positive muon`` or ``muonium``), ``Source Job`` (the muon relaxation the
-row was built from), ``Status`` (``ready`` before the row has a job, then its
-job's status, or ``edited`` for a completed row whose parameters changed since
-its result) and ``Parameters`` (``Configure…``). Right-click selected rows
-to run, cancel, inspect a failure, configure or remove them. A row whose job
-failed, stopped or was cancelled runs again from the same menu or the run
-buttons.
-
-``Remove`` in the row menu, Delete or Backspace takes chosen sites that have
-not run off the page, after asking; a non-stale site stays in the Site
-catalogue and can be added again. A stale site the catalogue kept only for this
-row and no other page uses, such as one whose analysis was regrouped without it
-or an ungrouped site whose relaxation was started again, leaves with its name
-and notes, and the question names it (with its charge state when the same site
-name appears in both charge states on the page). A stale site whose analysis
-still groups it, such as a clustered site whose representative relaxation was
-started again while its analysis grouping still exists, or one another page
-uses, stays in the Site catalogue (shown greyed out in ``Add sites…`` once
-``Can be used here`` is unticked, until it is eligible again). A row with a job
-stays. A chosen site that goes stale before it runs, because its relaxation was
-started again or removed or its analysis regrouped, stays greyed with the reason
-as its status and tooltip: it cannot run or be configured (the run buttons say
-the row is stale), and it can be removed.
-
-A Run checks that the sites it runs belong to the project's active host; sites
-on the page that the Run leaves out are not checked. Sites on one other host
-ask to switch the active host to it. A Run over sites on more than one host
-starts nothing: a message names the hosts and asks you to run each host's
-sites separately. Select one host's rows and choose ``Run selected locally``
-or ``Run selected on cluster``.
-
-``Completed Results`` has one row per completed job; hover a column header for
-its definition:
+every site the page has a job for, and any completed hyperfine result whose
+source relaxation is no longer eligible (as a read-only row). With no rows the
+table gives way to ``No sites yet. Choose Add sites… to pick relaxed sites.``
+Hover a column header for its definition, or a row for its source relaxation
+job, any warnings, or stale/read-only notes:
 
 .. list-table::
    :header-rows: 1
@@ -171,23 +139,64 @@ its definition:
    * - Column
      - Meaning
    * - ``Site``
-     - The relaxed site the job ran on, named as in the jobs table: its name
-       in the Site catalogue.
-   * - ``Charge state``
+     - The site's name in the Site catalogue, such as ``12d · site 1``; rename
+       it there.
+   * - ``Charge``
      - ``positive muon`` or ``muonium``.
+   * - ``Status``
+     - ``ready`` before the row has a job, then its magres job's status, or
+       ``edited`` for a completed row whose parameters changed since its result.
    * - ``A_iso (MHz)``
      - The isotropic coupling from CASTEP's reconstructed tensor, in the
-       physical sign convention, to two decimals.
+       physical sign convention, to two decimals (``–`` before completion;
+       marked with ``⚠`` when the result carries a warning).
    * - ``B_c (T)``
      - The contact field that :math:`A_\mathrm{iso}` corresponds to, to four
-       decimals.
+       decimals (``–`` before completion).
    * - ``Dipolar (MHz)``
      - The three principal values of the traceless anisotropic part, in
-       ascending order.
+       ascending order (``–`` before completion).
+   * - ``Parameters``
+     - ``Configure…`` (or ``Configured…``); disabled on stale rows and on
+       read-only results with no eligible site.
+   * - Remove (``x``)
+     - Removes the row (and any magres job it has) from the page after
+       confirming.
 
-``Use in Magnetic Fields`` sits under the table. It is enabled when exactly one
-result is selected and that result has contact-shell moments; otherwise its
-tooltip says why.
+The controls bar below the table holds ``Add sites…`` and ``Use in Magnetic
+Fields`` on the left, and the selection count, ``Remove selected`` and
+``Configure selected parameters…`` on the right. ``Use in Magnetic Fields`` is
+enabled when exactly one completed row is selected and that result has
+contact-shell moments; otherwise its tooltip says why. Following a
+``Site catalogue`` ``Used in`` link to a completed row selects that row in
+``Hyperfine Jobs`` and enables ``Use in Magnetic Fields`` directly. Right-click
+selected rows to run, cancel, inspect a failure, configure or remove them. A
+row whose job failed, stopped or was cancelled runs again from the same menu or
+the buttons in ``Run Jobs`` at the bottom of the page.
+
+Clicking a row's remove control, ``Remove selected``, ``Remove`` in the row
+menu, Delete or Backspace removes any selected row from the page after
+confirming — whether unsubmitted or backed by an active, completed, failed or
+cancelled magres job. Removing a row with an active job cancels it first;
+removing a row with files on disk asks whether to delete or move its job folder
+(cancelling leaves the row, its job and its files untouched). A non-stale site
+stays in the Site catalogue and can be added again. A stale site the catalogue
+kept only for this row and no other page uses, such as one whose analysis was
+regrouped without it or an ungrouped site whose relaxation was started again,
+leaves with its name and notes, and the confirmation names it (with its charge
+state when the same site name appears in both charge states on the page). A
+stale site whose analysis still groups it, or one another page uses, stays in
+the Site catalogue (shown greyed out in ``Add sites…`` once ``Can be used
+here`` is unticked, until it is eligible again). A chosen site that goes stale
+before it runs stays greyed with the reason as its status and tooltip: it cannot
+run or be configured, and it can be removed.
+
+A Run checks that the sites it runs belong to the project's active host; sites
+on the page that the Run leaves out are not checked. Sites on one other host
+ask to switch the active host to it. A Run over sites on more than one host
+starts nothing: a message names the hosts and asks you to run each host's
+sites separately. Select one host's rows and choose ``Run selected locally``
+or ``Run selected on cluster``.
 
 Configuration dialog
 --------------------

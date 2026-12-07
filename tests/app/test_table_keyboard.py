@@ -668,7 +668,7 @@ TABLES = {
     ),
     "hyperfine coupling": (
         _page("hyperfine_coupling_widget", "HyperfineCouplingWidget"),
-        ("Hyperfine Jobs", "Completed Results"),
+        ("Hyperfine Jobs",),
     ),
     "polarisation": (
         _page("polarisation_widget", "PolarisationWidget"),

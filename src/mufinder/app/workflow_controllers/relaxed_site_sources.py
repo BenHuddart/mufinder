@@ -258,6 +258,31 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
             failure_message=f"Sites were added to {self.page_title}, but autosave failed."
         )
 
+    def drop_sources_from_definition(
+        self,
+        document: ProjectDocument,
+        definition: CalculationDefinition,
+        removed: Sequence[str],
+        *,
+        drop_job_mappings: bool = False,
+    ) -> None:
+        """Drop ``removed`` source keys, their row settings and unused inputs from ``definition``."""
+
+        gone = set(removed)
+        if not gone:
+            return
+        if drop_job_mappings:
+            mapping = definition.parameters.get(self.mapping_name)
+            if isinstance(mapping, dict):
+                for key in gone:
+                    mapping.pop(key, None)
+        with_job = relaxed_site_job_keys(document, definition) - (
+            gone if drop_job_mappings else set()
+        )
+        remove_selected_sources(definition, list(removed), with_job)
+        for key in removed:
+            store_workflow_row_configuration(definition, key, None)
+
     def remove_sources(self, keys: Sequence[object]) -> None:
         """Take the chosen sites ``keys`` name off the page; a row with a job stays.
 
@@ -283,9 +308,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         ]
         if not removed:
             return
-        remove_selected_sources(definition, removed, with_job)
-        for key in removed:
-            store_workflow_row_configuration(definition, key, None)
+        self.drop_sources_from_definition(document, definition, removed)
         reconcile_stopping_sites(document)
         self.refresh_view()
         self._context.status_message(
