@@ -44,6 +44,7 @@ from mufinder.domain.models import (
     Job,
     MuonSite,
     Result,
+    StoppingSite,
     Structure,
     as_aware_utc,
 )
@@ -834,6 +835,246 @@ def _relaxed_site_job_keys(
             if job_id in document.jobs and str(key) not in keys:
                 keys.append(str(key))
     return keys
+
+
+#: Prefix of a relaxed-site table key for a read-only historical or orphaned result row.
+RESULT_ROW_PREFIX = "result:"
+
+
+def result_row_key(result_id: UUID | str) -> str:
+    """Return the table key for a read-only historical or orphaned result row."""
+
+    return f"{RESULT_ROW_PREFIX}{result_id}"
+
+
+def run_for_result(
+    document: ProjectDocument | None, result: Result | None
+) -> CalculationRun | None:
+    """Return the calculation run owning ``result`` via ``calculation_run_id`` or ``run.result_id``."""
+
+    if document is None or result is None:
+        return None
+    if result.calculation_run_id is not None:
+        run = document.runs.get(result.calculation_run_id)
+        if run is not None:
+            return run
+    for run in document.runs.values():
+        if run.result_id == result.id:
+            return run
+    return None
+
+
+def newest_results_for_calc_type(
+    document: ProjectDocument | None,
+    calc_type: str,
+    *,
+    require_mapping_data: bool = False,
+) -> tuple[dict[UUID, Result], list[Result]]:
+    """Return ``(newest result per job_id, standalone results with no job)`` for ``calc_type``.
+
+    Matches result ownership bidirectionally via both ``result.calculation_run_id``
+    and ``run.result_id == result.id`` (matching :func:`job_runs_and_results`).
+    """
+
+    if document is None:
+        return {}, []
+    run_by_result_id = {
+        run.result_id: run for run in document.runs.values() if run.result_id is not None
+    }
+    by_job: dict[UUID, Result] = {}
+    standalone: list[Result] = []
+    for result in document.results.values():
+        if result.result_type != calc_type:
+            continue
+        if require_mapping_data and not isinstance(result.data, Mapping):
+            continue
+        run = (
+            document.runs.get(result.calculation_run_id)
+            if result.calculation_run_id is not None
+            else None
+        ) or run_by_result_id.get(result.id)
+        job_id = run.job_id if run is not None else None
+        if job_id is None:
+            standalone.append(result)
+            continue
+        current = by_job.get(job_id)
+        if current is None or result.created_at >= current.created_at:
+            by_job[job_id] = result
+    return by_job, standalone
+
+
+def _document_entity(entities: Mapping[UUID, object], raw_id: object) -> object | None:
+    """Return the entity ``raw_id`` names in ``entities``, or ``None``."""
+
+    if not raw_id:
+        return None
+    try:
+        return entities.get(UUID(str(raw_id)))
+    except ValueError:
+        return None
+
+
+def _stored_source_entry(
+    definition: CalculationDefinition | None, bound_key: str | None
+) -> Mapping[str, object] | None:
+    """Return the stored ``configuration['sources']`` entry matching ``bound_key``, if any."""
+
+    if definition is None or not bound_key:
+        return None
+    config = definition.parameters.get("configuration")
+    sources = config.get("sources") if isinstance(config, Mapping) else None
+    if not isinstance(sources, list):
+        return None
+    for entry in sources:
+        if not isinstance(entry, Mapping):
+            continue
+        entry_key = str(entry.get("key") or entry.get("site_id") or "").strip()
+        if entry_key == bound_key:
+            return entry
+    return None
+
+
+def _site_label_for_provenance(
+    document: ProjectDocument,
+    site: MuonSite,
+    source_job: Job | None,
+    names: Mapping[str, str],
+    records: Mapping[str, StoppingSite],
+) -> str:
+    source_key = quantum_source_key(document, site, source_job)
+    record = records.get(source_key)
+    return (
+        names.get(source_key)
+        or (record.name.strip() if record is not None and record.name.strip() else "")
+        or site.label
+    )
+
+
+def orphan_result_site_label(
+    document: ProjectDocument,
+    result: Result,
+    job: Job | None,
+    names: Mapping[str, str],
+    *,
+    records: Mapping[str, StoppingSite] | None = None,
+    bound_def: CalculationDefinition | None = None,
+    bound_key: str | None = None,
+    fallback: str = "Site",
+) -> str:
+    """Return a display site label for an orphaned or historical completed result.
+
+    Resolves provenance in order: stopping-site record or live name for
+    ``bound_key``, ``result.data`` source fields (``source_site_id`` /
+    ``source_relaxation_job_id``), when ``bound_def`` is supplied the owning
+    definition's stored ``configuration['sources']`` entry for ``bound_key``
+    (and its ``site_id`` / ``label``) or the site referenced by ``bound_key``,
+    the bound job's label, and finally ``fallback``.
+    """
+
+    by_key = records or {}
+    if bound_key:
+        record = by_key.get(bound_key)
+        if record is not None and record.name.strip():
+            return record.name.strip()
+        if names.get(bound_key):
+            return names[bound_key]
+    data = result.data if isinstance(result.data, Mapping) else {}
+    site = _document_entity(document.sites, data.get("source_site_id"))
+    if isinstance(site, MuonSite):
+        source_job = _document_entity(document.jobs, data.get("source_relaxation_job_id"))
+        site_label = _site_label_for_provenance(
+            document,
+            site,
+            source_job if isinstance(source_job, Job) else None,
+            names,
+            by_key,
+        )
+        if site_label:
+            return site_label
+    if bound_def is not None:
+        entry = _stored_source_entry(bound_def, bound_key)
+        if entry is not None:
+            entry_site = _document_entity(document.sites, entry.get("site_id"))
+            if isinstance(entry_site, MuonSite):
+                entry_job = _document_entity(document.jobs, entry.get("source_relaxation_job_id"))
+                site_label = _site_label_for_provenance(
+                    document,
+                    entry_site,
+                    entry_job if isinstance(entry_job, Job) else None,
+                    names,
+                    by_key,
+                )
+                if site_label:
+                    return site_label
+            entry_label = str(entry.get("label") or "").strip()
+            if entry_label:
+                return entry_label
+        if bound_key:
+            key_site = _document_entity(document.sites, bound_key.partition(":")[0])
+            if isinstance(key_site, MuonSite) and key_site.label.strip():
+                return key_site.label.strip()
+    if job is not None and job.label.strip():
+        return job.label.strip()
+    return fallback
+
+
+def orphan_result_charge_label(
+    document: ProjectDocument,
+    result: Result,
+    *,
+    records: Mapping[str, StoppingSite] | None = None,
+    bound_def: CalculationDefinition | None = None,
+    bound_key: str | None = None,
+    fallback: str = "",
+) -> str:
+    """Return a display charge-state label for an orphaned or historical completed result.
+
+    Resolves ``result.data['charge_state']`` first. When ``bound_def``,
+    ``records`` or ``bound_key`` is supplied, falls back through the owning
+    definition's stored ``configuration['sources']`` entry (its
+    ``charge_state`` or ``source_relaxation_job_id``), the stopping-site
+    record for ``bound_key``, ``result.data['source_relaxation_job_id']``, and
+    ``bound_key``'s charge suffix or site link, before ``fallback``.
+    """
+
+    data = result.data if isinstance(result.data, Mapping) else {}
+    charge_state = data.get("charge_state")
+    if isinstance(charge_state, str) and charge_state.strip():
+        return muon_charge_state_label(charge_state)
+    if bound_def is None and records is None and not bound_key:
+        return fallback
+    entry = _stored_source_entry(bound_def, bound_key)
+    if entry is not None:
+        entry_charge = entry.get("charge_state")
+        if isinstance(entry_charge, str) and entry_charge.strip():
+            return muon_charge_state_label(entry_charge)
+        entry_job = _document_entity(document.jobs, entry.get("source_relaxation_job_id"))
+        if isinstance(entry_job, Job):
+            label = charge_state_label_for_job(entry_job)
+            if label:
+                return label
+    if bound_key and records:
+        record = records.get(bound_key)
+        if record is not None and record.charge_state.strip():
+            return muon_charge_state_label(record.charge_state)
+    source_job = _document_entity(document.jobs, data.get("source_relaxation_job_id"))
+    if isinstance(source_job, Job):
+        label = charge_state_label_for_job(source_job)
+        if label:
+            return label
+    if bound_key:
+        raw_site_id, sep, suffix = bound_key.partition(":")
+        if sep and suffix.strip():
+            parsed_charge = canonical_charge_state(suffix)
+            if parsed_charge in {POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE}:
+                return muon_charge_state_label(parsed_charge)
+        else:
+            key_site = _document_entity(document.sites, raw_site_id)
+            if isinstance(key_site, MuonSite):
+                site_charge = site_key_charge_state(document, key_site)
+                if site_charge is not None:
+                    return muon_charge_state_label(site_charge)
+    return fallback
 
 
 def source_relaxation_parameter_values(
@@ -1825,6 +2066,7 @@ def completed_pristine_relaxation_jobs(
 
 
 __all__ = [
+    "RESULT_ROW_PREFIX",
     "SELECTED_SOURCES_KEY",
     "CompletedPristineJob",
     "CompletedRelaxationAnalysisSource",
@@ -1864,6 +2106,9 @@ __all__ = [
     "mixes_calculations",
     "muon_relaxation_rows_by_job",
     "newest_completed_structure_id",
+    "newest_results_for_calc_type",
+    "orphan_result_charge_label",
+    "orphan_result_site_label",
     "pristine_displacement_reference_options",
     "quantum_seed_name_for_key",
     "quantum_source_base_label",
@@ -1874,6 +2119,8 @@ __all__ = [
     "quantum_source_relative_energies",
     "relaxation_calculation_key",
     "relaxation_sources_for_labels",
+    "result_row_key",
+    "run_for_result",
     "selected_energy_barrier_endpoint_keys",
     "serialize_energy_barrier_neb_sources",
     "serialize_energy_barrier_source_candidates",
