@@ -220,8 +220,8 @@ no energy to rank, so it takes no part in ``Δ(E + ZPE)``, and no job action rea
    The ranking once zero-point energy is counted: the site's relaxed total energy
    plus its muon ZPE, relative to the lowest such sum among the sites with a
    result and no non-positive muon mode, with the same charge state and cell
-   composition. Shown once at least two comparable sites have results; a group
-   with fewer than two comparable results shows ``–``. Until every site in the
+   composition. Shown once at least two comparable sites have current results; a
+   group with fewer than two comparable current results shows ``–``. Until every site in the
    group has a result, its zero can move as more results arrive, and a site with
    ``ΔE`` above 0 can read ``0.000``. A site with ``(earlier)`` or
    ``(unconfirmed)`` beside its ``ZPE`` shows ``–`` here. See

@@ -206,9 +206,10 @@ def test_source_table_selects_rows_by_key(qapp) -> None:
 def test_corrected_energy_header_says_its_zero_is_among_sites_with_a_result(qapp) -> None:
     tooltip = dict(SITE_COLUMNS)["Δ(E + ZPE) (eV)"]
 
-    assert "lowest such sum among sites with a result" in tooltip
+    assert "lowest such sum among sites with a current result" in tooltip
     assert "non-positive muon mode" in tooltip
-    assert "at least two comparable sites" in tooltip
+    assert "at least two comparable sites have current results" in tooltip
+    assert "flagged sites count" in tooltip
     assert "\n" not in tooltip
 
 

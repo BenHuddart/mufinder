@@ -46,8 +46,9 @@ SITE_COLUMNS: tuple[tuple[str, str], ...] = (
     (
         "Δ(E + ZPE) (eV)",
         "Relaxed energy plus muon ZPE, relative to the lowest such sum among sites with a "
-        "result and no non-positive muon mode in the same charge state and cell (shown once "
-        "at least two comparable sites have results)",
+        "current result and no non-positive muon mode in the same charge state and cell "
+        "(shown once at least two comparable sites have current results; flagged sites count "
+        "and set the zero only if every ranked site is flagged)",
     ),
     ("Widths (Å)", "Zero-point width of the muon along each of its three modes"),
     ("w1", "Mode-mixing witness: 0 when the muon's motion stays in its three modes, down to −3"),

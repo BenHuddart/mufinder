@@ -11,16 +11,17 @@ from pathlib import Path
 import pytest
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result
+from mufinder.domain.models import CalculationDefinition, Job
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.source_candidates import (
     PhononZpeSource,
     eligible_quantum_source_candidates,
 )
 from mufinder.services.zpe_ranking import zpe_ranking
-from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
 from tests.support.jobs import set_job_state
 from tests.support.muon_sites import add_relaxed_muon_site
+from tests.support.quantum_corrections import bind_phonon, store_phonon_result
 
 
 @pytest.fixture
@@ -37,21 +38,11 @@ def _phonon_job(
 ) -> tuple[str, Job]:
     """Add one relaxed site with a completed phonon job bound to the active definition."""
 
+    service = ProjectService()
     add_relaxed_muon_site(document, label=label, total_energy=total_energy)
     candidate = next(
         item for item in eligible_quantum_source_candidates(document) if item.site.label == label
     )
-    job = Job(
-        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
-        calc_type=QUANTUM_PHONON_CALC_TYPE,
-        status=JobStatus.COMPLETED,
-    )
-    document.jobs[job.id] = job
-    if data is not None:
-        run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
-        document.runs[run.id] = run
-        result = Result(result_type=QUANTUM_PHONON_CALC_TYPE, calculation_run_id=run.id, data=data)
-        document.results[result.id] = result
     definition = next(
         (
             item
@@ -68,8 +59,9 @@ def _phonon_job(
             parameters={"phonon_job_ids_by_label": {}, "phonon_source_run_ids_by_label": {}},
         )
         document.calculations[definition.id] = definition
-    definition.parameters["phonon_job_ids_by_label"][candidate.key] = str(job.id)
-    definition.parameters["phonon_source_run_ids_by_label"][candidate.key] = str(candidate.run.id)
+    job = bind_phonon(service, document, definition, candidate.key, status=JobStatus.COMPLETED)
+    if data is not None:
+        store_phonon_result(document, job, data)
     return candidate.key, job
 
 
