@@ -1214,16 +1214,16 @@ def test_a_phonon_job_record_names_its_site_as_quantum_corrections_shows_it(
     service.record_job_terminal_event(doc, action="job_failed", job=phonons[0])
     failed = doc.provenance[-1]
 
-    names = ["24d · cluster 1", "Manual Site 2", "Manual Site 1 (muonium)"]
-    # The Muon Sites name when pinned; otherwise the site's own label, and a source
+    names = ["24d · site 1", "Manual Site 2", "Manual Site 1 (muonium)"]
+    # The Site catalogue's record name; otherwise the site's own label, and a source
     # relaxed in the site's second charge state says which.
     assert [job["row_label"] for job in submitted["jobs"]] == names
-    assert failed.parameters["row_label"] == "24d · cluster 1"
+    assert failed.parameters["row_label"] == "24d · site 1"
     assert (
         build_journal("Names", [failed])
         .days[0]
         .entries[0]
-        .body.startswith("Phonon calculation for 24d · cluster 1 failed on this computer.")
+        .body.startswith("Phonon calculation for 24d · site 1 failed on this computer.")
     )
 
 
@@ -1286,13 +1286,13 @@ def test_a_hyperfine_job_record_names_its_site_as_hyperfine_coupling_shows_it(
     dismissed = doc.provenance[-1]
 
     names = [
-        "24d · cluster 1",
+        "24d · site 1",
         "Manual Site 2",
         "Manual Site 1 (muonium)",
         "Attached-F Site 1_muonium",
     ]
     assert [job["row_label"] for job in submitted["jobs"]] == names
-    assert failed.parameters["row_label"] == "24d · cluster 1"
+    assert failed.parameters["row_label"] == "24d · site 1"
     assert reset.parameters["row_label"] == "Manual Site 1 (muonium)"
     assert dismissed.parameters["row_label"] == "Manual Site 2"
     assert [
@@ -1300,7 +1300,7 @@ def test_a_hyperfine_job_record_names_its_site_as_hyperfine_coupling_shows_it(
         for day in build_journal("Names", [failed, reset, dismissed]).days
         for entry in day.entries
     ] == [
-        "Hyperfine calculation for 24d · cluster 1 failed on this computer.",
+        "Hyperfine calculation for 24d · site 1 failed on this computer.",
         "Reset hyperfine calculation for Manual Site 1 (muonium) back to the ready-to-submit state.",
         "Dismissed hyperfine calculation for Manual Site 2 from the Job Dashboard.",
     ]

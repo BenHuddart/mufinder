@@ -34,10 +34,9 @@ Before you start
 Hyperfine Coupling needs:
 
 - **Relaxed muon sites.** Run the structural relaxations under
-  ``Muon Sites > Relaxations`` and let them complete. The page lists the same
-  eligible sites as Quantum Corrections: by default the distinct sites pinned
-  to the ``Muon Sites`` summary, or every eligible relaxed site with
-  ``Show every relaxed site`` ticked.
+  ``Muon Sites > Relaxations`` and let them complete. The page lists the sites
+  you choose for it with ``Add sites…``, from the same eligible relaxed sites
+  as Quantum Corrections.
 - **A spin-polarised description of the host.** For a magnetic host, the
   relaxed structure carries the per-atom spins its relaxation started from,
   and the hyperfine job starts from them too. To hand a coupling to Magnetic
@@ -50,9 +49,12 @@ Hyperfine Coupling needs:
 Running the workflow
 --------------------
 
-1. **Open the page.** Select ``Hyperfine Coupling`` in the workflow navigator;
-   it sits before ``Magnetic Fields``. The ``Hyperfine Jobs`` table lists the
-   pinned sites with ``Status`` = ``ready``.
+1. **Open the page and add sites.** Select ``Hyperfine Coupling`` in the
+   workflow navigator; it sits before ``Magnetic Fields``. Click ``Add sites…``
+   beside the ``Sites`` count: the Site catalogue opens to choose sites (see
+   :ref:`choosing-sites`), with every pinned site the page can use already
+   ticked. Click ``Add N sites``; the ``Hyperfine Jobs`` table lists them with
+   ``Status`` = ``ready``.
 2. **Configure before submitting.** Click a row's ``Configure…`` button, or
    select several rows and click ``Configure selected parameters…``. The
    settings start from the source relaxation (see `Configuration dialog`_) and
@@ -123,19 +125,26 @@ The workflow page
    :doc:`/user_guide/hyperfine_coupling_theory`; selecting it enables
    ``Use in Magnetic Fields``.
 
-``Hyperfine Jobs`` lists the sites pinned to the ``Muon Sites`` summary, or
-every eligible relaxed site when ``Show every relaxed site`` is ticked, with
-the same notice as Quantum Corrections when nothing is pinned. Its columns are
-``Site`` (double-click a relaxed site's label to rename it; the resulting
-CASTEP seed name, ``hyperfine_`` plus the normalised label, is limited to 128
-characters), ``Charge``
+``Hyperfine Jobs`` lists the sites chosen for the page with ``Add sites…``,
+and every site the page has a job for; the heading counts them
+(``Sites (2)``). With no site the table gives way to
+``No sites yet. Choose Add sites… to pick relaxed sites.`` Its columns are
+``Site`` (the site's name in the Site catalogue, such as ``8c · site 1``;
+rename it there), ``Charge``
 (``positive muon`` or ``muonium``), ``Source Job`` (the muon relaxation the
 row was built from), ``Status`` (``ready`` before the row has a job, then its
 job's status, or ``edited`` for a completed row whose parameters changed since
 its result) and ``Parameters`` (``Configure…``). Right-click selected rows
-to run, cancel, inspect a failure or configure them. A row whose job failed,
-stopped or was cancelled runs again from the same menu or the run buttons. There
-is no ``Remove``: rows are derived from completed relaxations.
+to run, cancel, inspect a failure, configure or remove them. A row whose job
+failed, stopped or was cancelled runs again from the same menu or the run
+buttons.
+
+``Remove`` in the row menu, Delete or Backspace takes chosen sites that have
+not run off the page, after asking; the site stays in the Site catalogue and
+can be added again. A row with a job stays. A chosen site that goes stale
+before it runs, because its relaxation was reset or its analysis regrouped,
+stays greyed with the reason as its status and tooltip: it cannot run, and it
+can be removed.
 
 ``Completed Results`` has one row per completed job; hover a column header for
 its definition:
@@ -147,8 +156,8 @@ its definition:
    * - Column
      - Meaning
    * - ``Site``
-     - The relaxed site the job ran on, named as in the jobs table: its pinned
-       summary label while pinned sites are listed, otherwise its own label.
+     - The relaxed site the job ran on, named as in the jobs table: its name
+       in the Site catalogue.
    * - ``Charge state``
      - ``positive muon`` or ``muonium``.
    * - ``A_iso (MHz)``

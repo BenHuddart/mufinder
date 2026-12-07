@@ -22,10 +22,13 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.muon_sites_dialog import (
+    CAN_BE_USED_HERE_TEXT,
     EMPTY_TEXT,
     NO_SITE_SHOWN_TEXT,
     MuonSitesDialog,
     SiteCatalogueController,
+    SiteChoice,
+    choose_sites,
 )
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus, WorkflowStage
@@ -35,7 +38,10 @@ from mufinder.services.stopping_sites import (
     NOT_GROUPED_ANALYSIS,
     SITE_CATALOGUE_STATE_KEY,
     STALE_REPRESENTATIVE_REASON,
+    ON_PAGE_REASON,
+    SiteSelectionRequest,
     reconcile_after_relaxation_change,
+    relaxed_site_selection_reason,
     rename_stopping_site,
     stopping_sites,
 )
@@ -71,11 +77,45 @@ def _dialog(doc, **kwargs) -> MuonSitesDialog:
 
 
 def _names(dialog: MuonSitesDialog) -> list[str]:
-    return [dialog.table.item(row, 0).text() for row in range(dialog.table.rowCount())]
+    column = 1 if dialog.accept_button is not None else 0
+    return [dialog.table.item(row, column).text() for row in range(dialog.table.rowCount())]
+
+
+#: The catalogue's two modes: browsing, and choosing sites for a page.
+MODES = ("browse", "select")
+PROMPT = "Select sites for hyperfine coupling"
+
+
+def _request(doc, *, on_page=(), many: bool = True) -> SiteSelectionRequest:
+    """The request Hyperfine Coupling's ``Add sites…`` makes."""
+
+    return SiteSelectionRequest(
+        prompt=PROMPT,
+        reason=relaxed_site_selection_reason(doc),
+        on_page=frozenset(on_page),
+        many=many,
+    )
+
+
+def _check(dialog: MuonSitesDialog, name: str):
+    """The select-mode check box of the row ``name`` names."""
+
+    return dialog.table.item(_names(dialog).index(name), 0)
 
 
 def _record(doc, name: str):
     return next(record for record in stopping_sites(doc) if record.name == name)
+
+
+def _chosen(record, label: str) -> dict[str, object]:
+    """A relaxed-site page's parameters with ``record``'s site chosen for it (``Add sites…``)."""
+
+    return {
+        "configuration": {
+            "sources": [{"key": record.source_key, "label": label}],
+            "selected_sources": [record.source_key],
+        }
+    }
 
 
 def test_rows_list_every_site_in_order_with_its_columns(qapp, project) -> None:
@@ -220,18 +260,20 @@ def test_a_used_in_link_closes_the_dialog_and_asks_for_its_page_and_row(qapp, pr
     definition = CalculationDefinition(
         workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
         calc_type="hyperfine_definition",
-        parameters={"configuration": {"sources": [{"key": first.source_key, "label": "Row A"}]}},
+        parameters=_chosen(first, "Row A"),
     )
     project.doc.calculations[definition.id] = definition
     dialog = _dialog(project.doc, site_id=first.id)
 
-    # The link names the row as the page's Site column does, not by the stored label.
-    assert [button.text() for button in dialog.link_buttons] == ["Hyperfine Coupling: low_a →"]
+    # The link names the row as the page's Site column does: by the record's name.
+    assert [button.text() for button in dialog.link_buttons] == [
+        "Hyperfine Coupling: 8c · site 1 →"
+    ]
     assert dialog.no_use_label.isHidden()
     dialog.link_buttons[0].click()
 
     assert dialog.result() == QDialog.DialogCode.Accepted
-    assert dialog.requested_route == ("hyperfine_coupling", first.source_key, "low_a")
+    assert dialog.requested_route == ("hyperfine_coupling", first.source_key, "8c · site 1")
 
 
 def test_selecting_another_site_leaves_only_its_own_links(qapp, project) -> None:
@@ -241,7 +283,7 @@ def test_selecting_another_site_leaves_only_its_own_links(qapp, project) -> None
     definition = CalculationDefinition(
         workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
         calc_type="hyperfine_definition",
-        parameters={"configuration": {"sources": [{"key": first.source_key, "label": "Row A"}]}},
+        parameters=_chosen(first, "Row A"),
     )
     project.doc.calculations[definition.id] = definition
     dialog = MuonSitesDialog(project.doc, site_id=first.id)
@@ -276,9 +318,9 @@ def _layout_holding(layout: QLayout, widget: QWidget) -> QLayout | None:
     return None
 
 
-def _shrunk(doc) -> MuonSitesDialog:
-    """The catalogue shown and then shrunk as far as Qt lets it go."""
-    dialog = MuonSitesDialog(doc)
+def _shrunk(doc, mode: str = "browse") -> MuonSitesDialog:
+    """The catalogue shown and then shrunk as far as Qt lets it go, in ``mode``."""
+    dialog = MuonSitesDialog(doc, select=_request(doc) if mode == "select" else None)
     dialog.show()
     QApplication.processEvents()
     dialog.resize(1, 1)
@@ -289,10 +331,11 @@ def _shrunk(doc) -> MuonSitesDialog:
 @pytest.mark.parametrize(
     "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
 )
+@pytest.mark.parametrize("mode", MODES)
 def test_the_catalogue_never_goes_below_its_layouts_minimum(
-    qapp, project, light_theme_at_text_scale
+    qapp, project, light_theme_at_text_scale, mode
 ) -> None:
-    dialog = _shrunk(project.doc)
+    dialog = _shrunk(project.doc, mode)
     needed = dialog.layout().totalMinimumSize()
 
     assert dialog.minimumWidth() >= needed.width()
@@ -310,10 +353,11 @@ def test_the_catalogue_never_goes_below_its_layouts_minimum(
 @pytest.mark.parametrize(
     "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
 )
+@pytest.mark.parametrize("mode", MODES)
 def test_at_its_smallest_the_filter_bar_keeps_every_control_whole(
-    qapp, project, light_theme_at_text_scale
+    qapp, project, light_theme_at_text_scale, mode
 ) -> None:
-    dialog = _shrunk(project.doc)
+    dialog = _shrunk(project.doc, mode)
     bar = _layout_holding(dialog.layout(), dialog.search_edit)
     controls = [bar.itemAt(index).widget() for index in range(bar.count())]
     controls = [control for control in controls if control is not None and control.isVisible()]
@@ -332,10 +376,11 @@ def test_at_its_smallest_the_filter_bar_keeps_every_control_whole(
 @pytest.mark.parametrize(
     "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
 )
+@pytest.mark.parametrize("mode", MODES)
 def test_at_its_smallest_the_3d_view_facts_and_table_keep_their_room(
-    qapp, project, light_theme_at_text_scale
+    qapp, project, light_theme_at_text_scale, mode
 ) -> None:
-    dialog = _shrunk(project.doc)
+    dialog = _shrunk(project.doc, mode)
     line = dialog.fontMetrics().height()
     survey = dialog.survey
     facts = dialog.facts_area
@@ -408,11 +453,11 @@ def test_a_long_analysis_name_is_shortened_in_the_table_and_whole_in_its_tooltip
 def test_a_long_link_is_shortened_to_the_panel_and_whole_in_its_tooltip(qapp, project) -> None:
     first = _record(project.doc, "8c · site 1")
     long_label = "Row" + " with a long label" * 8
-    project.low_a.label = long_label
+    first.name = long_label
     definition = CalculationDefinition(
         workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
         calc_type="hyperfine_definition",
-        parameters={"configuration": {"sources": [{"key": first.source_key, "label": long_label}]}},
+        parameters=_chosen(first, long_label),
     )
     project.doc.calculations[definition.id] = definition
     dialog = MuonSitesDialog(project.doc, site_id=first.id)
@@ -434,7 +479,7 @@ def test_used_in_shows_without_scrolling_at_the_default_size(qapp, project) -> N
         definition = CalculationDefinition(
             workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
             calc_type="hyperfine_definition",
-            parameters={"configuration": {"sources": [{"key": first.source_key, "label": label}]}},
+            parameters=_chosen(first, label),
         )
         project.doc.calculations[definition.id] = definition
     dialog = MuonSitesDialog(project.doc, site_id=first.id)
@@ -584,11 +629,11 @@ def test_the_first_site_appears_in_an_open_empty_catalogue(qapp, tmp_path) -> No
 
 def test_an_ampersand_in_a_row_label_is_shown_not_taken_as_a_mnemonic(qapp, project) -> None:
     first = _record(project.doc, "8c · site 1")
-    project.low_a.label = "A & B"
+    first.name = "A & B"
     definition = CalculationDefinition(
         workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
         calc_type="hyperfine_definition",
-        parameters={"configuration": {"sources": [{"key": first.source_key, "label": "A & B"}]}},
+        parameters=_chosen(first, "A & B"),
     )
     project.doc.calculations[definition.id] = definition
     dialog = _dialog(project.doc, site_id=first.id)
@@ -802,3 +847,113 @@ def test_what_the_catalogue_changed_is_saved_and_a_link_opens_its_page(
     assert saved == [doc]
     assert _record(doc, "Saved name") is not None
     assert window._project_navigator.current_route() == "muon_sites"
+
+
+# --- select mode ------------------------------------------------------------------------
+
+
+def test_select_mode_ticks_the_pinned_sites_and_counts_them_on_its_button(qapp, project) -> None:
+    _pin(project)
+    dialog = _dialog(project.doc, select=_request(project.doc))
+
+    assert dialog.windowTitle() == PROMPT
+    assert dialog.table.horizontalHeaderItem(0).text() == "Add"
+    assert dialog.rename_button.isHidden()
+    assert dialog.can_be_used_box.text() == CAN_BE_USED_HERE_TEXT
+    assert dialog.can_be_used_box.isChecked() and not dialog.can_be_used_box.isHidden()
+    # The pinned sites start ticked; low_b is not pinned, so Pinned only hides it.
+    assert _names(dialog) == ["8c · site 1", "4b · site 2"]
+    assert dialog.chosen_keys() == [str(project.low_a.id), str(project.high.id)]
+    assert dialog.accept_button.text() == "Add 2 sites"
+    assert dialog.accept_button.isDefault()
+
+    _check(dialog, "4b · site 2").setCheckState(Qt.CheckState.Unchecked)
+    assert dialog.accept_button.text() == "Add 1 site"
+    assert dialog.accept_button.isEnabled()
+    dialog.set_chosen(_record(project.doc, "8c · site 1").id, False)
+    assert dialog.accept_button.text() == "Add sites"
+    assert not dialog.accept_button.isEnabled()
+    dialog.reject()
+
+
+def test_a_site_the_page_lists_is_hidden_then_greyed_with_why(qapp, project) -> None:
+    _pin(project)
+    low_a = str(project.low_a.id)
+    dialog = _dialog(project.doc, select=_request(project.doc, on_page={low_a}))
+
+    assert _names(dialog) == ["4b · site 2"]
+    assert dialog.chosen_keys() == [str(project.high.id)]
+
+    dialog.can_be_used_box.setChecked(False)
+    assert _names(dialog) == ["8c · site 1", "4b · site 2"]
+    check = _check(dialog, "8c · site 1")
+    assert check.toolTip() == ON_PAGE_REASON
+    assert not check.flags() & Qt.ItemFlag.ItemIsEnabled
+    dialog.set_chosen(_record(project.doc, "8c · site 1").id, True)
+    assert dialog.chosen_keys() == [str(project.high.id)]
+
+    dialog._clear_filters()
+    assert not dialog.can_be_used_box.isChecked()
+    dialog.reject()
+
+
+def test_one_mode_keeps_a_single_site(qapp, project) -> None:
+    _pin(project)
+    dialog = _dialog(project.doc, select=_request(project.doc, many=False))
+
+    assert dialog.chosen_keys() == []
+    assert dialog.accept_button.text() == "Add site"
+    dialog.set_chosen(_record(project.doc, "8c · site 1").id, True)
+    dialog.set_chosen(_record(project.doc, "4b · site 2").id, True)
+    assert dialog.chosen_keys() == [str(project.high.id)]
+    assert dialog.accept_button.text() == "Add 1 site"
+    dialog.reject()
+
+
+def test_space_ticks_the_current_site(qapp, project) -> None:
+    dialog = _dialog(project.doc, select=_request(project.doc))
+    open_and_take_focus(dialog)
+    dialog.select_site(_record(project.doc, "low_b").id)
+    dialog.table.setFocus()
+
+    QTest.keyClick(dialog.table, Qt.Key.Key_Space)
+    assert str(project.low_b.id) in dialog.chosen_keys()
+    QTest.keyClick(dialog.table, Qt.Key.Key_Space)
+    assert str(project.low_b.id) not in dialog.chosen_keys()
+    dialog.reject()
+
+
+def test_select_mode_renames_nothing_links_nowhere_and_stores_no_filter(qapp, project) -> None:
+    first = _record(project.doc, "8c · site 1")
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine_definition",
+        parameters=_chosen(first, "Row A"),
+    )
+    project.doc.calculations[definition.id] = definition
+    dialog = _dialog(project.doc, select=_request(project.doc), site_id=first.id)
+
+    name_cell = dialog.table.item(_names(dialog).index("8c · site 1"), 1)
+    assert not name_cell.flags() & Qt.ItemFlag.ItemIsEditable
+    assert dialog.notes_edit.isReadOnly()
+    assert all(not button.isEnabled() for button in dialog.link_buttons)
+    dialog.search_edit.setText("8c")
+    dialog.accept()
+
+    assert SITE_CATALOGUE_STATE_KEY not in project.doc.ui_state
+    assert first.name == "8c · site 1"
+
+
+def test_choose_sites_returns_the_ticked_keys_or_nothing_on_cancel(
+    qapp, project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pin(project)
+    request = _request(project.doc)
+
+    monkeypatch.setattr(MuonSitesDialog, "exec", lambda _self: QDialog.DialogCode.Rejected)
+    assert choose_sites(project.doc, request) == SiteChoice()
+
+    monkeypatch.setattr(MuonSitesDialog, "exec", lambda _self: QDialog.DialogCode.Accepted)
+    assert choose_sites(project.doc, request) == SiteChoice(
+        (str(project.low_a.id), str(project.high.id))
+    )

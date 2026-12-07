@@ -41,17 +41,16 @@ Quantum Corrections needs:
 
 - **Relaxed muon sites.** Run the structural relaxations under
   ``Muon Sites > Relaxations`` and let them complete. Every site whose
-  relaxation completed successfully appears automatically on the Quantum
-  Corrections page (see `Source eligibility`_). Relaxations brought in through
+  relaxation completed successfully can be added to the Quantum Corrections
+  page (see `Source eligibility`_). Relaxations brought in through
   :doc:`/user_guide/relaxation_import` are eligible too.
 - **A decision about which sites matter.** A phonon calculation is expensive
   (roughly three displacements per atom with finite displacement), so the page
-  lists the distinct sites pinned to the ``Muon Sites`` summary by default:
-  cluster the relaxed sites under ``Muon Sites > Analysis``
-  (:doc:`/user_guide/structural_relaxation_analysis`) and choose ``Pin to summary``. Each
-  pinned site is one row, its cluster's representative relaxation. Tick
-  ``Show every relaxed site`` to list every eligible relaxed site instead,
-  including relaxed copies of the same site.
+  lists only the sites you add to it. The distinct sites pinned to the
+  ``Muon Sites`` summary are offered first: cluster the relaxed sites under
+  ``Muon Sites > Analysis`` (:doc:`/user_guide/structural_relaxation_analysis`)
+  and choose ``Pin to summary``. A pinned site stands for its cluster's
+  representative relaxation.
 - **A working CASTEP setup.** Configure a local CASTEP executable or a cluster
   under ``Setup``, and load a keyword catalog (:doc:`/castep_keyword_catalog`).
 
@@ -64,10 +63,11 @@ row is submitted once.
 
 The page shows the flow as three numbered steps above one table of sites.
 
-1. **Sites.** Select ``Quantum Corrections`` in the workflow navigator. Step 1
-   says how many sites are pinned from ``Muon Sites``, and the table lists them
-   with ``Status`` = ``ready``. ``Change on Muon Sites →`` goes to the page where
-   they are pinned.
+1. **Sites.** Select ``Quantum Corrections`` in the workflow navigator and
+   click ``Add sites…`` in step 1. The Site catalogue opens to choose sites
+   (see :ref:`choosing-sites`), with every pinned site the page can use already
+   ticked. Click ``Add N sites``: step 1 counts the sites, and the table lists
+   them with ``Status`` = ``ready``.
 2. **Run.** Step 2 says how many of the sites have completed.
 
    - ``Configure…`` opens the row settings for the selected sites, or with
@@ -160,24 +160,21 @@ phonon job loads them as records; see
 The workflow page
 -----------------
 
-The figure under `Running the workflow`_ shows the page with one pinned site
-and its completed result.
+The figure under `Running the workflow`_ shows the page with one site and its
+completed result.
 
-The table lists one of two sets of rows, named in step 1:
+The table lists the sites chosen for the page with ``Add sites…``, and every
+site the page has a job for, so a submitted row never drops out of the table.
+The choice is saved with the project; step 1 counts the sites (``2 sites``).
+With no site the table gives way to ``No sites yet. Choose Add sites… to pick
+relaxed sites.``
 
-- The sites pinned to the ``Muon Sites`` summary (the default): one row per site,
-  positive muon first, then muonium, each in the summary's energy rank. A site
-  the workflow already tracks (a configured row or one with a job) stays listed
-  even when it is not pinned, so a submitted row never drops out of the table;
-  step 1 counts such rows after the pinned ones.
-- Every eligible relaxed site, when ``Show every relaxed site`` is ticked.
-
-The choice is saved with the project. When no charge state has a pin, the
-table is empty and a notice in step 1 explains how to pin sites. The notice also
-names a charge state with eligible sites but no pin, and counts pinned sites that
-no longer resolve to an eligible relaxed site (their relaxation was started
-again or removed); they resolve again once that relaxation completes, or when
-the analysis is regrouped.
+``Remove`` in the row menu, Delete or Backspace takes chosen sites that have
+not run off the page, after asking; the site stays in the Site catalogue and
+can be added again. A row with a job stays. A chosen site that goes stale
+before it runs, because its relaxation was started again or removed or its
+analysis regrouped, stays greyed with the reason as its status and tooltip: it
+cannot run, and it can be removed.
 
 Every site has one row. A site without a result shows ``–`` in the result columns.
 A completed result with no eligible site, for example because the relaxation was
@@ -186,11 +183,9 @@ site)``, with its ``ZPE``, widths and ``w1``. ``Open analysis`` still opens it. 
 no energy to rank, so it takes no part in ``dE + ZPE``, and no job action reaches it.
 
 ``Site``
-   For a pinned row, the summary label: the Wyckoff label and cluster, such as
-   ``8c · cluster 1`` (``Cluster 1`` without a Wyckoff label). Otherwise the
-   relaxed site's label: double-click to rename it; the new label is also used by
-   Energy Barriers. The resulting CASTEP seed name (``quantum_`` plus the
-   normalised label) is limited to 128 characters.
+   The site's name in the Site catalogue: for a clustered site the Wyckoff
+   label and rank, such as ``8c · site 1``, otherwise the relaxed site's label.
+   Rename it in the Site catalogue.
 ``Charge``
    The charge state of the source relaxation: ``positive muon`` or
    ``muonium``.
@@ -250,7 +245,7 @@ the two numbers belong together.
 Energies are shown to three decimals. Hover a column header for its definition,
 and a row for what the table has no column for:
 
-- the relaxed site, for a pinned row;
+- for a chosen site that went stale, why;
 - ``Displacements``, ``3 x atom count`` for the relaxed defect cell: an approximate
   count of the finite-displacement calculations the phonon job needs, and
   therefore a guide to choosing ``Farms``;
@@ -378,9 +373,9 @@ relaxation does.
 Source eligibility
 ------------------
 
-A relaxed site is listed only when all of these hold (a pinned site is listed
-when the relaxation that represents its cluster passes the same checks, in the
-pin's charge state):
+A relaxed site can be added only when all of these hold (a pinned site can be
+added when the relaxation that represents its cluster passes the same checks,
+in the pin's charge state):
 
 - the relaxation is the one the site records, or a relaxation of the site in
   the other charge state from its row in ``Muon Sites -> Relaxations``, so a

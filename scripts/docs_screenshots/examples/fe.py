@@ -18,6 +18,7 @@ from __future__ import annotations
 
 # The render module configures Qt and VTK, so it is imported before them.
 from ..render import (
+    add_sites,
     PROJECT_ROOT,
     Dialog,
     Page,
@@ -392,6 +393,7 @@ def fe_hyperfine_project(directory: Path) -> Path:
 
         window._set_active_route("hyperfine_coupling")
         hyperfine = window._hyperfine_coupling_controller
+        add_sites(window, hyperfine)
         tetrahedral = min(hyperfine.candidates(), key=lambda candidate: candidate.total_energy_eV)
         with synthetic_runs(window, _hyperfine_outputs):
             hyperfine.submit([tetrahedral.key], target="local")

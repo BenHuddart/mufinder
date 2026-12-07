@@ -29,7 +29,11 @@ from mufinder.app.workflow_controllers.hyperfine_coupling import (
 )
 
 from tests.support.controllers import RecordingBackend, completed_castep_result, make_context
-from tests.support.muon_sites import add_relaxed_muon_site, relaxation_job_id
+from tests.support.muon_sites import (
+    choose_page_sites,
+    add_relaxed_muon_site,
+    relaxation_job_id,
+)
 from tests.support.job_tables import answer_parameter_dialogs
 from tests.support.parameter_dialogs import overlaps_at_the_shortest, record_parameter_dialog_intros
 
@@ -54,9 +58,6 @@ class _FakeView:
     def __init__(self) -> None:
         self.sources: list[list] = []
         self.results: list[list] = []
-
-    def set_site_scope(self, **_kwargs) -> None:
-        pass
 
     def set_sources(self, rows) -> None:
         self.sources.append(list(rows))
@@ -94,8 +95,7 @@ def _setup(tmp_path: Path, *, mulliken: bool = True, **context):
         HyperfineCouplingDeps(
             handle_structure_host_mismatch=lambda _m: True,
             handle_site_host_mismatch=lambda _m: True,
-            refresh_site_label_views=lambda: None,
-            shutting_down=lambda: False,
+            show_page=lambda _route: None,
         ),
         view,  # type: ignore[arg-type]
     )
@@ -290,14 +290,15 @@ def test_materialize_starts_from_the_relaxed_structure_spins(tmp_path: Path) -> 
     assert [line.rsplit(" ", 1)[-1] for line in fe_lines] == ["SPIN=2.2", "SPIN=-2.2"]
 
 
-def test_results_name_a_pinned_site_as_the_jobs_table_does(tmp_path: Path) -> None:
+def test_results_name_a_site_by_its_record_as_the_jobs_table_does(tmp_path: Path) -> None:
     from mufinder.domain.models import Result
-    from mufinder.services.muon_sites_summary import (
-        build_muon_sites_summary_snapshot,
-        store_muon_sites_summary_snapshot,
+    from mufinder.services.stopping_sites import (
+        reconcile_stopping_sites,
+        site_browser_rows,
+        stopping_site_by_key,
     )
 
-    from tests.support.muon_sites import ClusterSpec, clustered_workspace, store_workspaces
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace, pin_workspace
     from tests.support.structures import host_structure
 
     document, controller, view, key, _output_root = _setup(tmp_path)
@@ -309,9 +310,11 @@ def test_results_name_a_pinned_site_as_the_jobs_table_does(tmp_path: Path) -> No
         host,
         [ClusterSpec(cluster_index=1, representative_job_id=relaxation.id, wyckoff_label="12d")],
     )
-    store_workspaces(document, workspace)
-    snapshot = build_muon_sites_summary_snapshot(workspace)
-    store_muon_sites_summary_snapshot(document, str(snapshot["charge_state"]), snapshot)
+    pin_workspace(document, workspace)
+    reconcile_stopping_sites(document)
+    record = stopping_site_by_key(document, key)
+    assert record is not None
+    choose_page_sites(controller, [key])
     result = Result(
         result_type=HYPERFINE_CALC_TYPE,
         data={
@@ -326,8 +329,15 @@ def test_results_name_a_pinned_site_as_the_jobs_table_does(tmp_path: Path) -> No
 
     (source,) = view.sources[-1]
     (row,) = view.results[-1]
-    assert source.pinned_label
-    assert row.site == source.pinned_label
+    # The record's name, 12d · site 1, not the relaxed site's own label.
+    assert source.label == record.name == "12d · site 1"
+    assert row.site == source.label
+    # A new Journal entry names the site the same way.
+    candidate = controller.candidate_by_key(key)
+    assert controller.site_names([candidate]) == ["'12d · site 1' (positive muon)"]
+    # The Site catalogue's Used in link reads as the row does.
+    (catalogue_row,) = [r for r in site_browser_rows(document) if r.site_id == record.id]
+    assert [use.label for use in catalogue_row.uses] == [source.label]
 
 
 def test_build_result_ignores_a_density_left_by_an_earlier_run(tmp_path: Path) -> None:
@@ -687,8 +697,7 @@ def test_an_edited_row_survives_a_save_and_reopen(
         HyperfineCouplingDeps(
             handle_structure_host_mismatch=lambda _m: True,
             handle_site_host_mismatch=lambda _m: True,
-            refresh_site_label_views=lambda: None,
-            shutting_down=lambda: False,
+            show_page=lambda _route: None,
         ),
         _FakeView(),  # type: ignore[arg-type]
     )
@@ -791,8 +800,8 @@ def test_configure_dialog_names_a_blank_source_by_its_visible_table_place(
 ) -> None:
     infos: list[tuple[str, str]] = []
     document, controller, view, key, _output_root = _setup(tmp_path, infos=infos)
-    # Track only the blank site so pinned-site scoping hides 'siteA' and puts
-    # the blank site at visible row 1, even though it sits second in candidates().
+    # Only the blank site has a job, so the page lists it alone at visible row 1,
+    # even though it sits second in candidates().
     blank = add_relaxed_muon_site(
         document, label="", species=("Fe", "Fe", "H:mu"), total_energy=-99.0
     )
@@ -841,9 +850,9 @@ def test_configure_dialog_names_a_blank_source_by_its_visible_table_place(
     unlisted_candidate.structure.label = ""
     assert controller.site_title(str(unlisted.id)) == ""
 
-    # Showing every site puts all rows in the table; the blank site's dialog
-    # name matches its new visible row number.
-    controller.set_show_every_site(True)
+    # Adding 'siteA' to the page puts both rows in the table; the blank site's
+    # dialog name matches its new visible row number.
+    choose_page_sites(controller, [key])
     visible_keys = [row.key for row in view.sources[-1]]
     blank_place = visible_keys.index(blank_key) + 1
     both = controller.configure_request([key, blank_key])
@@ -897,68 +906,163 @@ def test_the_configure_dialogs_row_line_overlaps_nothing_when_shortest(
     assert found == [[]]
 
 
-def test_hyperfine_controller_refuses_overlong_site_label(tmp_path: Path) -> None:
-    from dataclasses import replace
-
-    document, controller, _view, key, _output_root = _setup(tmp_path)
-    candidate = controller.candidate_by_key(key)
-    assert candidate is not None
-    original = candidate.site.label
-    warnings: list[tuple[str, str]] = []
-    controller._context = replace(
-        controller._context,
-        show_warning=lambda title, text: warnings.append((title, text)),
-    )
-
-    assert controller.rename_source(key, "h" * 130) is False
-    assert document.sites[candidate.site.id].label == original
-    assert len(warnings) == 1
-    assert warnings[0][0] == "Label too long"
-    assert "128-character limit" in warnings[0][1]
+# --- choosing and removing sites ---------------------------------------------------------
 
 
-def test_hyperfine_controller_renames_a_site_refreshes_other_pages_and_saves(
-    tmp_path: Path,
+def _answer_catalogue(monkeypatch: pytest.MonkeyPatch, choice) -> list[object]:
+    """Answer the Site catalogue's select mode with ``choice``; return each request."""
+
+    from mufinder.app import muon_sites_dialog
+
+    requests: list[object] = []
+
+    def _choose(_document, request, **_kwargs):
+        requests.append(request)
+        return choice
+
+    monkeypatch.setattr(muon_sites_dialog, "choose_sites", _choose)
+    return requests
+
+
+def test_a_page_lists_no_site_until_one_is_added(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    refreshed: list[str] = []
+    from mufinder.app.muon_sites_dialog import SiteChoice
+    from mufinder.services.source_candidates import selected_source_keys
+
     persisted: list[str] = []
-    document, controller, _view, key, _output_root = _setup(tmp_path, persisted=persisted)
+    statuses: list[str] = []
+    document, controller, view, key, _output_root = _setup(
+        tmp_path, persisted=persisted, statuses=statuses
+    )
+    records_before = len(document.provenance)
+    controller.refresh_view()
+    assert view.sources[-1] == []
+
+    # Cancel changes nothing.
+    requests = _answer_catalogue(monkeypatch, SiteChoice())
+    controller.add_sites()
+    (request,) = requests
+    assert request.prompt == "Select sites for hyperfine coupling"
+    assert request.on_page == frozenset()
+    assert controller.active_definition() is None
+    assert persisted == []
+
+    _answer_catalogue(monkeypatch, SiteChoice((key,)))
+    controller.add_sites()
+
+    (row,) = view.sources[-1]
+    assert (row.key, row.label, row.status, row.removable, row.stale) == (
+        key,
+        "siteA",
+        "ready",
+        True,
+        False,
+    )
+    assert selected_source_keys(controller.active_definition()) == [key]
+    assert statuses[-1] == "Added 1 site to Hyperfine Coupling"
+    assert persisted == ["Sites were added to Hyperfine Coupling, but autosave failed."]
+    # The "Configured" Journal record waits for the first accepted run.
+    assert len(document.provenance) == records_before
+
+    # A site the page lists is offered as already on it.
+    requests = _answer_catalogue(monkeypatch, SiteChoice())
+    controller.add_sites()
+    assert requests[0].on_page == frozenset({key})
+
+
+def test_go_to_muon_sites_from_the_empty_catalogue_opens_that_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.muon_sites_dialog import SiteChoice
+
+    document, controller, view, _key, _output_root = _setup(tmp_path)
+    shown: list[str] = []
     controller._deps = HyperfineCouplingDeps(
         handle_structure_host_mismatch=lambda _m: True,
         handle_site_host_mismatch=lambda _m: True,
-        refresh_site_label_views=lambda: refreshed.append("other pages"),
-        shutting_down=lambda: False,
+        show_page=shown.append,
     )
-    candidate = controller.candidate_by_key(key)
-    assert candidate is not None
+    _answer_catalogue(monkeypatch, SiteChoice(requested_route="muon_sites"))
 
-    assert controller.rename_source(key, "  ") is False
-    assert controller.rename_source(key, "siteA") is False
-    assert controller.rename_source("missing", "renamed") is False
-    assert candidate.site.label == "siteA"
-    assert refreshed == []
-    assert persisted == []
+    controller.add_sites()
 
-    assert controller.rename_source(key, " renamed ") is True
-    assert document.sites[candidate.site.id].label == "renamed"
-    assert refreshed == ["other pages"]
-    assert persisted == ["Hyperfine Coupling site label was updated, but autosave failed."]
+    assert shown == ["muon_sites"]
+    assert controller.active_definition() is None
 
 
-def test_hyperfine_controller_rename_does_nothing_while_shutting_down(tmp_path: Path) -> None:
-    refreshed: list[str] = []
-    persisted: list[str] = []
-    document, controller, _view, key, _output_root = _setup(tmp_path, persisted=persisted)
-    controller._deps = HyperfineCouplingDeps(
-        handle_structure_host_mismatch=lambda _m: True,
-        handle_site_host_mismatch=lambda _m: True,
-        refresh_site_label_views=lambda: refreshed.append("other pages"),
-        shutting_down=lambda: True,
+def test_removing_a_site_takes_off_only_a_chosen_site_without_a_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.muon_sites_dialog import SiteChoice
+    from mufinder.services.source_candidates import selected_source_keys
+
+    statuses: list[str] = []
+    document, controller, view, key, _output_root = _setup(tmp_path, statuses=statuses)
+    other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
+    other_key = str(other.id)
+    _answer_catalogue(monkeypatch, SiteChoice((key, other_key)))
+    controller.add_sites()
+    controller.materialize([key])
+    controller.refresh_view()
+    assert [(row.key, row.removable) for row in view.sources[-1]] == [
+        (key, False),
+        (other_key, True),
+    ]
+
+    controller.remove_sources([key, other_key])
+
+    assert [row.key for row in view.sources[-1]] == [key]
+    definition = controller.active_definition()
+    assert selected_source_keys(definition) == [key]
+    stored = definition.parameters["configuration"]["sources"]
+    assert other_key not in [entry["key"] for entry in stored]
+    assert statuses[-1] == "Removed 1 site from Hyperfine Coupling"
+
+
+def test_an_existing_project_lists_exactly_its_rows_with_jobs(tmp_path: Path) -> None:
+    from mufinder.services.source_candidates import SELECTED_SOURCES_KEY, serialize_quantum_sources
+
+    document, controller, view, key, _output_root = _setup(tmp_path)
+    other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
+    controller.materialize([key])
+    # A project saved before sites were chosen: both sites stored, one run, no choice kept.
+    config = controller.active_definition().parameters["configuration"]
+    config["sources"] = serialize_quantum_sources(document, [key, str(other.id)])
+    config.pop(SELECTED_SOURCES_KEY, None)
+    service = ProjectService()
+    service.save_project(document)
+    loaded = service.load_project(document.project_root)
+    controller._context = make_context(document=loaded, project_service=service)
+
+    controller.refresh_view()
+
+    assert [row.key for row in view.sources[-1]] == [key]
+
+
+def test_a_chosen_site_that_goes_stale_before_it_runs_stays_greyed_and_removable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.muon_sites_dialog import SiteChoice
+    from mufinder.services.stopping_sites import STALE_RELAXATION_REASON
+
+    document, controller, view, key, _output_root = _setup(tmp_path)
+    _answer_catalogue(monkeypatch, SiteChoice((key,)))
+    controller.add_sites()
+    # Its relaxation is reset, so the site is no longer a relaxed site to start from.
+    document.jobs[relaxation_job_id(document, document.sites[UUID(key)])].status = JobStatus.DEFINED
+
+    controller.refresh_view()
+
+    (row,) = view.sources[-1]
+    assert (row.label, row.status, row.stale, row.removable) == (
+        "siteA",
+        STALE_RELAXATION_REASON,
+        True,
+        True,
     )
-    candidate = controller.candidate_by_key(key)
-    assert candidate is not None
+    # It cannot run.
+    assert controller.describe_rows([key]) is None
 
-    assert controller.rename_source(key, "renamed") is False
-    assert document.sites[candidate.site.id].label == "siteA"
-    assert refreshed == []
-    assert persisted == []
+    controller.remove_sources([key])
+    assert view.sources[-1] == []

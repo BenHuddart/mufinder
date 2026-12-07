@@ -859,11 +859,11 @@ def test_a_zpe_names_a_pinned_site_by_its_muon_sites_name(document, service) -> 
     _finish_phonon(document, service, jobs["Manual Site 2"], 0.6)
 
     first, second = _actions(document, "quantum_corrected")
-    assert first.parameters["site_label"] == "24d · cluster 1"
+    assert first.parameters["site_label"] == "24d · site 1"
     # A site that was never grouped is named as the Quantum Corrections page names it.
     assert second.parameters["site_label"] == "Manual Site 2"
     assert {row["site_label"] for row in second.parameters["comparison"]} == {
-        "24d · cluster 1",
+        "24d · site 1",
         "Manual Site 2",
     }
 

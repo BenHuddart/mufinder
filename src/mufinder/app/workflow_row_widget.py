@@ -85,6 +85,7 @@ from mufinder.app.selection_snapshot import (
 from mufinder.app.theme import (
     is_theme_change_event,
     make_empty_state_label,
+    muted_text_brush,
     status_brush,
     style_hint_text,
     style_section_subtitle,
@@ -108,8 +109,10 @@ from mufinder.app.workflow_parameters import (
     without_unset_optional_bools,
     workflow_default_params,
 )
+from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_table_utils import (
     EXPORT_RELAXED_STRUCTURE_ACTION_TEXT,
+    REMOVE_ACTION_TEXT,
     REMOVE_SELECTED_TEXT,
     RowMenuAction,
     SelectionFeedback,
@@ -138,6 +141,7 @@ from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
 from mufinder.castep_io.gui_metadata import infer_task, is_optional_bool_spec, validate_gui_values
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.text import plural
 from mufinder.services.structure_export import NOT_COMPLETED_REASON, RelaxedStructureExport
 from mufinder.services.supercell_assets import ROW_SUPERCELL_FORM_KEYS
 from mufinder.workflow.naming import (
@@ -2767,32 +2771,85 @@ class SourceTableWidget(QWidget):
         table.setCellWidget(row_index, self._SOURCE_CONFIGURE_COLUMN, button)
 
 
+#: The button that opens the Site catalogue to choose sites for a relaxed-site page.
+ADD_SITES_TEXT = "Add sites…"
+#: What a relaxed-site page's table says while it lists no site.
+NO_SITES_TEXT = "No sites yet. Choose Add sites… to pick relaxed sites."
+
+
 class RelaxedSiteSourceTableWidget(SourceTableWidget):
     """Base for a workflow whose source rows are relaxed muon sites, one job each.
 
-    Quantum Corrections and Hyperfine Coupling list the eligible relaxed sites
-    (pinned to the Muon Sites summary, or every one) with the same table
-    behaviour on top of :class:`SourceTableWidget`: a source count label that
-    names the scope, a pinned-sites scope bar, a site label renamed in place
-    unless the row shows its pinned summary label.
+    Quantum Corrections and Hyperfine Coupling list the sites chosen for them
+    with the same table behaviour on top of :class:`SourceTableWidget`: an
+    ``Add sites…`` button beside the source count label
+    (:attr:`add_sites_requested`), an empty-table text that names it, a
+    read-only Site cell (a site is renamed in the Site catalogue), a chosen
+    site that went stale greyed with the reason, and the confirmed removal of
+    chosen sites not yet run (``Remove`` in the row menu, Delete and
+    Backspace; :attr:`remove_requested`).
 
-    Besides what :class:`SourceTableWidget` asks for, a subclass declares the
-    ``source_label_renamed(str, str)`` signal, builds ``_source_label`` and
-    ``_site_scope`` (a :class:`~mufinder.app.pinned_sites_scope.PinnedSitesScopeBar`),
-    and connects the table's ``itemChanged`` to :meth:`_on_source_item_changed`.
-    Its source rows carry ``label`` and ``pinned_label``.
+    Besides what :class:`SourceTableWidget` asks for, a subclass builds
+    ``_source_label``, places :meth:`_make_add_sites_button` beside it and
+    :meth:`_make_empty_sites_label` with the table, binds the row menu with
+    :meth:`_remove_action` among its extra actions, and calls
+    :meth:`_bind_remove_keys`. Its source rows carry ``label``, ``stale`` and
+    ``removable``.
     """
 
+    add_sites_requested = Signal()
+    remove_requested = Signal(list)
+
     _source_label: QLabel
-    _site_scope: Any
+    #: The page's name in the removal question (``Hyperfine Coupling``).
+    _PAGE_TITLE = ""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         # Flush-path guard: the last-rendered rows, so set_sources skips an
         # unchanged rebuild (and keeps the selection across dashboard flushes).
         self._source_rows_valid = False
-        self._updating_sources = False
-        self._show_every_site = False
+        self._empty_sites_label: QLabel | None = None
+
+    def _make_add_sites_button(self, parent: QWidget) -> QPushButton:
+        """Return the ``Add sites…`` button, for the subclass to place beside its count label."""
+
+        button = QPushButton(ADD_SITES_TEXT, parent)
+        button.setAccessibleName("Add sites")
+        button.setToolTip("Choose relaxed sites for this page in the Site catalogue.")
+        button.clicked.connect(
+            lambda: run_guarded_action("adding sites", self.add_sites_requested.emit, parent=self)
+        )
+        self._add_sites_button = button
+        return button
+
+    def _make_empty_sites_label(self, parent: QWidget) -> QLabel:
+        """Return the text shown in place of the table while it lists no site."""
+
+        self._empty_sites_label = make_empty_state_label(NO_SITES_TEXT, parent=parent)
+        self._empty_sites_label.setVisible(False)
+        return self._empty_sites_label
+
+    def _remove_action(self) -> RowMenuAction:
+        """The row menu's ``Remove``: for chosen sites that have not run."""
+
+        return RowMenuAction(
+            REMOVE_ACTION_TEXT,
+            bool,
+            lambda rows: self._remove_source_rows([int(row) for row in rows]),
+            on_rows=True,
+            applies_to_row=self._row_is_removable,
+            tooltip_for=lambda rows: (
+                ""
+                if any(self._row_is_removable(int(row)) for row in rows)
+                else "Only a site that has not been run can be removed."
+            ),
+        )
+
+    def _bind_remove_keys(self) -> None:
+        self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
+            self._sources_table, self._remove_selected_sources, action="removing sites"
+        )
 
     def set_sources(self, rows: Sequence[Any]) -> None:
         """Replace the displayed source rows, skipping the rebuild when unchanged.
@@ -2803,49 +2860,71 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         if self._source_rows_valid and list(rows) == self._source_rows:
             return
         self._source_rows_valid = True
-        self._updating_sources = True
-        try:
-            self._set_source_rows(rows)
-        finally:
-            self._updating_sources = False
+        self._set_source_rows(rows)
         self._update_source_label(len(rows))
-
-    def set_site_scope(self, *, show_every_site: bool, notice: str = "") -> None:
-        """Show whether every relaxed site is listed, and the pinned-sites notice."""
-
-        self._show_every_site = bool(show_every_site)
-        self._site_scope.set_state(show_every_site=show_every_site, notice=notice)
-        self._update_source_label(len(self._source_rows))
+        if self._empty_sites_label is not None:
+            self._sources_table.setVisible(bool(rows))
+            self._empty_sites_label.setVisible(not rows)
 
     def _update_source_label(self, count: int) -> None:
-        title = "Eligible relaxed sites" if self._show_every_site else "Pinned muon sites"
-        self._source_label.setText(f"{title} ({count})")
+        self._source_label.setText(f"Sites ({count})")
 
     def create_source_row_cells(self, row_index: int, row: Any) -> None:
-        # The site label is renamed in place (``source_label_renamed``). A pinned
-        # row shows its summary label instead, so it is renamed from the full list.
-        label_item = self._sources_table.item(row_index, 0)
-        if label_item is None:
+        # A chosen site that went stale is greyed, with the reason in every cell's tooltip.
+        if not getattr(row, "stale", False):
             return
-        if row.pinned_label:
-            label_item.setToolTip(f"Relaxed site: {row.label}")
-            return
-        label_item.setFlags(label_item.flags() | Qt.ItemFlag.ItemIsEditable)
+        for column in range(self._sources_table.columnCount()):
+            item = self._sources_table.item(row_index, column)
+            if item is not None:
+                item.setToolTip(row.status)
+            widget = self._sources_table.cellWidget(row_index, column)
+            if widget is not None:
+                widget.setEnabled(False)
 
-    def _on_source_item_changed(self, item: QTableWidgetItem) -> None:
-        if self._updating_sources or item.column() != 0:
+    def _reapply_source_status_colors(self) -> None:
+        super()._reapply_source_status_colors()
+        table = getattr(self, "_sources_table", None)
+        if table is None:
             return
-        row = item.row()
-        if not (0 <= row < len(self._source_rows)):
+        with QSignalBlocker(table):
+            for row_index, row in enumerate(getattr(self, "_source_rows", ())):
+                if not getattr(row, "stale", False):
+                    continue
+                for column in range(table.columnCount()):
+                    item = table.item(row_index, column)
+                    if item is not None:
+                        item.setForeground(muted_text_brush())
+
+    def _row_is_removable(self, row: int) -> bool:
+        return 0 <= row < len(self._source_rows) and bool(
+            getattr(self._source_rows[row], "removable", False)
+        )
+
+    def _remove_selected_sources(self) -> None:
+        rows = sorted({index.row() for index in self._sources_table.selectedIndexes()})
+        self._remove_source_rows(rows)
+
+    def _remove_source_rows(self, rows: Sequence[int]) -> None:
+        """Remove the chosen sites at ``rows`` that have not run, after confirming.
+
+        A row with a job stays: its site has been run on this page.
+        """
+
+        removable = [row for row in rows if self._row_is_removable(row)]
+        keys = [self._source_rows[row].key for row in removable]
+        if not keys:
             return
-        getattr(self, "source_label_renamed").emit(self._source_rows[row].key, item.text())
-        # A rejected label leaves the rows unchanged, so nothing rebuilds the cell.
-        if 0 <= row < len(self._source_rows):
-            current = self._sources_table.item(row, 0)
-            shown = str(self.source_row_values(self._source_rows[row])[0])
-            if current is not None and current.text() != shown:
-                self._updating_sources = True
-                try:
-                    current.setText(shown)
-                finally:
-                    self._updating_sources = False
+        count = plural(len(keys), "site")
+        if not workflow_table_utils.confirm_destructive(
+            self,
+            "Remove site" if len(keys) == 1 else "Remove sites",
+            f"Remove {count} from {self._PAGE_TITLE}?",
+            "A removed site stays in the Site catalogue and can be added again.",
+            f"Remove {count}",
+        ):
+            return
+        self.remove_requested.emit(keys)
+        remaining = {row.key for row in self._source_rows}
+        gone = [row for row, key in zip(removable, keys, strict=True) if key not in remaining]
+        if gone:
+            focus_table_after_removal(self._sources_table, gone[0])

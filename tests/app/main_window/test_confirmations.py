@@ -20,6 +20,7 @@ from mufinder.services.project_service import (
     SiteHostMismatch,
     StructureHostMismatch,
 )
+from tests.support.muon_sites import choose_page_sites
 from tests.support.main_window import open_project_with_host
 from tests.support.structures import host_structure
 
@@ -131,7 +132,10 @@ def test_host_mismatch_switch_refreshes_muon_sites_summary_and_saves_project(
     other.label = "Other host"
     service.add_structure(document, other)
     _definition, candidate, _singlepoint = stage_quantum_row(window, service, document)
-    window._hyperfine_coupling_controller.set_show_every_site(True)
+    choose_page_sites(
+        window._hyperfine_coupling_controller,
+        [c.key for c in window._hyperfine_coupling_controller.candidates()],
+    )
     window._hyperfine_coupling_controller.ensure_definition([candidate.key])
     if mismatch_kind == "structure":
         candidate.structure.parent_structure_id = other.id

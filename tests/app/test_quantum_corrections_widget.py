@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import QGroupBox, QHeaderView, QLabel
+from PySide6.QtWidgets import QAbstractItemView, QGroupBox, QHeaderView, QLabel
 
 from mufinder.app import theme
 from mufinder.app.quantum_corrections_widget import (
@@ -63,8 +63,8 @@ def test_one_table_lists_a_site_with_its_result_and_a_dash_without(qapp) -> None
     widget = QuantumCorrectionsWidget()
     widget.set_sources(
         [
-            _completed(0, pinned_label="8g · site 1"),
-            _row(1, "ready", relative_energy="+0.257", pinned_label="16m · site 2"),
+            _completed(0, label="8g · site 1"),
+            _row(1, "ready", relative_energy="+0.257", label="16m · site 2"),
         ]
     )
     table = widget._sources_table
@@ -125,15 +125,12 @@ def test_site_column_takes_the_spare_width(qapp) -> None:
 
 def test_displacements_source_job_and_modes_move_to_the_row_tooltip(qapp) -> None:
     widget = QuantumCorrectionsWidget()
-    widget.set_sources([_completed(0, pinned_label="8g · site 1"), _row(1)])
+    widget.set_sources([_completed(0, label="8g · site 1"), _row(1)])
     table = widget._sources_table
 
     for column in range(table.columnCount()):
         assert table.item(0, column).toolTip() == (
-            "Relaxed site: Site 0\n"
-            "Displacements: 9\n"
-            "Source job: relax_0\n"
-            "Muon modes (cm⁻¹): 1136.3, 3225.0, 4632.8"
+            "Displacements: 9\nSource job: relax_0\nMuon modes (cm⁻¹): 1136.3, 3225.0, 4632.8"
         )
     assert table.item(1, 0).toolTip() == "Displacements: 9\nSource job: relax_1"
 
@@ -186,16 +183,15 @@ def test_status_uses_the_shared_colours_and_follows_a_theme_change(qapp) -> None
     assert status_item.foreground().color().name() == status_brush("failed").color().name()
 
 
-def test_a_rejected_rename_restores_the_site_cell(qapp) -> None:
+def test_the_site_cell_is_read_only(qapp) -> None:
+    # A site is renamed in the Site catalogue, so no cell of the table edits.
     widget = QuantumCorrectionsWidget()
     widget.set_sources([_row()])
-    renames: list[tuple[str, str]] = []
-    widget.source_label_renamed.connect(lambda key, label: renames.append((key, label)))
+    table = widget._sources_table
 
-    widget._sources_table.item(0, 0).setText("")
-
-    assert renames == [("site-0", "")]
-    assert widget._sources_table.item(0, 0).text() == "Site 0"
+    assert table.editTriggers() == QAbstractItemView.EditTrigger.NoEditTriggers
+    assert not table.item(0, 0).flags() & Qt.ItemFlag.ItemIsEditable
+    assert "Site catalogue" in table.horizontalHeaderItem(0).toolTip()
 
 
 def test_source_table_selects_rows_by_key(qapp) -> None:
@@ -330,7 +326,7 @@ def test_a_result_with_no_site_does_not_count_as_a_site_but_hands_off(qapp) -> N
     widget = QuantumCorrectionsWidget()
     widget.set_sources([_no_site_row()])
 
-    assert widget._source_label.text() == "0 pinned from Muon Sites"
+    assert widget._source_label.text() == "No sites yet"
     assert widget._run_status_label.text() == "No sites to run"
     assert widget._batch_configure_button.isEnabled() is False
     assert not widget._next_button.isHidden()
@@ -339,25 +335,22 @@ def test_a_result_with_no_site_does_not_count_as_a_site_but_hands_off(qapp) -> N
 # --- step 1: sites -----------------------------------------------------------------------
 
 
-def test_sites_step_counts_the_pinned_rows_and_any_kept_extras(qapp) -> None:
+def test_sites_step_counts_the_sites_and_offers_add_sites(qapp) -> None:
     widget = QuantumCorrectionsWidget()
-    assert widget._source_label.text() == "0 pinned from Muon Sites"
+    assert widget._source_label.text() == "No sites yet"
+    assert widget._add_sites_button.text() == "Add sites…"
+    assert widget._add_sites_button.accessibleName() == "Add sites"
 
-    widget.set_sources([_row(0, pinned_label="8g · site 1"), _row(1, pinned_label="16m · site 2")])
-    assert widget._source_label.text() == "2 pinned from Muon Sites"
+    widget.set_sources([_row(0, label="8g · site 1")])
+    assert widget._source_label.text() == "1 site"
 
-    widget.set_sources([_row(0, pinned_label="8g · site 1"), _row(1, "running")])
-    assert widget._source_label.text() == "1 pinned from Muon Sites, 1 more already set up"
+    widget.set_sources([_row(0, label="8g · site 1"), _row(1, "running")])
+    assert widget._source_label.text() == "2 sites"
 
-    widget.set_site_scope(show_every_site=True)
-    assert widget._source_label.text() == "2 relaxed sites"
-
-
-def test_sites_step_shows_the_notice_when_nothing_is_pinned(qapp) -> None:
-    widget = QuantumCorrectionsWidget()
-    widget.set_site_scope(show_every_site=False, notice="Nothing is pinned yet.")
-
-    assert widget._site_scope.notice_text() == "Nothing is pinned yet."
+    requested: list[bool] = []
+    widget.add_sites_requested.connect(lambda: requested.append(True))
+    widget._add_sites_button.click()
+    assert requested == [True]
 
 
 # --- step 2: run -------------------------------------------------------------------------
@@ -459,7 +452,7 @@ def test_an_ended_row_menu_runs_and_configures_without_reset(
     assert configured == [["site-0"]]
 
 
-def test_row_menu_offers_the_shared_core_without_reset_or_remove(
+def test_row_menu_offers_the_shared_core_and_remove_without_reset(
     qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
 ) -> None:
     widget = QuantumCorrectionsWidget()
@@ -480,9 +473,12 @@ def test_row_menu_offers_the_shared_core_without_reset_or_remove(
         "Cancel",
         "Inspect failure",
         "Configure…",
+        "Remove",
         "Open containing folder",
         "Export inputs/outputs…",
     ]
+    # Every row has a job, so none is removed.
+    assert menu.action("Remove").enabled is False
     assert "Run local (2 of 3)" in texts
     menu.action("Cancel (1 of 3)").triggered.emit()
     assert cancelled == [["site-1"]]
@@ -512,7 +508,7 @@ def test_results_step_hands_off_once_a_result_exists(qapp) -> None:
 
 def test_open_analysis_acts_on_the_one_selected_row_with_a_result(qapp) -> None:
     widget = QuantumCorrectionsWidget()
-    widget.set_sources([_completed(0, pinned_label="8g · site 1"), _row(1), _completed(2)])
+    widget.set_sources([_completed(0, label="8g · site 1"), _row(1), _completed(2)])
     opened: list[str] = []
     widget.analysis_requested.connect(opened.append)
     button = widget._open_analysis_button
@@ -538,8 +534,7 @@ def test_tab_order_follows_the_steps_as_drawn(qapp) -> None:
     widget = QuantumCorrectionsWidget()
     widget.set_sources([_completed(0)])
     expected = [
-        widget._site_scope._link,
-        widget._site_scope._checkbox,
+        widget._add_sites_button,
         widget._batch_configure_button,
         widget._submit_local_button,
         widget._submit_cluster_button,
@@ -566,11 +561,10 @@ def test_page_needs_less_width_than_the_default_window(qapp) -> None:
     widget = QuantumCorrectionsWidget()
     widget.set_sources(
         [
-            _completed(0, pinned_label="16m · cluster 12"),
-            _row(1, "running", pinned_label="8g · cluster 2"),
+            _completed(0, label="16m · site 12"),
+            _row(1, "running", label="8g · site 2"),
         ]
     )
-    widget.set_site_scope(show_every_site=False, notice="Nothing is pinned yet. " * 10)
 
     # The default window is 1333 px wide, and the navigator takes its share of it.
     assert widget.minimumSizeHint().width() <= 1000

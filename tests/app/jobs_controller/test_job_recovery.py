@@ -38,6 +38,7 @@ from mufinder.castep_io.input_diff import JobInputTexts, diff_job_inputs
 from mufinder.castep_setup import CastepSetup
 from mufinder.domain.cluster import ClusterConfig
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
+from tests.support.muon_sites import choose_page_sites
 from tests.support.dashboard import dismiss_button, look_button, open_context_menu, row_actions
 from mufinder.domain.models import CalculationRun, Job, MuonSite, Structure
 from mufinder.services.cluster_runner import CheckpointProbeResult, CheckpointProbeStatus
@@ -751,7 +752,10 @@ def test_running_jobs_again_refreshes_the_lazily_created_workflow_views(
     _definition, candidate, _singlepoint = stage_quantum_row(window, service, document)
     candidate.structure.parent_structure_id = host.id
     candidate.site.source_structure_id = host.id
-    window._quantum_corrections_controller.set_show_every_site(True)
+    choose_page_sites(
+        window._quantum_corrections_controller,
+        [c.key for c in window._quantum_corrections_controller.candidates()],
+    )
     (phonon_job,) = window._quantum_corrections_controller.materialize([candidate.key])
     set_job_state(phonon_job, "failed")
     window._quantum_corrections_controller.refresh_view()

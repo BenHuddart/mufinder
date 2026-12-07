@@ -714,11 +714,13 @@ class PinnedSourceSelection:
 
 
 def relaxed_site_name(candidate: QuantumSourceCandidate, summary_name: str = "") -> str:
-    """Return the name the pages and the Journal give a relaxed site.
+    """Return the name a relaxed site has without a stopping-site record.
 
     ``summary_name`` is the site's name on the Muon Sites summary when it is
     pinned (``"4a · cluster 2"``, or ``"4a · site 2"`` in a hop); otherwise the
     site's own label, else its relaxation job's, else its relaxed structure's.
+    Hyperfine Coupling and Quantum Corrections name a site by its record
+    (:func:`relaxed_site_names`), and use this only for a site with none.
     """
 
     return summary_name or candidate.site.label or candidate.job.label or candidate.structure.label
@@ -730,15 +732,24 @@ def relaxed_site_names(
     *,
     hop: bool = False,
 ) -> dict[str, str]:
-    """Return :func:`relaxed_site_name` of every eligible relaxed site, by source key.
+    """Return the name of every eligible relaxed site, by source key.
 
-    A pinned site takes its Muon Sites name whatever a page's "Show every
-    relaxed site" choice: the Journal writes with these names.
+    Without ``hop``, as Hyperfine Coupling and Quantum Corrections name it: its
+    stopping-site record's name (``"4a · site 2"``, or the name given in the
+    Site catalogue; see
+    :func:`~mufinder.services.stopping_sites.site_record_names`). With ``hop``,
+    as Energy Barriers names a path's end: :func:`relaxed_site_name`, a pinned
+    site taking the name a hop gives it. The Journal writes with these names.
     """
 
     if candidates is None:
         candidates = eligible_quantum_source_candidates(document)
-    return pinned_source_selection(document, candidates).site_names_by_key(candidates, hop=hop)
+    if not hop:
+        # Deferred: ``stopping_sites`` imports this module.
+        from mufinder.services.stopping_sites import site_record_names
+
+        return site_record_names(document, candidates)
+    return pinned_source_selection(document, candidates).site_names_by_key(candidates, hop=True)
 
 
 def pinned_muon_sites(document: ProjectDocument | None, charge_state: str) -> list[PinnedMuonSite]:

@@ -44,6 +44,7 @@ from mufinder.app.workflow_controllers.quantum_corrections import (
     QuantumCorrectionsDeps,
 )
 
+from tests.support.muon_sites import choose_page_sites
 from tests.support.jobs import set_job_state
 from tests.support.parameter_dialogs import record_parameter_dialog_intros
 from tests.support.quantum_corrections import (
@@ -85,10 +86,6 @@ class _FakeQuantumView:
 
     def __init__(self) -> None:
         self.sources: list[list] = []
-        self.site_scopes: list[dict] = []
-
-    def set_site_scope(self, **kwargs) -> None:
-        self.site_scopes.append(kwargs)
 
     def set_sources(self, rows) -> None:
         self.sources.append(list(rows))
@@ -101,9 +98,8 @@ def _stub_quantum_deps(**overrides) -> QuantumCorrectionsDeps:
     base = dict(
         handle_structure_host_mismatch=lambda _mismatch: True,
         handle_site_host_mismatch=lambda _mismatch: True,
-        refresh_site_label_views=lambda: None,
+        show_page=lambda _route: None,
         show_warning=lambda _title, _text: None,
-        shutting_down=lambda: False,
     )
     base.update(overrides)
     return QuantumCorrectionsDeps(**base)
@@ -174,7 +170,7 @@ def test_quantum_controller_shows_the_corrected_energy_of_sites_with_a_result(
     document.sites[candidates[key_a].site.id].total_energy_eV = -100.0
     document.sites[candidates[key_b].site.id].total_energy_eV = -99.743
     controller = _quantum_document_controller(service, document, output_root)
-    controller.set_show_every_site(True)
+    choose_page_sites(controller, list(candidates))
     rows = {row.key: row for row in controller._view.sources[-1]}
     assert rows[key_a].relative_energy == "0.000"
     assert rows[key_b].relative_energy == "+0.257"
@@ -463,7 +459,7 @@ def test_quantum_controller_keeps_a_row_for_a_result_whose_site_is_gone(tmp_path
     )
     document.results[jobless.id] = jobless
     controller = _quantum_document_controller(service, document, output_root)
-    controller.set_show_every_site(True)
+    choose_page_sites(controller, list(candidates))
 
     rows = controller._view.sources[-1]
     assert [row.corrected_energy for row in rows[:2]] == ["0.000", "+0.353"]
@@ -1098,7 +1094,7 @@ def test_quantum_controller_refresh_view_always_shows_the_farm_count(tmp_path: P
     controller = QuantumCorrectionsController(
         make_context(document=document, project_service=service), _stub_quantum_deps(), view
     )
-    controller.set_show_every_site(True)
+    choose_page_sites(controller, list(candidates))
 
     rows = {row.key: row for row in view.sources[-1]}
     assert (rows[first].num_farms_display, rows[first].status) == ("1", "ready")
@@ -1125,7 +1121,7 @@ def test_a_saved_farm_count_above_the_most_castep_accepts_reads_as_that_most(
         _stub_quantum_deps(),
         view,
     )
-    controller.set_show_every_site(True)
+    choose_page_sites(controller, list(candidates))
 
     rows = {row.key: row for row in view.sources[-1]}
     assert rows[second].num_farms_display == "999"
@@ -2300,49 +2296,6 @@ def test_quantum_controller_apply_configuration_stores_every_row(tmp_path: Path)
     assert view.sources  # refreshed
 
 
-def test_quantum_controller_renames_a_source_site(tmp_path: Path) -> None:
-    service = ProjectService()
-    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
-    key, candidate = next(iter(candidates.items()))
-    refreshed: list[str] = []
-    persisted: list[str] = []
-    controller = _quantum_document_controller(
-        service,
-        document,
-        output_root,
-        deps=_stub_quantum_deps(refresh_site_label_views=lambda: refreshed.append("other pages")),
-        persisted=persisted,
-    )
-
-    assert controller.rename_source(key, "  ") is False
-    assert controller.rename_source(key, "siteA") is False
-    assert controller.rename_source("missing", "renamed") is False
-    assert candidate.site.label == "siteA"
-    assert refreshed == []
-    assert controller.rename_source(key, " renamed ") is True
-    assert document.sites[candidate.site.id].label == "renamed"
-    assert refreshed == ["other pages"]
-    assert persisted == ["Quantum Corrections site label was updated, but autosave failed."]
-
-
-def test_quantum_controller_refuses_overlong_site_label(tmp_path: Path) -> None:
-    service = ProjectService()
-    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
-    key, candidate = next(iter(candidates.items()))
-    warnings: list[tuple[str, str]] = []
-    controller = _quantum_document_controller(service, document, output_root)
-    controller._context = replace(
-        controller._context,
-        show_warning=lambda title, text: warnings.append((title, text)),
-    )
-
-    assert controller.rename_source(key, "s" * 130) is False
-    assert candidate.site.label == "siteA"
-    assert len(warnings) == 1
-    assert warnings[0][0] == "Label too long"
-    assert "128-character limit" in warnings[0][1]
-
-
 def test_quantum_controller_resolves_the_phonon_analysis_input(tmp_path: Path) -> None:
     from mufinder.domain.models import Result
 
@@ -2387,18 +2340,6 @@ def test_quantum_controller_names_the_analysis_window_after_the_site_and_charge_
     controller = _quantum_document_controller(service, document, output_root)
 
     assert controller.phonon_analysis_input(result) == (phonon_path, "siteA, positive muon")
-
-
-def test_quantum_controller_rename_does_nothing_while_shutting_down(tmp_path: Path) -> None:
-    service = ProjectService()
-    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
-    key, candidate = next(iter(candidates.items()))
-    controller = _quantum_document_controller(
-        service, document, output_root, deps=_stub_quantum_deps(shutting_down=lambda: True)
-    )
-
-    assert controller.rename_source(key, "renamed") is False
-    assert candidate.site.label == "siteA"
 
 
 @pytest.mark.parametrize(
@@ -3179,7 +3120,7 @@ def test_quantum_controller_submits_max_length_120_char_site_label_and_fresh_see
     )
 
     label_120 = "s" * 120
-    assert controller.rename_source(key, label_120) is True
+    document.sites[candidates[key].site.id].label = label_120
     # Seed is "quantum_" + 120 chars = 128 chars; spec.name is "quantum_phonon_" + 120 = 135 chars.
     controller.submit([key], target="local")
     assert warnings == []
@@ -3206,7 +3147,7 @@ def test_quantum_controller_submits_max_length_120_char_site_label_and_fresh_see
         second_controller._context,
         show_warning=lambda title, text: second_warnings.append((title, text)),
     )
-    assert second_controller.rename_source(second_key, label_120) is True
+    second_doc.sites[second_candidates[second_key].site.id].label = label_120
     (second_root / expected_seed).mkdir(parents=True)
     second_controller.submit([second_key], target="local")
     assert second_warnings == []
@@ -3269,3 +3210,26 @@ def test_quantum_controller_allows_suffix_headroom_for_saved_legacy_seed(tmp_pat
     assert warnings == []
     assert len(local.calls) == 1
     assert (output_root / saved_seed / f"{saved_seed}.cell").is_file()
+
+
+def test_a_chosen_site_that_goes_stale_before_it_runs_stays_greyed_with_why(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.stopping_sites import STALE_RELAXATION_REASON
+
+    service = ProjectService()
+    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key, other = list(candidates)
+    controller = _quantum_document_controller(service, document, output_root)
+    choose_page_sites(controller, [key, other])
+    # Its relaxation is reset, so the site is no longer a relaxed site to start from.
+    candidates[key].job.status = JobStatus.DEFINED
+
+    controller.refresh_view()
+
+    rows = {row.key: row for row in controller._view.sources[-1]}
+    stale = rows[key]
+    assert (stale.status, stale.stale, stale.removable) == (STALE_RELAXATION_REASON, True, True)
+    assert (stale.relative_energy, stale.source_job) == ("–", "")
+    assert (rows[other].stale, rows[other].removable) == (False, True)
+    assert controller.describe_rows([key]) is None

@@ -1,31 +1,34 @@
 """Workflows whose rows are relaxed muon sites.
 
 :class:`RelaxedSiteSourceController` is the shared home of the source rows of
-Quantum Corrections and Hyperfine Coupling: one row, and one job, per eligible
-relaxed muon site from :mod:`mufinder.services.source_candidates`.
+Quantum Corrections and Hyperfine Coupling: one row, and one job, per relaxed
+muon site chosen for the page.
 
-- **Listing.** :meth:`RelaxedSiteSourceController.listed_candidates_and_scope`
-  returns the rows a page lists: the eligible sources in the page's pinned-site
-  scope (:attr:`RelaxedSiteSourceController.site_scope`), plus every source the
-  workflow already tracks. :meth:`RelaxedSiteSourceController.set_show_every_site`
-  switches the scope between the pinned sites and every eligible site.
+- **Listing.** :meth:`RelaxedSiteSourceController.listed_rows` returns the rows
+  a page lists (:func:`~mufinder.services.stopping_sites.relaxed_site_rows`):
+  the sites chosen for it with ``Add sites…`` (the definition's
+  ``selected_sources``) and every site it has a job for. A chosen site that went
+  stale before it ran stays, greyed, with the reason.
+- **Choosing.** :meth:`RelaxedSiteSourceController.add_sites` opens the Site
+  catalogue to choose sites (:func:`~mufinder.app.muon_sites_dialog.choose_sites`);
+  :meth:`RelaxedSiteSourceController.remove_sources` takes chosen sites with no
+  job off the page.
 - **Storing.** :meth:`RelaxedSiteSourceController.ensure_definition` adds the
   rows' sources to the active definition, registering one when there is none;
   :meth:`RelaxedSiteSourceController.store_sources` is where an existing
-  definition's ``sources`` list is written.
+  definition's ``sources`` and ``selected_sources`` lists are written.
 - **Naming.** :meth:`RelaxedSiteSourceController.site_title`,
   :meth:`RelaxedSiteSourceController.site_names` and
-  :meth:`RelaxedSiteSourceController.row_phrase` name a row by its site and
-  charge state; :meth:`RelaxedSiteSourceController.rename_source` renames a
-  row's site from its label cell.
+  :meth:`RelaxedSiteSourceController.row_phrase` name a row by its site's
+  record name and charge state. The site is renamed in the Site catalogue only.
 - **Rows and jobs.** A row's state, the jobs of a set of rows, what a run
   would write for a row and the active-host check before a submission.
 
 It subclasses
 :class:`~mufinder.app.workflow_controllers.completed_row_edits.CompletedRowEditsController`,
 which runs a completed row again with other parameters. A workflow names its
-pinned-site scope, its page title, its row's job, how a row's job config is
-built and expanded, and how its definition is registered.
+page title, the prompt it chooses sites with, its row's job, how a row's job
+config is built and expanded, and how its definition is registered.
 """
 
 from __future__ import annotations
@@ -37,29 +40,33 @@ from uuid import UUID
 
 from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.domain.models import CalculationDefinition, Job
-from mufinder.services.muon_sites_summary import (
-    DownstreamSiteScope,
-    downstream_site_scope,
-    set_show_every_relaxed_site,
-)
+from mufinder.domain.text import plural
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.source_candidates import (
+    SELECTED_SOURCES_KEY,
     QuantumSourceCandidate,
     charge_state_label_for_job,
     eligible_quantum_source_candidates,
     quantum_source_candidate_by_key,
+    relaxed_site_job_keys,
+    selected_source_keys,
     serialize_quantum_sources,
 )
+from mufinder.services.stopping_sites import (
+    RelaxedSiteRow,
+    SiteSelectionRequest,
+    reconcile_stopping_sites,
+    relaxed_site_rows,
+    relaxed_site_selection_reason,
+    site_record_names,
+    site_relaxed_with_text,
+)
 from mufinder.workflow import StructureBridgeError, render_job
-from mufinder.workflow.naming import job_name_length_problem
 from mufinder.workflow.types import JobSpec
 
-from mufinder.app import workflow_table_utils
+from mufinder.app import muon_sites_dialog, workflow_table_utils
 from mufinder.app.relaxation_types import RelaxationRunState
-from mufinder.app.workflow_config_codecs import (
-    store_workflow_row_configuration,
-    workflow_row_configuration_exists,
-)
+from mufinder.app.workflow_config_codecs import store_workflow_row_configuration
 from mufinder.app.workflow_controllers.base import (
     WorkflowControllerContext,
     confirm_active_host,
@@ -73,19 +80,21 @@ from mufinder.app.workflow_submission import (
 )
 
 
+#: The state of a chosen site with no job that went stale: it cannot run.
+STALE_ROW_STATUS = "stale"
+
+
 class RelaxedSiteSourceDeps(Protocol):
     """The window-side handles every relaxed-site source workflow needs.
 
     The host-mismatch handlers ask whether to switch the active host before a
-    submission; ``refresh_site_label_views`` refreshes the other pages that
-    list a renamed site, and ``shutting_down`` stops a rename saving during
-    teardown.
+    submission; ``show_page`` opens a navigator route, for the Site
+    catalogue's ``Go to Muon Sites →``.
     """
 
     handle_structure_host_mismatch: Callable[[object], bool]
     handle_site_host_mismatch: Callable[[object], bool]
-    refresh_site_label_views: Callable[[], None]
-    shutting_down: Callable[[], bool]
+    show_page: Callable[[str], object]
 
 
 class RelaxedSiteSourceView(Protocol):
@@ -98,12 +107,10 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
     """A workflow with one row, and one job, per eligible relaxed muon site."""
 
     completed_row_noun = "site"
-    #: The pinned-site scope whose labels name the workflow's rows.
-    site_scope: str = ""
-    #: The page's name in its autosave failure messages (``Quantum Corrections``).
+    #: The page's name in its status and autosave failure messages (``Quantum Corrections``).
     page_title: str = ""
-    #: The job-name prefix a renamed site's label must leave room for.
-    site_label_job_prefix: str = ""
+    #: The Site catalogue's title when it opens to choose sites for the page.
+    site_selection_prompt: str = ""
 
     def __init__(
         self,
@@ -177,43 +184,105 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         candidate = self.candidate_by_key(key)
         return None if candidate is None else candidate.run.id
 
-    def tracked_row_keys(
-        self,
-        definition: CalculationDefinition | None,
-        candidates: Sequence[QuantumSourceCandidate],
-    ) -> list[str]:
-        """Return keys of ``candidates`` that stay listed in pinned-sites mode."""
-
-        return [
-            candidate.key
-            for candidate in candidates
-            if self.row_job(definition, candidate.key) is not None
-            or workflow_row_configuration_exists(definition, candidate.key)
-        ]
-
-    def listed_candidates_and_scope(
+    def listed_rows(
         self,
         candidates: Sequence[QuantumSourceCandidate] | None = None,
         definition: CalculationDefinition | None = None,
-    ) -> tuple[DownstreamSiteScope, list[QuantumSourceCandidate]]:
-        """Return the page's site scope and the candidates shown in its table, in table order."""
+    ) -> list[RelaxedSiteRow]:
+        """Return the rows the page lists, in table order: the one listing method.
+
+        The sites chosen for the page and those it has a job for
+        (:func:`~mufinder.services.stopping_sites.relaxed_site_rows`), each named
+        by its stopping-site record; a chosen site that went stale before it
+        ran carries the reason.
+        """
 
         all_candidates = list(self.candidates()) if candidates is None else list(candidates)
         active = self.active_definition() if definition is None else definition
-        scope = downstream_site_scope(self._context.document(), self.site_scope, all_candidates)
-        tracked = self.tracked_row_keys(active, all_candidates)
-        return scope, scope.scoped_candidates(all_candidates, keep_keys=tracked)
+        return relaxed_site_rows(self._context.document(), active, all_candidates)
 
-    def set_show_every_site(self, enabled: bool) -> None:
-        """List every eligible relaxed site (``True``) or only the pinned ones."""
+    # --- choosing the sites ---
+
+    def add_sites(self) -> None:
+        """Choose sites for the page in the Site catalogue and add them as rows.
+
+        The catalogue opens in select mode with every pinned site the page can
+        use and does not list yet already ticked. ``Cancel`` changes nothing.
+        The chosen sites are stored (:meth:`ensure_definition`; a new
+        definition's "Configured …" record waits for the first accepted run)
+        and saved.
+        """
 
         document = self._context.document()
         if document is None:
             return
-        set_show_every_relaxed_site(document, self.site_scope, enabled)
+        request = SiteSelectionRequest(
+            prompt=self.site_selection_prompt,
+            reason=relaxed_site_selection_reason(document),
+            on_page=frozenset(row.key for row in self.listed_rows()),
+        )
+        choice = muon_sites_dialog.choose_sites(
+            document,
+            request,
+            relaxed_with=lambda row: site_relaxed_with_text(
+                document, row, self._context.job_output_directory
+            ),
+            parent=self.dialog_parent(),
+        )
+        if choice.requested_route:
+            self._deps.show_page(choice.requested_route)
+            return
+        if not choice.keys or self.ensure_definition(choice.keys, hold_record=True) is None:
+            return
         self.refresh_view()
+        self._context.status_message(
+            f"Added {plural(len(choice.keys), 'site')} to {self.page_title}"
+        )
         self._context.persist_ui_state(
-            failure_message=f"The {self.page_title} site list was updated, but autosave failed."
+            failure_message=f"Sites were added to {self.page_title}, but autosave failed."
+        )
+
+    def remove_sources(self, keys: Sequence[object]) -> None:
+        """Take the chosen sites ``keys`` name off the page; a row with a job stays.
+
+        The page has confirmed the removal. Each row leaves the definition's
+        ``selected_sources`` and ``sources`` with its stored parameters; the
+        stopping-site records are reconciled, so a stale record kept only for
+        the row goes at once. The project is saved.
+        """
+
+        document = self._context.document()
+        definition = self.active_definition()
+        if document is None or definition is None:
+            return
+        with_job = relaxed_site_job_keys(document, definition)
+        chosen = selected_source_keys(definition)
+        removed = [
+            key
+            for key in dict.fromkeys(str(key) for key in keys)
+            if key not in with_job and key in chosen
+        ]
+        if not removed:
+            return
+        config = definition.parameters.setdefault("configuration", {})
+        if isinstance(config, dict):
+            config[SELECTED_SOURCES_KEY] = [key for key in chosen if key not in removed]
+            stored = config.get("sources")
+            if isinstance(stored, list):
+                config["sources"] = [
+                    entry
+                    for entry in stored
+                    if not (isinstance(entry, dict) and str(entry.get("key")) in removed)
+                ]
+        for key in removed:
+            store_workflow_row_configuration(definition, key, None)
+        reconcile_stopping_sites(document)
+        self.refresh_view()
+        self._context.status_message(
+            f"Removed {plural(len(removed), 'site')} from {self.page_title}"
+        )
+        self._context.persist_ui_state(
+            failure_message=f"Sites were removed from {self.page_title}, but autosave failed."
         )
 
     # --- storing the sources on the definition ---
@@ -250,6 +319,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
                     "sources": serialize_quantum_sources(
                         document, [candidate.key for candidate in candidates]
                     ),
+                    SELECTED_SOURCES_KEY: [candidate.key for candidate in candidates],
                     **self.new_definition_parameters(),
                 },
                 output_directory=document.project_root / "files" / self.output_folder,
@@ -268,7 +338,8 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         """Add ``candidates``' structures, sites and sources to ``definition``.
 
         The stored ``sources`` keep the ones already there
-        (:meth:`stored_source_keys`), followed by ``candidates``.
+        (:meth:`stored_source_keys`), followed by ``candidates``; so do the
+        ``selected_sources``, the sites the page lists.
         """
 
         for candidate in candidates:
@@ -284,6 +355,14 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
                     *self.stored_source_keys(config, definition),
                     *(candidate.key for candidate in candidates),
                 ],
+            )
+            config[SELECTED_SOURCES_KEY] = list(
+                dict.fromkeys(
+                    [
+                        *selected_source_keys(definition),
+                        *(candidate.key for candidate in candidates),
+                    ]
+                )
             )
 
     def apply_configuration(
@@ -323,10 +402,10 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
     def site_title(self, key: str) -> str:
         """Return how the row ``key`` names its site and charge state, ``""`` for no such row.
 
-        The site's :meth:`~mufinder.services.muon_sites_summary.DownstreamSiteScope.site_name`
-        in :attr:`site_scope`, or its 1-based table place (``row N``) when blank
-        and listed in the visible table. An unlisted blank source returns ``""``
-        so callers fall back to its job label rather than inventing a row number.
+        The site's record name (:meth:`listed_rows`), or its 1-based table place
+        (``row N``) when blank and listed in the visible table. An unlisted
+        source with no name returns ``""`` so callers fall back to its job label
+        rather than inventing a row number.
         """
 
         candidate = self.candidate_by_key(key)
@@ -361,10 +440,10 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
     def site_names(self, candidates: Sequence[QuantumSourceCandidate]) -> list[str]:
         """Return how a list names each of ``candidates``' rows: its site, then its charge state.
 
-        ``'siteA' (positive muon)``, as the Site and Charge columns give it, so one
-        site's two charge states read apart; the site, a name the user can
-        choose, is in single quotes, and a blank site name falls back to its
-        1-based place in the visible table (``row 2 (positive muon)``).
+        ``'8g · site 1' (positive muon)``, as the Site and Charge columns give
+        it, so one site's two charge states read apart; the site's name is in
+        single quotes, and a blank name falls back to its 1-based place in the
+        visible table (``row 2 (positive muon)``).
         """
 
         names: list[str] = []
@@ -379,45 +458,21 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
     ) -> list[tuple[int | None, str, str]]:
         """Return each candidate's visible table index (or ``None``), site name and charge label."""
 
-        scope, listed = self.listed_candidates_and_scope()
-        row_by_key = {candidate.key: index for index, candidate in enumerate(listed)}
+        rows = self.listed_rows()
+        row_by_key = {row.key: index for index, row in enumerate(rows)}
+        names = {row.key: row.name for row in rows}
+        other_names = site_record_names(
+            self._context.document(),
+            [candidate for candidate in candidates if candidate.key not in names],
+        )
         return [
             (
                 row_by_key.get(candidate.key),
-                scope.site_name(candidate),
+                names.get(candidate.key) or other_names.get(candidate.key, ""),
                 charge_state_label_for_job(candidate.job),
             )
             for candidate in candidates
         ]
-
-    def rename_source(self, key: str, label: str) -> bool:
-        """Rename a source's muon site from its editable label cell.
-
-        Returns whether the label changed. A blank or unchanged label restores
-        the cell; an unknown key does nothing. A new label also reaches the other
-        pages that list the site, and is saved.
-        """
-
-        if self._deps.shutting_down():
-            return False
-        candidate = self.candidate_by_key(key)
-        if candidate is None:
-            return False
-        normalized = str(label).strip()
-        if not normalized or normalized == candidate.site.label:
-            self.refresh_view()
-            return False
-        if (problem := job_name_length_problem(self.site_label_job_prefix, normalized)) is not None:
-            self._context.show_warning("Label too long", f"{problem} Choose a shorter site label.")
-            self.refresh_view()
-            return False
-        candidate.site.label = normalized
-        self.refresh_view()
-        self._deps.refresh_site_label_views()
-        self._context.persist_ui_state(
-            failure_message=f"{self.page_title} site label was updated, but autosave failed."
-        )
-        return True
 
     def dialog_parent(self) -> object:
         """Return the window the Configure dialog and its question open over."""
@@ -454,15 +509,27 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         """Return each eligible row's state: its job's projected status, else ``ready``.
 
         A completed row whose parameters changed since its run
-        (:meth:`completed_row_is_edited`) reads ``edited``.
+        (:meth:`completed_row_is_edited`) reads ``edited``; a chosen site with no
+        job that went stale reads ``stale``, with the reason as its message.
         """
 
         states: dict[str, RelaxationRunState] = {}
         definition = self.active_definition()
-        for candidate in self.candidates():
+        candidates = self.candidates()
+        stale = {
+            row.key: row.stale_reason
+            for row in self.listed_rows(candidates, definition)
+            if row.stale_reason
+        }
+        for candidate in candidates:
             job = self.row_job(definition, candidate.key)
             if job is None:
-                states[candidate.key] = RelaxationRunState(status="ready")
+                # A chosen site that went stale before it ran cannot run.
+                states[candidate.key] = (
+                    RelaxationRunState(status=STALE_ROW_STATUS, error_message=stale[candidate.key])
+                    if candidate.key in stale
+                    else RelaxationRunState(status="ready")
+                )
                 continue
             edited = self.completed_row_is_edited(definition, candidate.key, job)
             states[candidate.key] = RelaxationRunState(
@@ -561,6 +628,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
 
 
 __all__ = [
+    "STALE_ROW_STATUS",
     "RelaxedSiteSourceController",
     "RelaxedSiteSourceDeps",
     "RelaxedSiteSourceView",

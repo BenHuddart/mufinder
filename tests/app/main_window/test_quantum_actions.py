@@ -703,50 +703,6 @@ def test_a_failed_rerun_of_an_edited_row_leaves_a_failed_row_without_a_result(
     window.close()
 
 
-def test_quantum_site_rename_refreshes_all_site_pages_including_summary_and_magnetic_fields(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tests.support.main_window import open_project_with_host, select_route
-
-    window = main_window
-    service, doc, _host = open_project_with_host(window, tmp_path)
-    _definition, candidate, _singlepoint = stage_quantum_row(window, service, doc)
-    window._hyperfine_coupling_controller.set_show_every_site(True)
-    window._quantum_corrections_controller.set_show_every_site(True)
-    window._energy_barriers_controller.set_show_every_site(True)
-    window._refresh_ui_after_project_change()
-    select_route(window, "energy_barriers")
-    select_route(window, "quantum_corrections")
-    window._hyperfine_coupling_controller.refresh_view()
-
-    summary_refreshes: list[bool] = []
-    real_refresh_summary = window._refresh_muon_sites_summary
-    monkeypatch.setattr(
-        window,
-        "_refresh_muon_sites_summary",
-        lambda: (summary_refreshes.append(True), real_refresh_summary()),
-    )
-    magnetic_refreshes: list[bool] = []
-    real_refresh_magnetic = window._refresh_magnetic_field_view
-    monkeypatch.setattr(
-        window,
-        "_refresh_magnetic_field_view",
-        lambda: (magnetic_refreshes.append(True), real_refresh_magnetic()),
-    )
-
-    window._quantum_corrections_view.source_label_renamed.emit(candidate.key, "mu_quantum")
-
-    assert doc.sites[candidate.site.id].label == "mu_quantum"
-    assert [row.label for row in window._hyperfine_coupling_view._source_rows] == ["mu_quantum"]
-    assert window._energy_barriers_view is not None
-    assert any("mu_quantum" in row.label for row in window._energy_barriers_view._endpoint_rows)
-    assert summary_refreshes == [True]
-    assert magnetic_refreshes == [True]
-    reloaded = ProjectService().load_project(doc.project_root)
-    assert reloaded.sites[candidate.site.id].label == "mu_quantum"
-    window.close()
-
-
 def test_closing_main_window_closes_open_quantum_phonon_analysis_dialog(
     shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

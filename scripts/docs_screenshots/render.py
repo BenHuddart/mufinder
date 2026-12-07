@@ -726,6 +726,18 @@ def cluster_and_pin(window: MainWindow, charge_state: str, name: str) -> None:
     window._analysis_workspaces_controller.pin_to_summary(workspace_id)
 
 
+def add_sites(window: MainWindow, controller: Any) -> None:
+    """Add sites to a relaxed-site page as a user does: ``Add sites…``, then the button.
+
+    ``controller`` is the Hyperfine Coupling or Quantum Corrections controller.
+    The Site catalogue opens in select mode with every pinned site the page
+    can use ticked, and is accepted as it opens.
+    """
+
+    when_modal("MuonSitesDialog", lambda dialog: dialog.accept_button.click())
+    controller.add_sites()
+
+
 def frame_viewers(widget: QWidget) -> None:
     """Reset every 3D viewer in ``widget`` so it frames its structure at its laid-out size."""
 

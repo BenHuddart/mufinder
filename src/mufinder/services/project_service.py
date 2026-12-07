@@ -324,8 +324,8 @@ class HostWork:
 def _quantum_row_site_name(document: ProjectDocument, key: str) -> str | None:
     """Return the name the Quantum Corrections page gives row ``key``'s site, or ``None``.
 
-    The site's :func:`~mufinder.services.muon_sites_summary.relaxed_site_name`,
-    its Muon Sites name when pinned; a source relaxed in the site's second
+    The site's name from :func:`~mufinder.services.muon_sites_summary.relaxed_site_names`,
+    its stopping-site record's name; a source relaxed in the site's second
     charge state adds that charge state (``"Site 1 (muonium)"``), so one site's
     two rows read apart. ``None`` when the row's source is no longer eligible.
     """

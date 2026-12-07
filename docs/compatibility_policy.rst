@@ -1405,6 +1405,25 @@ Compatibility ledger
        pair so saved or scripted selections and table rows continue to resolve.
      - Read-side payload alias. Keep until selection and row dicts share one
        typed contract.
+   * - ``selected_sources`` absent from a Quantum Corrections or Hyperfine
+       Coupling definition's ``configuration``
+     - ``mufinder.services.source_candidates`` (``selected_source_keys``,
+       ``relaxed_site_row_keys``)
+     - A relaxed-site page lists the sites chosen for it with ``Add sites…``
+       (``selected_sources``) and every site it has a job for. A definition
+       saved without the key lists exactly its sites with a job; a site its
+       ``sources`` stored that never ran is not listed, nor counted as a use
+       in the Site catalogue. Nothing is migrated and the schema is unchanged.
+     - Current project data, not deprecated.
+   * - ``hyperfine_coupling`` and ``quantum_corrections`` entries of
+       ``ui_state["downstream_show_every_relaxed_site"]``
+     - Project ``ui_state``; ``mufinder.services.muon_sites_summary``
+     - Hyperfine Coupling and Quantum Corrections no longer show every relaxed
+       site: their rows are the sites chosen for them. The two entries are no
+       longer read and stay in a saved project as they were; the
+       ``energy_barriers`` and Magnetic Fields entries are read as before.
+     - Ignored data. Keep the key; drop the two entries only in a
+       saved-project migration that has another reason to run.
 
 Saved-project schema migrations
 -------------------------------

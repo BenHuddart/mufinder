@@ -10,7 +10,6 @@ from uuid import uuid4
 import pytest
 
 from mufinder.services import energy_barrier_names
-from mufinder.services.muon_sites_summary import downstream_site_scope
 
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus, WorkflowStage
@@ -33,6 +32,8 @@ from mufinder.services.source_candidates import (
 from mufinder.services.stopping_sites import (
     DELETED_ANALYSIS_TEXT,
     MAGNETIC_FIELDS_ROUTE,
+    NOT_ELIGIBLE_REASON,
+    ON_PAGE_REASON,
     NOT_GROUPED_ANALYSIS,
     NOT_GROUPED_TEXT,
     SITE_CATALOGUE_COLUMNS,
@@ -42,11 +43,16 @@ from mufinder.services.stopping_sites import (
     STALE_REPRESENTATIVE_REASON,
     SiteBrowserRow,
     SiteCatalogueFilter,
+    SiteSelectionRequest,
     SiteUseKind,
+    chosen_source_keys,
     default_cluster_site_name,
     pinned_stopping_sites,
+    preselected_sites,
     reconcile_after_relaxation_change,
     reconcile_stopping_sites,
+    relaxed_site_rows,
+    relaxed_site_selection_reason,
     rename_stopping_site,
     set_site_notes,
     site_browser_rows,
@@ -55,6 +61,8 @@ from mufinder.services.stopping_sites import (
     site_catalogue_filter,
     site_catalogue_sort_key,
     site_catalogue_survey_layer,
+    site_record_names,
+    site_selection_reason,
     site_relaxed_with_text,
     site_usage,
     site_use_link_text,
@@ -109,11 +117,22 @@ def _pin(doc, workspace) -> None:
     )
 
 
+def _chosen(key: str, label: str) -> dict[str, object]:
+    """A relaxed-site page's parameters with ``key``'s site chosen for it (``Add sites…``)."""
+
+    return {
+        "configuration": {
+            "sources": [{"key": key, "label": label}],
+            "selected_sources": [key],
+        }
+    }
+
+
 def _use_in_hyperfine(doc, key: str) -> CalculationDefinition:
     definition = CalculationDefinition(
         workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
         calc_type="hyperfine_definition",
-        parameters={"configuration": {"sources": [{"key": key, "label": "Row A"}]}},
+        parameters=_chosen(key, "Row A"),
     )
     doc.calculations[definition.id] = definition
     return definition
@@ -661,7 +680,7 @@ def test_browser_rows_link_each_use_to_its_page_and_row(project, monkeypatch) ->
     phonons = CalculationDefinition(
         workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
         calc_type="quantum_definition",
-        parameters={"configuration": {"sources": [{"key": key, "label": "Low site"}]}},
+        parameters=_chosen(key, "Low site"),
     )
     doc.calculations[phonons.id] = phonons
     path_label = "8c · site 1 → 4b · site 2"
@@ -689,9 +708,9 @@ def test_browser_rows_link_each_use_to_its_page_and_row(project, monkeypatch) ->
         energy_barrier_names, "energy_barrier_hop_names", lambda _doc: {"path-1": page_path_name}
     )
     candidate = quantum_source_candidate_by_key(doc, key)
-    hyperfine_name = downstream_site_scope(doc, "hyperfine_coupling").site_name(candidate)
-    phonon_name = downstream_site_scope(doc, "quantum_corrections").site_name(candidate)
-    assert hyperfine_name == phonon_name == "low_a"
+    # Both pages name a site's row by its record, as the Site catalogue does.
+    hyperfine_name = phonon_name = site_record_names(doc, [candidate])[key]
+    assert hyperfine_name == "8c · site 1"
     path_label = page_path_name
 
     uses = _rows_by_name(doc)["8c · site 1"].uses
@@ -704,8 +723,8 @@ def test_browser_rows_link_each_use_to_its_page_and_row(project, monkeypatch) ->
         (SiteUseKind.MAGNETIC_FIELDS, "magnetic_fields/workspace/w1", "", "Pinned field"),
     ]
     assert [site_use_link_text(use) for use in uses] == [
-        "Hyperfine Coupling: low_a →",
-        "Quantum Corrections: low_a →",
+        "Hyperfine Coupling: 8c · site 1 →",
+        "Quantum Corrections: 8c · site 1 →",
         f"Energy Barriers: {path_label} →",
         "Magnetic Fields →",
         "Magnetic Fields: Pinned field →",
@@ -873,3 +892,95 @@ def test_relaxed_with_names_a_saved_supercell_by_its_own_name(
     monkeypatch.setattr(supercell_assets, "supercell_display_label", label)
 
     assert site_relaxed_with_text(doc, first, lambda _job: None) == shown
+
+
+# --- choosing sites for a relaxed-site page --------------------------------------------
+
+
+def _request(doc, *, on_page=(), many: bool = True) -> SiteSelectionRequest:
+    return SiteSelectionRequest(
+        prompt="Select sites for hyperfine coupling",
+        reason=relaxed_site_selection_reason(doc),
+        on_page=frozenset(on_page),
+        many=many,
+    )
+
+
+def test_the_accept_label_counts_the_chosen_sites() -> None:
+    request = SiteSelectionRequest(prompt="Choose", reason=lambda _record: "")
+
+    assert [request.accept_label(count) for count in (0, 1, 2)] == [
+        "Add sites",
+        "Add 1 site",
+        "Add 2 sites",
+    ]
+    assert replace(request, many=False).accept_label(0) == "Add site"
+
+
+def test_the_pinned_sites_a_page_can_use_start_chosen(project) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, workspace = two_site_project(doc, host)
+    _pin(doc, workspace)
+    reconcile_stopping_sites(doc)
+    rows = site_browser_rows(doc)
+    by_name = {row.name: row for row in rows}
+
+    assert chosen_source_keys(doc, preselected_sites(doc, rows, _request(doc))) == [
+        str(low_a.id),
+        str(high.id),
+    ]
+    # A site the page lists already is not offered again, and says why.
+    on_page = _request(doc, on_page={str(low_a.id)})
+    assert chosen_source_keys(doc, preselected_sites(doc, rows, on_page)) == [str(high.id)]
+    assert site_selection_reason(doc, by_name["8c · site 1"], on_page) == ON_PAGE_REASON
+    # low_b is not pinned, but the page can use it.
+    assert site_selection_reason(doc, by_name["low_b"], on_page) == ""
+    # Choosing one site starts with none.
+    assert preselected_sites(doc, rows, _request(doc, many=False)) == []
+
+
+def test_a_site_with_no_completed_relaxation_cannot_be_chosen(project) -> None:
+    _service, doc, host = project
+    low_a, _low_b, _high, _workspace = two_site_project(doc, host)
+    reconcile_stopping_sites(doc)
+    doc.jobs[relaxation_job_id(doc, low_a)].status = JobStatus.DEFINED
+    (row,) = [row for row in site_browser_rows(doc) if row.name == "8c · site 1"]
+
+    assert site_selection_reason(doc, row, _request(doc)) == NOT_ELIGIBLE_REASON
+
+
+def test_a_page_lists_its_chosen_sites_and_a_stale_one_last(project) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, workspace = two_site_project(doc, host)
+    reconcile_stopping_sites(doc)
+    definition = _use_in_hyperfine(doc, str(high.id))
+    definition.parameters["configuration"]["selected_sources"] = [
+        str(high.id),
+        str(low_a.id),
+    ]
+
+    rows = relaxed_site_rows(doc, definition)
+    assert [(row.name, row.stale_reason) for row in rows] == [
+        ("8c · site 1", ""),
+        ("4b · site 2", ""),
+    ]
+    assert not any(row.has_job for row in rows)
+
+    # low_a's relaxation is reset: its row stays, last and greyed, with the reason.
+    doc.jobs[relaxation_job_id(doc, low_a)].status = JobStatus.DEFINED
+    rows = relaxed_site_rows(doc, definition)
+    assert [(row.name, row.candidate is None, bool(row.stale_reason)) for row in rows] == [
+        ("4b · site 2", False, False),
+        ("8c · site 1", True, True),
+    ]
+    assert low_b  # not chosen, so never listed
+
+
+def test_a_site_stored_on_a_page_but_never_chosen_or_run_is_not_a_use(project) -> None:
+    _service, doc, host = project
+    low_a, _low_b, _high, _workspace = two_site_project(doc, host)
+    key = str(low_a.id)
+    definition = _use_in_hyperfine(doc, key)
+    definition.parameters["configuration"].pop("selected_sources")
+
+    assert _rows_by_name(doc)["8c · site 1"].uses == ()

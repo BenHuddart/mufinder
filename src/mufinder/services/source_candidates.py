@@ -37,6 +37,7 @@ from mufinder.domain.charge_states import (
     muon_relaxation_charge_state,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.workflows import ROW_JOB_MAPPING_KEYS
 from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
@@ -61,7 +62,7 @@ from mufinder.science.relaxation_analysis import (
     muon_fractional_position_from_cell,
 )
 from mufinder.science.supercell import build_supercell_structure
-from mufinder.services.job_paths import job_seed_name
+from mufinder.services.job_paths import QUANTUM_SINGLEPOINT_JOB_MAPPING, job_seed_name
 from mufinder.services.job_results import total_energy_for_job
 from mufinder.services.project_document import (
     ProjectDocument,
@@ -667,6 +668,75 @@ def serialize_quantum_sources(
             }
         )
     return serialized
+
+
+#: The key, in a Hyperfine Coupling or Quantum Corrections definition's
+#: ``configuration``, of the source keys chosen for the page with ``Add sites…``.
+SELECTED_SOURCES_KEY = "selected_sources"
+
+
+def selected_source_keys(definition: CalculationDefinition | None) -> list[str]:
+    """Return the source keys chosen for a relaxed-site page, in the order they were chosen.
+
+    Read from ``definition``'s ``configuration["selected_sources"]``; a
+    missing or malformed list reads as none, and a key repeated is given once.
+    """
+
+    config = definition.parameters.get("configuration") if definition is not None else None
+    raw = config.get(SELECTED_SOURCES_KEY) if isinstance(config, Mapping) else None
+    if not isinstance(raw, list):
+        return []
+    return list(dict.fromkeys(str(key).strip() for key in raw if str(key).strip()))
+
+
+def relaxed_site_row_keys(
+    document: ProjectDocument | None, definition: CalculationDefinition | None
+) -> list[str]:
+    """Return the source keys of a relaxed-site page's rows.
+
+    A Hyperfine Coupling or Quantum Corrections page lists the sites chosen
+    for it (:func:`selected_source_keys`), then every other row ``definition``
+    binds to a job the project still holds. Rows that were only listed or
+    configured, never submitted, are not rows.
+    """
+
+    if document is None or definition is None:
+        return []
+    return list(
+        dict.fromkeys(
+            [*selected_source_keys(definition), *_relaxed_site_job_keys(document, definition)]
+        )
+    )
+
+
+def relaxed_site_job_keys(
+    document: ProjectDocument | None, definition: CalculationDefinition | None
+) -> set[str]:
+    """Return the row keys ``definition`` binds to a job the project still holds.
+
+    A Quantum Corrections row's job is its phonon job, or the single point an
+    older version ran for it.
+    """
+
+    return set(_relaxed_site_job_keys(document, definition))
+
+
+def _relaxed_site_job_keys(
+    document: ProjectDocument | None, definition: CalculationDefinition | None
+) -> list[str]:
+    if document is None or definition is None:
+        return []
+    keys: list[str] = []
+    for mapping_name in (*ROW_JOB_MAPPING_KEYS, QUANTUM_SINGLEPOINT_JOB_MAPPING):
+        mapping = definition.parameters.get(mapping_name)
+        for key, raw_job_id in mapping.items() if isinstance(mapping, dict) else ():
+            try:
+                job_id = UUID(str(raw_job_id))
+            except ValueError:
+                continue
+            if job_id in document.jobs and str(key) not in keys:
+                keys.append(str(key))
+    return keys
 
 
 def source_relaxation_parameter_values(
@@ -1658,6 +1728,7 @@ def completed_pristine_relaxation_jobs(
 
 
 __all__ = [
+    "SELECTED_SOURCES_KEY",
     "CompletedPristineJob",
     "CompletedRelaxationAnalysisSource",
     "ENERGY_BARRIERS_FORM_STATE_KEY",
@@ -1709,6 +1780,9 @@ __all__ = [
     "selected_energy_barrier_endpoint_keys",
     "serialize_energy_barrier_neb_sources",
     "serialize_energy_barrier_source_candidates",
+    "relaxed_site_job_keys",
+    "relaxed_site_row_keys",
+    "selected_source_keys",
     "serialize_quantum_sources",
     "site_charge_state_relaxation_jobs",
     "site_key_charge_state",
