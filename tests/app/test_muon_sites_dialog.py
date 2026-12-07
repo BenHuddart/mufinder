@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.page_registry import PageRegistry
 from mufinder.app.muon_sites_dialog import (
     CAN_BE_USED_HERE_TEXT,
     EMPTY_TEXT,
@@ -47,6 +48,7 @@ from mufinder.services.stopping_sites import (
     rename_stopping_site,
     stopping_sites,
 )
+from tests.support.controllers import make_context
 from tests.support.muon_sites import host_project, relaxation_job_id, two_site_project
 from tests.support.qt import open_and_take_focus, pump_until
 
@@ -858,22 +860,16 @@ def test_what_the_catalogue_changed_is_saved_and_a_link_opens_its_page(
 
 
 def test_on_changed_runs_only_when_the_catalogue_changed(qapp, project, monkeypatch) -> None:
-    from PySide6.QtWidgets import QWidget
-
     page, shown, messages, persisted, changed = _Page(found=True), [], [], [], []
-    context = SimpleNamespace(
-        status_message=messages.append,
-        document=lambda: project.doc,
-        persist_ui_state=lambda **kwargs: persisted.append(kwargs),
-        job_output_directory=lambda _job: None,
-    )
-    pages = SimpleNamespace(widget_for=lambda route: page)
+    context = make_context(document=project.doc, statuses=messages, persisted=persisted)
+    pages = PageRegistry(fallback=page)
+    pages.register("muon_sites", page)
     window = QWidget()
     controller = SiteCatalogueController(
         window,
-        context,  # type: ignore[arg-type]
+        context,
         lambda route: (shown.append(route), True)[1],
-        pages,  # type: ignore[arg-type]
+        pages,
         on_changed=lambda: changed.append(True),
     )
 
