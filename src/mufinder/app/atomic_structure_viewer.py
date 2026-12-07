@@ -17,7 +17,15 @@ from ase.data.colors import jmol_colors
 from ase.neighborlist import NeighborList
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPolygonF, QRadialGradient
+from PySide6.QtGui import (
+    QColor,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QPolygonF,
+    QRadialGradient,
+    Qt as GuiQt,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -237,6 +245,12 @@ class _WrappingHintLabel(QLabel):
         }:
             self._sync_minimum_height()
             self.updateGeometry()
+
+
+def _plain_tooltip_text(text: str) -> str:
+    """Return ``text`` safe for ``QToolTip``, escaping only when Qt would parse rich text."""
+
+    return GuiQt.convertFromPlainText(text) if GuiQt.mightBeRichText(text) else text
 
 
 def _compact_text_button_width(button: QPushButton) -> int:
@@ -3046,7 +3060,7 @@ class AtomicStructureViewer(QWidget):
         if len(self._selected_indexes) == 1:
             selection_text = self._format_selection_text(self._selected_indexes[0])
             self._selection_label.setText(selection_text)
-            self._selection_label.setToolTip(selection_text)
+            self._selection_label.setToolTip(_plain_tooltip_text(selection_text))
             return
         entries = [
             f"#{index + 1} {self._species_label_for_atom(index)}"
@@ -3057,7 +3071,7 @@ class AtomicStructureViewer(QWidget):
         )
         text = f"Selected atoms: {len(self._selected_indexes)} | " + ", ".join(entries) + suffix
         self._selection_label.setText(text)
-        self._selection_label.setToolTip(text)
+        self._selection_label.setToolTip(_plain_tooltip_text(text))
 
     def _format_selection_text(self, atom_index: int) -> str:
         assert self._atoms is not None

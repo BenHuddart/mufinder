@@ -2036,8 +2036,13 @@ def test_same_style_arrow_overlays_batch_into_bounded_actors(viewer) -> None:
 def test_selection_text_shows_structure_species_and_angstrom_unit(viewer) -> None:
     structure = host_structure(
         lattice=5.0,
-        species=("Gd", "Ru", "H:mu"),
-        positions=((0.0, 0.0, 0.0), (0.5, 0.5, 0.5), (0.25, 0.25, 0.25)),
+        species=("Gd", "   ", "H:mu", "Fe:<i>site1</i>"),
+        positions=(
+            (0.0, 0.0, 0.0),
+            (0.5, 0.5, 0.5),
+            (0.25, 0.25, 0.25),
+            (0.75, 0.25, 0.25),
+        ),
     )
     viewer.set_structure(structure)
 
@@ -2054,13 +2059,27 @@ def test_selection_text_shows_structure_species_and_angstrom_unit(viewer) -> Non
     assert single_host_text.startswith("Selected atom: #1 Gd | ")
     assert single_host_text.endswith(") Å")
 
+    # Blank species falls back to the ASE symbol through the public selection API.
+    viewer.select_atom(1)
+    blank_species_text = viewer._selection_label.text()
+    assert blank_species_text.startswith("Selected atom: #2 X | ")
+    assert blank_species_text.endswith(") Å")
+
+    # Tag-like species labels stay literal in the label and are HTML-escaped in the tooltip.
+    viewer.select_atom(3)
+    tagged_text = viewer._selection_label.text()
+    assert tagged_text.startswith("Selected atom: #4 Fe:<i>site1</i> | ")
+    assert "&lt;i&gt;site1&lt;/i&gt;" in viewer._selection_label.toolTip()
+    assert "<i>" not in viewer._selection_label.toolTip()
+
     viewer.select_atoms([0, 2])
     multi_text = viewer._selection_label.text()
     assert multi_text == "Selected atoms: 2 | #1 Gd, #3 H:mu"
     assert "#3 X" not in multi_text
     assert viewer._selection_label.toolTip() == multi_text
 
-    # Fallback to ASE symbol when _structure is unavailable.
-    viewer._structure = None
-    assert viewer._format_selection_text(0).startswith("Selected atom: #1 Gd | ")
-    assert viewer._format_selection_text(0).endswith(") Å")
+    viewer.select_atoms([2, 3])
+    multi_tagged_text = viewer._selection_label.text()
+    assert multi_tagged_text == "Selected atoms: 2 | #3 H:mu, #4 Fe:<i>site1</i>"
+    assert "&lt;i&gt;site1&lt;/i&gt;" in viewer._selection_label.toolTip()
+    assert "<i>" not in viewer._selection_label.toolTip()
