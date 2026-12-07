@@ -87,7 +87,12 @@ from mufinder.workflow.energy_barriers import (
 )
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from tests.support.jobs import state_fields
-from tests.support.muon_sites import bind_muon_relaxation_row
+from tests.support.muon_sites import (
+    MUONIUM_RELAXATION_CALC_TYPE,
+    add_relaxed_muon_site,
+    bind_muon_relaxation_row,
+    relaxation_job_id,
+)
 from tests.support.structures import host_structure
 
 
@@ -1502,7 +1507,7 @@ def test_result_row_key_and_bidirectional_run_lookup(document: ProjectDocument) 
     direct_result = Result(
         calculation_run_id=direct_run.id,
         result_type="castep_hyperfine",
-        created_at=datetime(2026, 1, 1, 10, 0, 0),  # naive timestamp
+        created_at=datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc),
         data={"isotropic_mhz": -10.0},
     )
     reverse_result = Result(
@@ -1544,9 +1549,14 @@ def test_result_row_key_and_bidirectional_run_lookup(document: ProjectDocument) 
 def test_orphan_result_labels_support_result_data_and_definition_sources(
     document: ProjectDocument,
 ) -> None:
-    site = _add_relaxed_source(document, "O1", energy=-5.0, charge_state=MUONIUM_CHARGE_STATE)
+    site = add_relaxed_muon_site(
+        document,
+        label="O1",
+        charge_calc_type=MUONIUM_RELAXATION_CALC_TYPE,
+        total_energy=-5.0,
+    )
     site_key = str(site.id)
-    relax_job = document.jobs[document.runs[site.relaxation_run_id].job_id]
+    relax_job_id = relaxation_job_id(document, site)
     phonon_job = Job(
         label="quantum_phonon_O1",
         workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
@@ -1563,7 +1573,7 @@ def test_orphan_result_labels_support_result_data_and_definition_sources(
                     {
                         "key": site_key,
                         "site_id": str(site.id),
-                        "source_relaxation_job_id": str(relax_job.id),
+                        "source_relaxation_job_id": str(relax_job_id),
                         "label": "Stored O1",
                         "charge_state": MUONIUM_CHARGE_STATE,
                     }
@@ -1572,9 +1582,24 @@ def test_orphan_result_labels_support_result_data_and_definition_sources(
         },
     )
 
-    # Result with no source metadata in result.data (Quantum Corrections phonon shape):
-    # resolves site and charge from the owning definition's configuration["sources"].
+    # Without bound_def (Hyperfine fallback order): falls back to job.label / fallback when
+    # result.data carries no source fields and no StoppingSite record exists.
     phonon_result = Result(result_type="castep_quantum_phonon", data={"muon_zpe_total_eV": 0.4})
+    assert (
+        orphan_result_site_label(
+            document,
+            phonon_result,
+            phonon_job,
+            {},
+            bound_key=site_key,
+            fallback="Hyperfine",
+        )
+        == "quantum_phonon_O1"
+    )
+    assert orphan_result_charge_label(document, phonon_result, fallback="–") == "–"
+
+    # With bound_def (Quantum Corrections provenance lookup): resolves site and charge from
+    # the owning definition's configuration["sources"].
     assert (
         orphan_result_site_label(
             document,

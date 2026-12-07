@@ -172,6 +172,7 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
     )
     page_title = "Hyperfine Coupling"
     site_selection_prompt = "Select sites for hyperfine coupling"
+    supports_orphan_result_rows = True
     orphan_result_fallback_label = "Hyperfine"
     removal_autosave_failure = "Hyperfine Coupling sites were removed, but autosave failed."
     result_noun = "hyperfine result"
@@ -710,16 +711,12 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
                 job,
                 names,
                 records=records,
-                bound_def=bound_def,
                 bound_key=bound_key,
                 fallback=self.orphan_result_fallback_label,
             )
             charge_label = orphan_result_charge_label(
                 document,
                 result,
-                records=records,
-                bound_def=bound_def,
-                bound_key=bound_key,
                 fallback=NO_VALUE_TEXT,
             )
             leaves_catalogue = bool(
@@ -755,7 +752,6 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
             charge_label = orphan_result_charge_label(
                 document,
                 result,
-                records=records,
                 fallback=NO_VALUE_TEXT,
             )
             rows.append(

@@ -847,7 +847,8 @@ defined by two of these modules, and a pinned count may only fall.
        ``WorkflowJobController.remove_keys`` contract (``jobs_for_keys``,
        ``key_for_job``, ``keys_leaving_catalogue_for_removal``,
        ``removal_items``, ``rows_kept_partly`` and ``drop_removed_rows``),
-       parameterised by narrow subclass hooks (``result_for_id``,
+       parameterised by narrow subclass hooks (``supports_orphan_result_rows``,
+       ``orphan_labels_from_definition``, ``result_for_id``,
        ``newest_results``, ``removal_jobs_for_key`` defaulting to
        ``[row_job]``, ``drop_job_mappings_for_keys`` and
        ``orphan_result_fallback_label``); the

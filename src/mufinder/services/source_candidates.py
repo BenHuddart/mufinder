@@ -874,7 +874,6 @@ def newest_results_for_calc_type(
 
     Matches result ownership bidirectionally via both ``result.calculation_run_id``
     and ``run.result_id == result.id`` (matching :func:`job_runs_and_results`).
-    Naive ``created_at`` timestamps from older projects are compared as UTC.
     """
 
     if document is None:
@@ -899,7 +898,7 @@ def newest_results_for_calc_type(
             standalone.append(result)
             continue
         current = by_job.get(job_id)
-        if current is None or as_aware_utc(result.created_at) >= as_aware_utc(current.created_at):
+        if current is None or result.created_at >= current.created_at:
             by_job[job_id] = result
     return by_job, standalone
 
@@ -966,10 +965,10 @@ def orphan_result_site_label(
 
     Resolves provenance in order: stopping-site record or live name for
     ``bound_key``, ``result.data`` source fields (``source_site_id`` /
-    ``source_relaxation_job_id``), the owning definition's stored
-    ``configuration['sources']`` entry for ``bound_key`` (and its ``site_id`` /
-    ``label``), the site referenced by ``bound_key``, the bound job's label,
-    and finally ``fallback``.
+    ``source_relaxation_job_id``), when ``bound_def`` is supplied the owning
+    definition's stored ``configuration['sources']`` entry for ``bound_key``
+    (and its ``site_id`` / ``label``) or the site referenced by ``bound_key``,
+    the bound job's label, and finally ``fallback``.
     """
 
     by_key = records or {}
@@ -992,27 +991,28 @@ def orphan_result_site_label(
         )
         if site_label:
             return site_label
-    entry = _stored_source_entry(bound_def, bound_key)
-    if entry is not None:
-        entry_site = _document_entity(document.sites, entry.get("site_id"))
-        if isinstance(entry_site, MuonSite):
-            entry_job = _document_entity(document.jobs, entry.get("source_relaxation_job_id"))
-            site_label = _site_label_for_provenance(
-                document,
-                entry_site,
-                entry_job if isinstance(entry_job, Job) else None,
-                names,
-                by_key,
-            )
-            if site_label:
-                return site_label
-        entry_label = str(entry.get("label") or "").strip()
-        if entry_label:
-            return entry_label
-    if bound_key:
-        key_site = _document_entity(document.sites, bound_key.partition(":")[0])
-        if isinstance(key_site, MuonSite) and key_site.label.strip():
-            return key_site.label.strip()
+    if bound_def is not None:
+        entry = _stored_source_entry(bound_def, bound_key)
+        if entry is not None:
+            entry_site = _document_entity(document.sites, entry.get("site_id"))
+            if isinstance(entry_site, MuonSite):
+                entry_job = _document_entity(document.jobs, entry.get("source_relaxation_job_id"))
+                site_label = _site_label_for_provenance(
+                    document,
+                    entry_site,
+                    entry_job if isinstance(entry_job, Job) else None,
+                    names,
+                    by_key,
+                )
+                if site_label:
+                    return site_label
+            entry_label = str(entry.get("label") or "").strip()
+            if entry_label:
+                return entry_label
+        if bound_key:
+            key_site = _document_entity(document.sites, bound_key.partition(":")[0])
+            if isinstance(key_site, MuonSite) and key_site.label.strip():
+                return key_site.label.strip()
     if job is not None and job.label.strip():
         return job.label.strip()
     return fallback
@@ -1029,17 +1029,20 @@ def orphan_result_charge_label(
 ) -> str:
     """Return a display charge-state label for an orphaned or historical completed result.
 
-    Resolves provenance in order: ``result.data['charge_state']``, the owning
-    definition's stored ``configuration['sources']`` entry for ``bound_key``
-    (its ``charge_state`` or ``source_relaxation_job_id``), the stopping-site
-    record for ``bound_key``, ``result.data['source_relaxation_job_id']``,
-    ``bound_key``'s charge suffix or site link, and finally ``fallback``.
+    Resolves ``result.data['charge_state']`` first. When ``bound_def``,
+    ``records`` or ``bound_key`` is supplied, falls back through the owning
+    definition's stored ``configuration['sources']`` entry (its
+    ``charge_state`` or ``source_relaxation_job_id``), the stopping-site
+    record for ``bound_key``, ``result.data['source_relaxation_job_id']``, and
+    ``bound_key``'s charge suffix or site link, before ``fallback``.
     """
 
     data = result.data if isinstance(result.data, Mapping) else {}
     charge_state = data.get("charge_state")
     if isinstance(charge_state, str) and charge_state.strip():
         return muon_charge_state_label(charge_state)
+    if bound_def is None and records is None and not bound_key:
+        return fallback
     entry = _stored_source_entry(bound_def, bound_key)
     if entry is not None:
         entry_charge = entry.get("charge_state")

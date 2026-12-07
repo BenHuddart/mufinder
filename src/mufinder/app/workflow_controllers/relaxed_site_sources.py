@@ -145,6 +145,13 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
     page_title: str = ""
     #: The Site catalogue's title when it opens to choose sites for the page.
     site_selection_prompt: str = ""
+    #: Whether the page lists read-only historical/orphaned ``result:<id>`` rows.
+    #: When ``False``, :meth:`jobs_for_keys` and :meth:`key_for_job` keep the
+    #: cross-definition lookup over all workflow definitions.
+    supports_orphan_result_rows: bool = False
+    #: Whether orphan-result labels also consult the owning definition's stored
+    #: ``configuration["sources"]`` entries when ``Result.data`` carries no source fields.
+    orphan_labels_from_definition: bool = False
     #: Final fallback display label for an orphaned result whose site and job have no label.
     orphan_result_fallback_label: str = ""
 
@@ -687,14 +694,26 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         return states
 
     def jobs_for_keys(self, keys: list[object]) -> list[Job]:
-        """Return each row's job: active definition for site rows, bound job for result rows."""
+        """Return each row's job: active definition + result rows when opted in, else all definitions."""
 
         document = self._context.document()
         if document is None:
             return []
+        if not self.supports_orphan_result_rows:
+            selected: list[Job] = []
+            seen: set[UUID] = set()
+            str_keys = [str(key) for key in keys]
+            for definition in self.definitions():
+                for key in str_keys:
+                    job = self.row_job(definition, key)
+                    if job is None or job.id in seen:
+                        continue
+                    selected.append(job)
+                    seen.add(job.id)
+            return selected
         active_def = self.active_definition()
         jobs: list[Job] = []
-        seen: set[UUID] = set()
+        seen = set()
         for raw_key in keys:
             key = str(raw_key)
             if key.startswith(RESULT_ROW_PREFIX):
@@ -707,8 +726,10 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         return jobs
 
     def key_for_job(self, job_id: UUID) -> object | None:
-        """Return the table key of ``job_id``, including historical and orphaned results."""
+        """Return the table key of ``job_id``, including historical and orphaned results when opted in."""
 
+        if not self.supports_orphan_result_rows:
+            return super().key_for_job(job_id)
         document = self._context.document()
         if document is None or (job := document.jobs.get(job_id)) is None:
             return None
@@ -848,7 +869,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
                         job,
                         names,
                         records=records,
-                        bound_def=bound_def,
+                        bound_def=bound_def if self.orphan_labels_from_definition else None,
                         bound_key=bound_key,
                         fallback=self.orphan_result_fallback_label or self.page_title or "Site",
                     )

@@ -3396,3 +3396,40 @@ def test_quantum_controller_preserves_overlong_legacy_singlepoint_dir_and_bounds
     reloaded = service.load_project(document.project_root)
     assert resolve_dir(reloaded, reloaded.jobs[singlepoint.id]) == legacy_dir
     assert resolve_dir(reloaded, reloaded.jobs[phonon_job.id]) == output_root / phonon_seed
+
+
+def test_quantum_controller_jobs_for_keys_and_key_for_job_find_older_definition_job(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    from mufinder.domain.models import utc_now
+    from mufinder.services.zpe_ranking import PHONON_JOB_MAPPING
+
+    service = ProjectService()
+    document, old_def, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key = next(iter(candidates))
+    candidate = candidates[key]
+    old_def.created_at = utc_now() - timedelta(minutes=10)
+    failed_phonon = _quantum_job(service, document, "quantum_old", QUANTUM_PHONON_CALC_TYPE)
+    set_job_state(failed_phonon, "failed")
+    old_def.parameters[PHONON_JOB_MAPPING] = {key: str(failed_phonon.id)}
+
+    # Newer active definition lists the same site with no job bound yet.
+    controller = _quantum_document_controller(service, document, output_root)
+    active_def = controller.register_definition(
+        document,
+        input_structure_ids=[candidate.structure.id],
+        input_site_ids=[candidate.site.id],
+        parameters={
+            "sources": [],
+            "selected_sources": [key],
+            **controller.new_definition_parameters(),
+        },
+        output_directory=output_root,
+    )
+    active_def.created_at = utc_now()
+    assert controller.active_definition() is active_def
+
+    assert controller.jobs_for_keys([key]) == [failed_phonon]
+    assert controller.key_for_job(failed_phonon.id) == key
