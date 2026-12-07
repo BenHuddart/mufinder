@@ -840,7 +840,9 @@ defined by two of these modules, and a pinned count may only fall.
        through ``muon_sites_dialog.choose_sites``) and taking chosen sites
        with no job off the page (``remove_sources``, through
        ``source_candidates.remove_selected_sources``, then reconciling the
-       stopping sites); the
+       stopping sites; the removal question names each site that leaves the
+       Site catalogue, from ``stopping_sites.keys_leaving_catalogue``, the
+       rule the reconcile prunes by); the
        definition's "Configured …" record, held from ``add_sites`` and rebuilt
        from the definition at the first accepted run
        (``ProjectService.row_configure_record``); storing the sources on the workflow's definition

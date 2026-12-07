@@ -31,7 +31,7 @@ representative relaxation job.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 import logging
@@ -437,14 +437,64 @@ def _field_site_job_ids(properties: object) -> tuple[UUID, ...]:
     return site_source_job_ids(properties if isinstance(properties, Mapping) else None)
 
 
-def _usage_index(document: ProjectDocument) -> _UsageIndex:
+def _usage_index(
+    document: ProjectDocument,
+    without: tuple[UUID, Collection[str]] | None = None,
+) -> _UsageIndex:
+    """Index the downstream uses; ``without`` leaves out a page's rows ``(definition id, keys)``."""
+
     keys: set[str] = set()
     job_ids: set[UUID] = set()
-    for _use, key, jobs in _downstream_uses(document):
+    for use, key, jobs in _downstream_uses(document):
+        if without is not None and use.owner == str(without[0]) and key in without[1]:
+            continue
         if key:
             keys.add(key)
         job_ids |= jobs
     return _UsageIndex(frozenset(keys), frozenset(job_ids))
+
+
+def _kept_record_stays(record: StoppingSite, usage: _UsageIndex) -> bool:
+    """Whether a record no grouping or relaxation backs stays: while a downstream row uses it."""
+
+    return usage.uses(record)
+
+
+def keys_leaving_catalogue(
+    document: ProjectDocument | None,
+    definition: CalculationDefinition | None,
+    keys: Collection[str],
+) -> set[str]:
+    """Return those of ``keys`` whose site leaves the Site catalogue once ``definition`` drops them.
+
+    A site leaves when its record is kept only because a downstream row uses
+    it (no grouping or relaxation backs it any more) and no row other than
+    ``definition``'s rows of ``keys`` uses it: the next
+    :func:`reconcile_stopping_sites` prunes it by the same rule. A site whose
+    record a grouping or relaxation still backs stays, stale or not.
+    """
+
+    if document is None or definition is None or not keys:
+        return set()
+    wanted = set(keys)
+    kept = [
+        record
+        for record in document.stopping_sites.values()
+        if record.source_key in wanted and record.stale_reason in _ORPHAN_REASONS
+    ]
+    if not kept:
+        return set()
+    backed = {
+        record.source_key
+        for record in document.stopping_sites.values()
+        if record.source_key in wanted and record.stale_reason not in _ORPHAN_REASONS
+    }
+    usage = _usage_index(document, without=(definition.id, wanted))
+    return {
+        record.source_key
+        for record in kept
+        if record.source_key not in backed and not _kept_record_stays(record, usage)
+    }
 
 
 def site_usage(document: ProjectDocument | None, site: StoppingSite) -> list[SiteUse]:
@@ -983,7 +1033,7 @@ def reconcile_stopping_sites(document: ProjectDocument | None) -> set[UUID]:
             continue
         if usage is None:
             usage = _usage_index(document)
-        if not usage.uses(record):
+        if not _kept_record_stays(record, usage):
             continue
         record.stale_reason = _orphan_reason(document, record, grouped_job_ids)
         record.pinned = False
@@ -1039,7 +1089,9 @@ class RelaxedSiteRow:
     a row without one is a chosen site that can be taken off the page.
     ``stale_reason`` says why a chosen site with no job yet can no longer be
     run (its relaxation was started again or removed, or its analysis was
-    regrouped without it); ``""`` for a row that can.
+    regrouped without it); ``""`` for a row that can. ``leaves_catalogue``
+    says whether removing the row takes its site out of the Site catalogue
+    (:func:`keys_leaving_catalogue`).
     """
 
     key: str
@@ -1048,6 +1100,7 @@ class RelaxedSiteRow:
     charge_label: str = ""
     has_job: bool = False
     stale_reason: str = ""
+    leaves_catalogue: bool = False
 
 
 def relaxed_site_rows(
@@ -1104,6 +1157,13 @@ def relaxed_site_rows(
         reason = (record.stale_reason if record is not None else "") or STALE_RELAXATION_REASON
         charge = muon_charge_state_label(record.charge_state) if record is not None else ""
         stale.append(RelaxedSiteRow(key, name, None, charge, False, reason))
+    leaving = keys_leaving_catalogue(
+        document, definition, [row.key for row in stale if not row.has_job]
+    )
+    if leaving:
+        stale = [
+            replace(row, leaves_catalogue=True) if row.key in leaving else row for row in stale
+        ]
     return rows + stale
 
 
@@ -1782,6 +1842,7 @@ __all__ = [
     "SiteUse",
     "SiteUseKind",
     "default_cluster_site_name",
+    "keys_leaving_catalogue",
     "pinned_sites_state",
     "pinned_stopping_sites",
     "reconcile_after_relaxation_change",

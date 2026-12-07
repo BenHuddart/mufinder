@@ -4841,6 +4841,36 @@ def test_a_relaxed_site_definitions_configured_record_is_rebuilt_as_registration
     assert rebuilt.input_entity_ids == original.input_entity_ids
 
 
+@pytest.mark.parametrize(
+    ("register", "page"),
+    [
+        ("register_hyperfine_definition", "Hyperfine Coupling"),
+        ("register_quantum_phonon_definition", "Quantum Corrections"),
+    ],
+)
+def test_a_relaxed_site_definitions_record_counts_a_site_once_per_charge_state(
+    tmp_path: Path, register: str, page: str
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "charges.mufinder", "Charges")
+    site = add_relaxed_muon_site(document, label="siteA")
+    keys = [str(site.id), f"{site.id}:muonium"]
+    held: list = []
+    definition = getattr(service, register)(
+        document,
+        input_structure_ids=[next(iter(document.structures))],
+        # One site relaxed in two charge states is two rows, as the Journal card counts them.
+        input_site_ids=[site.id],
+        parameters={"sources": [{"key": key} for key in keys], "selected_sources": keys},
+        output_directory=document.project_root / "files" / "relaxed_sites",
+        hold_record=held.append,
+    )
+
+    expected = f"Configured {page} with 2 relaxed sites"
+    assert held[0].description == expected
+    assert service.row_configure_record(definition).description == expected
+
+
 def _magnetic_host_document(tmp_path: Path):
     service = ProjectService()
     document = service.create_project(tmp_path / "magnetic.mufinder", "Magnetic")

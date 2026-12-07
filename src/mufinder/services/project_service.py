@@ -420,6 +420,18 @@ def _known_input_structure(
     return input_structure_id
 
 
+def _relaxed_sites_text(configuration: object, input_site_ids: Sequence[UUID]) -> str:
+    """Count a relaxed-site page's sites as its Journal card does: one per stored source.
+
+    A site relaxed in two charge states is two sources over one input site.
+    Without a ``sources`` list the input sites are counted.
+    """
+
+    sources = configuration.get("sources") if isinstance(configuration, Mapping) else None
+    count = len(sources) if isinstance(sources, list) else len(input_site_ids)
+    return plural(count, "relaxed site")
+
+
 def _require_known_inputs(
     document: ProjectDocument,
     input_structure_ids: Sequence[UUID],
@@ -1893,7 +1905,7 @@ class ProjectService:
         workflow that holds the record until a submission is accepted. Covers
         the pristine- and muon-relaxation, UEP, convergence-sweep, Quantum
         Corrections and Hyperfine Coupling definitions (the last two count
-        their input sites, which ``Add sites…`` and removal keep current);
+        their stored sources, which ``Add sites…`` and removal keep current);
         ``None`` for any other (whose held record is written as it was), and
         for a muon-relaxation definition with no rows, whose registration
         records nothing.
@@ -1940,13 +1952,13 @@ class ProjectService:
             WorkflowStage.QUANTUM_CORRECTIONS: (
                 stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).configure_action or "",
                 "Configured Quantum Corrections with "
-                f"{plural(len(definition.input_site_ids), 'relaxed site')}",
+                f"{_relaxed_sites_text(configuration, definition.input_site_ids)}",
                 {"job_ids_by_label": {}},
             ),
             WorkflowStage.HYPERFINE_COUPLING: (
                 stage_spec(WorkflowStage.HYPERFINE_COUPLING).configure_action or "",
                 "Configured Hyperfine Coupling with "
-                f"{plural(len(definition.input_site_ids), 'relaxed site')}",
+                f"{_relaxed_sites_text(configuration, definition.input_site_ids)}",
                 {"job_ids_by_label": {}},
             ),
         }
@@ -2054,7 +2066,9 @@ class ProjectService:
             stage=WorkflowStage.QUANTUM_CORRECTIONS,
             calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
             action=stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).configure_action or "",
-            description=f"Configured Quantum Corrections with {plural(len(input_site_ids), 'relaxed site')}",
+            description=(
+                f"Configured Quantum Corrections with {_relaxed_sites_text(snapshot, input_site_ids)}"
+            ),
             configuration=snapshot,
             output_directory=output_directory,
             extra_parameters={"job_ids_by_label": dict(job_ids_by_label or {})},
@@ -2077,13 +2091,17 @@ class ProjectService:
         """Persist one Hyperfine Coupling configuration (one magres job per relaxed site)."""
 
         _require_known_inputs(document, input_structure_ids, input_site_ids)
+        configuration = to_jsonable(parameters)
         return self._register_definition(
             document,
             stage=WorkflowStage.HYPERFINE_COUPLING,
             calc_type=HYPERFINE_SET_CALC_TYPE,
             action=stage_spec(WorkflowStage.HYPERFINE_COUPLING).configure_action or "",
-            description=f"Configured Hyperfine Coupling with {plural(len(input_site_ids), 'relaxed site')}",
-            configuration=to_jsonable(parameters),
+            description=(
+                "Configured Hyperfine Coupling with "
+                f"{_relaxed_sites_text(configuration, input_site_ids)}"
+            ),
+            configuration=configuration,
             output_directory=output_directory,
             extra_parameters={"job_ids_by_label": {}},
             input_structure_ids=input_structure_ids,

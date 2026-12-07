@@ -21,9 +21,18 @@ from mufinder.app.quantum_corrections_widget import QuantumCorrectionsWidget, Qu
 from mufinder.app.theme import muted_text_brush
 from mufinder.app.workflow_row_widget import (
     NO_SITES_TEXT,
+    REMOVAL_DETAIL_TEXT,
     STALE_NOT_CONFIGURABLE_TEXT,
-    STALE_REMOVAL_DETAIL_TEXT,
     RelaxedSiteSourceTableWidget,
+    removal_detail_text,
+)
+from mufinder.services.stopping_sites import (
+    STALE_ANALYSIS_DELETED_REASON,
+    STALE_GROUPED_REASON,
+    STALE_GROUPING_CLEARED_REASON,
+    STALE_REGROUPED_REASON,
+    STALE_RELAXATION_REASON,
+    STALE_REPRESENTATIVE_REASON,
 )
 from tests.support.qt import open_and_take_focus
 from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
@@ -272,17 +281,122 @@ def test_the_row_menu_configures_no_stale_site(page, monkeypatch: pytest.MonkeyP
     assert requested == [["a"]]
 
 
-def test_removing_a_stale_site_says_it_may_leave_the_catalogue(
-    page, confirmed_destructive_actions
+@pytest.mark.parametrize(
+    ("leaving", "detail"),
+    [
+        ((), REMOVAL_DETAIL_TEXT),
+        (
+            ("a",),
+            "'8c · a' leaves the Site catalogue with its name and notes: it is stale and no "
+            "other page uses it. The other sites stay in the Site catalogue and can be added "
+            "again.",
+        ),
+        (
+            ("a", "b"),
+            "'8c · a' and '8c · b' leave the Site catalogue with their names and notes: they "
+            "are stale and no other page uses them. The other site stays in the Site catalogue "
+            "and can be added again.",
+        ),
+        (
+            ("a", "b", "c"),
+            "'8c · a', '8c · b' and '8c · c' leave the Site catalogue with their names and "
+            "notes: they are stale and no other page uses them.",
+        ),
+    ],
+)
+def test_the_removal_question_says_which_sites_leave_the_catalogue(
+    page, confirmed_destructive_actions, leaving: tuple[str, ...], detail: str
 ) -> None:
     widget, make_row, _title = page
-    widget.set_sources([make_row("a", STALE_REASON, stale=True, removable=True)])
+    widget.set_sources(
+        [
+            make_row(key, STALE_REASON, stale=True, removable=True, leaves_catalogue=True)
+            if key in leaving
+            else make_row(key, removable=True)
+            for key in ("a", "b", "c")
+        ]
+    )
     _remove_like_the_controller(widget)
-    widget._sources_table.selectRow(0)
+    widget._sources_table.selectAll()
 
     widget._remove_selected_sources()
 
-    assert confirmed_destructive_actions[0]["detail"] == STALE_REMOVAL_DETAIL_TEXT
+    assert confirmed_destructive_actions[0]["detail"] == detail
+
+
+def test_a_stale_site_that_stays_in_the_catalogue_is_not_said_to_leave(page) -> None:
+    _widget, make_row, _title = page
+    row = make_row("a", STALE_REPRESENTATIVE_REASON, stale=True, removable=True)
+
+    assert removal_detail_text([row]) == REMOVAL_DETAIL_TEXT
+
+
+STALE_REASONS = (
+    STALE_ANALYSIS_DELETED_REASON,
+    STALE_GROUPED_REASON,
+    STALE_GROUPING_CLEARED_REASON,
+    STALE_REGROUPED_REASON,
+    STALE_RELAXATION_REASON,
+    STALE_REPRESENTATIVE_REASON,
+)
+
+
+@pytest.mark.parametrize("reason", STALE_REASONS)
+def test_run_says_a_stale_row_is_stale_whatever_its_reason(
+    page, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    widget, make_row, _title = page
+    widget.set_sources(
+        [make_row("a", "completed"), make_row("b", reason, stale=True, removable=True)]
+    )
+    install_fake_menu(monkeypatch)
+    button = widget._submit_local_button
+
+    widget._sources_table.selectRow(1)
+    assert not button.isEnabled()
+    assert button.toolTip() == "The selected row is stale."
+    menu = open_row_menu(widget._sources_table, row=1)
+    runs = [menu.action(text) for text in menu.texts() if text.startswith("Run")]
+    assert runs and all(action.tooltip == "The selected row is stale." for action in runs)
+
+    widget._sources_table.selectAll()
+    assert button.toolTip() == "Every selected row is completed or stale."
+
+
+def test_a_never_configured_stale_row_reads_configure(qapp) -> None:
+    widget = HyperfineCouplingWidget()
+    try:
+        widget.set_sources(
+            [
+                _hyperfine_row("a", STALE_REASON, stale=True, removable=True),
+                _hyperfine_row("b", STALE_REASON, stale=True, removable=True, configured=True),
+            ]
+        )
+        column = widget._SOURCE_CONFIGURE_COLUMN
+        never, configured = (widget._sources_table.cellWidget(row, column) for row in (0, 1))
+
+        assert never.text() == "Configure…"
+        assert configured.text() == "Configured…"
+    finally:
+        widget.close()
+
+
+def test_the_completed_count_leaves_stale_sites_out(qapp) -> None:
+    widget = QuantumCorrectionsWidget()
+    try:
+        widget.set_sources(
+            [
+                _quantum_row("a", "completed"),
+                _quantum_row("b"),
+                _quantum_row("c", STALE_REASON, stale=True, removable=True),
+            ]
+        )
+        assert widget._run_status_label.text() == "1 of 2 completed"
+
+        widget.set_sources([_quantum_row("c", STALE_REASON, stale=True, removable=True)])
+        assert widget._run_status_label.text() == "No sites to run"
+    finally:
+        widget.close()
 
 
 def test_the_selection_follows_its_sites_when_rows_are_added_ahead(page) -> None:

@@ -1279,6 +1279,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                         status=listed.stale_reason,
                         stale=True,
                         removable=True,
+                        leaves_catalogue=listed.leaves_catalogue,
                     )
                 )
                 continue
@@ -1297,6 +1298,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 status=listed.stale_reason or getattr(state, "status", "ready") or "ready",
                 stale=bool(listed.stale_reason),
                 removable=not listed.has_job,
+                leaves_catalogue=listed.leaves_catalogue,
             )
             result = ranking.results.get(candidate.key)
             if result is not None:

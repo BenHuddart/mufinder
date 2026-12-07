@@ -69,7 +69,8 @@ class QuantumSourceRow:
     not belong to the site's current geometry (``earlier`` or ``unconfirmed``), and
     ``notes`` are further lines for the row tooltip. ``stale`` marks a chosen site that
     went stale before it ran (greyed, ``status`` says why); ``removable`` a chosen site
-    that has not run, which ``Remove`` takes off the page.
+    that has not run, which ``Remove`` takes off the page; ``leaves_catalogue`` whether
+    removing it takes its site out of the Site catalogue.
 
     An empty ``key`` marks a result with no eligible site: a read-only row
     that no job action reaches and only ``Open Analysis`` acts on.
@@ -94,6 +95,7 @@ class QuantumSourceRow:
     notes: tuple[str, ...] = ()
     stale: bool = False
     removable: bool = False
+    leaves_catalogue: bool = False
 
 
 class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
@@ -229,10 +231,12 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
         self._batch_configure_button.setEnabled(
             bool(_configurable(sites)) and (not selected_rows or bool(_configurable(selected_rows)))
         )
-        # An edited row still holds its completed result until it runs again.
-        completed = sum(row.status in {"completed", EDITED_ROW_STATUS} for row in sites)
+        # An edited row still holds its completed result until it runs again. A
+        # stale site can never complete, so it is not counted.
+        runnable = [row for row in sites if not row.stale]
+        completed = sum(row.status in {"completed", EDITED_ROW_STATUS} for row in runnable)
         self._run_status_label.setText(
-            f"{completed} of {len(sites)} completed" if sites else "No sites to run"
+            f"{completed} of {len(runnable)} completed" if runnable else "No sites to run"
         )
 
         has_results = any(row.result_id for row in self._source_rows)

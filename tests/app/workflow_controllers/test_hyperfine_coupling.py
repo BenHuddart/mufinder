@@ -1270,3 +1270,108 @@ def test_a_chosen_site_that_goes_stale_before_it_runs_stays_greyed_and_removable
 
     controller.remove_sources([key])
     assert view.sources[-1] == []
+
+
+def _stale_high_site(tmp_path: Path, variant: str):
+    """A page with one site chosen, then made stale the way ``variant`` names."""
+
+    from mufinder.services.stopping_sites import (
+        reconcile_after_relaxation_change,
+        reconcile_stopping_sites,
+    )
+    from tests.support.muon_sites import (
+        ClusterSpec,
+        clustered_workspace,
+        store_workspaces,
+        two_site_project,
+    )
+    from tests.support.structures import host_structure
+
+    document, controller, view, _key, _output_root = _setup(tmp_path)
+    host = host_structure()
+    ProjectService().add_structure(document, host)
+    document.project.host_structure_id = host.id
+    low_a, low_b, high, workspace = two_site_project(document, host)
+    if variant == "regrouped":
+        # Every relaxation is in the analysis, so regrouping leaves high's record nothing.
+        workspace["job_ids"] = sorted(
+            str(relaxation_job_id(document, site)) for site in (low_a, low_b, high)
+        )
+        store_workspaces(document, workspace)
+    reconcile_stopping_sites(document)
+    # low_b is in no grouping: its record is its relaxation's own.
+    site = low_b if variant == "ungrouped relaxation started again" else high
+    key = str(site.id)
+    choose_page_sites(controller, [key])
+    job = document.jobs[relaxation_job_id(document, site)]
+    if variant == "regrouped":
+        regrouped = clustered_workspace(host, [ClusterSpec(1, relaxation_job_id(document, low_a))])
+        workspace["clustering"] = regrouped["clustering"]
+        store_workspaces(document, workspace)
+        reconcile_stopping_sites(document)
+    elif variant in {"relaxation started again", "ungrouped relaxation started again"}:
+        job.status = JobStatus.DEFINED
+        reconcile_after_relaxation_change(document, [job])
+    else:  # relaxation removed
+        document.jobs.pop(job.id)
+        reconcile_after_relaxation_change(document, [job])
+    controller.refresh_view()
+    return document, controller, view, key
+
+
+@pytest.mark.parametrize(
+    ("variant", "leaves"),
+    [
+        ("regrouped", True),
+        ("relaxation started again", False),
+        ("relaxation removed", False),
+        ("ungrouped relaxation started again", True),
+    ],
+)
+def test_removing_a_stale_site_says_what_happens_to_it_and_that_happens(
+    tmp_path: Path, variant: str, leaves: bool
+) -> None:
+    from mufinder.app.workflow_row_widget import REMOVAL_DETAIL_TEXT, removal_detail_text
+    from mufinder.services.stopping_sites import stopping_sites_by_key
+
+    document, controller, view, key = _stale_high_site(tmp_path, variant)
+    (row,) = view.sources[-1]
+    assert row.stale and row.removable
+    detail = removal_detail_text([row])
+    record = stopping_sites_by_key(document)[key]
+
+    controller.remove_sources([key])
+
+    assert view.sources[-1] == []
+    if leaves:
+        assert detail == (
+            f"'{row.label}' leaves the Site catalogue with its name and notes: it is stale "
+            "and no other page uses it."
+        )
+        assert record.id not in document.stopping_sites
+    else:
+        assert detail == REMOVAL_DETAIL_TEXT
+        assert record.id in document.stopping_sites
+
+
+def test_a_stale_site_another_page_uses_stays_when_one_page_removes_it(tmp_path: Path) -> None:
+    from mufinder.app.workflow_row_widget import REMOVAL_DETAIL_TEXT, removal_detail_text
+    from mufinder.domain.models import CalculationDefinition
+    from mufinder.services.stopping_sites import stopping_sites_by_key
+
+    document, controller, view, key = _stale_high_site(tmp_path, "regrouped")
+    record = stopping_sites_by_key(document)[key]
+    other = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type="quantum_definition",
+        parameters={
+            "configuration": {"sources": [{"key": key, "label": "high"}], "selected_sources": [key]}
+        },
+    )
+    document.calculations[other.id] = other
+    controller.refresh_view()
+    (row,) = view.sources[-1]
+
+    assert removal_detail_text([row]) == REMOVAL_DETAIL_TEXT
+    controller.remove_sources([key])
+    assert record.id in document.stopping_sites

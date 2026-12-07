@@ -540,6 +540,7 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
                 configured=workflow_row_configuration_exists(definition, row.key),
                 stale=bool(row.stale_reason),
                 removable=not row.has_job,
+                leaves_catalogue=row.leaves_catalogue,
             )
             for row in self.listed_rows(candidates, definition)
         ]

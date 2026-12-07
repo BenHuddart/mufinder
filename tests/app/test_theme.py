@@ -588,6 +588,21 @@ def test_disabled_menu_items_are_muted_and_never_highlighted(qapp, palette_facto
     assert stylesheet.index("QMenu::item:selected {") < stylesheet.index("QMenu::item:disabled")
 
 
+@pytest.mark.parametrize("palette_factory", ["light_palette", "dark_palette"])
+def test_a_disabled_overview_link_loses_its_accent_border(qapp, palette_factory: str) -> None:
+    palette = getattr(theme_module, palette_factory)()
+    stylesheet = theme_module._build_stylesheet(palette)
+
+    rule = stylesheet[stylesheet.index("QPushButton#overviewActionButton:disabled {") :]
+    block = rule[: rule.index("}")]
+    assert f"border-color: {palette.border};" in block
+    assert f"color: {palette.text_muted};" in block
+    # Declared after the enabled rule, so it wins for a disabled link.
+    assert stylesheet.index("QPushButton#overviewActionButton {") < stylesheet.index(
+        "QPushButton#overviewActionButton:disabled {"
+    )
+
+
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
 def test_disabled_inputs_and_labels_are_drawn_muted(qapp, mode: str) -> None:
     from PySide6.QtGui import QPalette

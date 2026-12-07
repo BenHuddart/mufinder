@@ -68,7 +68,8 @@ The page shows the flow as three numbered steps above one table of sites.
    (see :ref:`choosing-sites`), with every pinned site the page can use already
    ticked. Click ``Add N sites``: step 1 counts the sites, and the table lists
    them with ``Status`` = ``ready``.
-2. **Run.** Step 2 says how many of the sites have completed.
+2. **Run.** Step 2 says how many of the sites have completed; a stale site,
+   which cannot run, is not counted.
 
    - ``Configure…`` opens the row settings for the selected sites, or with
      nothing selected for every site not yet run. Check the electronic settings
@@ -171,11 +172,15 @@ relaxed sites.``
 
 ``Remove`` in the row menu, Delete or Backspace takes chosen sites that have
 not run off the page, after asking; the site stays in the Site catalogue and
-can be added again, unless it is a stale site no other page uses, which leaves
-the catalogue with its name and notes. A row with a job stays. A chosen site that goes stale
+can be added again. The one exception is a stale site the catalogue kept only
+for this row and no other page uses, such as one whose analysis was regrouped
+without it: it leaves with its name and notes, and the question names it. A
+stale site its analysis still groups, such as one whose relaxation was started
+again, stays. A row with a job stays. A chosen site that goes stale
 before it runs, because its relaxation was started again or removed or its
 analysis regrouped, stays greyed with the reason as its status and tooltip: it
-cannot run or be configured, and it can be removed.
+cannot run or be configured (the run buttons say the row is stale), and it can
+be removed.
 
 A Run checks that the sites it runs belong to the project's active host; sites
 on the page that the Run leaves out are not checked. Sites on one other host

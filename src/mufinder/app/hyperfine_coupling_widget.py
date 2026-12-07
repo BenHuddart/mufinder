@@ -57,6 +57,8 @@ class HyperfineSourceRow:
     stale: bool = False
     #: A chosen site that has not run, which ``Remove`` takes off the page.
     removable: bool = False
+    #: Whether removing the row takes its site out of the Site catalogue.
+    leaves_catalogue: bool = False
 
 
 @dataclass(frozen=True, slots=True)

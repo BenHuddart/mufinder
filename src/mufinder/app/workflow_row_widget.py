@@ -2763,7 +2763,8 @@ class SourceTableWidget(QWidget):
             button,
             workflow_label=self._SOURCE_WORKFLOW_LABEL,
             configured=row.configured,
-            locked=workflow_row_is_locked(row.status),
+            # A stale row never ran: it reads as configured only when it was.
+            locked=not getattr(row, "stale", False) and workflow_row_is_locked(row.status),
         )
 
         def _on_configure_clicked(_checked: bool = False, key: str = row.key) -> None:
@@ -2784,12 +2785,42 @@ ADD_SITES_TEXT = "Add sites…"
 NO_SITES_TEXT = "No sites yet. Choose Add sites… to pick relaxed sites."
 #: What removing chosen sites from a relaxed-site page does to the Site catalogue.
 REMOVAL_DETAIL_TEXT = "A removed site stays in the Site catalogue and can be added again."
-#: The same, when a stale site is among them: the catalogue keeps a stale site
-#: only while a page uses it.
-STALE_REMOVAL_DETAIL_TEXT = (
-    "A removed site stays in the Site catalogue and can be added again, except a "
-    "stale site no other page uses: it leaves the catalogue with its name and notes."
-)
+
+
+def removal_detail_text(rows: Sequence[Any]) -> str:
+    """Say what removing ``rows`` from a relaxed-site page does to the Site catalogue.
+
+    A row's ``leaves_catalogue`` (from
+    :func:`~mufinder.services.stopping_sites.keys_leaving_catalogue`) says
+    whether its site leaves: a stale site no grouping or relaxation backs and
+    no other page uses. Every other site stays.
+    """
+
+    leaving = [row.label for row in rows if getattr(row, "leaves_catalogue", False)]
+    if not leaving:
+        return REMOVAL_DETAIL_TEXT
+    names = [f"'{name}'" for name in leaving]
+    listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+    if len(leaving) == 1:
+        text = (
+            f"{listed} leaves the Site catalogue with its name and notes: it is stale and "
+            "no other page uses it."
+        )
+    else:
+        text = (
+            f"{listed} leave the Site catalogue with their names and notes: they are stale "
+            "and no other page uses them."
+        )
+    staying = len(rows) - len(leaving)
+    if staying:
+        stays = "The other site stays" if staying == 1 else "The other sites stay"
+        text += f" {stays} in the Site catalogue and can be added again."
+    return text
+
+
+#: How the run and row actions read a chosen site that went stale
+#: ("The selected row is stale.").
+STALE_ROW_STATUS = "stale"
 #: Why Configure does not apply to a chosen site that went stale.
 STALE_NOT_CONFIGURABLE_TEXT = "A stale site has no relaxation to configure from."
 
@@ -2958,6 +2989,12 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
                     if item is not None:
                         item.setForeground(muted_text_brush())
 
+    def _source_row_status(self, row: int) -> str:
+        # A stale row's Status cell holds its reason; the actions read it as one word.
+        if 0 <= row < len(self._source_rows) and getattr(self._source_rows[row], "stale", False):
+            return STALE_ROW_STATUS
+        return super()._source_row_status(row)
+
     def _key_is_removable(self, key: str) -> bool:
         return any(
             row.key == key and bool(getattr(row, "removable", False)) for row in self._source_rows
@@ -2980,12 +3017,11 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         if not keys:
             return
         count = plural(len(keys), "site")
-        stale = any(getattr(self._source_rows[row], "stale", False) for row in removable)
         if not workflow_table_utils.confirm_destructive(
             self,
             "Remove site" if len(keys) == 1 else "Remove sites",
             f"Remove {count} from {self._PAGE_TITLE}?",
-            STALE_REMOVAL_DETAIL_TEXT if stale else REMOVAL_DETAIL_TEXT,
+            removal_detail_text([self._source_rows[row] for row in removable]),
             f"Remove {count}",
         ):
             return
