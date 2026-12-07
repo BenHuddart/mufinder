@@ -43,7 +43,10 @@ from mufinder.services.muon_sites_summary import (
 )
 from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.project_service import ProjectService
-from mufinder.services.source_candidates import eligible_quantum_source_candidates
+from mufinder.services.source_candidates import (
+    SELECTED_SOURCES_KEY,
+    eligible_quantum_source_candidates,
+)
 from mufinder.services.stopping_sites import (
     STALE_RELAXATION_REASON,
     rename_stopping_site,
@@ -786,7 +789,13 @@ def test_a_job_in_two_analyses_keeps_the_first_record_a_downstream_row_uses(proj
     hyperfine = CalculationDefinition(
         workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
         calc_type="hyperfine_definition",
-        parameters={"configuration": {"sources": [{"key": key, "label": "Row A"}]}},
+        # Chosen for the page, as ``Add sites…`` keeps it.
+        parameters={
+            "configuration": {
+                "sources": [{"key": key, "label": "Row A"}],
+                SELECTED_SOURCES_KEY: [key],
+            }
+        },
     )
     doc.calculations[hyperfine.id] = hyperfine
     (named,) = [
