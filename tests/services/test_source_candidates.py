@@ -1452,3 +1452,32 @@ def test_quantum_seed_name_for_key_bounds_overlong_and_muonium_labels_without_co
     # Ordinary labels whose quantum_<label> fits within 128 chars remain unchanged.
     short = _add_relaxed_source(document, "O1", energy=-7.0)
     assert quantum_seed_name_for_key(document, None, str(short.id)) == "quantum_O1"
+
+
+def test_quantum_seed_name_for_key_preserves_unrecorded_legacy_bound_jobs(
+    document: ProjectDocument,
+) -> None:
+    label = "s" * 121
+    site = _add_relaxed_source(document, label, energy=-10.0)
+    key = str(site.id)
+    legacy_seed = f"quantum_{label}"
+
+    # An existing legacy singlepoint or pre-seed-map phonon job with no saved seed
+    # keeps its inferred uncompacted directory name so existing files stay reachable.
+    for mapping_name in ("singlepoint_job_ids_by_label", "phonon_job_ids_by_label"):
+        definition = CalculationDefinition(
+            workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+            calc_type="castep_quantum_phonon_set",
+            parameters={mapping_name: {key: str(uuid4())}},
+        )
+        assert quantum_seed_name_for_key(document, definition, key) == legacy_seed
+
+    # A new unbound row compacts to <= 128 characters.
+    empty_definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type="castep_quantum_phonon_set",
+        parameters={},
+    )
+    compacted = quantum_seed_name_for_key(document, empty_definition, key)
+    assert compacted != legacy_seed
+    assert len(compacted) == 128
