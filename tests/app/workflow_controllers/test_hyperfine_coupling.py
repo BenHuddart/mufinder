@@ -1589,7 +1589,7 @@ def test_submit_bounds_overlong_imported_labels_including_muonium_and_collisions
         compact_job_name,
         validate_job_folder_name,
     )
-    from tests.support.muon_sites import MUONIUM_RELAXATION_CALC_TYPE, bind_muon_relaxation_row
+    from tests.support.muon_sites import add_second_charge_state_relaxation
 
     warnings: list[tuple[str, str]] = []
     local = RecordingBackend()
@@ -1612,16 +1612,12 @@ def test_submit_bounds_overlong_imported_labels_including_muonium_and_collisions
         document, label=f"{shared_prefix}_beta", species=("Fe", "Fe", "H:mu")
     )
     # Also relax the first site in muonium to exercise the charge-qualified key.
-    scratch = add_relaxed_muon_site(
+    _muonium_job, muonium_key = add_second_charge_state_relaxation(
         document,
-        label="scratch_muonium",
+        first_site,
+        charge_state=MUONIUM_CHARGE_STATE,
         species=("Fe", "Fe", "H:mu"),
-        charge_calc_type=MUONIUM_RELAXATION_CALC_TYPE,
     )
-    muonium_job = document.jobs[relaxation_job_id(document, scratch)]
-    del document.sites[scratch.id]
-    bind_muon_relaxation_row(document, first_site, muonium_job, MUONIUM_CHARGE_STATE)
-    muonium_key = f"{first_site.id}:muonium"
     for structure in document.structures.values():
         if structure.id != host.id:
             structure.parent_structure_id = host.id

@@ -189,3 +189,26 @@ def test_compact_suffixed_job_name_preserves_short_seeds_and_bounds_overlong_one
 
     with pytest.raises(ValueError, match="at least 10"):
         compact_suffixed_job_name("quantum_siteA", "phonon", max_length=9)
+
+
+def test_compact_suffixed_job_name_preserves_base_leading_underscore_and_utf8_byte_budget() -> None:
+    import ntpath
+
+    assert compact_suffixed_job_name("_CON.abc", "phonon") == "_CON.abc_phonon"
+    assert not ntpath.isreserved(compact_suffixed_job_name("_CON.abc", "phonon"))
+
+    guarded_long = "_CON." + "a" * 123
+    compacted = compact_suffixed_job_name(guarded_long, "2")
+    assert compacted.startswith("_CON.")
+    assert compacted.endswith("_2")
+    assert len(compacted) <= MAX_JOB_NAME_LENGTH
+    assert len(compacted.encode("utf-8")) <= MAX_JOB_NAME_LENGTH
+    validate_job_folder_name(compacted)
+    assert not ntpath.isreserved(compacted)
+
+    # Multi-byte UTF-8 bases are truncated within the UTF-8 byte ceiling too.
+    multibyte = compact_suffixed_job_name("μ" * 70, "2")
+    assert multibyte.endswith("_2")
+    assert len(multibyte) <= MAX_JOB_NAME_LENGTH
+    assert len(multibyte.encode("utf-8")) <= MAX_JOB_NAME_LENGTH
+    validate_job_folder_name(multibyte)

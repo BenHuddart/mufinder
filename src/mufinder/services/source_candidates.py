@@ -37,11 +37,7 @@ from mufinder.domain.charge_states import (
     muon_relaxation_charge_state,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.workflows import (
-    JOB_IDS_BY_LABEL,
-    QUANTUM_PHONON_JOB_MAPPING,
-    ROW_JOB_MAPPING_KEYS,
-)
+from mufinder.domain.workflows import ROW_JOB_MAPPING_KEYS, stage_spec
 from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
@@ -621,17 +617,16 @@ def quantum_source_label(
     return labels.get(candidate.key, "site")
 
 
+_QUANTUM_JOB_MAPPINGS = stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).all_job_mapping_keys
+
+
 def _definition_binds_quantum_job_for_key(
     definition: CalculationDefinition | None,
     key: str,
 ) -> bool:
     if definition is None:
         return False
-    for mapping_name in (
-        QUANTUM_SINGLEPOINT_JOB_MAPPING,
-        QUANTUM_PHONON_JOB_MAPPING,
-        JOB_IDS_BY_LABEL,
-    ):
+    for mapping_name in _QUANTUM_JOB_MAPPINGS:
         mapping = definition.parameters.get(mapping_name)
         if not isinstance(mapping, Mapping):
             continue

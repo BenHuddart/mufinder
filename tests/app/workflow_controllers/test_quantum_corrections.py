@@ -3270,11 +3270,7 @@ def test_quantum_controller_bounds_overlong_imported_labels_muonium_and_fresh_ph
 ) -> None:
     from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
     from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
-    from tests.support.muon_sites import (
-        MUONIUM_RELAXATION_CALC_TYPE,
-        add_relaxed_muon_site,
-        bind_muon_relaxation_row,
-    )
+    from tests.support.muon_sites import add_second_charge_state_relaxation
 
     service = ProjectService()
     document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
@@ -3286,18 +3282,9 @@ def test_quantum_controller_bounds_overlong_imported_labels_muonium_and_fresh_ph
     second_site.label = f"{shared_prefix}_beta"
 
     # Also relax the first site in muonium to cover the charge-qualified key.
-    scratch = add_relaxed_muon_site(
-        document, label="scratch_muonium", charge_calc_type=MUONIUM_RELAXATION_CALC_TYPE
+    _muonium_job, muonium_key = add_second_charge_state_relaxation(
+        document, first_site, charge_state=MUONIUM_CHARGE_STATE
     )
-    muonium_run = document.runs[scratch.relaxation_run_id]
-    muonium_result = document.results[muonium_run.result_id]
-    document.structures[
-        muonium_result.derived_structure_ids[0]
-    ].parent_structure_id = document.project.host_structure_id
-    muonium_job = document.jobs[muonium_run.job_id]
-    del document.sites[scratch.id]
-    bind_muon_relaxation_row(document, first_site, muonium_job, MUONIUM_CHARGE_STATE)
-    muonium_key = f"{first_site.id}:muonium"
 
     # Pre-create the first site's primary seed folder so it must take a fresh _phonon seed.
     primary_seed = quantum_seed_name_for_key(document, None, first_key)

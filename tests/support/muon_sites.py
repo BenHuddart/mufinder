@@ -9,7 +9,11 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, muon_charge_state_prefix
+from mufinder.domain.charge_states import (
+    MUONIUM_CHARGE_STATE,
+    POSITIVE_MUON_CHARGE_STATE,
+    muon_charge_state_prefix,
+)
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, MuonSite, Result, Structure
 from mufinder.services.analysis_workspaces import set_analysis_workspaces
@@ -137,6 +141,47 @@ def bind_muon_relaxation_row(
         output_directory=doc.project_root / "files" / "muon_relaxation",
         job_ids_by_label={f"{muon_charge_state_prefix(charge_state)}:{site.label}": str(job.id)},
     )
+
+
+def add_second_charge_state_relaxation(
+    doc: ProjectDocument,
+    site: MuonSite,
+    *,
+    charge_state: str,
+    species: Sequence[str] = ("Si", "H:mu"),
+    total_energy: float = -100.0,
+) -> tuple[Job, str]:
+    """Attach a completed relaxation of ``site`` in another charge state and return ``(job, key)``.
+
+    Creates a relaxed structure on the active host (when one is set), a
+    completed muon-relaxation job/run/result in ``charge_state``, binds it to
+    ``site`` via :func:`bind_muon_relaxation_row`, and returns the job and its
+    charge-qualified source key ``"{site.id}:{charge-state prefix}"``.
+    """
+
+    calc_type = (
+        MUONIUM_RELAXATION_CALC_TYPE
+        if charge_state == MUONIUM_CHARGE_STATE
+        else POSITIVE_RELAXATION_CALC_TYPE
+    )
+    scratch = add_relaxed_muon_site(
+        doc,
+        label=f"scratch_{muon_charge_state_prefix(charge_state)}",
+        charge_calc_type=calc_type,
+        species=species,
+        total_energy=total_energy,
+    )
+    run = doc.runs[scratch.relaxation_run_id]
+    assert run.result_id is not None and run.job_id is not None
+    result = doc.results[run.result_id]
+    if doc.project.host_structure_id is not None and result.derived_structure_ids:
+        doc.structures[
+            result.derived_structure_ids[0]
+        ].parent_structure_id = doc.project.host_structure_id
+    job = doc.jobs[run.job_id]
+    del doc.sites[scratch.id]
+    bind_muon_relaxation_row(doc, site, job, charge_state)
+    return job, f"{site.id}:{muon_charge_state_prefix(charge_state)}"
 
 
 @dataclass(frozen=True)

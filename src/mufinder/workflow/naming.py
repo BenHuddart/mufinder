@@ -83,6 +83,17 @@ def compact_job_name(
     return f"{head}_{digest}"
 
 
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    """Return the longest prefix of ``text`` fitting within ``max_bytes`` chars and UTF-8 bytes."""
+
+    if max_bytes <= 0:
+        return ""
+    trimmed = text[:max_bytes]
+    while len(trimmed.encode("utf-8")) > max_bytes:
+        trimmed = trimmed[:-1]
+    return trimmed
+
+
 def compact_suffixed_job_name(
     base: str,
     suffix: str,
@@ -92,27 +103,39 @@ def compact_suffixed_job_name(
     """Return ``base`` with ``suffix`` appended, compacting with a digest if it exceeds ``max_length``.
 
     Used when a fresh-directory or collision-disambiguation suffix (such as
-    ``_phonon``, ``_phonon_2``, or ``_2``) is appended to a CASTEP seed name.
-    Names that already fit within ``max_length`` are returned unchanged as
-    ``job_name(base, suffix)``; longer ones keep a truncated head, an
-    8-character SHA-256 hex digest of the full normalised name, and the
-    normalised suffix so distinct seeds stay collision-free and within
-    ``max_length``.
+    ``_phonon``, ``_phonon_2``, or ``_2``) is appended to an existing CASTEP
+    seed name. ``base`` is preserved verbatim (so leading underscores guarding
+    Windows-reserved names such as ``_CON.abc`` stay intact) and only ``suffix``
+    is normalised. Names that already fit within ``max_length`` (both character
+    count and UTF-8 byte length) are returned unchanged; longer ones keep a
+    right-truncated head of ``base``, an 8-character SHA-256 hex digest of the
+    full suffixed name, and the normalised suffix so distinct seeds stay
+    collision-free and within ``max_length``.
     """
 
     if max_length < 10:
         raise ValueError("max_length must be at least 10 to fit a prefix and 8-character digest.")
-    full = job_name(base, suffix)
-    if len(full) <= max_length:
-        return full
+    if not base.strip():
+        return compact_job_name(base, suffix, max_length=max_length)
     clean_suffix = normalized_seed_label(suffix)
+    full = f"{base}_{clean_suffix}" if clean_suffix else base
+    if len(full) <= max_length and len(full.encode("utf-8")) <= max_length:
+        return full
+    digest = hashlib.sha256(full.encode("utf-8")).hexdigest()[:8]
     if clean_suffix:
-        digest = hashlib.sha256(full.encode("utf-8")).hexdigest()[:8]
         tail = f"_{digest}_{clean_suffix}"
-        head_limit = max_length - len(tail)
-        if head_limit >= 1:
-            head = full[:head_limit].rstrip("_") or full[:head_limit]
-            return f"{head}{tail}"
+        head_budget = max_length - len(tail)
+        if head_budget >= 1:
+            head = _truncate_utf8(base, head_budget)
+            head = head.rstrip("_") or head
+            if head:
+                return f"{head}{tail}"
+    tail = f"_{digest}"
+    head_budget = max_length - len(tail)
+    head = _truncate_utf8(base, head_budget)
+    head = head.rstrip("_") or head
+    if head:
+        return f"{head}{tail}"
     return compact_job_name(base, suffix, max_length=max_length)
 
 
