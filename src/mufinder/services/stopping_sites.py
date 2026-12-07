@@ -1642,8 +1642,9 @@ SITE_CATALOGUE_COLUMNS = ("Site", "Charge", "Wyckoff", "ΔE (meV)", "Members", "
 def site_catalogue_sort_key(row: SiteBrowserRow, column: int) -> tuple[object, ...]:
     """Return what orders ``row`` by column ``column`` of :data:`SITE_CATALOGUE_COLUMNS`.
 
-    Text sorts without regard to case; a site with no energy sorts last, and so
-    do stale sites, which count no members, by ``Members``.
+    Text sorts without regard to case. A site with no energy sorts after every
+    energy, and a stale site, which counts no members, after every count, so
+    each comes together at the end (at the start once the order is reversed).
     """
 
     energy = row.relative_energy_ev

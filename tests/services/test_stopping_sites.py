@@ -79,6 +79,7 @@ from tests.support.muon_sites import (
     bind_muon_relaxation_row,
     clustered_workspace,
     relaxation_job_id,
+    remove_relaxation_jobs,
     store_workspaces,
     two_site_project,
 )
@@ -674,8 +675,6 @@ def test_browser_rows_name_a_deleted_analysis_and_the_stale_reason(project) -> N
 def test_removing_member_jobs_leaves_the_catalogue_agreeing_with_the_cleared_grouping(
     project,
 ) -> None:
-    from mufinder.services.job_file_cleanup import JobFileCleanup
-
     _service, doc, host = project
     low_a, low_b, high, workspace = _bound_project(doc, host)
     next(c for c in workspace["clustering"]["result"]["clusters"] if c["cluster_index"] == 1)[
@@ -690,19 +689,7 @@ def test_removing_member_jobs_leaves_the_catalogue_agreeing_with_the_cleared_gro
     before = _rows_by_name(doc)
     assert (before["8c · site 1"].member_count, before["8c · site 1"].pinned) == (2, True)
     low_b_job, high_job = relaxation_job_id(doc, low_b), relaxation_job_id(doc, high)
-    removed = {low_b_job, high_job}
-
-    cleanup = JobFileCleanup(
-        document_getter=lambda: doc,
-        job_output_directory=lambda _job: None,
-        job_seed_name=lambda job: job.label,
-    )
-    outcome = cleanup.execute(
-        [cleanup.plan_item([doc.jobs[job_id]]) for job_id in sorted(removed, key=str)],
-        choose_disposition=pytest.fail,
-        stop_on_error=True,
-    )
-    assert outcome.completed
+    remove_relaxation_jobs(doc, low_b, high)
 
     rows = site_browser_rows(doc)
     assert not any(row.pinned for row in rows)
@@ -757,23 +744,6 @@ def _four_member_project(doc, host):
     return members, other, record
 
 
-def _remove_relaxations(doc, *sites) -> None:
-    from mufinder.services.job_file_cleanup import JobFileCleanup
-
-    cleanup = JobFileCleanup(
-        document_getter=lambda: doc,
-        job_output_directory=lambda _job: None,
-        job_seed_name=lambda job: job.label,
-    )
-    jobs = [doc.jobs[relaxation_job_id(doc, site)] for site in sites]
-    outcome = cleanup.execute(
-        [cleanup.plan_item([job]) for job in jobs],
-        choose_disposition=pytest.fail,
-        stop_on_error=True,
-    )
-    assert outcome.completed
-
-
 @pytest.mark.parametrize("steps", ["together", "one-by-one"])
 def test_a_removed_representative_reads_the_same_however_it_was_removed(
     project, steps: str
@@ -783,10 +753,10 @@ def test_a_removed_representative_reads_the_same_however_it_was_removed(
     survivors = {relaxation_job_id(doc, site) for site in members[1:]}
 
     if steps == "together":
-        _remove_relaxations(doc, members[0], other)
+        remove_relaxation_jobs(doc, members[0], other)
     else:
-        _remove_relaxations(doc, other)
-        _remove_relaxations(doc, members[0])
+        remove_relaxation_jobs(doc, other)
+        remove_relaxation_jobs(doc, members[0])
 
     rows = site_browser_rows(doc)
     (stale,) = [row for row in rows if row.stale_reason]

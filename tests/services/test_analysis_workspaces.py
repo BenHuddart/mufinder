@@ -56,6 +56,7 @@ from tests.support.muon_sites import (
     add_relaxed_muon_site,
     clustered_workspace,
     relaxation_job_id,
+    remove_relaxation_jobs,
     store_workspaces,
     two_site_project,
 )
@@ -573,23 +574,6 @@ def test_validate_pin_checks_without_storing_snapshot(project) -> None:
 # --- relaxation jobs that leave the project ----------------------------------------
 
 
-def _remove_jobs(doc, *sites) -> None:
-    """Remove the relaxation jobs of ``sites`` as a row removal does, in one clean-up."""
-
-    cleanup = JobFileCleanup(
-        document_getter=lambda: doc,
-        job_output_directory=lambda _job: None,
-        job_seed_name=lambda job: job.label,
-    )
-    jobs = [doc.jobs[relaxation_job_id(doc, site)] for site in sites]
-    outcome = cleanup.execute(
-        [cleanup.plan_item([job]) for job in jobs],
-        choose_disposition=pytest.fail,
-        stop_on_error=True,
-    )
-    assert outcome.completed
-
-
 def _muonium_project(doc, host):
     """Two muonium relaxations grouped into two clusters in a muonium analysis."""
 
@@ -630,7 +614,7 @@ def test_removing_a_member_relaxation_job_clears_its_grouping_pin_and_site_recor
     assert pin_analysis_workspace(doc, workspace["id"]).charge_state == POSITIVE_MUON_CHARGE_STATE
     assert len(_cluster_records(doc, workspace["id"])) == 2
 
-    _remove_jobs(doc, high)
+    remove_relaxation_jobs(doc, high)
 
     updated = find_analysis_workspace(doc, workspace["id"])
     assert updated is not None
@@ -667,7 +651,7 @@ def test_removing_a_relaxation_job_in_no_grouped_analysis_leaves_groupings_and_p
     records_before = _cluster_records(doc, grouped["id"])
 
     assert relaxation_removal_note(doc, [relaxation_job_id(doc, low_b)]) == ""
-    _remove_jobs(doc, low_b)
+    remove_relaxation_jobs(doc, low_b)
 
     kept = find_analysis_workspace(doc, grouped["id"])
     assert kept is not None
@@ -695,7 +679,7 @@ def test_removing_jobs_across_two_analyses_clears_both_and_survives_reload(proje
         MUONIUM_CHARGE_STATE,
     }
 
-    _remove_jobs(doc, high, low_a, mu_high)
+    remove_relaxation_jobs(doc, high, low_a, mu_high)
 
     expected_jobs = {positive["id"]: [], muonium["id"]: [str(relaxation_job_id(doc, mu_low))]}
     for workspace_id, job_ids in expected_jobs.items():
@@ -813,7 +797,7 @@ def test_a_job_in_two_analyses_keeps_the_first_record_a_downstream_row_uses(proj
     rename_stopping_site(doc, named.id, "Interstitial")
     set_site_notes(doc, named.id, "Seen at 5 K.")
 
-    _remove_jobs(doc, high)
+    remove_relaxation_jobs(doc, high)
 
     # Both groupings are cleared together, so the named record is the one kept, stale.
     (kept,) = [record for record in stopping_sites(doc) if record.source_key == key]

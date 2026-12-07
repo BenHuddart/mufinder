@@ -400,7 +400,8 @@ catalogue is modal: close it with ``Close`` or Escape.
 The table has one row per site, with the columns ``Site`` (its name),
 ``Charge``, ``Wyckoff``, ``ΔE (meV)`` (its relative energy, as the analysis
 workspace gives it), ``Members`` (how many relaxations the grouping put in the
-cluster; ``—`` for a stale site, below, and such sites sort together after every count),
+cluster; ``—`` for a stale site, below, and such sites sort together, after the
+counts or, in reverse order, before them),
 ``Analysis`` (the workspace it came from, or ``Not grouped``) and ``Pinned``
 (whether it is on the Muon Sites summary). Rows come positive muon first, then
 muonium; within each, the clusters analysis by analysis in rank order, then the
