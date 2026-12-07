@@ -2822,14 +2822,18 @@ Controller summary
        without a readable ``.magres``; ``build_result`` stores the muon's
        sign-corrected tensor, contact field and pseudo spin density, and the
        contact-shell inputs from the source relaxation's Mulliken spins
-       (:mod:`mufinder.services.hyperfine_results`, which also owns the
-       hand-off to the Magnetic Fields forms). It subclasses
-       ``RelaxedSiteSourceController``, which owns the site rename
-       (``rename_source``) and, through ``CompletedRowEditsController``, its
-       Configure dialog (``configure_sources``); it names the row's magres job, the parameters
-       the workflow sets itself and the hyperfine result the question and
-       notice speak of. A coupling the hand-off already wrote into a Magnetic
-       Fields form is left as it is when the row runs again.
+       (:mod:`mufinder.services.hyperfine_results`, which plans and applies the
+       hand-off to Magnetic Fields forms). ``use_in_magnetic_fields`` runs that
+       hand-off — recording unedited Magnetic Fields forms, confirming before
+       overwriting a different coupling, refreshing the Magnetic Fields views,
+       persisting UI state and reporting filled, warned and skipped forms — via
+       narrow window callbacks on ``HyperfineCouplingDeps``. It subclasses
+       ``RelaxedSiteSourceController``, which lists, stores and names its
+       source rows and, through ``CompletedRowEditsController``, owns its
+       Configure dialog (``configure_sources``); it names the row's magres job,
+       the parameters the workflow sets itself and the hyperfine result the
+       question and notice speak of. A coupling the hand-off already wrote into
+       a Magnetic Fields form is left as it is when the row runs again.
    * - ``EnergyBarriersController``
      - Keyed by diffusion-path source key, stamped on each spec as
        ``provenance={"source_key": key}``. ``materialize`` aligns the endpoints

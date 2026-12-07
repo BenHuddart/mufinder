@@ -29,6 +29,12 @@ Owns the hyperfine workflow: each relaxed muon source runs as one CASTEP
   result until it runs again, and the result goes once that submission is
   accepted. A coupling already handed to a Magnetic Fields form is that form's
   input and stays as it is.
+- **Magnetic Fields hand-off.** :meth:`HyperfineCouplingController.use_in_magnetic_fields`
+  fills every Magnetic Fields form showing the result's site via
+  :func:`~mufinder.services.hyperfine_results.plan_magnetic_field_handoff` and
+  :func:`~mufinder.services.hyperfine_results.apply_magnetic_field_handoff`,
+  confirming before replacing a different nonzero coupling, refreshing the
+  Magnetic Fields views and persisting UI state.
 """
 
 from __future__ import annotations
@@ -45,13 +51,17 @@ from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result
+from mufinder.domain.text import plural
+from mufinder.science.hyperfine import HyperfineError
 from mufinder.services.hyperfine_results import (
     NO_MULLIKEN_SPINS_WARNING,
+    apply_magnetic_field_handoff,
     contact_shell_inputs,
     handoff_unavailable_reason,
     hyperfine_result_payload,
     hyperfine_results,
     mulliken_spins_in_structure_order,
+    plan_magnetic_field_handoff,
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_results import parse_numeric
@@ -74,6 +84,8 @@ from mufinder.workflow.hyperfine import (
 from mufinder.workflow.quantum import QuantumPhononSource
 from mufinder.workflow.types import JobSpec
 
+from mufinder.app import workflow_table_utils
+from mufinder.app.action_errors import run_guarded_action
 from mufinder.app.adapter_common import build_workflow_settings_template
 from mufinder.app.hyperfine_coupling_widget import (
     HyperfineCouplingWidget,
@@ -116,12 +128,17 @@ class HyperfineCouplingDeps:
     """The window-side handles the hyperfine controller needs.
 
     The host-mismatch handlers ask whether to switch the active host (shared
-    with every host-guarded workflow); ``show_page`` opens a navigator route.
+    with every host-guarded workflow); ``show_page`` opens a navigator route;
+    ``store_unedited_magnetic_field_forms`` records any unedited Magnetic
+    Fields forms before hand-off; and ``refresh_magnetic_field_view`` refreshes
+    the Magnetic Fields page and its workspaces afterwards.
     """
 
     handle_structure_host_mismatch: Callable[[object], bool]
     handle_site_host_mismatch: Callable[[object], bool]
     show_page: Callable[[str], object]
+    store_unedited_magnetic_field_forms: Callable[[], None]
+    refresh_magnetic_field_view: Callable[[], None]
 
 
 class HyperfineCouplingController(RelaxedSiteSourceController):
@@ -311,6 +328,79 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         if result is None or result.result_type != HYPERFINE_CALC_TYPE:
             return None
         return result
+
+    def use_in_magnetic_fields(self, result_id: str) -> None:
+        """Fill the Hyperfine coupling of every Magnetic Fields form showing the result's site.
+
+        Nothing changes when no form shows the site. A form holding a different
+        coupling is overwritten only after confirmation; a form whose contact
+        shell cannot give a coupling is skipped and named.
+        """
+
+        run_guarded_action(
+            "using hyperfine coupling in Magnetic Fields",
+            self._use_in_magnetic_fields_impl,
+            result_id,
+            parent=self.dialog_parent,
+        )
+
+    def _use_in_magnetic_fields_impl(self, result_id: str) -> None:
+        document = self._context.document()
+        if document is None:
+            return
+        result = self.hyperfine_result(result_id)
+        if result is None:
+            return
+        title = "Use in Magnetic Fields"
+        self._deps.store_unedited_magnetic_field_forms()
+        try:
+            targets = plan_magnetic_field_handoff(document, result)
+        except HyperfineError as exc:
+            self._context.show_info(title, str(exc))
+            return
+        if not targets:
+            self._context.show_info(
+                title,
+                "No Magnetic Fields form shows this muon site. Select the site on the Magnetic "
+                "Fields page or in a saved workspace first; nothing was changed.",
+            )
+            return
+        overwritten = [target for target in targets if target.overwrites]
+        if overwritten:
+            listing = "\n".join(
+                f"  - {target.title}: {target.existing_display} → {target.new_text} Å⁻³"
+                for target in overwritten
+            )
+            if not workflow_table_utils.confirm_destructive(
+                self.dialog_parent(),
+                "Replace hyperfine coupling",
+                "These Magnetic Fields forms already hold a different hyperfine coupling:",
+                detail=f"{listing}\n\nReplace it with the computed value?",
+                accept_label="Replace",
+            ):
+                return
+        changed = apply_magnetic_field_handoff(document, targets)
+        self._deps.refresh_magnetic_field_view()
+        self._context.persist_ui_state(
+            failure_message=(
+                "The hyperfine coupling was handed to Magnetic Fields, but autosave failed."
+            )
+        )
+        lines = [
+            f"{target.title}: {target.new_text} Å⁻³"
+            for target in targets
+            if target.coupling is not None
+        ]
+        skipped = [f"{target.title}: {target.error}" for target in targets if target.error]
+        ambiguous = [f"{target.title}: {target.warning}" for target in targets if target.warning]
+        message = f"Filled the hyperfine coupling of {plural(changed, 'Magnetic Fields form')}."
+        if lines:
+            message += "\n\n" + "\n".join(lines)
+        if ambiguous:
+            message += "\n\nWarning:\n" + "\n".join(ambiguous)
+        if skipped:
+            message += "\n\nSkipped:\n" + "\n".join(skipped)
+        self._context.show_info(title, message)
 
     # --- submission contract ---
 

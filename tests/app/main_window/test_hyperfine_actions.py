@@ -6,8 +6,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from PySide6.QtWidgets import QMessageBox
 
-import mufinder.app.main_window as main_window_module
 from mufinder.app import workflow_table_utils
 from mufinder.castep_io.magres import hyperfine_tensor_for_species, parse_magres_hyperfine
 from mufinder.domain.models import Result, Structure
@@ -65,12 +65,14 @@ def test_use_in_magnetic_fields_confirms_before_replacing_a_coupling(
     window = main_window
     _service, document, _host = open_project_with_host(window, tmp_path)
     relaxation_job_id = str(uuid4())
-    result = _hyperfine_result(document, relaxation_job_id)
+    _hyperfine_result(document, relaxation_job_id)
     document.ui_state["magnetic_field_form"] = {
         "selected_muon_site": _selected_site(relaxation_job_id),
         "hyperfine_coupling": "-0.5",
         "hyperfine_coupling_unit": "T_per_muB",
     }
+    window._hyperfine_coupling_controller.refresh_view()
+    window._hyperfine_coupling_view._results_table.selectRow(0)
     prompts: list[tuple] = []
     answers = [False, True]
     monkeypatch.setattr(
@@ -80,18 +82,18 @@ def test_use_in_magnetic_fields_confirms_before_replacing_a_coupling(
     )
     messages: list[str] = []
     monkeypatch.setattr(
-        main_window_module.QMessageBox,
+        QMessageBox,
         "information",
         lambda _parent, _title, text: messages.append(text),
     )
 
-    window._on_use_hyperfine_in_magnetic_fields(str(result.id))
+    window._hyperfine_coupling_view._use_in_magnetic_fields_button.click()
 
     assert len(prompts) == 1
     assert document.ui_state["magnetic_field_form"]["hyperfine_coupling"] == "-0.5"
     assert messages == []
 
-    window._on_use_hyperfine_in_magnetic_fields(str(result.id))
+    window._hyperfine_coupling_view._use_in_magnetic_fields_button.click()
 
     form = document.ui_state["magnetic_field_form"]
     assert form["hyperfine_coupling_unit"] == "angstrom^-3"
@@ -114,32 +116,44 @@ def test_use_in_magnetic_fields_without_a_matching_form_says_so(
     document.ui_state["magnetic_field_form"] = {"selected_muon_site": None}
     messages: list[str] = []
     monkeypatch.setattr(
-        main_window_module.QMessageBox,
+        QMessageBox,
         "information",
         lambda _parent, _title, text: messages.append(text),
     )
 
-    window._on_use_hyperfine_in_magnetic_fields(str(result.id))
+    window._hyperfine_coupling_view.use_in_magnetic_fields_requested.emit(str(result.id))
 
     assert len(messages) == 1
     assert messages[0].startswith("No Magnetic Fields form shows this muon site.")
     assert "hyperfine_coupling" not in document.ui_state["magnetic_field_form"]
 
 
-def test_use_in_magnetic_fields_sees_the_site_an_unedited_form_shows(
+def test_use_in_magnetic_fields_sees_the_site_an_unedited_form_and_workspace_show(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = main_window
     _service, document, _host = open_project_with_host(window, tmp_path)
     relaxation_job_id = str(uuid4())
     result = _hyperfine_result(document, relaxation_job_id)
-    # A form never edited stores nothing, though its page shows a default site.
+    # Neither the main page nor the saved workspace has been edited, though each
+    # page shows a default site matching this hyperfine result.
     document.ui_state.pop("magnetic_field_form", None)
-    shown = {
+    workspace_id = "ws-unedited"
+    document.ui_state["magnetic_field_workspaces"] = [
+        {"id": workspace_id, "title": "Saved workspace", "form": {}}
+    ]
+    window._sync_magnetic_field_workspace_views()
+    workspace_widget = window._magnetic_field_workspace_widgets[workspace_id]
+    shown_main = {
         **window._magnetic_field_view.collect_state(),
         "selected_muon_site": _selected_site(relaxation_job_id),
     }
-    monkeypatch.setattr(window._magnetic_field_view, "collect_state", lambda: dict(shown))
+    shown_workspace = {
+        **workspace_widget.collect_state(),
+        "selected_muon_site": _selected_site(relaxation_job_id),
+    }
+    monkeypatch.setattr(window._magnetic_field_view, "collect_state", lambda: dict(shown_main))
+    monkeypatch.setattr(workspace_widget, "collect_state", lambda: dict(shown_workspace))
     prompts: list[tuple] = []
     monkeypatch.setattr(
         workflow_table_utils,
@@ -148,18 +162,22 @@ def test_use_in_magnetic_fields_sees_the_site_an_unedited_form_shows(
     )
     messages: list[str] = []
     monkeypatch.setattr(
-        main_window_module.QMessageBox,
+        QMessageBox,
         "information",
         lambda _parent, _title, text: messages.append(text),
     )
 
-    window._on_use_hyperfine_in_magnetic_fields(str(result.id))
+    window._hyperfine_coupling_view.use_in_magnetic_fields_requested.emit(str(result.id))
 
     form = document.ui_state["magnetic_field_form"]
+    workspace_form = document.ui_state["magnetic_field_workspaces"][0]["form"]
     assert float(form["hyperfine_coupling"]) < 0
+    assert float(workspace_form["hyperfine_coupling"]) < 0
     # The widget's default 0.0 coupling is empty, not a value to confirm replacing.
     assert prompts == []
-    assert messages and messages[-1].startswith("Filled the hyperfine coupling of 1")
+    assert messages and messages[-1].startswith(
+        "Filled the hyperfine coupling of 2 Magnetic Fields forms."
+    )
 
 
 def test_use_in_magnetic_fields_warns_when_the_form_shell_splits_a_tie(
@@ -175,17 +193,87 @@ def test_use_in_magnetic_fields_warns_when_the_form_shell_splits_a_tie(
     }
     messages: list[str] = []
     monkeypatch.setattr(
-        main_window_module.QMessageBox,
+        QMessageBox,
         "information",
         lambda _parent, _title, text: messages.append(text),
     )
 
-    window._on_use_hyperfine_in_magnetic_fields(str(result.id))
+    window._hyperfine_coupling_view.use_in_magnetic_fields_requested.emit(str(result.id))
 
     (message,) = messages
     assert message.startswith("Filled the hyperfine coupling of 1 Magnetic Fields form.")
     assert "\n\nWarning:\nMagnetic Fields: Contact neighbours (nnn) = 1 keeps 1 of the 2" in message
     assert "nnn = 2 includes them all" in message
+
+
+def test_use_in_magnetic_fields_skips_invalid_shell_and_names_it(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    _service, document, _host = open_project_with_host(window, tmp_path)
+    relaxation_job_id = str(uuid4())
+    result = _hyperfine_result(document, relaxation_job_id)
+    document.ui_state["magnetic_field_form"] = {
+        "selected_muon_site": _selected_site(relaxation_job_id),
+    }
+    document.ui_state["magnetic_field_workspaces"] = [
+        {
+            "id": "ws-invalid-shell",
+            "title": "Narrow shell",
+            "form": {
+                "selected_muon_site": _selected_site(relaxation_job_id),
+                "contact_rcont": 0.5,
+            },
+        }
+    ]
+    messages: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        lambda _parent, _title, text: messages.append(text),
+    )
+
+    window._hyperfine_coupling_view.use_in_magnetic_fields_requested.emit(str(result.id))
+
+    (message,) = messages
+    assert message.startswith("Filled the hyperfine coupling of 1 Magnetic Fields form.")
+    assert "\n\nSkipped:\nNarrow shell:" in message
+    assert float(document.ui_state["magnetic_field_form"]["hyperfine_coupling"]) < 0
+    assert "hyperfine_coupling" not in document.ui_state["magnetic_field_workspaces"][0]["form"]
+
+
+def test_use_in_magnetic_fields_reports_autosave_failure_in_status_bar(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    _service, document, _host = open_project_with_host(window, tmp_path)
+    relaxation_job_id = str(uuid4())
+    result = _hyperfine_result(document, relaxation_job_id)
+    document.ui_state["magnetic_field_form"] = {
+        "selected_muon_site": _selected_site(relaxation_job_id),
+    }
+    monkeypatch.setattr(
+        window._project_service,
+        "save_project",
+        lambda _doc: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    messages: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        lambda _parent, _title, text: messages.append(text),
+    )
+
+    window._hyperfine_coupling_view.use_in_magnetic_fields_requested.emit(str(result.id))
+
+    assert float(document.ui_state["magnetic_field_form"]["hyperfine_coupling"]) < 0
+    assert (
+        window.statusBar().currentMessage()
+        == "The hyperfine coupling was handed to Magnetic Fields, but autosave failed."
+    )
+    assert messages and messages[-1].startswith(
+        "Filled the hyperfine coupling of 1 Magnetic Fields form."
+    )
 
 
 # --- running a completed row again with other parameters ---
