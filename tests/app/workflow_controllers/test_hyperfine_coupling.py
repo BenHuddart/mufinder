@@ -1,9 +1,8 @@
 """Tests for :class:`HyperfineCouplingController`.
 
 Covers one magres job per relaxed-site row, ``validate_artifacts`` on the
-``.magres`` carrier, ``build_result`` on a real CASTEP ``.magres`` with a
-synthetic spin density and the source relaxation's Mulliken spins, and the
-Configure request.
+``.magres`` carrier, ``build_result`` on a real CASTEP ``.magres`` with the
+source relaxation's Mulliken spins, and the Configure request.
 """
 
 from __future__ import annotations
@@ -133,26 +132,6 @@ def _setup(
     return document, controller, view, str(site.id), output_root
 
 
-def _write_spin_density(path: Path, *, edge: float = 5.0, value: float = -0.01) -> None:
-    """Write a uniform spin-polarised ``.den_fmt`` of ``value`` Å^-3 on a 2x2x2 grid."""
-
-    volume = edge**3
-    header = (
-        " BEGIN header\n\n"
-        "           Real Lattice(A)\n"
-        f"     {edge:.7f}     0.0000000     0.0000000\n"
-        f"     0.0000000     {edge:.7f}     0.0000000\n"
-        f"     0.0000000     0.0000000     {edge:.7f}\n\n"
-        "   2   F                        ! nspins, non-collinear spin\n"
-        "   2     2     2                ! fine FFT grid along <a,b,c>\n"
-        " END header: data is charge spin\n\n"
-    )
-    rows = "".join(
-        f"  {i} {j} {k}  1.0  {value * volume}\n" for k in (1, 2) for j in (1, 2) for i in (1, 2)
-    )
-    path.write_text(header + rows, encoding="utf-8")
-
-
 def test_materialize_writes_one_spin_polarised_magres_job_per_row(tmp_path: Path) -> None:
     _document, controller, _view, key, output_root = _setup(tmp_path)
 
@@ -169,7 +148,7 @@ def test_materialize_writes_one_spin_polarised_magres_job_per_row(tmp_path: Path
     assert "TASK : MAGRES" in param
     assert "MAGRES_TASK : HYPERFINE" in param
     assert "SPIN_POLARIZED : TRUE" in param
-    assert "WRITE_FORMATTED_DENSITY : TRUE" in param
+    assert "WRITE_FORMATTED_DENSITY" not in param
     assert "ELEC_ENERGY_TOL : 1e-09 eV" in param
     assert "%BLOCK SPECIES_GAMMA" in cell
     # The row's job is reused, not duplicated.
@@ -189,7 +168,6 @@ def test_configure_request_hides_workflow_controlled_parameters(tmp_path: Path) 
         "task",
         "magres_task",
         "spin_polarized",
-        "write_formatted_density",
         "charge",
     }.isdisjoint(names)
 
@@ -250,14 +228,13 @@ def test_validate_artifacts_reports_castep_error_and_stale_magres(tmp_path: Path
     assert message is not None and "predates this run" in message
 
 
-def test_build_result_stores_the_coupling_pseudo_density_and_contact_shell(
+def test_build_result_stores_the_coupling_and_contact_shell(
     tmp_path: Path,
 ) -> None:
     document, controller, view, key, output_root = _setup(tmp_path)
     (job,) = controller.materialize([key])
     job_dir = output_root / job.label
     shutil.copy(FIXTURES / "fe_tetrahedral_muon.magres", job_dir / f"{job.label}.magres")
-    _write_spin_density(job_dir / f"{job.label}.den_fmt")
     artifacts = collect_job_artifacts(job_dir, job.label, want_magres=True)
     run = _run(document, job)
 
@@ -268,8 +245,8 @@ def test_build_result_stores_the_coupling_pseudo_density_and_contact_shell(
     assert contribution.warnings == []
     assert payload["isotropic_mhz"] == pytest.approx(-324.2122)
     assert payload["contact_field_T"] == pytest.approx(-1.1946, abs=1e-3)
-    assert payload["pseudo_spin_density_bohr3"] == pytest.approx(-0.01 * 0.529177**3, rel=1e-4)
-    assert payload["pseudo_contact_field_T"] < 0
+    assert "pseudo_spin_density_bohr3" not in payload
+    assert "pseudo_contact_field_T" not in payload
     shell = payload["contact_shell"]
     assert shell["host_moments_muB"] == [2.2, 2.1]
     assert shell["muon_cartesian_ang"] == pytest.approx([1.25, 1.25, 1.25])
@@ -288,7 +265,7 @@ def test_build_result_stores_the_coupling_pseudo_density_and_contact_shell(
     assert row.handoff_reason == ""
 
 
-def test_build_result_warns_without_mulliken_spins_or_density(tmp_path: Path) -> None:
+def test_build_result_warns_without_mulliken_spins(tmp_path: Path) -> None:
     document, controller, _view, key, output_root = _setup(tmp_path, mulliken=False)
     (job,) = controller.materialize([key])
     job_dir = output_root / job.label
@@ -300,9 +277,8 @@ def test_build_result_warns_without_mulliken_spins_or_density(tmp_path: Path) ->
     )
 
     assert contribution.payload["contact_shell"] is None
-    assert contribution.payload["pseudo_contact_field_T"] is None
-    assert NO_MULLIKEN_SPINS_WARNING in contribution.warnings
-    assert any("pseudo spin density" in warning for warning in contribution.warnings)
+    assert "pseudo_contact_field_T" not in contribution.payload
+    assert contribution.warnings == [NO_MULLIKEN_SPINS_WARNING]
 
 
 def test_materialize_starts_from_the_relaxed_structure_spins(tmp_path: Path) -> None:
@@ -371,28 +347,92 @@ def test_results_name_a_site_by_its_record_as_the_jobs_table_does(tmp_path: Path
     assert [use.label for use in catalogue_row.uses] == [source.label]
 
 
-def test_build_result_ignores_a_density_left_by_an_earlier_run(tmp_path: Path) -> None:
-    from datetime import UTC, datetime, timedelta
-    import os
+def test_legacy_saved_result_with_pseudo_keys_loads_and_renders_cleanly(tmp_path: Path) -> None:
+    document, controller, view, key, output_root = _setup(tmp_path)
+    (job,) = controller.materialize([key])
+    run = _run(document, job)
+    legacy_result = Result(
+        calculation_run_id=run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={
+            "source_site_id": key,
+            "charge_state": "positive_muon",
+            "isotropic_mhz": -324.2122,
+            "contact_field_T": -1.1946,
+            "spin_density_bohr3": -0.0228,
+            "pseudo_spin_density_bohr3": -0.0180,
+            "pseudo_contact_field_T": -0.9434,
+            "dipolar_principal_mhz": [-137.61, 68.80, 68.81],
+            "contact_shell": None,
+        },
+    )
+    document.results[legacy_result.id] = legacy_result
+    service = ProjectService()
+    service.save_project(document)
+    loaded = service.load_project(document.project_root)
+
+    relaxation_dir = tmp_path / "relax"
+    relaxation_ids = {relaxation_job_id(loaded, site) for site in loaded.sites.values()}
+    reloaded_view = _FakeView()
+    reloaded_controller = HyperfineCouplingController(
+        make_context(
+            document=loaded,
+            project_service=service,
+            definition_output_directory=lambda _definition: output_root,
+            job_output_directory=lambda item: (
+                relaxation_dir if item.id in relaxation_ids else output_root / item.label
+            ),
+        ),
+        _deps(),
+        reloaded_view,  # type: ignore[arg-type]
+    )
+    reloaded_controller.refresh_view()
+
+    (row,) = reloaded_view.results[-1]
+    assert row.site == "siteA"
+    assert row.isotropic == "-324.21"
+    assert row.contact_field == "-1.1946"
+    assert row.dipolar == "-137.61, 68.80, 68.81"
+    assert not hasattr(row, "pseudo_contact_field")
+    assert not hasattr(row, "ratio")
+
+
+@pytest.mark.parametrize("with_user_overrides", [False, True])
+def test_legacy_completed_job_with_write_formatted_density_stays_completed(
+    tmp_path: Path, with_user_overrides: bool, configure_with
+) -> None:
+    """A completed hyperfine job written by an earlier build stays ``completed``."""
 
     document, controller, _view, key, output_root = _setup(tmp_path)
+    if with_user_overrides:
+        configure_with(_LOOSER_TOLERANCE)
+        controller.configure_sources([key])
     (job,) = controller.materialize([key])
-    job_dir = output_root / job.label
-    shutil.copy(FIXTURES / "fe_tetrahedral_muon.magres", job_dir / f"{job.label}.magres")
-    density = job_dir / f"{job.label}.den_fmt"
-    _write_spin_density(density)
-    old = (datetime.now(UTC) - timedelta(hours=2)).timestamp()
-    os.utime(density, (old, old))
-    artifacts = collect_job_artifacts(job_dir, job.label, want_magres=True)
-    run = _run(document, job)
-    run.started_at = datetime.now(UTC)
+    job.status = JobStatus.COMPLETED
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
+    result = Result(
+        calculation_run_id=run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={"source_site_id": key, "charge_state": "positive_muon", "isotropic_mhz": 12.5},
+    )
+    run.result_id = result.id
+    document.runs[run.id] = run
+    document.results[result.id] = result
 
-    contribution = controller.build_result(job, completed_castep_result(), run, artifacts)
+    definition = controller.active_definition()
+    assert definition is not None
+    if with_user_overrides:
+        params, _advanced, _extras = workflow_row_configuration(definition, key)
+        assert params
 
-    assert artifacts.pseudo_spin_density_angstrom3 is not None
-    assert contribution.payload["pseudo_spin_density_bohr3"] is None
-    assert contribution.payload["pseudo_contact_field_T"] is None
-    assert any("predates this run" in warning for warning in contribution.warnings)
+    param_path = output_root / job.label / f"{job.label}.param"
+    original = param_path.read_text(encoding="utf-8")
+    assert "WRITE_FORMATTED_DENSITY" not in original
+    param_path.write_text(f"{original}WRITE_FORMATTED_DENSITY : TRUE\n", encoding="utf-8")
+
+    assert controller.parameters_changed_since_run(definition, key, job) is False
+    assert controller.completed_row_is_edited(definition, key, job) is False
+    assert controller.build_states()[key].status == "completed"
 
 
 def test_materialize_gives_a_row_its_own_folder_when_another_job_has_that_name(

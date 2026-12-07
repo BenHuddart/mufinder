@@ -1,11 +1,10 @@
 """Hyperfine Coupling CASTEP workflow expansion.
 
 One ``TASK : MAGRES`` / ``MAGRES_TASK : HYPERFINE`` job per relaxed muon site.
-The job is spin polarised (CASTEP stops a hyperfine run that is not) and writes
-its formatted density, whose spin column gives the pseudo spin density at the
-muon alongside CASTEP's reconstructed tensor. The sources are the relaxed sites
-Quantum Corrections also starts from, so this module reuses its source record
-and eligibility check.
+The job is spin polarised (CASTEP stops a hyperfine run that is not) and uses
+CASTEP's PAW-reconstructed ``.magres`` hyperfine tensor directly. The sources
+are the relaxed sites Quantum Corrections also starts from, so this module
+reuses its source record and eligibility check.
 """
 
 from __future__ import annotations
@@ -38,7 +37,6 @@ HYPERFINE_CONTROLLED_PARAM_KEYWORDS = (
     "magres_task",
     "spin_polarized",
     "spin_polarised",
-    "write_formatted_density",
     "charge",
 )
 
@@ -89,7 +87,6 @@ def expand_hyperfine_jobs(
             KeywordAssignment("task", "MAGRES"),
             KeywordAssignment("magres_task", "HYPERFINE"),
             KeywordAssignment("spin_polarized", True),
-            KeywordAssignment("write_formatted_density", True),
         ]
         if config.source.charge_state:
             keywords.append(KeywordAssignment("charge", 0 if muonium else 1))

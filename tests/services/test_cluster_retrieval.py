@@ -260,6 +260,23 @@ def test_secondary_outputs_are_skipped_when_not_requested(
         assert not (tmp_path / name).exists()
 
 
+def test_hyperfine_retrieval_downloads_magres_and_skips_den_fmt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from mufinder.domain.workflows import HYPERFINE_CALC_TYPE
+
+    ssh = FakeSSH()
+    ssh.remote_files["/remote/job/seed.castep"] = b"castep output"
+    ssh.remote_files["/remote/job/seed.magres"] = b"magres output"
+    ssh.remote_files["/remote/job/seed.den_fmt"] = b"huge density output"
+    _parse_as(monkeypatch, _COMPLETED)
+
+    _retrieve(ssh, tmp_path, retrieval=RetrievalFlags.for_calc_type(HYPERFINE_CALC_TYPE))
+
+    assert (tmp_path / "seed.magres").read_bytes() == b"magres output"
+    assert not (tmp_path / "seed.den_fmt").exists()
+
+
 def test_task_farm_primary_output_is_parsed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

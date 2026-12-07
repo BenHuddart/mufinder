@@ -50,7 +50,7 @@ def test_expands_one_spin_polarised_magres_job_per_site() -> None:
     assert "TASK : MAGRES" in param
     assert "MAGRES_TASK : HYPERFINE" in param
     assert "SPIN_POLARIZED : TRUE" in param
-    assert "WRITE_FORMATTED_DENSITY : TRUE" in param
+    assert "WRITE_FORMATTED_DENSITY" not in param
     assert "CHARGE : 1" in param
     assert "%BLOCK SPECIES_GAMMA" in cell
     assert "H:mu" in cell.split("%BLOCK SPECIES_GAMMA")[1]

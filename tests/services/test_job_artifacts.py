@@ -375,6 +375,7 @@ def test_collect_only_reads_requested_outputs(tmp_path: Path) -> None:
         (QUANTUM_PHONON_CALC_TYPE, "retrieve_phonon"),
         (TRANSITION_STATE_SEARCH_CALC_TYPE, "retrieve_ts"),
         (NUDGED_ELASTIC_BAND_CALC_TYPE, "retrieve_ts"),
+        (HYPERFINE_CALC_TYPE, "retrieve_magres"),
         ("castep_singlepoint", None),
     ],
 )
@@ -398,11 +399,16 @@ def test_retrieval_flags_for_calc_type_selects_one_secondary_output(
     assert flags.farm_count == 1
 
 
-def test_retrieval_flags_keep_the_magres_and_density_of_a_hyperfine_job() -> None:
+def test_retrieval_flags_keep_only_magres_for_a_hyperfine_job() -> None:
     flags = RetrievalFlags.for_calc_type(HYPERFINE_CALC_TYPE)
 
-    assert flags.retrieve_magres and flags.retrieve_den_fmt
-    assert not (flags.retrieve_out_cell or flags.retrieve_phonon or flags.retrieve_ts)
+    assert flags.retrieve_magres
+    assert not (
+        flags.retrieve_den_fmt
+        or flags.retrieve_out_cell
+        or flags.retrieve_phonon
+        or flags.retrieve_ts
+    )
 
 
 def test_retrieval_flags_for_calc_type_matches_domain_registry() -> None:
@@ -430,7 +436,7 @@ def test_retrieval_flags_for_calc_type_matches_domain_registry() -> None:
 _HYPERFINE_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "hyperfine"
 
 
-def test_collect_magres_carries_the_muon_tensor_and_warns_without_density(
+def test_collect_magres_carries_the_muon_tensor_without_reading_density(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "seed.magres").write_text(
@@ -438,13 +444,13 @@ def test_collect_magres_carries_the_muon_tensor_and_warns_without_density(
         encoding="utf-8",
     )
 
-    artifacts = RetrievalFlags(retrieve_magres=True).collect(tmp_path, "seed")
+    artifacts = RetrievalFlags.for_calc_type(HYPERFINE_CALC_TYPE).collect(tmp_path, "seed")
 
     assert artifacts.magres is not None
     assert artifacts.magres.isotropic_mhz == pytest.approx(-4628.4054)
     assert artifacts.magres_path == tmp_path / "seed.magres"
-    assert artifacts.pseudo_spin_density_angstrom3 is None
-    assert artifacts.spin_density_error == "Formatted density seed.den_fmt was not found."
+    assert not hasattr(artifacts, "pseudo_spin_density_angstrom3")
+    assert not hasattr(artifacts, "spin_density_error")
 
 
 def test_collect_magres_missing_or_unreadable(tmp_path: Path) -> None:
@@ -454,10 +460,6 @@ def test_collect_magres_missing_or_unreadable(tmp_path: Path) -> None:
 
     assert missing.magres_missing and missing.magres is None
     assert unreadable.magres is None and "no hyperfine tensors" in (unreadable.magres_error or "")
-    # Without a tensor the job fails, so its density is not read at all.
-    for artifacts in (missing, unreadable):
-        assert artifacts.pseudo_spin_density_angstrom3 is None
-        assert artifacts.spin_density_error is None
 
 
 def test_retrieval_flags_normalise_and_round_trip_as_runner_keywords() -> None:

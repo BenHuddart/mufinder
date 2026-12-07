@@ -14,13 +14,12 @@ Owns the hyperfine workflow: each relaxed muon source runs as one CASTEP
   writes each job into ``<output>/<job label>``.
 - **Result.** :meth:`HyperfineCouplingController.validate_artifacts` fails a job
   whose ``.magres`` is missing or unreadable;
-  :meth:`HyperfineCouplingController.build_result` stores the coupling, the
-  pseudo spin density (a warning when the ``.den_fmt`` could not be read) and
+  :meth:`HyperfineCouplingController.build_result` stores the coupling and
   the contact-shell inputs Magnetic Fields needs, from the source relaxation's
   Mulliken spins.
 - **Configure.** The Configure dialog edits the row's electronic settings; the
-  workflow-controlled parameters (task, magres task, spin polarisation, density
-  output) are not offered. It is editable unless a selected row's job is
+  workflow-controlled parameters (task, magres task, spin polarisation, charge)
+  are not offered. It is editable unless a selected row's job is
   active, or is a completed job whose inputs are missing.
 - **Changing a completed row.** A completed row runs again with other
   parameters through the shared route of
@@ -155,6 +154,11 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         "Only eligible muon sites that are ready, failed, stopped or cancelled can be submitted."
     )
     fixed_keyword_names = HYPERFINE_CONTROLLED_PARAM_KEYWORDS
+    #: Completed hyperfine jobs from earlier builds wrote ``WRITE_FORMATTED_DENSITY``
+    #: automatically; keep them ``completed`` rather than flipping them to ``edited``.
+    not_user_removed_names = RelaxedSiteSourceController.not_user_removed_names | frozenset(
+        {"write_formatted_density"}
+    )
     page_title = "Hyperfine Coupling"
     site_selection_prompt = "Select sites for hyperfine coupling"
     result_noun = "hyperfine result"
@@ -546,24 +550,6 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         if job.calc_type != HYPERFINE_CALC_TYPE or artifacts.magres is None:
             return ControllerResult()
         warnings: list[str] = []
-        pseudo_spin_density = artifacts.pseudo_spin_density_angstrom3
-        if artifacts.spin_density_error is not None:
-            warnings.append(
-                "The pseudo spin density at the muon could not be read: "
-                f"{artifacts.spin_density_error}"
-            )
-        density_path = (
-            None if artifacts.magres_path is None else artifacts.magres_path.with_suffix(".den_fmt")
-        )
-        if pseudo_spin_density is not None and output_predates_run(
-            density_path, run.started_at or job.started_at
-        ):
-            # A density left by an earlier run would not match this run's tensor.
-            pseudo_spin_density = None
-            warnings.append(
-                f"{density_path.name} predates this run, so the pseudo spin density "
-                "cross-check is left empty."
-            )
         candidate = self._source_candidate_for_job(job)
         shell = None
         source: dict[str, str | None] = {
@@ -593,7 +579,6 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
             warnings.append(NO_MULLIKEN_SPINS_WARNING)
         payload = hyperfine_result_payload(
             artifacts.magres,
-            pseudo_spin_density_angstrom3=pseudo_spin_density,
             shell=shell,
             source=source,
         )
@@ -676,7 +661,6 @@ def _result_row(document, result: Result, names: Mapping[str, str]) -> Hyperfine
         site_label = job.label if job is not None else "Hyperfine"
     charge_state = data.get("charge_state")
     contact = parse_numeric(data.get("contact_field_T"))
-    pseudo = parse_numeric(data.get("pseudo_contact_field_T"))
     dipolar = data.get("dipolar_principal_mhz")
     return HyperfineResultRow(
         key=str(result.id),
@@ -686,12 +670,6 @@ def _result_row(document, result: Result, names: Mapping[str, str]) -> Hyperfine
         ),
         isotropic=_number(data.get("isotropic_mhz"), "{:.2f}"),
         contact_field=_number(contact, "{:.4f}"),
-        pseudo_contact_field=_number(pseudo, "{:.4f}"),
-        ratio=(
-            ""
-            if contact is None or pseudo is None or abs(pseudo) < 1e-12
-            else f"{contact / pseudo:.3f}"
-        ),
         dipolar=(
             ", ".join(_number(value, "{:.2f}") for value in dipolar)
             if isinstance(dipolar, list)

@@ -1,8 +1,7 @@
 """Hyperfine Coupling results: the stored payload and its hand-off to Magnetic Fields.
 
 A completed magres job stores the muon's coupling in the physical sign
-convention (see :mod:`mufinder.science.hyperfine`), the pseudo spin density at
-the muon when the job's ``.den_fmt`` could be read, and the inputs of the
+convention (see :mod:`mufinder.science.hyperfine`) and the inputs of the
 Magnetic Fields contact shell: the relaxed cell, the muon and host positions
 and the host Mulliken spin moments of the source muon relaxation.
 
@@ -27,7 +26,6 @@ from mufinder.science.hyperfine import (
     per_angstrom3_to_per_bohr3,
     per_bohr3_to_per_angstrom3,
     contact_coupling_from_moments,
-    contact_field_from_spin_density,
     contact_shell_tie_from_moments,
     muon_hyperfine_from_castep,
 )
@@ -128,7 +126,6 @@ def contact_shell_inputs(
 def hyperfine_result_payload(
     tensor: HyperfineTensor,
     *,
-    pseudo_spin_density_angstrom3: float | None,
     shell: Mapping[str, Any] | None,
     source: Mapping[str, str | None],
 ) -> dict[str, Any]:
@@ -139,23 +136,12 @@ def hyperfine_result_payload(
     """
 
     muon = muon_hyperfine_from_castep(tensor)
-    pseudo_field = (
-        None
-        if pseudo_spin_density_angstrom3 is None
-        else contact_field_from_spin_density(pseudo_spin_density_angstrom3)
-    )
     return {
         "tensor_mhz": [list(row) for row in muon.tensor_mhz],
         "isotropic_mhz": muon.isotropic_mhz,
         "dipolar_principal_mhz": list(muon.dipolar_principal_mhz),
         "contact_field_T": muon.contact_field_t,
         "spin_density_bohr3": per_angstrom3_to_per_bohr3(muon.spin_density_angstrom3),
-        "pseudo_spin_density_bohr3": (
-            None
-            if pseudo_spin_density_angstrom3 is None
-            else per_angstrom3_to_per_bohr3(pseudo_spin_density_angstrom3)
-        ),
-        "pseudo_contact_field_T": pseudo_field,
         "contact_shell": dict(shell) if shell is not None else None,
         **{key: value for key, value in source.items()},
     }

@@ -185,7 +185,7 @@ def test_calc_type_retrieval_checkpoint_and_progress_flags() -> None:
         UEP_SOURCE_CALC_TYPE: (True, False, False, False, False),
         POSITIVE_MUON_RELAXATION_CALC_TYPE: (False, True, False, False, False),
         MUONIUM_RELAXATION_CALC_TYPE: (False, True, False, False, False),
-        HYPERFINE_CALC_TYPE: (True, False, False, False, True),
+        HYPERFINE_CALC_TYPE: (False, False, False, False, True),
         QUANTUM_PHONON_CALC_TYPE: (False, False, True, False, False),
         QUANTUM_SINGLEPOINT_CALC_TYPE: (False, False, False, False, False),
         NUDGED_ELASTIC_BAND_CALC_TYPE: (False, False, False, True, False),

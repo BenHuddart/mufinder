@@ -42,7 +42,7 @@ from ..render import (
     view_along_a,
     when_modal,
 )
-from ..synthetic import castep_text, cell_text, den_fmt_text
+from ..synthetic import castep_text, cell_text
 
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -67,7 +67,6 @@ from typing import Any
 
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import WorkflowStage
-from mufinder.science.hyperfine import per_bohr3_to_per_angstrom3
 
 if TYPE_CHECKING:
     from mufinder.app.main_window import MainWindow
@@ -269,20 +268,16 @@ octahedral_project = fe_project("Iron", _OCTAHEDRAL)
 # The run on the Hyperfine Coupling theory page: the muon at the unrelaxed
 # tetrahedral and octahedral sites of a 2 x 2 x 2 supercell, PBE. The
 # relaxations return their starts; the tetrahedral site's magres job gives
-# that run's tensor (its CASTEP output, kept under tests/fixtures/hyperfine),
-# its 2.20 μB Fe moments and its pseudo spin density at the muon.
+# that run's tensor (its CASTEP output, kept under tests/fixtures/hyperfine)
+# and its 2.20 μB Fe moments.
 HYPERFINE_SUPERCELL = [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
 HYPERFINE_CUTOFF_EV = 700.0
 HYPERFINE_KPOINTS = (8, 8, 8)
 HYPERFINE_MAGRES = PROJECT_ROOT / "tests" / "fixtures" / "hyperfine" / "fe_tetrahedral_muon.magres"
 FE_MULLIKEN_SPIN = 2.20  # μB per Fe
 MUON_MULLIKEN_SPIN = -0.02  # μB
-PSEUDO_SPIN_DENSITY_BOHR3 = -0.0180  # at the tetrahedral muon
 # Final energies of the two relaxations in eV: DFT puts the muon at the tetrahedral site.
 SITE_ENERGIES_EV = {TETRAHEDRAL_SITE: -13827.336, OCTAHEDRAL_SITE: -13827.169}
-# Model atomic densities for the formatted density's charge column, (electrons, width in Å).
-DENSITY_SHELLS = {"Fe": [(8.0, 0.7)], "H:mu": [(1.0, 0.5)]}
-DENSITY_GRID = (24, 24, 24)
 
 
 def _job_cell(job_dir: Path, seed: str) -> Any:
@@ -324,23 +319,12 @@ def _relaxation_outputs(window: MainWindow):
 
 
 def _hyperfine_outputs(_job: Any, job_dir: Path, seed: str) -> bool:
-    """The tetrahedral run's ``.magres``, a CASTEP output and a spin-polarised density."""
+    """The tetrahedral run's ``.magres`` and CASTEP output."""
 
     cell = _job_cell(job_dir, seed)
-    species, fractional = _cell_atoms(cell)
+    species, _fractional = _cell_atoms(cell)
     (job_dir / f"{seed}.magres").write_text(
         HYPERFINE_MAGRES.read_text(encoding="utf-8"), encoding="utf-8"
-    )
-    (job_dir / f"{seed}.den_fmt").write_text(
-        den_fmt_text(
-            cell.lattice_cart.vectors,
-            species,
-            fractional,
-            grid=DENSITY_GRID,
-            shells=DENSITY_SHELLS,
-            spin_density_angstrom3=per_bohr3_to_per_angstrom3(PSEUDO_SPIN_DENSITY_BOHR3),
-        ),
-        encoding="utf-8",
     )
     text = castep_text(energy=-13827.2, species=species, geometry=False, wall_time=220.0)
     (job_dir / f"{seed}.castep").write_text(text, encoding="utf-8")

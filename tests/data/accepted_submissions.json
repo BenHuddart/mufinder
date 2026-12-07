@@ -237,9 +237,9 @@
   ],
   "inputs": {
    "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.25 0.25 0.25\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\n%BLOCK SPECIES_GAMMA\nradsectesla\nH:mu 851615456.598\n%ENDBLOCK SPECIES_GAMMA\n",
-   "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.param": "TASK : MAGRES\nWRITE_FORMATTED_DENSITY : TRUE\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n",
+   "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.param": "TASK : MAGRES\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n",
    "files/hyperfine_coupling/hyperfine_siteB/hyperfine_siteB.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.25 0.25 0.25\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\n%BLOCK SPECIES_GAMMA\nradsectesla\nH:mu 851615456.598\n%ENDBLOCK SPECIES_GAMMA\n",
-   "files/hyperfine_coupling/hyperfine_siteB/hyperfine_siteB.param": "TASK : MAGRES\nWRITE_FORMATTED_DENSITY : TRUE\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n"
+   "files/hyperfine_coupling/hyperfine_siteB/hyperfine_siteB.param": "TASK : MAGRES\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n"
   },
   "jobs": [
    [
@@ -305,9 +305,9 @@
   ],
   "inputs": {
    "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.25 0.25 0.25\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\n%BLOCK SPECIES_GAMMA\nradsectesla\nH:mu 851615456.598\n%ENDBLOCK SPECIES_GAMMA\n",
-   "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.param": "TASK : MAGRES\nWRITE_FORMATTED_DENSITY : TRUE\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n",
+   "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.param": "TASK : MAGRES\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n",
    "files/hyperfine_coupling/hyperfine_siteB/hyperfine_siteB.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.25 0.25 0.25\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\n%BLOCK SPECIES_GAMMA\nradsectesla\nH:mu 851615456.598\n%ENDBLOCK SPECIES_GAMMA\n",
-   "files/hyperfine_coupling/hyperfine_siteB/hyperfine_siteB.param": "TASK : MAGRES\nWRITE_FORMATTED_DENSITY : TRUE\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n"
+   "files/hyperfine_coupling/hyperfine_siteB/hyperfine_siteB.param": "TASK : MAGRES\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n"
   },
   "jobs": [
    [
@@ -361,9 +361,9 @@
   ],
   "inputs": {
    "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.25 0.25 0.25\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\n%BLOCK SPECIES_GAMMA\nradsectesla\nH:mu 851615456.598\n%ENDBLOCK SPECIES_GAMMA\n",
-   "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.param": "TASK : MAGRES\nWRITE_FORMATTED_DENSITY : TRUE\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n",
+   "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.param": "TASK : MAGRES\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n",
    "files/hyperfine_coupling/hyperfine_stale/hyperfine_stale.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.25 0.25 0.25\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\n%BLOCK SPECIES_GAMMA\nradsectesla\nH:mu 851615456.598\n%ENDBLOCK SPECIES_GAMMA\n",
-   "files/hyperfine_coupling/hyperfine_stale/hyperfine_stale.param": "TASK : MAGRES\nWRITE_FORMATTED_DENSITY : TRUE\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n"
+   "files/hyperfine_coupling/hyperfine_stale/hyperfine_stale.param": "TASK : MAGRES\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n"
   },
   "jobs": [
    [
@@ -419,9 +419,9 @@
   ],
   "inputs": {
    "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.25 0.25 0.25\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\n%BLOCK SPECIES_GAMMA\nradsectesla\nH:mu 851615456.598\n%ENDBLOCK SPECIES_GAMMA\n",
-   "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.param": "TASK : MAGRES\nWRITE_FORMATTED_DENSITY : TRUE\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n",
+   "files/hyperfine_coupling/hyperfine_siteA/hyperfine_siteA.param": "TASK : MAGRES\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n",
    "files/hyperfine_coupling/hyperfine_stale/hyperfine_stale.cell": "%BLOCK LATTICE_CART\nang\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n\n%BLOCK POSITIONS_FRAC\nSi 0 0 0\nH:mu 0.25 0.25 0.25\n%ENDBLOCK POSITIONS_FRAC\n\n%BLOCK SPECIES_MASS\nAMU\nH:mu 0.1134289257\n%ENDBLOCK SPECIES_MASS\n\n%BLOCK SPECIES_GAMMA\nradsectesla\nH:mu 851615456.598\n%ENDBLOCK SPECIES_GAMMA\n",
-   "files/hyperfine_coupling/hyperfine_stale/hyperfine_stale.param": "TASK : MAGRES\nWRITE_FORMATTED_DENSITY : TRUE\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n"
+   "files/hyperfine_coupling/hyperfine_stale/hyperfine_stale.param": "TASK : MAGRES\nSPIN_POLARIZED : TRUE\nELEC_ENERGY_TOL : 1e-09 eV\nCHARGE : 1\nMAGRES_TASK : HYPERFINE\n"
   },
   "jobs": [
    [

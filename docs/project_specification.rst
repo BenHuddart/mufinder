@@ -521,16 +521,14 @@ Hyperfine coupling
   quantum corrections, under the same eligibility rules, and are row-driven:
   each eligible relaxed site runs one CASTEP job whose status is the row's.
 - Each job writes ``TASK : MAGRES``, ``MAGRES_TASK : HYPERFINE``,
-  ``SPIN_POLARIZED : TRUE``, ``WRITE_FORMATTED_DENSITY : TRUE`` and the
+  ``SPIN_POLARIZED : TRUE`` and the
   ``H:mu`` ``SPECIES_MASS`` / ``SPECIES_GAMMA`` blocks; muonium sites run
   neutral with ``SPIN=1`` seeded on the muon. Row settings cannot override the
   workflow-controlled keywords.
 - A completed job reports the muon's hyperfine tensor in the physical sign
   convention (CASTEP's is the opposite), its isotropic and dipolar parts in
-  MHz, the contact field in tesla, and the contact field from the pseudo spin
-  density of the job's ``.den_fmt`` as a cross-check. A missing or unreadable
-  ``.magres`` fails the job; a missing ``.den_fmt`` only leaves the cross-check
-  empty.
+  MHz, and the contact field in tesla from CASTEP's PAW-reconstructed
+  ``.magres`` output. A missing or unreadable ``.magres`` fails the job.
 - A result's coupling, in Å⁻³ per μB, can be written into every Magnetic
   Fields form whose selected muon site is the result's site, divided by the
   ``1/r^3``-weighted mean Mulliken moment of that form's contact shell from the

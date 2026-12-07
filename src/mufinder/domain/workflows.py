@@ -317,9 +317,8 @@ _CALC_TYPE_SPEC_LIST: tuple[CalcTypeSpec, ...] = (
     CalcTypeSpec(
         calc_type=HYPERFINE_CALC_TYPE,
         workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
-        retrieve_den_fmt=True,
         retrieve_magres=True,
-        secondary_output_suffixes=(".den_fmt", ".magres"),
+        secondary_output_suffixes=(".magres",),
     ),
     CalcTypeSpec(
         calc_type=QUANTUM_PHONON_CALC_TYPE,

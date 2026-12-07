@@ -40,8 +40,6 @@ def _result_row(key: str = "res-a", reason: str = "") -> HyperfineResultRow:
         charge_state="Positive muon",
         isotropic="-324.21",
         contact_field="-1.1946",
-        pseudo_contact_field="-0.9434",
-        ratio="1.266",
         dipolar="-137.61, 68.80, 68.81",
         handoff_reason=reason,
     )
@@ -60,19 +58,15 @@ def test_results_table_has_the_documented_columns(qapp) -> None:
         "Charge state",
         "A_iso (MHz)",
         "B_c (T)",
-        "B_c pseudo (T)",
-        "Reconstructed / pseudo",
         "Dipolar (MHz)",
     ]
     assert headers == [title for title, _tip in RESULT_COLUMNS]
     widget.set_results([_result_row()])
-    assert [widget._results_table.item(0, column).text() for column in range(7)] == [
+    assert [widget._results_table.item(0, column).text() for column in range(5)] == [
         "Site A",
         "Positive muon",
         "-324.21",
         "-1.1946",
-        "-0.9434",
-        "1.266",
         "-137.61, 68.80, 68.81",
     ]
 
