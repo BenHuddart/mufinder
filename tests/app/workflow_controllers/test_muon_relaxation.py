@@ -1916,6 +1916,88 @@ def test_removal_refreshes_the_generation_page_for_charge_state_and_unstage_chan
     assert view.dropped == [["positivemuon:Shared"], ["muonium:Shared"]]
 
 
+def _grouped_member_rows(tmp_path: Path):
+    """A pinned, grouped analysis of two relaxations, each bound to a Muon Relaxations row."""
+
+    from mufinder.services.analysis_workspaces import pin_analysis_workspace
+    from tests.support.muon_sites import (
+        bind_muon_relaxation_row,
+        host_project,
+        relaxation_job_id,
+        two_site_project,
+    )
+
+    service, document, host = host_project(tmp_path)
+    low_a, _low_b, high, workspace = two_site_project(document, host)
+    for site in (low_a, high):
+        bind_muon_relaxation_row(
+            document, site, document.jobs[relaxation_job_id(document, site)], "positive_muon"
+        )
+    assert pin_analysis_workspace(document, workspace["id"]).charge_state == "positive_muon"
+    return service, document, workspace
+
+
+def test_removing_a_member_row_clears_its_analysis_grouping_and_pin(tmp_path: Path) -> None:
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+    from mufinder.services.stopping_sites import stopping_sites
+
+    service, document, workspace = _grouped_member_rows(tmp_path)
+    refreshes: list[str] = []
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service, window=RecordingSweepWindow()),
+        _stub_muon_deps(refresh_relaxation_analysis=lambda: refreshes.append("analysis")),
+        FakeRelaxationView(),
+    )
+
+    assert controller.removal_note(["positivemuon:high"]) == (
+        "The grouping of analysis 'Analysis' will be cleared and its sites unpinned from "
+        "the Muon Sites summary."
+    )
+    controller.remove_keys(["positivemuon:high"])
+
+    updated = find_analysis_workspace(document, workspace["id"])
+    assert updated is not None
+    assert len(updated["job_ids"]) == 1
+    assert updated["clustering"]["result"] is None
+    assert muon_sites_summary_snapshots(document) == {}
+    assert not any(record.pinned for record in stopping_sites(document))
+    assert refreshes == ["analysis"]
+    # The other member's row now reads as it does for a relaxation in no grouped analysis.
+    assert controller.removal_note(["positivemuon:low_a"]) == ""
+
+
+def test_removing_a_row_in_no_grouped_analysis_leaves_the_pinned_sites(tmp_path: Path) -> None:
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+    from tests.support.muon_sites import (
+        add_relaxed_muon_site,
+        bind_muon_relaxation_row,
+        relaxation_job_id,
+    )
+
+    service, document, workspace = _grouped_member_rows(tmp_path)
+    loose = add_relaxed_muon_site(document, label="loose", total_energy=-98.0)
+    bind_muon_relaxation_row(
+        document, loose, document.jobs[relaxation_job_id(document, loose)], "positive_muon"
+    )
+    pins_before = muon_sites_summary_snapshots(document)
+    clustering_before = find_analysis_workspace(document, workspace["id"])["clustering"]
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service, window=RecordingSweepWindow()),
+        _stub_muon_deps(),
+        FakeRelaxationView(),
+    )
+
+    loose_job = relaxation_job_id(document, loose)
+    assert controller.removal_note(["positivemuon:loose"]) == ""
+    controller.remove_keys(["positivemuon:loose"])
+
+    assert loose_job not in document.jobs
+    assert muon_sites_summary_snapshots(document) == pins_before
+    assert find_analysis_workspace(document, workspace["id"])["clustering"] == clustering_before
+
+
 def test_staging_into_other_charge_state_succeeds_without_duplicate_prompt(
     tmp_path: Path, charge_dialog, monkeypatch
 ) -> None:

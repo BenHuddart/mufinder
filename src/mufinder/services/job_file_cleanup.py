@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 import contextlib
 import errno
 from functools import partial
+import logging
 import os
 from pathlib import Path
 import posixpath
@@ -80,6 +81,8 @@ from mufinder.services.project_document import DEFINITION_JOB_MAPPINGS
 
 if TYPE_CHECKING:
     from mufinder.services.project_service import ProjectDocument
+
+LOGGER = logging.getLogger(__name__)
 
 #: What to do with an item's files: ``delete`` or ``archive`` them, or the
 #: ``*_all`` form, which also applies to every later item of the plan.
@@ -115,11 +118,28 @@ _APPLY_TO_ALL_DISPOSITIONS = frozenset({"delete_all", "archive_all"})
 
 
 def _reconcile_stopping_sites(document: ProjectDocument, jobs: Sequence[Job]) -> None:
-    """Keep the stopping sites in step when a muon relaxation's records go."""
+    """Keep the analyses and the stopping sites in step when muon relaxations' records go.
 
-    # Deferred: ``stopping_sites`` reaches this module through the project service.
+    Each analysis workspace holding one of the relaxations loses it as
+    ``Remove from analysis`` would take it out: its grouping is cleared and a
+    summary pin taken from it removed
+    (:func:`~mufinder.services.analysis_workspaces.release_removed_relaxations`).
+    A failure there is logged and never undoes the removal.
+    """
+
+    # Deferred: both modules reach this one through the project service.
+    from mufinder.services.analysis_workspaces import release_removed_relaxations
     from mufinder.services.stopping_sites import reconcile_after_relaxation_change
 
+    relaxations = [job.id for job in jobs if job.workflow_stage == WorkflowStage.MUON_RELAXATION]
+    if relaxations:
+        try:
+            released = release_removed_relaxations(document, relaxations)
+        except Exception:  # noqa: BLE001 - the jobs are gone; the analyses catch up when edited.
+            LOGGER.exception("Could not take removed relaxations out of their analyses")
+        else:
+            if any(result.removed_job_ids for result in released):
+                return  # Storing the workspaces reconciled the stopping sites.
     reconcile_after_relaxation_change(document, jobs)
 
 

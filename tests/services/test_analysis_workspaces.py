@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.models import STOPPING_SITE_CLUSTER_ORIGIN, CalculationDefinition
 from mufinder.persistence.json_store import ProjectStore
 from mufinder.services.analysis_grouping import DEFAULT_GROUPING_SETTINGS
 from mufinder.services.analysis_workspaces import (
@@ -26,6 +29,7 @@ from mufinder.services.analysis_workspaces import (
     pin_analysis_workspace,
     pinned_charge_states,
     record_grouping_applied,
+    relaxation_removal_note,
     remove_relaxations_from_workspace,
     set_analysis_workspaces,
     validate_pin_analysis_workspace,
@@ -37,8 +41,28 @@ from mufinder.services.muon_sites_summary import (
     unpin_muon_sites,
     workspace_job_ids,
 )
+from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.project_service import ProjectService
-from tests.support.muon_sites import ClusterSpec, clustered_workspace, store_workspaces
+from mufinder.services.source_candidates import (
+    SELECTED_SOURCES_KEY,
+    eligible_quantum_source_candidates,
+)
+from mufinder.services.stopping_sites import (
+    STALE_RELAXATION_REASON,
+    rename_stopping_site,
+    set_site_notes,
+    stopping_sites,
+)
+from tests.support.muon_sites import (
+    MUONIUM_RELAXATION_CALC_TYPE,
+    ClusterSpec,
+    add_relaxed_muon_site,
+    clustered_workspace,
+    relaxation_job_id,
+    remove_relaxation_jobs,
+    store_workspaces,
+    two_site_project,
+)
 from tests.support.structures import host_structure
 
 
@@ -548,3 +572,246 @@ def test_validate_pin_checks_without_storing_snapshot(project) -> None:
     assert checked.refusal is None
     assert muon_sites_summary_snapshots(doc) == {}
     assert validate_pin_analysis_workspace(doc, "missing") is None
+
+
+# --- relaxation jobs that leave the project ----------------------------------------
+
+
+def _muonium_project(doc, host):
+    """Two muonium relaxations grouped into two clusters in a muonium analysis."""
+
+    mu_low = add_relaxed_muon_site(
+        doc, label="mu_low", charge_calc_type=MUONIUM_RELAXATION_CALC_TYPE, total_energy=-90.0
+    )
+    mu_high = add_relaxed_muon_site(
+        doc, label="mu_high", charge_calc_type=MUONIUM_RELAXATION_CALC_TYPE, total_energy=-89.5
+    )
+    workspace = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, mu_low), (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, mu_high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+        charge_state=MUONIUM_CHARGE_STATE,
+        name="Muonium analysis",
+    )
+    return mu_low, mu_high, workspace
+
+
+def _cluster_records(doc, workspace_id):
+    return [
+        record
+        for record in stopping_sites(doc)
+        if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+        and str(record.workspace_id) == str(workspace_id)
+    ]
+
+
+def test_removing_a_member_relaxation_job_clears_its_grouping_pin_and_site_records(
+    project,
+) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, workspace = two_site_project(doc, host)
+    workspace["clustering"].update({"method": "hier", "hierarchical_t": 0.42})
+    store_workspaces(doc, workspace)
+    assert pin_analysis_workspace(doc, workspace["id"]).charge_state == POSITIVE_MUON_CHARGE_STATE
+    assert len(_cluster_records(doc, workspace["id"])) == 2
+
+    remove_relaxation_jobs(doc, high)
+
+    updated = find_analysis_workspace(doc, workspace["id"])
+    assert updated is not None
+    # As 'Remove from analysis' leaves it: the job gone, the grouping cleared, the settings kept.
+    assert updated["job_ids"] == [str(relaxation_job_id(doc, low_a))]
+    assert updated["clustering"]["result"] is None
+    assert updated["clustering"]["tolerance_scan"] == []
+    assert updated["clustering"]["method"] == "hier"
+    assert updated["clustering"]["hierarchical_t"] == pytest.approx(0.42)
+    assert muon_sites_summary_snapshots(doc) == {}
+    # The records agree at once: no cluster and no pin, one record per relaxation left.
+    assert _cluster_records(doc, workspace["id"]) == []
+    assert not any(record.pinned for record in stopping_sites(doc))
+    assert {record.representative_job_id for record in stopping_sites(doc)} == {
+        relaxation_job_id(doc, low_a),
+        relaxation_job_id(doc, low_b),
+    }
+
+
+def test_removing_a_relaxation_job_in_no_grouped_analysis_leaves_groupings_and_pins(
+    project,
+) -> None:
+    _service, doc, host = project
+    _low_a, low_b, _high, grouped = two_site_project(doc, host)
+    ungrouped = default_workspace_state(
+        name="Ungrouped",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        host_structure_id=host.id,
+        job_ids=[relaxation_job_id(doc, low_b)],
+    )
+    store_workspaces(doc, grouped, ungrouped)
+    pin_analysis_workspace(doc, grouped["id"])
+    pins_before = muon_sites_summary_snapshots(doc)
+    records_before = _cluster_records(doc, grouped["id"])
+
+    assert relaxation_removal_note(doc, [relaxation_job_id(doc, low_b)]) == ""
+    remove_relaxation_jobs(doc, low_b)
+
+    kept = find_analysis_workspace(doc, grouped["id"])
+    assert kept is not None
+    assert kept["clustering"] == grouped["clustering"]
+    assert muon_sites_summary_snapshots(doc) == pins_before
+    assert [record.id for record in _cluster_records(doc, grouped["id"])] == [
+        record.id for record in records_before
+    ]
+    assert all(record.pinned for record in _cluster_records(doc, grouped["id"]))
+    emptied = find_analysis_workspace(doc, ungrouped["id"])
+    assert emptied is not None
+    assert emptied["job_ids"] == []
+    assert emptied["clustering"]["result"] is None
+
+
+def test_removing_jobs_across_two_analyses_clears_both_and_survives_reload(project) -> None:
+    service, doc, host = project
+    low_a, _low_b, high, positive = two_site_project(doc, host)
+    mu_low, mu_high, muonium = _muonium_project(doc, host)
+    store_workspaces(doc, positive, muonium)
+    pin_analysis_workspace(doc, positive["id"])
+    pin_analysis_workspace(doc, muonium["id"])
+    assert set(muon_sites_summary_snapshots(doc)) == {
+        POSITIVE_MUON_CHARGE_STATE,
+        MUONIUM_CHARGE_STATE,
+    }
+
+    remove_relaxation_jobs(doc, high, low_a, mu_high)
+
+    expected_jobs = {positive["id"]: [], muonium["id"]: [str(relaxation_job_id(doc, mu_low))]}
+    for workspace_id, job_ids in expected_jobs.items():
+        updated = find_analysis_workspace(doc, workspace_id)
+        assert updated is not None
+        assert updated["job_ids"] == job_ids
+        assert updated["clustering"]["result"] is None
+        assert _cluster_records(doc, workspace_id) == []
+    assert muon_sites_summary_snapshots(doc) == {}
+
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+    for workspace_id, job_ids in expected_jobs.items():
+        restored = find_analysis_workspace(reloaded, workspace_id)
+        assert restored is not None
+        assert restored["job_ids"] == job_ids
+        assert restored["clustering"]["result"] is None
+        assert _cluster_records(reloaded, workspace_id) == []
+    assert muon_sites_summary_snapshots(reloaded) == {}
+    assert not any(record.pinned for record in stopping_sites(reloaded))
+
+
+def test_a_job_whose_removal_is_refused_keeps_its_analysis_grouping_and_pin(project) -> None:
+    _service, doc, host = project
+    _low_a, _low_b, high, positive = two_site_project(doc, host)
+    _mu_low, mu_high, muonium = _muonium_project(doc, host)
+    store_workspaces(doc, positive, muonium)
+    pin_analysis_workspace(doc, positive["id"])
+    pin_analysis_workspace(doc, muonium["id"])
+    muonium_before = find_analysis_workspace(doc, muonium["id"])
+    cleanup = JobFileCleanup(
+        document_getter=lambda: doc,
+        job_output_directory=lambda _job: None,
+        job_seed_name=lambda job: job.label,
+    )
+    going = cleanup.plan_item([doc.jobs[relaxation_job_id(doc, high)]])
+    refused = replace(
+        cleanup.plan_item([doc.jobs[relaxation_job_id(doc, mu_high)]]),
+        refusal="- mu_high: its folder is a link",
+    )
+
+    outcome = cleanup.execute([going, refused], choose_disposition=pytest.fail, stop_on_error=False)
+
+    assert outcome.cleaned == (going,)
+    assert relaxation_job_id(doc, mu_high) in doc.jobs
+    assert find_analysis_workspace(doc, positive["id"])["clustering"]["result"] is None
+    assert find_analysis_workspace(doc, muonium["id"]) == muonium_before
+    assert list(muon_sites_summary_snapshots(doc)) == [MUONIUM_CHARGE_STATE]
+    assert len(_cluster_records(doc, muonium["id"])) == 2
+    assert all(record.pinned for record in _cluster_records(doc, muonium["id"]))
+
+
+def test_the_removal_note_names_each_grouped_analysis_and_each_pin(project) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, positive = two_site_project(doc, host)
+    mu_low, _mu_high, muonium = _muonium_project(doc, host)
+    positive["name"] = "Positive muon analysis"
+    store_workspaces(doc, positive, muonium)
+    high_job = relaxation_job_id(doc, high)
+    mu_job = relaxation_job_id(doc, mu_low)
+
+    assert relaxation_removal_note(doc, [high_job]) == (
+        "The grouping of analysis 'Positive muon analysis' will be cleared."
+    )
+    pin_analysis_workspace(doc, positive["id"])
+    assert relaxation_removal_note(doc, [high_job, relaxation_job_id(doc, low_a)]) == (
+        "The grouping of analysis 'Positive muon analysis' will be cleared and its sites "
+        "unpinned from the Muon Sites summary."
+    )
+    assert relaxation_removal_note(doc, [mu_job, high_job]) == (
+        "The groupings of analyses 'Positive muon analysis' and 'Muonium analysis' will be "
+        "cleared and the sites of 'Positive muon analysis' unpinned from the Muon Sites summary."
+    )
+    pin_analysis_workspace(doc, muonium["id"])
+    assert relaxation_removal_note(doc, [mu_job, high_job]) == (
+        "The groupings of analyses 'Positive muon analysis' and 'Muonium analysis' will be "
+        "cleared and their sites unpinned from the Muon Sites summary."
+    )
+    assert relaxation_removal_note(doc, [relaxation_job_id(doc, low_b)]) == ""
+    assert relaxation_removal_note(None, [high_job]) == ""
+
+
+def test_the_removal_note_names_two_unpinned_analyses_of_one_relaxation(project) -> None:
+    _service, doc, host = project
+    _low_a, _low_b, high, first = two_site_project(doc, host)
+    second = clustered_workspace(host, [ClusterSpec(1, relaxation_job_id(doc, high))], name="Copy")
+    store_workspaces(doc, first, second)
+
+    assert relaxation_removal_note(doc, [relaxation_job_id(doc, high)]) == (
+        "The groupings of analyses 'Analysis' and 'Copy' will be cleared."
+    )
+
+
+def test_a_job_in_two_analyses_keeps_the_first_record_a_downstream_row_uses(project) -> None:
+    _service, doc, host = project
+    _low_a, _low_b, high, first = two_site_project(doc, host)
+    second = clustered_workspace(host, [ClusterSpec(1, relaxation_job_id(doc, high))], name="Copy")
+    store_workspaces(doc, first, second)
+    (key,) = [
+        candidate.key
+        for candidate in eligible_quantum_source_candidates(doc)
+        if candidate.job.id == relaxation_job_id(doc, high)
+    ]
+    hyperfine = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="hyperfine_definition",
+        # Chosen for the page, as ``Add sites…`` keeps it.
+        parameters={
+            "configuration": {
+                "sources": [{"key": key, "label": "Row A"}],
+                SELECTED_SOURCES_KEY: [key],
+            }
+        },
+    )
+    doc.calculations[hyperfine.id] = hyperfine
+    (named,) = [
+        record
+        for record in _cluster_records(doc, first["id"])
+        if record.representative_job_id == relaxation_job_id(doc, high)
+    ]
+    rename_stopping_site(doc, named.id, "Interstitial")
+    set_site_notes(doc, named.id, "Seen at 5 K.")
+
+    remove_relaxation_jobs(doc, high)
+
+    # Both groupings are cleared together, so the named record is the one kept, stale.
+    (kept,) = [record for record in stopping_sites(doc) if record.source_key == key]
+    assert (kept.id, kept.name, kept.notes) == (named.id, "Interstitial", "Seen at 5 K.")
+    # Its relaxation is gone, and that reason wins over the cleared grouping.
+    assert kept.stale_reason == STALE_RELAXATION_REASON
+    for workspace in (first, second):
+        assert find_analysis_workspace(doc, workspace["id"])["clustering"]["result"] is None

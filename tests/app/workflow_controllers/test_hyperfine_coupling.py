@@ -1331,6 +1331,30 @@ def _stale_high_site(tmp_path: Path, variant: str):
     return document, controller, view, key
 
 
+def test_a_chosen_site_whose_relaxation_row_is_removed_reads_that_its_relaxation_went(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.stopping_sites import STALE_RELAXATION_REASON
+    from tests.support.muon_sites import remove_relaxation_jobs, two_site_project
+
+    document, controller, view, _key, _output_root = _setup(tmp_path)
+    host = host_structure()
+    ProjectService().add_structure(document, host)
+    document.project.host_structure_id = host.id
+    low_a, _low_b, high, _workspace = two_site_project(document, host)
+    choose_page_sites(controller, [str(high.id), str(low_a.id)])
+
+    # Removing a member's row clears its analysis's grouping; the removed site's own
+    # relaxation going is the reason it gives, not the cleared grouping.
+    remove_relaxation_jobs(document, high)
+    controller.refresh_view()
+
+    rows = {row.key: row for row in view.sources[-1]}
+    assert (rows[str(high.id)].stale, rows[str(high.id)].status) == (True, STALE_RELAXATION_REASON)
+    # The other member, now a site of its own, is not stale.
+    assert not rows[str(low_a.id)].stale
+
+
 @pytest.mark.parametrize(
     ("variant", "leaves"),
     [

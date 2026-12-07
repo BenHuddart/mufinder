@@ -328,6 +328,7 @@ class StubRowRemover:
     renaming a row away from ``key`` takes its jobs (by default, when ``key``
     is bound); ``renamed`` records each ``rename_row`` as ``(old key, new key,
     row, kept rows)``, and one that takes jobs moves the key in ``bound``.
+    ``note(keys)`` is the confirmation's closing sentence (none by default).
     """
 
     def __init__(
@@ -337,12 +338,14 @@ class StubRowRemover:
         submitted=None,
         bound=frozenset(),
         takes=None,
+        note=lambda _keys: "",
     ) -> None:
         self.remove = remove
         self.cancelling = cancelling
         self.submitted = submitted
         self.bound = set(bound)
         self.takes = takes
+        self.note = note
         self.alongside: list[int] = []
         self.renamed: list[tuple] = []
 
@@ -403,6 +406,9 @@ class StubRowRemover:
         if self.submitted is not None:
             return self.submitted(keys)
         return self.cancelling(keys)
+
+    def removal_note(self, keys) -> str:
+        return self.note(keys)
 
 
 class FakeRelaxationView:

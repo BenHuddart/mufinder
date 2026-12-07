@@ -46,7 +46,7 @@ from mufinder.domain.charge_states import (
     canonical_charge_state,
     muon_charge_state_label,
 )
-from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     STOPPING_SITE_CLUSTER_ORIGIN,
     STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
@@ -104,13 +104,16 @@ LOGGER = logging.getLogger(__name__)
 STALE_REPRESENTATIVE_REASON = "Its representative relaxation was started again or removed."
 #: Why a kept record is stale once its analysis is gone.
 STALE_ANALYSIS_DELETED_REASON = "Its analysis was deleted."
-#: Why a kept record is stale once its analysis's grouping was cleared.
+#: Why a kept record is stale once its analysis's grouping was cleared while its
+#: relaxation remains; a relaxation gone or started again reads
+#: :data:`STALE_RELAXATION_REASON` instead.
 STALE_GROUPING_CLEARED_REASON = "Its analysis's grouping was cleared."
 #: Why a kept record is stale once its analysis was regrouped without it.
 STALE_REGROUPED_REASON = "Its analysis was regrouped without it."
 #: Why a kept single-relaxation record is stale once its relaxation joined a grouping.
 STALE_GROUPED_REASON = "Its relaxation was grouped in an analysis."
-#: Why a kept single-relaxation record is stale once its relaxation is no longer eligible.
+#: Why a kept record is stale once its relaxation is no longer eligible: a single
+#: relaxation's, or a cluster's representative once its grouping was cleared.
 STALE_RELAXATION_REASON = "Its relaxation was started again or removed."
 
 #: The reasons of a record kept only because a downstream row uses it.
@@ -920,6 +923,14 @@ def _orphan_reason(
     if workspace is None:
         return STALE_ANALYSIS_DELETED_REASON
     if _workspace_result(workspace) is None:
+        # A relaxation gone or started again says so, however the grouping came to be cleared.
+        job = (
+            document.jobs.get(record.representative_job_id)
+            if record.representative_job_id is not None
+            else None
+        )
+        if job is None or job.status != JobStatus.COMPLETED:
+            return STALE_RELAXATION_REASON
         return STALE_GROUPING_CLEARED_REASON
     return STALE_REGROUPED_REASON
 
@@ -1196,7 +1207,8 @@ class SiteBrowserRow:
     """One stopping site as the Site catalogue lists and describes it.
 
     ``analysis_key`` is the analysis's id as text, or
-    :data:`NOT_GROUPED_ANALYSIS` for a single relaxation. ``facts`` are the
+    :data:`NOT_GROUPED_ANALYSIS` for a single relaxation. ``member_count`` is
+    ``None`` for a stale site, whose cluster is gone. ``facts`` are the
     facts panel's groups of ``(caption, value)``. ``uses`` are the downstream
     rows that start from the site, one per page row.
     """
@@ -1207,7 +1219,7 @@ class SiteBrowserRow:
     charge_label: str
     wyckoff_label: str
     relative_energy_ev: float | None
-    member_count: int
+    member_count: int | None
     analysis_key: str
     analysis_name: str
     pinned: bool
@@ -1311,9 +1323,9 @@ def _row_facts(
         if record.representative_job_id is not None
         else None
     )
-    members = record.member_job_ids or (
-        [record.representative_job_id] if record.representative_job_id else []
-    )
+    representative = [record.representative_job_id] if record.representative_job_id else []
+    # A stale site counts no members, so only its representative says how it was found.
+    members = representative if record.stale_reason else record.member_job_ids or representative
     found_by = _generation_methods_text(
         document,
         [
@@ -1340,19 +1352,24 @@ def _row_facts(
     )
 
 
-def _cluster_size(record: StoppingSite, clusters: Mapping[int, Mapping[str, object]] | None) -> int:
-    """How many relaxations the grouping put in ``record``'s cluster.
+def _cluster_size(
+    record: StoppingSite, clusters: Mapping[int, Mapping[str, object]] | None
+) -> int | None:
+    """How many relaxations the grouping put in ``record``'s cluster; ``None`` when it is stale.
 
     The size the workspace's clustering result recorded for the cluster
     (``clusters``, its clusters by index), so a member started again or removed
     since leaves the count alone; the record's members when that cluster cannot
-    be found, or when the record is stale: a regrouping may have given its index
-    to another cluster.
+    be found. A stale site counts no members, whatever the record still stores:
+    the cluster it came from is gone or changed, and a regrouping may have given
+    its index to another cluster.
     """
 
+    if record.stale_reason:
+        return None
     cluster = (
         clusters.get(record.cluster_index)
-        if clusters is not None and record.cluster_index is not None and not record.stale_reason
+        if clusters is not None and record.cluster_index is not None
         else None
     )
     if cluster is not None:
@@ -1625,16 +1642,19 @@ SITE_CATALOGUE_COLUMNS = ("Site", "Charge", "Wyckoff", "ΔE (meV)", "Members", "
 def site_catalogue_sort_key(row: SiteBrowserRow, column: int) -> tuple[object, ...]:
     """Return what orders ``row`` by column ``column`` of :data:`SITE_CATALOGUE_COLUMNS`.
 
-    Text sorts without regard to case; a site with no energy sorts last.
+    Text sorts without regard to case. A site with no energy sorts after every
+    energy, and a stale site, which counts no members, after every count, so
+    each comes together at the end (at the start once the order is reversed).
     """
 
     energy = row.relative_energy_ev
+    members = row.member_count
     keys: tuple[tuple[object, ...], ...] = (
         (row.name.casefold(),),
         (_charge_order(row.charge_state), row.charge_state),
         (row.wyckoff_label == "", row.wyckoff_label.casefold()),
         (energy is None, energy if energy is not None else 0.0),
-        (row.member_count,),
+        (members is None, members if members is not None else 0),
         (row.analysis_key == NOT_GROUPED_ANALYSIS, row.analysis_name.casefold()),
         (not row.pinned,),
     )

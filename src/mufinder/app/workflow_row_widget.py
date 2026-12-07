@@ -190,6 +190,9 @@ class RowRemover(Protocol):
     def submitted_job_count(self, keys: Sequence[object]) -> int:
         """Return how many submitted jobs removing the rows of ``keys`` deletes."""
 
+    def removal_note(self, keys: Sequence[object]) -> str:
+        """Return a sentence on what removing the rows of ``keys`` does beyond them, or ``""``."""
+
 
 class LabelledRowRemover(RowRemover, Protocol):
     """A row table's remover, which also knows the row keys its jobs are bound to."""
@@ -238,6 +241,7 @@ def confirm_removal_with_jobs(
     *,
     noun: tuple[str, str] = ("row", "rows"),
     submitted_jobs: int | None = None,
+    note: str = "",
 ) -> bool:
     """Confirm removing ``count`` rows through a :class:`RowRemover`.
 
@@ -246,7 +250,8 @@ def confirm_removal_with_jobs(
     cancels (``RowRemover.cancelled_job_count``), and ``submitted_jobs`` is how
     many submitted jobs in total the remover deletes across every definition
     (``RowRemover.submitted_job_count``), including jobs on other source
-    structures that the current table does not display.
+    structures that the current table does not display. ``note`` ends the
+    detail (``RowRemover.removal_note``).
     """
 
     displayed_submitted = _displayed_submitted_count(statuses, cancelling)
@@ -257,6 +262,7 @@ def confirm_removal_with_jobs(
             noun=noun,
             submitted_count=displayed_submitted,
             cancelling_count=cancelling,
+            note=note,
         )
     total_submitted = max(displayed_submitted, submitted_jobs, cancelling)
     return confirm_row_removal(
@@ -266,6 +272,7 @@ def confirm_removal_with_jobs(
         submitted_count=total_submitted,
         cancelling_count=cancelling,
         count_settled_as_jobs=submitted_jobs > displayed_submitted,
+        note=note,
     )
 
 
@@ -1652,10 +1659,18 @@ class RowTableWidget(QWidget):
             statuses,
             self._row_remover.cancelled_job_count(keys),
             submitted_jobs=self._row_remover.submitted_job_count(keys),
+            # A read-only row stays (it leaves through its own route), and so do its jobs.
+            note=self._row_remover.removal_note(
+                list(
+                    self._first_row_per_key(
+                        [row_id for row_id in row_ids if not self._row_is_read_only(row_id)]
+                    )
+                )
+            ),
         )
 
     def _removal_consequence(self, row_ids: Sequence[int]) -> str:
-        """Say what removing ``row_ids`` cancels or removes off-screen, for the scope question.
+        """Say what removing ``row_ids`` cancels, removes off-screen or clears, for the scope question.
 
         Nothing for a removal that would be refused (it splits a repeated label),
         and nothing for a read-only row, which the removal leaves.
@@ -1678,7 +1693,10 @@ class RowTableWidget(QWidget):
         parts = [cancelled_jobs_text(cancelling)]
         if submitted_jobs > displayed_submitted:
             parts.append(submitted_jobs_text(submitted_jobs - cancelling))
-        return " ".join(part for part in parts if part)
+        parts.append(self._row_remover.removal_note(keys))
+        said = " ".join(part for part in parts if part)
+        # It follows "With 'This row only', ", so a note that starts it starts in lower case.
+        return said[:1].lower() + said[1:]
 
     def _delete_selected_rows(self, table: QTableWidget | None = None) -> None:
         target = table or self._active_table()

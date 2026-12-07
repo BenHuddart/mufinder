@@ -39,7 +39,9 @@ from mufinder.services.stopping_sites import (
     SITE_CATALOGUE_COLUMNS,
     SITE_CATALOGUE_STATE_KEY,
     STALE_ANALYSIS_DELETED_REASON,
+    STALE_GROUPING_CLEARED_REASON,
     STALE_REGROUPED_REASON,
+    STALE_RELAXATION_REASON,
     STALE_REPRESENTATIVE_REASON,
     SiteBrowserRow,
     SiteCatalogueFilter,
@@ -77,6 +79,7 @@ from tests.support.muon_sites import (
     bind_muon_relaxation_row,
     clustered_workspace,
     relaxation_job_id,
+    remove_relaxation_jobs,
     store_workspaces,
     two_site_project,
 )
@@ -644,8 +647,8 @@ def test_a_stale_record_does_not_take_the_size_of_a_cluster_that_reuses_its_inde
 
     (row,) = [row for row in site_browser_rows(doc) if row.site_id == kept.id]
 
-    assert row.member_count == (len(kept.member_job_ids) or 1)
-    assert row.member_count != 7
+    # A stale site's cluster is gone: it counts no members (the catalogue shows a dash).
+    assert row.member_count is None
 
 
 def test_browser_rows_name_a_deleted_analysis_and_the_stale_reason(project) -> None:
@@ -667,6 +670,124 @@ def test_browser_rows_name_a_deleted_analysis_and_the_stale_reason(project) -> N
     assert row.stale_reason == STALE_ANALYSIS_DELETED_REASON
     # The reset representative still names the site it relaxed.
     assert row.facts[1][0] == ("Found by", "random (1)")
+
+
+def test_removing_member_jobs_leaves_the_catalogue_agreeing_with_the_cleared_grouping(
+    project,
+) -> None:
+    _service, doc, host = project
+    low_a, low_b, high, workspace = _bound_project(doc, host)
+    next(c for c in workspace["clustering"]["result"]["clusters"] if c["cluster_index"] == 1)[
+        "size"
+    ] = 2
+    store_workspaces(doc, workspace)
+    _pin(doc, workspace)
+    high_record = next(
+        r for r in _clusters(doc) if r.representative_job_id == relaxation_job_id(doc, high)
+    )
+    _use_in_hyperfine(doc, high_record.source_key)
+    before = _rows_by_name(doc)
+    assert (before["8c · site 1"].member_count, before["8c · site 1"].pinned) == (2, True)
+    low_b_job, high_job = relaxation_job_id(doc, low_b), relaxation_job_id(doc, high)
+    remove_relaxation_jobs(doc, low_b, high)
+
+    rows = site_browser_rows(doc)
+    assert not any(row.pinned for row in rows)
+    live = [row for row in rows if not row.stale_reason]
+    # The relaxation left is its own site now; no live row counts a removed relaxation.
+    assert [(row.analysis_key, row.member_count) for row in live] == [(NOT_GROUPED_ANALYSIS, 1)]
+    assert live[0].representative_job_id == relaxation_job_id(doc, low_a)
+    # The removed representative's record stays, stale, for the Hyperfine row that uses it;
+    # its relaxation is gone, and it counts no members. What it stores is unchanged.
+    (stale,) = [row for row in rows if row.stale_reason]
+    assert stale.site_id == high_record.id
+    assert stale.stale_reason == STALE_RELAXATION_REASON
+    assert stale.member_count is None
+    assert doc.stopping_sites[stale.site_id].member_job_ids == [high_job]
+    assert not any(low_b_job in record.member_job_ids for record in doc.stopping_sites.values())
+
+
+def _four_member_project(doc, host):
+    """A pinned analysis: cluster 1 of four relaxations (``a1`` represents it), cluster 2 of ``b``.
+
+    Every relaxation has its Muon Relaxations row; a Hyperfine Coupling row uses cluster 1's site.
+    """
+
+    members = [
+        add_relaxed_muon_site(doc, label=f"a{index}", total_energy=-100.0 + 0.001 * index)
+        for index in range(1, 5)
+    ]
+    other = add_relaxed_muon_site(doc, label="b", total_energy=-99.5)
+    for site in (*members, other):
+        bind_muon_relaxation_row(
+            doc, site, doc.jobs[relaxation_job_id(doc, site)], POSITIVE_MUON_CHARGE_STATE
+        )
+    workspace = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, members[0]), (0.25, 0.25, 0.25), 0.0, "8i"),
+            ClusterSpec(2, relaxation_job_id(doc, other), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+    workspace["job_ids"] = [str(relaxation_job_id(doc, site)) for site in (*members, other)]
+    result = workspace["clustering"]["result"]
+    result["cluster_labels"] = [1, 1, 1, 1, 2]
+    for cluster in result["clusters"]:
+        first = cluster["cluster_index"] == 1
+        cluster["representative_index"] = 0 if first else 4
+        cluster["size"] = 4 if first else 1
+    store_workspaces(doc, workspace)
+    _pin(doc, workspace)
+    record = next(r for r in _clusters(doc) if r.cluster_index == 1)
+    _use_in_hyperfine(doc, record.source_key)
+    assert _rows_by_name(doc)["8i · site 1"].member_count == 4
+    return members, other, record
+
+
+@pytest.mark.parametrize("steps", ["together", "one-by-one"])
+def test_a_removed_representative_reads_the_same_however_it_was_removed(
+    project, steps: str
+) -> None:
+    _service, doc, host = project
+    members, other, record = _four_member_project(doc, host)
+    survivors = {relaxation_job_id(doc, site) for site in members[1:]}
+
+    if steps == "together":
+        remove_relaxation_jobs(doc, members[0], other)
+    else:
+        remove_relaxation_jobs(doc, other)
+        remove_relaxation_jobs(doc, members[0])
+
+    rows = site_browser_rows(doc)
+    (stale,) = [row for row in rows if row.stale_reason]
+    assert stale.stale_reason == STALE_RELAXATION_REASON
+    assert stale.member_count is None
+    assert doc.stopping_sites[stale.site_id].source_key == record.source_key
+    live = [row for row in rows if not row.stale_reason]
+    assert {row.representative_job_id for row in live} == survivors
+    assert [row.member_count for row in live] == [1, 1, 1]
+    assert not any(row.pinned for row in rows)
+
+
+def test_a_stale_site_whose_relaxation_remains_reads_grouping_cleared(project) -> None:
+    from mufinder.services.analysis_workspaces import remove_relaxations_from_workspace
+
+    _service, doc, host = project
+    members, other, record = _four_member_project(doc, host)
+    # A row that still uses a key the record kept from an earlier representative.
+    doc.stopping_sites[record.id].source_key = "earlier-key"
+    _use_in_hyperfine(doc, "earlier-key")
+
+    remove_relaxations_from_workspace(
+        doc, str(record.workspace_id), [relaxation_job_id(doc, other)]
+    )
+
+    kept = doc.stopping_sites[record.id]
+    assert relaxation_job_id(doc, members[0]) in doc.jobs
+    assert kept.stale_reason == STALE_GROUPING_CLEARED_REASON
+    (row,) = [row for row in site_browser_rows(doc) if row.site_id == record.id]
+    assert row.member_count is None
+    assert row.stale_reason == STALE_GROUPING_CLEARED_REASON
 
 
 def test_browser_rows_link_each_use_to_its_page_and_row(project, monkeypatch) -> None:
@@ -797,6 +918,17 @@ def test_the_choices_sort_keys_and_count_line() -> None:
     assert order(2) == ["c", "b", "A"]
     assert order(5) == ["b", "c", "A"]
     assert order(len(SITE_CATALOGUE_COLUMNS) - 1)[0] == "c"
+    # A stale site counts no members: by Members the stale sites sort together, after every count.
+    sized = [
+        replace(_row("stale one"), member_count=None),
+        replace(_row("four"), member_count=4),
+        replace(_row("stale two"), member_count=None),
+        replace(_row("two"), member_count=2),
+    ]
+    by_members = sorted(
+        sized, key=lambda r: site_catalogue_sort_key(r, SITE_CATALOGUE_COLUMNS.index("Members"))
+    )
+    assert [r.name for r in by_members] == ["two", "four", "stale one", "stale two"]
     assert site_catalogue_count_text(3, 11) == "3 of 11 sites shown"
     assert site_catalogue_count_text(1, 1) == "1 of 1 site shown"
 

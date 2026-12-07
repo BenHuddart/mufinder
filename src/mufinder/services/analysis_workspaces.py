@@ -11,6 +11,9 @@ assembles and splits those two halves behind the workspace dict shape
 (:func:`default_workspace_state`, :data:`WORKSPACE_SCHEMA_VERSION`) that the
 Relaxation Analysis page edits, adds a workspace with its Journal record,
 deletes one with its view state and any Muon Sites summary pin taken from it,
+takes relaxation jobs that leave the project out of every workspace holding
+them, as ``Remove from analysis`` does (:func:`release_removed_relaxations`,
+with :func:`relaxation_removal_note` for the removal's confirmation),
 records an applied grouping as a finding, says what to ask before a grouping
 is applied to a pinned analysis (:func:`apply_grouping_confirmation`), and pins a
 workspace's distinct sites to the summary after checking that it can be shown
@@ -22,7 +25,7 @@ workspaces reconciles the project's stopping sites
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 import copy
 from dataclasses import dataclass
 from datetime import timedelta
@@ -396,53 +399,141 @@ def remove_relaxations_from_workspace(
     is unpinned as well. Returns ``None`` when no workspace has ``workspace_id``.
     """
 
-    workspaces = analysis_workspaces(document)
-    index = next(
-        (
-            position
-            for position, workspace in enumerate(workspaces)
-            if str(workspace.get("id", "")) == str(workspace_id)
-        ),
-        None,
-    )
-    if index is None:
-        return None
-    workspace = workspaces[index]
+    return _remove_relaxations(document, job_ids, {str(workspace_id)}).get(str(workspace_id))
+
+
+def _remove_relaxations(
+    document: ProjectDocument,
+    job_ids: Iterable[UUID | str],
+    workspace_ids: Collection[str] | None,
+) -> dict[str, WorkspaceRemovalResult]:
+    """Remove ``job_ids`` from the workspaces ``workspace_ids`` names (``None``: every one).
+
+    Every workspace is edited first and the list stored once, so the stopping
+    sites are reconciled once, against every cleared grouping at the same
+    time; then the pins taken from the cleared analyses are removed. Returns
+    the result of each workspace named, or of each holding a job for ``None``.
+    """
+
     remove_set = {job_id for job_id in map(uuid_or_none, job_ids) if job_id is not None}
-    current_ids = workspace_job_ids(workspace)
-    removed: list[UUID] = []
-    kept: list[UUID] = []
-    seen_removed: set[UUID] = set()
-    for job_id in current_ids:
-        if job_id in remove_set:
-            if job_id not in seen_removed:
+    workspaces = analysis_workspaces(document)
+    results: dict[str, WorkspaceRemovalResult] = {}
+    pinned: list[str] = []
+    for index, workspace in enumerate(workspaces):
+        workspace_id = str(workspace.get("id", ""))
+        if workspace_ids is not None and workspace_id not in workspace_ids:
+            continue
+        current_ids = workspace_job_ids(workspace)
+        removed: list[UUID] = []
+        kept: list[UUID] = []
+        seen_removed: set[UUID] = set()
+        for job_id in current_ids:
+            if job_id not in remove_set:
+                kept.append(job_id)
+            elif job_id not in seen_removed:
                 removed.append(job_id)
                 seen_removed.add(job_id)
-        else:
-            kept.append(job_id)
-    if not removed:
-        return WorkspaceRemovalResult(
-            removed_job_ids=(),
-            remaining_job_count=len(current_ids),
-            grouping_cleared=False,
-            unpinned_charge_states=(),
+        if not removed:
+            if workspace_ids is not None:
+                results[workspace_id] = WorkspaceRemovalResult(
+                    removed_job_ids=(),
+                    remaining_job_count=len(current_ids),
+                    grouping_cleared=False,
+                    unpinned_charge_states=(),
+                )
+            continue
+        had_grouping = has_applied_grouping(workspace.get("clustering"))
+        # Read before the workspaces are stored: their reconcile drops a pin on an ungrouped analysis.
+        unpinned = pinned_charge_states(document, workspace_id) if had_grouping else []
+        pinned.extend(unpinned)
+        workspace["job_ids"] = [str(job_id) for job_id in kept]
+        workspace["clustering"] = cleared_clustering_state(workspace.get("clustering"))
+        workspaces[index] = workspace
+        results[workspace_id] = WorkspaceRemovalResult(
+            removed_job_ids=tuple(removed),
+            remaining_job_count=len(kept),
+            grouping_cleared=had_grouping,
+            unpinned_charge_states=tuple(unpinned),
         )
-    had_grouping = has_applied_grouping(workspace.get("clustering"))
-    # Read before the workspaces are stored: their reconcile drops a pin on an ungrouped analysis.
-    pinned = pinned_charge_states(document, workspace_id) if had_grouping else []
-    workspace["job_ids"] = [str(job_id) for job_id in kept]
-    workspace["clustering"] = cleared_clustering_state(workspace.get("clustering"))
-    workspaces[index] = workspace
-    set_analysis_workspaces(document, workspaces)
-    for charge_state in pinned:
-        unpin_muon_sites(document, charge_state)
-    unpinned = list(pinned)
-    return WorkspaceRemovalResult(
-        removed_job_ids=tuple(removed),
-        remaining_job_count=len(kept),
-        grouping_cleared=had_grouping,
-        unpinned_charge_states=tuple(unpinned),
-    )
+    if any(result.removed_job_ids for result in results.values()):
+        set_analysis_workspaces(document, workspaces)
+        for charge_state in pinned:
+            unpin_muon_sites(document, charge_state)
+    return results
+
+
+def _holding_workspaces(
+    document: ProjectDocument | None, job_ids: Iterable[UUID | str]
+) -> tuple[list[dict[str, object]], set[UUID]]:
+    """Return the workspaces, in tab order, that hold any of ``job_ids``, and those ids."""
+
+    wanted = {job_id for job_id in map(uuid_or_none, job_ids) if job_id is not None}
+    if not wanted:
+        return [], wanted
+    holding = [
+        workspace
+        for workspace in analysis_workspaces(document)
+        if wanted.intersection(workspace_job_ids(workspace))
+    ]
+    return holding, wanted
+
+
+def _quoted_names(names: Sequence[str]) -> str:
+    quoted = [f"'{name}'" for name in names]
+    return quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} and {quoted[-1]}"
+
+
+def relaxation_removal_note(document: ProjectDocument | None, job_ids: Iterable[UUID | str]) -> str:
+    """Return what removing the relaxation jobs ``job_ids`` from the project does to analyses.
+
+    For the removal's confirmation: one sentence naming each analysis holding
+    one of the jobs whose grouping :func:`release_removed_relaxations` clears,
+    and whether its sites are unpinned from the Muon Sites summary. ``""``
+    when no such analysis holds a grouping.
+    """
+
+    holding, _wanted = _holding_workspaces(document, job_ids)
+    grouped = [
+        workspace for workspace in holding if has_applied_grouping(workspace.get("clustering"))
+    ]
+    if not grouped:
+        return ""
+    names = [workspace_name(workspace) for workspace in grouped]
+    pinned = [
+        workspace_name(workspace)
+        for workspace in grouped
+        if pinned_charge_states(document, workspace.get("id"))
+    ]
+    if len(names) == 1:
+        text = f"The grouping of analysis {_quoted_names(names)} will be cleared"
+        unpinned = " and its sites"
+    elif len(pinned) == len(names):
+        text = f"The groupings of analyses {_quoted_names(names)} will be cleared"
+        unpinned = " and their sites"
+    else:
+        text = f"The groupings of analyses {_quoted_names(names)} will be cleared"
+        unpinned = f" and the sites of {_quoted_names(pinned)}" if pinned else ""
+    if pinned:
+        text += f"{unpinned} unpinned from the Muon Sites summary"
+    return f"{text}."
+
+
+def release_removed_relaxations(
+    document: ProjectDocument | None, job_ids: Iterable[UUID | str]
+) -> tuple[WorkspaceRemovalResult, ...]:
+    """Take relaxation jobs that leave the project out of every workspace holding them.
+
+    The same removal as :func:`remove_relaxations_from_workspace`, behind
+    ``Remove from analysis``: the jobs leave each workspace's list, an applied
+    grouping is cleared (its method and tolerances kept), a Muon Sites summary
+    pin taken from it is removed, and the stopping sites are reconciled, once
+    for every workspace together. Returns one result per workspace that held
+    any of the jobs, in tab order.
+    """
+
+    if document is None:
+        return ()
+    return tuple(_remove_relaxations(document, job_ids, None).values())
 
 
 def delete_analysis_workspace(document: ProjectDocument, workspace_id: object) -> list[str] | None:
@@ -587,6 +678,8 @@ __all__ = [
     "pin_analysis_workspace",
     "pinned_charge_states",
     "record_grouping_applied",
+    "relaxation_removal_note",
+    "release_removed_relaxations",
     "remove_relaxations_from_workspace",
     "set_analysis_workspaces",
     "validate_pin_analysis_workspace",

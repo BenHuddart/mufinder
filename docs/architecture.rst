@@ -1078,7 +1078,10 @@ defined by two of these modules, and a pinned count may only fall.
        no folder or whose folder was answered for or kept, after every
        question and check and before any item changes; any other item, and
        every item with ``stop_on_error``, alone at its turn), deletes
-       the records (``delete_job_records``)
+       the records (``delete_job_records``), takes the muon relaxations among
+       them out of the analysis workspaces holding them
+       (``analysis_workspaces.release_removed_relaxations``) and reconciles the
+       stopping sites once,
        and returns a ``JobCleanupOutcome`` naming each folder deleted, archived
        or kept. A link is refused and its item stays; any other folder that is not
        the item's alone or not its own is not offered, so its records go and the
@@ -1316,7 +1319,9 @@ defined by two of these modules, and a pinned count may only fall.
        holds no grouping; it runs when a project loads, when workspaces are
        stored, when a pin is stored or removed, when relaxations are imported or
        an import is removed, and when a muon relaxation completes, is continued,
-       is reset or is removed (``reconcile_after_relaxation_change``). Downstream
+       is reset or is removed (``reconcile_after_relaxation_change``; a removed
+       one first leaves every analysis workspace holding it, its grouping
+       cleared, through ``analysis_workspaces.release_removed_relaxations``). Downstream
        use is read from the stored rows, and for Magnetic Fields through
        ``magnetic_field_results.magnetic_field_owner_forms``.
        The module also reads the records (``stopping_sites``,
@@ -1367,7 +1372,15 @@ defined by two of these modules, and a pinned count may only fall.
        ``set_analysis_workspaces``, ``find_analysis_workspace``), adding a
        workspace with its Journal record (``add_analysis_workspace``), deleting
        one together with its view state and the summary pins taken from it
-       (``delete_analysis_workspace``, ``pinned_charge_states``), the question
+       (``delete_analysis_workspace``, ``pinned_charge_states``), taking
+       relaxations out of one workspace with its grouping and summary pin
+       cleared (``remove_relaxations_from_workspace``, behind ``Remove from
+       analysis``) and, through that same function, taking relaxation jobs that
+       leave the project out of every workspace holding them
+       (``release_removed_relaxations``, which ``job_file_cleanup`` calls when
+       their records go) with the sentence a row removal's confirmation ends
+       with (``relaxation_removal_note``, read through
+       ``WorkflowJobController.removal_note``), the question
        asked before a grouping is applied to a pinned analysis
        (``apply_grouping_confirmation``), the host it
        was made for (``workspace_host``), recording an applied grouping as a
@@ -2947,7 +2960,11 @@ removal, and both the confirmation and the multi-row removal scope prompt say
 how many of the rows' jobs are queued or
 running and will be cancelled (``cancelled_job_count``) and how many submitted
 jobs in total will be removed (``submitted_job_count``), both counted over
-``removal_items`` so jobs hidden on other source structures are disclosed too. The
+``removal_items`` so jobs hidden on other source structures are disclosed too.
+Both end with ``removal_note``: the grouped relaxation analyses whose grouping
+the removal clears, and whether their sites are unpinned from the Muon Sites
+summary (``analysis_workspaces.relaxation_removal_note``; empty when no
+grouped analysis holds a job of the rows). The
 procedure's steps, in order:
 
 1. the clean-up items of the rows, in the order given (``removal_items``): one

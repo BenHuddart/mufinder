@@ -7,10 +7,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import pytest
+
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, muon_charge_state_prefix
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, MuonSite, Result, Structure
 from mufinder.services.analysis_workspaces import set_analysis_workspaces
+from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.muon_sites_summary import (
     build_muon_sites_summary_snapshot,
     store_muon_sites_summary_snapshot,
@@ -88,6 +91,23 @@ def relaxation_job_id(doc: ProjectDocument, site: MuonSite) -> UUID:
     run = doc.runs[site.relaxation_run_id]
     assert run.job_id is not None
     return run.job_id
+
+
+def remove_relaxation_jobs(doc: ProjectDocument, *sites: MuonSite) -> None:
+    """Remove the relaxation jobs of ``sites`` as a row removal does, in one clean-up."""
+
+    cleanup = JobFileCleanup(
+        document_getter=lambda: doc,
+        job_output_directory=lambda _job: None,
+        job_seed_name=lambda job: job.label,
+    )
+    jobs = [doc.jobs[relaxation_job_id(doc, site)] for site in sites]
+    outcome = cleanup.execute(
+        [cleanup.plan_item([job]) for job in jobs],
+        choose_disposition=pytest.fail,
+        stop_on_error=True,
+    )
+    assert outcome.completed
 
 
 def bind_muon_relaxation_row(
