@@ -63,6 +63,7 @@ from mufinder.services.hyperfine_results import (
     mulliken_spins_in_structure_order,
     newest_hyperfine_results,
     plan_magnetic_field_handoff,
+    run_for_hyperfine_result,
 )
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
@@ -78,6 +79,7 @@ from mufinder.services.source_candidates import (
 from mufinder.workflow import StructureBridgeError, structure_to_spec
 from mufinder.services.stopping_sites import (
     keys_leaving_catalogue,
+    keys_leaving_catalogue_for_rows,
     reconcile_stopping_sites,
     site_record_names,
     stopping_sites_by_key,
@@ -254,12 +256,48 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         if document is None or not key.startswith(HYPERFINE_RESULT_ROW_PREFIX):
             return None
         result = self.hyperfine_result(key.removeprefix(HYPERFINE_RESULT_ROW_PREFIX))
-        if result is None or result.calculation_run_id is None:
-            return None
-        run = document.runs.get(result.calculation_run_id)
+        run = run_for_hyperfine_result(document, result)
         if run is None or run.job_id is None:
             return None
         return document.jobs.get(run.job_id)
+
+    def keys_leaving_catalogue_for_removal(self, keys: Sequence[object]) -> set[str]:
+        """Return one table row key per stale site that leaves the Site catalogue when ``keys`` go together."""
+
+        document = self._context.document()
+        if document is None or not keys:
+            return set()
+        active_def = self.active_definition()
+        row_to_pair: dict[str, tuple[UUID, str]] = {}
+        for raw_key in keys:
+            key = str(raw_key).strip()
+            if not key:
+                continue
+            if key.startswith(HYPERFINE_RESULT_ROW_PREFIX):
+                job = self._job_for_orphan_result_key(key)
+                if job is None:
+                    continue
+                bound_def, bound_key = self.definition_and_key_for_job(job)
+                if bound_def is not None and bound_key:
+                    row_to_pair[key] = (bound_def.id, bound_key)
+            elif active_def is not None:
+                row_to_pair[key] = (active_def.id, key)
+        if not row_to_pair:
+            return set()
+        leaving_sources = keys_leaving_catalogue_for_rows(document, set(row_to_pair.values()))
+        # Return one representative row key per leaving site (preferring a non-read-only row)
+        # so bulk confirmation names each leaving catalogue site once.
+        representative: dict[str, str] = {}
+        for row_key, (_def_id, source_key) in row_to_pair.items():
+            if source_key not in leaving_sources:
+                continue
+            current = representative.get(source_key)
+            if current is None or (
+                current.startswith(HYPERFINE_RESULT_ROW_PREFIX)
+                and not row_key.startswith(HYPERFINE_RESULT_ROW_PREFIX)
+            ):
+                representative[source_key] = row_key
+        return set(representative.values())
 
     # --- row removal: the hooks of the base's ``remove_keys`` ---
 
@@ -360,8 +398,8 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
                 except ValueError:
                     continue
                 result = document.results.pop(result_id, None)
-                if result is not None and result.calculation_run_id is not None:
-                    run = document.runs.get(result.calculation_run_id)
+                if result is not None:
+                    run = run_for_hyperfine_result(document, result)
                     if run is not None and (run.job_id is None or run.job_id not in document.jobs):
                         document.runs.pop(run.id, None)
                 binding = self._orphan_removal_bindings.pop(key, None)
@@ -925,11 +963,7 @@ def _result_warnings(document, result: Result, handoff_reason: str) -> tuple[str
     """Return deduplicated warnings for ``result``: its run warnings plus any hand-off warning."""
 
     warnings: list[str] = []
-    run = (
-        document.runs.get(result.calculation_run_id)
-        if result.calculation_run_id is not None
-        else None
-    )
+    run = run_for_hyperfine_result(document, result)
     if run is not None and run.warnings:
         warnings.extend(str(warning).strip() for warning in run.warnings if str(warning).strip())
     if handoff_reason and handoff_reason not in warnings:

@@ -694,3 +694,82 @@ def test_removing_a_completed_hyperfine_row_cleans_up_job_and_keeps_site_in_cata
     # The relaxed site remains in the Site catalogue.
     assert candidate.key in stopping_sites_by_key(doc)
     window.close()
+
+
+def test_bulk_removing_active_and_historical_rows_of_stale_site_warns_that_it_leaves_catalogue(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    from datetime import timedelta
+
+    from mufinder.domain.enums import JobStatus
+    from mufinder.domain.models import utc_now
+    from mufinder.services.hyperfine_results import hyperfine_result_row_key
+    from mufinder.services.stopping_sites import reconcile_stopping_sites, stopping_sites_by_key
+    from tests.support.muon_sites import add_relaxed_muon_site
+
+    window = main_window
+    _service, doc, _host = open_project_with_host(window, tmp_path)
+    site = add_relaxed_muon_site(doc, label="siteA", species=("Fe", "Fe", "H:mu"))
+    controller = window._hyperfine_coupling_controller
+    candidate = controller.candidate_by_key(str(site.id))
+    assert candidate is not None
+    (old_job,) = controller.materialize([candidate.key])
+    directory = window._job_output_directory(old_job)
+    old_result = _complete_with_result(doc, old_job, directory, isotropic=12.5)
+    reconcile_stopping_sites(doc)
+    record = stopping_sites_by_key(doc)[candidate.key]
+    record.name = "Preferred site"
+    record.notes = "Keep these notes"
+
+    # Make the first definition older (holding the completed job), then add a newer active
+    # definition that also selects the same site as an unsubmitted row.
+    old_def = controller.active_definition()
+    assert old_def is not None
+    old_def.created_at = utc_now() - timedelta(minutes=10)
+    active_def = controller.register_definition(
+        doc,
+        input_structure_ids=[candidate.structure.id],
+        input_site_ids=[candidate.site.id],
+        parameters={
+            "sources": [],
+            "selected_sources": [candidate.key],
+            **controller.new_definition_parameters(),
+        },
+        output_directory=doc.project_root / "files" / "hyperfine_coupling",
+    )
+    active_def.created_at = utc_now()
+
+    # Reset the source relaxation so the StoppingSite goes stale and is kept alive by BOTH rows.
+    doc.jobs[candidate.job.id].status = JobStatus.DEFINED
+    reconcile_stopping_sites(doc)
+    assert stopping_sites_by_key(doc)[candidate.key].stale_reason
+
+    controller.refresh_view()
+    view = window._hyperfine_coupling_view
+    assert [row.key for row in view._source_rows] == [
+        candidate.key,
+        hyperfine_result_row_key(old_result.id),
+    ]
+    # Neither row alone drops the last use of the stale site.
+    assert [row.leaves_catalogue for row in view._source_rows] == [False, False]
+
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda *_args, **_kwargs: "delete",
+    )
+    view._sources_table.selectAll()
+    view._remove_selected_button.click()
+
+    assert len(confirmed_destructive_actions) == 1
+    detail = confirmed_destructive_actions[0]["detail"]
+    assert (
+        "'Preferred site' leaves the Site catalogue with its name and notes: "
+        "it is stale and no other page uses it."
+    ) in detail
+    assert detail.count("'Preferred site'") == 1
+    assert view._sources_table.rowCount() == 0
+    assert old_job.id not in doc.jobs
+    assert old_result.id not in doc.results
+    assert candidate.key not in stopping_sites_by_key(doc)
+    window.close()

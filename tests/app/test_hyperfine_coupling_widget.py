@@ -467,3 +467,85 @@ def test_removing_standalone_result_reports_actual_job_counts(
     widget._remove_selected_button.click()
     assert len(confirmed_destructive_actions) == 2
     assert "1 site already has a submitted job." in confirmed_destructive_actions[1]["detail"]
+
+
+def test_multi_row_x_scope_prompt_discloses_submitted_jobs(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import selection_snapshot
+
+    widget = HyperfineCouplingWidget()
+    widget.set_row_remover(
+        StubRowRemover(
+            lambda _keys: None,
+            submitted=lambda keys: len(keys),
+        )
+    )
+    widget.set_sources(
+        [
+            _completed_row("a"),
+            HyperfineSourceRow(
+                key="b",
+                label="Site B",
+                charge_state="positive muon",
+                source_job="relax-b",
+                status="failed",
+                has_job=True,
+            ),
+        ]
+    )
+    details: list[str] = []
+
+    def _capture_scope(_parent, _title, _body, *_args, detail: str = "", **_kwargs):
+        details.append(detail)
+        return selection_snapshot.SelectionScope.CANCEL
+
+    monkeypatch.setattr(selection_snapshot, "ask_selection_scope", _capture_scope)
+    widget._sources_table.selectAll()
+    button = widget._sources_table.cellWidget(0, widget._SOURCE_REMOVE_COLUMN)
+    button.selection_snapshot_rows = (0, 1)
+    button.click()
+
+    assert len(details) == 1
+    assert "2 submitted jobs will be removed." in details[0]
+    assert "1 submitted job will be removed." in details[0]
+
+
+def test_set_sources_preserves_keyboard_focus_on_row_button_across_rebuild(qapp) -> None:
+    widget = HyperfineCouplingWidget()
+    widget.set_sources([_source_row("a"), _source_row("b")])
+    open_and_take_focus(widget)
+    try:
+        configure_button = widget._sources_table.cellWidget(0, widget._SOURCE_CONFIGURE_COLUMN)
+        configure_button.setFocus()
+        QApplication.processEvents()
+        assert QApplication.focusWidget() is configure_button
+
+        # Adding a new historical result rebuilds the table: focus stays on row "a"'s Configure button.
+        widget.set_sources(
+            [_source_row("a"), _source_row("b"), _completed_row("result:new-1", read_only=True)]
+        )
+        QApplication.processEvents()
+        rebuilt_configure = widget._sources_table.cellWidget(0, widget._SOURCE_CONFIGURE_COLUMN)
+        assert rebuilt_configure is not configure_button
+        assert QApplication.focusWidget() is rebuilt_configure
+
+        # Moving row "a" down to row 1 while its remove button has focus keeps focus on row "a"'s remove button.
+        remove_button = widget._sources_table.cellWidget(0, widget._SOURCE_REMOVE_COLUMN)
+        remove_button.setFocus()
+        QApplication.processEvents()
+        assert QApplication.focusWidget() is remove_button
+
+        widget.set_sources(
+            [
+                _source_row("z"),
+                _source_row("a"),
+                _source_row("b"),
+                _completed_row("result:new-1", read_only=True),
+            ]
+        )
+        QApplication.processEvents()
+        moved_remove = widget._sources_table.cellWidget(1, widget._SOURCE_REMOVE_COLUMN)
+        assert QApplication.focusWidget() is moved_remove
+    finally:
+        widget.close()

@@ -1611,6 +1611,53 @@ def test_removal_items_reuses_one_listing_for_bulk_removal(
     assert calls == 1
 
 
+def test_result_linked_only_via_run_result_id_owns_its_job_and_is_preserved_on_refused_cleanup(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from mufinder.services.hyperfine_results import hyperfine_result_row_key
+
+    document, controller, view, key, output_root = _setup(tmp_path)
+    controller._context = replace(
+        controller._context,
+        prompt_job_file_disposition=lambda **_k: "delete",
+    )
+    (job,) = controller.materialize([key])
+    job.status = JobStatus.COMPLETED
+    result = Result(
+        calculation_run_id=None,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={"source_site_id": key, "charge_state": "positive_muon", "isotropic_mhz": -105.0},
+    )
+    run = CalculationRun(job_id=job.id, result_id=result.id, status=JobStatus.COMPLETED)
+    document.runs[run.id] = run
+    document.results[result.id] = result
+
+    # Make the source relaxation ineligible so the completed result is shown as an orphan row,
+    # and replace its folder with a symlink so file cleanup refuses removal.
+    document.jobs[relaxation_job_id(document, document.sites[UUID(key)])].status = JobStatus.DEFINED
+    outside = tmp_path / "external_dir"
+    outside.mkdir()
+    job_dir = output_root / job.label
+    for child in list(job_dir.iterdir()):
+        child.unlink()
+    job_dir.rmdir()
+    job_dir.symlink_to(outside)
+
+    controller.refresh_view()
+    (orphan,) = view.sources[-1]
+    assert orphan.key == hyperfine_result_row_key(result.id)
+    assert orphan.has_job is True
+    assert controller.jobs_for_keys([orphan.key]) == [job]
+    assert controller.submitted_job_count([orphan.key]) == 1
+
+    controller.remove_keys([orphan.key])
+    assert job.id in document.jobs
+    assert result.id in document.results
+    assert [row.key for row in view.sources[-1]] == [orphan.key]
+
+
 def test_removing_a_site_takes_its_inputs_off_the_definition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

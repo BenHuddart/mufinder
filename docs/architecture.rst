@@ -2844,7 +2844,9 @@ Controller summary
        read-only completed results whose source relaxation is no longer
        eligible) are removed through the shared ``remove_keys`` procedure
        (``removal_items`` and ``drop_removed_rows``, which cleans up job
-       folders/records, drops the source from every hyperfine definition,
+       folders/records, drops each removed row only from its owning hyperfine
+       definition — the active definition for a current source row, or the
+       older owning definition for a historical ``result:<id>`` row —
        reconciles stopping sites and saves). A coupling the hand-off already
        wrote into a Magnetic Fields form is left as it is when the row runs
        again.
@@ -2972,7 +2974,7 @@ Row removal
 
 ``WorkflowJobController.remove_keys(keys, rows_alongside)`` is the controller procedure for
 removing a page's rows with their jobs. The convergence sweeps, Pristine
-Relaxation, both Muon Relaxations tabs, UEP and Energy Barriers remove their
+Relaxation, both Muon Relaxations tabs, UEP, Hyperfine Coupling and Energy Barriers remove their
 rows through it. The page has confirmed the
 removal, and both the confirmation and the multi-row removal scope prompt say
 how many of the rows' jobs are queued or

@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, is_dataclass, replace
 from typing import Any, Protocol
 
 import shiboken6
@@ -3029,6 +3029,25 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
 
         run_guarded_action("configuring selected rows", _configure, parent=self)
 
+    def _focused_source_cell(self) -> tuple[str, int] | None:
+        """Return ``(row.key, column)`` when keyboard focus sits on a row cell widget."""
+
+        window = self.window()
+        focused = window.focusWidget() if window is not None else None
+        if focused is None:
+            return None
+        table = self._sources_table
+        if not table.isAncestorOf(focused):
+            return None
+        for row_index, row in enumerate(self._source_rows):
+            if not row.key:
+                continue
+            for column in range(table.columnCount()):
+                cell = table.cellWidget(row_index, column)
+                if cell is not None and (cell is focused or cell.isAncestorOf(focused)):
+                    return (row.key, column)
+        return None
+
     def set_sources(self, rows: Sequence[Any]) -> None:
         """Replace the displayed source rows, skipping the rebuild when unchanged.
 
@@ -3039,6 +3058,7 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
             return
         self._source_rows_valid = True
         selected = {row.key for row in self._selected_source_rows() if row.key}
+        focused_cell = self._focused_source_cell()
         self._set_source_rows(rows)
         if selected:
             # Rows added or reordered move the sites: the selection follows the
@@ -3048,6 +3068,16 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         if self._empty_sites_label is not None:
             self._sources_table.setVisible(bool(rows))
             self._empty_sites_label.setVisible(not rows)
+        if focused_cell is not None and self._sources_table.isVisible():
+            focused_key, focused_column = focused_cell
+            for row_index, row in enumerate(self._source_rows):
+                if row.key == focused_key:
+                    cell = self._sources_table.cellWidget(row_index, focused_column)
+                    if cell is not None and cell.isEnabled():
+                        cell.setFocus(Qt.FocusReason.OtherFocusReason)
+                    elif self._sources_table.isEnabled():
+                        self._sources_table.setFocus(Qt.FocusReason.OtherFocusReason)
+                    break
 
     def _select_source_keys(self, keys: Collection[str]) -> None:
         table = self._sources_table
@@ -3163,9 +3193,19 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         return [row.key for row in rows if row.key and not getattr(row, "read_only", False)]
 
     def _removal_catalogue_note(self, rows: Sequence[Any]) -> str:
+        batch_leaving: set[str] | None = None
+        checker = getattr(self._row_remover, "keys_leaving_catalogue_for_removal", None)
+        if callable(checker):
+            batch_leaving = set(checker([row.key for row in rows]))
+        effective_rows = [
+            replace(row, leaves_catalogue=row.key in batch_leaving)
+            if batch_leaving is not None and is_dataclass(row) and hasattr(row, "leaves_catalogue")
+            else row
+            for row in rows
+        ]
         site_rows = [
             row
-            for row in rows
+            for row in effective_rows
             if not getattr(row, "read_only", False) or getattr(row, "leaves_catalogue", False)
         ]
         return removal_detail_text(site_rows, all_rows=self._source_rows) if site_rows else ""
@@ -3220,8 +3260,13 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
             submitted_jobs = self._row_remover.submitted_job_count(keys)
             displayed_submitted = _displayed_submitted_count(statuses, cancelling)
             parts.append(cancelled_jobs_text(cancelling))
-            if submitted_jobs > displayed_submitted:
-                parts.append(submitted_jobs_text(submitted_jobs - cancelling))
+            settled = max(submitted_jobs, displayed_submitted) - cancelling
+            if settled > 0:
+                parts.append(submitted_jobs_text(settled))
+        else:
+            submitted = sum(workflow_row_has_submitted_job(status) for status in statuses)
+            if submitted > 0:
+                parts.append(submitted_jobs_text(submitted))
         note = self._removal_catalogue_note([row for _index, row in matched])
         if note:
             parts.append(note)

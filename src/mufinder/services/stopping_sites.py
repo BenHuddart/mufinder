@@ -505,13 +505,18 @@ def _field_site_job_ids(properties: object) -> tuple[UUID, ...]:
 def _usage_index(
     document: ProjectDocument,
     without: tuple[UUID, Collection[str]] | None = None,
+    *,
+    without_pairs: Collection[tuple[UUID, str]] = (),
 ) -> _UsageIndex:
-    """Index the downstream uses; ``without`` leaves out a page's rows ``(definition id, keys)``."""
+    """Index the downstream uses; ``without`` or ``without_pairs`` leaves out rows being dropped."""
 
+    excluded = {(str(def_id), key) for def_id, key in without_pairs}
     keys: set[str] = set()
     job_ids: set[UUID] = set()
     for use, key, jobs in _downstream_uses(document):
         if without is not None and use.owner == str(without[0]) and key in without[1]:
+            continue
+        if excluded and (use.owner, key) in excluded:
             continue
         if key:
             keys.add(key)
@@ -523,6 +528,42 @@ def _kept_record_stays(record: StoppingSite, usage: _UsageIndex) -> bool:
     """Whether a record no grouping or relaxation backs stays: while a downstream row uses it."""
 
     return usage.uses(record)
+
+
+def keys_leaving_catalogue_for_rows(
+    document: ProjectDocument | None,
+    dropped: Collection[tuple[UUID, str]],
+) -> set[str]:
+    """Return those source keys in ``dropped`` whose stale site leaves the Site catalogue.
+
+    Evaluates the full batch of ``(definition_id, source_key)`` pairs removed
+    together so a stale site whose last remaining uses span more than one
+    definition is still detected as leaving.
+    """
+
+    if document is None or not dropped:
+        return set()
+    wanted = {key for _def_id, key in dropped if key}
+    if not wanted:
+        return set()
+    kept = [
+        record
+        for record in document.stopping_sites.values()
+        if record.source_key in wanted and record.stale_reason in _ORPHAN_REASONS
+    ]
+    if not kept:
+        return set()
+    backed = {
+        record.source_key
+        for record in document.stopping_sites.values()
+        if record.source_key in wanted and record.stale_reason not in _ORPHAN_REASONS
+    }
+    usage = _usage_index(document, without_pairs=dropped)
+    return {
+        record.source_key
+        for record in kept
+        if record.source_key not in backed and not _kept_record_stays(record, usage)
+    }
 
 
 def keys_leaving_catalogue(
@@ -541,25 +582,7 @@ def keys_leaving_catalogue(
 
     if document is None or definition is None or not keys:
         return set()
-    wanted = set(keys)
-    kept = [
-        record
-        for record in document.stopping_sites.values()
-        if record.source_key in wanted and record.stale_reason in _ORPHAN_REASONS
-    ]
-    if not kept:
-        return set()
-    backed = {
-        record.source_key
-        for record in document.stopping_sites.values()
-        if record.source_key in wanted and record.stale_reason not in _ORPHAN_REASONS
-    }
-    usage = _usage_index(document, without=(definition.id, wanted))
-    return {
-        record.source_key
-        for record in kept
-        if record.source_key not in backed and not _kept_record_stays(record, usage)
-    }
+    return keys_leaving_catalogue_for_rows(document, [(definition.id, key) for key in keys])
 
 
 def site_usage(document: ProjectDocument | None, site: StoppingSite) -> list[SiteUse]:

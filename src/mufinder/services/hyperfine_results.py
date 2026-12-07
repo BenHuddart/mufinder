@@ -20,7 +20,7 @@ from uuid import UUID
 
 from mufinder.castep_io.magres import HyperfineTensor
 from mufinder.castep_io.output_parser import parse_castep_mulliken_atomic_spins
-from mufinder.domain.models import Result, Structure
+from mufinder.domain.models import CalculationRun, Result, Structure
 from mufinder.science.hyperfine import (
     HyperfineError,
     per_angstrom3_to_per_bohr3,
@@ -68,13 +68,37 @@ def hyperfine_result_row_key(result_id: UUID | str) -> str:
     return f"{HYPERFINE_RESULT_ROW_PREFIX}{result_id}"
 
 
+def run_for_hyperfine_result(
+    document: ProjectDocument | None, result: Result | None
+) -> CalculationRun | None:
+    """Return the calculation run owning ``result`` via ``calculation_run_id`` or ``run.result_id``."""
+
+    if document is None or result is None:
+        return None
+    if result.calculation_run_id is not None:
+        run = document.runs.get(result.calculation_run_id)
+        if run is not None:
+            return run
+    for run in document.runs.values():
+        if run.result_id == result.id:
+            return run
+    return None
+
+
 def newest_hyperfine_results(
     document: ProjectDocument | None,
 ) -> tuple[dict[UUID, Result], list[Result]]:
-    """Return ``(newest result per job_id, standalone results with no job)``."""
+    """Return ``(newest result per job_id, standalone results with no job)``.
+
+    Matches result ownership bidirectionally via both ``result.calculation_run_id``
+    and ``run.result_id == result.id`` (matching :func:`job_runs_and_results`).
+    """
 
     if document is None:
         return {}, []
+    run_by_result_id = {
+        run.result_id: run for run in document.runs.values() if run.result_id is not None
+    }
     by_job: dict[UUID, Result] = {}
     standalone: list[Result] = []
     for result in hyperfine_results(document):
@@ -82,7 +106,7 @@ def newest_hyperfine_results(
             document.runs.get(result.calculation_run_id)
             if result.calculation_run_id is not None
             else None
-        )
+        ) or run_by_result_id.get(result.id)
         job_id = run.job_id if run is not None else None
         if job_id is None:
             standalone.append(result)
