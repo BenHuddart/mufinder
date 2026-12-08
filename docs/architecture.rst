@@ -564,12 +564,15 @@ defined by two of these modules, and a pinned count may only fall.
        (``unrelaxed_results_note``) and the hidden note on stored results
        calculated with an older method (``older_method_results_note``).
    * - ``mufinder.app.magnetic_field_widget``
-     - The Magnetic Fields page (``MagneticFieldWidget``) and its Calculation
-       Settings dialog. The page opens its dialogs from their own modules:
+     - The Magnetic Fields page (``MagneticFieldWidget``). The page opens its
+       dialogs from their own modules:
        the Magnetic Structure Builder (``mufinder.app.magnetic_structure_builder``,
        also providing the reusable ``MagneticStructureBuilderPanel``),
        with its texture dialog (``mufinder.app.magnetic_texture_dialog``); the
-       muon-site dialog (``mufinder.app.magnetic_site_dialog``); the
+       muon-site dialog (``mufinder.app.magnetic_site_dialog``); the manual-site,
+       contact-shell and per-row parameter configuration dialogs
+       (``mufinder.app.magnetic_field_configure_dialog``); the non-modal row
+       results window (``mufinder.app.magnetic_field_results_dialog``); the
        field-distribution plot (``mufinder.app.magnetic_field_distribution_dialog``);
        the demagnetizing-sample dialog (``mufinder.app.demagnetizing_dialogs``,
        beside ``mufinder.app.sample_photo_dialog``); and the dipolar-tensor and
