@@ -59,7 +59,14 @@ from uuid import UUID, uuid4
 import numpy as np
 
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import ProvenanceRecord, Result, Structure
+from mufinder.domain.models import (
+    MAGNETIC_FIELD_ROW_OWNER_PREFIX,
+    ProvenanceRecord,
+    Result,
+    Structure,
+    magnetic_field_row_owner,
+)
+from mufinder.persistence.codec import uuid_or_none
 from mufinder.science.magnetic_fields import (
     distribution_has_samples,
     MagneticFieldDistributionResult,
@@ -86,6 +93,7 @@ from mufinder.services.magnetic_field_results import (
     MUON_POLARISATION_RESULT_TYPE,
     SIMULATION_OWNER_PREFIX,
     UEP_SITE_SOURCE,
+    canonical_magnetic_field_owner,
     field_result_site_source,
     is_unrelaxed_site_source,
     magnetic_field_result,
@@ -352,7 +360,7 @@ def prepare_polarisation_simulation(
     host = active_host_structure(document)
     if host is None:
         raise PolarisationError("the project has no host structure")
-    owners = [source.owner for source in sources]
+    owners = [canonical_magnetic_field_owner(document, source.owner) for source in sources]
     if len(set(owners)) != len(owners):
         raise PolarisationError("a field result is selected more than once")
     titles = _source_titles(document)
@@ -360,9 +368,10 @@ def prepare_polarisation_simulation(
     field_results: list[tuple[FieldResult, ...]] = []
     site_sources: list[str | None] = []
     for source in sources:
+        resolved_owner = canonical_magnetic_field_owner(document, source.owner)
         record = (
-            magnetic_field_result(document, source.owner, MAGNETIC_FIELD_RESULT_TYPE)
-            if source.owner in titles
+            magnetic_field_result(document, resolved_owner, MAGNETIC_FIELD_RESULT_TYPE)
+            if resolved_owner in titles
             else None
         )
         if record is None:
@@ -372,19 +381,19 @@ def prepare_polarisation_simulation(
         data = record.data if isinstance(record.data, Mapping) else {}
         used.append(
             SimulationSource(
-                owner=source.owner,
+                owner=resolved_owner,
                 record_id=str(record.id),
-                title=titles[source.owner],
+                title=titles[resolved_owner],
                 weight=float(source.weight),
                 calculation_version=data.get(CALCULATION_VERSION_KEY),
                 plate_method_version=recorded_plate_method_version(
-                    data, magnetic_field_owner_form(document, source.owner)
+                    data, magnetic_field_owner_form(document, resolved_owner)
                 ),
                 translation_method_version=recorded_translation_method_version(
-                    data, magnetic_field_owner_model(document, source.owner)
+                    data, magnetic_field_owner_model(document, resolved_owner)
                 ),
                 host_moment_method_version=recorded_host_moment_method_version(
-                    data, owner_host_moments_moved(document, source.owner)
+                    data, owner_host_moments_moved(document, resolved_owner)
                 ),
                 sphere_method_version=recorded_sphere_method_version(data),
             )
@@ -617,6 +626,19 @@ def simulation_source_job_ids(
     for source in record.sources:
         if source in stale:
             continue
+        resolved_owner = canonical_magnetic_field_owner(document, source.owner)
+        if resolved_owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
+            row_id = uuid_or_none(resolved_owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
+            row = None if row_id is None else document.magnetic_field_rows.get(row_id)
+            if row is not None and row.stopping_site_id is not None:
+                stopping_site = document.stopping_sites.get(row.stopping_site_id)
+                if (
+                    stopping_site is not None
+                    and stopping_site.representative_job_id is not None
+                    and stopping_site.representative_job_id not in ids
+                ):
+                    ids.append(stopping_site.representative_job_id)
+                continue
         form = magnetic_field_owner_form(document, source.owner)
         site = form.get("selected_muon_site") if form is not None else None
         properties = site.get("properties") if isinstance(site, Mapping) else None
@@ -750,12 +772,24 @@ def _field_source(document: ProjectDocument, owner: str, title: str) -> FieldSou
 
 
 def _source_titles(document: ProjectDocument) -> dict[str, str]:
-    """The owners that can hold field results, the page first, with their titles."""
+    """The owners that can hold field results: durable rows first, then uncovered legacy forms."""
 
-    titles = {MAGNETIC_FIELD_PAGE_OWNER: MAGNETIC_FIELD_PAGE_TITLE}
+    titles: dict[str, str] = {}
+    covered_legacy: set[str] = set()
+    rows = sorted(
+        document.magnetic_field_rows.values(),
+        key=lambda row: (row.position, row.created_at, str(row.id)),
+    )
+    for row in rows:
+        owner = magnetic_field_row_owner(row.id)
+        titles[owner] = row.label.strip() or MAGNETIC_FIELD_PAGE_TITLE
+        if row.legacy_owner:
+            covered_legacy.add(row.legacy_owner)
+    if MAGNETIC_FIELD_PAGE_OWNER not in covered_legacy:
+        titles[MAGNETIC_FIELD_PAGE_OWNER] = MAGNETIC_FIELD_PAGE_TITLE
     for workspace in magnetic_field_workspaces(document):
         workspace_id = str(workspace.get("id", "")).strip()
-        if workspace_id:
+        if workspace_id and workspace_id not in covered_legacy:
             titles[workspace_id] = str(workspace.get("title") or workspace_id)
     return titles
 

@@ -79,7 +79,13 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import ProvenanceRecord, Result
+from mufinder.domain.models import (
+    MAGNETIC_FIELD_ROW_OWNER_PREFIX,
+    MagneticFieldRow,
+    ProvenanceRecord,
+    Result,
+    magnetic_field_row_owner,
+)
 from mufinder.persistence.codec import to_jsonable, uuid_or_none
 from mufinder.science.demagnetization import FOURIER_PADDING
 from mufinder.science.magnetic_fields import (
@@ -400,13 +406,62 @@ def predates_host_moment_method(result: Mapping[str, Any], host_moments_moved: b
     )
 
 
+def _row_for_owner(document: ProjectDocument, owner: str) -> MagneticFieldRow | None:
+    if owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
+        row_id = uuid_or_none(owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
+        return None if row_id is None else document.magnetic_field_rows.get(row_id)
+    for row in document.magnetic_field_rows.values():
+        if row.legacy_owner and row.legacy_owner == owner:
+            return row
+    return None
+
+
+def canonical_magnetic_field_owner(document: ProjectDocument, owner: str) -> str:
+    """Return the canonical ``Result`` owner for ``owner`` (resolving migrated legacy owners)."""
+
+    if owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
+        return owner
+    row = _row_for_owner(document, owner)
+    if row is not None:
+        return magnetic_field_row_owner(row.id)
+    return owner
+
+
+def _matching_owners(document: ProjectDocument, owner: str) -> frozenset[str]:
+    owners = {owner}
+    row = _row_for_owner(document, owner)
+    if row is not None:
+        owners.add(magnetic_field_row_owner(row.id))
+        if row.legacy_owner:
+            owners.add(row.legacy_owner)
+    return frozenset(owners)
+
+
 def owner_host_moments_moved(document: ProjectDocument, owner: str) -> bool:
-    """Return whether the page or workspace ``owner`` builds its model from a moved spin record.
+    """Return whether the page, workspace, or row ``owner`` builds its model from a moved spin record.
 
     A workspace with no model of its own shows the page's, as the page does when it opens it.
     A workspace that is gone moves nothing.
     """
 
+    row = _row_for_owner(document, owner)
+    if row is not None:
+        saved = (
+            document.magnetic_structures.get(row.magnetic_structure_id)
+            if row.magnetic_structure_id is not None
+            else None
+        )
+        host = (
+            document.structures.get(row.host_structure_id)
+            if row.host_structure_id is not None
+            else active_host_structure(document)
+        )
+        if saved is not None:
+            return host_spin_moments_moved_by_label(saved.model, host)
+        if row.legacy_owner:
+            owner = row.legacy_owner
+        else:
+            return False
     if owner == MAGNETIC_FIELD_PAGE_OWNER:
         stored = document.project.magnetic_structure
     else:
@@ -637,17 +692,42 @@ def magnetic_field_owner_forms(
 
 
 def magnetic_field_owner_form(document: ProjectDocument, owner: str) -> Mapping[str, Any] | None:
-    """Return the saved form of the page or workspace ``owner``; ``None`` once it is gone."""
+    """Return the saved form of the page, workspace, or row ``owner``; ``None`` once it is gone."""
 
     for form_owner, _name, form in magnetic_field_owner_forms(document):
         if form_owner == owner:
             return form
-    return None
+    row = _row_for_owner(document, owner)
+    if row is None:
+        return None
+    if row.legacy_owner:
+        for form_owner, _name, form in magnetic_field_owner_forms(document):
+            if form_owner == row.legacy_owner:
+                return form
+    saved_sample = (
+        document.magnetic_samples.get(row.sample_id) if row.sample_id is not None else None
+    )
+    if saved_sample is None:
+        return {"demag_shape": "none", "demag_sample": None}
+    return {
+        "demag_shape": str(saved_sample.sample.get("shape", "none")),
+        "demag_sample": dict(saved_sample.sample),
+    }
 
 
 def magnetic_field_owner_model(document: ProjectDocument, owner: str) -> object:
-    """Return the magnetic structure JSON the page or workspace ``owner`` keeps; ``None`` once it is gone."""
+    """Return the magnetic structure JSON the page, workspace, or row ``owner`` keeps; ``None`` once it is gone."""
 
+    row = _row_for_owner(document, owner)
+    if row is not None:
+        if row.magnetic_structure_id is not None:
+            saved = document.magnetic_structures.get(row.magnetic_structure_id)
+            if saved is not None:
+                return saved.model
+        if row.legacy_owner:
+            owner = row.legacy_owner
+        else:
+            return None
     if owner == MAGNETIC_FIELD_PAGE_OWNER:
         return document.project.magnetic_structure
     workspace = _owner_workspace(document, owner)
@@ -842,11 +922,12 @@ _EMPTY_FORM_RESULTS: dict[str, Callable[[], object]] = {
 def magnetic_field_results(document: ProjectDocument, owner: str | None = None) -> list[Result]:
     """Return the Magnetic Fields result records, oldest first, optionally for one owner."""
 
+    allowed = None if owner is None else _matching_owners(document, owner)
     records = [
         result
         for result in document.results.values()
         if result.result_type in MAGNETIC_FIELD_RESULT_TYPES
-        and (owner is None or _owner(result) == owner)
+        and (allowed is None or _owner(result) in allowed)
     ]
     return sorted(records, key=lambda result: result.created_at)
 
@@ -880,6 +961,7 @@ def store_magnetic_field_results(
     copy of results already calculated passes none.
     """
 
+    storage_owner = canonical_magnetic_field_owner(document, owner)
     for key, result_type, to_data, _ in _FORM_RESULTS:
         data = to_data(to_jsonable(form_state.get(key)))
         existing = magnetic_field_result(document, owner, result_type)
@@ -887,7 +969,7 @@ def store_magnetic_field_results(
             if existing is not None:
                 del document.results[existing.id]
             continue
-        data = {"owner": owner, **data}
+        data = {"owner": storage_owner, **data}
         if existing is not None:
             if existing.data == data:
                 continue
@@ -902,7 +984,7 @@ def store_magnetic_field_results(
         ):
             record_finding(
                 document,
-                _field_calculated_record(document, owner, journal_title, data, form_state),
+                _field_calculated_record(document, storage_owner, journal_title, data, form_state),
             )
     return {key: value for key, value in form_state.items() if key not in FORM_RESULT_KEYS}
 
@@ -1116,12 +1198,13 @@ def store_polarisation_result(
     one holds the same result; ``None`` removes it.
     """
 
+    storage_owner = canonical_magnetic_field_owner(document, owner)
     existing = magnetic_field_result(document, owner, MUON_POLARISATION_RESULT_TYPE)
     if result is None:
         if existing is not None:
             del document.results[existing.id]
         return None
-    data = {"owner": owner, "result": result.to_json()}
+    data = {"owner": storage_owner, "result": result.to_json()}
     if existing is not None:
         if existing.data == data:
             return existing

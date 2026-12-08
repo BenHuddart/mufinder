@@ -1072,3 +1072,70 @@ def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(do
     np.testing.assert_allclose(
         record.simulation.static.polarisation, expected.polarisation, atol=1e-14
     )
+
+
+def test_polarisation_simulation_supports_magnetic_field_row_owners_and_tracks_staleness(
+    document,
+) -> None:
+    from uuid import uuid4
+
+    from mufinder.domain.models import StoppingSite
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_field_rows import (
+        add_row_from_stopping_site,
+        magnetic_field_row_owner,
+        remove_rows,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.polarisation_simulations import simulation_source_job_ids
+    from tests.support.magnetic_fields import z_moment_component
+
+    host_id = document.project.host_structure_id
+    job_id = uuid4()
+    stop = StoppingSite(
+        name="4a · site 1",
+        host_structure_id=host_id,
+        fractional_position=[0.5, 0.0, 0.0],
+        representative_job_id=job_id,
+    )
+    document.stopping_sites[stop.id] = stop
+    mag = create_magnetic_structure(
+        document,
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "Co1", 0),)),
+    )
+    row = add_row_from_stopping_site(
+        document, stop.id, label="Row 4a", magnetic_structure_id=mag.id
+    )
+    row_owner = magnetic_field_row_owner(row.id)
+    field_a = _field((0.0, 0.0, 0.2), label="Row 4a")
+    store_row_field_result(document, row.id, kind="commensurate", results=[field_a])
+
+    sources = field_sources(document)
+    row_source = next(src for src in sources if src.owner == row_owner)
+    assert row_source.title == "Row 4a"
+    assert {src.owner for src in sources} >= {row_owner, MAGNETIC_FIELD_PAGE_OWNER, "ws-1"}
+
+    settings = PolarisationSettings(end_time_us=1.0, time_points=51)
+    sim = run_polarisation_simulation(
+        document,
+        title="Row sim",
+        settings=settings,
+        sources=[SimulationSource(row_owner, "", "", 1.0)],
+    )
+    store_polarisation_simulation(document, sim)
+    assert stale_sources(document, sim) == []
+    assert removed_sources(document, sim) == []
+    assert older_method_sources(sim, document) == []
+    assert simulation_source_job_ids(document, sim) == [job_id]
+
+    # Recalculating the row marks the simulation stale (but not removed).
+    field_b = _field((0.0, 0.0, 0.35), label="Row 4a")
+    store_row_field_result(document, row.id, kind="commensurate", results=[field_b])
+    assert [s.owner for s in stale_sources(document, sim)] == [row_owner]
+    assert removed_sources(document, sim) == []
+
+    # Removing the row deletes its result, so the simulation source is removed.
+    remove_rows(document, [row.id])
+    assert [s.owner for s in removed_sources(document, sim)] == [row_owner]

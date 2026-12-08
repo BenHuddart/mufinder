@@ -468,6 +468,7 @@ class _DownstreamUse:
     jobs: frozenset[UUID] = frozenset()
     uep_job_id: UUID | None = None
     uep_position: tuple[float, float, float] | None = None
+    stopping_site_id: UUID | None = None
 
 
 def _uep_record_positions(record: StoppingSite) -> tuple[tuple[float, float, float], ...]:
@@ -559,6 +560,8 @@ def _use_matches_record(
 ) -> bool:
     """Return whether downstream ``entry`` refers to ``record``."""
 
+    if entry.stopping_site_id is not None:
+        return record.id == entry.stopping_site_id
     if record.origin_kind == STOPPING_SITE_UEP_ORIGIN and entry.uep_position is not None:
         return _uep_match_rank(document, record, entry) is not None
     key_match = bool(entry.key) and entry.key == record.source_key
@@ -698,7 +701,9 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             label = str(source.get("label", "")).strip() or key
             kind = SiteUseKind.ENERGY_BARRIERS
             uses.append(_DownstreamUse(SiteUse(kind, key, label, kind.value, key), jobs=jobs))
+    legacy_field_owners: set[str] = set()
     for owner, label, form in _magnetic_field_forms(document):
+        legacy_field_owners.add(owner)
         site = form.get("selected_muon_site")
         if not isinstance(site, Mapping):
             continue
@@ -732,6 +737,23 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             uses.append(
                 _DownstreamUse(use, jobs=jobs, uep_job_id=uep_job, uep_position=uep_position)
             )
+    for row in sorted(
+        document.magnetic_field_rows.values(),
+        key=lambda item: (item.position, item.created_at, str(item.id)),
+    ):
+        if row.stopping_site_id is None:
+            continue
+        if row.legacy_owner and row.legacy_owner in legacy_field_owners:
+            continue
+        owner = f"magnetic_field_row:{row.id}"
+        use = SiteUse(
+            SiteUseKind.MAGNETIC_FIELDS,
+            owner,
+            row.label or "Magnetic fields",
+            MAGNETIC_FIELDS_ROUTE,
+            str(row.id),
+        )
+        uses.append(_DownstreamUse(use, stopping_site_id=row.stopping_site_id))
     return uses
 
 

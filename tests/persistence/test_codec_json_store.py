@@ -170,6 +170,9 @@ def test_domain_dataclass_list_covers_the_persisted_entity_types() -> None:
         "Job",
         "ProvenanceRecord",
         "Project",
+        "SavedMagneticStructure",
+        "SavedSample",
+        "MagneticFieldRow",
     } <= names
 
 

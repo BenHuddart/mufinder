@@ -37,7 +37,7 @@ def _definition(
 
 
 def test_new_projects_are_written_at_the_current_schema_version() -> None:
-    assert PROJECT_SCHEMA_VERSION == 10
+    assert PROJECT_SCHEMA_VERSION == 11
     assert Project().schema_version == PROJECT_SCHEMA_VERSION
 
 
@@ -301,30 +301,41 @@ def test_schema_3_magnetic_field_results_become_result_entities() -> None:
     changed = migrate_project_payloads({"schema_version": 3}, entities, ui_state)
 
     results = entities["results"]
-    assert changed == {UI_STATE_KEY} | {("results", str(result["id"])) for result in results}
+    rows = entities["magnetic_field_rows"]
+    row_by_legacy = {str(row["legacy_owner"]): str(row["id"]) for row in rows}
+    assert set(row_by_legacy) == {"magnetic_fields", "ws-1", "ws-2"}
+    assert changed == (
+        {UI_STATE_KEY}
+        | {("results", str(result["id"])) for result in results}
+        | {("magnetic_field_rows", str(row["id"])) for row in rows}
+    )
     by_owner_and_type = {
         (result["data"]["owner"], result["result_type"]): result for result in results
     }
+    page_owner = f"magnetic_field_row:{row_by_legacy['magnetic_fields']}"
+    ws1_owner = f"magnetic_field_row:{row_by_legacy['ws-1']}"
     assert set(by_owner_and_type) == {
-        ("magnetic_fields", "magnetic_field"),
-        ("magnetic_fields", "nuclear_relaxation"),
-        ("ws-1", "magnetic_field"),
-        ("ws-1", "magnetic_dipolar_tensor"),
+        (page_owner, "magnetic_field"),
+        (page_owner, "nuclear_relaxation"),
+        (ws1_owner, "magnetic_field"),
+        (ws1_owner, "magnetic_dipolar_tensor"),
     }
-    page_field = by_owner_and_type[("magnetic_fields", "magnetic_field")]
+    page_field = by_owner_and_type[(page_owner, "magnetic_field")]
     assert page_field["calculation_run_id"] is None
     assert page_field["output_files"] == []
     assert page_field["data"] == {
-        "owner": "magnetic_fields",
+        "owner": page_owner,
         "kind": "commensurate",
         "results": [{"site_label": "a", "total_T": [0, 0, 1]}],
     }
-    assert by_owner_and_type[("magnetic_fields", "nuclear_relaxation")]["data"]["result"] == {
+    assert by_owner_and_type[(page_owner, "nuclear_relaxation")]["data"]["result"] == {
         "mode": "zero_field_powder",
         "sigma_us_inv": 0.4,
     }
     assert (
-        by_owner_and_type[("ws-1", "magnetic_dipolar_tensor")]["data"]["results"][0]["site_label"]
+        by_owner_and_type[(ws1_owner, "magnetic_dipolar_tensor")]["data"]["results"][0][
+            "site_label"
+        ]
         == "b"
     )
     assert ui_state["magnetic_field_form"] == {"histogram_bins": 512}
@@ -1188,3 +1199,274 @@ def test_schema_9_project_without_a_summary_changes_nothing() -> None:
 
     assert migrate_project_payloads(manifest, {}, {}) == set()
     assert manifest == {"schema_version": PROJECT_SCHEMA_VERSION}
+
+
+def _built_model_payload(mz: float = 2.0) -> dict[str, object]:
+    return {
+        "schema_version": 2,
+        "q_basis_rlu": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        "components": [
+            {
+                "component_id": f"c-{mz}",
+                "label": f"Fe ({mz})",
+                "kind": "collinear",
+                "selector": {"kind": "indices", "values": [0]},
+                "terms": [
+                    {
+                        "q_coeff": [0.0, 0.0, 0.0],
+                        "coefficient": {"real": [0.0, 0.0, mz], "imaginary": [0.0, 0.0, 0.0]},
+                    }
+                ],
+                "phase_turns": 0.0,
+                "enabled": True,
+                "metadata": {},
+                "atom_phase_turns": {},
+            }
+        ],
+        "global_phase_turns": 0.0,
+        "metadata": {},
+    }
+
+
+def test_schema_10_to_11_deduplicates_structures_samples_reassociates_results_and_is_idempotent() -> (
+    None
+):
+    host_id = "11111111-1111-4111-8111-111111111111"
+    relaxed_struct_id = "22222222-2222-4222-8222-222222222222"
+    relaxed_job_id = "33333333-3333-4333-8333-333333333333"
+    ws_analysis_id = "44444444-4444-4444-8444-444444444444"
+    relaxed_stop_id = "55555555-5555-4555-8555-555555555555"
+    uep_stop_id = "66666666-6666-4666-8666-666666666666"
+    uep_job_id = "77777777-7777-4777-8777-777777777777"
+    page_field_id = "88888888-8888-4888-8888-888888888881"
+    page_tensor_id = "88888888-8888-4888-8888-888888888882"
+    ws_field_id = "88888888-8888-4888-8888-888888888883"
+    sim_id = "88888888-8888-4888-8888-888888888884"
+
+    shared_model = _built_model_payload(2.0)
+    distinct_model = _built_model_payload(3.5)
+    ellipsoid_sample = {
+        "shape": "ellipsoid",
+        "semi_axes": [2.0, 1.0, 0.5],
+        "prism_lengths": [1.0, 1.0, 1.0],
+        "plate_normal_axis": "c",
+        "rotation": None,
+        "normal_hkl": None,
+        "in_plane_uvw": None,
+        "voxels": None,
+        "voxel_spacing": [1.0, 1.0, 1.0],
+        "plate_mask": None,
+        "plate_size": [1.0, 1.0],
+        "plate_thickness": 0.1,
+        "photo": None,
+    }
+
+    manifest: dict[str, object] = {
+        "schema_version": 10,
+        "host_structure_id": host_id,
+        "magnetic_structure": copy.deepcopy(shared_model),
+    }
+    entities: dict[str, list[dict[str, object]]] = {
+        "structures": [
+            {
+                "id": host_id,
+                "label": "FeO",
+                "properties": {"magnetic_structure": copy.deepcopy(shared_model)},
+            },
+            {"id": relaxed_struct_id, "label": "FeO_mu_relaxed", "properties": {}},
+        ],
+        "stopping_sites": [
+            {
+                "id": relaxed_stop_id,
+                "name": "4a · site 1",
+                "host_structure_id": host_id,
+                "origin_kind": "cluster",
+                "workspace_id": ws_analysis_id,
+                "representative_job_id": relaxed_job_id,
+                "fractional_position": [0.25, 0.25, 0.25],
+                "pinned": True,
+            },
+            {
+                "id": uep_stop_id,
+                "name": "UEP site 1",
+                "host_structure_id": host_id,
+                "origin_kind": "uep",
+                "representative_job_id": uep_job_id,
+                "source_key": f"uep:{uep_job_id}:0",
+                "fractional_position": [0.5, 0.5, 0.5],
+            },
+        ],
+        "results": [
+            {
+                "id": page_field_id,
+                "result_type": "magnetic_field",
+                "data": {
+                    "owner": "magnetic_fields",
+                    "kind": "commensurate",
+                    "results": [{"site_label": "4a", "total_T": [0.0, 0.0, 0.3]}],
+                },
+            },
+            {
+                "id": page_tensor_id,
+                "result_type": "magnetic_dipolar_tensor",
+                "data": {"owner": "magnetic_fields", "results": [{"site_label": "4a"}]},
+            },
+            {
+                "id": ws_field_id,
+                "result_type": "magnetic_field",
+                "data": {
+                    "owner": "ws-uep",
+                    "kind": "commensurate",
+                    "results": [{"site_label": "UEP", "total_T": [0.0, 0.0, 0.1]}],
+                },
+            },
+            {
+                "id": sim_id,
+                "result_type": "muon_polarisation",
+                "data": {
+                    "owner": "polarisation:sim-1",
+                    "simulation_id": "sim-1",
+                    "title": "Sim 1",
+                    "sources": [
+                        {"owner": "magnetic_fields", "record_id": page_field_id, "weight": 0.6},
+                        {"owner": "ws-uep", "record_id": ws_field_id, "weight": 0.4},
+                    ],
+                },
+            },
+        ],
+    }
+    ui_state: dict[str, object] = {
+        "magnetic_field_form": {
+            "demag_shape": "ellipsoid",
+            "demag_sample": copy.deepcopy(ellipsoid_sample),
+            "include_equivalent_sites": True,
+            "hyperfine_coupling": "1.25",
+            "hyperfine_coupling_unit": "T_per_muB",
+            "contact_nnn": 4,
+            "contact_rcont": 6.5,
+            "use_measured_magnetization": True,
+            "measured_magnetization": [0.0, 0.0, 1.2],
+            "selected_muon_site": {
+                "source": "relaxation_clustering",
+                "label": "Relaxed cluster 1",
+                "fractional_position": [0.25, 0.25, 0.25],
+                "distortion_structure_id": relaxed_struct_id,
+                "include_distortion": True,
+                "properties": {
+                    "workspace": {"id": ws_analysis_id},
+                    "cluster": {"representative_job_id": relaxed_job_id},
+                },
+            },
+        },
+        "magnetic_field_workspaces": [
+            {
+                "id": "ws-uep",
+                "title": "UEP Helix",
+                "magnetic_structure": copy.deepcopy(shared_model),
+                "form": {
+                    "demag_shape": "ellipsoid",
+                    "demag_sample": copy.deepcopy(ellipsoid_sample),
+                    "selected_muon_site": {
+                        "source": "uep_clustering",
+                        "label": "UEP site 1",
+                        "fractional_position": [0.5, 0.5, 0.5],
+                        "distortion_structure_id": relaxed_struct_id,
+                        "include_distortion": True,
+                        "properties": {
+                            "source_job_id": uep_job_id,
+                            "cluster": {"representative_index": 0},
+                        },
+                    },
+                },
+            },
+            {
+                "id": "ws-custom",
+                "title": "Manual check",
+                "magnetic_structure": copy.deepcopy(distinct_model),
+                "form": {
+                    "demag_shape": "none",
+                    "selected_muon_site": {
+                        "source": "custom",
+                        "label": "Manual A",
+                        "fractional_position": [0.1, 0.2, 0.3],
+                        "include_distortion": True,
+                    },
+                },
+            },
+        ],
+    }
+
+    ui_before = copy.deepcopy(ui_state)
+    changed = migrate_project_payloads(manifest, entities, ui_state)
+
+    assert manifest["schema_version"] == 11
+    # Legacy UI state remains untouched for the Wave 3-4 bridge.
+    assert ui_state == ui_before
+
+    # Identical models (manifest + host + ws-uep) deduplicate to 1, plus ws-custom -> 2 total.
+    assert len(entities["magnetic_structures"]) == 2
+    # Identical ellipsoid samples (page + ws-uep) deduplicate to 1; ws-custom has shape="none".
+    assert len(entities["magnetic_samples"]) == 1
+    assert entities["magnetic_samples"][0]["sample"]["shape"] == "ellipsoid"
+    assert len(entities["magnetic_field_rows"]) == 3
+
+    rows_by_legacy = {row["legacy_owner"]: row for row in entities["magnetic_field_rows"]}
+    page_row = rows_by_legacy["magnetic_fields"]
+    uep_row = rows_by_legacy["ws-uep"]
+    custom_row = rows_by_legacy["ws-custom"]
+
+    assert page_row["stopping_site_id"] == relaxed_stop_id
+    assert page_row["manual_fractional_position"] is None
+    assert page_row["include_distortion"] is True
+    assert page_row["contact_coupling"] == pytest.approx(1.25)
+    assert page_row["contact_coupling_unit"] == "T_per_muB"
+    assert page_row["contact_nnn"] == 4
+    assert page_row["contact_rcont"] == pytest.approx(6.5)
+    assert page_row["use_measured_magnetization"] is True
+    assert page_row["measured_magnetization"] == [0.0, 0.0, 1.2]
+
+    # Strict relaxed_structure invariant: UEP and custom rows must clamp include_distortion=False.
+    assert uep_row["stopping_site_id"] == uep_stop_id
+    assert uep_row["include_distortion"] is False
+    assert uep_row["magnetic_structure_id"] == page_row["magnetic_structure_id"]
+    assert uep_row["sample_id"] == page_row["sample_id"]
+
+    assert custom_row["stopping_site_id"] is None
+    assert custom_row["manual_fractional_position"] == [0.1, 0.2, 0.3]
+    assert custom_row["include_distortion"] is False
+    assert custom_row["sample_id"] is None
+    assert custom_row["magnetic_structure_id"] != page_row["magnetic_structure_id"]
+
+    # Results and Polarisation simulation sources are re-associated with unchanged record_ids.
+    results_by_id = {result["id"]: result for result in entities["results"]}
+    assert results_by_id[page_field_id]["data"]["owner"] == f"magnetic_field_row:{page_row['id']}"
+    assert results_by_id[page_tensor_id]["data"]["owner"] == f"magnetic_field_row:{page_row['id']}"
+    assert results_by_id[ws_field_id]["data"]["owner"] == f"magnetic_field_row:{uep_row['id']}"
+    sim_sources = results_by_id[sim_id]["data"]["sources"]
+    assert sim_sources[0]["owner"] == f"magnetic_field_row:{page_row['id']}"
+    assert sim_sources[0]["record_id"] == page_field_id
+    assert sim_sources[1]["owner"] == f"magnetic_field_row:{uep_row['id']}"
+    assert sim_sources[1]["record_id"] == ws_field_id
+    assert changed
+
+    # Re-running step 10->11 on already-migrated payloads is 100% idempotent.
+    from mufinder.persistence.migrations import _magnetic_fields_become_durable_entities
+
+    snapshot = copy.deepcopy(entities)
+    assert _magnetic_fields_become_durable_entities(manifest, entities, ui_state) == set()
+    assert entities == snapshot
+
+
+def test_schema_10_to_11_handles_missing_and_corrupt_legacy_ui_state_gracefully() -> None:
+    manifest: dict[str, object] = {"schema_version": 10}
+    entities: dict[str, list[dict[str, object]]] = {}
+    ui_state: dict[str, object] = {
+        "magnetic_field_form": "not-a-dict",
+        "magnetic_field_workspaces": ["not-a-dict", {"title": "no-id"}, {"id": "   "}],
+    }
+
+    changed = migrate_project_payloads(manifest, entities, ui_state)
+
+    assert manifest["schema_version"] == 11
+    assert changed == set()
+    assert entities == {}

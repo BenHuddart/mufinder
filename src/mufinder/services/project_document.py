@@ -21,11 +21,14 @@ from mufinder.domain.models import (
     ComparisonTable,
     GenerationRun,
     Job,
+    MagneticFieldRow,
     MuonSite,
     Project,
     ProvenanceRecord,
     RelaxationAnalysisWorkspace,
     Result,
+    SavedMagneticStructure,
+    SavedSample,
     StoppingSite,
     Structure,
 )
@@ -54,6 +57,9 @@ class ProjectDocument:
     generation_runs: dict[UUID, GenerationRun] = field(default_factory=dict)
     analysis_workspaces: dict[UUID, RelaxationAnalysisWorkspace] = field(default_factory=dict)
     stopping_sites: dict[UUID, StoppingSite] = field(default_factory=dict)
+    magnetic_structures: dict[UUID, SavedMagneticStructure] = field(default_factory=dict)
+    magnetic_samples: dict[UUID, SavedSample] = field(default_factory=dict)
+    magnetic_field_rows: dict[UUID, MagneticFieldRow] = field(default_factory=dict)
     jobs: dict[UUID, Job] = field(default_factory=dict)
     provenance: list[ProvenanceRecord] = field(default_factory=list)
     ui_state: dict[str, Any] = field(default_factory=dict)
