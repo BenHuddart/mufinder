@@ -1194,6 +1194,16 @@ def _field_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
     for row in rows:
         for message in row.get("not_converged") or ():
             lines.append(str(message))
+        if not distribution:
+            group_mean = _number(row.get("group_mean_magnitude_T"))
+            rep_mag = _number(row.get("magnitude_T"))
+            if group_mean is not None and (rep_mag is None or abs(group_mean - rep_mag) > 1e-9):
+                label = str(row.get("site_label") or "Group")
+                lines.append(
+                    f"{label}: representative |B| = {rep_mag:.4g} T, group mean |B| = {group_mean:.4g} T"
+                    if rep_mag is not None
+                    else f"{label}: group mean |B| = {group_mean:.4g} T"
+                )
     vector_key = "mean_T" if distribution else "total_T"
     size_head = "RMS (T)" if distribution else "|B| (T)"
     vector_head = "Mean field (T)" if distribution else "Field (T)"

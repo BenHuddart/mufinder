@@ -984,37 +984,11 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
         atol=1e-14,
     )
 
-    # 2. CoF2 4c: 1 group (×4) with +Bz and -Bz members.
-    a, c, u = 4.695, 3.180, 0.306
-    cof2 = Structure(
-        label="CoF2",
-        lattice_vectors=[[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, c]],
-        species=["Co", "Co", "F", "F", "F", "F"],
-        fractional_positions=[
-            [0.0, 0.0, 0.0],
-            [0.5, 0.5, 0.5],
-            [u, u, 0.0],
-            [1.0 - u, 1.0 - u, 0.0],
-            [0.5 + u, 0.5 - u, 0.5],
-            [0.5 - u, 0.5 + u, 0.5],
-        ],
-    )
-    cof2_model = MagneticStructureModel(
-        components=(
-            build_collinear_component(
-                label="Co1",
-                selector=AtomSelector.indices([0]),
-                q_coeff=(0.0, 0.0, 0.0),
-                moment=(0.0, 0.0, 2.64),
-            ),
-            build_collinear_component(
-                label="Co2",
-                selector=AtomSelector.indices([1]),
-                q_coeff=(0.0, 0.0, 0.0),
-                moment=(0.0, 0.0, -2.64),
-            ),
-        )
-    )
+    # 2. CoF2 4c: 1 group (×4) with +Bz and -Bz members (reusing shared CoF2 fixtures).
+    from tests.support.magnetic_field_sites import cof2_antiferromagnet, cof2_host
+
+    cof2 = cof2_host()
+    cof2_model = cof2_antiferromagnet()
     cof2_grp = calculate_commensurate_fields(
         cof2, cof2_model, [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=30.0)
     )
@@ -1035,6 +1009,20 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
     np.testing.assert_allclose(
         _sim(cof2, cof2_grp, tf_sc).polarisation,
         _sim(cof2, cof2_raw, tf_sc).polarisation,
+        atol=1e-14,
+    )
+
+    # 2b. Grouped pair with 0.2 mT spread (0.2000 vs 0.2002 T) beats over 10 us in ZF powder:
+    #     must expand members rather than collapsing to one representative trace.
+    from mufinder.science.magnetic_fields import group_commensurate_field_results
+
+    near_a = _field((0.0, 0.0, 0.2000), label="near 1", position=(0.1, 0.0, 0.0))
+    near_b = _field((0.0, 0.0, 0.2002), label="near 2", position=(0.2, 0.0, 0.0))
+    near_grp = group_commensurate_field_results([near_a, near_b])
+    zf_long = PolarisationSettings(polycrystalline=True, end_time_us=10.0, time_points=1001)
+    np.testing.assert_allclose(
+        _sim(fe, near_grp, zf_long).polarisation,
+        _sim(fe, [near_a, near_b], zf_long).polarisation,
         atol=1e-14,
     )
 

@@ -509,3 +509,74 @@ def test_worked_example_mnsi_spectrum_has_its_two_edges_at_90_and_207_mT(real_mu
     # Outside the two edges only the window's wings remain.
     outside = (fields_mT < 70.0) | (fields_mT > 230.0)
     assert np.max(amplitudes[outside]) < 0.02 * np.max(amplitudes)
+
+
+def test_public_polarisation_api_weights_grouped_results_and_preserves_distinct_frequencies() -> (
+    None
+):
+    from mufinder.science.magnetic_fields import (
+        MagneticFieldOptions,
+        MagneticFieldResult,
+        calculate_commensurate_fields,
+        group_commensurate_field_results,
+    )
+    from mufinder.science.polarisation_simulation import PolarisationSettings, simulate_polarisation
+    from tests.support.magnetic_field_sites import cof2_antiferromagnet, cof2_host
+
+    # 1. Two distinct frequencies within 0.25 mT (0.2000 T and 0.2002 T) beat over 0-10 us:
+    #    ZF powder must expand members rather than collapsing to one representative trace.
+    zero = (0.0, 0.0, 0.0)
+    r1 = MagneticFieldResult("s equiv 1", (0.1, 0.0, 0.0), (0.0, 0.0, 0.2000), zero, zero, zero)
+    r2 = MagneticFieldResult("s equiv 2", (0.2, 0.0, 0.0), (0.0, 0.0, 0.2002), zero, zero, zero)
+    (grouped_pair,) = group_commensurate_field_results([r1, r2])
+    times_long = np.linspace(0.0, 10.0, 1001)
+    p_grp = calculate_polarisation([grouped_pair], times_long, polycrystalline=True)
+    p_raw = calculate_polarisation([r1, r2], times_long, polycrystalline=True)
+    np.testing.assert_allclose(p_grp.polarisation, p_raw.polarisation, atol=1e-14)
+
+    # 2. Public API automatically weights grouped orbits (4:2) without explicit site_weights.
+    g_x4 = MagneticFieldResult(
+        "oct group 1", (0.5, 0.0, 0.0), (0.0, 0.0, -0.2), zero, zero, zero, multiplicity=4
+    )
+    g_x2 = MagneticFieldResult(
+        "oct group 2", (0.0, 0.0, 0.5), (0.0, 0.0, 2.6), zero, zero, zero, multiplicity=2
+    )
+    times = np.linspace(0.0, 1.0, 201)
+    p_weighted = calculate_polarisation([g_x4, g_x2], times, polycrystalline=True)
+    p_explicit = calculate_polarisation(
+        [g_x4, g_x2], times, polycrystalline=True, site_weights=[4.0, 2.0]
+    )
+    np.testing.assert_allclose(p_weighted.site_weights, [4.0 / 6.0, 2.0 / 6.0])
+    np.testing.assert_allclose(p_weighted.polarisation, p_explicit.polarisation, atol=1e-15)
+
+    # 3. Single-crystal TF on grouped CoF2 (4c, +/-Bz members) via calculate_tf_polarisation and
+    #    simulate_polarisation preserves both opposite-vector precession frequencies.
+    cof2 = cof2_host()
+    model = cof2_antiferromagnet()
+    cof2_grp = calculate_commensurate_fields(
+        cof2, model, [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=25.0)
+    )
+    cof2_raw = calculate_commensurate_fields(
+        cof2,
+        model,
+        [(0.5, 0.0, 0.0)],
+        options=MagneticFieldOptions(radius=25.0, group_equivalent_sites=False),
+    )
+    tf_grp = calculate_tf_polarisation(
+        cof2_grp, times, applied_field=(0.0, 0.0, 0.1), polycrystalline=False
+    )
+    tf_raw = calculate_tf_polarisation(
+        cof2_raw, times, applied_field=(0.0, 0.0, 0.1), polycrystalline=False
+    )
+    np.testing.assert_allclose(tf_grp.polarisation, tf_raw.polarisation, atol=1e-14)
+
+    sim_settings = PolarisationSettings(
+        geometry="transverse",
+        polycrystalline=False,
+        added_applied_field_T=(0.0, 0.0, 0.1),
+        end_time_us=1.0,
+        time_points=201,
+    )
+    sim_grp = simulate_polarisation(sim_settings, cof2_grp, lattice_vectors=cof2.lattice_vectors)
+    sim_raw = simulate_polarisation(sim_settings, cof2_raw, lattice_vectors=cof2.lattice_vectors)
+    np.testing.assert_allclose(sim_grp.static.polarisation, sim_raw.static.polarisation, atol=1e-14)

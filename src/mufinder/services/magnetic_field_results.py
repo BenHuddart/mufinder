@@ -1041,6 +1041,9 @@ def _commensurate_row(result: Mapping[str, Any]) -> dict[str, Any]:
     raw_mult = result.get("multiplicity")
     if isinstance(raw_mult, int) and not isinstance(raw_mult, bool) and raw_mult > 1:
         row["multiplicity"] = raw_mult
+    raw_group_mean = result.get("group_mean_magnitude_T")
+    if isinstance(raw_group_mean, (int, float)) and not isinstance(raw_group_mean, bool):
+        row["group_mean_magnitude_T"] = float(raw_group_mean)
     return row
 
 

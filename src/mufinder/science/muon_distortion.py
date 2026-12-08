@@ -174,14 +174,17 @@ def equivalent_site_distortion(
     muon_position: Sequence[float],
     *,
     tolerance: float = 1e-3,
+    operation: tuple[np.ndarray, np.ndarray] | None = None,
     error: type[Exception] = MuonDistortionError,
 ) -> MuonDistortion:
     """Carry ``distortion`` to a symmetry-equivalent muon site of the pristine host.
 
     The host symmetry operation that maps the original site onto
-    ``muon_position`` (within ``tolerance`` in fractional units) rotates the
-    displacement pattern and relabels the pristine sites. Magnetic moments are
-    not part of the host symmetry, so callers evaluate them at the relabelled
+    ``muon_position`` rotates the displacement pattern and relabels the pristine
+    sites. When ``operation`` is supplied as ``(rotation, translation)`` from
+    the orbit generator, that exact operation is applied directly instead of
+    rematching coordinates within ``tolerance`` (fractional). Magnetic moments
+    are not part of the host symmetry, so callers evaluate them at the relabelled
     sites.
     """
 
@@ -192,6 +195,26 @@ def equivalent_site_distortion(
         )
     )
     source = np.asarray(distortion.muon_fractional, dtype=float)
+    if operation is not None:
+        rotation = np.asarray(operation[0], dtype=float)
+        translation = np.asarray(operation[1], dtype=float)
+        image = source @ rotation.T + translation
+        shift = np.round(target - image)
+        total_translation = translation + shift
+        if (
+            np.allclose(rotation, np.eye(3), atol=1e-12)
+            and np.allclose(total_translation, 0.0, atol=1e-12)
+            and np.allclose(source, target, atol=1e-12)
+        ):
+            return distortion
+        return _apply_operation(
+            pristine_structure,
+            distortion,
+            rotation,
+            total_translation,
+            target,
+            error=error,
+        )
     if _same_fractional(source, target, tolerance):
         return distortion
     cell = spglib_cell(pristine_structure)

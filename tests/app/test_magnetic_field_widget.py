@@ -4519,3 +4519,31 @@ def test_magnetic_field_widget_displays_grouped_multiplicities_and_member_hints(
             restored.close()
     finally:
         widget.close()
+
+    # Parallel members with a small magnitude spread report aligned directions plus group mean |B|,
+    # while tiny antiparallel members report varying directions.
+    parallel_hint = MagneticFieldWidget._group_member_hint(
+        {
+            "multiplicity": 2,
+            "group_mean_magnitude_T": 0.2001,
+            "members": [
+                {"total_T": [0.0, 0.0, 0.2000]},
+                {"total_T": [0.0, 0.0, 0.2002]},
+            ],
+        },
+        kind="commensurate",
+    )
+    assert "field vector directions vary" not in parallel_hint
+    assert "group mean |B| =" in parallel_hint
+
+    tiny_antiparallel_hint = MagneticFieldWidget._group_member_hint(
+        {
+            "multiplicity": 2,
+            "members": [
+                {"total_T": [0.0, 0.0, 1e-6]},
+                {"total_T": [0.0, 0.0, -1e-6]},
+            ],
+        },
+        kind="commensurate",
+    )
+    assert "field vector directions vary across members" in tiny_antiparallel_hint

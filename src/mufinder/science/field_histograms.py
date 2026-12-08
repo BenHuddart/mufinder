@@ -487,23 +487,110 @@ def _histogram_cdfs_agree(
     return w1 <= w1_tol * span
 
 
-def _sorted_quantiles_agree(
-    finite_a: np.ndarray,
-    bounds_a: tuple[float, float] | None,
-    finite_b: np.ndarray,
-    bounds_b: tuple[float, float] | None,
-) -> bool:
-    """Return whether two pre-sorted magnitude arrays match phase-insensitively."""
+@dataclass(frozen=True, slots=True)
+class PreparedDistributionComparison:
+    """Cached sorted magnitudes, moments and grid-resolution metrics for one distribution."""
 
-    if bounds_a is None or bounds_b is None:
+    centres_T: np.ndarray
+    densities_per_T: np.ndarray
+    single_valued_T: float | None
+    sorted_magnitudes_T: np.ndarray
+    bounds_T: tuple[float, float] | None
+    mean_T: float
+    rms_T: float
+    grid_resolution: tuple[float, float, float, float]
+
+
+def _grid_resolution(finite: np.ndarray, span: float) -> tuple[float, float, float, float]:
+    """Return ``(edge_low, edge_high, max_gap, mean_half_gap)`` for a sorted magnitude grid.
+
+    Captures the quadrature step size of a finite phase grid (including the case
+    where one axis cancels on a 2D/3D grid so many samples repeat a smaller set
+    of distinct values) while returning zeros for genuinely discrete distributions
+    with fewer than 16 distinct values or large interior gaps.
+    """
+
+    if finite.size < 16 or span <= 0.0:
+        return (0.0, 0.0, 0.0, 0.0)
+    unique, counts = np.unique(np.round(finite, 12), return_counts=True)
+    if unique.size < 16:
+        return (0.0, 0.0, 0.0, 0.0)
+    diffs = np.diff(unique)
+    max_gap = float(np.max(diffs))
+    if max_gap > 0.1 * span:
+        return (0.0, 0.0, 0.0, 0.0)
+    edge_low = float(diffs[0])
+    edge_high = float(diffs[-1])
+    local_gap = np.empty_like(unique)
+    local_gap[0] = diffs[0]
+    local_gap[-1] = diffs[-1]
+    local_gap[1:-1] = np.maximum(diffs[:-1], diffs[1:])
+    mean_half_gap = 0.5 * float(np.sum(counts * local_gap) / finite.size)
+    return (edge_low, edge_high, max_gap, mean_half_gap)
+
+
+def prepare_distribution_comparison(
+    centres: np.ndarray,
+    densities: np.ndarray,
+    magnitudes: np.ndarray,
+) -> PreparedDistributionComparison:
+    """Precompute sorted magnitudes, support bounds, moments and grid resolution once."""
+
+    centres_arr = np.asarray(centres, dtype=float)
+    densities_arr = np.asarray(densities, dtype=float)
+    mags_arr = np.asarray(magnitudes, dtype=float)
+    single = single_valued_field(centres_arr, mags_arr)
+    finite = (
+        np.sort(mags_arr[np.isfinite(mags_arr)]) if mags_arr.size else np.asarray([], dtype=float)
+    )
+    if finite.size:
+        bounds: tuple[float, float] | None = (float(finite[0]), float(finite[-1]))
+        span = max(bounds[1] - bounds[0], 1e-12)
+        mean_val = float(np.mean(finite))
+        rms_val = float(np.sqrt(np.mean(finite * finite)))
+        resolution = _grid_resolution(finite, span) if single is None else (0.0, 0.0, 0.0, 0.0)
+    else:
+        bounds = None
+        mean_val = 0.0
+        rms_val = 0.0
+        resolution = (0.0, 0.0, 0.0, 0.0)
+    return PreparedDistributionComparison(
+        centres_T=centres_arr,
+        densities_per_T=densities_arr,
+        single_valued_T=single,
+        sorted_magnitudes_T=finite,
+        bounds_T=bounds,
+        mean_T=mean_val,
+        rms_T=rms_val,
+        grid_resolution=resolution,
+    )
+
+
+def _sorted_quantiles_agree_prepared(
+    prep_a: PreparedDistributionComparison,
+    prep_b: PreparedDistributionComparison,
+) -> bool:
+    """Return whether two prepared magnitude distributions match phase-insensitively."""
+
+    if prep_a.bounds_T is None or prep_b.bounds_T is None:
         return True
-    min_a, max_a = bounds_a
-    min_b, max_b = bounds_b
+    min_a, max_a = prep_a.bounds_T
+    min_b, max_b = prep_b.bounds_T
     span = max(max_a - min_a, max_b - min_b, 1e-12)
     scale = max(abs(min_a), abs(max_a), abs(min_b), abs(max_b), 1.0)
-    support_tol = max(1e-3 * span, 1e-6 * scale)
-    if abs(min_a - min_b) > support_tol or abs(max_a - max_b) > support_tol:
+    el_a, eh_a, mg_a, mhg_a = prep_a.grid_resolution
+    el_b, eh_b, mg_b, mhg_b = prep_b.grid_resolution
+    low_tol = max(1e-3 * span, 1e-6 * scale, 0.75 * max(el_a, el_b))
+    high_tol = max(1e-3 * span, 1e-6 * scale, 0.75 * max(eh_a, eh_b))
+    if abs(min_a - min_b) > low_tol or abs(max_a - max_b) > high_tol:
         return False
+    moment_tol = max(5e-4 * span, 1e-6 * scale)
+    if abs(prep_a.mean_T - prep_b.mean_T) > moment_tol:
+        return False
+    if abs(prep_a.rms_T - prep_b.rms_T) > moment_tol:
+        return False
+    finite_a = prep_a.sorted_magnitudes_T
+    finite_b = prep_b.sorted_magnitudes_T
     if finite_a.size == finite_b.size:
         diff = np.abs(finite_a - finite_b)
     else:
@@ -514,7 +601,37 @@ def _sorted_quantiles_agree(
         diff = np.abs(qa - qb)
     w1 = float(np.mean(diff))
     max_q = float(np.max(diff))
-    return w1 <= max(5e-4 * span, 1e-6 * scale) and max_q <= max(2e-3 * span, 1e-6 * scale)
+    w1_tol = max(5e-4 * span, 1e-6 * scale, 1.25 * max(mhg_a, mhg_b))
+    max_q_tol = max(2e-3 * span, 1e-6 * scale, 0.75 * max(mg_a, mg_b))
+    return w1 <= w1_tol and max_q <= max_q_tol
+
+
+def distributions_agree_prepared(
+    prep_a: PreparedDistributionComparison,
+    prep_b: PreparedDistributionComparison,
+    *,
+    common_edges: np.ndarray | None = None,
+    single_valued_tol_T: float = FIELD_GROUP_TOLERANCE_T,
+    cdf_tol: float = 5e-3,
+    w1_tol: float = 2e-3,
+) -> bool:
+    """Compare two :class:`PreparedDistributionComparison` objects phase-insensitively."""
+
+    if prep_a.single_valued_T is not None or prep_b.single_valued_T is not None:
+        if prep_a.single_valued_T is None or prep_b.single_valued_T is None:
+            return False
+        return abs(prep_a.single_valued_T - prep_b.single_valued_T) <= float(single_valued_tol_T)
+    if prep_a.bounds_T is not None and prep_b.bounds_T is not None:
+        return _sorted_quantiles_agree_prepared(prep_a, prep_b)
+    return _histogram_cdfs_agree(
+        prep_a.centres_T,
+        prep_a.densities_per_T,
+        prep_b.centres_T,
+        prep_b.densities_per_T,
+        common_edges=common_edges,
+        cdf_tol=cdf_tol,
+        w1_tol=w1_tol,
+    )
 
 
 def distributions_agree(
@@ -533,41 +650,15 @@ def distributions_agree(
 
     Single-valued distributions agree when their field magnitudes lie within
     ``single_valued_tol_T``; a single-valued distribution never agrees with a
-    continuous one; continuous distributions agree when both their sorted
-    quantiles and histogram CDFs agree.
+    continuous one; continuous distributions agree via grid-resolution-aware
+    sorted quantile / moment comparison when raw magnitudes are available, or
+    histogram CDF comparison for histogram-only payloads.
     """
 
-    single_a = single_valued_field(centres_a, magnitudes_a)
-    single_b = single_valued_field(centres_b, magnitudes_b)
-    if single_a is not None or single_b is not None:
-        if single_a is None or single_b is None:
-            return False
-        return abs(single_a - single_b) <= float(single_valued_tol_T)
-
-    finite_a = (
-        np.sort(magnitudes_a[np.isfinite(magnitudes_a)])
-        if magnitudes_a.size
-        else np.asarray([], dtype=float)
-    )
-    finite_b = (
-        np.sort(magnitudes_b[np.isfinite(magnitudes_b)])
-        if magnitudes_b.size
-        else np.asarray([], dtype=float)
-    )
-    bounds_a = (float(finite_a[0]), float(finite_a[-1])) if finite_a.size else None
-    bounds_b = (float(finite_b[0]), float(finite_b[-1])) if finite_b.size else None
-    if (
-        bounds_a is not None
-        and bounds_b is not None
-        and not _sorted_quantiles_agree(finite_a, bounds_a, finite_b, bounds_b)
-    ):
-        return False
-    return _histogram_cdfs_agree(
-        centres_a,
-        densities_a,
-        centres_b,
-        densities_b,
-        common_edges=None,
+    return distributions_agree_prepared(
+        prepare_distribution_comparison(centres_a, densities_a, magnitudes_a),
+        prepare_distribution_comparison(centres_b, densities_b, magnitudes_b),
+        single_valued_tol_T=single_valued_tol_T,
         cdf_tol=cdf_tol,
         w1_tol=w1_tol,
     )
@@ -583,11 +674,11 @@ def merge_identical_curves(
 ) -> list[MergedContinuousCurve]:
     """Group continuous curves whose distributions agree phase-insensitively.
 
-    Comparison uses empirical quantile / Wasserstein-1 distance when raw
-    magnitudes are available together with cumulative-distribution (KS + W1)
-    agreement on the histogram bins, so symmetry-equivalent sites with shifted
-    phase origins on a finite grid merge cleanly while genuinely distinct
-    distributions remain separate.
+    Comparison uses grid-resolution-aware empirical quantile / Wasserstein-1
+    distance and moments when raw magnitudes are available, and histogram CDF
+    agreement for histogram-only series, so symmetry-equivalent sites with
+    shifted phase origins on a finite grid merge cleanly while genuinely
+    distinct distributions remain separate.
     """
 
     weights = (
@@ -595,49 +686,34 @@ def merge_identical_curves(
         if multiplicities is not None
         else [1] * len(series)
     )
-    cached_samples: list[tuple[np.ndarray, tuple[float, float] | None]] = []
-    for _centres, _densities, magnitudes, _label in series:
-        finite = (
-            np.sort(magnitudes[np.isfinite(magnitudes)])
-            if magnitudes.size
-            else np.asarray([], dtype=float)
-        )
-        bounds = (float(finite[0]), float(finite[-1])) if finite.size else None
-        cached_samples.append((finite, bounds))
+    prepared_items = [
+        prepare_distribution_comparison(centres, densities, magnitudes)
+        for centres, densities, magnitudes, _label in series
+    ]
 
     groups: list[
         tuple[
             DistributionSeries,
-            np.ndarray,
-            tuple[float, float] | None,
+            PreparedDistributionComparison,
             list[tuple[np.ndarray, int]],
             list[str],
             list[int],
         ]
     ] = []
-    for item, weight, (sorted_mags, bounds) in zip(series, weights, cached_samples, strict=True):
+    for item, weight, prep in zip(series, weights, prepared_items, strict=True):
         centres, densities, _magnitudes, label = item
         placed = False
         for (
             ref_item,
-            ref_sorted,
-            ref_bounds,
+            ref_prep,
             group_densities,
             group_labels,
             group_weights,
         ) in groups:
-            ref_centres, ref_densities, _ref_magnitudes, _ref_label = ref_item
-            if (
-                bounds is not None
-                and ref_bounds is not None
-                and not _sorted_quantiles_agree(ref_sorted, ref_bounds, sorted_mags, bounds)
-            ):
-                continue
-            if not _histogram_cdfs_agree(
-                ref_centres,
-                ref_densities,
-                centres,
-                densities,
+            ref_centres = ref_item[0]
+            if not distributions_agree_prepared(
+                ref_prep,
+                prep,
                 common_edges=common_edges,
                 cdf_tol=cdf_tol,
                 w1_tol=w1_tol,
@@ -652,9 +728,9 @@ def merge_identical_curves(
             placed = True
             break
         if not placed:
-            groups.append((item, sorted_mags, bounds, [(densities, weight)], [label], [weight]))
+            groups.append((item, prep, [(densities, weight)], [label], [weight]))
     out: list[MergedContinuousCurve] = []
-    for ref_item, _ref_sorted, _ref_bounds, group_densities, labels, group_weights in groups:
+    for ref_item, _ref_prep, group_densities, labels, group_weights in groups:
         total_weight = sum(group_weights)
         density_weight_sum = float(sum(w for _d, w in group_densities))
         mean_density = (

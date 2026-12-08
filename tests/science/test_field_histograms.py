@@ -339,3 +339,31 @@ def test_piecewise_linear_abs_integral_splits_at_zero_crossings() -> None:
     ) == pytest.approx(2.5)
     # Same-sign interval reduces to standard trapezoid.
     assert _piecewise_linear_abs_integral(edges, np.asarray([0.2, 0.6])) == pytest.approx(0.4)
+
+
+def test_distributions_agree_handles_half_step_phase_shift_on_512x512_grid() -> None:
+    from mufinder.science.field_histograms import distributions_agree
+    from mufinder.science.magnetic_fields import (
+        automatic_histogram_bins,
+        field_magnitude_histogram,
+    )
+
+    # Second axis cancels so 512x512 samples collapse to a 512-point 1D |cos(phi)| grid;
+    # shifting by half a grid step (0.5 / 512) must still agree, while scaling by 1 % must not.
+    phi = np.linspace(0.0, 1.0, 512, endpoint=False)
+    g1, _g2 = np.meshgrid(phi, phi, indexing="ij")
+    mags_a = np.abs(np.cos(2.0 * np.pi * g1)).ravel()
+    mags_b = np.abs(np.cos(2.0 * np.pi * (g1 + 0.5 / 512.0))).ravel()
+    mags_scaled = 1.01 * mags_b
+
+    def _density(mags: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        centres, counts = field_magnitude_histogram(mags, bins=automatic_histogram_bins(mags.size))
+        low, high = field_axis_limits(centres, mags)
+        edges = histogram_edges_from_centres(centres, low, high)
+        return centres, normalized_density(counts, np.diff(edges))
+
+    ca, da = _density(mags_a)
+    cb, db = _density(mags_b)
+    cs, ds = _density(mags_scaled)
+    assert distributions_agree(ca, da, mags_a, cb, db, mags_b) is True
+    assert distributions_agree(ca, da, mags_a, cs, ds, mags_scaled) is False

@@ -2042,6 +2042,29 @@ def test_a_field_entry_gives_the_size_terms_and_table() -> None:
     assert details.job_table.headers == ("Site", "Position", "|B| (T)", "Field (T)")
     assert details.job_table.rows == (("Mu 1", "(0.000, 0.500, 0.000)", "0.42", "(0, 0, 0.42)"),)
 
+    grouped_entry = _finding_entry(
+        "field_calculated",
+        WorkflowStage.MAGNETIC_FIELD,
+        kind="commensurate",
+        site_label="4c",
+        owner_title="Magnetic Fields",
+        results=[
+            {
+                "site_label": "Mu 1 group 1",
+                "muon_position": [0.5, 0.0, 0.0],
+                "magnitude_T": 0.2002,
+                "group_mean_magnitude_T": 0.2001,
+                "total_T": [0.0, 0.0, 0.2002],
+                "multiplicity": 2,
+            }
+        ],
+    )
+    grouped_details = entry_details(grouped_entry)
+    assert grouped_details.job_table.rows == (
+        ("Mu 1 group 1 (×2)", "(0.500, 0.000, 0.000)", "0.2002", "(0, 0, 0.2002)"),
+    )
+    assert any("group mean |B| = 0.2001 T" in line for line in grouped_details.lines)
+
 
 def test_a_field_entry_shows_the_settings_it_recorded() -> None:
     entry = _finding_entry(

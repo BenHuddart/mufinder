@@ -62,6 +62,8 @@ from mufinder.science.magnetic_fields import (
     classify_magnetic_model,
     distribution_fields_from_json,
     distribution_has_samples,
+    distribution_member_fields,
+    field_directions_vary,
     find_equivalent_muon_sites,
     group_commensurate_field_results,
     group_incommensurate_field_distributions,
@@ -136,6 +138,7 @@ from mufinder.science.polarisation import (
     calculate_polarisation,
     calculate_spectrum,
     calculate_tf_polarisation,
+    expand_grouped_field_results,
 )
 from mufinder.science.relaxation_functions import RELAXATION_FUNCTIONS, RelaxationFunction
 from mufinder.science.site_generation import (
@@ -230,6 +233,8 @@ __all__ = [
     "classify_magnetic_model",
     "distribution_fields_from_json",
     "distribution_has_samples",
+    "distribution_member_fields",
+    "field_directions_vary",
     "find_equivalent_muon_sites",
     "group_commensurate_field_results",
     "group_incommensurate_field_distributions",
@@ -296,6 +301,7 @@ __all__ = [
     "calculate_polarisation",
     "calculate_spectrum",
     "calculate_tf_polarisation",
+    "expand_grouped_field_results",
     "DynamicPolarisationResult",
     "calculate_dynamic_polarisation",
     "RELAXATION_FUNCTIONS",

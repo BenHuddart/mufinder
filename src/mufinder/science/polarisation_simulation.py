@@ -52,6 +52,7 @@ from mufinder.science.polarisation import (
     calculate_polarisation,
     calculate_spectrum,
     calculate_tf_polarisation,
+    expand_grouped_field_results,
 )
 
 PolarisationGeometry = Literal["zero_field", "longitudinal", "transverse"]
@@ -310,6 +311,14 @@ def simulate_polarisation(
             "strong-collision dynamics need a polycrystal in zero field with the detector along "
             "the spin, or a polycrystal in a longitudinal field"
         )
+    results, resolved_weights, resolved_tensors = expand_grouped_field_results(
+        results,
+        site_weights=site_weights,
+        applied_field=added,
+        polycrystalline=bool(settings.polycrystalline),
+        expand_for_nuclear_widths=bool(settings.sigma_from_nuclear_widths),
+        nuclear_width_tensors=nuclear_width_tensors if settings.sigma_from_nuclear_widths else None,
+    )
     times = settings.times_us
     rotation = crystal_rotation_from_directions(
         lattice_vectors, settings.crystal_along_z_uvw, settings.crystal_along_x_uvw
@@ -321,12 +330,10 @@ def simulate_polarisation(
         "sigma_nuclear": "auto"
         if settings.sigma_from_nuclear_widths
         else float(settings.sigma_per_us),
-        "nuclear_width_tensors": nuclear_width_tensors
-        if settings.sigma_from_nuclear_widths
-        else None,
+        "nuclear_width_tensors": resolved_tensors if settings.sigma_from_nuclear_widths else None,
         "polycrystalline": bool(settings.polycrystalline),
         "sphere_points": int(settings.sphere_points),
-        "site_weights": site_weights,
+        "site_weights": resolved_weights,
     }
     if settings.geometry == "longitudinal":
         static = calculate_lf_polarisation(results, times, **options)

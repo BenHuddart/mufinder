@@ -1227,22 +1227,40 @@ Compatibility ledger
      - Read-side repair. Current behaviour for any entry without the keys;
        keep until a saved-project schema version bump includes a migration
        that drops such entries or the page stops reading them.
-   * - ``multiplicity`` and ``members`` on ``magnetic_field`` result entries
+   * - ``multiplicity``, ``members`` and ``group_mean_magnitude_T`` on
+       ``magnetic_field`` result entries
      - ``mufinder.science.magnetic_fields`` (``MagneticFieldResult``,
        ``MagneticFieldGroupMember``, ``MagneticFieldDistributionResult``,
        ``MagneticFieldDistributionMember``, ``group_commensurate_field_results``,
        ``group_incommensurate_field_distributions``),
+       ``mufinder.science.polarisation`` (``expand_grouped_field_results``),
        ``mufinder.services.polarisation_simulations``,
        ``mufinder.science.field_histograms``
      - Grouped symmetry-orbit and commensurate-translation results record
        ``multiplicity`` (positive integer count of equivalent images represented
        by the group) and ``members`` (per-image site label, fractional position,
        and full vector/term breakdown for commensurate entries or compact
-       ``fields_T_harmonics`` and term statistics for distribution entries).
-       Legacy entries saved without ``multiplicity`` or ``members`` load with
-       ``multiplicity = 1`` and empty ``members``.
+       ``fields_T_harmonics``—and optional per-member sampling parameters or
+       legacy raw/factorised samples—for distribution entries). On commensurate
+       results, ``magnitude_T`` always equals ``|total_T|`` of the displayed
+       representative vector; when grouped members span a non-zero magnitude
+       spread (> ``1e-9 T``), ``group_mean_magnitude_T`` records the group mean
+       separately. Legacy entries saved without ``multiplicity`` or ``members``
+       load with ``multiplicity = 1`` and empty ``members``.
      - Current project data, not deprecated. Keep the read defaults for entries
        without ``multiplicity`` or ``members`` while older projects may be loaded.
+   * - Deprecated fractional ``tolerance`` keyword on
+       ``find_equivalent_muon_sites``
+     - ``mufinder.science.magnetic_fields.find_equivalent_muon_sites``
+     - ``find_equivalent_muon_sites`` now merges near-coincident symmetry images
+       by nearest-image Cartesian distance via ``merge_tolerance_ang`` (in Å,
+       default ``0.05`` Å). Passing the legacy ``tolerance`` keyword (a
+       fractional-coordinate distance, not Å) remains accepted for backward
+       compatibility, emits ``DeprecationWarning`` and delegates to the legacy
+       fractional deduplication path; passing both ``merge_tolerance_ang`` and
+       ``tolerance`` raises ``MagneticFieldError``. Not persisted.
+     - Deprecated public keyword alias. Keep for one minor release or until the
+       next major release, whichever comes first; then drop ``tolerance``.
    * - Retired Magnetic Fields ``applied_field_T`` / ``applied_field`` form
        settings; legacy ``applied_T`` in stored field results
      - ``ui_state["magnetic_field_form"]``, saved workspaces;

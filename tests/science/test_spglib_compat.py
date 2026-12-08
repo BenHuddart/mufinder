@@ -323,15 +323,17 @@ def test_find_equivalent_muon_sites_is_invariant_to_starting_image_and_never_sna
     for point in _POINTS:
         actual = find_equivalent_muon_sites(host, point, merge_tolerance_ang=merge_tolerance_ang)
         assert actual
-        # The supplied home-cell position is always kept verbatim as the first entry.
-        wrapped = tuple(0.0 if (v := float(c) % 1.0) >= 1.0 - 1e-6 else v for c in point)
-        assert actual[0] == pytest.approx(wrapped, abs=1e-12)
-        # Orbit size is invariant to which symmetry image is supplied.
+        actual_sorted = sorted(actual, key=lambda p: tuple(round(v, 8) for v in p))
+        # Both orbit size and the set of canonical unsnapped coordinates are invariant
+        # regardless of which symmetry image is supplied.
         for image in actual:
             from_image = find_equivalent_muon_sites(
                 host, image, merge_tolerance_ang=merge_tolerance_ang
             )
             assert len(from_image) == len(actual)
+            from_sorted = sorted(from_image, key=lambda p: tuple(round(v, 8) for v in p))
+            for left, right in zip(actual_sorted, from_sorted, strict=True):
+                assert left == pytest.approx(right, abs=1e-12)
 
 
 def test_orbit_without_operations_is_the_wrapped_position() -> None:

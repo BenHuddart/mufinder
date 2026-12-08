@@ -266,21 +266,21 @@ class MagneticFieldDistributionDialog(QDialog):
             multiplicities=multiplicities if any(m > 1 for m in multiplicities) else None,
         )
         total_sites = prepared.total_sites
-        notes = self._export_notes(
-            series,
-            single_valued=prepared.single_valued,
-            single_valued_multiplicities=prepared.single_valued_multiplicities,
-            total_sites=total_sites,
-        )
-        export = TableExport(
-            title="MuFinder field distribution export",
-            sections=(),
-            provenance=self._provenance,
-            notes=notes,
-        )
         if not series:
-            return export
+            notes = self._export_notes(series, total_sites=total_sites)
+            return TableExport(
+                title="MuFinder field distribution export",
+                sections=(),
+                provenance=self._provenance,
+                notes=notes,
+            )
         if not prepared.continuous:
+            notes = self._export_notes(
+                series,
+                single_valued=prepared.single_valued,
+                single_valued_multiplicities=prepared.single_valued_multiplicities,
+                total_sites=total_sites,
+            )
             fields = np.asarray([value for value, _label in prepared.single_valued], dtype=float)
             sv_mults = (
                 prepared.single_valued_multiplicities
@@ -293,10 +293,10 @@ class MagneticFieldDistributionDialog(QDialog):
                 TableColumn("weight", weights),
             ]
             return TableExport(
-                title=export.title,
+                title="MuFinder field distribution export",
                 sections=(TableSection(columns),),
-                provenance=export.provenance,
-                notes=export.notes,
+                provenance=self._provenance,
+                notes=notes,
             )
 
         centres = 0.5 * (prepared.interval_edges[:-1] + prepared.interval_edges[1:])
@@ -310,6 +310,24 @@ class MagneticFieldDistributionDialog(QDialog):
         if total_sites > 1:
             reserved_base.append("p_average")
         col_names = unique_column_names(raw_labels, reserved=tuple(reserved_base))
+        cont_mults = (
+            prepared.continuous_multiplicities
+            if len(prepared.continuous_multiplicities) == len(prepared.continuous)
+            else (1,) * len(prepared.continuous)
+        )
+        continuous_meta = [
+            (col_name, label, int(mult))
+            for col_name, (_c, _d, _m, label), mult in zip(
+                col_names, prepared.continuous, cont_mults, strict=True
+            )
+        ]
+        notes = self._export_notes(
+            series,
+            single_valued=prepared.single_valued,
+            single_valued_multiplicities=prepared.single_valued_multiplicities,
+            continuous_columns=continuous_meta,
+            total_sites=total_sites,
+        )
         columns.extend(
             TableColumn(name, values, unit="T^-1")
             for name, values in zip(col_names, prepared.site_densities, strict=True)
@@ -317,10 +335,10 @@ class MagneticFieldDistributionDialog(QDialog):
         if total_sites > 1:
             columns.append(TableColumn("p_average", prepared.average_density, unit="T^-1"))
         return TableExport(
-            title=export.title,
+            title="MuFinder field distribution export",
             sections=(TableSection(columns),),
-            provenance=export.provenance,
-            notes=export.notes,
+            provenance=self._provenance,
+            notes=notes,
         )
 
     def _export_notes(
@@ -329,6 +347,7 @@ class MagneticFieldDistributionDialog(QDialog):
         *,
         single_valued: Sequence[tuple[float, str]] = (),
         single_valued_multiplicities: Sequence[int] = (),
+        continuous_columns: Sequence[tuple[str, str, int]] = (),
         total_sites: int = 0,
     ) -> list[str]:
         lines = [f"Distributions: {len(series)}"]
@@ -338,6 +357,12 @@ class MagneticFieldDistributionDialog(QDialog):
             lines.append(f"Estimate: {UNRELAXED_SITE_NOTE}")
         if self._older_method:
             lines.append(f"Older method: {OLDER_METHOD_RESULTS_NOTE}")
+        for col_name, label, mult in continuous_columns:
+            if total_sites > 1 or mult > 1:
+                lines.append(
+                    f"Continuous distribution: {col_name} ({label}, multiplicity {mult}, "
+                    f"weight {mult}/{total_sites})"
+                )
         sv_mults = (
             list(single_valued_multiplicities)
             if len(single_valued_multiplicities) == len(single_valued)
