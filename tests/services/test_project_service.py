@@ -5580,6 +5580,7 @@ def test_load_skips_stale_site_pruning_when_magnetic_finalization_fails(
 
     from mufinder.domain.models import STOPPING_SITE_SINGLE_RELAXATION_ORIGIN, StoppingSite
     import mufinder.services.magnetic_field_rows as rows_module
+    from mufinder.services.stopping_sites import STALE_RELAXATION_REASON
 
     service = ProjectService()
     root = tmp_path / "retry_stale_site.mufinder"
@@ -5595,7 +5596,7 @@ def test_load_skips_stale_site_pruning_when_magnetic_finalization_fails(
         fractional_position=[0.25, 0.25, 0.25],
         origin_kind=STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
         representative_job_id=uuid4(),
-        stale_reason="Source relaxation was removed.",
+        stale_reason=STALE_RELAXATION_REASON,
     )
     site_dir = root / "entities" / "stopping_sites"
     site_dir.mkdir(parents=True, exist_ok=True)
@@ -5626,7 +5627,7 @@ def test_load_skips_stale_site_pruning_when_magnetic_finalization_fails(
     monkeypatch.setattr(
         rows_module,
         "finalize_migrated_magnetic_field_entities",
-        lambda _doc: (_ for _ in ()).throw(RuntimeError("boom")),
+        lambda _doc, **_kw: (_ for _ in ()).throw(RuntimeError("boom")),
     )
 
     loaded = service.load_project(root)
@@ -5634,3 +5635,173 @@ def test_load_skips_stale_site_pruning_when_magnetic_finalization_fails(
     assert orphan_site.id in loaded.stopping_sites
     assert "magnetic_field_form" in loaded.ui_state
     assert any("Magnetic Fields" in warning for warning in loaded.integrity_warnings)
+
+
+def test_load_reconciles_newer_legacy_edits_into_existing_schema11_durable_rows(
+    tmp_path: Path,
+) -> None:
+    """Schema-11 projects with BOTH durable rows and newer legacy UI edits preserve the edits."""
+
+    from mufinder.domain.models import PROJECT_SCHEMA_VERSION
+    from mufinder.science.magnetic_structure import (
+        AtomSelector,
+        MagneticStructureModel,
+        build_collinear_component,
+    )
+    from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
+    from mufinder.services.magnetic_field_rows import (
+        MagneticFieldRowStatus,
+        add_manual_row,
+        magnetic_field_row_status,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.polarisation_simulations import field_sources
+    from tests.support.field_results import field_result
+
+    service = ProjectService()
+    root = tmp_path / "schema11_both_durable_and_legacy.mufinder"
+    doc = service.create_project(root, "Schema11Reconcile")
+    host = silicon_oxide_host()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    model = MagneticStructureModel(
+        components=(
+            build_collinear_component(
+                label="O moment",
+                selector=AtomSelector.all(),
+                q_coeff=(0.0, 0.0, 0.0),
+                moment=(0.0, 0.0, 1.5),
+            ),
+        )
+    )
+    doc.project.magnetic_structure = model.to_json()
+    mag_struct = create_magnetic_structure(doc, name="Host FM", model=model)
+
+    ws_id = "ws-wave3-1"
+    page_row = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        label="Page site",
+        magnetic_structure_id=mag_struct.id,
+        contact_coupling=0.0,
+    )
+    page_row.legacy_owner = MAGNETIC_FIELD_PAGE_OWNER
+    store_row_field_result(
+        doc,
+        page_row.id,
+        kind="commensurate",
+        results=[
+            field_result((0.0, 0.0, 0.12), label="site 1", position=(0.5, 0.0, 0.0)).to_json()
+        ],
+    )
+
+    ws_row = add_manual_row(
+        doc,
+        (0.0, 0.5, 0.5),
+        label="Old workspace title",
+        magnetic_structure_id=mag_struct.id,
+        contact_coupling=0.0,
+    )
+    ws_row.legacy_owner = ws_id
+    store_row_field_result(
+        doc,
+        ws_row.id,
+        kind="commensurate",
+        results=[
+            field_result((0.0, 0.0, 0.24), label="site 1", position=(0.0, 0.5, 0.5)).to_json()
+        ],
+    )
+    assert page_row.calculated_fingerprint is not None
+    assert ws_row.calculated_fingerprint is not None
+    service.save_project(doc)
+
+    # Simulate a Wave 3/4 build continuing to save newer edits into legacy state.json keys.
+    state_path = root / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "magnetic_field_form": {
+                    "demag_shape": "sphere",
+                    "hyperfine_coupling": -0.35,
+                    "selected_muon_site": {
+                        "source": "custom",
+                        "label": "Page site",
+                        "fractional_position": [0.5, 0.25, 0.0],
+                    },
+                    "dipolar_tensor_selector": {
+                        "mode": "selector",
+                        "include_equivalent_sites": True,
+                        "selector": {"kind": "species", "values": ["O"]},
+                    },
+                    "nuclear_relaxation_options": {
+                        "mode": "tf_single_crystal",
+                        "direction": [1.0, 0.0, 0.0],
+                        "include_quadrupolar": False,
+                        "use_distortion_correction": False,
+                    },
+                },
+                "magnetic_field_workspaces": [
+                    {
+                        "id": ws_id,
+                        "title": "Updated workspace",
+                        "form": {
+                            "demag_shape": "none",
+                            "hyperfine_coupling": 0.42,
+                            "selected_muon_site": {
+                                "source": "custom",
+                                "label": "Updated workspace",
+                                "fractional_position": [0.0, 0.5, 0.5],
+                            },
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest = json.loads((root / "project.json").read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == PROJECT_SCHEMA_VERSION
+
+    loaded = service.load_project(root)
+
+    # Same durable row IDs are updated in place (no duplicate rows).
+    assert set(loaded.magnetic_field_rows) == {page_row.id, ws_row.id}
+    reloaded_page = loaded.magnetic_field_rows[page_row.id]
+    reloaded_ws = loaded.magnetic_field_rows[ws_row.id]
+
+    assert reloaded_page.contact_coupling == pytest.approx(-0.35)
+    assert reloaded_page.manual_fractional_position == pytest.approx((0.5, 0.25, 0.0))
+    assert reloaded_page.sample_id is not None
+    assert reloaded_page.dipolar_tensor_selector["include_equivalent_sites"] is True
+    assert reloaded_page.dipolar_tensor_selector["selector"] == {
+        "kind": "species",
+        "values": ["O"],
+    }
+    assert reloaded_page.nuclear_relaxation_options["mode"] == "tf_single_crystal"
+
+    assert reloaded_ws.contact_coupling == pytest.approx(0.42)
+    assert reloaded_ws.label == "Updated workspace"
+
+    # Both diverged rows MUST stay out of date (never stamped with a stale fingerprint!).
+    assert reloaded_page.calculated_fingerprint is None
+    assert reloaded_ws.calculated_fingerprint is None
+    assert magnetic_field_row_status(loaded, reloaded_page) is MagneticFieldRowStatus.EDITED
+    assert magnetic_field_row_status(loaded, reloaded_ws) is MagneticFieldRowStatus.EDITED
+    assert field_sources(loaded) == []
+
+    # Retired keys stripped only after successful reconciliation & finalization.
+    assert "magnetic_field_form" not in loaded.ui_state
+    assert "magnetic_field_workspaces" not in loaded.ui_state
+
+    # Secondary calculator settings round-trip through save/load cleanly.
+    service.save_project(loaded)
+    again = service.load_project(root)
+    assert (
+        again.magnetic_field_rows[page_row.id].dipolar_tensor_selector
+        == reloaded_page.dipolar_tensor_selector
+    )
+    assert (
+        again.magnetic_field_rows[page_row.id].nuclear_relaxation_options
+        == reloaded_page.nuclear_relaxation_options
+    )

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import math
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -250,12 +249,7 @@ class HandoffTarget:
                 return False
             if self.existing_unit != HANDOFF_COUPLING_UNIT:
                 return True
-            return not math.isclose(
-                float(self.existing_value),
-                float(self.coupling),
-                rel_tol=1e-12,
-                abs_tol=1e-15,
-            )
+            return float(self.existing_value) != float(self.coupling)
         if not self.existing_text.strip():
             return False
         try:
@@ -269,12 +263,7 @@ class HandoffTarget:
             return False
         if self.existing_unit != HANDOFF_COUPLING_UNIT:
             return True
-        return not math.isclose(
-            existing_num,
-            float(self.coupling),
-            rel_tol=1e-12,
-            abs_tol=1e-15,
-        )
+        return existing_num != float(self.coupling)
 
 
 @dataclass(frozen=True, slots=True)
@@ -562,10 +551,15 @@ def apply_magnetic_field_handoff(
     for target in targets:
         if target.coupling is None or target.row_id not in document.magnetic_field_rows:
             continue
+        row = document.magnetic_field_rows[target.row_id]
+        new_coupling = float(target.coupling)
+        current_unit = canonical_contact_coupling_unit(row.contact_coupling_unit, strict=False)
+        if float(row.contact_coupling) == new_coupling and current_unit == HANDOFF_COUPLING_UNIT:
+            continue
         update_row(
             document,
             target.row_id,
-            contact_coupling=float(target.coupling),
+            contact_coupling=new_coupling,
             contact_coupling_unit=HANDOFF_COUPLING_UNIT,
         )
         changed += 1

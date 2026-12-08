@@ -541,6 +541,8 @@ def magnetic_field_row_from_dict(payload: dict[str, Any]) -> MagneticFieldRow:
         else None
     )
     raw_error = payload.get("last_error")
+    raw_tensor_selector = payload.get("dipolar_tensor_selector")
+    raw_nuclear_options = payload.get("nuclear_relaxation_options")
     return MagneticFieldRow(
         id=UUID(payload["id"]),
         label=_text(payload.get("label")),
@@ -563,6 +565,12 @@ def magnetic_field_row_from_dict(payload: dict[str, Any]) -> MagneticFieldRow:
         last_error=raw_error if isinstance(raw_error, str) else "",
         position=position if position is not None else 0,
         legacy_owner=_text(payload.get("legacy_owner")),
+        dipolar_tensor_selector=(
+            dict(raw_tensor_selector) if isinstance(raw_tensor_selector, dict) else {}
+        ),
+        nuclear_relaxation_options=(
+            dict(raw_nuclear_options) if isinstance(raw_nuclear_options, dict) else {}
+        ),
         created_at=as_aware_utc(_datetime_or_now(payload.get("created_at"))),
     )
 

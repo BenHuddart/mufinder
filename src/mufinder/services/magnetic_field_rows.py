@@ -18,7 +18,7 @@ manual) whose derived relaxed ``Structure`` exists in the project. Setting
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 import copy
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -634,6 +634,8 @@ def duplicate_row(
         last_error="",
         position=next_pos,
         legacy_owner="",
+        dipolar_tensor_selector=copy.deepcopy(source.dipolar_tensor_selector),
+        nuclear_relaxation_options=copy.deepcopy(source.nuclear_relaxation_options),
         created_at=utc_now(),
     )
     document.magnetic_field_rows[copy_row.id] = copy_row
@@ -1961,6 +1963,8 @@ def _host_copy_with_raw_spin_record(host: Structure, raw_model: Mapping[str, Any
 
 def finalize_migrated_magnetic_field_entities(
     document: ProjectDocument,
+    *,
+    skip_fingerprint_row_ids: Collection[str] = (),
 ) -> set[tuple[str, str]]:
     """Finalize Schema 10 -> 11 magnetic-field entities after ``StoppingSite`` reconciliation.
 
@@ -2144,7 +2148,11 @@ def finalize_migrated_magnetic_field_entities(
                 current_dist_id = row_relaxed_structure_id(document, row)
                 if saved_dist_id is not None and saved_dist_id != current_dist_id:
                     distortion_mismatch = True
-            if row.calculated_fingerprint is None and not distortion_mismatch:
+            if (
+                row.calculated_fingerprint is None
+                and not distortion_mismatch
+                and str(row.id) not in skip_fingerprint_row_ids
+            ):
                 field_record = magnetic_field_row_result(
                     document, row.id, MAGNETIC_FIELD_RESULT_TYPE
                 )

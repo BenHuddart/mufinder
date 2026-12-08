@@ -476,6 +476,8 @@ class MagneticFieldRow:
     last_error: str = ""
     position: int = 0
     legacy_owner: str = ""
+    dipolar_tensor_selector: dict[str, Any] = field(default_factory=dict)
+    nuclear_relaxation_options: dict[str, Any] = field(default_factory=dict)
     created_at: datetime = field(default_factory=utc_now)
 
 

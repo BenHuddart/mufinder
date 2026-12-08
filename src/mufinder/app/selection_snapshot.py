@@ -399,12 +399,16 @@ class SelectionSnapshotComboBox(_SnapshotMixin, ElidingComboBox):
     keys that can change currentIndex without opening the popup.
     """
 
-    _NAV_KEYS = frozenset(
+    _PASSTHROUGH_KEYS = frozenset(
         (
-            Qt.Key.Key_Up,
-            Qt.Key.Key_Down,
-            Qt.Key.Key_PageUp,
-            Qt.Key.Key_PageDown,
+            Qt.Key.Key_Tab,
+            Qt.Key.Key_Backtab,
+            Qt.Key.Key_Escape,
+            Qt.Key.Key_Shift,
+            Qt.Key.Key_Control,
+            Qt.Key.Key_Meta,
+            Qt.Key.Key_Alt,
+            Qt.Key.Key_AltGr,
         )
     )
 
@@ -442,14 +446,23 @@ class SelectionSnapshotComboBox(_SnapshotMixin, ElidingComboBox):
     def showPopup(self) -> None:  # noqa: N802 - Qt API naming.
         # Keyboard popup activation (Space, F4, Alt+Down) and programmatic
         # showPopup() skip mousePressEvent, so capture the selection and
-        # starting index here if mousePressEvent has not already done so.
+        # starting index here if mousePressEvent/keyPressEvent has not already done so.
         if not self._popup_snapshot_taken:
             self._capture_selection_snapshot()
         super().showPopup()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() in self._NAV_KEYS:
+        # On a closed combo, navigation keys (Up/Down/PageUp/PageDown/Home/End)
+        # and item-prefix typing can emit activated() directly without calling
+        # showPopup(); snapshot before super() changes currentIndex.
+        if not self.view().isVisible() and event.key() not in self._PASSTHROUGH_KEYS:
             self._capture_selection_snapshot()
+            self._popup_snapshot_taken = True
+            try:
+                super().keyPressEvent(event)
+            finally:
+                self._popup_snapshot_taken = False
+            return
         super().keyPressEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:

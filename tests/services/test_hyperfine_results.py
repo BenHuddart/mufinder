@@ -480,3 +480,113 @@ def test_handoff_overwrites_compares_full_precision_beyond_six_sig_figs() -> Non
         existing_value=existing,
     )
     assert identical.overwrites is False
+
+
+def test_handoff_overwrites_uses_exact_float_equality_and_skips_noop_writes(
+    tmp_path: Path,
+) -> None:
+    """Tiny float changes still prompt; exact equal values skip writing and keep completed status."""
+
+    from mufinder.domain.models import STOPPING_SITE_CLUSTER_ORIGIN, StoppingSite
+    from mufinder.science.magnetic_structure import (
+        AtomSelector,
+        MagneticStructureModel,
+        build_collinear_component,
+    )
+    from mufinder.services.hyperfine_results import (
+        apply_magnetic_field_handoff,
+        format_coupling,
+    )
+    from mufinder.services.magnetic_field_rows import (
+        MagneticFieldRowStatus,
+        add_row_from_stopping_site,
+        magnetic_field_row_status,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from tests.support.field_results import field_result
+    from tests.support.magnetic_fields import coo_structure
+
+    existing = 0.5
+    tiny_delta = 0.5 + 1e-13
+    assert tiny_delta != existing
+    assert (
+        HandoffTarget(
+            title="Row 1",
+            row_id=uuid4(),
+            existing_text=format_coupling(existing),
+            existing_unit=HANDOFF_COUPLING_UNIT,
+            coupling=tiny_delta,
+            existing_value=existing,
+        ).overwrites
+        is True
+    )
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "hf_noop.mufinder", "HF Noop")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    site = StoppingSite(
+        name="Site 1",
+        host_structure_id=host.id,
+        origin_kind=STOPPING_SITE_CLUSTER_ORIGIN,
+        source_key="site:1",
+        fractional_position=[0.5, 0.0, 0.0],
+    )
+    doc.stopping_sites[site.id] = site
+    mag_struct = create_magnetic_structure(
+        doc,
+        name="FM",
+        model=MagneticStructureModel(
+            components=(
+                build_collinear_component(
+                    label="FM",
+                    selector=AtomSelector.all(),
+                    q_coeff=(0.0, 0.0, 0.0),
+                    moment=(0.0, 0.0, 1.0),
+                ),
+            )
+        ),
+    )
+    row = add_row_from_stopping_site(
+        doc,
+        site.id,
+        label="Row 1",
+        magnetic_structure_id=mag_struct.id,
+        contact_coupling=existing,
+        contact_coupling_unit=HANDOFF_COUPLING_UNIT,
+    )
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[field_result((0.0, 0.0, 0.2), position=(0.5, 0.0, 0.0)).to_json()],
+    )
+    assert magnetic_field_row_status(doc, row) is MagneticFieldRowStatus.COMPLETED
+
+    # Applying an identical value is a no-op and keeps the row COMPLETED.
+    same_target = HandoffTarget(
+        title=row.label,
+        row_id=row.id,
+        existing_text=format_coupling(existing),
+        existing_unit=HANDOFF_COUPLING_UNIT,
+        coupling=existing,
+        existing_value=existing,
+    )
+    assert same_target.overwrites is False
+    apply_magnetic_field_handoff(doc, [same_target])
+    assert magnetic_field_row_status(doc, row) is MagneticFieldRowStatus.COMPLETED
+    assert row.contact_coupling == existing
+
+    # Applying tiny_delta actually updates the row and marks it EDITED.
+    changed_target = HandoffTarget(
+        title=row.label,
+        row_id=row.id,
+        existing_text=format_coupling(existing),
+        existing_unit=HANDOFF_COUPLING_UNIT,
+        coupling=tiny_delta,
+        existing_value=existing,
+    )
+    apply_magnetic_field_handoff(doc, [changed_target])
+    assert row.contact_coupling == tiny_delta
+    assert magnetic_field_row_status(doc, row) is MagneticFieldRowStatus.EDITED

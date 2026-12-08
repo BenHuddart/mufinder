@@ -686,6 +686,7 @@ class ProjectService:
             exclude=DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS if has_legacy_magnetic_migration else (),
         )
         needs_migration_journal = False
+        diverged_magnetic_row_ids: set[str] = set()
         if stored_version <= PROJECT_SCHEMA_VERSION:
             # A build from before schema 8 keeps the manifest's version and saves UEP
             # searches in ``ui_state``, so they are moved into results at any version
@@ -698,7 +699,12 @@ class ProjectService:
             # Projects saved at schema 11 before the Magnetic Fields cutover still store
             # ``magnetic_field_form`` / ``magnetic_field_workspaces`` in ``ui_state``.
             if stored_version >= 11 and has_deferred_magnetic_ui_state:
-                moved_keys |= move_magnetic_fields_to_durable_entities(manifest, payloads, ui_state)
+                moved_keys |= move_magnetic_fields_to_durable_entities(
+                    manifest,
+                    payloads,
+                    ui_state,
+                    diverged_row_ids=diverged_magnetic_row_ids,
+                )
             migrated_keys |= moved_keys
             needs_migration_journal = bool(moved_keys) or manifest != manifest_before_moves
 
@@ -827,7 +833,10 @@ class ProjectService:
             )
 
             try:
-                finalized = finalize_migrated_magnetic_field_entities(document)
+                finalized = finalize_migrated_magnetic_field_entities(
+                    document,
+                    skip_fingerprint_row_ids=diverged_magnetic_row_ids,
+                )
             except Exception as exc:  # noqa: BLE001 - finalizing migrated magnetic rows must not stop a project opening.
                 _LOG.exception(
                     "Could not finalize migrated magnetic-field entities of %s", project_root

@@ -1463,7 +1463,12 @@ def _parse_contact_rcont(value: object) -> float | None:
 
 
 def _magnetic_fields_become_durable_entities(
-    manifest: dict[str, Any], entities: EntityPayloads, ui_state: dict[str, Any]
+    manifest: dict[str, Any],
+    entities: EntityPayloads,
+    ui_state: dict[str, Any],
+    *,
+    reconcile_existing: bool = False,
+    diverged_row_ids: set[str] | None = None,
 ) -> set[EntityKey]:
     """Schema 10 to 11: Magnetic Fields structures, samples, and rows become durable entities.
 
@@ -1667,15 +1672,16 @@ def _magnetic_fields_become_durable_entities(
             owned_result_owners.add(owner)
 
     stopping_sites = entities.get("stopping_sites", [])
+    stopping_sites_by_id = {
+        str(site["id"]): site
+        for site in stopping_sites
+        if isinstance(site, dict) and site.get("id")
+    }
 
-    def _build_row_payload(
-        *,
-        legacy_owner: str,
-        preferred_label: str,
+    def _resolve_row_fields(
         form: Mapping[str, Any],
         magnetic_structure_id: str | None,
     ) -> dict[str, Any]:
-        nonlocal next_position
         sample_id = _ensure_sample(active_host_id, form)
         raw_site = form.get("selected_muon_site")
         site_dict = raw_site if isinstance(raw_site, Mapping) else {}
@@ -1708,7 +1714,142 @@ def _magnetic_fields_become_durable_entities(
         include_equivalent_sites = raw_equiv if isinstance(raw_equiv, bool) else True
         use_measured = form.get("use_measured_magnetization") is True
         measured = _finite_triplet(form.get("measured_magnetization"))
+        raw_tensor_selector = form.get("dipolar_tensor_selector")
+        tensor_selector = (
+            copy.deepcopy(dict(raw_tensor_selector))
+            if isinstance(raw_tensor_selector, Mapping)
+            else {}
+        )
+        raw_nuclear_options = form.get("nuclear_relaxation_options")
+        nuclear_options = (
+            copy.deepcopy(dict(raw_nuclear_options))
+            if isinstance(raw_nuclear_options, Mapping)
+            else {}
+        )
+        return {
+            "stopping_site_id": stopping_site_id,
+            "manual_fractional_position": manual_position,
+            "magnetic_structure_id": magnetic_structure_id,
+            "sample_id": sample_id,
+            "include_equivalent_sites": include_equivalent_sites,
+            "include_distortion": include_distortion,
+            "contact_coupling": coupling,
+            "contact_coupling_unit": unit,
+            "contact_nnn": _parse_contact_nnn(form.get("contact_nnn")),
+            "contact_rcont": _parse_contact_rcont(form.get("contact_rcont")),
+            "use_measured_magnetization": use_measured,
+            "measured_magnetization": None if measured is None else list(measured),
+            "dipolar_tensor_selector": tensor_selector,
+            "nuclear_relaxation_options": nuclear_options,
+        }
 
+    def _site_matches_existing(
+        existing_row: Mapping[str, Any], resolved: Mapping[str, Any]
+    ) -> bool:
+        if existing_row.get("stopping_site_id") == resolved["stopping_site_id"] and (
+            existing_row.get("manual_fractional_position") == resolved["manual_fractional_position"]
+        ):
+            return True
+        existing_sid = existing_row.get("stopping_site_id")
+        resolved_pos = resolved["manual_fractional_position"]
+        if (
+            resolved["stopping_site_id"] is None
+            and isinstance(existing_sid, str)
+            and existing_sid in stopping_sites_by_id
+            and isinstance(resolved_pos, list)
+            and len(resolved_pos) == 3
+        ):
+            site_pos = _finite_triplet(
+                stopping_sites_by_id[existing_sid].get("fractional_position")
+            )
+            if site_pos is not None and all(
+                abs(a - b) <= 1e-4 for a, b in zip(site_pos, resolved_pos, strict=True)
+            ):
+                return True
+        return False
+
+    def _reconcile_existing_row(
+        existing_row: dict[str, Any],
+        *,
+        preferred_label: str,
+        form: Mapping[str, Any],
+        magnetic_structure_id: str | None,
+        has_explicit_form: bool,
+        has_explicit_structure: bool,
+    ) -> None:
+        if not (has_explicit_form or has_explicit_structure or preferred_label):
+            return
+        row_id = str(existing_row.get("id", ""))
+        if not row_id:
+            return
+        resolved = _resolve_row_fields(form, magnetic_structure_id)
+        row_changed = False
+        inputs_diverged = False
+
+        if has_explicit_form:
+            if not _site_matches_existing(existing_row, resolved):
+                existing_row["stopping_site_id"] = resolved["stopping_site_id"]
+                existing_row["manual_fractional_position"] = resolved["manual_fractional_position"]
+                row_changed = True
+                inputs_diverged = True
+            for key in (
+                "sample_id",
+                "include_equivalent_sites",
+                "include_distortion",
+                "contact_coupling",
+                "contact_coupling_unit",
+                "contact_nnn",
+                "contact_rcont",
+                "use_measured_magnetization",
+                "measured_magnetization",
+            ):
+                if existing_row.get(key) != resolved[key]:
+                    existing_row[key] = resolved[key]
+                    row_changed = True
+                    inputs_diverged = True
+            for sec_key in ("dipolar_tensor_selector", "nuclear_relaxation_options"):
+                if resolved[sec_key] and existing_row.get(sec_key) != resolved[sec_key]:
+                    existing_row[sec_key] = resolved[sec_key]
+                    row_changed = True
+
+        if has_explicit_structure and (
+            existing_row.get("magnetic_structure_id") != resolved["magnetic_structure_id"]
+        ):
+            existing_row["magnetic_structure_id"] = resolved["magnetic_structure_id"]
+            row_changed = True
+            inputs_diverged = True
+
+        if preferred_label and existing_row.get("label") != preferred_label:
+            taken = taken_row_labels.setdefault(active_host_id, set())
+            old_label = str(existing_row.get("label", "")).strip()
+            if old_label:
+                taken.discard(old_label.casefold())
+            existing_row["label"] = _unique_casefold_name(
+                preferred_label, taken, fallback="Magnetic fields"
+            )
+            row_changed = True
+
+        if inputs_diverged:
+            if existing_row.get("calculated_fingerprint") is not None:
+                existing_row["calculated_fingerprint"] = None
+            if diverged_row_ids is not None:
+                diverged_row_ids.add(row_id)
+            row_changed = True
+
+        if row_changed:
+            changed.add(("magnetic_field_rows", row_id))
+
+    def _build_row_payload(
+        *,
+        legacy_owner: str,
+        preferred_label: str,
+        form: Mapping[str, Any],
+        magnetic_structure_id: str | None,
+    ) -> dict[str, Any]:
+        nonlocal next_position
+        resolved = _resolve_row_fields(form, magnetic_structure_id)
+        raw_site = form.get("selected_muon_site")
+        site_dict = raw_site if isinstance(raw_site, Mapping) else {}
         site_label = str(site_dict.get("label", "")).strip() if site_dict else ""
         taken = taken_row_labels.setdefault(active_host_id, set())
         label = _unique_casefold_name(
@@ -1723,22 +1864,24 @@ def _magnetic_fields_become_durable_entities(
             "id": row_id,
             "label": label,
             "host_structure_id": active_host_id,
-            "stopping_site_id": stopping_site_id,
-            "manual_fractional_position": manual_position,
-            "magnetic_structure_id": magnetic_structure_id,
-            "sample_id": sample_id,
-            "include_equivalent_sites": include_equivalent_sites,
-            "include_distortion": include_distortion,
-            "contact_coupling": coupling,
-            "contact_coupling_unit": unit,
-            "contact_nnn": _parse_contact_nnn(form.get("contact_nnn")),
-            "contact_rcont": _parse_contact_rcont(form.get("contact_rcont")),
-            "use_measured_magnetization": use_measured,
-            "measured_magnetization": None if measured is None else list(measured),
+            "stopping_site_id": resolved["stopping_site_id"],
+            "manual_fractional_position": resolved["manual_fractional_position"],
+            "magnetic_structure_id": resolved["magnetic_structure_id"],
+            "sample_id": resolved["sample_id"],
+            "include_equivalent_sites": resolved["include_equivalent_sites"],
+            "include_distortion": resolved["include_distortion"],
+            "contact_coupling": resolved["contact_coupling"],
+            "contact_coupling_unit": resolved["contact_coupling_unit"],
+            "contact_nnn": resolved["contact_nnn"],
+            "contact_rcont": resolved["contact_rcont"],
+            "use_measured_magnetization": resolved["use_measured_magnetization"],
+            "measured_magnetization": resolved["measured_magnetization"],
             "calculated_fingerprint": None,
             "last_error": "",
             "position": position,
             "legacy_owner": legacy_owner,
+            "dipolar_tensor_selector": resolved["dipolar_tensor_selector"],
+            "nuclear_relaxation_options": resolved["nuclear_relaxation_options"],
             "created_at": _next_timestamp(),
         }
         entities.setdefault("magnetic_field_rows", []).append(row_payload)
@@ -1816,29 +1959,52 @@ def _magnetic_fields_become_durable_entities(
                 form=page_form_map,
                 magnetic_structure_id=page_struct_id,
             )
+    elif reconcile_existing and (has_page_form or page_struct_id is not None):
+        _reconcile_existing_row(
+            existing_by_legacy_owner[_MAGNETIC_FIELD_PAGE_OWNER],
+            preferred_label="",
+            form=page_form_map,
+            magnetic_structure_id=page_struct_id,
+            has_explicit_form=has_page_form and bool(page_form_map),
+            has_explicit_structure=page_struct_id is not None or isinstance(manifest_ms, dict),
+        )
 
     if isinstance(raw_workspaces, list):
         for workspace in raw_workspaces:
             if not isinstance(workspace, dict):
                 continue
             ws_id = str(workspace.get("id", "")).strip()
-            if not ws_id or ws_id in existing_by_legacy_owner:
+            if not ws_id:
                 continue
             ws_title = str(workspace.get("title", "")).strip()
             ws_ms = workspace.get("magnetic_structure")
+            has_ws_ms = False
             if _nonempty_magnetic_structure(ws_ms):
                 assert isinstance(ws_ms, dict)
                 preferred_ms = (
                     ws_title or _magnetic_structure_source_stem(ws_ms) or "Magnetic structure"
                 )
                 ws_struct_id = _ensure_magnetic_structure(active_host_id, ws_ms, preferred_ms)
+                has_ws_ms = True
             elif isinstance(ws_ms, dict) and isinstance(ws_ms.get("components"), list):
                 # Explicitly cleared built model: preserve unassigned instead of inheriting page model.
                 ws_struct_id = None
+                has_ws_ms = True
             else:
                 ws_struct_id = page_struct_id
             ws_form = workspace.get("form")
             form_map = ws_form if isinstance(ws_form, Mapping) else {}
+            if ws_id in existing_by_legacy_owner:
+                if reconcile_existing:
+                    _reconcile_existing_row(
+                        existing_by_legacy_owner[ws_id],
+                        preferred_label=ws_title,
+                        form=form_map,
+                        magnetic_structure_id=ws_struct_id,
+                        has_explicit_form=isinstance(ws_form, Mapping) and bool(form_map),
+                        has_explicit_structure=has_ws_ms or page_struct_id is not None,
+                    )
+                continue
             _build_row_payload(
                 legacy_owner=ws_id,
                 preferred_label=ws_title,
@@ -1853,6 +2019,40 @@ def _magnetic_fields_become_durable_entities(
         if legacy_owner and row.get("id")
     }
     if owner_remap:
+        remapped_owner_types: set[tuple[str, str]] = set()
+        for result in entities.get("results", []):
+            if not isinstance(result, dict):
+                continue
+            data = result.get("data")
+            if not isinstance(data, dict):
+                continue
+            result_type = result.get("result_type")
+            if result_type in _MAGNETIC_FIELD_OWNED_RESULT_TYPES:
+                owner = str(data.get("owner", "")).strip()
+                if owner in owner_remap:
+                    remapped_owner_types.add((owner_remap[owner], str(result_type)))
+
+        superseded_ids: set[str] = set()
+        if remapped_owner_types:
+            for result in entities.get("results", []):
+                if not isinstance(result, dict):
+                    continue
+                data = result.get("data")
+                if not isinstance(data, dict):
+                    continue
+                result_type = str(result.get("result_type", ""))
+                owner = str(data.get("owner", "")).strip()
+                if (owner, result_type) in remapped_owner_types and result.get("id"):
+                    superseded_ids.add(str(result["id"]))
+        if superseded_ids:
+            entities["results"] = [
+                result
+                for result in entities.get("results", [])
+                if not (isinstance(result, dict) and str(result.get("id")) in superseded_ids)
+            ]
+            for old_result_id in superseded_ids:
+                changed.add(("results", old_result_id))
+
         for result in entities.get("results", []):
             if not isinstance(result, dict):
                 continue
@@ -1902,23 +2102,35 @@ def _magnetic_fields_become_durable_entities(
 
 
 def move_magnetic_fields_to_durable_entities(
-    manifest: dict[str, Any], entities: EntityPayloads, ui_state: dict[str, Any]
+    manifest: dict[str, Any],
+    entities: EntityPayloads,
+    ui_state: dict[str, Any],
+    *,
+    diverged_row_ids: set[str] | None = None,
 ) -> set[EntityKey]:
     """Move legacy Magnetic Fields form/workspace state out of ``ui_state``, in place.
 
     Projects saved at schema 11 before the Magnetic Fields cutover still keep
     ``ui_state["magnetic_field_form"]`` and ``ui_state["magnetic_field_workspaces"]``
-    alongside legacy owned result records. This runs the same idempotent
-    conversion as the schema 10 → 11 step whenever either deferred key is
-    present so those projects upgrade losslessly before retired keys are
-    stripped.
+    alongside legacy owned result records, and may also already carry durable
+    ``magnetic_field_rows`` created on an earlier Wave 3/4 load. This reconciles
+    those rows with the latest legacy edits (recording any diverged row IDs in
+    ``diverged_row_ids`` so post-load finalization does not stamp a stale
+    fingerprint) and converts any unmigrated forms/workspaces before retired
+    keys are stripped.
     """
 
     if not isinstance(ui_state, dict) or not any(
         key in ui_state for key in DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS
     ):
         return set()
-    return _magnetic_fields_become_durable_entities(manifest, entities, ui_state)
+    return _magnetic_fields_become_durable_entities(
+        manifest,
+        entities,
+        ui_state,
+        reconcile_existing=True,
+        diverged_row_ids=diverged_row_ids,
+    )
 
 
 def _entities_step(

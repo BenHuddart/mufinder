@@ -53,6 +53,16 @@ Compatibility ledger
        ``MagneticFieldWidget`` uses the shared ``theme.py`` scales and
        application stylesheet without a page-specific stylesheet.
      - Removed; no compatibility shim needed.
+   * - ``dipolar_tensor_selector`` / ``nuclear_relaxation_options`` on
+       ``MagneticFieldRow``
+     - ``entities/magnetic_field_rows/<id>.json``; ``mufinder.domain.models``;
+       ``mufinder.persistence.project_codec``; ``mufinder.persistence.migrations``
+     - Optional additive mappings (defaulting to ``{}``) storing each row's
+       secondary Dipolar Tensor atom selector and Nuclear Relaxation options.
+       Migrated from legacy ``magnetic_field_form`` and
+       ``magnetic_field_workspaces`` when present; schema-11 rows saved without
+       them decode cleanly with empty defaults.
+     - Current schema-11 optional fields, not deprecated.
    * - ``"spin_polarized": null`` in row parameter mappings
      - ``parameter_values`` in workflow row configurations (Muon Relaxations,
        Quantum Corrections, Energy Barriers); ``mufinder.app.adapter_common``,

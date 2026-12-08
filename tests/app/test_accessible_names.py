@@ -99,10 +99,23 @@ def _stage_rows(window, document) -> None:
         [{"id": str(uuid4()), "label": "Manual Site 1", "fractional_position": [0.1, 0.2, 0.3]}],
         charge_states=(POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE),
     )
-    # Magnetic Fields + Polarisation both list a durable row with stored field results.
+    # Magnetic Fields + Polarisation both list a completed durable row with stored field results.
+    from mufinder.science.magnetic_structure import MagneticStructureModel
     from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from tests.support.magnetic_fields import z_moment_component
 
-    mf_row = add_manual_row(document, (0.25, 0.25, 0.25), label="Site 1")
+    mag_struct = create_magnetic_structure(
+        document,
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "FM", 0),)),
+    )
+    mf_row = add_manual_row(
+        document,
+        (0.5, 0.0, 0.0),
+        label="Site 1",
+        magnetic_structure_id=mag_struct.id,
+    )
     store_row_field_result(
         document,
         mf_row.id,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -183,6 +183,7 @@ class MagneticFieldWidget(QWidget):
         self._samples: list[tuple[UUID, str]] = []
         self._has_host = False
         self._rebuilding = False
+        self._removal_detail_provider: Callable[[Sequence[UUID]], str] | None = None
 
         # Header controls.
         self._title = QLabel("Magnetic Fields", self)
@@ -772,14 +773,22 @@ class MagneticFieldWidget(QWidget):
                 parent=self,
             )
 
+    def set_removal_detail_provider(self, provider: Callable[[Sequence[UUID]], str] | None) -> None:
+        """Register a callback returning removal consequence details for ``row_ids``."""
+
+        self._removal_detail_provider = provider
+
     def _confirm_single_remove(self, row_id: UUID) -> bool:
         row = self._rows_by_id.get(row_id)
         name = f"'{row.label}'" if row is not None and row.label else "this calculation row"
-        detail = (
-            "Stored magnetic-field results for this row will also be removed."
-            if row is not None and row.has_result
-            else ""
-        )
+        if self._removal_detail_provider is not None:
+            detail = self._removal_detail_provider((row_id,))
+        else:
+            detail = (
+                "Stored magnetic-field results for this row will also be removed."
+                if row is not None and row.has_result
+                else ""
+            )
         return workflow_table_utils.confirm_destructive(
             self,
             "Remove field calculation",
@@ -789,6 +798,8 @@ class MagneticFieldWidget(QWidget):
         )
 
     def _removal_consequence(self, keys: tuple[UUID, ...]) -> str:
+        if self._removal_detail_provider is not None:
+            return self._removal_detail_provider(keys)
         with_results = sum(
             1 for key in keys if (row := self._rows_by_id.get(key)) is not None and row.has_result
         )

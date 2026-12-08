@@ -434,3 +434,67 @@ def test_activating_already_assigned_asset_or_none_still_prompts_for_other_selec
         assert assigned[-1] == ([r1.row_id, r2.row_id], None)
     finally:
         widget.close()
+
+
+def test_closed_combo_direct_keyboard_activation_snapshots_selection_and_restores_manage(
+    qapp, monkeypatch
+) -> None:
+    """Pressing End/Down directly on a closed asset combo snapshots multi-row selection."""
+
+    from PySide6.QtTest import QTest
+    import mufinder.app.magnetic_field_widget as widget_module
+
+    struct_a = (uuid4(), "Fe FM")
+    struct_b = (uuid4(), "Fe AFM")
+    r1 = _row("Site 1", magnetic_structure_id=struct_a[0])
+    r2 = _row("Site 2", magnetic_structure_id=None)
+
+    widget = MagneticFieldWidget()
+    widget.show()
+    QApplication.processEvents()
+    try:
+        widget.set_state(
+            rows=[r1, r2],
+            magnetic_structures=[struct_a, struct_b],
+            samples=[],
+            has_host=True,
+        )
+        widget.select_rows_for_keys([str(r1.row_id), str(r2.row_id)])
+        combo = _combo_at(widget, 0, 2)
+        original_index = combo.currentIndex()
+        assert original_index == combo.findText("Fe FM")
+
+        seen_snapshots: list[list[UUID]] = []
+
+        def fake_resolve(_widget, *, clicked_key, snapshot_keys, **_kwargs):
+            seen_snapshots.append(list(snapshot_keys))
+            return list(snapshot_keys)
+
+        monkeypatch.setattr(widget_module, "resolve_target_keys", fake_resolve)
+        manage_calls: list[tuple[list[UUID], bool]] = []
+        assigned: list[tuple[list[UUID], UUID | None]] = []
+        widget.manage_magnetic_structures_requested.connect(
+            lambda ids, select: manage_calls.append((list(ids), select))
+        )
+        widget.magnetic_structure_assigned.connect(
+            lambda ids, sid: assigned.append((list(ids), sid))
+        )
+
+        # Pressing End on a closed combo jumps directly to "Manage magnetic structures…".
+        combo.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(combo, Qt.Key.Key_End)
+        QApplication.processEvents()
+
+        assert seen_snapshots == [[r1.row_id, r2.row_id]]
+        assert manage_calls == [([r1.row_id, r2.row_id], True)]
+        assert combo.currentIndex() == original_index
+
+        # Pressing Down on a closed combo directly activates the next asset for both rows.
+        QTest.keyClick(combo, Qt.Key.Key_Down)
+        QApplication.processEvents()
+
+        assert seen_snapshots == [[r1.row_id, r2.row_id], [r1.row_id, r2.row_id]]
+        assert assigned == [([r1.row_id, r2.row_id], struct_b[0])]
+    finally:
+        widget.close()

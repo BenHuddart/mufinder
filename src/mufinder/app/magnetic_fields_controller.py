@@ -95,6 +95,7 @@ from mufinder.services.project_document import ProjectDocument, active_host_stru
 from mufinder.services.stopping_sites import (
     SiteSelectionRequest,
     reconcile_after_magnetic_field_change,
+    sites_leaving_catalogue_for_magnetic_rows,
     stopping_site_by_key,
 )
 
@@ -114,7 +115,7 @@ class MagneticFieldsDeps:
 
     document: Callable[[], ProjectDocument | None]
     dialog_parent: Callable[[], QWidget]
-    persist_document: Callable[..., bool]
+    persist_document: Callable[..., bool | None]
     refresh_navigator: Callable[[], None]
     refresh_journal: Callable[[], None]
     refresh_polarisation: Callable[[], None]
@@ -189,6 +190,7 @@ class MagneticFieldsController(QObject):
         self._view.nuclear_widths_requested.connect(self.open_nuclear_widths)
         self._view.inspect_failure_requested.connect(self.inspect_failure)
         self._view.open_polarisation_requested.connect(self.open_polarisation)
+        self._view.set_removal_detail_provider(self.removal_detail_for_rows)
 
     # --- View & Results window lifecycle ------------------------------------
 
@@ -357,7 +359,7 @@ class MagneticFieldsController(QObject):
         saved = self._deps.persist_document(
             failure_message="Sites were added to Magnetic Fields, but autosave failed."
         )
-        if saved:
+        if saved is not False:
             self._deps.show_status(f"Added {plural(len(added_ids), 'site')} to Magnetic Fields.")
 
     def add_manual_site(self) -> None:
@@ -406,7 +408,7 @@ class MagneticFieldsController(QObject):
         saved = self._deps.persist_document(
             failure_message="Manual muon site was added, but autosave failed."
         )
-        if saved:
+        if saved is not False:
             self._deps.show_status(f"Added manual site '{row.label}'.")
 
     def rename_row(self, row_id: object, new_label: str) -> None:
@@ -477,7 +479,7 @@ class MagneticFieldsController(QObject):
         saved = self._deps.persist_document(
             failure_message="Magnetic structure assignment was updated, but autosave failed."
         )
-        if saved and updated > 1:
+        if saved is not False and updated > 1:
             self._deps.show_status(f"Updated magnetic structure on {plural(updated, 'row')}.")
 
     def assign_sample(self, row_ids: object, sample_id: object) -> None:
@@ -516,7 +518,7 @@ class MagneticFieldsController(QObject):
         saved = self._deps.persist_document(
             failure_message="Sample assignment was updated, but autosave failed."
         )
-        if saved and updated > 1:
+        if saved is not False and updated > 1:
             self._deps.show_status(f"Updated sample on {plural(updated, 'row')}.")
 
     def manage_magnetic_structures(
@@ -664,7 +666,7 @@ class MagneticFieldsController(QObject):
         saved = self._deps.persist_document(
             failure_message="Magnetic field parameters were updated, but autosave failed."
         )
-        if saved:
+        if saved is not False:
             if outcome.skipped_measured_magnetization_message:
                 self._deps.show_status(outcome.skipped_measured_magnetization_message)
             else:
@@ -695,7 +697,7 @@ class MagneticFieldsController(QObject):
         saved = self._deps.persist_document(
             failure_message="Calculation row was duplicated, but autosave failed."
         )
-        if saved:
+        if saved is not False:
             self._deps.show_status(f"Duplicated calculation row as '{copy_row.label}'.")
 
     def remove_rows(self, row_ids: object, already_confirmed: bool = False) -> None:
@@ -709,6 +711,44 @@ class MagneticFieldsController(QObject):
             parent=self._deps.dialog_parent,
         )
 
+    def removal_detail_for_rows(self, row_ids: Sequence[UUID]) -> str:
+        """Describe stored results and any orphaned stale sites removed with ``row_ids``."""
+
+        document = self._deps.document()
+        if document is None:
+            return ""
+        ids = tuple(
+            rid for rid in row_ids if isinstance(rid, UUID) and rid in document.magnetic_field_rows
+        )
+        if not ids:
+            return ""
+        parts: list[str] = []
+        with_results = sum(
+            1
+            for rid in ids
+            if magnetic_field_row_result(document, rid, MAGNETIC_FIELD_RESULT_TYPE) is not None
+        )
+        if with_results:
+            if len(ids) == 1:
+                parts.append("Stored magnetic-field results for this row will also be removed.")
+            else:
+                parts.append(f"{plural(with_results, 'stored field result')} will also be removed.")
+        leaving_sites = sites_leaving_catalogue_for_magnetic_rows(document, ids)
+        if leaving_sites:
+            names = [f"'{site.name.strip() or 'Muon site'}'" for site in leaving_sites]
+            listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+            if len(leaving_sites) == 1:
+                parts.append(
+                    f"{listed} leaves the Site catalogue with its name and notes: "
+                    "it is stale and no other page uses it."
+                )
+            else:
+                parts.append(
+                    f"{listed} leave the Site catalogue with their names and notes: "
+                    "they are stale and no other page uses them."
+                )
+        return " ".join(parts)
+
     def _remove_rows_impl(self, row_ids: object, already_confirmed: bool) -> None:
         document = self._deps.document()
         if document is None or self._deps.shutting_down():
@@ -721,16 +761,7 @@ class MagneticFieldsController(QObject):
         if not ids:
             return
         if not already_confirmed:
-            with_results = sum(
-                1
-                for rid in ids
-                if magnetic_field_row_result(document, rid, MAGNETIC_FIELD_RESULT_TYPE) is not None
-            )
-            detail = (
-                f"{plural(with_results, 'stored field result')} will also be removed."
-                if with_results
-                else ""
-            )
+            detail = self.removal_detail_for_rows(ids)
             if not workflow_table_utils.confirm_destructive(
                 self._deps.dialog_parent(),
                 "Remove field calculations",
@@ -753,7 +784,7 @@ class MagneticFieldsController(QObject):
         saved = self._deps.persist_document(
             failure_message="Field calculation rows were removed, but autosave failed."
         )
-        if saved:
+        if saved is not False:
             self._deps.show_status(f"Removed {plural(len(removed), 'field calculation row')}.")
 
     # --- Batch local calculation --------------------------------------------
@@ -864,13 +895,13 @@ class MagneticFieldsController(QObject):
         self._deps.refresh_navigator()
         self._deps.refresh_journal()
         self._deps.refresh_polarisation()
-        saved = True
+        saved: bool | None = True
         if succeeded_count or failed_count:
             saved = self._deps.persist_document(
                 failure_message="Magnetic field results were updated, but autosave failed."
             )
 
-        if not saved:
+        if saved is False:
             return
 
         if cancelled:
@@ -1003,35 +1034,59 @@ class MagneticFieldsController(QObject):
                 confirm_cancel=self._confirm_cancel_calculation,
             )
 
+        initial_selector = dict(row.dipolar_tensor_selector)
+        include_equiv = bool(
+            initial_selector.get("include_equivalent_sites", row.include_equivalent_sites)
+        )
         dialog = DipolarTensorDialog(
             host,
             model,
             site,
-            include_equivalent_sites=row.include_equivalent_sites,
+            selector_state=initial_selector or None,
+            include_equivalent_sites=include_equiv,
             results_state=initial_results,
             host_moments_moved=moved,
             calculate_callback=_calculate,
             parent=self._deps.dialog_parent(),
         )
+        opening_selector = (
+            dict(dialog.selector_state())
+            if callable(getattr(dialog, "selector_state", None))
+            else initial_selector
+        )
         try:
             dialog.exec()
             final_results = dialog.results_state()
+            final_selector = (
+                dict(dialog.selector_state())
+                if callable(getattr(dialog, "selector_state", None))
+                else initial_selector
+            )
         finally:
             dialog.deleteLater()
 
-        if (
-            final_results
-            and final_results != initial_results
-            and row.id in document.magnetic_field_rows
-        ):
-            store_row_dipolar_tensor_result(
-                document,
-                row.id,
-                results=final_results,
-                site_source=site.source,
-            )
+        current_row = document.magnetic_field_rows.get(row.id)
+        if current_row is None:
+            return
+        results_changed = bool(final_results) and final_results != initial_results
+        selector_changed = final_selector != opening_selector or (
+            bool(initial_selector) and final_selector != initial_selector
+        )
+        if results_changed or selector_changed:
+            current_row.dipolar_tensor_selector = final_selector
+            if results_changed:
+                store_row_dipolar_tensor_result(
+                    document,
+                    row.id,
+                    results=final_results,
+                    site_source=site.source,
+                )
             self._deps.persist_document(
-                failure_message="Dipolar tensor results were calculated, but autosave failed."
+                failure_message=(
+                    "Dipolar tensor results were calculated, but autosave failed."
+                    if results_changed
+                    else "Dipolar tensor settings were updated, but autosave failed."
+                )
             )
 
     def open_nuclear_widths(self, row_id: object) -> None:
@@ -1072,9 +1127,14 @@ class MagneticFieldsController(QObject):
         initial_results = attached.get("nuclear_relaxation_results", {})
         if not isinstance(initial_results, dict):
             initial_results = {}
-        options_state: dict[str, object] = {
-            "use_distortion_correction": bool(row.include_distortion and distortion_available)
-        }
+        initial_options = dict(row.nuclear_relaxation_options)
+        options_state: dict[str, object] = dict(initial_options)
+        if "use_distortion_correction" not in options_state:
+            options_state["use_distortion_correction"] = bool(
+                row.include_distortion and distortion_available
+            )
+        elif not distortion_available:
+            options_state["use_distortion_correction"] = False
 
         def _calculate(dialog: NuclearRelaxationDialog) -> object:
             request = prepare_nuclear_relaxation_calculation(
@@ -1101,25 +1161,44 @@ class MagneticFieldsController(QObject):
             calculate_callback=_calculate,
             parent=self._deps.dialog_parent(),
         )
+        opening_options = (
+            dict(dialog.options_state())
+            if callable(getattr(dialog, "options_state", None))
+            else initial_options
+        )
         try:
             dialog.exec()
             final_results = dialog.results_state()
+            final_options = (
+                dict(dialog.options_state())
+                if callable(getattr(dialog, "options_state", None))
+                else initial_options
+            )
         finally:
             dialog.deleteLater()
 
-        if (
-            final_results
-            and final_results != initial_results
-            and row.id in document.magnetic_field_rows
-        ):
-            store_row_nuclear_relaxation_result(
-                document,
-                row.id,
-                result=final_results,
-                site_source=site.source,
-            )
+        current_row = document.magnetic_field_rows.get(row.id)
+        if current_row is None:
+            return
+        results_changed = bool(final_results) and final_results != initial_results
+        options_changed = final_options != opening_options or (
+            bool(initial_options) and final_options != initial_options
+        )
+        if results_changed or options_changed:
+            current_row.nuclear_relaxation_options = final_options
+            if results_changed:
+                store_row_nuclear_relaxation_result(
+                    document,
+                    row.id,
+                    result=final_results,
+                    site_source=site.source,
+                )
             self._deps.persist_document(
-                failure_message="Nuclear relaxation results were calculated, but autosave failed."
+                failure_message=(
+                    "Nuclear relaxation results were calculated, but autosave failed."
+                    if results_changed
+                    else "Nuclear relaxation settings were updated, but autosave failed."
+                )
             )
 
     def inspect_failure(self, row_id: object) -> None:

@@ -859,15 +859,23 @@ def _usage_index(
     without: tuple[UUID, Collection[str]] | None = None,
     *,
     without_pairs: Collection[tuple[UUID, str]] = (),
+    without_magnetic_row_ids: Collection[UUID] = (),
 ) -> _UsageIndex:
-    """Index the downstream uses; ``without`` or ``without_pairs`` leaves out rows being dropped."""
+    """Index the downstream uses; ``without``, ``without_pairs``, or ``without_magnetic_row_ids`` leave out dropped rows."""
 
     excluded = {(str(def_id), key) for def_id, key in without_pairs}
+    excluded_magnetic = {str(rid) for rid in without_magnetic_row_ids}
     entries: list[_DownstreamUse] = []
     for entry in _downstream_uses(document):
         if without is not None and entry.use.owner == str(without[0]) and entry.key in without[1]:
             continue
         if excluded and (entry.use.owner, entry.key) in excluded:
+            continue
+        if (
+            excluded_magnetic
+            and entry.use.kind is SiteUseKind.MAGNETIC_FIELDS
+            and entry.use.row_key in excluded_magnetic
+        ):
             continue
         entries.append(entry)
     return _UsageIndex(document, tuple(entries))
@@ -913,6 +921,34 @@ def keys_leaving_catalogue_for_rows(
         for record in kept
         if record.source_key not in backed and not _kept_record_stays(record, usage)
     }
+
+
+def sites_leaving_catalogue_for_magnetic_rows(
+    document: ProjectDocument | None,
+    row_ids: Collection[UUID],
+) -> list[StoppingSite]:
+    """Return orphaned stale stopping sites that leave the Site catalogue when ``row_ids`` go."""
+
+    if document is None or not row_ids:
+        return []
+    candidate_ids: list[UUID] = []
+    seen: set[UUID] = set()
+    for row_id in row_ids:
+        row = document.magnetic_field_rows.get(row_id)
+        if row is None or row.stopping_site_id is None or row.stopping_site_id in seen:
+            continue
+        site = document.stopping_sites.get(row.stopping_site_id)
+        if site is not None and site.stale_reason in _ORPHAN_REASONS:
+            seen.add(site.id)
+            candidate_ids.append(site.id)
+    if not candidate_ids:
+        return []
+    usage = _usage_index(document, without_magnetic_row_ids=row_ids)
+    return [
+        document.stopping_sites[site_id]
+        for site_id in candidate_ids
+        if not _kept_record_stays(document.stopping_sites[site_id], usage)
+    ]
 
 
 def keys_leaving_catalogue(

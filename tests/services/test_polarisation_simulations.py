@@ -1283,3 +1283,61 @@ def test_polarisation_restricts_row_sources_to_active_host_and_guards_edited_job
     assert magnetic_field_row_owner(row_other.id) in host_b_owners
     assert magnetic_field_row_owner(migrated_host_a_row.id) not in host_b_owners
     assert MAGNETIC_FIELD_PAGE_OWNER not in host_b_owners
+
+
+def test_polarisation_excludes_durable_row_without_calculated_fingerprint(tmp_path: Path) -> None:
+    """A durable row with a saved result but no fingerprint is out of date and excluded from Polarisation."""
+
+    from mufinder.science.magnetic_structure import (
+        AtomSelector,
+        MagneticStructureModel,
+        build_collinear_component,
+    )
+    from mufinder.services.magnetic_field_rows import (
+        MagneticFieldRowStatus,
+        add_manual_row,
+        magnetic_field_row_owner,
+        magnetic_field_row_status,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+
+    service = ProjectService()
+    document, _host = muon_host_document(service, tmp_path)
+    model = MagneticStructureModel(
+        components=(
+            build_collinear_component(
+                label="FM",
+                selector=AtomSelector.all(),
+                q_coeff=(0.0, 0.0, 0.0),
+                moment=(0.0, 0.0, 1.0),
+            ),
+        )
+    )
+    mag_struct = create_magnetic_structure(document, name="FM", model=model)
+    row = add_manual_row(
+        document,
+        (0.5, 0.0, 0.0),
+        label="Unfingerprinted site",
+        magnetic_structure_id=mag_struct.id,
+    )
+    store_row_field_result(
+        document,
+        row.id,
+        kind="commensurate",
+        results=[_field((0.0, 0.0, 0.15), label="site 1", position=(0.5, 0.0, 0.0))],
+    )
+    owner = magnetic_field_row_owner(row.id)
+    assert [src.owner for src in field_sources(document)] == [owner]
+
+    # Simulate a migrated row whose fingerprint was left unset (e.g. distortion mismatch).
+    row.calculated_fingerprint = None
+    assert magnetic_field_row_status(document, row) is MagneticFieldRowStatus.EDITED
+    assert field_sources(document) == []
+    with pytest.raises(PolarisationError, match="out of date"):
+        prepare_polarisation_simulation(
+            document,
+            title="Stale",
+            settings=SETTINGS,
+            sources=[SimulationSource(owner, "", "", 1.0)],
+        )

@@ -379,6 +379,15 @@ def prepare_polarisation_simulation(
                 raise PolarisationError(
                     f"{row.label or source.title or source.owner} belongs to a different host structure"
                 )
+            if row is not None and resolved_owner not in titles:
+                existing_record = magnetic_field_result(
+                    document, resolved_owner, MAGNETIC_FIELD_RESULT_TYPE
+                )
+                if existing_record is not None:
+                    raise PolarisationError(
+                        f"{row.label or source.title or source.owner} is out of date; "
+                        "recalculate it on Magnetic Fields first"
+                    )
         record = (
             magnetic_field_result(document, resolved_owner, MAGNETIC_FIELD_RESULT_TYPE)
             if resolved_owner in titles
@@ -827,8 +836,7 @@ def _source_titles(document: ProjectDocument) -> dict[str, str]:
 
     for row in rows:
         if (
-            row.calculated_fingerprint is not None
-            and magnetic_field_row_status_detail(document, row).status
+            magnetic_field_row_status_detail(document, row).status
             is not MagneticFieldRowStatus.COMPLETED
         ):
             continue

@@ -57,7 +57,7 @@ def _setup(tmp_path: Path):
     deps = MagneticFieldsDeps(
         document=lambda: doc_ref[0],
         dialog_parent=lambda: view,
-        persist_document=lambda *_args, **_kwargs: events.append("persist") or True,
+        persist_document=lambda *_args, **_kwargs: events.append("persist"),
         refresh_navigator=lambda: events.append("nav"),
         refresh_journal=lambda: events.append("journal"),
         refresh_polarisation=lambda: events.append("pol"),
@@ -484,6 +484,192 @@ def test_autosave_failure_status_not_overwritten_after_mutations_and_batch_calcu
         statuses.clear()
         ctrl.calculate_rows([row.id])
         assert statuses == ["Magnetic field results were updated, but autosave failed."]
+    finally:
+        ctrl.close_results_windows()
+        view.close()
+
+
+def test_none_persist_return_still_shows_status_messages(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real ``MainWindow._persist_document_ui_state`` returns None on success; statuses still show."""
+
+    _svc, doc, host, view, ctrl, events, statuses, _pol, _ref = _setup(tmp_path)
+    struct = create_magnetic_structure(
+        doc, name="CoO FM", model=_fm_model(), host_structure_id=host.id
+    )
+    row = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        label="Row 1",
+        host_structure_id=host.id,
+        magnetic_structure_id=struct.id,
+    )
+    try:
+        ctrl.refresh_view()
+
+        statuses.clear()
+        ctrl.duplicate_row(row.id)
+        assert any("Duplicated" in s for s in statuses)
+
+        copy_id = next(rid for rid in doc.magnetic_field_rows if rid != row.id)
+        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_kw: True)
+        statuses.clear()
+        ctrl.remove_rows([copy_id])
+        assert any("Removed" in s for s in statuses)
+
+        fake_outcome = MagneticFieldCalculation(
+            kind="commensurate",
+            results=(field_result((0.0, 0.0, 0.3), label="site 1", position=(0.5, 0.0, 0.0)),),
+            status="Calculated 1 site.",
+        )
+        monkeypatch.setattr(
+            controller_module,
+            "run_blocking_call",
+            lambda _parent, _fn, **_kw: fake_outcome,
+        )
+        statuses.clear()
+        ctrl.calculate_rows([row.id])
+        assert any("Calculated local magnetic fields" in s for s in statuses)
+        assert "persist" in events
+    finally:
+        ctrl.close_results_windows()
+        view.close()
+
+
+def test_secondary_calculator_settings_persist_per_row_and_copy_on_duplicate(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dipolar tensor selector and nuclear relaxation options persist per row and copy on duplicate."""
+
+    from mufinder.app.magnetic_analysis_dialogs import DipolarTensorDialog, NuclearRelaxationDialog
+
+    _svc, doc, host, view, ctrl, _events, _statuses, _pol, _ref = _setup(tmp_path)
+    struct = create_magnetic_structure(
+        doc, name="CoO FM", model=_fm_model(), host_structure_id=host.id
+    )
+    row = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        label="Row 1",
+        host_structure_id=host.id,
+        magnetic_structure_id=struct.id,
+    )
+
+    # 1. DipolarTensorDialog: mutate selector + include_equivalent_sites on first exec,
+    # then assert second open restores them.
+    dipolar_opened_states: list[dict[str, object]] = []
+    dipolar_exec_count = 0
+
+    def fake_dipolar_exec(dialog_self: DipolarTensorDialog) -> int:
+        nonlocal dipolar_exec_count
+        dipolar_exec_count += 1
+        dipolar_opened_states.append(dialog_self.selector_state())
+        if dipolar_exec_count == 1:
+            dialog_self._include_equivalent_sites.setChecked(True)
+            dialog_self._all_atoms_radio.setChecked(True)
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(DipolarTensorDialog, "exec", fake_dipolar_exec)
+
+    # 2. NuclearRelaxationDialog: mutate regime/sample/direction on first exec,
+    # then assert second open restores them.
+    nuclear_opened_states: list[dict[str, object]] = []
+    nuclear_exec_count = 0
+
+    def fake_nuclear_exec(dialog_self: NuclearRelaxationDialog) -> int:
+        nonlocal nuclear_exec_count
+        nuclear_exec_count += 1
+        nuclear_opened_states.append(dialog_self.options_state())
+        if nuclear_exec_count == 1:
+            dialog_self._regime_combo.setCurrentIndex(dialog_self._regime_combo.findData("tf"))
+            dialog_self._sample_combo.setCurrentIndex(
+                dialog_self._sample_combo.findData("single_crystal")
+            )
+            dialog_self._direction_x.setText("1")
+            dialog_self._direction_y.setText("1")
+            dialog_self._direction_z.setText("0")
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(NuclearRelaxationDialog, "exec", fake_nuclear_exec)
+
+    try:
+        ctrl.refresh_view()
+
+        ctrl.open_dipolar_tensor(row.id)
+        assert row.dipolar_tensor_selector["include_equivalent_sites"] is True
+        assert row.dipolar_tensor_selector["mode"] == "selector"
+        ctrl.open_dipolar_tensor(row.id)
+        assert dipolar_opened_states[1] == row.dipolar_tensor_selector
+
+        ctrl.open_nuclear_widths(row.id)
+        assert row.nuclear_relaxation_options["mode"] == "tf_single_crystal"
+        assert row.nuclear_relaxation_options["direction"] == [1.0, 1.0, 0.0]
+        ctrl.open_nuclear_widths(row.id)
+        assert nuclear_opened_states[1] == row.nuclear_relaxation_options
+
+        # Duplicating the row deep-copies both secondary calculator settings.
+        ctrl.duplicate_row(row.id)
+        copy_row = next(r for r in doc.magnetic_field_rows.values() if r.id != row.id)
+        assert copy_row.dipolar_tensor_selector == row.dipolar_tensor_selector
+        assert copy_row.nuclear_relaxation_options == row.nuclear_relaxation_options
+        assert copy_row.dipolar_tensor_selector is not row.dipolar_tensor_selector
+        assert copy_row.nuclear_relaxation_options is not row.nuclear_relaxation_options
+    finally:
+        ctrl.close_results_windows()
+        view.close()
+
+
+def test_removing_rows_discloses_orphaned_stale_catalogue_sites_for_toolbar_and_inline_remove(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both toolbar/Delete removal and inline ✕ removal warn when removing rows prunes a stale site."""
+
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
+    from mufinder.services.stopping_sites import STALE_RELAXATION_REASON
+
+    _svc, doc, host, view, ctrl, _events, _statuses, _pol, _ref = _setup(tmp_path)
+    stale_site = StoppingSite(
+        name="8c · site 1",
+        host_structure_id=host.id,
+        origin_kind=STOPPING_SITE_CLUSTER_ORIGIN,
+        source_key="site:stale:1",
+        fractional_position=[0.5, 0.0, 0.0],
+        stale_reason=STALE_RELAXATION_REASON,
+    )
+    doc.stopping_sites[stale_site.id] = stale_site
+    row1 = add_row_from_stopping_site(doc, stale_site.id, label="Calc 1")
+    row2 = add_row_from_stopping_site(doc, stale_site.id, label="Calc 2")
+
+    confirm_details: list[str] = []
+
+    def capture_confirm(_parent, _title, _question, *, detail: str = "", **_kw) -> bool:
+        confirm_details.append(detail)
+        return False
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", capture_confirm)
+
+    try:
+        ctrl.refresh_view()
+
+        # Removing only one of the two rows keeps the site used -> no catalogue-removal warning.
+        ctrl.remove_rows([row1.id])
+        assert confirm_details[-1] == ""
+
+        # Removing both rows together drops the last usage -> discloses catalogue removal.
+        ctrl.remove_rows([row1.id, row2.id])
+        assert "'8c · site 1' leaves the Site catalogue" in confirm_details[-1]
+
+        # Remove row2 for real so only row1 remains, then test inline ✕ confirmation.
+        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_kw: True)
+        ctrl.remove_rows([row2.id])
+        assert stale_site.id in doc.stopping_sites
+
+        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", capture_confirm)
+        remove_btn = view.table.cellWidget(0, view._REMOVE_COLUMN)
+        assert remove_btn is not None
+        view._on_row_remove_clicked(remove_btn, row1.id)
+        assert "'8c · site 1' leaves the Site catalogue" in confirm_details[-1]
     finally:
         ctrl.close_results_windows()
         view.close()
