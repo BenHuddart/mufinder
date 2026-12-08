@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QDialog, QMessageBox, QPushButton, QWidget
 
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
-from mufinder.app.magnetic_structure_builder import MagneticStructureBuilderDialog
+from mufinder.app.magnetic_structure_manager_dialog import MagneticStructureManagerDialog
 from mufinder.app.main_window import MainWindow
 from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
 from mufinder.app.supercell_dialog import SupercellEditorDialog
@@ -319,7 +319,7 @@ def test_an_unchanged_refresh_rebuilds_no_viewer_in_the_supercell_editor(
     assert measured == [Counter()]
 
 
-def test_an_unchanged_refresh_rebuilds_no_viewer_in_the_magnetic_structure_builder(
+def test_an_unchanged_refresh_rebuilds_no_viewer_in_the_magnetic_structure_manager(
     qapp, tmp_path: Path, window: MainWindow, renders: Counter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _open_muon_project(qapp, window, tmp_path)
@@ -328,13 +328,13 @@ def test_an_unchanged_refresh_rebuilds_no_viewer_in_the_magnetic_structure_build
     measured: list[Counter] = []
     opened = _measure_while_open(
         monkeypatch,
-        MagneticStructureBuilderDialog,
+        MagneticStructureManagerDialog,
         lambda dialog: measured.append(
             _rebuilds_over_two_unchanged_refreshes(qapp, window, renders, dialog)
         ),
     )
 
-    window._magnetic_field_view._edit_structure_button.click()
+    window._magnetic_field_view._magnetic_structures_button.click()
 
     assert len(opened) == 1
     assert measured == [Counter()]

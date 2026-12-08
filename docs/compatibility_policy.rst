@@ -17,6 +17,52 @@ Compatibility ledger
      - Location
      - Purpose
      - Expiry policy
+   * - ``magnetic_field_form``, ``magnetic_field_workspaces``,
+       ``show_every_relaxed_site_magnetic_fields`` in ``ui_state``
+     - ``mufinder.persistence.migrations`` (``RETIRED_UI_STATE_KEYS``,
+       ``DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS``);
+       ``mufinder.services.project_service``;
+       ``mufinder.services.magnetic_field_results``;
+       ``mufinder.services.polarisation_simulations``
+     - Retired. Magnetic Fields state lives in durable
+       ``SavedMagneticStructure``, ``SavedSample`` and ``MagneticFieldRow``
+       entities (schema 11). Schema 10 → 11 migration and post-load finalization
+       read ``magnetic_field_form`` and ``magnetic_field_workspaces`` before
+       ``drop_retired_ui_state_keys`` removes all three keys from ``ui_state``.
+       Read-only fallbacks in ``magnetic_field_results`` and
+       ``polarisation_simulations`` keep unmigrated or legacy-owner results
+       readable. ``ALLOWED_UI_STATE_KEYS`` in ``tests/test_agent_harness.py``
+       pins the remaining live ``ui_state`` keys.
+     - Keep the Schema 10 → 11 migration readers while pre-schema-11 projects
+       may be loaded; production code never writes these keys.
+   * - ``magnetic_field_workspace_route`` /
+       ``magnetic_field_workspace_id_from_route``
+     - ``mufinder.domain.routes``; ``mufinder.app.project_navigator``;
+       ``mufinder.services.journal``
+     - Removed. Magnetic Fields no longer creates child workspace entries in the
+       Project Navigator; all calculations live as rows on the unified
+       ``magnetic_fields`` page. Historical ``field_calculated`` journal entries
+       route to ``magnetic_fields``.
+     - Removed; no compatibility shim needed.
+   * - ``MuonSiteSelectionDialog`` / ``mufinder.app.magnetic_site_dialog`` and
+       ``magnetic_fields_stylesheet``
+     - ``mufinder.app``; ``mufinder.app.theme``
+     - Removed. Candidate muon sites are added to Magnetic Fields through the
+       shared Site catalogue (``mufinder.app.muon_sites_dialog.choose_sites``)
+       and manual coordinates through ``ManualMuonSiteDialog``; the unified
+       ``MagneticFieldWidget`` uses the shared ``theme.py`` scales and
+       application stylesheet without a page-specific stylesheet.
+     - Removed; no compatibility shim needed.
+   * - ``dipolar_tensor_selector`` / ``nuclear_relaxation_options`` on
+       ``MagneticFieldRow``
+     - ``entities/magnetic_field_rows/<id>.json``; ``mufinder.domain.models``;
+       ``mufinder.persistence.project_codec``; ``mufinder.persistence.migrations``
+     - Optional additive mappings (defaulting to ``{}``) storing each row's
+       secondary Dipolar Tensor atom selector and Nuclear Relaxation options.
+       Migrated from legacy ``magnetic_field_form`` and
+       ``magnetic_field_workspaces`` when present; schema-11 rows saved without
+       them decode cleanly with empty defaults.
+     - Current schema-11 optional fields, not deprecated.
    * - ``"spin_polarized": null`` in row parameter mappings
      - ``parameter_values`` in workflow row configurations (Muon Relaxations,
        Quantum Corrections, Energy Barriers); ``mufinder.app.adapter_common``,

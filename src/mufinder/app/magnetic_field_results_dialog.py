@@ -584,7 +584,7 @@ class MagneticFieldResultsDialog(QDialog):
         if on_nuclear_widths is not None:
             self.nuclear_widths_requested.connect(on_nuclear_widths)
 
-        self.setMinimumSize(780, 520)
+        self.setMinimumSize(860, 520)
         self.resize(clamped_size(self, 1120, 760))
 
         self._fact_card = FactCard(accessible_name="Field calculation summary", parent=self)
@@ -830,10 +830,14 @@ class MagneticFieldResultsDialog(QDialog):
         self._dist_hint_label.setVisible(False)
         left_layout.addWidget(self._dist_hint_label)
 
+        left_panel.setMinimumWidth(420)
+        self._dist_left_panel = left_panel
         splitter.addWidget(left_panel)
 
         # Right pane: PlotFrame + Export plot data…
         right_panel = QWidget(splitter)
+        right_panel.setMinimumWidth(400)
+        self._dist_right_panel = right_panel
         right_layout = QVBoxLayout(right_panel)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(SPACING.sm)
@@ -862,8 +866,9 @@ class MagneticFieldResultsDialog(QDialog):
         right_layout.addLayout(plot_footer)
 
         splitter.addWidget(right_panel)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(0, 5)
+        splitter.setStretchFactor(1, 6)
+        splitter.setSizes([500, 620])
         layout.addWidget(splitter, 1)
         return page
 

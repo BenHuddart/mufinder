@@ -386,38 +386,29 @@ def test_commensurate_field_entries_skip_distributions_and_malformed_entries(
 def test_records_survive_a_save_and_reload(tmp_path: Path) -> None:
     service = ProjectService()
     document = _document(tmp_path)
-    document.ui_state["magnetic_field_form"] = store_magnetic_field_results(
-        document, MAGNETIC_FIELD_PAGE_OWNER, _form()
-    )
+    store_magnetic_field_results(document, MAGNETIC_FIELD_PAGE_OWNER, _form())
     service.save_project(document)
 
     reloaded = service.load_project(document.project_root)
 
-    assert (
-        attach_magnetic_field_results(
-            reloaded, MAGNETIC_FIELD_PAGE_OWNER, reloaded.ui_state["magnetic_field_form"]
-        )
-        == _form()
-    )
+    assert attach_magnetic_field_results(reloaded, MAGNETIC_FIELD_PAGE_OWNER, {}) == {
+        key: value for key, value in _form().items() if key != "histogram_bins"
+    }
 
 
 def test_field_records_keep_the_site_source_through_a_save_and_reload(tmp_path: Path) -> None:
     service = ProjectService()
     document = _document(tmp_path)
     form = _form(magnetic_field_results={**_FIELD, "site_source": "uep_clustering"})
-    document.ui_state["magnetic_field_form"] = store_magnetic_field_results(
-        document, MAGNETIC_FIELD_PAGE_OWNER, form
-    )
+    store_magnetic_field_results(document, MAGNETIC_FIELD_PAGE_OWNER, form)
     service.save_project(document)
 
     reloaded = service.load_project(document.project_root)
 
     record = magnetic_field_result(reloaded, MAGNETIC_FIELD_PAGE_OWNER, MAGNETIC_FIELD_RESULT_TYPE)
     assert record.data["site_source"] == "uep_clustering"
-    attached = attach_magnetic_field_results(
-        reloaded, MAGNETIC_FIELD_PAGE_OWNER, reloaded.ui_state["magnetic_field_form"]
-    )
-    assert attached == form
+    attached = attach_magnetic_field_results(reloaded, MAGNETIC_FIELD_PAGE_OWNER, {})
+    assert attached == {key: value for key, value in form.items() if key != "histogram_bins"}
 
 
 def test_attach_takes_a_missing_site_source_from_the_selected_site(tmp_path: Path) -> None:
@@ -451,9 +442,7 @@ def test_tensor_and_nuclear_records_keep_the_site_source_through_a_save_and_relo
         dipolar_tensor_results=[{**row, "site_source": "uep_clustering"} for row in _TENSORS],
         nuclear_relaxation_results={**_NUCLEAR, "site_source": "relaxation_clustering"},
     )
-    document.ui_state["magnetic_field_form"] = store_magnetic_field_results(
-        document, MAGNETIC_FIELD_PAGE_OWNER, form
-    )
+    store_magnetic_field_results(document, MAGNETIC_FIELD_PAGE_OWNER, form)
     service.save_project(document)
 
     reloaded = service.load_project(document.project_root)
@@ -474,10 +463,8 @@ def test_tensor_and_nuclear_records_keep_the_site_source_through_a_save_and_relo
         "result": _NUCLEAR,
         "site_source": "relaxation_clustering",
     }
-    attached = attach_magnetic_field_results(
-        reloaded, MAGNETIC_FIELD_PAGE_OWNER, reloaded.ui_state["magnetic_field_form"]
-    )
-    assert attached == form
+    attached = attach_magnetic_field_results(reloaded, MAGNETIC_FIELD_PAGE_OWNER, {})
+    assert attached == {key: value for key, value in form.items() if key != "histogram_bins"}
 
 
 def test_tensor_and_nuclear_records_without_a_source_take_none_from_the_selected_site(

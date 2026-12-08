@@ -35,7 +35,7 @@ from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import STOPPING_SITE_UEP_ORIGIN, CalculationDefinition, MuonSite
 from mufinder.domain.workflows import HYPERFINE_SET_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
-from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE, UNRELAXED_SITE_NOTE
+from mufinder.services.magnetic_field_results import UNRELAXED_SITE_NOTE
 from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
 from mufinder.services.site_generation_service import UEP_COORDINATE_WARNING
 from mufinder.services.stopping_sites import (
@@ -1218,29 +1218,18 @@ def test_unverified_generated_uep_site_shows_coordinate_warning_in_catalogue(qap
 def test_clearing_magnetic_fields_reference_and_deleting_workspace_prunes_stale_uep_site(
     qapp, shown_main_window, tmp_path, monkeypatch
 ) -> None:
-    from PySide6.QtWidgets import QToolButton
 
     from mufinder.app import workflow_table_utils
+
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
 
     service, doc, host = host_project(tmp_path, "MF UEP prune")
     job = store_grouped_uep_search(
         doc, host, label="FeO UEP", minima=[((0.25, 0.25, 0.25), -16.0, 2)]
     )
     (uep_record,) = stopping_sites(doc)
-    selected_site = {
-        "source": UEP_SITE_SOURCE,
-        "label": "UEP site 1",
-        "fractional_position": [0.25, 0.25, 0.25],
-        "properties": {
-            "source_job_id": str(job.id),
-            "cluster": {"cluster_index": 1, "representative_index": 0},
-        },
-    }
-    doc.ui_state["magnetic_field_form"] = {"selected_muon_site": selected_site}
-    doc.ui_state["magnetic_field_workspaces"] = [
-        {"id": "mf-ws-1", "title": "UEP field", "form": {"selected_muon_site": selected_site}},
-        {"id": "mf-ws-2", "title": "Second field", "form": {"selected_muon_site": selected_site}},
-    ]
+    row_1 = add_row_from_stopping_site(doc, uep_record.id, label="UEP field 1")
+    row_2 = add_row_from_stopping_site(doc, uep_record.id, label="UEP field 2")
     forget_uep_source_jobs(doc, {job.id})
     assert uep_record.id in doc.stopping_sites
     assert doc.stopping_sites[uep_record.id].stale_reason
@@ -1252,19 +1241,6 @@ def test_clearing_magnetic_fields_reference_and_deleting_workspace_prunes_stale_
     assert loaded is not None
     assert uep_record.id in loaded.stopping_sites
 
-    # Clearing the main Magnetic Fields form via its widget signal keeps the stale site while
-    # saved workspaces still reference it.
-    window._magnetic_field_view.form_state_changed.emit({"selected_muon_site": None})
-    assert uep_record.id in loaded.stopping_sites
-
-    # Clearing one workspace form via its widget signal keeps the stale site while the second
-    # workspace still references it.
-    ws1_widget = window._magnetic_field_workspace_widgets["mf-ws-1"]
-    ws1_widget.form_state_changed.emit({"selected_muon_site": None})
-    assert uep_record.id in loaded.stopping_sites
-
-    # Clicking the workspace's delete button and confirming removes the last reference and
-    # prunes the stale UEP site immediately.
     confirmations: list[str] = []
 
     def _confirm(_parent, title, _text, **_kwargs) -> bool:
@@ -1272,15 +1248,14 @@ def test_clearing_magnetic_fields_reference_and_deleting_workspace_prunes_stale_
         return True
 
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm)
-    ws2_widget = window._magnetic_field_workspace_widgets["mf-ws-2"]
-    delete_button = next(
-        button
-        for button in ws2_widget.findChildren(QToolButton)
-        if button.accessibleName() == "Delete Workspace"
-    )
-    delete_button.click()
 
-    assert confirmations == ["Delete magnetic field workspace"]
+    # Removing the first row keeps the stale UEP site while the second row still references it.
+    window._magnetic_fields_controller.remove_rows([row_1.id])
+    assert uep_record.id in loaded.stopping_sites
+
+    # Removing the last row referencing the stale site prunes it immediately.
+    window._magnetic_fields_controller.remove_rows([row_2.id])
+    assert len(confirmations) == 2
     assert uep_record.id not in loaded.stopping_sites
     dialog = _dialog(loaded)
     assert dialog.table.rowCount() == 0

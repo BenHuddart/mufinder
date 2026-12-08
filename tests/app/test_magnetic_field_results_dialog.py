@@ -789,3 +789,36 @@ def test_results_dialog_labels_current_assignments_and_exports_status_warning(
         assert "# Warning: Inputs changed since the last calculation." in dat_text
     finally:
         dialog.close()
+
+
+def test_results_dialog_distribution_panes_stay_unclipped_at_minimum_size(qapp, tmp_path) -> None:
+    """At minimumSize(), both left tables and right p(|B|) plot pane retain enough width."""
+
+    _service, doc, _host, mag_struct, sample = _setup_project(tmp_path, "MinSizeDist")
+    row = add_manual_row(
+        doc,
+        (0.25, 0.25, 0.25),
+        label="Incommensurate site",
+        magnetic_structure_id=mag_struct.id,
+        sample_id=sample.id,
+    )
+    store_row_field_result(doc, row.id, kind="distribution", results=[_distribution_result()])
+
+    dialog = MagneticFieldResultsDialog(doc, row.id)
+    try:
+        dialog.resize(dialog.minimumSize())
+        dialog.show()
+        qapp.processEvents()
+        dialog._dist_canvas.draw()
+        qapp.processEvents()
+
+        assert dialog._dist_left_panel.width() >= 400
+        assert dialog._dist_right_panel.width() >= 380
+        axis = dialog._dist_figure.axes[0]
+        assert len(axis.lines) >= 1
+        renderer = dialog._dist_canvas.get_renderer()
+        fig_bbox = dialog._dist_figure.bbox
+        ylabel_bbox = axis.yaxis.label.get_window_extent(renderer=renderer)
+        assert ylabel_bbox.x0 >= fig_bbox.x0 - 1.0
+    finally:
+        dialog.close()

@@ -58,11 +58,13 @@ from mufinder.persistence.migration_save import (
     save_migration_snapshot,
 )
 from mufinder.persistence.migrations import (
+    DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS,
     LEGACY_ANALYSIS_WORKSPACES_KEY,
     LEGACY_MUON_SITES_SUMMARY_KEY,
     drop_retired_ui_state_keys,
     migrate_project_payloads,
     move_analysis_workspaces_and_summary,
+    move_magnetic_fields_to_durable_entities,
     move_uep_searches_to_results,
     stored_schema_version,
 )
@@ -674,9 +676,17 @@ class ProjectService:
         # manifest version. Retired ui_state keys are dropped at any version,
         # and the next save writes ui_state without them.
         stored_version = stored_schema_version(manifest)
+        has_deferred_magnetic_ui_state = isinstance(ui_state, dict) and any(
+            key in ui_state for key in DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS
+        )
+        has_legacy_magnetic_migration = stored_version < 11 or has_deferred_magnetic_ui_state
         migrated_keys = migrate_project_payloads(manifest, payloads, ui_state)
-        migrated_keys |= drop_retired_ui_state_keys(ui_state)
+        migrated_keys |= drop_retired_ui_state_keys(
+            ui_state,
+            exclude=DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS if has_legacy_magnetic_migration else (),
+        )
         needs_migration_journal = False
+        diverged_magnetic_row_ids: set[str] = set()
         if stored_version <= PROJECT_SCHEMA_VERSION:
             # A build from before schema 8 keeps the manifest's version and saves UEP
             # searches in ``ui_state``, so they are moved into results at any version
@@ -686,6 +696,15 @@ class ProjectService:
             # Likewise, a build from before schema 9 keeps the manifest's version and
             # writes relaxation-analysis workspaces and summary pins in ``ui_state``.
             moved_keys |= move_analysis_workspaces_and_summary(manifest, payloads, ui_state)
+            # Projects saved at schema 11 before the Magnetic Fields cutover still store
+            # ``magnetic_field_form`` / ``magnetic_field_workspaces`` in ``ui_state``.
+            if stored_version >= 11 and has_deferred_magnetic_ui_state:
+                moved_keys |= move_magnetic_fields_to_durable_entities(
+                    manifest,
+                    payloads,
+                    ui_state,
+                    diverged_row_ids=diverged_magnetic_row_ids,
+                )
             migrated_keys |= moved_keys
             needs_migration_journal = bool(moved_keys) or manifest != manifest_before_moves
 
@@ -790,10 +809,17 @@ class ProjectService:
         # Deferred: ``stopping_sites`` reaches this module through ``source_candidates``.
         from mufinder.services.stopping_sites import reconcile_stopping_sites
 
+        needs_magnetic_finalization = has_legacy_magnetic_migration and bool(
+            document.magnetic_structures
+            or document.magnetic_samples
+            or document.magnetic_field_rows
+        )
         pins_before = to_jsonable(document.project.muon_sites_summary)
         manifest_before = self._manifest_hash(document)
         try:
-            reconciled = reconcile_stopping_sites(document)
+            reconciled = reconcile_stopping_sites(
+                document, prune_stale=not needs_magnetic_finalization
+            )
         except Exception:  # noqa: BLE001 - reconciling the sites must not stop a project opening.
             _LOG.exception("Could not reconcile the stopping sites of %s", project_root)
             reconciled = set()
@@ -801,17 +827,16 @@ class ProjectService:
             self._content_hashes.pop((root_key, "stopping_sites", str(site_id)), None)
             unsaved_keys.add(("stopping_sites", str(site_id)))
         magnetic_finalization_warning: str | None = None
-        if stored_version < 11 and (
-            document.magnetic_structures
-            or document.magnetic_samples
-            or document.magnetic_field_rows
-        ):
+        if needs_magnetic_finalization:
             from mufinder.services.magnetic_field_rows import (
                 finalize_migrated_magnetic_field_entities,
             )
 
             try:
-                finalized = finalize_migrated_magnetic_field_entities(document)
+                finalized = finalize_migrated_magnetic_field_entities(
+                    document,
+                    skip_fingerprint_row_ids=diverged_magnetic_row_ids,
+                )
             except Exception as exc:  # noqa: BLE001 - finalizing migrated magnetic rows must not stop a project opening.
                 _LOG.exception(
                     "Could not finalize migrated magnetic-field entities of %s", project_root
@@ -829,6 +854,23 @@ class ProjectService:
             for entity_type, entity_id in finalized:
                 self._content_hashes.pop((root_key, entity_type, entity_id), None)
                 unsaved_keys.add((entity_type, entity_id))
+        if has_legacy_magnetic_migration and magnetic_finalization_warning is None:
+            dropped_deferred = drop_retired_ui_state_keys(document.ui_state)
+            if dropped_deferred:
+                self._content_hashes.pop(
+                    (root_key, self._UI_STATE_ENTITY_TYPE, self._UI_STATE_ENTITY_ID),
+                    None,
+                )
+                unsaved_keys |= dropped_deferred
+        if needs_magnetic_finalization and magnetic_finalization_warning is None:
+            try:
+                pruned = reconcile_stopping_sites(document, prune_stale=True)
+            except Exception:  # noqa: BLE001 - pruning unreferenced stale sites must not stop opening.
+                _LOG.exception("Could not prune stale stopping sites of %s", project_root)
+                pruned = set()
+            for site_id in pruned:
+                self._content_hashes.pop((root_key, "stopping_sites", str(site_id)), None)
+                unsaved_keys.add(("stopping_sites", str(site_id)))
         # An upgrade made here is kept by the next save, even if nothing else changes:
         # no recorded hash is what ``unsaved_changes`` reports as still to write.
         ui_key = (root_key, self._UI_STATE_ENTITY_TYPE, self._UI_STATE_ENTITY_ID)

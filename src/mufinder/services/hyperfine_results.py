@@ -5,9 +5,9 @@ convention (see :mod:`mufinder.science.hyperfine`) and the inputs of the
 Magnetic Fields contact shell: the relaxed cell, the muon and host positions
 and the host Mulliken spin moments of the source muon relaxation.
 
-The hand-off fills the ``Hyperfine coupling`` of every Magnetic Fields form
-(the main page and each saved workspace) whose selected muon site is the
-result's site, in Å^-3 per μB, computed with that form's own contact shell.
+The hand-off fills the contact coupling of every active-host
+:class:`~mufinder.domain.models.MagneticFieldRow` whose stopping site is the
+result's site, in Å^-3 per μB, computed with that row's own contact shell.
 """
 
 from __future__ import annotations
@@ -21,7 +21,14 @@ from uuid import UUID
 from mufinder.castep_io.magres import HyperfineTensor
 from mufinder.castep_io.output_parser import parse_castep_mulliken_atomic_spins
 from mufinder.domain.charge_states import muon_charge_state_label
-from mufinder.domain.models import CalculationRun, MagneticFieldRow, Result, Structure
+from mufinder.domain.models import (
+    CalculationRun,
+    MagneticFieldRow,
+    Result,
+    StoppingSite,
+    Structure,
+    canonical_contact_coupling_unit,
+)
 from mufinder.science.hyperfine import (
     HyperfineError,
     per_angstrom3_to_per_bohr3,
@@ -36,11 +43,6 @@ from mufinder.science.magnetic_fields import (
     MagneticFieldError,
     MagneticFieldOptions,
 )
-from mufinder.services.magnetic_field_results import (
-    MAGNETIC_FIELD_PAGE_OWNER,
-    MAGNETIC_FIELD_RESULT_TYPE,
-    magnetic_field_result,
-)
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.source_candidates import (
     RESULT_ROW_PREFIX,
@@ -50,11 +52,7 @@ from mufinder.services.source_candidates import (
 )
 from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE, HYPERFINE_MUON_SPECIES
 
-#: ``ui_state`` keys of the Magnetic Fields main form and saved workspaces.
-MAGNETIC_FIELD_FORM_KEY = "magnetic_field_form"
-MAGNETIC_FIELD_WORKSPACES_KEY = "magnetic_field_workspaces"
-
-#: The Magnetic Fields contact-shell defaults a form without stored values uses.
+#: The Magnetic Fields contact-shell defaults a row without stored values uses.
 DEFAULT_CONTACT_NNN = MagneticFieldOptions().nnn
 DEFAULT_CONTACT_RCONT = MagneticFieldOptions().rcont
 
@@ -206,20 +204,21 @@ def handoff_unavailable_reason(result: Result | None) -> str:
 
 @dataclass(frozen=True, slots=True)
 class HandoffTarget:
-    """One Magnetic Fields form the hand-off would fill.
+    """One :class:`MagneticFieldRow` the hyperfine hand-off would fill.
 
-    ``workspace_id`` is ``None`` for the main page. ``coupling`` is the new
-    value in Å^-3 per μB, or ``None`` with ``error`` set when the form's contact
-    shell cannot give one. ``warning`` says why the coupling is ambiguous when
-    the form's Contact neighbours split ions with different DFT moments that
-    tie for the shell's last place.
+    ``row_id`` identifies the target row on the active host. ``coupling`` is
+    the new value in Å^-3 per μB, or ``None`` with ``error`` set when the
+    row's contact shell cannot give one. ``warning`` says why the coupling is
+    ambiguous when the row's Contact neighbours split ions with different DFT
+    moments that tie for the shell's last place.
     """
 
     title: str
-    workspace_id: str | None
+    row_id: UUID
     existing_text: str
     existing_unit: str
     coupling: float | None
+    existing_value: float | None = None
     error: str = ""
     warning: str = ""
 
@@ -229,30 +228,42 @@ class HandoffTarget:
 
     @property
     def existing_display(self) -> str:
-        """The form's current coupling with its unit label, as the form shows it."""
+        """The row's current coupling with its unit label."""
 
         label = dict(CONTACT_COUPLING_UNIT_OPTIONS).get(self.existing_unit, self.existing_unit)
         return f"{self.existing_text.strip()} {label}".strip()
 
     @property
     def overwrites(self) -> bool:
-        """Whether the form holds a different nonzero coupling the hand-off would replace.
+        """Whether the row holds a different nonzero coupling the hand-off would replace.
 
-        An empty or zero coupling, the form's default for no contact term, is
-        filled without asking.
+        An empty or zero coupling, the row's default for no contact term, is
+        filled without asking. Stored numeric values are compared at full
+        precision rather than by their formatted display strings.
         """
 
-        if self.coupling is None or not self.existing_text.strip():
+        if self.coupling is None:
+            return False
+        if self.existing_value is not None:
+            if abs(float(self.existing_value)) <= 1e-15:
+                return False
+            if self.existing_unit != HANDOFF_COUPLING_UNIT:
+                return True
+            return float(self.existing_value) != float(self.coupling)
+        if not self.existing_text.strip():
             return False
         try:
-            if float(self.existing_text) == 0.0:
-                return False
+            existing_num = float(self.existing_text)
         except ValueError:
-            pass
-        return (
-            self.existing_text.strip() != self.new_text
-            or self.existing_unit != HANDOFF_COUPLING_UNIT
-        )
+            return (
+                self.existing_text.strip() != self.new_text
+                or self.existing_unit != HANDOFF_COUPLING_UNIT
+            )
+        if abs(existing_num) <= 1e-15:
+            return False
+        if self.existing_unit != HANDOFF_COUPLING_UNIT:
+            return True
+        return existing_num != float(self.coupling)
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,11 +410,16 @@ def format_coupling(value: float) -> str:
     return f"{float(value):.6g}"
 
 
-def plan_magnetic_field_handoff(document: ProjectDocument, result: Result) -> list[HandoffTarget]:
-    """Return every Magnetic Fields form whose selected muon site is ``result``'s site.
+def compute_hyperfine_coupling_for_shell(
+    result: Result,
+    *,
+    contact_nnn: int | None = None,
+    contact_rcont: float | None = None,
+) -> tuple[float, str]:
+    """Compute ``(coupling_angstrom3, tie_warning)`` for ``result`` with ``(nnn, rcont)``.
 
-    Raises :class:`HyperfineError` when ``result`` cannot be handed over (see
-    :func:`handoff_unavailable_reason`).
+    Raises :class:`HyperfineError` when ``result`` cannot be handed over or the
+    shell cannot yield a coupling.
     """
 
     reason = handoff_unavailable_reason(result)
@@ -412,35 +428,106 @@ def plan_magnetic_field_handoff(document: ProjectDocument, result: Result) -> li
     data = result.data
     shell = data["contact_shell"]
     spin_density_angstrom3 = per_bohr3_to_per_angstrom3(data["spin_density_bohr3"])
-    targets: list[HandoffTarget] = []
-    for title, workspace_id, form in _magnetic_field_forms(document):
-        if not _form_shows_site(form, data):
+    nnn = _int_or(contact_nnn, DEFAULT_CONTACT_NNN)
+    rcont = _float_or(contact_rcont, DEFAULT_CONTACT_RCONT)
+    shell_inputs = {
+        "muon_cartesian": shell["muon_cartesian_ang"],
+        "ion_cartesian": shell["host_cartesian_ang"],
+        "ion_moments_mub": shell["host_moments_muB"],
+        "lattice_vectors": shell["lattice_vectors_ang"],
+        "nnn": nnn,
+        "rcont": rcont,
+    }
+    try:
+        coupling = contact_coupling_from_moments(spin_density_angstrom3, **shell_inputs)
+        warning = contact_shell_tie_from_moments(**shell_inputs)
+    except (MagneticFieldError, KeyError, TypeError, ValueError) as exc:
+        raise HyperfineError(str(exc)) from exc
+    return float(coupling), warning
+
+
+def find_stopping_site_for_hyperfine_result(
+    document: ProjectDocument, result: Result
+) -> StoppingSite | None:
+    """Return the active-host :class:`StoppingSite` matching ``result``, or ``None``."""
+
+    data = result.data if isinstance(result.data, Mapping) else {}
+    host_id = document.project.host_structure_id
+    from mufinder.services.magnetic_field_rows import row_relaxed_structure_id
+
+    matches: list[StoppingSite] = []
+    for site in document.stopping_sites.values():
+        if host_id is not None and site.host_structure_id not in (None, host_id):
             continue
-        nnn = _int_or(form.get("contact_nnn"), DEFAULT_CONTACT_NNN)
-        rcont = _float_or(form.get("contact_rcont"), DEFAULT_CONTACT_RCONT)
+        if site.stale_reason:
+            continue
+        probe = MagneticFieldRow(host_structure_id=host_id, stopping_site_id=site.id)
+        relaxed_id = row_relaxed_structure_id(document, probe)
+        result_relaxed_id = data.get("relaxed_structure_id")
+        has_result_relaxed_id = (
+            result_relaxed_id is not None and str(result_relaxed_id).strip() != ""
+        )
+        matched = False
+        if relaxed_id is not None and has_result_relaxed_id:
+            matched = _same_id(result_relaxed_id, relaxed_id)
+        elif site.representative_job_id is not None and _same_id(
+            data.get("source_relaxation_job_id"), site.representative_job_id
+        ):
+            matched = True
+        elif site.representative_site_id is not None and _same_id(
+            data.get("source_site_id"), site.representative_site_id
+        ):
+            matched = True
+        if matched:
+            matches.append(site)
+    if not matches:
+        return None
+    matches.sort(key=lambda item: (not item.pinned, item.rank, str(item.id)))
+    return matches[0]
+
+
+def plan_magnetic_field_handoff(document: ProjectDocument, result: Result) -> list[HandoffTarget]:
+    """Return every active-host :class:`MagneticFieldRow` whose stopping site is ``result``'s site.
+
+    Raises :class:`HyperfineError` when ``result`` cannot be handed over (see
+    :func:`handoff_unavailable_reason`).
+    """
+
+    reason = handoff_unavailable_reason(result)
+    if reason:
+        raise HyperfineError(reason)
+    from mufinder.services.magnetic_field_rows import list_magnetic_field_rows
+
+    data = result.data
+    targets: list[HandoffTarget] = []
+    for row in list_magnetic_field_rows(document):
+        if not _hyperfine_result_matches_row(document, row, data):
+            continue
         coupling: float | None = None
         error = ""
         warning = ""
         try:
-            shell_inputs = {
-                "muon_cartesian": shell["muon_cartesian_ang"],
-                "ion_cartesian": shell["host_cartesian_ang"],
-                "ion_moments_mub": shell["host_moments_muB"],
-                "lattice_vectors": shell["lattice_vectors_ang"],
-                "nnn": nnn,
-                "rcont": rcont,
-            }
-            coupling = contact_coupling_from_moments(spin_density_angstrom3, **shell_inputs)
-            warning = contact_shell_tie_from_moments(**shell_inputs)
-        except (HyperfineError, MagneticFieldError, KeyError, TypeError, ValueError) as exc:
+            coupling, warning = compute_hyperfine_coupling_for_shell(
+                result,
+                contact_nnn=row.contact_nnn,
+                contact_rcont=row.contact_rcont,
+            )
+        except HyperfineError as exc:
             error = str(exc)
+        existing_text = (
+            ""
+            if abs(float(row.contact_coupling)) <= 1e-15
+            else format_coupling(row.contact_coupling)
+        )
+        existing_unit = canonical_contact_coupling_unit(row.contact_coupling_unit, strict=False)
         targets.append(
             HandoffTarget(
-                title=title,
-                workspace_id=workspace_id,
-                existing_text=str(form.get("hyperfine_coupling", "") or ""),
-                existing_unit=str(form.get("hyperfine_coupling_unit", "") or ""),
+                title=row.label or "Untitled row",
+                row_id=row.id,
+                existing_text=existing_text,
+                existing_unit=existing_unit,
                 coupling=coupling,
+                existing_value=float(row.contact_coupling),
                 error=error,
                 warning=warning,
             )
@@ -451,79 +538,32 @@ def plan_magnetic_field_handoff(document: ProjectDocument, result: Result) -> li
 def apply_magnetic_field_handoff(
     document: ProjectDocument, targets: Sequence[HandoffTarget]
 ) -> int:
-    """Write each target's coupling into its Magnetic Fields form; return how many were filled.
+    """Write each target's coupling into its :class:`MagneticFieldRow`; return how many were filled.
 
-    Targets with an error are skipped. A form whose coupling changes loses its
-    stored field results, as when the coupling is edited on the page: they were
-    computed with the old contact term. Its dipolar tensors and nuclear results
-    do not depend on the coupling and are kept.
+    Targets with an error are skipped. Updating a completed row's coupling
+    changes its input fingerprint so it projects ``edited`` until recalculated;
+    existing field, dipolar-tensor, and nuclear-width results are preserved.
     """
 
-    by_workspace = {
-        target.workspace_id: target for target in targets if target.coupling is not None
-    }
+    from mufinder.services.magnetic_field_rows import update_row
+
     changed = 0
-    for _title, workspace_id, form in _magnetic_field_forms(document):
-        target = by_workspace.get(workspace_id)
-        if target is None:
+    for target in targets:
+        if target.coupling is None or target.row_id not in document.magnetic_field_rows:
             continue
-        unchanged = (
-            str(form.get("hyperfine_coupling", "") or "").strip() == target.new_text
-            and form.get("hyperfine_coupling_unit") == HANDOFF_COUPLING_UNIT
+        row = document.magnetic_field_rows[target.row_id]
+        new_coupling = float(target.coupling)
+        current_unit = canonical_contact_coupling_unit(row.contact_coupling_unit, strict=False)
+        if float(row.contact_coupling) == new_coupling and current_unit == HANDOFF_COUPLING_UNIT:
+            continue
+        update_row(
+            document,
+            target.row_id,
+            contact_coupling=new_coupling,
+            contact_coupling_unit=HANDOFF_COUPLING_UNIT,
         )
-        form["hyperfine_coupling"] = target.new_text
-        form["hyperfine_coupling_unit"] = HANDOFF_COUPLING_UNIT
-        if not unchanged:
-            owner = MAGNETIC_FIELD_PAGE_OWNER if workspace_id is None else workspace_id
-            stale = magnetic_field_result(document, owner, MAGNETIC_FIELD_RESULT_TYPE)
-            if stale is not None:
-                del document.results[stale.id]
         changed += 1
     return changed
-
-
-def _magnetic_field_forms(
-    document: ProjectDocument,
-) -> list[tuple[str, str | None, dict[str, Any]]]:
-    """Return ``(title, workspace id, mutable form)`` for the main page and each workspace."""
-
-    forms: list[tuple[str, str | None, dict[str, Any]]] = []
-    main = document.ui_state.get(MAGNETIC_FIELD_FORM_KEY)
-    if isinstance(main, dict):
-        forms.append(("Magnetic Fields", None, main))
-    workspaces = document.ui_state.get(MAGNETIC_FIELD_WORKSPACES_KEY)
-    for workspace in workspaces if isinstance(workspaces, list) else []:
-        if not isinstance(workspace, dict):
-            continue
-        form = workspace.get("form")
-        workspace_id = str(workspace.get("id", "")).strip()
-        if not isinstance(form, dict) or not workspace_id:
-            continue
-        title = str(workspace.get("title", "Magnetic Fields")).strip() or "Magnetic Fields"
-        forms.append((title, workspace_id, form))
-    return forms
-
-
-def _form_shows_site(form: Mapping[str, Any], data: Mapping[str, Any]) -> bool:
-    """Return whether a form's selected muon site is the relaxed site ``data`` names.
-
-    A Magnetic Fields site picked from a relaxation analysis carries its
-    cluster's representative relaxation job and the relaxed structure; either
-    matching the hyperfine job's source relaxation identifies the site.
-    """
-
-    site = form.get("selected_muon_site")
-    if not isinstance(site, Mapping):
-        return False
-    source_job = data.get("source_relaxation_job_id")
-    structure_id = data.get("relaxed_structure_id")
-    if structure_id and _same_id(site.get("distortion_structure_id"), structure_id):
-        return True
-    properties = site.get("properties")
-    cluster = properties.get("cluster") if isinstance(properties, Mapping) else None
-    if isinstance(cluster, Mapping) and source_job:
-        return _same_id(cluster.get("representative_job_id"), source_job)
-    return False
 
 
 def _same_id(left: object, right: object) -> bool:
@@ -553,7 +593,9 @@ __all__ = [
     "HyperfinePrefillCandidate",
     "NO_MULLIKEN_SPINS_WARNING",
     "apply_magnetic_field_handoff",
+    "compute_hyperfine_coupling_for_shell",
     "contact_shell_inputs",
+    "find_stopping_site_for_hyperfine_result",
     "format_coupling",
     "handoff_unavailable_reason",
     "hyperfine_prefill_candidates_for_row",

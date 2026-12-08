@@ -22,11 +22,10 @@ from mufinder.domain.models import (
     MANUAL_DEFAULT_METHOD,
     ProvenanceRecord,
 )
-from mufinder.domain.routes import comparison_route, magnetic_field_workspace_route
+from mufinder.domain.routes import comparison_route
 from mufinder.domain.text import execution_target_text, folder_phrase, format_whole_mev, plural
 from mufinder.domain.workflows import CONFIGURE_ACTIONS, STAGE_SPECS
 from mufinder.services.failure_diagnosis import FAILURE_REASON_SUMMARIES
-from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
 from mufinder.services.magnetic_field_settings import phase_sampling_label
 from mufinder.services.quantum_results import WARNING_MARK
 from mufinder.services.generation_runs import (
@@ -1223,13 +1222,6 @@ def _field_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
         for row in rows
     )
     entry = _entry(record, stamp_kind="success", title="Magnetic field calculated", body=body)
-    owner = _text_param(record, "owner")
-    if owner and owner != MAGNETIC_FIELD_PAGE_OWNER:
-        entry = replace(
-            entry,
-            route=magnetic_field_workspace_route(owner),
-            open_label=f"Open in '{_text_param(record, 'owner_title')}'",
-        )
     return replace(
         entry,
         detail_lines=tuple(lines),

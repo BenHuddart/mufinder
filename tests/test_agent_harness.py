@@ -74,8 +74,8 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 3404
-PINNED_MAIN_WINDOW_METHODS = 139
+PINNED_MAIN_WINDOW_LINES = 3085
+PINNED_MAIN_WINDOW_METHODS = 124
 
 
 # App modules that still build their matplotlib canvas directly instead of
@@ -104,7 +104,6 @@ WORKFLOW_WIDGET_MODULES = (
     "magnetic_component_dialogs.py",
     "magnetic_texture_dialog.py",
     "magnetic_structure_builder.py",
-    "magnetic_site_dialog.py",
     "magnetic_field_distribution_dialog.py",
     "demagnetizing_dialogs.py",
     "magnetic_analysis_dialogs.py",
@@ -116,11 +115,10 @@ WORKFLOW_WIDGET_MODULES = (
 # The dipolar-tensor dialog's ``_set_selector`` also fills its atom-index field
 # and reports whether the selector matched, unlike the component dialogs' one.
 PINNED_DUPLICATED_WIDGET_METHODS: dict[str, int] = {
-    "_build_layout": 6,
+    "_build_layout": 4,
     "_load_component": 2,
     "_refresh_preview": 2,
     "_set_selector": 2,
-    "_sync_enabled_state": 2,
 }
 
 
@@ -3117,4 +3115,244 @@ def test_jobs_controller_does_not_branch_on_workflow_calc_types() -> None:
     assert not violations, (
         "Hardcoded workflow calc_type switch/literal/constant found in app/jobs_controller.py. "
         "Dispatch through a WorkflowJobController hook instead:\n" + "\n".join(violations)
+    )
+
+
+# Top-level ``document.ui_state`` keys that production code may write.
+#
+# New durable scientific or workflow state belongs in typed project entities
+# (``ProjectDocument`` + ``entities/<type>/<id>.json``), not ad-hoc ``ui_state``
+# blobs. This set is a ratchet: adding a key fails until documented and approved,
+# and retiring a key must shrink the set in the same PR.
+ALLOWED_UI_STATE_KEYS: frozenset[str] = frozenset(
+    {
+        "active_convergence_cutoff_definition_id",
+        "active_convergence_kpoint_definition_id",
+        "active_muon_relaxation_definition_id",
+        "active_pristine_relaxation_definition_id",
+        "active_uep_definition_id",
+        "convergence_examiner_state",
+        "convergence_form",
+        "convergence_overview_snapshots",
+        "convergence_sweeps",
+        "downstream_show_every_relaxed_site",
+        "energy_barriers_form",
+        "kpoint_convergence_form",
+        "kpoint_examiner_state",
+        "last_cluster_submission_config",
+        "local_submission_cores",
+        "muon_generation_form",
+        "muon_relaxation_form",
+        "muon_sites_dialog",
+        "polarisation_form",
+        "pristine_relaxation_form",
+        "relaxation_analysis_view_states",
+        "uep_analysis_states",
+        "uep_form",
+        "workflow_supercells",
+    }
+)
+
+
+def _is_ui_state_expr(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Attribute) and node.attr == "ui_state") or (
+        isinstance(node, ast.Name) and node.id == "ui_state"
+    )
+
+
+def _module_string_constants(tree: ast.Module) -> dict[str, str]:
+    constants: dict[str, str] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant):
+            if isinstance(stmt.value.value, str):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        constants[target.id] = stmt.value.value
+        elif (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            constants[stmt.target.id] = stmt.value.value
+    return constants
+
+
+def _resolve_ui_state_key(
+    node: ast.AST,
+    module_constants: Mapping[str, str],
+    imported_constants: Mapping[str, str],
+    class_attr_values: Mapping[str, set[str]],
+) -> set[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, ast.Name):
+        value = module_constants.get(node.id) or imported_constants.get(node.id)
+        return {value} if value is not None else set()
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    ):
+        return set(class_attr_values.get(node.attr, ()))
+    return set()
+
+
+def _extract_ui_state_writes_from_tree(
+    tree: ast.AST,
+    rel_posix: str,
+    module_constants: dict[str, str],
+    imported_constants: dict[str, str],
+    class_attr_values: dict[str, set[str]],
+) -> dict[str, list[str]]:
+    """Extract statically known keys written to ``ui_state`` in ``tree``.
+
+    Tracks subscript assignments (``ui_state[k] = ...``), ``ui_state.setdefault(k, ...)``,
+    and ``ui_state.update({...})`` / ``ui_state.update(k=...)``. Pure removals
+    (``ui_state.pop(k, ...)`` and ``del ui_state[k]``) are intentionally excluded so
+    cleanup of retired keys is distinguished from writing them.
+    """
+
+    written: dict[str, list[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript) and _is_ui_state_expr(target.value):
+                    for key in _resolve_ui_state_key(
+                        target.slice, module_constants, imported_constants, class_attr_values
+                    ):
+                        written.setdefault(key, []).append(f"{rel_posix}:{node.lineno}")
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and _is_ui_state_expr(node.func.value)
+        ):
+            if node.func.attr == "setdefault" and node.args:
+                for key in _resolve_ui_state_key(
+                    node.args[0], module_constants, imported_constants, class_attr_values
+                ):
+                    written.setdefault(key, []).append(f"{rel_posix}:{node.lineno}")
+            elif node.func.attr == "update":
+                if node.args and isinstance(node.args[0], ast.Dict):
+                    for key_node in node.args[0].keys:
+                        if key_node is None:
+                            continue
+                        for key in _resolve_ui_state_key(
+                            key_node, module_constants, imported_constants, class_attr_values
+                        ):
+                            written.setdefault(key, []).append(f"{rel_posix}:{node.lineno}")
+                for kw in node.keywords:
+                    if kw.arg:
+                        written.setdefault(kw.arg, []).append(f"{rel_posix}:{node.lineno}")
+    return written
+
+
+def _written_ui_state_keys() -> dict[str, list[str]]:
+    """Return ``{key: [relpath:lineno, ...]}`` for top-level ``ui_state`` writes outside migrations."""
+
+    parsed: dict[Path, ast.Module] = {}
+    all_constants: dict[str, dict[str, str]] = {}
+    imported_by_path: dict[Path, dict[str, str]] = {}
+    for path in sorted(SOURCE_ROOT.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        parsed[path] = tree
+        rel = path.relative_to(SOURCE_ROOT).with_suffix("")
+        dotted = "mufinder." + ".".join(rel.parts)
+        all_constants[dotted] = _module_string_constants(tree)
+
+    class_attr_values: dict[str, set[str]] = {}
+    for path, tree in parsed.items():
+        rel_posix = path.relative_to(SOURCE_ROOT).as_posix()
+        rel = path.relative_to(SOURCE_ROOT).with_suffix("")
+        dotted = "mufinder." + ".".join(rel.parts)
+        module_constants = all_constants[dotted]
+        imported_constants: dict[str, str] = {}
+        for stmt in tree.body:
+            if isinstance(stmt, ast.ImportFrom) and stmt.module:
+                source_consts = all_constants.get(stmt.module, {})
+                for alias in stmt.names:
+                    if alias.name in source_consts:
+                        imported_constants[alias.asname or alias.name] = source_consts[alias.name]
+        imported_by_path[path] = imported_constants
+        if rel_posix == "persistence/migrations.py":
+            continue
+        for stmt in tree.body:
+            if not isinstance(stmt, ast.ClassDef):
+                continue
+            for member in stmt.body:
+                targets: list[ast.Name] = []
+                value_node: ast.AST | None = None
+                if isinstance(member, ast.Assign):
+                    targets = [t for t in member.targets if isinstance(t, ast.Name)]
+                    value_node = member.value
+                elif isinstance(member, ast.AnnAssign) and isinstance(member.target, ast.Name):
+                    targets = [member.target]
+                    value_node = member.value
+                if value_node is None:
+                    continue
+                resolved: str | None = None
+                if isinstance(value_node, ast.Constant) and isinstance(value_node.value, str):
+                    resolved = value_node.value
+                elif isinstance(value_node, ast.Name):
+                    resolved = module_constants.get(value_node.id) or imported_constants.get(
+                        value_node.id
+                    )
+                if resolved:
+                    for target in targets:
+                        class_attr_values.setdefault(target.id, set()).add(resolved)
+
+    written: dict[str, list[str]] = {}
+    for path, tree in parsed.items():
+        rel_posix = path.relative_to(SOURCE_ROOT).as_posix()
+        if rel_posix == "persistence/migrations.py":
+            continue
+        rel = path.relative_to(SOURCE_ROOT).with_suffix("")
+        dotted = "mufinder." + ".".join(rel.parts)
+        for key, locs in _extract_ui_state_writes_from_tree(
+            tree,
+            rel_posix,
+            all_constants[dotted],
+            imported_by_path[path],
+            class_attr_values,
+        ).items():
+            written.setdefault(key, []).extend(locs)
+    return written
+
+
+def test_ui_state_write_scanner_handles_update_and_ignores_removals() -> None:
+    """AST scanner extracts ``ui_state.update`` dict/keyword writes and ignores ``pop``/``del``."""
+
+    sample = """
+def f(document):
+    document.ui_state["direct_key"] = 1
+    document.ui_state.setdefault("default_key", {})
+    document.ui_state.update({"dict_update_key": 2})
+    document.ui_state.update(kw_update_key=3)
+    document.ui_state.pop("retired_pop_key", None)
+    del document.ui_state["retired_del_key"]
+"""
+    found = _extract_ui_state_writes_from_tree(ast.parse(sample), "sample.py", {}, {}, {})
+    assert set(found) == {"direct_key", "default_key", "dict_update_key", "kw_update_key"}
+
+
+def test_ui_state_keys_stay_within_allowed_set() -> None:
+    """Every written ``ui_state`` key is pinned in ``ALLOWED_UI_STATE_KEYS`` and disjoint from retired keys."""
+
+    from mufinder.persistence.migrations import RETIRED_UI_STATE_KEYS
+
+    overlap = sorted(ALLOWED_UI_STATE_KEYS & RETIRED_UI_STATE_KEYS)
+    assert not overlap, f"ALLOWED_UI_STATE_KEYS overlaps RETIRED_UI_STATE_KEYS: {overlap}"
+
+    written = _written_ui_state_keys()
+    unexpected = {
+        key: locs for key, locs in sorted(written.items()) if key not in ALLOWED_UI_STATE_KEYS
+    }
+    assert not unexpected, (
+        f"Unapproved ui_state key writes found: {unexpected}. "
+        "Store durable workflow state in typed project entities instead of ui_state."
+    )
+    stale = sorted(ALLOWED_UI_STATE_KEYS - set(written))
+    assert not stale, (
+        f"ALLOWED_UI_STATE_KEYS lists keys no longer written by production code: {stale}. "
+        "Remove them from ALLOWED_UI_STATE_KEYS so the ratchet keeps its bite."
     )

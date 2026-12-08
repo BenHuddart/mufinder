@@ -50,7 +50,6 @@ from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QDialog,
     QDockWidget,
-    QGroupBox,
     QProgressDialog,
     QWidget,
 )
@@ -213,31 +212,86 @@ def new_project(
     return service, document
 
 
-def custom_site(host: Structure, fractional: tuple[float, float, float]) -> dict[str, object]:
-    """The saved form of a custom muon site at ``fractional`` in ``host``, as ``Select Muon Site`` stores it."""
-
-    lattice = np.asarray(host.lattice_vectors, dtype=float)
-    return {
-        "source": "custom",
-        "label": "Custom site",
-        "fractional_position": list(fractional),
-        "cartesian_position": (np.asarray(fractional, dtype=float) @ lattice).tolist(),
-    }
-
-
 def magnetic_project(
-    name: str, host: Structure, model: Any, form: dict[str, object]
+    name: str,
+    host: Structure,
+    model: Any,
+    *,
+    structure_name: str = "Magnetic structure",
+    sample: Any | None = None,
+    sample_name: str = "Sample",
+    rows: tuple[dict[str, object], ...] = (),
 ) -> ProjectBuilder:
-    """A builder for ``host`` with the magnetic ``model`` and a Magnetic Fields ``form``.
+    """A builder for ``host`` with saved magnetic assets and ``MagneticFieldRow`` entries.
 
-    The project is a host structure and a Magnetic Fields form: no CASTEP job
-    is involved.
+    No CASTEP job is involved.
     """
 
     def build(directory: Path) -> Path:
+        from mufinder.services.magnetic_field_rows import add_manual_row
+        from mufinder.services.magnetic_samples import create_sample
+        from mufinder.services.magnetic_structures import create_magnetic_structure
+
         service, document = new_project(directory, name, host)
-        document.project.magnetic_structure = model.to_json()
-        document.ui_state["magnetic_field_form"] = form
+        saved_structure = create_magnetic_structure(
+            document,
+            name=structure_name,
+            model=model,
+            host_structure_id=host.id,
+        )
+        saved_sample = (
+            create_sample(
+                document,
+                name=sample_name,
+                sample=sample,
+                host_structure_id=host.id,
+            )
+            if sample is not None
+            else None
+        )
+        for index, spec in enumerate(rows, start=1):
+            position = spec["fractional_position"]
+            assert isinstance(position, (tuple, list)) and len(position) == 3
+            raw_settings = spec.get("settings")
+            settings_map = dict(raw_settings) if isinstance(raw_settings, dict) else {}
+            row_sample_id = (
+                None
+                if spec.get("use_sample") is False
+                else (saved_sample.id if saved_sample is not None else None)
+            )
+            kwargs: dict[str, Any] = {
+                "label": str(spec.get("label", f"Site {index}")),
+                "host_structure_id": host.id,
+                "magnetic_structure_id": saved_structure.id,
+                "sample_id": row_sample_id,
+            }
+            if "include_equivalent_sites" in settings_map:
+                kwargs["include_equivalent_sites"] = bool(settings_map["include_equivalent_sites"])
+            if "hyperfine_coupling" in settings_map:
+                kwargs["contact_coupling"] = float(settings_map["hyperfine_coupling"])
+            elif "contact_coupling" in settings_map:
+                kwargs["contact_coupling"] = float(settings_map["contact_coupling"])
+            if "hyperfine_coupling_unit" in settings_map:
+                kwargs["contact_coupling_unit"] = str(settings_map["hyperfine_coupling_unit"])
+            elif "contact_coupling_unit" in settings_map:
+                kwargs["contact_coupling_unit"] = str(settings_map["contact_coupling_unit"])
+            if "contact_nnn" in settings_map:
+                kwargs["contact_nnn"] = int(settings_map["contact_nnn"])
+            if "contact_rcont" in settings_map:
+                kwargs["contact_rcont"] = float(settings_map["contact_rcont"])
+            if "use_measured_magnetization" in settings_map:
+                kwargs["use_measured_magnetization"] = bool(
+                    settings_map["use_measured_magnetization"]
+                )
+            if "measured_magnetization" in settings_map:
+                kwargs["measured_magnetization"] = tuple(
+                    float(v) for v in settings_map["measured_magnetization"]
+                )
+            add_manual_row(
+                document,
+                (float(position[0]), float(position[1]), float(position[2])),
+                **kwargs,
+            )
         service.save_project(document)
         return document.project_root
 
@@ -442,14 +496,16 @@ class Dialog:
 class Floating:
     """Grab the non-modal window that ``open(window)`` shows and returns.
 
-    Some windows (the geometry progress and UEP analysis windows)
-    stay open beside the main window instead of blocking it. ``size`` gives
-    the window its desktop size before the grab; it is closed afterwards.
+    Some windows (the geometry progress, UEP analysis and magnetic field
+    results windows) stay open beside the main window instead of blocking it.
+    ``size`` gives the window its desktop size before the grab; it is closed
+    afterwards.
     """
 
     open: Callable[[MainWindow], QWidget]
     size: tuple[int, int] | None = None
     prepare: WidgetStep | None = None
+    region: Callable[[QWidget], QWidget | QRect] | None = None
 
 
 Target = Window | Page | Dock | Dialog | Floating
@@ -542,6 +598,8 @@ def _dismiss_modals(app: QApplication) -> None:
         dialog = app.activeModalWidget()
         if not isinstance(dialog, QDialog):
             return
+        if hasattr(dialog, "_discard_confirmed"):
+            dialog._discard_confirmed = True
         dialog.reject()
         app.processEvents()
 
@@ -608,6 +666,8 @@ def capture_modal(app: QApplication, window: MainWindow, target: Dialog, path: P
                 save(dialog if region is None else region, path)
             captured.append(str(path))
         finally:
+            if hasattr(dialog, "_discard_confirmed"):
+                dialog._discard_confirmed = True
             dialog.reject()
             # A dialog opened from another one leaves its parent open.
             QTimer.singleShot(0, lambda: _dismiss_modals(app))
@@ -667,7 +727,11 @@ def render(app: QApplication, scene: Scene, path: Path) -> None:
                 settle(app)
                 if target.prepare is not None:
                     target.prepare(floating)
-                save(floating, path)
+                region = None if target.region is None else target.region(floating)
+                if isinstance(region, QRect):
+                    save(floating, path, region)
+                else:
+                    save(floating if region is None else region, path)
             finally:
                 floating.close()
             return
@@ -778,53 +842,51 @@ def view_along_a(widget: QWidget) -> None:
             viewer._set_named_view("a")
 
 
-def calculate_field(page: Any) -> None:
-    """Click ``Calculate Dipolar Field`` on a Magnetic Fields page and select the first result row."""
+def calculate_magnetic_rows(window: MainWindow) -> None:
+    """Calculate every row on the Magnetic Fields page and verify none failed."""
 
-    page._calculate_button.click()
-    if page._result_table.rowCount() == 0:
-        # A screenshot of a failed calculation must not reach the docs.
-        raise RuntimeError(
-            f"The field calculation gave no result: {page._calculation_status.text()}"
-        )
-    page._result_table.selectRow(0)
+    from mufinder.services.magnetic_field_rows import (
+        MagneticFieldRowStatus,
+        list_magnetic_field_rows,
+        magnetic_field_row_status,
+    )
 
-
-def calculation_card(window: MainWindow) -> QWidget:
-    """The Magnetic Fields page's ``Calculation`` card."""
-
-    for group in window._magnetic_field_view.findChildren(QGroupBox):
-        if group.title() == "Calculation":
-            return group
-    raise RuntimeError("The Magnetic Fields page has no Calculation card")
-
-
-def show_every_result_row(page: QWidget) -> None:
-    """Make the results table tall enough to list every row, so the grab does not scroll it."""
-
-    table = page._result_table
-    rows = sum(table.rowHeight(row) for row in range(table.rowCount()))
-    table.setMinimumHeight(table.horizontalHeader().height() + rows + 2 * table.frameWidth() + 2)
+    window._magnetic_fields_controller.calculate_rows(None)
+    settle(QApplication.instance())
+    rows = list_magnetic_field_rows(window._document)
+    if not rows:
+        raise RuntimeError("No Magnetic Fields rows were configured for this scene")
+    for row in rows:
+        status = magnetic_field_row_status(window._document, row)
+        if status is not MagneticFieldRowStatus.COMPLETED:
+            raise RuntimeError(
+                f"Magnetic field row {row.label!r} did not complete: {status.value} ({row.last_error})"
+            )
 
 
-def calculate_and_list(window: MainWindow) -> None:
-    """Calculate the field and show every result row."""
+def open_magnetic_results(window: MainWindow, row_index: int = 0) -> QWidget:
+    """Open the non-modal ``MagneticFieldResultsDialog`` for ``row_index`` and return it."""
 
-    page = window._magnetic_field_view
-    calculate_field(page)
-    show_every_result_row(page)
+    row_id = window._magnetic_field_view.row_id_at(row_index)
+    if row_id is None:
+        raise RuntimeError(f"No Magnetic Fields row at index {row_index}")
+    window._magnetic_fields_controller.open_results(row_id)
+    dialog = window._magnetic_fields_controller.open_results_dialogs().get(row_id)
+    if dialog is None:
+        raise RuntimeError(f"Could not open results dialog for row {row_id}")
+    return dialog
 
 
-def save_magnetic_workspace(name: str) -> Callable[[MainWindow], None]:
-    """A scene step: calculate the field, then click ``Save Workspace`` and name it ``name``."""
+def open_magnetic_structure_manager(window: MainWindow) -> None:
+    """Click ``Magnetic structures…`` on the Magnetic Fields page."""
 
-    def save(window: MainWindow) -> None:
-        page = window._magnetic_field_view
-        calculate_field(page)
-        when_modal("QInputDialog", lambda dialog: (dialog.setTextValue(name), dialog.accept()))
-        page._pin_button.click()
+    window._magnetic_field_view._magnetic_structures_button.click()
 
-    return save
+
+def open_sample_editor(window: MainWindow) -> None:
+    """Click ``Samples…`` on the Magnetic Fields page."""
+
+    window._magnetic_field_view._samples_button.click()
 
 
 def current_page(window: MainWindow) -> QWidget:

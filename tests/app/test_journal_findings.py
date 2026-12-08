@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QInputDialog
 
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Job
@@ -74,33 +73,33 @@ def test_a_grouped_uep_search_reaches_the_journal_when_it_is_stored(window_docum
     assert entries[-1].body == "UEP: 1 distinct site; lowest at (0.000, 0.500, 0.000)"
 
 
-def test_a_field_on_the_page_and_a_workspace_is_recorded_under_its_title(
-    window_document, monkeypatch: pytest.MonkeyPatch
+def test_a_field_on_a_row_is_recorded_under_its_label_and_duplicating_adds_no_finding(
+    window_document,
 ) -> None:
-    window, document = window_document
-    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("Saved", True))
-    window._on_magnetic_field_form_state_changed(_field_form(0.42))
-    window._on_magnetic_field_form_state_changed(_field_form(0.42))
-    window._on_magnetic_field_pin_requested(
-        {"title": "Saved", "form": _field_form(0.42), "magnetic_structure": None}
+    from mufinder.services.magnetic_field_rows import (
+        add_manual_row,
+        duplicate_row,
+        store_row_field_result,
     )
-    workspace_id = window._magnetic_field_workspaces_state()[0]["id"]
 
-    window._on_magnetic_field_workspace_form_state_changed(workspace_id, _field_form(0.5))
+    _window, document = window_document
+    row_a = add_manual_row(document, (0.25, 0.25, 0.25), label="Row A")
+    row_b = add_manual_row(document, (0.5, 0.0, 0.0), label="Saved")
+
+    entry_a = _field_form(0.42)["magnetic_field_results"]["results"]
+    entry_b = _field_form(0.5)["magnetic_field_results"]["results"]
+    store_row_field_result(
+        document, row_a.id, kind="commensurate", results=entry_a, record_journal=True
+    )
+    # Re-storing identical result does not duplicate the Journal finding.
+    store_row_field_result(
+        document, row_a.id, kind="commensurate", results=entry_a, record_journal=True
+    )
+    # Duplicating a row is not a new calculation.
+    duplicate_row(document, row_a.id)
+    store_row_field_result(
+        document, row_b.id, kind="commensurate", results=entry_b, record_journal=True
+    )
 
     records = _findings(document, "field_calculated")
-    assert [record.parameters["owner_title"] for record in records] == ["Magnetic Fields", "Saved"]
-
-
-def test_saving_results_as_a_workspace_is_not_a_new_calculation(
-    window_document, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    window, document = window_document
-    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("Saved", True))
-    window._on_magnetic_field_form_state_changed(_field_form(0.42))
-
-    window._on_magnetic_field_pin_requested(
-        {"title": "Saved", "form": _field_form(0.42), "magnetic_structure": None}
-    )
-
-    assert len(_findings(document, "field_calculated")) == 1
+    assert [record.parameters["owner_title"] for record in records] == ["Row A", "Saved"]

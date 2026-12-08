@@ -2206,7 +2206,7 @@ def test_a_simulation_with_nuclear_widths_shows_them_in_place_of_sigma() -> None
     assert entry_details(entry).lines[-1] == "σ from nuclear widths"
 
 
-def test_a_field_from_a_workspace_opens_that_workspace() -> None:
+def test_a_field_from_a_row_opens_magnetic_fields() -> None:
     entry = _finding_entry(
         "field_calculated",
         WorkflowStage.MAGNETIC_FIELD,
@@ -2216,8 +2216,8 @@ def test_a_field_from_a_workspace_opens_that_workspace() -> None:
         results=[{"magnitude_T": 0.1}],
     )
 
-    assert entry.route == "magnetic_fields/workspace/abc"
-    assert entry.open_label == "Open in 'Helix'"
+    assert entry.route == "magnetic_fields"
+    assert entry.open_label == "Open in Magnetic Fields"
 
 
 def test_a_single_crystal_field_simulation_says_so() -> None:

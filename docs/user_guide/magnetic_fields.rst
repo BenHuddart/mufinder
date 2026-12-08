@@ -10,144 +10,136 @@ worked examples, is on :doc:`/user_guide/magnetic_fields_theory`.
 Before you start
 ----------------
 
-- Load a host structure. Without one, the editing and calculation buttons on
+- Load a host structure. Without one, the editing and calculation controls on
   the page are disabled.
-- For a muon site beyond a custom position, finish a UEP batch search or
-  structural-relaxation clustering first, because those results supply the
-  sites you choose from (see `Choose the muon site`_).
-- The calculations need the optional ``muesr`` and ``muLFC`` backends (see
+- To calculate fields at candidate sites from your project, finish a UEP batch
+  search or structural-relaxation clustering first so those sites appear in the
+  Site catalogue (see `Choose muon sites`_). You can also add manual fractional
+  positions directly.
+- Define at least one magnetic structure in ``Magnetic structures…`` (or import
+  an ``.mcif`` file or enter spins on :doc:`/user_guide/host_structure` and
+  convert them in the builder).
+- Field calculations use the optional ``muesr`` and ``muLFC`` backends (see
   `Dependency handling`_).
-- ``Calculate dipolar field`` stays disabled until the magnetic structure has
-  at least one enabled component and a muon site is chosen.
+- A row is ready to run once its muon site is valid (at least 0.5 Å from every
+  host atom) and it has an assigned magnetic structure with at least one enabled
+  component.
 
-Calculate a field
------------------
+Calculate fields
+----------------
 
 .. figure:: ../_generated/screenshots/fe_magnetic_fields_page.webp
-   :alt: The Magnetic Fields page for bcc iron at the octahedral site, with the
-         six equivalent sites' fields and the dipolar, Lorentz, contact and
-         demagnetizing terms of the selected one.
+   :alt: The Magnetic Fields page for bcc iron showing the Field Calculations
+         table with octahedral and tetrahedral calculation rows, their assigned
+         magnetic structure and sample, status, and inline |B| (T) summary.
 
-   bcc iron (:doc:`/user_guide/examples/fe`) at the octahedral site
-   ``(1/2, 0, 0)`` with every equivalent site, a contact field of -1.11 T and a
-   ``Sphere`` demagnetizing field. The selected result is broken down into its
-   field terms.
+   bcc iron (:doc:`/user_guide/examples/fe`) on the ``Magnetic Fields`` page:
+   each row pairs a muon site with a saved magnetic structure and optional
+   sample, and reports its grouped ``|B| (T)`` summary inline.
 
-A typical pass through the page is:
+All local-field calculations for the active host live in the unified
+``Field Calculations`` table (``Label``, ``Site``, ``Magnetic structure``,
+``Sample``, ``Status``, ``|B| (T)``, ``Parameters``, and a per-row remove
+button). A typical pass through the page is:
 
-1. In the ``Magnetic Structure`` card, click ``Edit magnetic structure…`` to
-   open the ``Magnetic structure builder`` and define the magnetic model (see
-   `Define the magnetic structure`_). Optionally enter a ``Hyperfine
-   coupling`` in ``Å⁻³``, ``T/μB``, or ``MHz/μB`` for the contact term, or
-   compute it on the :doc:`/user_guide/hyperfine_coupling` page and hand it
-   over from there.
-2. In the ``Muon Site`` card, click ``Select muon site…`` (see `Choose the
-   muon site`_). ``Include equivalent sites`` is ticked by default so MuFinder
-   expands the site's symmetry orbit (merging near-coincident images within
-   ``0.05 Å`` without snapping the supplied coordinates) and groups images with
-   matching ``|B|`` (within ``0.25 mT``) or matching ``|B|`` distributions,
-   reporting each group's multiplicity ``(×N)``. Untick it to evaluate only the
-   single selected position.
-3. In the ``Calculation`` card, choose a ``Demagnetizing field`` shape (see
-   `Set the demagnetizing field`_). Numerical summation and sampling settings
-   are chosen automatically (see `Set the calculation parameters`_).
-4. Click ``Calculate dipolar field``. Results appear in the table below
-   (``Site``, ``Bx (T)``, ``By (T)``, ``Bz (T)``, ``|B| (T)``, ``Result``).
-   While it runs, the status line names the number of sites, and a
-   calculation that takes more than a moment shows a busy dialog whose
-   ``Cancel`` stops the calculation at its next stage, frees the memory it
-   was using, and keeps the results shown before. The tensor and
-   nuclear-relaxation calculations below have the same ``Cancel``, which
-   keeps their earlier results too.
-5. Read the result:
+1. Click ``Magnetic structures…`` in the page header to open the magnetic
+   structure manager and build or import one or more named magnetic models for
+   the host (see `Define magnetic structures`_). Optionally click ``Samples…``
+   to create reusable demagnetizing sample geometries (see `Set the
+   demagnetizing field`_).
+2. Add calculation rows to the ``Field Calculations`` table:
 
-   - A commensurate result row also lists its field terms (see
-     :ref:`Field Terms <magnetic-fields-field-terms>`): select the row to see
-     them under the table. An order with ``q ≠ 0`` gives one row per translation
-     of the site with a distinct phase, up to period 12 (see :ref:`What a
+   - Click ``Add sites…`` to pick one or more sites from the shared Site
+     catalogue (relaxed sites and unrelaxed UEP estimates are both available,
+     and the same site can be added multiple times to compare different magnetic
+     structures, samples, or contact couplings).
+   - Click ``Add manual site…`` to enter a custom fractional coordinate
+     ``(fx, fy, fz)`` in the host cell.
+   - Double-click a row's ``Label`` cell to rename it in place.
+
+3. Assign a ``Magnetic structure`` and optional ``Sample`` (``None`` by default)
+   directly from each row's combo box. Selecting multiple rows first lets you
+   assign a structure or sample to all selected rows at once, and choosing
+   ``Manage magnetic structures…`` or ``Manage samples…`` opens the manager in
+   select mode to pick or create an asset for the targeted rows.
+4. Optionally click ``Configure…`` on a row (or ``Configure selected
+   parameters…`` for multiple rows) to adjust equivalent-site expansion
+   (``Include equivalent sites``, ticked by default), muon-induced distortion
+   correction (for relaxed sites), hyperfine contact coupling (with
+   ``Fill from Hyperfine Coupling…`` when a matching result exists), contact
+   shell ``nnn`` and ``rcont``, or measured bulk magnetisation (see `Set the
+   calculation parameters`_).
+5. Click ``Calculate all`` in the ``Run Calculations`` card (or select specific
+   rows and click ``Calculate selected``). Calculations run off the GUI thread
+   with a progress dialog whose ``Cancel`` stops after confirmation and keeps
+   any rows already completed.
+6. Read the inline ``|B| (T)`` summary in the table and click ``Open results``
+   (or double-click a completed row) to open its non-modal results window:
+
+   - Commensurate rows group symmetry-equivalent images whose ``|B|`` matches
+     within ``0.25 mT``, showing ``0.5421 (×4)`` for a single group, both
+     groups when two distinct fields appear, or a range with group count when
+     three or more groups appear (with the full breakdown in the cell tooltip
+     and results window). An order with ``q ≠ 0`` lists one entry per
+     translation with a distinct phase up to period 12 (see :ref:`What a
      commensurate result lists <magnetic-fields-translations>`).
-   - An incommensurate result row lists the mean and RMS magnitude of each
-     field term over the sampled phases, with its convergence checks: select
-     the row to see them under the table. Click ``Open distribution plot`` to
-     view the field-magnitude histogram. ``Export data…`` in that window
-     saves it as a ``.dat`` or ``.txt`` file; a name typed without one of
-     those extensions gets the extension of the chosen file type. The file
-     is whitespace-separated columns under a header whose lines all start
-     with ``#``, so ``numpy.loadtxt`` reads the numbers directly. The header
-     gives the project's name (never its folder), the jobs the muon site
-     comes from (the UEP job of a UEP site, or the representative relaxation
-     of a relaxation cluster; ``none`` for a custom site), the time the file
-     was written, the number of distributions, each site's position and
-     calculation settings, then a ``# Columns:`` line (``B_T``, one ``p_``
-     column per continuous site, disambiguated on collision, and ``p_average``
-     when there are several sites) and a ``# Units:`` line beneath it (``T``,
-     and ``T^-1`` for the probability densities). Single-valued sites are noted
-     in the header with their exact field and site weight (or exported as
-     ``B_T`` and ``weight`` when every site is single-valued).
-
-     The plot shows the probability density in :math:`\mathrm{T}^{-1}`
-     (integrating to 1 over the field axis for continuous distributions, and to
-     the continuous fraction when single-valued sites are also present).
-     Single-valued sites render as marked vertical lines with their field and
-     weight, identical curves merge in the legend, and multi-site overlays plot
-     the site-average density. A result without a stored histogram has its
-     sampled fields binned automatically with
-     :math:`\operatorname{clip}(\lfloor N / 50 \rfloor, 64, 1024)` bins. When
-     those samples include a field that is not finite, the plot says
-     ``Distribution unavailable`` with the reason, and ``Export data…`` is
-     unavailable.
+   - Incommensurate rows show ``mean (min–max)`` in ``|B| (T)``. Opening the
+     results window shows the mean and RMS magnitude of each field term over
+     sampled phases, convergence checks, and the embedded ``p(|B|)``
+     distribution plot. ``Export data…`` saves whitespace-separated columns
+     under ``#`` header lines (project name, source jobs, timestamp, site
+     positions, calculation settings, ``# Columns:`` and ``# Units:``) that
+     ``numpy.loadtxt`` reads directly.
+   - A warning marker ``⚠`` beside ``|B| (T)`` indicates a contact-shell tie
+     warning, a convergence check needing attention, an unrelaxed UEP site
+     estimate, or a result from an older calculation method; hover the cell or
+     open the results window for details.
+   - Editing any input on a completed row marks its status ``edited`` while
+     preserving the previous result until you recalculate. Failed rows show
+     ``failed``; double-click or choose ``Inspect failure`` from the row
+     context menu to read the full error.
 
    .. figure:: ../_generated/screenshots/mnsi_distribution_breakdown.webp
-      :alt: The Magnetic Fields page with the MnSi helix distribution at site
-            II selected: a mean |B| of 0.154149 T, every term mean 0, RMS
-            magnitudes of 0.081174 T dipolar including Lorentz,
-            0.194286 T contact and 0.159403 T in total, and two passing
-            convergence checks.
+      :alt: The Magnetic Fields results window for the MnSi helix distribution
+            at site II showing mean and RMS field terms, convergence checks,
+            and the p(|B|) distribution plot.
 
-      The distribution of the helix in :doc:`/user_guide/examples/mnsi` at
+      The results window for the helix in :doc:`/user_guide/examples/mnsi` at
       site II. Every term averages to zero over the phase of the helix; the
       RMS column shows that the contact term is the largest.
 
-6. Optionally run ``Dipolar tensor…`` or ``Nuclear relaxation…`` from the
-   same ``Calculation`` card (see `Calculate a dipolar tensor`_ and `Calculate
-   nuclear relaxation`_).
-7. To see the signal these fields give, click ``Polarisation →``. It opens the
-   :doc:`polarisation` page with this page's field result ticked, to simulate
-   the muon polarisation and its spectrum.
+7. Optionally open ``Dipolar tensor…`` or ``Nuclear widths…`` from the row
+   context menu or from the footer of the row's results window (see `Calculate
+   a dipolar tensor`_ and `Calculate nuclear relaxation`_).
+8. To simulate the muon-spin polarisation from your calculated fields, click
+   ``Polarisation →``. It opens the :doc:`polarisation` page with the selected
+   completed rows ticked (or all completed rows when none are selected).
 
-``Calculate dipolar field`` sends the selected magnetic structure and muon site
-to the magnetic-field calculation helpers. Commensurate magnetic structures,
-those whose wavevectors have a period of 12 or less and give at most 512 sets of
-phases, produce finite vector field results. Incommensurate structures, including a
-fraction of longer period such as ``q = (0.22, 0, 0)`` and more sets of phases than
-that, produce sampled field-distribution summaries. ``muesr``/``muLFC`` environment errors are
-reported in the page status area rather than during application startup.
+Commensurate magnetic structures — those whose wavevectors have a period of 12
+or less and give at most 512 phase sets — produce discrete vector field
+results. Incommensurate structures, including longer-period fractions such as
+``q = (0.22, 0, 0)``, produce sampled field-distribution summaries. Missing
+``muesr``/``muLFC`` backends are reported when a calculation runs rather than
+at startup.
 
-A calculation that gives new values adds a ``Magnetic field calculated`` entry to
-the :doc:`/user_guide/journal`.
+Each completed field calculation records a ``Magnetic field calculated`` entry
+in the :doc:`/user_guide/journal`.
 
-Define the magnetic structure
------------------------------
+Define magnetic structures
+--------------------------
 
-MuFinder stores a magnetic structure as a set of components, each a Fourier
-term with a propagation vector, that apply to chosen atoms (the formalism is on
-:doc:`/user_guide/magnetic_fields_theory`). You build the model in the
-``Magnetic structure builder``, then accept it with ``Use structure``.
+MuFinder stores named magnetic structures per host in the project's
+``Magnetic structures…`` manager. Each magnetic structure is a set of Fourier
+components with propagation vectors applied to chosen atoms (see
+:doc:`/user_guide/magnetic_fields_theory`). From the manager you can create,
+rename, duplicate, edit in the ``Magnetic structure builder``, or delete saved
+structures (deleting a structure clears it from any rows that referenced it).
 
-Until a model is accepted, the page starts from the host's own magnetic data:
-the spins and propagation vector set on :doc:`/user_guide/host_structure`,
-one component along z per atom with a non-zero spin, or the moments of an
-imported ``.mcif`` file (see `Import a structure from an MCIF file`_). Once a
-model is accepted, this page owns it: later
-spin or propagation-vector edits on ``Host Structure`` change only the host's
-spins and propagation vector, and leave the accepted model as it is.
-
-The ``Magnetic Structure`` card on the page reports how many components the
-accepted model has and how many of them are disabled, and lists every enabled
-component with its ``Type``, the atoms it applies to (``Apply to``), its ``q``
-as a basis combination and r.l.u. vector, and its ``Moment``, using the same
-descriptions as the builder table. The list shows up to eight rows and scrolls
-beyond that.
+When a host has spins set on :doc:`/user_guide/host_structure` or moments
+imported from an ``.mcif`` file (see `Import a structure from an MCIF file`_),
+you can convert them into a saved magnetic structure in one click with
+``From host spins`` in the builder. Later spin or propagation-vector edits on
+``Host Structure`` leave saved magnetic structures untouched.
 
 .. figure:: ../_generated/screenshots/cof2_magnetic_structure_builder.webp
    :alt: The Magnetic Structure Builder with two collinear q = 0 components on
@@ -216,7 +208,8 @@ q = 0 term shows the vector alone.
 
 To build a structure:
 
-1. Click ``Edit magnetic structure…`` on the page.
+1. Click ``Magnetic structures…`` in the page header and create or select a
+   saved structure.
 2. Add components from the ``Add`` menu:
 
    - ``Single moment or modulation…`` creates a new propagation-vector component
@@ -624,87 +617,42 @@ coefficient threshold or keep only the strongest ``N`` terms.
 
 .. _magnetic-fields-muon-site:
 
-Choose the muon site
---------------------
+Choose muon sites
+-----------------
 
-The ``Muon Site`` card shows a compact summary of the selected muon site. To
-choose or edit it, click ``Select muon site…``, pick a ``Source`` in the
-``Select muon site`` dialog and choose a row in the ``Site`` table (columns
-``Site``, ``Source``, ``Cluster``, ``fx``, ``fy``, ``fz``), then click ``OK``.
-The selected site is normalized into one internal option containing a label,
-source, fractional coordinate, optional Cartesian coordinate, and optional
-distorted-structure reference. The available sources are:
+Calculation rows target either a stopping site from the project's Site
+catalogue or a manual fractional coordinate in the active host cell:
 
-- ``UEP sites (unrelaxed estimate)``, using each site of a live UEP batch search, at
-  its lowest-energy start as the optimizer found it, as ``UEP site <n>`` with its
-  group in the ``Group`` column. A site generated with the ``UEP sites`` method is
-  also listed, labelled ``Generated UEP site <n>``, only when its source search is
-  gone or its host-cell fractional position differs from every live site of that
-  search (for example after ``Cluster positions…`` moves it to another equivalent
-  image). The start's position is read in one cell, whatever supercell the
-  job ran on, and wrapped into it: the structure the search was configured on, or the
-  host when that structure is not one host cell. A supercell job and a unit-cell job so
-  give the same field for the same image. A saved selection keeps its stored host-cell
-  position if its UEP source job or source structure is later removed. When a search is
-  regrouped and its site numbers change, ``Select muon site`` matches the saved
-  selection by source job and periodic-equivalent host-cell position; if no current
-  row matches, accepting the dialog without choosing another row keeps the saved
-  selection untouched. Results already calculated keep their numbers until they are
-  calculated again.
-  A stored site whose generation method is ``uep_batch_cluster`` is not
-  listed; it stays in the project and in the other workflows (see
-  :doc:`/compatibility_policy`);
-- ``Structural relaxation clustering``, using representative relaxed muon
-  endpoints. By default this lists the clusters pinned to the ``Muon Sites``
-  summary (:doc:`/user_guide/structural_relaxation_analysis`), in the summary's charge-state
-  and energy order, with the ``Cluster`` column showing the summary label
-  (``8c · cluster 1``). The list follows the pinned analysis's current
-  grouping, so applying a new grouping to it changes the listed clusters. Tick ``Show every relaxed site`` to list every analysis
-  workspace's clusters instead; the choice is saved with the project. With no
-  pin, a notice and a ``Go to Muon Sites →`` button (which closes the dialog
-  and opens that page) explain how to pin sites;
-- ``Custom fractional position``, a fractional coordinate (``fx``, ``fy``,
-  ``fz``) in the active host cell.
+- Click ``Add sites…`` to open the shared ``Site catalogue`` in select mode.
+  Both relaxed sites (clustered representatives and individual relaxations) and
+  unrelaxed UEP sites are selectable, and you may add the same site more than
+  once (each row receives a unique disambiguated label) to compare different
+  magnetic structures, samples, or contact couplings side by side.
+- Click ``Add manual site…`` to open the manual site dialog and type a row
+  label together with host-cell fractional coordinates ``(fx, fy, fz)``.
 
 .. figure:: ../_generated/screenshots/magnetic_muon_site_dialog.webp
-   :alt: The Select Muon Site dialog listing pinned structural-relaxation
-         clusters of CoF2, the 4c positive-muon cluster selected and the
-         displacement correction ticked.
+   :alt: The Site catalogue opened from Magnetic Fields showing relaxed and
+         UEP stopping sites available for selection.
 
-   Pinned CoF₂ sites in ``Select muon site``, with the distortion correction
-   available for the selected representative.
-
-For a host with no relaxation or UEP results, as in a literature example,
-choose ``Custom fractional position`` and type the site's ``fx``, ``fy`` and
-``fz``.
+   Adding candidate stopping sites to ``Field Calculations`` from the shared
+   Site catalogue.
 
 .. figure:: ../_generated/screenshots/fe_select_muon_site.webp
-   :alt: The Select Muon Site dialog with the custom fractional position source
-         and the octahedral site of bcc iron, fx 0.5, fy 0, fz 0.
+   :alt: The Add Manual Muon Site dialog with the octahedral site of bcc iron,
+         fx 0.5, fy 0, fz 0.
 
-   The octahedral interstitial site of bcc iron as a custom position.
+   Entering the octahedral interstitial site of bcc iron as a manual fractional
+   position.
 
 A muon site must be at least 0.5 Å from every host atom, counting every
 periodic image: the dipolar and contact sums diverge as the muon approaches an
-ion. ``OK`` refuses a closer site with a message naming the nearest atom and
-its distance, for example ``Custom site is 0.15 Å from O (atom 2)``. A saved
-site that breaks the rule still loads and is shown in the ``Muon Site`` card
-with the same reason; the calculation buttons stay disabled, with the reason
-in their tooltips, until another site is chosen. The field and dipolar-tensor
-calculations apply the same rule, so a script that calls them with such a site
-gets the same error. A field that still comes out as NaN or infinity is never
-shown as a number: the results status names the site whose field is not
-finite and the table stays empty.
-
-Until a site is chosen, the page uses the lowest-energy pinned site (positive
-muon first), else the first structural-relaxation cluster, else the first UEP
-cluster. A project with none of these has no site: the ``Muon Site`` card
-reads ``Choose a muon site.``, and ``Calculate dipolar field``,
-``Dipolar tensor…`` and ``Nuclear relaxation…`` stay disabled, their
-tooltips saying a site is needed. With no site chosen, the dialog
-opens on ``Structural relaxation clustering`` when that source lists a site
-(a pinned site, or any cluster with ``Show every relaxed site`` ticked), and on
-UEP sites otherwise.
+ion. Manual entry refuses a closer site with a message naming the nearest atom
+and its distance, for example ``Custom site is 0.15 Å from O (atom 2)``. Any
+existing row whose site violates this rule shows ``incomplete`` with that
+reason in its tooltip and cannot run until corrected. A field that still comes
+out as NaN or infinity is never shown as a number; the row records the failure
+and keeps the table clean.
 
 UEP sites are estimates
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -712,34 +660,24 @@ UEP sites are estimates
 UEP sites are the one exception to the rule that downstream workflows use
 relaxed sites (see :doc:`/project_specification`). A UEP minimum is unrelaxed,
 and the relaxed muon site can sit some distance from it, so a field computed
-there is a quick estimate made before any relaxation has run. While the UEP
-source is chosen, the dialog shows a one-line note saying so, and the site
-summary on the page repeats it. Fields computed at a UEP site are marked as
-estimates wherever they are shown: the ``Result`` column reads, for example,
-``field, unrelaxed estimate``, the results status line says the site is
-unrelaxed, the distribution plot title ends in ``(unrelaxed estimate)``, its
-``Export data…`` file carries an ``# Estimate:`` header line, and the
-project survey's local-field markers read ``≈`` before the magnitude.
-Dipolar tensors and nuclear relaxation computed at a UEP site are marked the
-same way in their dialogs: the results show a note that they were computed at
-an unrelaxed UEP site, each tensor's title ends in ``(unrelaxed estimate)``,
-and the status line after a calculation says the results are estimates. The
-marker comes from the source saved with the result (see `Save results and
-workspaces`_), so it survives a reload, and a tensor or nuclear-relaxation
-result keeps its marker after another muon site is chosen.
+there is a quick estimate made before any relaxation has run. Rows backed by a
+UEP site show ``(UEP)`` in the ``Site`` column, carry a ``⚠`` marker beside
+their ``|B| (T)`` summary, display an unrelaxed-estimate banner in the results
+window and distribution plot title (``(unrelaxed estimate)``), write an
+``# Estimate:`` header line on export, and show ``≈`` in the project survey.
+Dipolar tensors and nuclear widths computed for a UEP row carry the same note
+and keep it across reloads (see `Results and persistence`_).
 
 Correct for the relaxed structure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Structural-relaxation cluster representatives can expose a distorted relaxed
-structure. When that structure is available, the dialog enables the ``Correct
-the dipolar field for muon-induced displacements`` option; it is disabled and
-cleared for every other site. The choice is stored with the selected site, the
-site summary on the page notes it, and saved workspaces restore it. When it is
-ticked, ``Calculate dipolar field`` applies the correction described in
+Rows backed by a relaxed stopping site whose derived relaxed supercell is
+available enable ``Correct the local field for muon-induced displacements`` in
+the row's ``Configure…`` dialog; the option is disabled for UEP and manual
+rows. When ticked, calculating the row applies the correction described in
 :ref:`Apply muon-induced distortion corrections
-<magnetic-fields-distortion-corrections>`. The ``Nuclear relaxation…`` dialog
-has its own distortion option for the same relaxed structure (see `Calculate
+<magnetic-fields-distortion-corrections>`. The ``Nuclear widths…`` dialog has
+its own distortion option for the same relaxed structure (see `Calculate
 nuclear relaxation`_).
 
 .. _magnetic-fields-calculation-settings:
@@ -768,15 +706,24 @@ and recorded on each calculated result (``radius_ang``, ``cells``,
   :math:`p/n` (:math:`n \le 12`) snap automatically to the exact fraction (for
   example ``0.3333`` → ``1/3``), with a status note on the page.
 
-Click ``Contact shell…`` beside ``Hyperfine coupling`` in the ``Magnetic
-Structure`` card to configure the shell of magnetic ions whose moments make up
-the contact field when a ``Hyperfine coupling`` is set (see
-:ref:`Choose the contact shell <magnetic-fields-contact-shell>`):
+Click ``Configure…`` on a calculation row (or ``Configure selected
+parameters…`` for multiple rows) to edit row-level parameters, including
+``Include equivalent sites``, muon-induced distortion correction, ``Hyperfine
+coupling`` (in ``Å⁻³``, ``T/μB``, or ``MHz/μB``, with ``Fill from Hyperfine
+Coupling…`` when a matching result exists), measured bulk magnetisation, and
+the contact shell (see :ref:`Choose the contact shell
+<magnetic-fields-contact-shell>`):
 
 - ``Contact neighbours (nnn)`` (default 2, from 1 to 64), the number of
   nearest magnetic ions in the shell;
 - ``Contact radius (Å)`` (default 10 Å, from 0.1 Å to 100 Å), the distance
   from the muon inside which an ion may join the shell.
+
+When configuring multiple rows at once, fields whose values differ across the
+selection show ``<mixed>`` and stay untouched unless you edit them. If measured
+bulk magnetisation is enabled across a mixed selection containing rows with no
+assigned sample, MuFinder applies the change to sampled rows and reports the
+skipped rows in the status bar.
 
 When a hyperfine coupling is set and the shell of the selected site (or of any
 of its equivalent sites, when ``Include equivalent sites`` is ticked)
@@ -830,42 +777,34 @@ it, so every path gives the same contact field for the same order.
 Set the demagnetizing field
 ---------------------------
 
-The ``Demagnetizing field`` row at the top of the ``Calculation`` card offers
-quick choices for the common limiting cases and an ``Advanced shape`` option,
-configured through the ``Advanced…`` button, for shape-specific tensors:
-
-``None``
-   No demagnetizing-field correction is added.
+Reusable sample geometries live in the ``Samples…`` manager (opened from the
+page header or from any row's ``Sample`` combo via ``Manage samples…``). Leave
+a row's ``Sample`` column set to ``None`` for no demagnetizing correction, or
+assign any saved sample:
 
 ``Sphere``
    Uses the isotropic tensor ``diag(1/3, 1/3, 1/3)``.
 
 ``Infinite plate``
    Uses the exact plate limit with demagnetizing factor 1 along the plate normal
-   and 0 along the in-plane directions. This quick choice uses the crystal
-   ``c`` axis as the plate normal.
+   and 0 along the in-plane directions (crystal ``c`` axis by default, or any
+   configured orientation).
 
-``Advanced shape``
-   ``Advanced…`` opens the ``Advanced demagnetizing field`` window. Choose a
-   ``Shape`` and its ``Parameters``, set the ``Orientation`` (see
-   `Orient the sample`_), then click ``Use shape``. The advanced shapes are
-   ellipsoids (``Semi-axis a``, ``Semi-axis b``, ``Semi-axis c``), finite
-   rectangular prisms (``Length a``, ``Length b``, ``Length c``) and a
-   ``Plate from photo``, a plate whose outline is traced from a photograph
-   (see `Outline a plate in a photograph`_). The window reports the tensor
-   used by the calculation and renders the sample with a PyVista preview, with
-   arrows along the crystal axes ``a``, ``b`` and ``c`` and the magnetisation
-   direction ``M``. The tensor follows every edit; the preview redraws once
-   the edits pause. Lengths are in arbitrary units, since only their ratios
-   matter.
+``Ellipsoid``, ``Rectangular prism``, and ``Plate from photo``
+   In the ``Samples…`` editor, choose a ``Shape`` and its ``Parameters``, set
+   the ``Orientation`` (see `Orient the sample`_), and save the named sample.
+   A ``Plate from photo`` traces the sample outline from a photograph (see
+   `Outline a plate in a photograph`_). The editor reports the demagnetizing
+   tensor live and renders a 3D preview with arrows along the crystal axes
+   ``a``, ``b``, and ``c`` and the magnetisation direction ``M``. Lengths are
+   in arbitrary units, since only their ratios matter.
 
 .. figure:: ../_generated/screenshots/fe_demagnetizing_shapes.webp
-   :alt: The Calculation card for bcc iron with the Infinite plate shape chosen,
-         a demagnetizing field of -2.17 T and a total of -3.49 T at the first
-         site.
+   :alt: The Samples editor for bcc iron showing an Infinite plate sample with
+         its demagnetizing tensor and 3D preview.
 
-   An ``Infinite plate`` for bcc iron at the octahedral site: the plate normal
-   is the ``c`` axis, along the moment, so the demagnetizing term is
+   An ``Infinite plate`` sample for bcc iron: the plate normal is the ``c``
+   axis, along the moment, so the demagnetizing term is
    :math:`-\mu_0 M = -2.1737` T instead of the sphere's -0.7246 T.
 
 The ellipsoid factors are exact. For semi-axes :math:`a`, :math:`b` and
@@ -895,7 +834,7 @@ Real crystals are rarely ellipsoids or prisms. A plate-like crystal is often
 photographed, and its size and thickness measured, so MuFinder can take its
 outline from the photo:
 
-1. In the ``Advanced demagnetizing field`` window, choose ``Plate from photo``
+1. In the ``Sample editor`` window, choose ``Plate from photo``
    as the ``Shape`` and click ``From photo…``. The button reads ``Edit
    outline…`` once the plate has an outline.
 2. In the ``Plate from photo`` window, click ``Choose…`` and pick a photo of
@@ -918,7 +857,7 @@ outline from the photo:
    The line under the fields warns when the outline is fewer than 8 voxels
    across, and says when the plate cannot be calculated, in which case ``Use
    outline`` stays disabled (see `How the Fourier method works`_).
-6. Click ``Use outline``, then ``Use shape``.
+6. Click ``Use outline``, then ``Save``.
 
 The photo's ``x`` axis is the sample ``a`` axis, its ``y`` axis, up the photo,
 the ``b`` axis, and the plate normal the ``c`` axis, so ``Orientation`` places
@@ -936,7 +875,7 @@ under the fields, and ``Use outline`` stays disabled until the threshold or
    the sample, so ``Fill holes`` keeps it inside the outline.
 
 .. figure:: ../_generated/screenshots/fe_photographed_plate.webp
-   :alt: The Advanced Demagnetizing Field window with Plate from photo chosen,
+   :alt: The Sample editor window with Plate from photo chosen,
          the tensor of the platelet with N along c of 0.92618 and its trace 1,
          and the voxelised platelet in the preview.
 
@@ -961,7 +900,7 @@ Orient the sample
 A real crystal is cut or grown with a face on some :math:`(hkl)` plane and an
 edge along some :math:`[uvw]` direction, so the principal axes of its shape are
 not, in general, the Cartesian axes of the host lattice. The ``Orientation``
-group of the ``Advanced demagnetizing field`` window sets them:
+group of the ``Sample editor`` window sets them:
 
 ``Aligned with crystal axes``
    The sample axes ``a``, ``b`` and ``c`` lie along Cartesian ``x``, ``y``
@@ -986,7 +925,7 @@ When ``[u v w]`` is not perpendicular to the normal, MuFinder keeps the normal
 exactly and uses the component of ``[u v w]`` in the plane as the ``a`` axis;
 the hint under the fields reports the angle between the two directions. A
 direction parallel to the normal, a zero index triplet or a blank index is
-reported there instead, and ``Use shape`` stays disabled until it is fixed.
+reported there instead, and ``Save`` stays disabled until it is fixed.
 Orienting by crystal directions needs a host structure. Without one the
 ``Orientation`` group cannot be changed: a new sample stays aligned, and a sample
 already oriented by crystal directions keeps them.
@@ -1001,7 +940,7 @@ the host lattice. The summary under the ``Demagnetizing field`` row lists them,
 for example ``Ellipsoid a=4, b=4, c=0.5; normal (1 1 0), in-plane [0 0 1]``.
 
 .. figure:: ../_generated/screenshots/fe_oriented_demagnetizing_sample.webp
-   :alt: The Advanced Demagnetizing Field window for bcc iron with an oblate
+   :alt: The Sample editor window for bcc iron with an oblate
          ellipsoid of semi-axes 4, 4 and 0.5, normal (1 1 0) and in-plane axis
          [0 0 1], and a tensor with off-diagonal elements 0.37315.
 
@@ -1280,16 +1219,15 @@ A muon displaces the host ions around it, so the dipolar and contact fields at
 the relaxed site differ from the fields computed for the pristine host. To
 correct for it:
 
-1. Choose a site from ``Structural relaxation clustering`` whose representative
-   relaxed structure is available (see `Correct for the relaxed structure`_).
-2. Tick ``Correct the local field for muon-induced displacements`` in the
-   ``Select muon site`` dialog.
+1. Add a relaxed stopping site via ``Add sites…`` (see `Correct for the
+   relaxed structure`_).
+2. Click ``Configure…`` on that row and tick ``Correct the local field for
+   muon-induced displacements``.
 3. Leave ``Include equivalent sites`` ticked (the default) to expand the orbit
    and group equivalent ``|B|`` values, or untick it to evaluate one site.
-4. Click ``Calculate dipolar field``. Corrected rows read ``field
-   (distortion-corrected)`` in the ``Result`` column, and the vector total
-   includes the correction. The ``Distortion correction`` term appears in the
-   breakdown beside the other field terms.
+4. Run ``Calculate all`` or ``Calculate selected``. Open the row's results
+   window to read the ``Distortion correction`` term beside the other field
+   terms; the vector total includes the correction.
 
 .. figure:: ../_generated/screenshots/cof2_magnetic_fields_page.webp
    :alt: The Magnetic Fields page for the CoF2 antiferromagnet at the relaxed 4c
@@ -1398,20 +1336,21 @@ a particular magnetic structure or moment direction. MuFinder therefore reuses
 the selected muon site from the Magnetic Fields page and lets you choose which
 host atoms should be treated as magnetic ions.
 
-1. Select a muon site on the page (see `Choose the muon site`_).
-2. Click ``Dipolar tensor…``.
-3. In the ``Magnetic Ions`` group choose the magnetic ions: ``Atoms with
+1. Right-click a calculation row in ``Field Calculations`` and choose
+   ``Dipolar tensor…`` (or click ``Dipolar tensor…`` in the footer of that
+   row's results window).
+2. In the ``Magnetic Ions`` group choose the magnetic ions: ``Atoms with
    assigned moments``, ``All atoms``, ``Element``, ``Equivalent site`` or
    ``Atom indices`` (counted from 1 in the host's atom order, like the
    magnetic-structure builder and the ``Equivalent site`` labels). When the
-   magnetic-structure builder already contains
-   enabled components with non-zero moments, the dialog defaults to the atoms
-   targeted by those components. If no atoms currently have assigned moments,
-   MuFinder does not guess: the ``Calculate`` button stays disabled until you
-   explicitly select magnetic ions.
-4. Optionally tick ``Include equivalent muon sites``.
-5. Click ``Calculate``.
-6. Read the ``Most Recent Result`` group and choose the ``Units``: ``T/μB``,
+   row's assigned magnetic structure already contains enabled components with
+   non-zero moments, the dialog defaults to the atoms targeted by those
+   components. If no atoms currently have assigned moments, MuFinder does not
+   guess: the ``Calculate`` button stays disabled until you explicitly select
+   magnetic ions.
+3. Optionally tick ``Include equivalent muon sites``.
+4. Click ``Calculate``.
+5. Read the ``Most Recent Result`` group and choose the ``Units``: ``T/μB``,
    ``MHz/μB``, or ``Å⁻³``, matching the hyperfine-coupling unit choices.
 
 .. figure:: ../_generated/screenshots/dipolar_tensor_dialog.webp
@@ -1421,9 +1360,9 @@ host atoms should be treated as magnetic ions.
    The corner-sublattice tensor at the CoF₂ 4c site.
 
 The result is shown inside the tensor dialog rather than the field results
-table. Each selected or symmetry-equivalent muon site receives one ``3 x 3``
-tensor. The dialog keeps the most recent tensor result for the current Magnetic
-Fields workspace, and saved workspaces restore that latest result when reopened.
+window. Each selected or symmetry-equivalent muon site receives one ``3 x 3``
+tensor. The dialog keeps the most recent tensor result for that calculation
+row and restores it when reopened.
 
 ``muesr`` returns the lattice sum
 :math:`\sum (3\hat{\mathbf{r}}\hat{\mathbf{r}} - 1)/r^3` in ``Å⁻³``; MuFinder
@@ -1452,7 +1391,9 @@ at the muon (J. H. Van Vleck, Phys. Rev. **74**, 1168 (1948), DOI:
 ``10.1103/PhysRev.74.1168``) over the natural-abundance isotopes of each
 element, from bundled isotope data.
 
-1. Select a muon site on the page, then click ``Nuclear relaxation…``.
+1. Right-click a calculation row in ``Field Calculations`` and choose
+   ``Nuclear widths…`` (or click ``Nuclear widths…`` in the footer of that
+   row's results window).
 2. In the ``Mode`` group choose the ``Field regime`` (``Zero field`` or
    ``Transverse field``) and the ``Sample`` (``Polycrystal`` or ``Single
    crystal``). The four supported modes are zero-field single crystal,
@@ -1552,46 +1493,38 @@ The isotope table is bundled as MuFinder package data for reproducibility.
 Natural abundances are used; isotope-enrichment editing and field-dependent TF
 quadrupolar linewidth models are not part of this workflow.
 
-Save results and workspaces
----------------------------
+Results and persistence
+-----------------------
 
 .. figure:: ../_generated/screenshots/fe_magnetic_workspaces.webp
-   :alt: The project navigator listing two saved Magnetic Fields workspaces,
-         Octahedral site and Tetrahedral site, with the octahedral workspace's
-         restored field results.
+   :alt: The Magnetic Fields page for bcc iron with multiple calculation rows
+         (octahedral and tetrahedral sites) and a non-modal Results window open
+         beside the table.
 
-   Two workspaces of bcc iron (:doc:`/user_guide/examples/fe`), one per
-   candidate site, under ``Magnetic Fields`` in the navigator. The page shows
-   the octahedral workspace with its restored results.
+   Comparing multiple candidate sites of bcc iron
+   (:doc:`/user_guide/examples/fe`) side by side in ``Field Calculations`` with
+   a row's non-modal results window open.
 
-To keep a magnetic structure and its settings for later:
+Each host stores its own durable ``SavedMagneticStructure`` models
+(``entities/magnetic_structures/<id>.json``), ``SavedSample`` geometries
+(``entities/magnetic_samples/<id>.json``), and ``MagneticFieldRow``
+calculations (``entities/magnetic_field_rows/<id>.json``). Use ``Duplicate``
+from a row's context menu to copy a row's site, structure, sample, and
+parameters into a new row for side-by-side comparison; removing a row asks for
+confirmation and removes its owned ``Result`` records (``magnetic_field``,
+``magnetic_dipolar_tensor``, and ``nuclear_relaxation``) while closing any
+open results window for that row.
 
-1. Click the save button in the page header (tooltip ``Save this magnetic-field
-   workspace``). It stores the current magnetic structure and form settings as
-   a named magnetic-field workspace.
-2. Find the workspace in the project navigator, listed under ``Magnetic Fields``.
-3. To rename it, edit its page title.
-4. To delete it, use the delete button on its own page, or right-click its
-   navigator row and choose ``Delete workspace…``.
+Multiple non-modal results windows can stay open simultaneously to compare
+different rows; they refresh automatically when their row is recalculated or
+edited, and close automatically when their row is removed, the active host
+switches, or the project closes.
 
-The latest field, dipolar-tensor and nuclear-relaxation results of the Magnetic
-Fields page and of each saved workspace are saved with the project and restored
-when you reopen it. The calculations run inside MuFinder, so the results belong
-to no calculation run. Each of the page and every workspace keeps one latest
-result of each kind. A new calculation replaces the previous result of that
-kind; changing a setting that invalidates the field results, or clearing a
-dialog's results, removes it. Saving a workspace copies the page's results to
-the workspace, and deleting a workspace deletes its results. The page's form
-settings stay in the project's UI state and do not repeat the results.
-
-Every result also remembers which source supplied its muon site (UEP
-sites, relaxation clustering or a custom position). A UEP source
-marks the result as an unrelaxed estimate (see `UEP sites are estimates`_). A
-result saved without a source takes the source of the form's selected site,
-except dipolar-tensor and nuclear-relaxation results: those are kept when a
-different muon site is chosen, so the selected site says nothing about where
-they were computed, and a record without a source has none and is not marked as
-an estimate.
+Every result records the muon-site source (``uep_clustering``,
+``relaxation_clustering``, or ``custom``) and the input fingerprint of the row
+when it was calculated. Changing a row's site, magnetic structure, sample, or
+parameters changes its fingerprint so the row transitions to ``edited`` while
+keeping its stored result visible until you recalculate.
 
 .. _older-method-results:
 
@@ -1600,88 +1533,30 @@ Results from an older method
 
 A correction to a calculation can change what the same inputs give, so every
 result records the version of the method that calculated it. A stored result
-from an older version, or with no version recorded, shows one line: ``Calculated
-with an older method. Calculate to update.`` The line appears beside the results
-status on the Magnetic Fields page and in the results of the ``Dipolar tensor``
-and ``Nuclear relaxation`` dialogs.
+from an older version, or with no version recorded, shows a ``⚠`` marker in
+the ``|B| (T)`` column and a banner reading ``Calculated with an older method.
+Calculate to update.`` in the row's results window, ``Dipolar tensor`` dialog,
+and ``Nuclear widths`` dialog.
 
-The line means the numbers shown may differ from what the same inputs give now.
-A correction marks only the results it touches. The tensor of a ``Plate from
-photo`` has its own version, which a field result records when it used such a
-plate, so a field result calculated with any other sample is not marked by a
-change to it. A field result from before that version was recorded reads the
-sample saved with it: a ``Plate from photo``, or a voxel grid saved with another
-padding or with smoothing, is older, and anything else is not. Dipolar tensor and
-nuclear relaxation results do not use the sample.
-The list of translations of an order with ``q ≠ 0`` has its own version too. A
-commensurate result for such an order that lists only the field at
-:math:`\mathbf{T} = 0` is older, and so is the single row of a wavevector of period
-13 or more, which MuFinder samples as a distribution. A distribution is older when its
-structure has a component at ``q ≠ 0`` with a period up to the
-``commensurate_max_period`` recorded in its calculation parameters (64 when none is
-recorded), which it held at :math:`\mathbf{T} = 0`; the page reads that from the
-structure it keeps, since choosing another structure clears the results. A result at ``q = 0`` and any other distribution are not marked by that correction.
-Distributions also record the correction that gives reciprocal-equivalent
-wavevectors their shared signed phase. A saved distribution with a long-period
-pair such as ``(q, 0, 0)`` and ``(1 − q, 0, 0)`` is marked older when it lacks
-that correction, including when both components depend on another phase axis.
-Other distributions and commensurate lists retain their method status.
-Field and tensor results also record the rule that places a moment typed on the
-Host Structure page. A stored result that records none is older when the spins the
-page reads hold a moment with no atom number of its own whose label names an atom
-other than its place in the list of moments: on a host of ``F`` then ``Co`` with
-spins 0 and 3, the moment labelled ``Co2`` is first in that list, so such a result
-was calculated with it on the F atom. A dipolar tensor is older in that case only
-when it summed over ``Atoms with assigned moments``. A host whose magnetic atoms
-come first, an MCIF import, a structure built in the builder and a workspace's own
-structure are not marked by that correction, and nuclear relaxation does not use
-the moments. A spin edit on the Host Structure page, switching or loading the active
-host, pinning a workspace and changing the tensor selection without calculating
-keep the mark as it was; results calculated after a spin edit are not marked.
-MuFinder never rewrites or recalculates them on its own, so they stay exactly as
-calculated, and saving, reopening or saving a workspace keeps them and the line.
-The calculation's ``Calculate`` button replaces them with new numbers and clears
-the line. Each of the three results has its own line and its own ``Calculate``.
+The banner means the numbers shown may differ from what the same inputs give
+now. A correction marks only the results it touches (plate-from-photo tensor
+version, commensurate translation-list version, reciprocal-equivalent phase
+version, and host-moment placement version). MuFinder never rewrites or
+recalculates stored results on its own; running ``Calculate`` replaces them
+with new numbers and clears the banner.
 
-The mark follows older field values wherever they go. The distribution plot
+The mark follows older field values wherever they go: the distribution plot
 title ends in ``(older method)``, its ``Export data…`` file carries an ``# Older
-method:`` header line, and the project survey's local-field marker ends in
-``(older)``, for example ``≈1.06 T (older)``. A simulation that used older fields
-says so on the Polarisation page and in its export until it is run again, even
-after those fields are recalculated (see :doc:`polarisation`).
+method:`` header line, the project survey's local-field marker ends in
+``(older)``, and a polarisation simulation that used older fields says so on
+the :doc:`polarisation` page and in its export until rerun.
 
-For developers: the muon-site source is stored as ``site_source`` (``uep_clustering``,
-``relaxation_clustering`` or ``custom``), and the method version as
-``calculation_version``. The results are ``Result`` records of type ``magnetic_field``,
-``magnetic_dipolar_tensor`` and ``nuclear_relaxation`` whose ``data["owner"]``
-is ``magnetic_fields`` for the page or the workspace id for a saved workspace.
-A ``magnetic_field`` record holds ``kind`` (``commensurate`` or
-``distribution``) and one ``results`` entry per unique field group (or per site
-when ungrouped): a commensurate entry stores ``site_label``, ``muon_position``,
-``total_T``, ``magnitude_T``, its field terms (the correction is stored as
-``distortion_T`` beside the uncorrected ``dipolar_T``), ``multiplicity`` and
-``members`` when grouped, and ``calculation_parameters`` with ``radius_ang``,
-``cells``, ``contact_coupling`` in ``Å⁻³``, ``nnn`` and ``rcont``, and
-``contact_shell_warnings`` when there are any; a distribution entry stores
-compact harmonic coefficients under ``fields_T_harmonics`` (see :ref:`Multi-q
-Incommensurate Sampling <magnetic-fields-incommensurate-sampling>`), the
-histogram, ``calculation_parameters`` (with ``radius_ang``, ``cells``,
-``phase_sample_count``, ``phase_sampling``, ``histogram_bins`` and
-``contact_shell_warnings``), its ``convergence`` checks, ``terms`` (each of
-``dipolar``, ``lorentz``, ``contact`` and ``demag``, plus ``applied`` when
-present, with its ``mean_T`` and ``rms_T``), ``total_rms_T``, ``multiplicity``
-and ``members`` (with each member's compact harmonics) when grouped, and the
-constant ``demag_T`` (and legacy ``applied_T`` when present) vectors. Legacy
-distribution entries storing ``fields_T_factors`` or ``fields_T`` remain
-readable. Such a result with ``q ≠ 0``, and every distribution, records
-``translation_method_version``. Every field result and every tensor row records
-``host_moment_method_version``. A ``magnetic_dipolar_tensor`` record holds
-``results`` and a ``nuclear_relaxation`` record holds ``result``. The form state
-saves the measured magnetisation as ``use_measured_magnetization`` and
-``measured_magnetization``, and the contact shell as ``contact_nnn`` and
-``contact_rcont``. A ``nuclear_relaxation`` result keeps its explicit sum radius
-as ``convergence_radius_a``. See :doc:`/compatibility_policy` for the persisted
-names.
+For developers: ``Result`` records of type ``magnetic_field``,
+``magnetic_dipolar_tensor``, and ``nuclear_relaxation`` belong to no
+calculation run and carry ``data["owner"] == "magnetic_field_row:<row_id>"``
+(legacy ``magnetic_fields`` and workspace owners remain readable). See
+:doc:`/compatibility_policy` for the persisted names and Schema 10 → 11
+migration rules.
 
 Dependency handling
 -------------------

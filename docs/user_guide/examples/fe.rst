@@ -38,9 +38,9 @@ at (½, ½, ½) of the conventional cubic cell. It is a ferromagnet with a momen
    The bcc Fe cell, with a spin of 2.2 ħ/2 on each atom marking the
    ferromagnetic order.
 
-The same 2.2 μB sets the magnetic model. ``Edit magnetic structure…`` holds one
-collinear component, ``q = (0, 0, 0)``, applied to all atoms with the moment
-``[0, 0, 2.2]``; the ``Magnetic Structure`` card on the page lists it.
+The same 2.2 μB sets the saved magnetic structure in ``Magnetic structures…``:
+one collinear component, ``q = (0, 0, 0)``, applied to all atoms with moment
+``[0, 0, 2.2]``.
 
 The two candidate sites
 -----------------------
@@ -49,23 +49,23 @@ The bcc lattice has two interstitial sites that can hold a light impurity. The
 octahedral site (½, 0, 0), Wyckoff position 6b, sits between two Fe along an
 axis and has six equivalent positions in the conventional cell. The tetrahedral
 site (½, ¼, 0), position 12d, is surrounded by four Fe and has twelve. Neither
-is a result of a CASTEP relaxation here, so each is entered as a custom
-fractional position in ``Select muon site``.
+is a result of a CASTEP relaxation here, so each is entered via ``Add manual
+site…``.
 
 .. figure:: ../../_generated/screenshots/fe_select_muon_site.webp
-   :alt: The Select Muon Site dialog with the custom fractional position source
-         and the octahedral site, fx 0.5, fy 0, fz 0.
+   :alt: The Add Manual Muon Site dialog with the octahedral site of bcc iron,
+         fx 0.5, fy 0, fz 0.
 
-   The octahedral site as a custom position. The tetrahedral site is
-   (0.5, 0.25, 0).
+   Adding the octahedral site as a manual fractional position. The tetrahedral
+   site is ``(0.5, 0.25, 0)``.
 
-``Include equivalent sites`` is ticked by default on the page so MuFinder
-evaluates every symmetry-equivalent position of the chosen site and groups them
-by unique ``|B|`` with multiplicity weights (``×4`` and ``×2`` for the six
-octahedral sites; ``×4`` and ``×8`` for the twelve tetrahedral sites). For a
-ferromagnet that matters: the sites are equivalent by the lattice symmetry, but
-not by the magnetic symmetry, since the moment along ``c`` picks out one
-direction.
+``Include equivalent sites`` is ticked by default in each row's ``Configure…``
+dialog so MuFinder evaluates every symmetry-equivalent position of the chosen
+site and groups them by unique ``|B|`` with multiplicity weights (``×4`` and
+``×2`` for the six octahedral sites; ``×4`` and ``×8`` for the twelve
+tetrahedral sites). For a ferromagnet that matters: the sites are equivalent
+by the lattice symmetry, but not by the magnetic symmetry, since the moment
+along ``c`` picks out one direction.
 
 The field at the muon
 ---------------------
@@ -85,19 +85,17 @@ over the Fe moments around the site, and the contact field comes from the
 coupling of the muon to the spin density at its position.
 
 .. figure:: ../../_generated/screenshots/fe_magnetic_fields_page.webp
-   :alt: The Magnetic Fields page for bcc iron at the octahedral site, listing six
-         equivalent sites with Bz of -2.03603 and 0.742032 T, and the breakdown of
-         the first: dipolar -0.926019 T, Lorentz 0.724549 T, contact -1.11 T,
-         demagnetizing -0.724555 T.
+   :alt: The Magnetic Fields page for bcc iron showing the octahedral and
+         tetrahedral rows with their assigned magnetic structure, sphere
+         sample, and grouped |B| (T) values.
 
-   The octahedral site with every equivalent site and a sphere, computed by
-   MuFinder from the model above. The first site's field along c is the sum of
-   -0.926 T dipolar, +0.725 T Lorentz, -1.110 T contact and -0.725 T
-   demagnetizing.
+   The ``Field Calculations`` table for bcc iron with a spherical sample. The
+   octahedral row reports ``2.0360 (×4), 0.7420 (×2)`` T and the tetrahedral row
+   reports ``0.8473 (×8), 1.6350 (×4)`` T.
 
-The breakdown shows the four terms for the selected site. The Lorentz and
-demagnetizing terms cancel within 0.0001 T for the 100 Å Lorentz sphere, leaving
-the dipolar and contact fields.
+Opening a row's results window shows the four field terms for each group. The
+Lorentz and demagnetizing terms cancel within 0.0001 T for the 100 Å Lorentz
+sphere, leaving the dipolar and contact fields.
 
 The dipolar field and the equivalent sites
 ------------------------------------------
@@ -108,13 +106,13 @@ site, and its dipolar tensor is traceless and uniaxial about it. The field it
 gives depends on the angle between that axis and the moment.
 
 .. figure:: ../../_generated/screenshots/fe_equivalent_sites.webp
-   :alt: The Calculation card for bcc iron with no demagnetizing field, listing
-         six octahedral sites, four with Bz of -1.31147 T and two with 1.46659 T,
-         and the breakdown of the third, whose dipolar term is 1.85204 T.
+   :alt: The non-modal Results window for the octahedral site of bcc iron with
+         no demagnetizing sample, showing the two grouped |B| values, per-image
+         vectors, and dipolar term breakdown.
 
-   The six octahedral sites without a demagnetizing field. The two whose Fe-Fe
-   axis lies along the moment have a dipolar field of +1.85 T; the other four,
-   -0.93 T.
+   The six octahedral sites without a demagnetizing sample in the row's results
+   window. The two whose Fe-Fe axis lies along the moment have a dipolar field
+   of +1.85 T; the other four, -0.93 T.
 
 At the octahedral sites the field along the moment is +1.85 T where the Fe-Fe
 axis lies along c, two of the six sites, and -0.93 T where it lies along a or
@@ -128,12 +126,12 @@ sees one of these fields; a muon that hops between equivalent sites sees
 their average.
 
 .. figure:: ../../_generated/screenshots/fe_tetrahedral_sites.webp
-   :alt: The Magnetic Fields page for bcc iron at the tetrahedral site, listing
-         twelve equivalent sites with Bz of -0.847285 T for eight of them and
-         -1.63497 T for four, and the breakdown of the first.
+   :alt: The non-modal Results window for the tetrahedral site of bcc iron with
+         a spherical sample, showing the two unique |B| groups (×8 and ×4) and
+         term breakdown.
 
-   The tetrahedral site with its twelve equivalent positions and a sphere,
-   computed by MuFinder.
+   The tetrahedral site with its twelve equivalent positions and a spherical
+   sample in the row's results window.
 
 Which of these fields the muon feels depends on how long it stays on a site.
 A muon that is static for the timescale of the measurement sees one of the
@@ -179,24 +177,26 @@ demagnetizing field is the full :math:`-\mu_0 M`, so the field at the muon shift
 moment in this example.
 
 .. figure:: ../../_generated/screenshots/fe_demagnetizing_shapes.webp
-   :alt: The Calculation card for bcc iron with Infinite plate chosen, the
-         demagnetizing term -2.17367 T and the first site's total -3.48514 T.
+   :alt: The Samples editor for bcc iron with an Infinite plate sample normal to
+         c and its demagnetizing tensor.
 
-   An infinite plate normal to c. The demagnetizing term is -2.1737 T, so the
-   first octahedral site's total is -3.4851 T instead of the sphere's -2.0360 T.
+   An infinite plate normal to c saved in ``Samples…``. The demagnetizing term
+   is -2.1737 T, so the first octahedral group's total is -3.4851 T instead of
+   the sphere's -2.0360 T.
 
 The model's moment assumes a single-domain sample. Iron in zero field is
 multidomain, with a smaller bulk magnetisation, and for a real sample the
 demagnetizing field depends on the measured value. Ticking ``Measured bulk
-magnetisation`` takes it from magnetometry instead.
+magnetisation`` in the row's ``Configure…`` dialog takes it from magnetometry
+instead.
 
 .. figure:: ../../_generated/screenshots/fe_measured_magnetisation.webp
-   :alt: The Calculation card for bcc iron with a measured bulk magnetisation of
-         2 muB per Fe along z ticked, the demagnetizing term -0.658686 T.
+   :alt: The Configure Magnetic Field Parameters dialog with measured bulk
+         magnetisation of 2.0 muB per Fe along z enabled.
 
-   A measured magnetisation of 2.0 μB per Fe along z, an illustrative value
-   rather than a measurement. The sphere's demagnetizing term becomes -0.6587 T
-   and the first site's total -1.9702 T.
+   Configuring a measured magnetisation of 2.0 μB per Fe along z, an
+   illustrative value rather than a measurement. The sphere's demagnetizing
+   term becomes -0.6587 T and the first octahedral group's total -1.9702 T.
 
 The contact field
 -----------------
@@ -232,19 +232,20 @@ cannot settle the question: it takes the unaveraged dipolar fields of a muon
 that is static at low temperature, which differ between the two sites, or the
 contact field and the energies of the two sites.
 
-Saving the two calculations
----------------------------
+Comparing the two calculations
+------------------------------
 
-``Save Workspace`` keeps a calculation as a workspace of its own. Saving the
-octahedral and the tetrahedral calculation gives the two sites side by side in
-the navigator, each with its results restored when the project is reopened.
+Both sites live side by side as rows in ``Field Calculations``, each with its
+own sample, parameters, and persisted results restored when the project is
+reopened. Double-click any completed row (or click ``Open results``) to open
+its non-modal results window for inspection alongside the table.
 
 .. figure:: ../../_generated/screenshots/fe_magnetic_workspaces.webp
-   :alt: The project navigator with two Magnetic Fields workspaces, Octahedral
-         site and Tetrahedral site, and the octahedral workspace's six equivalent
-         sites on the page.
+   :alt: The Magnetic Fields page with Octahedral site and Tetrahedral site
+         calculation rows and their grouped |B| (T) results side by side.
 
-   The octahedral and tetrahedral workspaces under ``Magnetic Fields``.
+   The octahedral and tetrahedral calculation rows side by side in ``Field
+   Calculations``.
 
 References
 ----------

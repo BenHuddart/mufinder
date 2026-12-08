@@ -56,10 +56,6 @@ from mufinder.app.workflow_dialogs import (
     QuantumCorrectionsConfigDialog,
 )
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
-from mufinder.services.magnetic_field_results import (
-    MAGNETIC_FIELD_PAGE_OWNER,
-    store_magnetic_field_results,
-)
 from tests.support.accessible_names import buddy_addresses, counted_controls, unnamed_controls
 from tests.support.dashboard import add_dashboard_job
 from tests.support.field_results import field_result
@@ -103,17 +99,30 @@ def _stage_rows(window, document) -> None:
         [{"id": str(uuid4()), "label": "Manual Site 1", "fractional_position": [0.1, 0.2, 0.3]}],
         charge_states=(POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE),
     )
-    # Polarisation lists the stored field results when it is shown.
-    store_magnetic_field_results(
+    # Magnetic Fields + Polarisation both list a completed durable row with stored field results.
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from tests.support.magnetic_fields import z_moment_component
+
+    mag_struct = create_magnetic_structure(
         document,
-        MAGNETIC_FIELD_PAGE_OWNER,
-        {
-            "magnetic_field_results": {
-                "kind": "commensurate",
-                "results": [field_result((0.0, 0.0, 0.01)).to_json()],
-            }
-        },
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "FM", 0),)),
     )
+    mf_row = add_manual_row(
+        document,
+        (0.5, 0.0, 0.0),
+        label="Site 1",
+        magnetic_structure_id=mag_struct.id,
+    )
+    store_row_field_result(
+        document,
+        mf_row.id,
+        kind="commensurate",
+        results=[field_result((0.0, 0.0, 0.01)).to_json()],
+    )
+    window._magnetic_fields_controller.refresh_view()
 
 
 def _show_hyperfine_rows(window) -> None:

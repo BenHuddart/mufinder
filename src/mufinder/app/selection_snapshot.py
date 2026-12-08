@@ -399,18 +399,23 @@ class SelectionSnapshotComboBox(_SnapshotMixin, ElidingComboBox):
     keys that can change currentIndex without opening the popup.
     """
 
-    _NAV_KEYS = frozenset(
+    _PASSTHROUGH_KEYS = frozenset(
         (
-            Qt.Key.Key_Up,
-            Qt.Key.Key_Down,
-            Qt.Key.Key_PageUp,
-            Qt.Key.Key_PageDown,
+            Qt.Key.Key_Tab,
+            Qt.Key.Key_Backtab,
+            Qt.Key.Key_Escape,
+            Qt.Key.Key_Shift,
+            Qt.Key.Key_Control,
+            Qt.Key.Key_Meta,
+            Qt.Key.Key_Alt,
+            Qt.Key.Key_AltGr,
         )
     )
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.pre_interaction_index: int = -1
+        self._popup_snapshot_taken: bool = False
 
     def _capture_selection_snapshot(self) -> None:
         # Remember the value the user started from, so a cancelled multi-row
@@ -432,11 +437,32 @@ class SelectionSnapshotComboBox(_SnapshotMixin, ElidingComboBox):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self._capture_selection_snapshot()
-        super().mousePressEvent(event)
+        self._popup_snapshot_taken = True
+        try:
+            super().mousePressEvent(event)
+        finally:
+            self._popup_snapshot_taken = False
+
+    def showPopup(self) -> None:  # noqa: N802 - Qt API naming.
+        # Keyboard popup activation (Space, F4, Alt+Down) and programmatic
+        # showPopup() skip mousePressEvent, so capture the selection and
+        # starting index here if mousePressEvent/keyPressEvent has not already done so.
+        if not self._popup_snapshot_taken:
+            self._capture_selection_snapshot()
+        super().showPopup()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() in self._NAV_KEYS:
+        # On a closed combo, navigation keys (Up/Down/PageUp/PageDown/Home/End)
+        # and item-prefix typing can emit activated() directly without calling
+        # showPopup(); snapshot before super() changes currentIndex.
+        if not self.view().isVisible() and event.key() not in self._PASSTHROUGH_KEYS:
             self._capture_selection_snapshot()
+            self._popup_snapshot_taken = True
+            try:
+                super().keyPressEvent(event)
+            finally:
+                self._popup_snapshot_taken = False
+            return
         super().keyPressEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:

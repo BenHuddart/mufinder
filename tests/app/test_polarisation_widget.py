@@ -49,7 +49,6 @@ from mufinder.services.magnetic_field_results import (
 )
 from mufinder.services.polarisation_simulations import polarisation_simulations
 from mufinder.services.project_service import ProjectService
-from mufinder.services.project_summary import MAGNETIC_FIELD_WORKSPACES_KEY
 from mufinder.services.tabular_export import (
     ExportProvenance,
     TableFormat,
@@ -95,7 +94,7 @@ def document(tmp_path: Path):
         MAGNETIC_FIELD_PAGE_OWNER,
         field_result((0.0, 0.0, 0.01), position=(0.25, 0.25, 0.25)),
     )
-    document.ui_state[MAGNETIC_FIELD_WORKSPACES_KEY] = [
+    document.ui_state["magnetic_field_workspaces"] = [
         {"id": "ws-lf", "title": "In field"},
         {"id": "ws-uep", "title": "UEP site"},
     ]
@@ -580,7 +579,7 @@ def test_export_writes_the_traces_and_spectrum(page, document, tmp_path, monkeyp
             "properties": {"cluster": {"representative_job_id": str(relaxation.id)}}
         }
     }
-    document.ui_state[MAGNETIC_FIELD_WORKSPACES_KEY][1]["form"] = {
+    document.ui_state["magnetic_field_workspaces"][1]["form"] = {
         "selected_muon_site": {"properties": {"source_job_id": str(uep_job.id)}}
     }
     _set_checked(page, {MAGNETIC_FIELD_PAGE_OWNER, "ws-uep"})

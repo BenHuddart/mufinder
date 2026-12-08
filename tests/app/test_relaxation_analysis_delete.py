@@ -250,56 +250,11 @@ def test_navigator_context_menu_deletes_an_analysis(
         window.close()
 
 
-def test_navigator_context_menu_offers_magnetic_workspace_delete(
-    qapp, tmp_path: Path, monkeypatch
-) -> None:
-    window, doc, _workspaces = _window_with_workspaces(tmp_path)
-    try:
-        doc.ui_state[window._MAGNETIC_FIELD_WORKSPACES_KEY] = [{"id": "mag-1", "title": "Helix"}]
-        window._refresh_navigator()
-        deleted: list[str] = []
-        monkeypatch.setattr(window, "_delete_magnetic_field_workspace", deleted.append)
-
-        menu = window._project_navigator.context_menu(
-            window._magnetic_field_workspace_route("mag-1")
-        )
-        assert menu is not None
-        assert [action.text() for action in menu.actions()] == ["Delete workspace…"]
-        menu.actions()[0].trigger()
-
-        assert deleted == ["mag-1"]
-    finally:
-        window.close()
-
-
 def test_workflow_stage_rows_have_no_context_menu(qapp, tmp_path: Path) -> None:
     window, _doc, _workspaces = _window_with_workspaces(tmp_path)
     try:
-        for route in ("host_structure", "muon_analysis", "muon_sites"):
+        for route in ("host_structure", "muon_analysis", "muon_sites", "magnetic_fields"):
             assert window._project_navigator.context_menu(route) is None
-    finally:
-        window.close()
-
-
-def test_deleting_one_magnetic_workspace_keeps_another_shown(qapp, tmp_path: Path) -> None:
-    window, doc, _workspaces = _window_with_workspaces(tmp_path)
-    try:
-        doc.ui_state[window._MAGNETIC_FIELD_WORKSPACES_KEY] = [
-            {"id": "mag-1", "title": "Helix"},
-            {"id": "mag-2", "title": "Cone"},
-        ]
-        window._sync_magnetic_field_workspace_views()
-        window._refresh_navigator()
-        shown = window._magnetic_field_workspace_route("mag-2")
-        select_route(window, shown)
-
-        window._delete_magnetic_field_workspace("mag-1")
-
-        # The surviving workspace's page is rebuilt; its row and its page stay in step.
-        assert window._project_navigator.current_route() == shown
-        assert (
-            window._main_stack.currentWidget() is window._magnetic_field_workspace_widgets["mag-2"]
-        )
     finally:
         window.close()
 

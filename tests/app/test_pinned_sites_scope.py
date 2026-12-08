@@ -6,9 +6,8 @@ from functools import partial
 from pathlib import Path
 import re
 
-from PySide6.QtWidgets import QCheckBox, QDialog, QPushButton
+from PySide6.QtWidgets import QCheckBox, QPushButton
 
-from mufinder.app.magnetic_site_dialog import MuonSiteSelectionDialog
 from mufinder.app.pinned_sites_scope import (
     GO_TO_MUON_SITES_TEXT,
     SHOW_EVERY_RELAXED_SITE_TEXT,
@@ -16,7 +15,6 @@ from mufinder.app.pinned_sites_scope import (
 )
 from mufinder.services.muon_sites_summary import (
     ENERGY_BARRIERS_SCOPE,
-    MAGNETIC_FIELDS_SCOPE,
     NO_PINNED_SITES_NOTICE,
     build_muon_sites_summary_snapshot,
     show_every_relaxed_site,
@@ -165,108 +163,3 @@ def _relaxation_rows(dialog) -> list[tuple[str, str]]:
     return [
         (table.item(row, 0).text(), table.item(row, 2).text()) for row in range(table.rowCount())
     ]
-
-
-def test_magnetic_site_dialog_lists_pinned_clusters_by_default(qapp, tmp_path: Path) -> None:
-    window, _service, doc, host = _window_with_host(tmp_path)
-    try:
-        _low_a, _low_b, _high, workspace = _relaxed_copies(doc, host)
-        unpinned = clustered_workspace(
-            host, [ClusterSpec(1, relaxation_job_id(doc, _low_b))], name="Other analysis"
-        )
-        store_workspaces(doc, workspace, unpinned)
-        _pin(doc, workspace)
-        dialog = MuonSiteSelectionDialog(doc, host)
-        try:
-            dialog._site_source_combo.setCurrentIndex(
-                dialog._site_source_combo.findData("relaxation_clustering")
-            )
-            assert _relaxation_rows(dialog) == [
-                ("Positive analysis cluster 1", "8c · cluster 1"),
-                ("Positive analysis cluster 2", "4b · cluster 2"),
-            ]
-
-            _scope_checkbox(dialog).click()
-
-            assert show_every_relaxed_site(doc, MAGNETIC_FIELDS_SCOPE)
-            assert len(_relaxation_rows(dialog)) == 3
-        finally:
-            dialog.deleteLater()
-    finally:
-        window.close()
-
-
-def test_magnetic_site_dialog_follows_the_pinned_analysis_after_reclustering(
-    qapp, tmp_path: Path
-) -> None:
-    window, _service, doc, host = _window_with_host(tmp_path)
-    try:
-        low_a, _low_b, high, workspace = _relaxed_copies(doc, host)
-        _pin(doc, workspace)
-        # Re-clustering without re-pinning: the pin follows the analysis's new grouping.
-        reclustered = clustered_workspace(
-            host,
-            [
-                ClusterSpec(1, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.0),
-                ClusterSpec(2, relaxation_job_id(doc, low_a), (0.25, 0.25, 0.25), 0.5),
-            ],
-            name="Positive analysis",
-        )
-        reclustered["id"] = workspace["id"]
-        store_workspaces(doc, reclustered)
-        dialog = MuonSiteSelectionDialog(doc, host)
-        try:
-            dialog._site_source_combo.setCurrentIndex(
-                dialog._site_source_combo.findData("relaxation_clustering")
-            )
-            options = dialog._site_options
-            assert [(option.cluster_label, option.fractional_position) for option in options] == [
-                ("Cluster 1", (0.5, 0.0, 0.0)),
-                ("Cluster 2", (0.25, 0.25, 0.25)),
-            ]
-        finally:
-            dialog.deleteLater()
-    finally:
-        window.close()
-
-
-def test_magnetic_site_dialog_without_a_pin_links_to_the_muon_sites_page(
-    qapp, tmp_path: Path
-) -> None:
-    window, _service, doc, host = _window_with_host(tmp_path)
-    try:
-        _relaxed_copies(doc, host)
-        dialog = MuonSiteSelectionDialog(doc, host)
-        requested: list[bool] = []
-        dialog.open_muon_sites_requested.connect(lambda: requested.append(True))
-        try:
-            dialog._site_source_combo.setCurrentIndex(
-                dialog._site_source_combo.findData("relaxation_clustering")
-            )
-            assert _relaxation_rows(dialog) == []
-            assert dialog._site_scope.notice_text() == NO_PINNED_SITES_NOTICE
-
-            _muon_sites_link(dialog).click()
-
-            assert requested == [True]
-            assert dialog.result() == QDialog.DialogCode.Rejected
-        finally:
-            dialog.deleteLater()
-    finally:
-        window.close()
-
-
-def test_magnetic_fields_default_to_the_lowest_energy_pinned_site(qapp, tmp_path: Path) -> None:
-    window, _service, doc, host = _window_with_host(tmp_path)
-    try:
-        _low_a, _low_b, _high, workspace = _relaxed_copies(doc, host)
-        _pin(doc, workspace)
-
-        window._refresh_magnetic_field_view()
-
-        site = window._magnetic_field_view.selected_muon_site()
-        assert site is not None
-        assert site.source == "relaxation_clustering"
-        assert site.cluster_label == "8c · cluster 1"
-    finally:
-        window.close()

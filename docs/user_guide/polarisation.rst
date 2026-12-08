@@ -3,21 +3,21 @@ Polarisation
 
 The ``Polarisation`` page turns the local fields of :doc:`magnetic_fields` into
 what a μSR experiment measures: the muon-spin polarisation :math:`P(t)` and its
-Fourier spectrum. A simulation can combine the field results of the Magnetic
-Fields page and of any saved magnetic-field workspace, each weighted, so a
-signal from several inequivalent muon sites is one simulation. Every simulation
-is kept in the project.
+Fourier spectrum. A simulation can combine the field results of any completed
+calculation rows on ``Magnetic Fields``, each weighted, so a signal from
+several inequivalent muon sites is one simulation. Every simulation is kept
+in the project.
 
 Before you start
 ----------------
 
-Calculate fields on the Magnetic Fields page, or in a saved workspace, with
-``Calculate dipolar field``. Each page and workspace holds one internal-field
-result: the field at its muon site, or grouped by unique ``|B|`` (with
-multiplicity weights) across its symmetry equivalents when ``Include equivalent
-sites`` is on (the default). A commensurate structure evaluates each site and
-translation with a distinct magnetic phase (see :ref:`What a commensurate result
-lists <magnetic-fields-translations>`); an incommensurate one evaluates a field
+Calculate fields on the ``Magnetic Fields`` page with ``Calculate all`` or
+``Calculate selected``. Each completed row holds one internal-field result:
+the field at its muon site, or grouped by unique ``|B|`` (with multiplicity
+weights) across its symmetry equivalents when ``Include equivalent sites`` is
+on (the default). A commensurate structure evaluates each site and translation
+with a distinct magnetic phase (see :ref:`What a commensurate result lists
+<magnetic-fields-translations>`); an incommensurate one evaluates a field
 distribution per orbit group. Each group's multiplicity weights its share in the
 simulation, and every member's vector field is retained for single-crystal,
 applied-field and nuclear-width calculations.
@@ -25,9 +25,10 @@ applied-field and nuclear-width calculations.
 Simulate the polarisation
 -------------------------
 
-1. **Open the page.** Click ``Polarisation →`` on the Magnetic Fields page or on
-   a saved workspace, which opens the page with that field result ticked, or
-   select ``Polarisation`` in the project navigator.
+1. **Open the page.** Click ``Polarisation →`` on the ``Magnetic Fields`` page,
+   which opens ``Polarisation`` with the selected completed rows ticked (or all
+   completed rows when none are selected), or select ``Polarisation`` in the
+   project navigator.
 2. **Choose the field results.** The ``Field Results`` table lists each stored
    result with its applied field. Tick the ones to simulate together and give
    each a weight, for example the relative occupation of two inequivalent sites.

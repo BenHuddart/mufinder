@@ -21,15 +21,16 @@ from __future__ import annotations
 # The render module configures Qt and VTK, so it is imported before them.
 from ..render import (
     Dialog,
+    Floating,
     Page,
     ProjectBuilder,
     Scene,
-    calculate_and_list,
-    calculate_field,
-    custom_site,
+    calculate_magnetic_rows,
     focus_default_button,
     frame_viewers,
     magnetic_project,
+    open_magnetic_results,
+    open_magnetic_structure_manager,
     settle,
     when_modal,
 )
@@ -120,31 +121,39 @@ def mnsi_magnetic_model() -> MagneticStructureModel:
 
 
 def mnsi_project(
-    name: str, form: dict[str, object], model: MagneticStructureModel | None = None
+    name: str,
+    *,
+    site: tuple[float, float, float] = (MUON_X, MUON_X, MUON_X),
+    site_label: str = "4a site",
+    include_equivalent_sites: bool = True,
+    model: MagneticStructureModel | None = None,
 ) -> ProjectBuilder:
-    """A builder for the MnSi host, its helix (or ``model``) and a Magnetic Fields ``form``.
-
-    ``form`` extends the common one: the muon site at 4a, every equivalent
-    site, the contact coupling and its three-ion shell, and a sample without a
-    demagnetizing field.
-    """
+    """A builder for the MnSi host, its helix (or ``model``) and one Magnetic Fields row."""
 
     host = mnsi_host()
     settings: dict[str, object] = {
-        "demag_shape": "none",
-        "include_equivalent_sites": True,
+        "include_equivalent_sites": include_equivalent_sites,
         "hyperfine_coupling": CONTACT_COUPLING_T_PER_MU_B,
         "hyperfine_coupling_unit": "T_per_muB",
         # The contact shell: the three Mn that tie 1.760 Å from the muon.
         "contact_nnn": MNSI_CONTACT_NEIGHBOURS,
-        "selected_muon_site": custom_site(host, (MUON_X, MUON_X, MUON_X)),
-        **form,
+    }
+    row_spec: dict[str, object] = {
+        "label": site_label,
+        "fractional_position": site,
+        "settings": settings,
     }
 
     def build(directory: Path) -> Path:
         # The helix is built when the project is, not when the module is imported:
         # the preset helper is a Qt dialog.
-        return magnetic_project(name, host, model or mnsi_magnetic_model(), settings)(directory)
+        return magnetic_project(
+            name,
+            host,
+            model or mnsi_magnetic_model(),
+            structure_name="MnSi helix",
+            rows=(row_spec,),
+        )(directory)
 
     return build
 
@@ -152,76 +161,53 @@ def mnsi_project(
 # --- Scene steps --------------------------------------------------------------
 
 
-def open_builder(window: MainWindow) -> None:
-    window._magnetic_field_view._edit_structure_button.click()
+def _manager_step(step) -> None:
+    """Run ``step`` on the ``MagneticStructureManagerDialog`` once it is open."""
 
-
-def _builder_step(step) -> None:
-    """Run ``step`` on the ``Magnetic Structure Builder`` once it is open."""
-
-    when_modal("MagneticStructureBuilderDialog", step)
+    when_modal("MagneticStructureManagerDialog", step)
 
 
 def open_preset_helper(window: MainWindow) -> None:
-    """Open the empty builder and choose the ``Add`` menu's preset item."""
+    """Open the empty structure manager and choose the ``Add`` menu's preset item."""
 
-    _builder_step(lambda builder: builder._add_preset_action.trigger())
-    open_builder(window)
+    _manager_step(lambda manager: manager._builder._add_preset_action.trigger())
+    open_magnetic_structure_manager(window)
 
 
 def open_component_editor(window: MainWindow) -> None:
-    """Open the builder, select the helix and click ``Edit...``."""
+    """Open the structure manager, select the helix and click ``Edit…``."""
 
-    def edit(builder: QDialog) -> None:
-        builder._component_table.selectRow(0)
-        builder._edit_button.click()
+    def edit(manager: QDialog) -> None:
+        manager._builder._component_table.selectRow(0)
+        manager._builder._edit_button.click()
 
-    _builder_step(edit)
-    open_builder(window)
+    _manager_step(edit)
+    open_magnetic_structure_manager(window)
 
 
-def preview_two_cells(builder: QDialog) -> None:
+def preview_two_cells(manager: QDialog) -> None:
     """Repeat the preview twice along a, b and c: the helix turns slowly, so the arrows show its start."""
 
+    builder = manager._builder
     for repeat in (builder._repeat_a, builder._repeat_b, builder._repeat_c):
         repeat.setValue(2)
     settle(QApplication.instance())
-    frame_viewers(builder)
+    frame_viewers(manager)
 
 
-def select_helix(builder: QDialog) -> None:
+def select_helix(manager: QDialog) -> None:
     """Select the helix so the q-basis panel marks the row it uses."""
 
-    builder._component_table.selectRow(0)
+    manager._builder._component_table.selectRow(0)
 
 
-def q_basis_panel(builder: QDialog) -> QWidget:
+def q_basis_panel(manager: QDialog) -> QWidget:
     """The builder's ``Propagation-Vector Basis`` group."""
 
-    for group in builder.findChildren(QGroupBox):
+    for group in manager._builder.findChildren(QGroupBox):
         if group.title() == "Propagation-Vector Basis":
             return group
     raise RuntimeError("The builder has no Propagation-Vector Basis group")
-
-
-def list_and_select_continuum(window: MainWindow) -> None:
-    """Calculate, list every row and select site II, the first of the continuum."""
-
-    calculate_and_list(window)
-    window._magnetic_field_view._result_table.selectRow(1)
-
-
-def open_distribution_plot(window: MainWindow) -> None:
-    """Calculate, select all four distributions and open ``Open Distribution Plot``."""
-
-    page = window._magnetic_field_view
-    page._calculate_button.click()
-    if page._result_table.rowCount() == 0:
-        raise RuntimeError(
-            f"The field calculation gave no result: {page._calculation_status.text()}"
-        )
-    page._result_table.selectAll()
-    page._open_distribution_button.click()
 
 
 def simulate_polarisation(title: str, *, collision_rate: float = 0.0):
@@ -232,7 +218,7 @@ def simulate_polarisation(title: str, *, collision_rate: float = 0.0):
     """
 
     def step(window: MainWindow) -> None:
-        calculate_and_list(window)
+        calculate_magnetic_rows(window)
         window._magnetic_field_view._polarisation_button.click()
         page = window._polarisation_view
         page._title_edit.setText(title)
@@ -251,7 +237,7 @@ def simulate_polarisation(title: str, *, collision_rate: float = 0.0):
 
 # --- Scenes -------------------------------------------------------------------
 
-helix_project = mnsi_project("MnSi", {})
+helix_project = mnsi_project("MnSi")
 
 SCENES: dict[str, Scene] = {
     "mnsi_host_structure": Scene(
@@ -263,9 +249,9 @@ SCENES: dict[str, Scene] = {
         helix_project,
         "magnetic_fields",
         Dialog(
-            open_builder,
-            kind="MagneticStructureBuilderDialog",
-            size=(1180, 900),
+            open_magnetic_structure_manager,
+            kind="MagneticStructureManagerDialog",
+            size=(1220, 860),
             prepare=preview_two_cells,
         ),
     ),
@@ -273,9 +259,9 @@ SCENES: dict[str, Scene] = {
         helix_project,
         "magnetic_fields",
         Dialog(
-            open_builder,
-            kind="MagneticStructureBuilderDialog",
-            size=(1180, 900),
+            open_magnetic_structure_manager,
+            kind="MagneticStructureManagerDialog",
+            size=(1220, 860),
             prepare=select_helix,
             region=q_basis_panel,
         ),
@@ -286,30 +272,36 @@ SCENES: dict[str, Scene] = {
         Dialog(open_component_editor, kind="MagneticComponentDialog", prepare=focus_default_button),
     ),
     "mnsi_preset_helper": Scene(
-        mnsi_project("MnSi empty", {}, MagneticStructureModel()),
+        mnsi_project("MnSi empty", model=MagneticStructureModel()),
         "magnetic_fields",
         Dialog(open_preset_helper, kind="MagneticPresetDialog", prepare=choose_helix),
     ),
     "mnsi_magnetic_fields_page": Scene(
         helix_project,
         "magnetic_fields",
-        Page("_magnetic_field_view", (1100, 1140)),
-        setup=list_and_select_continuum,
+        Page("_magnetic_field_view", (1160, 560)),
+        setup=calculate_magnetic_rows,
     ),
     "mnsi_field_distribution": Scene(
-        helix_project, "magnetic_fields", Dialog(open_distribution_plot)
+        helix_project,
+        "magnetic_fields",
+        Floating(
+            lambda window: open_magnetic_results(window, 0),
+            size=(1240, 780),
+            region=lambda dialog: dialog._dist_plot_frame,
+        ),
+        setup=calculate_magnetic_rows,
     ),
     "mnsi_distribution_breakdown": Scene(
         mnsi_project(
             "MnSi site II",
-            {
-                "include_equivalent_sites": False,
-                "selected_muon_site": custom_site(mnsi_host(), SITE_II),
-            },
+            site=SITE_II,
+            site_label="Site II",
+            include_equivalent_sites=False,
         ),
         "magnetic_fields",
-        Page("_magnetic_field_view", (1100, 1100)),
-        setup=lambda window: calculate_field(window._magnetic_field_view),
+        Floating(lambda window: open_magnetic_results(window, 0), size=(1200, 760)),
+        setup=calculate_magnetic_rows,
     ),
     "mnsi_polarisation": Scene(
         helix_project,

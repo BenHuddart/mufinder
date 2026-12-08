@@ -21,23 +21,22 @@ from ..render import (
     add_sites,
     PROJECT_ROOT,
     Dialog,
+    Floating,
     Page,
     ProjectBuilder,
     Scene,
     Window,
-    calculate_and_list,
-    calculation_card,
+    calculate_magnetic_rows,
     cluster_and_pin,
-    current_page,
-    custom_site,
     focus_default_button,
+    frame_viewers,
     magnetic_project,
     new_project,
+    open_magnetic_results,
+    open_sample_editor,
     opened,
     refuse_message_boxes,
-    save_magnetic_workspace,
     settle,
-    show_every_result_row,
     synthetic_runs,
     view_along_a,
     when_modal,
@@ -116,21 +115,33 @@ def fe_magnetic_model() -> MagneticStructureModel:
     )
 
 
-def fe_project(name: str, form: dict[str, object]) -> ProjectBuilder:
-    """A builder for the Fe host, its ferromagnetic model and a Magnetic Fields ``form``.
-
-    ``form`` extends the common one: the contact coupling, every equivalent
-    site and a spherical sample.
-    """
-
-    settings: dict[str, object] = {
-        "demag_shape": "sphere",
+def _fe_row_settings(**overrides: object) -> dict[str, object]:
+    return {
         "include_equivalent_sites": True,
         "hyperfine_coupling": CONTACT_COUPLING_T_PER_MU_B,
         "hyperfine_coupling_unit": "T_per_muB",
-        **form,
+        **overrides,
     }
-    return magnetic_project(name, fe_host(), fe_magnetic_model(), settings)
+
+
+def fe_project(
+    name: str,
+    *,
+    rows: tuple[dict[str, object], ...],
+    sample: DemagnetizingSample | None = DemagnetizingSample(shape="sphere"),
+    sample_name: str = "Sphere",
+) -> ProjectBuilder:
+    """A builder for the Fe host, its ferromagnetic model, saved sample and rows."""
+
+    return magnetic_project(
+        name,
+        fe_host(),
+        fe_magnetic_model(),
+        structure_name="Fe FM",
+        sample=sample,
+        sample_name=sample_name,
+        rows=rows,
+    )
 
 
 def plate_photo(path: Path) -> np.ndarray:
@@ -172,8 +183,18 @@ def fe_plate_project(name: str) -> ProjectBuilder:
             PLATE_THICKNESS,
             photo=PlatePhoto(path=str(photo_path)),
         )
-        form = {**_OCTAHEDRAL, "demag_shape": "image_plate", "demag_sample": plate.to_json()}
-        return fe_project(name, form)(directory)
+        return fe_project(
+            name,
+            rows=(
+                {
+                    "label": "Octahedral site",
+                    "fractional_position": OCTAHEDRAL_SITE,
+                    "settings": _fe_row_settings(),
+                },
+            ),
+            sample=plate,
+            sample_name="Fe platelet",
+        )(directory)
 
     return build
 
@@ -181,41 +202,30 @@ def fe_plate_project(name: str) -> ProjectBuilder:
 # --- Scene steps --------------------------------------------------------------
 
 
-def select_parallel_site(page: QWidget) -> None:
-    """Select the first result row whose dipolar field points along the moment."""
+def select_parallel_group(dialog: QWidget) -> None:
+    """Select the commensurate group whose dipolar field points along the moment."""
 
-    table = page._result_table
-    for row in range(table.rowCount()):
-        if float(table.item(row, 3).text()) > 0:
-            table.selectRow(row)
+    for index, payload in enumerate(dialog._payloads):
+        members = payload.get("members") or [payload]
+        first = members[0] if isinstance(members, list) and members else payload
+        dipolar = first.get("dipolar_T", (0.0, 0.0, 0.0))
+        if isinstance(dipolar, (list, tuple)) and len(dipolar) == 3 and float(dipolar[2]) > 0:
+            dialog._comm_group_table.selectRow(index)
             return
-    raise RuntimeError("No result row has a field along the moment")
-
-
-def select_infinite_plate(window: MainWindow) -> None:
-    """Calculate with the sample an infinite plate normal to c, along the moment."""
-
-    page = window._magnetic_field_view
-    page._plate_radio.setChecked(True)
-    calculate_and_list(window)
-
-
-def open_advanced_demagnetizing_field(window: MainWindow) -> None:
-    """Open the Advanced Demagnetizing Field window from the Calculation card."""
-
-    window._magnetic_field_view._advanced_demag_button.click()
+    raise RuntimeError("No result group has a dipolar field along the moment")
 
 
 def open_plate_photo(window: MainWindow) -> None:
-    """Open Plate from Photo from the Advanced Demagnetizing Field window."""
+    """Open Plate from Photo from the Sample editor."""
 
-    when_modal("DemagnetizingFieldAdvancedDialog", lambda dialog: dialog._photo_button.click())
-    open_advanced_demagnetizing_field(window)
+    when_modal("SampleEditorDialog", lambda dialog: dialog._photo_button.click())
+    open_sample_editor(window)
 
 
 def orient_disc_normal_to_110(dialog: QWidget) -> None:
     """Make the sample an oblate disc cut with its face on (1 1 0) and its a axis along [0 0 1]."""
 
+    dialog._shape.setCurrentIndex(dialog._shape.findData("ellipsoid"))
     dialog._ellipsoid_a.setValue(4.0)
     dialog._ellipsoid_b.setValue(4.0)
     dialog._ellipsoid_c.setValue(0.5)
@@ -227,37 +237,60 @@ def orient_disc_normal_to_110(dialog: QWidget) -> None:
     # The 3D preview redraws once the edits pause.
     QTest.qWait(2 * PREVIEW_DEBOUNCE_MS)
     settle(QApplication.instance())
+    frame_viewers(dialog)
     focus_default_button(dialog)
 
 
-def save_both_workspaces(window: MainWindow) -> None:
-    """Save the octahedral field as a workspace, move to the tetrahedral site and save that too."""
+def fill_octahedral_manual_site(dialog: QWidget) -> None:
+    """Fill the Add manual muon site dialog with the bcc Fe octahedral site (0.5, 0, 0)."""
 
-    page = window._magnetic_field_view
-    save_magnetic_workspace("Octahedral site")(window)
-    settle(QApplication.instance())
-
-    def choose_tetrahedral(dialog: QWidget) -> None:
-        for edit, value in zip(
-            (dialog._custom_x, dialog._custom_y, dialog._custom_z), TETRAHEDRAL_SITE, strict=True
-        ):
-            edit.setText(f"{value:g}")
-        dialog.accept()
-
-    when_modal("MuonSiteSelectionDialog", choose_tetrahedral)
-    page._select_site_button.click()
-    save_magnetic_workspace("Tetrahedral site")(window)
-    # Show the octahedral workspace, whose six rows fit the window.
-    workspace_id = window._document.ui_state["magnetic_field_workspaces"][0]["id"]
-    window._set_active_route(window._magnetic_field_workspace_route(workspace_id))
-    show_every_result_row(current_page(window))
+    dialog._label_edit.setText("Octahedral site")
+    for edit, value in zip(
+        (dialog._fx_edit, dialog._fy_edit, dialog._fz_edit), OCTAHEDRAL_SITE, strict=True
+    ):
+        edit.setText(f"{value:g}")
+    focus_default_button(dialog)
 
 
 # --- Scenes -------------------------------------------------------------------
 
-_OCTAHEDRAL = {"selected_muon_site": custom_site(fe_host(), OCTAHEDRAL_SITE)}
-_TETRAHEDRAL = {"selected_muon_site": custom_site(fe_host(), TETRAHEDRAL_SITE)}
-octahedral_project = fe_project("Iron", _OCTAHEDRAL)
+_OCTAHEDRAL_ROW: dict[str, object] = {
+    "label": "Octahedral site",
+    "fractional_position": OCTAHEDRAL_SITE,
+    "settings": _fe_row_settings(),
+}
+_TETRAHEDRAL_ROW: dict[str, object] = {
+    "label": "Tetrahedral site",
+    "fractional_position": TETRAHEDRAL_SITE,
+    "settings": _fe_row_settings(),
+}
+octahedral_project = fe_project("Iron", rows=(_OCTAHEDRAL_ROW,))
+both_sites_project = fe_project("Iron", rows=(_OCTAHEDRAL_ROW, _TETRAHEDRAL_ROW))
+tetrahedral_project = fe_project("Iron tetrahedral", rows=(_TETRAHEDRAL_ROW,))
+no_demag_project = fe_project(
+    "Iron without demagnetizing field",
+    rows=({**_OCTAHEDRAL_ROW, "use_sample": False},),
+    sample=None,
+)
+infinite_plate_project = fe_project(
+    "Iron infinite plate",
+    rows=(_OCTAHEDRAL_ROW,),
+    sample=DemagnetizingSample(shape="infinite_plate"),
+    sample_name="Infinite plate (c)",
+)
+measured_mag_project = fe_project(
+    "Iron measured magnetisation",
+    rows=(
+        {
+            "label": "Octahedral site",
+            "fractional_position": OCTAHEDRAL_SITE,
+            "settings": _fe_row_settings(
+                use_measured_magnetization=True,
+                measured_magnetization=(0.0, 0.0, MEASURED_MAGNETISATION_MU_B),
+            ),
+        },
+    ),
+)
 
 # --- Hyperfine Coupling ---------------------------------------------------------
 # The run on the Hyperfine Coupling theory page: the muon at the unrelaxed
@@ -329,10 +362,17 @@ def _hyperfine_outputs(_job: Any, job_dir: Path, seed: str) -> bool:
 def fe_hyperfine_project(directory: Path) -> Path:
     """Both sites relaxed, clustered and pinned; the tetrahedral site's hyperfine job run."""
 
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+
     app = QApplication.instance()
     host = fe_host()
     service, document = new_project(directory, "Iron hyperfine", host)
-    document.project.magnetic_structure = fe_magnetic_model().to_json()
+    create_magnetic_structure(
+        document,
+        name="Fe FM",
+        model=fe_magnetic_model(),
+        host_structure_id=host.id,
+    )
     service.set_recommended_xc_functional(document, "PBE")
     service.create_workflow_supercell_asset(
         document,
@@ -393,39 +433,44 @@ SCENES: dict[str, Scene] = {
         Page("_host_structure_view", (1100, 760), prepare=view_along_a),
     ),
     "fe_magnetic_fields_page": Scene(
-        octahedral_project,
+        both_sites_project,
         "magnetic_fields",
-        Page("_magnetic_field_view", (1100, 1260)),
-        setup=calculate_and_list,
+        Page("_magnetic_field_view", (1160, 580)),
+        setup=calculate_magnetic_rows,
     ),
     "fe_tetrahedral_sites": Scene(
-        fe_project("Iron tetrahedral", _TETRAHEDRAL),
+        tetrahedral_project,
         "magnetic_fields",
-        Page("_magnetic_field_view", (1100, 1250)),
-        setup=calculate_and_list,
+        Floating(lambda window: open_magnetic_results(window, 0), size=(1120, 740)),
+        setup=calculate_magnetic_rows,
     ),
     "fe_equivalent_sites": Scene(
-        fe_project("Iron without demagnetizing field", {**_OCTAHEDRAL, "demag_shape": "none"}),
+        no_demag_project,
         "magnetic_fields",
-        Page(calculation_card, (1100, 900)),
-        setup=lambda window: (
-            calculate_and_list(window),
-            select_parallel_site(window._magnetic_field_view),
+        Floating(
+            lambda window: open_magnetic_results(window, 0),
+            size=(1120, 740),
+            prepare=select_parallel_group,
         ),
+        setup=calculate_magnetic_rows,
     ),
     "fe_demagnetizing_shapes": Scene(
-        octahedral_project,
+        infinite_plate_project,
         "magnetic_fields",
-        Page(calculation_card, (1100, 900)),
-        setup=select_infinite_plate,
+        Dialog(
+            open_sample_editor,
+            kind="SampleEditorDialog",
+            size=(1200, 760),
+            prepare=lambda dialog: (frame_viewers(dialog), focus_default_button(dialog)),
+        ),
     ),
     "fe_oriented_demagnetizing_sample": Scene(
         octahedral_project,
         "magnetic_fields",
         Dialog(
-            open_advanced_demagnetizing_field,
-            kind="DemagnetizingFieldAdvancedDialog",
-            size=(1000, 640),
+            open_sample_editor,
+            kind="SampleEditorDialog",
+            size=(1200, 760),
             prepare=orient_disc_normal_to_110,
         ),
     ),
@@ -443,33 +488,32 @@ SCENES: dict[str, Scene] = {
         fe_plate_project("Iron platelet"),
         "magnetic_fields",
         Dialog(
-            open_advanced_demagnetizing_field,
-            kind="DemagnetizingFieldAdvancedDialog",
-            size=(1000, 640),
-            prepare=focus_default_button,
+            open_sample_editor,
+            kind="SampleEditorDialog",
+            size=(1200, 760),
+            prepare=lambda dialog: (frame_viewers(dialog), focus_default_button(dialog)),
         ),
     ),
     "fe_measured_magnetisation": Scene(
-        fe_project(
-            "Iron measured magnetisation",
-            {
-                **_OCTAHEDRAL,
-                "use_measured_magnetization": True,
-                "measured_magnetization": ["0", "0", str(MEASURED_MAGNETISATION_MU_B)],
-            },
-        ),
+        measured_mag_project,
         "magnetic_fields",
-        Page(calculation_card, (1100, 900)),
-        setup=calculate_and_list,
+        Dialog(
+            lambda window: window._magnetic_fields_controller.configure_rows(
+                [window._magnetic_field_view.row_id_at(0)]
+            ),
+            kind="MagneticFieldConfigureDialog",
+            size=(760, 720),
+            prepare=focus_default_button,
+        ),
     ),
     "fe_select_muon_site": Scene(
         octahedral_project,
         "magnetic_fields",
         Dialog(
-            lambda window: window._magnetic_field_view._select_site_button.click(),
-            kind="MuonSiteSelectionDialog",
-            size=(760, 230),
-            prepare=focus_default_button,
+            lambda window: window._magnetic_field_view._add_manual_site_button.click(),
+            kind="ManualMuonSiteDialog",
+            size=(640, 320),
+            prepare=fill_octahedral_manual_site,
         ),
     ),
     "fe_hyperfine_coupling_page": Scene(
@@ -478,6 +522,9 @@ SCENES: dict[str, Scene] = {
         Page("_hyperfine_coupling_view", (1100, 420), prepare=select_first_result),
     ),
     "fe_magnetic_workspaces": Scene(
-        octahedral_project, "magnetic_fields", Window((1280, 1140)), setup=save_both_workspaces
+        both_sites_project,
+        "magnetic_fields",
+        Window((1280, 860)),
+        setup=calculate_magnetic_rows,
     ),
 }

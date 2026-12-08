@@ -53,7 +53,7 @@ from ..render import (
     Page,
     Scene,
     Window,
-    calculate_field,
+    calculate_magnetic_rows,
     cluster_and_pin,
     current_page,
     focus_default_button,
@@ -62,10 +62,10 @@ from ..render import (
     include_every_job,
     magnetic_project,
     new_project,
+    open_magnetic_structure_manager,
     opened,
     refuse_message_boxes,
     run_uep_analysis,
-    save_magnetic_workspace,
     scratch_directory,
     select_all_sites,
     settle,
@@ -839,36 +839,56 @@ def _spin_polarise(view: Any, table: Any = None) -> None:
     view._open_parameter_dialog(row_ids)
 
 
-def _choose_relaxed_4c_site(dialog: QWidget) -> None:
-    """In ``Select Muon Site``, take the pinned positive-muon cluster 1 and correct for its distortion."""
+def _add_relaxed_4c_row(window: MainWindow) -> None:
+    """Add the pinned positive-muon 4c site to Magnetic Fields with distortion enabled."""
 
-    dialog._site_table.selectRow(_positive_cluster_row(dialog))
-    dialog._distortion_checkbox.setChecked(True)
-    dialog.accept()
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
+    from mufinder.services.magnetic_structures import list_magnetic_structures
 
-
-def _positive_cluster_row(dialog: QWidget) -> int:
-    """The row of the lowest-energy pinned positive-muon site, which the dialog lists first."""
-
-    from mufinder.app import magnetic_site_dialog
-
-    for row in range(dialog._site_table.rowCount()):
-        option = dialog._site_table.item(row, 0).data(magnetic_site_dialog._SITE_OPTION_ROLE)
-        if (
-            option.distortion_structure_id is not None
-            and "muonium" not in (option.source_label or "").lower()
-        ):
-            return row
-    raise RuntimeError("No pinned positive-muon site with a relaxed structure")
+    document = window._document
+    host_id = document.project.host_structure_id
+    structures = list_magnetic_structures(document, host_structure_id=host_id)
+    structure_id = structures[0].id if structures else None
+    candidates = [
+        site
+        for site in document.stopping_sites.values()
+        if site.pinned
+        and site.representative_job_id is not None
+        and site.charge_state == POSITIVE_MUON_CHARGE_STATE
+    ]
+    if not candidates:
+        raise RuntimeError("No pinned positive-muon site with a relaxed structure")
+    lowest = min(
+        candidates,
+        key=lambda site: (
+            float("inf") if site.relative_energy_ev is None else float(site.relative_energy_ev)
+        ),
+    )
+    add_row_from_stopping_site(
+        document,
+        lowest.id,
+        label="4c site",
+        host_structure_id=host_id,
+        magnetic_structure_id=structure_id,
+        include_distortion=True,
+    )
+    window._magnetic_fields_controller.refresh_view()
+    calculate_magnetic_rows(window)
 
 
 def _build_results(directory: Path, *, running_pristine: bool = False) -> Path:
     """Build and save the results project; see the module docstring."""
 
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+
     app = QApplication.instance()
     service, document = _converged_fixture(directory)
-    document.project.magnetic_structure = cof2_magnetic_model().to_json()
-    document.ui_state["magnetic_field_form"] = {"demag_shape": "none"}
+    create_magnetic_structure(
+        document,
+        name="CoF2 AFM",
+        model=cof2_magnetic_model(),
+        host_structure_id=document.project.host_structure_id,
+    )
     service.save_project(document)
 
     with opened(app, document.project_root) as window, refuse_message_boxes(app):
@@ -935,8 +955,7 @@ def _build_results(directory: Path, *, running_pristine: bool = False) -> Path:
 
         # Magnetic Fields: the relaxed 4c site from the summary, distortion-corrected.
         window._set_active_route("magnetic_fields")
-        when_modal("MuonSiteSelectionDialog", _choose_relaxed_4c_site)
-        window._magnetic_field_view._select_site_button.click()
+        _add_relaxed_4c_row(window)
 
         # Energy barriers: the paths from the 4c site to its neighbours.
         window._set_active_route("energy_barriers")
@@ -1347,20 +1366,16 @@ def open_relaxation_import(window: MainWindow) -> None:
 # --- Scenes -------------------------------------------------------------------
 
 
-def _magnetic(open_: Callable[[Any], object]) -> Callable[[MainWindow], object]:
-    return lambda window: open_(window._magnetic_field_view)
-
-
 def open_atom_phases(window: MainWindow) -> None:
-    """Open the builder, edit the one component and click ``Per-Atom Phases...``."""
+    """Open the structure manager, edit the one component and click ``Per-Atom Phases…``."""
 
-    def edit(builder: QWidget) -> None:
+    def edit(manager: QWidget) -> None:
         when_modal("MagneticComponentDialog", lambda dialog: dialog._atom_phase_button.click())
-        builder._component_table.selectRow(0)
-        builder._edit_button.click()
+        manager._builder._component_table.selectRow(0)
+        manager._builder._edit_button.click()
 
-    when_modal("MagneticStructureBuilderDialog", edit)
-    window._magnetic_field_view._edit_structure_button.click()
+    when_modal("MagneticStructureManagerDialog", edit)
+    open_magnetic_structure_manager(window)
 
 
 SCENES: dict[str, Scene] = {
@@ -1571,16 +1586,25 @@ SCENES: dict[str, Scene] = {
     "cof2_magnetic_fields_page": Scene(
         results_project,
         "magnetic_fields",
-        Page("_magnetic_field_view", (1100, 1140)),
-        setup=lambda window: calculate_field(window._magnetic_field_view),
+        Page("_magnetic_field_view", (1160, 560)),
     ),
     "cof2_magnetic_structure_builder": Scene(
         results_project,
         "magnetic_fields",
-        Dialog(_magnetic(lambda page: page._edit_structure_button.click()), size=(1180, 900)),
+        Dialog(
+            open_magnetic_structure_manager,
+            kind="MagneticStructureManagerDialog",
+            size=(1220, 860),
+            prepare=frame_viewers,
+        ),
     ),
     "cof2_atom_phases": Scene(
-        magnetic_project("CoF2 one component", cof2_host(), cof2_single_component_model(), {}),
+        magnetic_project(
+            "CoF2 one component",
+            cof2_host(),
+            cof2_single_component_model(),
+            structure_name="CoF2 AFM",
+        ),
         "magnetic_fields",
         Dialog(open_atom_phases, kind="AtomPhaseDialog", size=(620, 400)),
     ),
@@ -1588,17 +1612,19 @@ SCENES: dict[str, Scene] = {
         results_project,
         "magnetic_fields",
         Dialog(
-            _magnetic(lambda page: page._select_site_button.click()),
-            kind="MuonSiteSelectionDialog",
-            size=(900, 460),
-            prepare=focus_default_button,
+            lambda window: window._magnetic_field_view._add_sites_button.click(),
+            kind="MuonSitesDialog",
+            size=(1240, 860),
+            prepare=frame_viewers,
         ),
     ),
     "dipolar_tensor_dialog": Scene(
         results_project,
         "magnetic_fields",
         Dialog(
-            _magnetic(lambda page: page._dipolar_tensor_button.click()),
+            lambda window: window._magnetic_fields_controller.open_dipolar_tensor(
+                window._magnetic_field_view.row_id_at(0)
+            ),
             kind="DipolarTensorDialog",
             size=(900, 820),
             prepare=calculate_corner_tensor,
@@ -1608,17 +1634,13 @@ SCENES: dict[str, Scene] = {
         results_project,
         "magnetic_fields",
         Dialog(
-            _magnetic(lambda page: page._nuclear_relaxation_button.click()),
+            lambda window: window._magnetic_fields_controller.open_nuclear_widths(
+                window._magnetic_field_view.row_id_at(0)
+            ),
             kind="NuclearRelaxationDialog",
             size=(760, 980),
             prepare=calculate_fluorine_second_moment,
         ),
-    ),
-    "cof2_magnetic_field_workspace": Scene(
-        results_project,
-        "magnetic_fields",
-        Page(current_page, (1100, 1140)),
-        setup=save_magnetic_workspace("CoF2 4c site"),
     ),
     # Energy barriers.
     "energy_barriers_page": Scene(

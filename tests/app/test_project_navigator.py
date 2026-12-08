@@ -21,13 +21,11 @@ from mufinder.app.project_navigator import (
 from mufinder.domain.models import ComparisonTable
 from mufinder.domain.routes import (
     comparison_route,
-    magnetic_field_workspace_route,
     relaxation_analysis_workspace_route,
 )
 from mufinder.services.analysis_workspaces import set_analysis_workspaces
 from mufinder.services.project_service import ProjectDocument, ProjectService, active_host_entry
 from mufinder.services.project_summary import (
-    MAGNETIC_FIELD_WORKSPACES_KEY,
     StageStatus,
     summarize_project,
 )
@@ -67,7 +65,7 @@ _ANALYSIS_ID = "11111111-1111-4111-8111-111111111111"
 
 
 def _with_workspaces(document: ProjectDocument) -> ComparisonTable:
-    """Give ``document`` a comparison table, an analysis and a magnetic workspace."""
+    """Give ``document`` a comparison table and an analysis workspace."""
 
     host = host_structure()
     service = ProjectService()
@@ -79,7 +77,6 @@ def _with_workspaces(document: ProjectDocument) -> ComparisonTable:
         document,
         [{"id": _ANALYSIS_ID, "name": "Positive muon sites"}, {"id": " ", "name": "blank"}],
     )
-    document.ui_state[MAGNETIC_FIELD_WORKSPACES_KEY] = [{"id": "mag1", "title": "Octahedral site"}]
     return table
 
 
@@ -131,12 +128,11 @@ def test_a_full_project_lists_each_saved_item_under_its_stage(
     labels = [(row.indent, row.label) for row in navigator.rows()]
     assert labels[labels.index((0, "Pristine Relaxation")) + 1] == (1, "Comparison 1")
     assert labels[labels.index((1, "Analysis")) + 1] == (2, "Positive muon sites")
-    assert labels[labels.index((0, "Magnetic Fields")) + 1] == (1, "Octahedral site")
-    assert len(labels) == len(FRESH_ROWS) + 3
+    assert labels[labels.index((0, "Magnetic Fields")) + 1] == (0, "Polarisation")
+    assert len(labels) == len(FRESH_ROWS) + 2
     for route in (
         comparison_route(table.id),
         relaxation_analysis_workspace_route(_ANALYSIS_ID),
-        magnetic_field_workspace_route("mag1"),
     ):
         row = navigator.row(route)
         assert row.kind is RowKind.WORKSPACE
@@ -363,9 +359,9 @@ def test_a_refresh_that_loses_the_current_row_falls_back_to_the_home(
 ) -> None:
     _with_workspaces(document)
     navigator.refresh(document, summarize_project(document))
-    navigator.set_current_route(magnetic_field_workspace_route("mag1"))
+    navigator.set_current_route(relaxation_analysis_workspace_route(_ANALYSIS_ID))
 
-    document.ui_state[MAGNETIC_FIELD_WORKSPACES_KEY] = []
+    set_analysis_workspaces(document, [])
 
     assert navigator.refresh(document, summarize_project(document)) is False
     assert navigator.current_route() == PROJECT_HOME_ROUTE
@@ -378,27 +374,21 @@ def test_workspace_rows_offer_their_deletion_and_other_rows_have_no_menu(
     navigator.refresh(document, summarize_project(document))
     deleted: list[tuple[str, object]] = []
     navigator.delete_analysis_requested.connect(lambda wid: deleted.append(("analysis", wid)))
-    navigator.delete_magnetic_workspace_requested.connect(
-        lambda wid: deleted.append(("magnetic", wid))
-    )
     navigator.delete_comparison_table_requested.connect(
         lambda tid: deleted.append(("comparison", tid))
     )
 
     analysis_menu = navigator.context_menu(relaxation_analysis_workspace_route(_ANALYSIS_ID))
-    magnetic_menu = navigator.context_menu(magnetic_field_workspace_route("mag1"))
     comparison_menu = navigator.context_menu(comparison_route(table.id))
     assert [action.text() for action in analysis_menu.actions()] == ["Delete analysis…"]
-    assert [action.text() for action in magnetic_menu.actions()] == ["Delete workspace…"]
     assert [action.text() for action in comparison_menu.actions()] == ["Delete comparison table…"]
     analysis_menu.actions()[0].trigger()
-    magnetic_menu.actions()[0].trigger()
     comparison_menu.actions()[0].trigger()
 
-    assert deleted == [("analysis", _ANALYSIS_ID), ("magnetic", "mag1"), ("comparison", table.id)]
-    for route in ("uep", "muon_sites", PROJECT_HOME_ROUTE):
+    assert deleted == [("analysis", _ANALYSIS_ID), ("comparison", table.id)]
+    for route in ("uep", "muon_sites", "magnetic_fields", PROJECT_HOME_ROUTE):
         assert navigator.context_menu(route) is None, route
-    assert navigator.context_menu(magnetic_field_workspace_route("gone")) is None
+    assert navigator.context_menu(relaxation_analysis_workspace_route("gone")) is None
 
 
 def test_right_clicking_another_row_keeps_the_current_route_and_selection(

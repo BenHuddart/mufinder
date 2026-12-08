@@ -2,9 +2,9 @@
 
 Maps static navigator routes (such as ``"host_structure"`` or
 ``stage_spec(WorkflowStage.UEP).route_key``) and dynamic child-workspace route
-resolvers (comparison tables, relaxation-analysis workspaces, magnetic-field
-workspaces) to the page widget to show and an optional ``on_show`` callback run
-immediately before switching the page stack.
+resolvers (comparison tables, relaxation-analysis workspaces) to the page
+widget to show and an optional ``on_show`` callback run immediately before
+switching the page stack.
 
 Layering: lives in ``mufinder.app`` and imports no other ``mufinder.app``
 modules, so ``MainWindow`` and unit tests can build and exercise a registry in

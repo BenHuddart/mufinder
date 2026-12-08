@@ -535,6 +535,39 @@ def _muon_relaxation_page():
     return page
 
 
+def _magnetic_fields_page():
+    from mufinder.app.magnetic_field_widget import MagneticFieldRowDisplay, MagneticFieldWidget
+
+    struct_id = uuid4()
+    page = MagneticFieldWidget()
+    page.set_state(
+        rows=[
+            MagneticFieldRowDisplay(
+                row_id=uuid4(),
+                label=f"Site {index}",
+                site_text=f"Manual (0.{index}00, 0.000, 0.000)",
+                site_tooltip="Manual",
+                magnetic_structure_id=struct_id,
+                sample_id=None,
+                status="ready",
+                status_reason="",
+                field_text="–",
+                field_tooltip="",
+                configured=False,
+                has_result=False,
+                has_error=False,
+                can_calculate=True,
+                can_open_analysis=True,
+            )
+            for index in (1, 2)
+        ],
+        magnetic_structures=[(struct_id, "FM")],
+        samples=[],
+        has_host=True,
+    )
+    return page
+
+
 def _hubbard_u_dialog():
     dialog = HubbardUDialog(species_options=("Fe", "O"))
     dialog._add_blank_row()
@@ -688,8 +721,8 @@ TABLES = {
         ("Simulations", "Field Results"),
     ),
     "magnetic fields": (
-        _page("magnetic_field_widget", "MagneticFieldWidget"),
-        ("Magnetic Structure Components", "Field Results", "Field Breakdown"),
+        _magnetic_fields_page,
+        ("Field Calculations",),
     ),
     "hubbard u": (_hubbard_u_dialog, ("",)),
     "block parameter": (_block_dialog, ("",)),

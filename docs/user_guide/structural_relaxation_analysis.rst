@@ -458,7 +458,7 @@ listed sites, the selected one ringed. Below it the facts panel gives:
   its page does: the site's own name in the Hyperfine Coupling and Quantum
   Corrections tables, which list the sites chosen for them and those they have
   a job for, a path's name (``4c · site 1 → 4d · site 2``) in Energy Barriers, and
-  the saved workspace's title in Magnetic Fields. A link too long for the panel
+  the calculation row's label in Magnetic Fields. A link too long for the panel
   is shortened, and given whole in its tooltip. A link closes the catalogue and
   selects that row on its page;
 - ``Notes``: your own notes on the site, saved as you type.
