@@ -40,6 +40,8 @@ from mufinder.services.magnetic_field_results import (
     CALCULATION_METHOD_VERSION,
     CALCULATION_VERSION_KEY,
     MAGNETIC_FIELD_PAGE_OWNER,
+    SPHERE_METHOD_VERSION,
+    SPHERE_METHOD_VERSION_KEY,
     UEP_SITE_SOURCE,
     UNRELAXED_RESULTS_NOTE,
     remove_magnetic_field_results,
@@ -79,6 +81,7 @@ def _store_fields(
     }
     if version is not None:
         value[CALCULATION_VERSION_KEY] = version
+        value[SPHERE_METHOD_VERSION_KEY] = SPHERE_METHOD_VERSION
     if site_source:
         value["site_source"] = site_source
     store_magnetic_field_results(document, owner, {"magnetic_field_results": value})

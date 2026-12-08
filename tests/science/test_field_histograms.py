@@ -21,6 +21,7 @@ from mufinder.science.field_histograms import (
     merged_series_label,
     normalized_density,
     partition_single_valued_series,
+    prepare_distribution_plot,
     sanitize_column_name,
     single_valued_field,
     unique_column_names,
@@ -215,10 +216,12 @@ def test_merge_identical_curves_and_single_valued_sites() -> None:
             (centres, density, np.asarray([]), "mu1 equiv 4"),
         ]
     )
-    assert [(item.labels, item.merged_label, item.densities_per_T.tolist()) for item in merged] == [
-        (("mu1 equiv 2", "mu1 equiv 3", "mu1 equiv 4"), "mu1 equiv 2–4 (×3)", density.tolist()),
-        (("mu2",), "mu2", distinct.tolist()),
+    assert [(item.labels, item.merged_label) for item in merged] == [
+        (("mu1 equiv 2", "mu1 equiv 3", "mu1 equiv 4"), "mu1 equiv 2–4 (×3)"),
+        (("mu2",), "mu2"),
     ]
+    assert merged[0].densities_per_T == pytest.approx(density)
+    assert merged[1].densities_per_T == pytest.approx(distinct)
     assert merged_series_label(["a", "b", "c", "d"]) == "a + 3 identical (×4)"
 
     singles = merge_identical_single_valued([(0.088, "s1"), (0.12, "s2"), (0.088 + 1e-9, "s3")])
@@ -254,3 +257,43 @@ def test_field_axis_limits(centres, magnitudes, expected) -> None:
     )
 
     assert limits == pytest.approx(expected)
+
+
+def test_averaged_density_intervals_preserves_integral_for_narrow_high_field_bins() -> None:
+    # Regression for Fix 3: 100 samples at 1.0 T + 5 samples at 1.000004 T must integrate to 1.0
+    # without the last bin overwriting earlier bins via np.isclose.
+    fields = [[0.0, 0.0, 1.0]] * 100 + [[0.0, 0.0, 1.000004]] * 5
+    result = _distribution("narrow", fields)
+    series = distribution_series([result])
+    centres, _densities, magnitudes, _label = series[0]
+    low, high = field_axis_limits(centres, magnitudes)
+    outer = histogram_edges_from_centres(centres, low, high)
+    edges, values_list, average = averaged_density_intervals(
+        series, min(low, float(outer[0])), max(high, float(outer[-1]))
+    )
+    widths = np.diff(edges)
+    assert np.sum(values_list[0] * widths) == pytest.approx(1.0, rel=1e-9, abs=1e-9)
+    assert np.sum(average * widths) == pytest.approx(1.0, rel=1e-9, abs=1e-9)
+
+
+def test_prepare_distribution_plot_merges_real_mnsi_sites_and_normalises_average() -> None:
+    from mufinder.science.magnetic_fields import calculate_incommensurate_field_distributions
+    from tests.support.mnsi import MNSI_MUON, mnsi_helix, mnsi_options, mnsi_structure
+
+    results = calculate_incommensurate_field_distributions(
+        mnsi_structure(), mnsi_helix(), [MNSI_MUON], options=mnsi_options()
+    )
+    prepared = prepare_distribution_plot(distribution_series(results))
+
+    assert prepared.total_sites == 4
+    # Site I is single-valued; Sites II–IV have shifted phase origins on the finite grid
+    # and must still merge cleanly into one ×3 curve.
+    assert len(prepared.merged_lines) == 1
+    assert prepared.merged_lines[0].count == 1
+    assert len(prepared.merged_curves) == 1
+    assert prepared.merged_curves[0].count == 3
+    assert "(×3)" in prepared.merged_curves[0].merged_label
+    assert prepared.show_average is True
+    # Continuous site average integrates to 3/4 (the 3 continuous sites out of 4).
+    widths = np.diff(prepared.interval_edges)
+    assert np.sum(prepared.average_density * widths) == pytest.approx(0.75, rel=1e-6)

@@ -756,27 +756,77 @@ def snap_model_wavevectors(
 ) -> tuple[MagneticStructureModel, tuple[str, ...]]:
     """Snap near-rational propagation-vector basis rows of ``model`` to exact fractions.
 
-    Only basis rows actually referenced by a component are snapped; unused rows
-    stay as stored. Returns ``(updated_model, notes)`` where each note names the
-    snapped basis row, e.g. ``"q1: (0.3333, 0, 0) → (1/3, 0, 0)"``.
+    Only basis rows actually referenced by a component are considered, and every
+    proposed snap is validated through :func:`set_q_basis_vector` so model
+    invariants stay intact: an active row is never snapped to ``(0, 0, 0)``, two
+    distinct rows never collapse onto the same vector, texture rows are untouched,
+    no non-zero component term collapses to ``q = 0``, and direction-built
+    helices, cycloids or conical components never have their propagation direction
+    turned. Returns ``(updated_model, notes)`` where each note names the snapped
+    basis row, e.g. ``"q1: (0.3333, 0, 0) → (1/3, 0, 0)"``.
     """
 
     used_rows = {slot.index for slot in q_basis_slots(model) if slot.in_use}
-    new_basis: list[tuple[float, float, float]] = []
-    notes: list[str] = []
+    candidates: list[tuple[int, tuple[float, float, float], str]] = []
     for index, row in enumerate(model.q_basis_rlu):
         if index not in used_rows:
-            new_basis.append(tuple(float(v) for v in row))  # type: ignore[arg-type]
             continue
         snapped, note = snap_wavevector_rlu(
             row, tolerance=tolerance, max_denominator=max_denominator
         )
-        new_basis.append(snapped)
         if note is not None:
-            notes.append(f"q{index + 1}: {note}")
+            candidates.append((index, snapped, note))
+    if not candidates:
+        return model, ()
+
+    # Skip any candidate whose snapped vector collides with another candidate's
+    # snapped vector so two distinct rows near the same fraction never collapse.
+    colliding_indices: set[int] = set()
+    for pos, (index, snapped, _note) in enumerate(candidates):
+        snapped_arr = np.asarray(snapped, dtype=float)
+        if np.allclose(snapped_arr, 0.0, atol=_Q_COEFF_TOLERANCE):
+            continue
+        for other_index, other_snapped, _other_note in candidates[pos + 1 :]:
+            if np.allclose(
+                snapped_arr,
+                other_snapped,
+                atol=_Q_BASIS_MATCH_TOLERANCE,
+                rtol=0.0,
+            ):
+                colliding_indices.add(index)
+                colliding_indices.add(other_index)
+
+    current = model
+    notes: list[str] = []
+    for index, snapped, note in candidates:
+        if index in colliding_indices:
+            continue
+        try:
+            edited = set_q_basis_vector(current, index, snapped)
+        except MagneticStructureError:
+            continue
+        if _any_nonzero_term_collapsed_to_zero(current, edited):
+            continue
+        current = edited
+        notes.append(f"q{index + 1}: {note}")
     if not notes:
         return model, ()
-    return replace(model, q_basis_rlu=tuple(new_basis)), tuple(notes)
+    return current, tuple(notes)
+
+
+def _any_nonzero_term_collapsed_to_zero(
+    before: MagneticStructureModel,
+    after: MagneticStructureModel,
+) -> bool:
+    for component in before.components:
+        for term in component.terms:
+            q_before = before.q_coeff_to_rlu(term.q_coeff)
+            if np.allclose(q_before, 0.0, atol=_Q_COEFF_TOLERANCE):
+                continue
+            q_after = after.q_coeff_to_rlu(term.q_coeff)
+            if np.allclose(q_after, 0.0, atol=_Q_COEFF_TOLERANCE):
+                return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)

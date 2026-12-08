@@ -4718,3 +4718,232 @@ def test_too_many_translations_are_refused_by_name(monkeypatch) -> None:
         calculate_commensurate_fields(
             _structure(), model, [_SITE_A], options=MagneticFieldOptions()
         )
+
+
+def test_continuous_half_turn_harmonic_keeps_its_sine_coefficient(monkeypatch) -> None:
+    """Fix 1: a q=1/2 component that is a 12th harmonic of q=1/24 visits quarter turns."""
+
+    def _locfield(sample, _mode, cells, _radius, *_args, **_kwargs):
+        origin = np.asarray(cells, dtype=float) // 2
+        phase = np.exp(-2j * np.pi * float(np.dot(sample.mm.k, origin)))
+        fc = np.asarray(sample.mm.fc, dtype=complex)[0] * phase
+        return [
+            _Field(
+                Dipolar=tuple(float(v) for v in np.real(fc)), Lorentz=(0, 0, 0), Contact=(0, 0, 0)
+            )
+        ]
+
+    _install_fake_muesr(monkeypatch, locfield=_locfield)
+    q_fund = (1.0 / 24.0, 0.0, 0.0)
+    fundamental = MagneticComponent(
+        component_id="fund",
+        label="Fundamental",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(1.0, 0.0, 0.0),
+                coefficient=ComplexVector(real=(1.0, 0.0, 0.0), imaginary=(0.0, 0.0, 0.0)),
+            ),
+        ),
+    )
+    # 12th harmonic sits at q = 12 * (1/24) = 1/2 (so 2q is integral), with a purely imaginary
+    # Fourier coefficient so C = 0 and S != 0; dropping S would zero out this harmonic entirely.
+    twelfth = MagneticComponent(
+        component_id="h12",
+        label="12th harmonic",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(12.0, 0.0, 0.0),
+                coefficient=ComplexVector(real=(0.0, 0.0, 0.0), imaginary=(0.0, 2.0, 0.0)),
+            ),
+        ),
+    )
+    model = MagneticStructureModel(
+        q_basis_rlu=(q_fund, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(fundamental, twelfth),
+    )
+
+    (result,) = calculate_incommensurate_field_distributions(
+        _structure(), model, [_SITE_A], options=MagneticFieldOptions()
+    )
+
+    phases = regenerate_phase_samples(result).phases_turns[:, 0]
+    expected = np.column_stack(
+        [
+            np.cos(2.0 * np.pi * phases),
+            2.0 * np.sin(2.0 * np.pi * 12.0 * phases),
+            np.zeros_like(phases),
+        ]
+    )
+    np.testing.assert_allclose(result.fields_T, expected, atol=1e-12)
+    assert result.total_rms_T == pytest.approx(np.sqrt(0.5 + 2.0), rel=1e-6)
+    reloaded = MagneticFieldDistributionResult.from_json(result.to_json())
+    np.testing.assert_array_equal(reloaded.fields_T, result.fields_T)
+
+
+def test_evaluate_harmonic_fields_matches_scalar_elementwise_formula_bit_for_bit() -> None:
+    """Fix 4: harmonic evaluation uses fixed-order float64 elementwise ops (no BLAS matmul)."""
+
+    from mufinder.science.magnetic_fields import (
+        FieldHarmonicDecomposition,
+        _evaluate_harmonic_fields,
+    )
+
+    harmonics = FieldHarmonicDecomposition(
+        offset_T=(0.125, -0.25, 0.5),
+        continuous_cos_T=np.array([[0.3, -0.1, 0.2], [-0.4, 0.7, 0.1]], dtype=np.float64),
+        continuous_sin_T=np.array([[0.2, 0.6, -0.5], [0.1, -0.3, 0.8]], dtype=np.float64),
+        listed_cos_T=np.array([[0.05, -0.02, 0.03]], dtype=np.float64),
+        listed_sin_T=np.array([[-0.01, 0.04, -0.06]], dtype=np.float64),
+    )
+    phases = np.array([[0.1, 0.3], [0.25, 0.75], [0.6, 0.9]], dtype=np.float64)
+    coeffs = np.array([[1.0, 0.0], [2.0, -3.0]], dtype=np.float64)
+    listed = np.array([[0.0], [0.25], [0.5]], dtype=np.float64)
+
+    evaluated = _evaluate_harmonic_fields(harmonics, phases, coeffs, listed)
+
+    expected = np.broadcast_to(np.asarray(harmonics.offset_T, dtype=np.float64), (3, 3)).copy()
+    two_pi = 2.0 * np.pi
+    for c_idx in range(2):
+        phase = np.zeros(3, dtype=np.float64)
+        for ax in range(2):
+            if float(coeffs[c_idx, ax]) != 0.0:
+                phase += float(coeffs[c_idx, ax]) * phases[:, ax]
+        ang = two_pi * phase
+        expected += np.cos(ang)[:, np.newaxis] * harmonics.continuous_cos_T[c_idx]
+        expected += np.sin(ang)[:, np.newaxis] * harmonics.continuous_sin_T[c_idx]
+    l_ang = two_pi * listed[:, 0]
+    expected += np.cos(l_ang)[:, np.newaxis] * harmonics.listed_cos_T[0]
+    expected += np.sin(l_ang)[:, np.newaxis] * harmonics.listed_sin_T[0]
+    np.testing.assert_array_equal(evaluated, expected)
+
+
+def test_2d_high_order_harmonic_avoids_512_grid_aliasing_via_sobol(monkeypatch) -> None:
+    """Fix 5: a 512*q1 harmonic in a 2D model must not alias onto integer turns of a 512x512 grid."""
+
+    def _locfield(sample, _mode, cells, _radius, *_args, **_kwargs):
+        origin = np.asarray(cells, dtype=float) // 2
+        phase = np.exp(-2j * np.pi * float(np.dot(sample.mm.k, origin)))
+        fc = np.asarray(sample.mm.fc, dtype=complex)[0] * phase
+        return [
+            _Field(
+                Dipolar=tuple(float(v) for v in np.real(fc)), Lorentz=(0, 0, 0), Contact=(0, 0, 0)
+            )
+        ]
+
+    _install_fake_muesr(monkeypatch, locfield=_locfield)
+    q1 = (0.00073, 0.0, 0.0)
+    q2 = (0.0, 0.00117, 0.0)
+    c1 = MagneticComponent(
+        component_id="c1",
+        label="q1",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(1.0, 0.0, 0.0),
+                coefficient=ComplexVector(real=(1.0, 0.0, 0.0), imaginary=(0.0, 0.0, 0.0)),
+            ),
+        ),
+    )
+    c2 = MagneticComponent(
+        component_id="c2",
+        label="q2",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(0.0, 1.0, 0.0),
+                coefficient=ComplexVector(real=(0.0, 1.0, 0.0), imaginary=(0.0, 0.0, 0.0)),
+            ),
+        ),
+    )
+    c512 = MagneticComponent(
+        component_id="c512",
+        label="512*q1",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(512.0, 0.0, 0.0),
+                coefficient=ComplexVector(real=(0.0, 0.0, 0.0), imaginary=(0.0, 0.0, 2.0)),
+            ),
+        ),
+    )
+    model = MagneticStructureModel(
+        q_basis_rlu=(q1, q2, (0.0, 0.0, 0.0)),
+        components=(c1, c2, c512),
+    )
+
+    (result,) = calculate_incommensurate_field_distributions(
+        _structure(), model, [_SITE_A], options=MagneticFieldOptions(random_seed=42)
+    )
+
+    assert result.calculation_parameters["phase_sampling"] == "sobol"
+    assert result.total_rms_T == pytest.approx(np.sqrt(3.0), rel=5e-3)
+
+
+def test_distribution_fields_from_json_rejects_oversized_and_missing_offset_harmonics() -> None:
+    """Fixes 7 & 8: corrupt harmonic payloads raise ValueError without allocating huge arrays."""
+
+    from mufinder.science.magnetic_fields import MAX_HARMONIC_SAMPLE_COUNT, distribution_has_samples
+
+    valid_harmonics = {
+        "offset_T": [0.0, 0.0, 0.0],
+        "continuous_cos_T": [[1.0, 0.0, 0.0]],
+        "continuous_sin_T": [[0.0, 1.0, 0.0]],
+        "listed_cos_T": [],
+        "listed_sin_T": [],
+    }
+    oversized = {
+        "fields_T_harmonics": valid_harmonics,
+        "calculation_parameters": {
+            "phase_basis_rlu": [[0.13, 0.0, 0.0]],
+            "listed_phase_q_rlu": [],
+            "component_phase_coefficients": [[1.0]],
+            "phase_sample_count": MAX_HARMONIC_SAMPLE_COUNT + 1,
+            "phase_sampling": "grid",
+            "phase_sampling_seed": 1,
+        },
+    }
+    assert distribution_has_samples(oversized) is False
+    with pytest.raises(ValueError, match="exceeds maximum"):
+        distribution_fields_from_json(oversized)
+
+    too_many_dims = {
+        "fields_T_harmonics": valid_harmonics,
+        "calculation_parameters": {
+            "phase_basis_rlu": [[0.13, 0.0, 0.0]] * 20,
+            "listed_phase_q_rlu": [],
+            "component_phase_coefficients": [[1.0] * 20],
+            "phase_sample_count": 100,
+            "phase_sampling": "sobol",
+            "phase_sampling_seed": 1,
+        },
+    }
+    assert distribution_has_samples(too_many_dims) is False
+    with pytest.raises(ValueError, match="exceeds maximum"):
+        distribution_fields_from_json(too_many_dims)
+
+    missing_offset = {
+        "fields_T_harmonics": {
+            "continuous_cos_T": [[1.0, 0.0, 0.0]],
+            "continuous_sin_T": [[0.0, 1.0, 0.0]],
+            "listed_cos_T": [],
+            "listed_sin_T": [],
+        },
+        "calculation_parameters": {
+            "phase_basis_rlu": [[0.13, 0.0, 0.0]],
+            "listed_phase_q_rlu": [],
+            "component_phase_coefficients": [[1.0]],
+            "phase_sample_count": 16,
+            "phase_sampling": "grid",
+            "phase_sampling_seed": 1,
+        },
+    }
+    assert distribution_has_samples(missing_offset) is False
+    with pytest.raises(ValueError, match="offset_T"):
+        distribution_fields_from_json(missing_offset)

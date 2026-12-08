@@ -2864,3 +2864,69 @@ def test_snap_model_wavevectors_snaps_only_used_basis_vectors_and_formats_notes(
         pytest.approx((0.0147, 0.0147, 0.0147)),
         None,
     )
+
+
+def test_snap_model_wavevectors_preserves_model_invariants() -> None:
+    """Fix 2: snapping never zeros an active row, collapses distinct rows, or turns a helix."""
+
+    lattice = _structure().lattice_vectors
+
+    # 1. Long-wavelength helix near 0 must NOT snap its active q1 row to (0, 0, 0).
+    long_wave_helix = build_magnetic_preset_component(
+        "helix",
+        lattice_vectors=lattice,
+        q_rlu=(0.00008, 0.0, 0.0),
+        q_coeff=(1.0, 0.0, 0.0),
+        moment=1.0,
+        reference_axis="c",
+        selector=AtomSelector.species("Fe"),
+    )
+    long_wave_model = MagneticStructureModel(
+        q_basis_rlu=((0.00008, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(long_wave_helix,),
+    )
+    snapped_lw, notes_lw = snap_model_wavevectors(long_wave_model)
+    assert snapped_lw.q_basis_rlu[0] == pytest.approx((0.00008, 0.0, 0.0))
+    assert notes_lw == ()
+
+    # 2. Two distinct active rows near 1/3 must NOT collapse onto the same vector.
+    c1 = build_collinear_component(
+        label="wave 1",
+        selector=AtomSelector.species("Fe"),
+        q_coeff=(1.0, 0.0, 0.0),
+        moment=(0.0, 0.0, 1.0),
+    )
+    c2 = build_collinear_component(
+        label="wave 2",
+        selector=AtomSelector.species("Fe"),
+        q_coeff=(0.0, 1.0, 0.0),
+        moment=(0.0, 0.0, 0.5),
+    )
+    two_near_third = MagneticStructureModel(
+        q_basis_rlu=((0.3333, 0.0, 0.0), (0.33335, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(c1, c2),
+    )
+    snapped_pair, notes_pair = snap_model_wavevectors(two_near_third)
+    assert snapped_pair.q_basis_rlu[0] == pytest.approx((0.3333, 0.0, 0.0))
+    assert snapped_pair.q_basis_rlu[1] == pytest.approx((0.33335, 0.0, 0.0))
+    assert notes_pair == ()
+
+    # 3. An oblique direction-built helix (0.3333, 0.25, 0) must stay unchanged because
+    #    snapping only the x-component would turn its propagation direction away from the
+    #    moment-plane normal.
+    oblique_helix = build_magnetic_preset_component(
+        "helix",
+        lattice_vectors=lattice,
+        q_rlu=(0.3333, 0.25, 0.0),
+        q_coeff=(1.0, 0.0, 0.0),
+        moment=1.0,
+        reference_axis="c",
+        selector=AtomSelector.species("Fe"),
+    )
+    oblique_model = MagneticStructureModel(
+        q_basis_rlu=((0.3333, 0.25, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(oblique_helix,),
+    )
+    snapped_oblique, notes_oblique = snap_model_wavevectors(oblique_model)
+    assert snapped_oblique.q_basis_rlu[0] == pytest.approx((0.3333, 0.25, 0.0))
+    assert notes_oblique == ()

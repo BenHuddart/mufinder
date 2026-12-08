@@ -69,6 +69,8 @@ from mufinder.services.magnetic_field_results import (
     CALCULATION_VERSION_KEY,
     HOST_MOMENT_METHOD_VERSION,
     HOST_MOMENT_METHOD_VERSION_KEY,
+    SPHERE_METHOD_VERSION,
+    SPHERE_METHOD_VERSION_KEY,
     UNRELAXED_ESTIMATE_SUFFIX,
     dipolar_tensor_uses_older_method,
     is_unrelaxed_site_source,
@@ -462,11 +464,11 @@ class DipolarTensorDialog(QDialog):
         try:
             cells = sphere_summation_cells(structure.lattice_vectors, DEFAULT_SPHERE_RADIUS_ANG)
             sphere_summary = (
-                f"Lattice sum: {DEFAULT_SPHERE_RADIUS_ANG:g} Å sphere "
+                f"New calculations use a {DEFAULT_SPHERE_RADIUS_ANG:g} Å sphere "
                 f"({cells[0]} × {cells[1]} × {cells[2]} cells)."
             )
         except LatticeError:
-            sphere_summary = f"Lattice sum: {DEFAULT_SPHERE_RADIUS_ANG:g} Å sphere."
+            sphere_summary = f"New calculations use a {DEFAULT_SPHERE_RADIUS_ANG:g} Å sphere."
         self._settings_summary = QLabel(sphere_summary)
         self._settings_summary.setWordWrap(True)
         style_hint_text(self._settings_summary)
@@ -632,6 +634,7 @@ class DipolarTensorDialog(QDialog):
         for state in self._results_state:
             state[CALCULATION_VERSION_KEY] = CALCULATION_METHOD_VERSION
             state[HOST_MOMENT_METHOD_VERSION_KEY] = HOST_MOMENT_METHOD_VERSION
+            state[SPHERE_METHOD_VERSION_KEY] = SPHERE_METHOD_VERSION
         self._populate_results(self._results_state)
         count = len(self._results_state)
         suffix = UNRELAXED_ESTIMATE_SUFFIX if not self._estimate_note.isHidden() else ""

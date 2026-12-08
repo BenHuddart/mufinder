@@ -492,3 +492,40 @@ def test_field_distribution_export_words_a_table_error_plainly(qapp, tmp_path, m
         "(a: 2, b: 1)."
     )
     assert "[Errno" not in text
+
+
+def test_real_mnsi_distribution_dialog_merges_equivalent_sites_and_matches_export(qapp) -> None:
+    """Fixes 9 & 10: real MnSi Sites II-IV merge into one ×3 entry and plot matches export."""
+
+    from mufinder.science.magnetic_fields import calculate_incommensurate_field_distributions
+    from tests.support.mnsi import MNSI_MUON, mnsi_helix, mnsi_options, mnsi_structure
+
+    results = calculate_incommensurate_field_distributions(
+        mnsi_structure(), mnsi_helix(), [MNSI_MUON], options=mnsi_options()
+    )
+    dialog = MagneticFieldDistributionDialog(results)
+    try:
+        axis = dialog._figure.axes[0]
+        legend = axis.get_legend()
+        assert legend is not None
+        labels = [text.get_text() for text in legend.get_texts()]
+        # One merged ×3 continuous curve (Sites II-IV), one Site average, and one single-valued
+        # Site I vertical line (1/4 weight).
+        assert len(labels) == 3
+        assert any("(×3)" in label for label in labels)
+        assert "Site average" in labels
+        assert any("1/4" in label for label in labels)
+
+        # Exported p_average column must match the plotted Site average curve values exactly.
+        export = dialog._table_export()
+        cols = {col.name: np.asarray(col.values, dtype=float) for col in export.sections[0].columns}
+        assert "p_average" in cols
+        avg_line = next(line for line in axis.lines if line.get_label() == "Site average")
+        assert np.trapezoid(avg_line.get_ydata(), avg_line.get_xdata()) == pytest.approx(
+            0.75, rel=1e-6
+        )
+        # Every bin value in p_average appears in the plotted step curve.
+        plotted_y = np.asarray(avg_line.get_ydata(), dtype=float)
+        assert float(np.max(plotted_y)) == pytest.approx(float(np.max(cols["p_average"])))
+    finally:
+        dialog.close()

@@ -35,6 +35,8 @@ from mufinder.services.magnetic_field_results import (
     uses_older_method,
     PLATE_METHOD_VERSION,
     PLATE_METHOD_VERSION_KEY,
+    SPHERE_METHOD_VERSION,
+    SPHERE_METHOD_VERSION_KEY,
     TRANSLATION_METHOD_NOT_USED,
     TRANSLATION_METHOD_VERSION,
     TRANSLATION_METHOD_VERSION_KEY,
@@ -137,7 +139,11 @@ def test_a_result_is_older_by_its_stored_version(result, older) -> None:
     assert uses_older_method(result) is older
 
 
-_CURRENT = {"results": [1], CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION}
+_CURRENT = {
+    "results": [1],
+    CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+    SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
+}
 
 
 @pytest.mark.parametrize(
@@ -637,6 +643,7 @@ def _current_field_result(kind: str, rows: list[dict[str, object]], **extra) -> 
         "kind": kind,
         "results": rows,
         CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+        SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
         **extra,
     }
 
@@ -738,6 +745,7 @@ def test_only_aliased_distributions_predate_the_phase_basis_correction(
         field_result_uses_older_method(
             {
                 CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+                SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
                 TRANSLATION_METHOD_VERSION_KEY: effective,
             }
         )
@@ -1001,7 +1009,10 @@ def test_the_moved_record_survives_a_save_and_reload(tmp_path: Path) -> None:
     )
 
 
-_VERSION = {CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION}
+_VERSION = {
+    CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+    SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
+}
 
 
 @pytest.mark.parametrize(
@@ -1022,6 +1033,49 @@ def test_a_tensor_over_assigned_atoms_of_a_moved_host_is_older(selector, older) 
     assert not dipolar_tensor_uses_older_method(current, selector, host_moments_moved=True)
     # The calculation version still decides first.
     assert dipolar_tensor_uses_older_method(dict(_TENSORS[0]), selector)
+
+
+def test_sphere_method_version_marks_older_field_and_tensor_results_but_not_nuclear() -> None:
+    box_era_field = {"results": [1], CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION}
+    box_era_tensor = {**_TENSORS[0], CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION}
+    nuclear = {"sigma": 0.2, CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION}
+
+    assert field_result_uses_older_method(box_era_field) is True
+    assert dipolar_tensor_uses_older_method(box_era_tensor) is True
+    assert uses_older_method(nuclear) is False
+
+    current_field = {**box_era_field, SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION}
+    current_tensor = {**box_era_tensor, SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION}
+    assert field_result_uses_older_method(current_field) is False
+    assert dipolar_tensor_uses_older_method(current_tensor) is False
+    assert (
+        field_result_uses_older_method(
+            {**box_era_field, SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION - 1}
+        )
+        is True
+    )
+    assert (
+        field_result_uses_older_method({**box_era_field, SPHERE_METHOD_VERSION_KEY: True}) is True
+    )
+
+
+def test_field_settings_prefers_resolved_phase_sampling_for_legacy_auto_records() -> None:
+    from mufinder.services.magnetic_field_results import _field_settings
+
+    settings = _field_settings(
+        [
+            {
+                "calculation_parameters": {
+                    "phase_sampling": "auto",
+                    "resolved_phase_sampling": "grid",
+                    "phase_sample_count": 32768,
+                }
+            }
+        ],
+        None,
+        {},
+    )
+    assert settings["phase_sampling"] == "grid"
 
 
 def test_the_host_moment_version_is_stored_and_comes_back(tmp_path: Path) -> None:

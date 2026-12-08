@@ -25,16 +25,10 @@ from mufinder.app.theme import (
 from mufinder.persistence.codec import float_triplet
 from mufinder.science.field_histograms import (
     DistributionSeries,
-    averaged_density_intervals,
-    common_binned_series,
     density_steps_with_zero_baseline,
     distribution_series,
-    field_axis_limits,
-    histogram_edges_from_centres,
     interval_steps_with_zero_baseline,
-    merge_identical_curves,
-    merge_identical_single_valued,
-    partition_single_valued_series,
+    prepare_distribution_plot,
     unique_column_names,
 )
 from mufinder.science.magnetic_fields import MagneticFieldError
@@ -129,39 +123,20 @@ class MagneticFieldDistributionDialog(QDialog):
             self._canvas.draw_idle()
             return
 
-        total_sites = len(series)
-        continuous, single_valued = partition_single_valued_series(series)
-        common_edges: np.ndarray | None = None
-        if len(continuous) > 1:
-            common = common_binned_series(continuous)
-            if common is not None:
-                continuous, common_edges = common
-
-        x_limits = [
-            field_axis_limits(centres, magnitudes)
-            for centres, _densities, magnitudes, _label in series
-        ]
-        low = min(limit[0] for limit in x_limits)
-        high = max(limit[1] for limit in x_limits)
-        if common_edges is None:
-            for centres, _densities, _magnitudes, _label in continuous:
-                edges = histogram_edges_from_centres(centres, low, high)
-                low = min(low, float(edges[0]))
-                high = max(high, float(edges[-1]))
-
-        merged_curves = merge_identical_curves(continuous)
-        merged_lines = merge_identical_single_valued(single_valued)
+        prepared = prepare_distribution_plot(series)
+        total_sites = prepared.total_sites
+        low, high = prepared.plot_low, prepared.plot_high
 
         y_max = 0.0
         colour_index = 0
-        for curve in merged_curves:
-            if common_edges is None:
+        for curve in prepared.merged_curves:
+            if prepared.common_edges is None:
                 plot_x, plot_y = density_steps_with_zero_baseline(
                     curve.centres_T, curve.densities_per_T, low, high
                 )
             else:
                 plot_x, plot_y = interval_steps_with_zero_baseline(
-                    common_edges, curve.densities_per_T, low, high
+                    prepared.common_edges, curve.densities_per_T, low, high
                 )
             line = axis.plot(
                 plot_x,
@@ -176,21 +151,10 @@ class MagneticFieldDistributionDialog(QDialog):
                 y_max = max(y_max, float(np.max(curve.densities_per_T)))
             colour_index += 1
 
-        show_average = (
-            total_sites > 1 and bool(continuous) and (len(merged_curves) > 1 or bool(merged_lines))
-        )
-        if show_average:
-            if common_edges is None:
-                avg_edges, _values_list, avg_values = averaged_density_intervals(
-                    continuous, low, high, total_sites=total_sites
-                )
-            else:
-                avg_edges = common_edges
-                avg_values = np.sum(
-                    [densities for _centres, densities, _magnitudes, _label in continuous],
-                    axis=0,
-                ) / float(total_sites)
-            avg_x, avg_y = interval_steps_with_zero_baseline(avg_edges, avg_values, low, high)
+        if prepared.show_average:
+            avg_x, avg_y = interval_steps_with_zero_baseline(
+                prepared.interval_edges, prepared.average_density, low, high
+            )
             avg_line = axis.plot(
                 avg_x,
                 avg_y,
@@ -199,14 +163,14 @@ class MagneticFieldDistributionDialog(QDialog):
                 label="Site average",
             )[0]
             axis.fill_between(avg_x, avg_y, color=avg_line.get_color(), alpha=0.16)
-            if avg_values.size:
-                y_max = max(y_max, float(np.max(avg_values)))
+            if prepared.average_density.size:
+                y_max = max(y_max, float(np.max(prepared.average_density)))
 
-        if merged_lines:
-            if not merged_curves:
+        if prepared.merged_lines:
+            if not prepared.merged_curves:
                 axis.set_ylabel("Site weight")
                 y_top = 1.15
-                for entry in merged_lines:
+                for entry in prepared.merged_lines:
                     weight = entry.count / float(total_sites)
                     weight_text = f", {entry.count}/{total_sites}" if total_sites > 1 else ""
                     label = f"{entry.merged_label} ({entry.field_T:.4g} T{weight_text})"
@@ -224,7 +188,7 @@ class MagneticFieldDistributionDialog(QDialog):
             else:
                 y_top = max(y_max * 1.08, 1e-6)
                 marker_height = 0.85 * y_top
-                for entry in merged_lines:
+                for entry in prepared.merged_lines:
                     label = (
                         f"{entry.merged_label} ({entry.field_T:.4g} T, {entry.count}/{total_sites})"
                     )
@@ -244,7 +208,7 @@ class MagneticFieldDistributionDialog(QDialog):
 
         axis.set_xlim(low, high)
         axis.set_ylim(0.0, y_top)
-        if total_sites > 1 or bool(merged_lines):
+        if total_sites > 1 or bool(prepared.merged_lines):
             style_plot_legend(axis.legend(loc="best", frameon=True))
         self._canvas.draw_idle()
 
@@ -288,14 +252,11 @@ class MagneticFieldDistributionDialog(QDialog):
         """The plotted distributions as columns: field centres, each site's density and their average."""
 
         series = self._distribution_series()
-        total_sites = len(series)
-        continuous, single_valued = partition_single_valued_series(series)
-        common_edges: np.ndarray | None = None
-        if len(continuous) > 1:
-            common = common_binned_series(continuous)
-            if common is not None:
-                continuous, common_edges = common
-        notes = self._export_notes(series, single_valued=single_valued, total_sites=total_sites)
+        prepared = prepare_distribution_plot(series)
+        total_sites = prepared.total_sites
+        notes = self._export_notes(
+            series, single_valued=prepared.single_valued, total_sites=total_sites
+        )
         export = TableExport(
             title="MuFinder field distribution export",
             sections=(),
@@ -304,9 +265,9 @@ class MagneticFieldDistributionDialog(QDialog):
         )
         if not series:
             return export
-        if not continuous:
-            fields = np.asarray([value for value, _label in single_valued], dtype=float)
-            weights = np.full(len(single_valued), 1.0 / float(total_sites), dtype=float)
+        if not prepared.continuous:
+            fields = np.asarray([value for value, _label in prepared.single_valued], dtype=float)
+            weights = np.full(len(prepared.single_valued), 1.0 / float(total_sites), dtype=float)
             columns = [
                 TableColumn("B_T", fields, unit="T"),
                 TableColumn("weight", weights),
@@ -318,33 +279,17 @@ class MagneticFieldDistributionDialog(QDialog):
                 notes=export.notes,
             )
 
-        low = min(
-            field_axis_limits(centres, magnitudes)[0]
-            for centres, _densities, magnitudes, _label in continuous
-        )
-        high = max(
-            field_axis_limits(centres, magnitudes)[1]
-            for centres, _densities, magnitudes, _label in continuous
-        )
-        if common_edges is None:
-            interval_edges, values_list, avg_values = averaged_density_intervals(
-                continuous, low, high, total_sites=total_sites
-            )
-        else:
-            interval_edges = common_edges
-            values_list = [densities for _centres, densities, _magnitudes, _label in continuous]
-            avg_values = np.sum(values_list, axis=0) / float(total_sites)
-        centres = 0.5 * (interval_edges[:-1] + interval_edges[1:])
-        raw_labels = [f"p_{label}" for _c, _d, _m, label in continuous]
+        centres = 0.5 * (prepared.interval_edges[:-1] + prepared.interval_edges[1:])
+        raw_labels = [f"p_{label}" for _c, _d, _m, label in prepared.continuous]
         reserved = ("B_T", "p_average") if total_sites > 1 else ("B_T",)
         col_names = unique_column_names(raw_labels, reserved=reserved)
         columns = [TableColumn("B_T", centres, unit="T")]
         columns.extend(
             TableColumn(name, values, unit="T^-1")
-            for name, values in zip(col_names, values_list, strict=True)
+            for name, values in zip(col_names, prepared.site_densities, strict=True)
         )
         if total_sites > 1:
-            columns.append(TableColumn("p_average", avg_values, unit="T^-1"))
+            columns.append(TableColumn("p_average", prepared.average_density, unit="T^-1"))
         return TableExport(
             title=export.title,
             sections=(TableSection(columns),),

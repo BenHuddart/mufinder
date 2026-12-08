@@ -112,6 +112,8 @@ from mufinder.services.magnetic_field_results import (
     HOST_MOMENT_METHOD_VERSION_KEY,
     PLATE_METHOD_VERSION,
     PLATE_METHOD_VERSION_KEY,
+    SPHERE_METHOD_VERSION,
+    SPHERE_METHOD_VERSION_KEY,
     TRANSLATION_METHOD_VERSION,
     TRANSLATION_METHOD_VERSION_KEY,
     UEP_SITE_SOURCE,
@@ -1812,6 +1814,7 @@ class MagneticFieldWidget(QWidget):
             "site_source": site_source,
             CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
             HOST_MOMENT_METHOD_VERSION_KEY: HOST_MOMENT_METHOD_VERSION,
+            SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
         }
         if self._demag_shape() == "image_plate":
             state[PLATE_METHOD_VERSION_KEY] = PLATE_METHOD_VERSION

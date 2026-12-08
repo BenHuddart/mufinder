@@ -183,6 +183,16 @@ HOST_MOMENT_METHOD_VERSION = 2
 #: Where a stored result keeps the :data:`HOST_MOMENT_METHOD_VERSION` it was calculated with.
 HOST_MOMENT_METHOD_VERSION_KEY = "host_moment_method_version"
 _UNRECORDED_HOST_MOMENT_METHOD_VERSION = 1
+#: The summation sphere behind dipolar-field and dipolar-tensor lattice sums. Add 1 whenever a
+#: change to the sphere radius or cell-box margin changes calculated dipolar fields or tensors.
+#: Dipolar-field and dipolar-tensor results record it; nuclear relaxation does not use the
+#: dipolar sphere sum. Version 1 is every such result from before the version was recorded
+#: (box-based sums); version 2 uses the fixed 100 Å sphere with plane-height cell counts and
+#: full-cell margin.
+SPHERE_METHOD_VERSION = 2
+#: Where a stored result keeps the :data:`SPHERE_METHOD_VERSION` it was calculated with.
+SPHERE_METHOD_VERSION_KEY = "sphere_method_version"
+_UNRECORDED_SPHERE_METHOD_VERSION = 1
 #: Where a stored result keeps the :data:`CALCULATION_METHOD_VERSION` it was calculated with.
 CALCULATION_VERSION_KEY = "calculation_version"
 
@@ -423,6 +433,24 @@ def _tensors_use_assigned_moments(selector_state: object) -> bool:
     return str(selector_state.get("mode", "assigned")).strip() == "assigned"
 
 
+def predates_sphere_method(result: Mapping[str, Any]) -> bool:
+    """Return whether a stored field or tensor result predates :data:`SPHERE_METHOD_VERSION`."""
+
+    version = result.get(SPHERE_METHOD_VERSION_KEY)
+    return (
+        not isinstance(version, int) or isinstance(version, bool) or version < SPHERE_METHOD_VERSION
+    )
+
+
+def recorded_sphere_method_version(data: Mapping[str, Any]) -> object:
+    """Return the sphere method version of a field record, as a simulation should keep it."""
+
+    version = data.get(SPHERE_METHOD_VERSION_KEY)
+    if version is not None:
+        return version
+    return _UNRECORDED_SPHERE_METHOD_VERSION
+
+
 def dipolar_tensor_uses_older_method(
     result: object, selector_state: object = None, host_moments_moved: bool = False
 ) -> bool:
@@ -435,8 +463,12 @@ def dipolar_tensor_uses_older_method(
 
     if not isinstance(result, Mapping) or not result:
         return False
-    return uses_older_method(result) or predates_host_moment_method(
-        result, host_moments_moved and _tensors_use_assigned_moments(selector_state)
+    return (
+        uses_older_method(result)
+        or predates_sphere_method(result)
+        or predates_host_moment_method(
+            result, host_moments_moved and _tensors_use_assigned_moments(selector_state)
+        )
     )
 
 
@@ -550,6 +582,7 @@ def field_result_uses_older_method(
         return False
     if (
         uses_older_method(result)
+        or predates_sphere_method(result)
         or _predates_translation_method(result, magnetic_structure)
         or predates_host_moment_method(result, host_moments_moved)
     ):
@@ -685,9 +718,14 @@ _FIELD_VERSION_KEYS = (
     PLATE_METHOD_VERSION_KEY,
     TRANSLATION_METHOD_VERSION_KEY,
     HOST_MOMENT_METHOD_VERSION_KEY,
+    SPHERE_METHOD_VERSION_KEY,
 )
 #: The method versions every row of a tensor result shares, kept once on its record.
-_TENSOR_VERSION_KEYS = (CALCULATION_VERSION_KEY, HOST_MOMENT_METHOD_VERSION_KEY)
+_TENSOR_VERSION_KEYS = (
+    CALCULATION_VERSION_KEY,
+    HOST_MOMENT_METHOD_VERSION_KEY,
+    SPHERE_METHOD_VERSION_KEY,
+)
 
 
 def _field_data(value: object) -> dict[str, Any] | None:
@@ -966,7 +1004,7 @@ def _field_settings(
             or (isinstance(site, Mapping) and site.get("include_distortion"))
         ),
         "phase_samples": used.get("phase_sample_count"),
-        "phase_sampling": used.get("phase_sampling", used.get("resolved_phase_sampling")),
+        "phase_sampling": used.get("resolved_phase_sampling") or used.get("phase_sampling"),
         "phase_sampling_seed": used.get("phase_sampling_seed"),
         "histogram_bins": used.get("histogram_bins"),
     }

@@ -85,6 +85,7 @@ from mufinder.services.magnetic_field_results import (
     magnetic_field_result,
     HOST_MOMENT_METHOD_VERSION_KEY,
     PLATE_METHOD_VERSION_KEY,
+    SPHERE_METHOD_VERSION_KEY,
     TRANSLATION_METHOD_NOT_USED,
     TRANSLATION_METHOD_VERSION_KEY,
     field_result_uses_older_method,
@@ -93,6 +94,7 @@ from mufinder.services.magnetic_field_results import (
     owner_host_moments_moved,
     recorded_host_moment_method_version,
     recorded_plate_method_version,
+    recorded_sphere_method_version,
     recorded_translation_method_version,
 )
 from mufinder.services.magnetic_field_sites import site_source_job_ids
@@ -175,6 +177,7 @@ class SimulationSource:
     plate_method_version: object = None
     translation_method_version: object = None
     host_moment_method_version: object = None
+    sphere_method_version: object = None
 
     def to_json(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -191,6 +194,8 @@ class SimulationSource:
             payload[TRANSLATION_METHOD_VERSION_KEY] = self.translation_method_version
         if self.host_moment_method_version is not None:
             payload[HOST_MOMENT_METHOD_VERSION_KEY] = self.host_moment_method_version
+        if self.sphere_method_version is not None:
+            payload[SPHERE_METHOD_VERSION_KEY] = self.sphere_method_version
         return payload
 
     @classmethod
@@ -204,6 +209,7 @@ class SimulationSource:
             plate_method_version=payload.get(PLATE_METHOD_VERSION_KEY),
             translation_method_version=payload.get(TRANSLATION_METHOD_VERSION_KEY),
             host_moment_method_version=payload.get(HOST_MOMENT_METHOD_VERSION_KEY),
+            sphere_method_version=payload.get(SPHERE_METHOD_VERSION_KEY),
         )
 
 
@@ -376,6 +382,7 @@ def prepare_polarisation_simulation(
                 host_moment_method_version=recorded_host_moment_method_version(
                     data, owner_host_moments_moved(document, source.owner)
                 ),
+                sphere_method_version=recorded_sphere_method_version(data),
             )
         )
         field_results.append(tuple(_field_results(data)))
@@ -616,6 +623,7 @@ def older_method_sources(
                 HOST_MOMENT_METHOD_VERSION_KEY: _source_host_moment_method_version(
                     source, document
                 ),
+                SPHERE_METHOD_VERSION_KEY: source.sphere_method_version,
             },
             None if document is None else magnetic_field_owner_form(document, source.owner),
         )

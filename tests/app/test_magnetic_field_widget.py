@@ -54,11 +54,14 @@ from mufinder.services.magnetic_field_results import (
     FORM_RESULT_KEYS,
     HOST_MOMENT_METHOD_VERSION,
     HOST_MOMENT_METHOD_VERSION_KEY,
+    MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE,
     MAGNETIC_FIELD_PAGE_OWNER,
     MAGNETIC_FIELD_RESULT_TYPE,
     OLDER_METHOD_RESULTS_NOTE,
     PLATE_METHOD_VERSION,
     PLATE_METHOD_VERSION_KEY,
+    SPHERE_METHOD_VERSION,
+    SPHERE_METHOD_VERSION_KEY,
     TRANSLATION_METHOD_VERSION,
     TRANSLATION_METHOD_VERSION_KEY,
     field_result_uses_older_method,
@@ -726,6 +729,7 @@ def _moved_host_project(tmp_path, host=None):
                 "results": [{"site_label": "site 1", "total_T": [0.0, 0.0, 1.0]}],
                 "site_source": "custom",
                 CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+                SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
             },
             "dipolar_tensor_selector": {"mode": "assigned"},
             "dipolar_tensor_results": [
@@ -733,6 +737,7 @@ def _moved_host_project(tmp_path, host=None):
                     "site_label": "site 1",
                     "dipolar_tensor_T_per_muB": np.eye(3).tolist(),
                     CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+                    SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
                 }
             ],
         },
@@ -914,7 +919,13 @@ def test_the_older_method_line_does_not_move_the_table_or_raise_the_minimum(qapp
     document = service.create_project(tmp_path / "layout.mufinder", "Layout")
     service.add_structure(document, feo_host_structure())
     older = _page_with_a_field(document)
-    current = _page_with_a_field(document, **{CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION})
+    current = _page_with_a_field(
+        document,
+        **{
+            CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+            SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
+        },
+    )
 
     assert older._older_method_note.isVisible()
     assert not current._older_method_note.isVisible()
@@ -932,7 +943,10 @@ def test_the_older_method_line_takes_its_natural_width_beside_a_long_status(qapp
     current = _page_with_a_field(
         document,
         site_source="uep_clustering",
-        **{CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION},
+        **{
+            CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+            SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
+        },
     )
     for page in (older, current):
         page.resize(1100, 1000)
@@ -973,7 +987,13 @@ def test_the_distribution_plot_of_an_older_result_is_marked(qapp, tmp_path, monk
             }
         ],
     }
-    for version in ({}, {CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION}):
+    for version in (
+        {},
+        {
+            CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+            SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
+        },
+    ):
         page = MagneticFieldWidget()
         page.set_document(document)
         page.set_form_state({"magnetic_field_results": {**distribution, **version}})
@@ -1022,6 +1042,13 @@ def test_every_calculated_result_is_stored_with_the_method_version(
     assert len(records) == len(FORM_RESULT_KEYS)
     for record in records:
         assert record.data[CALCULATION_VERSION_KEY] == CALCULATION_METHOD_VERSION
+        if record.result_type in (
+            MAGNETIC_FIELD_RESULT_TYPE,
+            MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE,
+        ):
+            assert record.data[SPHERE_METHOD_VERSION_KEY] == SPHERE_METHOD_VERSION
+        else:
+            assert SPHERE_METHOD_VERSION_KEY not in record.data
     for closed in (tensor_dialog, nuclear_dialog, page):
         closed.close()
 
@@ -1623,6 +1650,7 @@ def _stored_field_state(**extra) -> dict[str, object]:
         ],
         "site_source": "custom",
         CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+        SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
         **extra,
     }
 
@@ -1747,6 +1775,7 @@ def test_a_distribution_stored_as_factors_restores_its_row(qapp, tmp_path) -> No
                 ],
                 "site_source": "custom",
                 CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+                SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
             }
         }
     )
@@ -1784,6 +1813,7 @@ def test_a_stored_distribution_reads_as_older_when_its_model_has_a_short_period(
         ],
         "site_source": "custom",
         CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+        SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
     }
     older = {}
     for name, model in (

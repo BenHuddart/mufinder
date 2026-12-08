@@ -126,6 +126,12 @@ PHASE_GRID_2D_AXIS = 512
 PHASE_SOBOL_SAMPLES = 2**18
 #: Maximum total points on a deterministic phase grid (2^18).
 MAX_GRID_SAMPLES = 2**18
+#: Upper bound on reconstructed sample counts for compact harmonic payloads (2^20).
+MAX_HARMONIC_SAMPLE_COUNT = 2**20
+#: Upper bound on phase-space dimensions for compact harmonic payloads.
+MAX_HARMONIC_PHASE_DIM = 16
+#: Minimum grid points per harmonic cycle on the half-resolution grid (8 -> 16 on full grid).
+_MIN_GRID_STEPS_PER_HARMONIC_CYCLE = 16
 #: Bounds on automatic distribution histogram bin counts.
 MIN_HISTOGRAM_BINS = 64
 MAX_HISTOGRAM_BINS = 1024
@@ -412,13 +418,21 @@ class FieldHarmonicDecomposition:
 
     @classmethod
     def from_json(cls, payload: Mapping[str, Any]) -> FieldHarmonicDecomposition:
-        offset = _tuple3(payload["offset_T"])
+        if "offset_T" not in payload:
+            raise ValueError("fields_T_harmonics is missing offset_T")
+        try:
+            offset = _tuple3(payload["offset_T"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"fields_T_harmonics offset_T is malformed: {exc}") from exc
         arrays = {}
         for key in ("continuous_cos_T", "continuous_sin_T", "listed_cos_T", "listed_sin_T"):
             if key not in payload:
                 raise ValueError(f"fields_T_harmonics is missing {key}")
             raw = payload[key]
-            arr = np.asarray(raw, dtype=float)
+            try:
+                arr = np.asarray(raw, dtype=float)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"fields_T_harmonics {key} is malformed: {exc}") from exc
             if arr.size == 0:
                 arr = np.zeros((0, 3), dtype=float)
             elif arr.ndim != 2 or arr.shape[1] != 3:
@@ -595,18 +609,33 @@ def _evaluate_harmonic_fields(
     component_phase_coefficients: np.ndarray,
     listed_phases_turns: np.ndarray,
 ) -> np.ndarray:
-    """Evaluate exact fields from harmonic coefficients and sampled phases in turns."""
+    """Evaluate exact fields from harmonic coefficients and sampled phases in turns.
+
+    Uses an explicit fixed-order float64 elementwise accumulation rather than BLAS
+    matrix multiplication so reconstructed fields are bit-for-bit identical across
+    CPU architectures and BLAS kernels.
+    """
 
     sample_count = int(phases_turns.shape[0])
-    total = np.broadcast_to(np.asarray(harmonics.offset_T, dtype=float), (sample_count, 3)).copy()
-    if harmonics.continuous_cos_T.shape[0]:
-        angles = (2.0 * np.pi) * (phases_turns @ component_phase_coefficients.T)
-        total += np.cos(angles) @ harmonics.continuous_cos_T
-        total += np.sin(angles) @ harmonics.continuous_sin_T
-    if harmonics.listed_cos_T.shape[0]:
-        listed_angles = (2.0 * np.pi) * listed_phases_turns
-        total += np.cos(listed_angles) @ harmonics.listed_cos_T
-        total += np.sin(listed_angles) @ harmonics.listed_sin_T
+    total = np.broadcast_to(
+        np.asarray(harmonics.offset_T, dtype=np.float64), (sample_count, 3)
+    ).copy()
+    n_dim = int(phases_turns.shape[1]) if phases_turns.ndim == 2 else 0
+    two_pi = 2.0 * np.pi
+    for comp_idx in range(harmonics.continuous_cos_T.shape[0]):
+        phase = np.zeros(sample_count, dtype=np.float64)
+        coeffs = component_phase_coefficients[comp_idx]
+        for axis in range(n_dim):
+            coeff = float(coeffs[axis])
+            if coeff != 0.0:
+                phase += coeff * phases_turns[:, axis]
+        angles = two_pi * phase
+        total += np.cos(angles)[:, np.newaxis] * harmonics.continuous_cos_T[comp_idx]
+        total += np.sin(angles)[:, np.newaxis] * harmonics.continuous_sin_T[comp_idx]
+    for listed_idx in range(harmonics.listed_cos_T.shape[0]):
+        angles = two_pi * listed_phases_turns[:, listed_idx]
+        total += np.cos(angles)[:, np.newaxis] * harmonics.listed_cos_T[listed_idx]
+        total += np.sin(angles)[:, np.newaxis] * harmonics.listed_sin_T[listed_idx]
     return total
 
 
@@ -624,16 +653,17 @@ def distribution_fields_from_json(payload: Mapping[str, Any]) -> np.ndarray:
         raw_params = payload.get("calculation_parameters")
         if not isinstance(raw_params, Mapping):
             raise ValueError("fields_T_harmonics requires calculation_parameters")
-        regenerated = _regenerate_phase_samples_from_params(raw_params)
-        if harmonics.continuous_cos_T.shape[0] != regenerated.component_phase_coefficients.shape[0]:
+        _sample_count, n_continuous, n_listed = _validate_phase_sampling_params(raw_params)
+        if harmonics.continuous_cos_T.shape[0] != n_continuous:
             raise ValueError(
                 "fields_T_harmonics continuous component count does not match "
                 "component_phase_coefficients"
             )
-        if harmonics.listed_cos_T.shape[0] != regenerated.listed_phases_turns.shape[1]:
+        if harmonics.listed_cos_T.shape[0] != n_listed:
             raise ValueError(
                 "fields_T_harmonics listed component count does not match listed_phase_q_rlu"
             )
+        regenerated = _regenerate_phase_samples_from_params(raw_params)
         return _evaluate_harmonic_fields(
             harmonics,
             regenerated.phases_turns,
@@ -760,6 +790,8 @@ def _validate_phase_sampling_params(
         raise MagneticFieldError(f"unknown phase sampling method {sampling!r}")
     try:
         n_dim = len(params.get("phase_basis_rlu") or [])
+        if n_dim > MAX_HARMONIC_PHASE_DIM:
+            raise ValueError(f"phase dimension {n_dim} exceeds maximum {MAX_HARMONIC_PHASE_DIM}")
         raw_coefficients = list(params["component_phase_coefficients"])
         coefficients = np.asarray(raw_coefficients, dtype=float).reshape(
             len(raw_coefficients), n_dim
@@ -768,6 +800,10 @@ def _validate_phase_sampling_params(
         rationals = _listed_phase_rationals(params)
         if sample_count < 1:
             raise ValueError("phase_sample_count must be positive")
+        if sample_count > MAX_HARMONIC_SAMPLE_COUNT:
+            raise ValueError(
+                f"phase_sample_count {sample_count} exceeds maximum {MAX_HARMONIC_SAMPLE_COUNT}"
+            )
         if sampling != "grid" and (n_dim > 0 or rationals):
             if params["phase_sampling_seed"] is None:
                 raise ValueError("phase_sampling_seed is required")
@@ -778,29 +814,17 @@ def _validate_phase_sampling_params(
 
 
 def _regenerate_phase_samples_from_params(params: Mapping[str, Any]) -> RegeneratedPhaseSamples:
-    if "phase_sampling_seed" not in params or "component_phase_coefficients" not in params:
-        raise MagneticFieldError(
-            "this distribution was saved without its phase sampling; recalculate it"
-        )
+    _validate_phase_sampling_params(params)
     sampling = (
         str(params.get("resolved_phase_sampling", params.get("phase_sampling", ""))).strip().lower()
     )
     grid = sampling == "grid"
-    try:
-        n_dim = len(params.get("phase_basis_rlu") or [])
-        raw_coefficients = list(params["component_phase_coefficients"])
-        coefficients = np.asarray(raw_coefficients, dtype=float).reshape(
-            len(raw_coefficients), n_dim
-        )
-        sample_count = int(params["phase_sample_count"])
-        if sample_count < 1:
-            raise ValueError("phase_sample_count must be positive")
-        rationals = _listed_phase_rationals(params)
-        seed = (
-            None if grid or (n_dim == 0 and not rationals) else int(params["phase_sampling_seed"])
-        )
-    except (KeyError, TypeError, ValueError) as exc:
-        raise MagneticFieldError(f"this distribution's phase sampling is malformed: {exc}") from exc
+    n_dim = len(params.get("phase_basis_rlu") or [])
+    raw_coefficients = list(params["component_phase_coefficients"])
+    coefficients = np.asarray(raw_coefficients, dtype=float).reshape(len(raw_coefficients), n_dim)
+    sample_count = int(params["phase_sample_count"])
+    rationals = _listed_phase_rationals(params)
+    seed = None if grid or (n_dim == 0 and not rationals) else int(params["phase_sampling_seed"])
     if not rationals and n_dim == 0:
         if sample_count != 1:
             raise MagneticFieldError(
@@ -1713,7 +1737,15 @@ def _translated_field_results(
     parameters = _contact_calculation_parameters(options, radius, cells)
     parameters["modulated"] = _has_modulated_component(exact_models)
     coefficients = _commensurate_field_coefficients(
-        structure, exact_models, positions, options, cells, radius, locfield, should_cancel
+        structure,
+        exact_models,
+        positions,
+        options,
+        cells,
+        radius,
+        locfield,
+        should_cancel,
+        only_half_turn=[True] * len(exact_models),
     )
 
     results: list[MagneticFieldResult] = []
@@ -1847,25 +1879,33 @@ def _commensurate_field_coefficients(
     radius: float,
     locfield,
     should_cancel: ShouldCancel | None = None,
+    *,
+    only_half_turn: Sequence[bool] | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """Return each model's complex dipolar, Lorentz and contact fields at each position.
 
     Every field is linear in the moments, so advancing a model's Fourier phase by ``theta``
     turns gives ``Re[exp(-2 pi i theta) B] = cos(2 pi theta) C + sin(2 pi theta) S`` with
     ``B = C + i S = B(0) + i B(1/4)``. That evaluates every commensurate translation and
-    every sampled incommensurate phase exactly without further lattice sums. A model whose
-    phases are only 0 and 1/2 takes one sum since it never reads ``B(1/4)``, and so does
-    one at ``q = 0``. Each array has shape ``(n, 3)``. ``should_cancel`` is asked before
+    every sampled incommensurate phase exactly without further lattice sums. A model at
+    ``q = 0`` (modulo a reciprocal lattice vector) always takes one sum; a model with
+    ``2 q`` integral takes one sum only when ``only_half_turn`` confirms the caller will
+    evaluate it exclusively at half-turn phases ``0`` and ``1/2`` (never on a continuous
+    harmonic phase). Each array has shape ``(n, 3)``. ``should_cancel`` is asked before
     each lattice sum.
     """
 
+    half_turn_flags = [False] * len(models) if only_half_turn is None else list(only_half_turn)
     coefficients = []
-    for model_data in models:
+    for index, model_data in enumerate(models):
         _stop_if_cancelled(should_cancel)
         real = _model_field_terms(
             structure, model_data, positions, options, cells, radius, locfield
         )
-        if _is_uniform_wavevector(2.0 * np.asarray(model_data.k_rlu, dtype=float)):
+        k_rlu = np.asarray(model_data.k_rlu, dtype=float)
+        if _is_uniform_wavevector(k_rlu) or (
+            half_turn_flags[index] and _is_uniform_wavevector(2.0 * k_rlu)
+        ):
             coefficients.append(tuple(np.asarray(term, dtype=complex) for term in real))
             continue
         quarter_turn = replace(model_data, fc=-1j * np.asarray(model_data.fc, dtype=complex))
@@ -2118,17 +2158,6 @@ def calculate_incommensurate_field_distributions(
         if opts.random_seed is not None
         else int(np.random.SeedSequence().entropy) % 2**63
     )
-    samples = _sample_phases(
-        n_dim=n_dim,
-        listed_rationals=listed_rationals,
-        random_seed=seed,
-    )
-    resolved_sampling = samples.sampling
-    phase_sampling_seed = None if resolved_sampling == "grid" else seed
-    phase_samples_turns = samples.continuous_turns
-    listed_phases_turns = samples.listed_turns
-    sample_count = phase_samples_turns.shape[0]
-    histogram_bins = automatic_histogram_bins(sample_count)
     component_phase_coeffs = [
         tuple(float(value) for value in phase_basis.coefficients[index])
         for index in continuous_indices
@@ -2136,6 +2165,18 @@ def calculate_incommensurate_field_distributions(
     component_phase_coeff_array = np.asarray(component_phase_coeffs, dtype=float).reshape(
         len(component_phase_coeffs), n_dim
     )
+    samples = _sample_phases(
+        n_dim=n_dim,
+        listed_rationals=listed_rationals,
+        random_seed=seed,
+        component_phase_coefficients=component_phase_coeff_array,
+    )
+    resolved_sampling = samples.sampling
+    phase_sampling_seed = None if resolved_sampling == "grid" else seed
+    phase_samples_turns = samples.continuous_turns
+    listed_phases_turns = samples.listed_turns
+    sample_count = phase_samples_turns.shape[0]
+    histogram_bins = automatic_histogram_bins(sample_count)
 
     calculation_parameters = _distribution_calculation_parameters(
         opts,
@@ -2176,8 +2217,20 @@ def calculate_incommensurate_field_distributions(
     ]
     positions = [position for _label, position in muons]
     # Exact complex harmonic coefficients B = C + i S for every component in one shared pass.
+    # Only listed components (evaluated strictly at lattice translations q.T) may take the
+    # 2q ∈ Z^3 one-sum shortcut; continuously sampled harmonics (e.g. 12*(1/24) = 1/2) visit
+    # quarter turns and need both C and S.
+    listed_index_set = set(phase_basis.listed)
     all_coefficients = _commensurate_field_coefficients(
-        structure, models, positions, opts, cells, radius, locfield, should_cancel
+        structure,
+        models,
+        positions,
+        opts,
+        cells,
+        radius,
+        locfield,
+        should_cancel,
+        only_half_turn=[index in listed_index_set for index in range(len(models))],
     )
 
     # The demagnetizing field depends only on the bulk magnetisation, so it is
@@ -2597,11 +2650,32 @@ def _even_axis_count(value: int) -> int:
     return count - (count % 2) if count > 2 else count
 
 
+def _grid_resolves_harmonics(
+    axis_count: int, component_phase_coefficients: np.ndarray | None
+) -> bool:
+    """Return whether a uniform grid of ``axis_count`` per axis resolves every harmonic cleanly.
+
+    A harmonic with phase multiplier ``m`` along an axis needs at least
+    :data:`_MIN_GRID_STEPS_PER_HARMONIC_CYCLE` steps per cycle on the full grid
+    (at least 8 per cycle on the half-resolution grid), avoiding aliasing such
+    as a ``512*q1`` component landing on integer turns at every point of a
+    ``512 x 512`` grid.
+    """
+
+    if component_phase_coefficients is None or component_phase_coefficients.size == 0:
+        return True
+    max_multiplier = float(np.max(np.abs(component_phase_coefficients)))
+    if max_multiplier <= 1e-12:
+        return True
+    return float(axis_count) >= _MIN_GRID_STEPS_PER_HARMONIC_CYCLE * max_multiplier
+
+
 def _sample_phases(
     *,
     n_dim: int,
     listed_rationals: Sequence[tuple[np.ndarray, np.ndarray]],
     random_seed: int,
+    component_phase_coefficients: np.ndarray | None = None,
 ) -> _PhaseSamples:
     """Choose deterministic dimension-matched phase samples and pair any listed phase sets.
 
@@ -2609,9 +2683,11 @@ def _sample_phases(
     - 0D continuous with listed phases: exact listed sets (``grid``) up to ``MAX_GRID_SAMPLES``,
       otherwise ``PHASE_SOBOL_SAMPLES`` seeded uniform lattice translations (``montecarlo``).
     - 1D continuous: ``2^15`` uniform grid (or largest even grid paired with listed sets within
-      ``MAX_GRID_SAMPLES``; falls back to ``sobol`` when there are too many listed sets).
+      ``MAX_GRID_SAMPLES``; falls back to ``sobol`` when harmonics would alias on the grid or
+      there are too many listed sets).
     - 2D continuous: ``512^2`` uniform grid (or largest even 2D grid paired with listed sets
-      within ``MAX_GRID_SAMPLES``; falls back to ``sobol`` when there are too many listed sets).
+      within ``MAX_GRID_SAMPLES``; falls back to ``sobol`` when harmonics would alias on the grid
+      or there are too many listed sets).
     - >=3D continuous: ``2^18`` scrambled Sobol sequence (``sobol``), paired with seeded uniform
       lattice translations when listed components are present.
     """
@@ -2625,7 +2701,9 @@ def _sample_phases(
                 sampling="grid",
                 listed_set_count=1,
             )
-        if n_dim == 1:
+        if n_dim == 1 and _grid_resolves_harmonics(
+            PHASE_GRID_1D_SAMPLES, component_phase_coefficients
+        ):
             phases = _phase_grid(PHASE_GRID_1D_SAMPLES, 1)
             return _PhaseSamples(
                 continuous_turns=phases,
@@ -2633,7 +2711,9 @@ def _sample_phases(
                 sampling="grid",
                 listed_set_count=1,
             )
-        if n_dim == 2:
+        if n_dim == 2 and _grid_resolves_harmonics(
+            PHASE_GRID_2D_AXIS, component_phase_coefficients
+        ):
             phases = _phase_grid(PHASE_GRID_2D_AXIS, 2)
             return _PhaseSamples(
                 continuous_turns=phases,
@@ -2681,13 +2761,14 @@ def _sample_phases(
                 axis_count = _even_axis_count(
                     min(PHASE_GRID_2D_AXIS, math.isqrt(MAX_GRID_SAMPLES // len(sets)))
                 )
-            continuous, listed = _grid_with_listed_sets(_phase_grid(axis_count, n_dim), sets)
-            return _PhaseSamples(
-                continuous_turns=continuous,
-                listed_turns=listed,
-                sampling="grid",
-                listed_set_count=len(sets),
-            )
+            if _grid_resolves_harmonics(axis_count, component_phase_coefficients):
+                continuous, listed = _grid_with_listed_sets(_phase_grid(axis_count, n_dim), sets)
+                return _PhaseSamples(
+                    continuous_turns=continuous,
+                    listed_turns=listed,
+                    sampling="grid",
+                    listed_set_count=len(sets),
+                )
 
     continuous, listed = _sobol_phase_samples(
         random_seed, PHASE_SOBOL_SAMPLES, n_dim, listed_rationals

@@ -631,6 +631,19 @@ Compatibility ledger
        migration.
      - Current project data, not deprecated. It may not be dropped while saved host
        records without ``atom_index`` can still be read.
+   * - ``sphere_method_version`` key of a field result, a tensor result and a
+       simulation source
+     - ``data`` of a ``magnetic_field`` and a ``magnetic_dipolar_tensor`` result,
+       ``magnetic_field_results`` and each ``dipolar_tensor_results`` row in a form, and
+       each source of a polarisation simulation
+       (``mufinder.services.magnetic_field_results``, ``SPHERE_METHOD_VERSION``)
+     - Written for every dipolar-field and dipolar-tensor result and every simulation
+       source (version 2: fixed 100 Å summation sphere with plane-height cell counts and
+       full-cell margin). Nuclear-relaxation results do not record or check it. A stored
+       field result, tensor row or simulation source without the key counts as older
+       (version 1, box-based sums) until recalculated. Additive, so no migration.
+     - Current project data, not deprecated. It may not be dropped while saved field or
+       tensor results from box-based sums can still be read.
    * - ``generate_random_sites_by_distance``
      - ``mufinder.science.site_generation``, also exported from
        ``mufinder.science``
@@ -2382,6 +2395,18 @@ available as a pure science helper:
   uses the standard ``Phonon Jobs`` table and ``Run Jobs`` bar rather than the
   three-step header and inline Energy Barriers button; persisted projects and
   ``Result`` records are unchanged.
+- ``CommensurateApproximant``, ``find_commensurate_approximant``,
+  ``approximant_lists_its_fields`` and
+  ``calculate_commensurate_approximant_fields``
+  (``mufinder.science.magnetic_fields``, also exported from
+  ``mufinder.science``): commensurate approximant search is retired. Use
+  ``snap_model_wavevectors`` / ``snap_wavevector_rlu``
+  (``mufinder.science.magnetic_structure``) to snap typed near-rational
+  wavevectors to exact fractions up to denominator 12,
+  ``calculate_commensurate_fields`` for commensurate models up to period 12, and
+  ``calculate_incommensurate_field_distributions`` for longer-period or
+  incommensurate models. Saved projects ignore the retired approximant form
+  keys (see the Compatibility ledger above).
 
 UEP generated-site coordinate frame
 -----------------------------------

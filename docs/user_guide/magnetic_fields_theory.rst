@@ -150,15 +150,15 @@ values. MuFinder calculates that field distribution, and the
 :doc:`polarisation` page takes it as the input for simulating the muon
 polarisation and its spectrum.
 
-Before calling ``muesr`` for an incommensurate distribution, MuFinder checks the
-atom-resolved complex Fourier coefficients. The fast ``muLFC`` incommensurate
-engine assumes that each atom-level coefficient is circular-helical, meaning
-that the real and imaginary parts are orthogonal and have equal magnitude.
-General elliptical or linearly polarised terms are therefore decomposed into up
-to two circular-helical components,
-``F = w+ (e1 + i e2) + w- (e1 - i e2)``. Each component satisfies the backend
-assumptions, and the resulting fields are summed linearly to preserve the
-original magnetic structure.
+Each modulated Fourier component is linear in its complex moments
+:math:`\mathbf{F}_j`. MuFinder evaluates two static ``muesr`` lattice sums per
+modulated component — at phase :math:`0` (giving :math:`\mathbf{C}`) and at a
+quarter turn :math:`-\mathrm{i}\mathbf{F}_j` (giving :math:`\mathbf{S}`) — and
+evaluates every sampled phase :math:`\theta` (in turns) directly from
+:math:`\mathbf{B}(\theta) = \cos(2\pi\theta)\mathbf{C} + \sin(2\pi\theta)\mathbf{S}`.
+General elliptical, collinear sinusoidal and circular-helical terms all use the
+same exact harmonic representation with no lookup-table rounding or
+circular-helix splitting.
 
 .. _magnetic-fields-incommensurate-sampling:
 
@@ -529,15 +529,16 @@ Ferromagnet
 
 bcc iron has ``a = 2.868 Å`` with Fe at ``(0, 0, 0)`` and ``(1/2, 1/2, 1/2)``
 and 2.2 μB per Fe along ``c``. The bulk magnetisation is
-:math:`\mu_0 M = 2.174` T, so the Lorentz field :math:`\mu_0 M / 3` is 0.7246 T
-along ``c``; MuFinder reports 0.7243 T because ``muesr`` counts the ions inside
-a finite 100 Å Lorentz sphere. With ``Demagnetizing field`` set to ``Sphere`` the
-demagnetizing term is -0.7246 T, and the Lorentz and demagnetizing terms sum
-to -0.0003 T, the finite-sphere difference. With ``Infinite plate`` it is
--2.1737 T, and the two sum to -1.4494 T. Because the 100 Å sphere sits strictly
-inside its odd plane-height cell box (``73 x 73 x 73`` cells for bcc Fe),
-symmetry-equivalent sites agree to better than :math:`10^{-13}` T and vanishing
-components print as ``0``.
+:math:`\mu_0 M = 2.174` T, so the continuum Lorentz field :math:`\mu_0 M / 3`
+is 0.7246 T along ``c``; MuFinder reports 0.7245 T (0.724549 T) because
+``muesr`` counts the ions inside a finite 100 Å Lorentz sphere. With
+``Demagnetizing field`` set to ``Sphere`` the demagnetizing term is -0.7246 T
+(-0.724555 T), and the Lorentz and demagnetizing terms sum to -0.000006 T
+(cancelling to better than 0.01 mT), the finite-sphere difference. With
+``Infinite plate`` it is -2.1737 T, and the two sum to -1.4491 T. Because the
+100 Å sphere sits strictly inside its odd plane-height cell box
+(``73 x 73 x 73`` cells for bcc Fe), symmetry-equivalent sites agree to better
+than :math:`10^{-13}` T and vanishing components print as ``0``.
 
 The two interstitial sites of the bcc lattice have a dipolar field that depends
 on how the site's symmetry axis lies relative to the moment. Each site's field

@@ -52,6 +52,24 @@ class MergedSingleValuedLine:
         return len(self.labels)
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedDistributionPlot:
+    """Prepared densities, merged legend groups and site average shared by plotting and export."""
+
+    total_sites: int
+    continuous: tuple[DistributionSeries, ...]
+    single_valued: tuple[tuple[float, str], ...]
+    merged_curves: tuple[MergedContinuousCurve, ...]
+    merged_lines: tuple[MergedSingleValuedLine, ...]
+    plot_low: float
+    plot_high: float
+    common_edges: np.ndarray | None
+    interval_edges: np.ndarray
+    site_densities: tuple[np.ndarray, ...]
+    average_density: np.ndarray
+    show_average: bool
+
+
 def field_magnitudes(result: object) -> np.ndarray:
     """Return the magnitudes of a distribution result's sampled ``fields_T``, or none when malformed."""
 
@@ -290,9 +308,10 @@ def averaged_density_intervals(
         for index, density in enumerate(densities):
             left = edges_for_series[index]
             right = edges_for_series[index + 1]
-            mask = (midpoints >= left) & (midpoints < right)
             if index == len(densities) - 1:
-                mask = mask | np.isclose(midpoints, right)
+                mask = (midpoints >= left) & (midpoints <= right)
+            else:
+                mask = (midpoints >= left) & (midpoints < right)
             values[mask] = float(density)
         values_list.append(values)
     denom = float(total_sites if total_sites is not None else max(len(series), 1))
@@ -324,39 +343,242 @@ def merged_series_label(labels: Sequence[str]) -> str:
     return f"{items[0]} + {len(items) - 1} identical (×{len(items)})"
 
 
+def _histogram_cdf_on_edges(
+    centres: np.ndarray,
+    densities: np.ndarray,
+    edges: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(bin_edges, cdf_at_edges)`` with ``cdf[0] = 0`` and ``cdf[-1]`` near 1."""
+
+    if edges is not None and edges.size == centres.size + 1:
+        bin_edges = np.asarray(edges, dtype=float)
+    else:
+        low, high = field_axis_limits(centres, np.asarray([], dtype=float))
+        bin_edges = histogram_edges_from_centres(centres, low, high)
+    masses = np.maximum(np.asarray(densities, dtype=float), 0.0) * np.diff(bin_edges)
+    total = float(np.sum(masses))
+    if total > 0.0:
+        masses = masses / total
+    cdf = np.concatenate(([0.0], np.cumsum(masses)))
+    return bin_edges, cdf
+
+
+def _histogram_cdfs_agree(
+    centres_a: np.ndarray,
+    densities_a: np.ndarray,
+    centres_b: np.ndarray,
+    densities_b: np.ndarray,
+    *,
+    common_edges: np.ndarray | None,
+    cdf_tol: float,
+    w1_tol: float,
+) -> bool:
+    """Return whether two histogram densities have matching CDFs and supports."""
+
+    if centres_a.size == 0 or centres_b.size == 0:
+        return centres_a.size == centres_b.size
+    edges_a, cdf_a = _histogram_cdf_on_edges(centres_a, densities_a, common_edges)
+    edges_b, cdf_b = _histogram_cdf_on_edges(centres_b, densities_b, common_edges)
+    union = np.unique(np.concatenate((edges_a, edges_b)))
+    if union.size < 2:
+        return True
+    interp_a = np.interp(union, edges_a, cdf_a, left=0.0, right=float(cdf_a[-1]))
+    interp_b = np.interp(union, edges_b, cdf_b, left=0.0, right=float(cdf_b[-1]))
+    diff = np.abs(interp_a - interp_b)
+    if float(np.max(diff)) > cdf_tol:
+        return False
+    nz_a = np.flatnonzero(densities_a > 0.0)
+    nz_b = np.flatnonzero(densities_b > 0.0)
+    if nz_a.size and nz_b.size:
+        min_a, max_a = float(edges_a[nz_a[0]]), float(edges_a[nz_a[-1] + 1])
+        min_b, max_b = float(edges_b[nz_b[0]]), float(edges_b[nz_b[-1] + 1])
+        span = max(max_a - min_a, max_b - min_b, 1e-12)
+        scale = max(abs(min_a), abs(max_a), abs(min_b), abs(max_b), 1.0)
+        bin_step = max(
+            float(np.max(np.diff(edges_a))) if edges_a.size > 1 else 0.0,
+            float(np.max(np.diff(edges_b))) if edges_b.size > 1 else 0.0,
+        )
+        support_tol = max(1.5 * bin_step, 2e-3 * span, 1e-6 * scale)
+        if abs(min_a - min_b) > support_tol or abs(max_a - max_b) > support_tol:
+            return False
+    else:
+        span = max(float(union[-1] - union[0]), 1e-12)
+    # Piecewise-linear CDF trapezoid integral equals exact Wasserstein-1 distance.
+    w1 = float(np.sum(0.5 * (diff[:-1] + diff[1:]) * np.diff(union)))
+    return w1 <= w1_tol * span
+
+
+def _sample_quantiles_agree(mags_a: np.ndarray, mags_b: np.ndarray) -> bool:
+    """Return whether two sampled magnitude arrays have matching distributions, phase-insensitively."""
+
+    finite_a = np.sort(mags_a[np.isfinite(mags_a)])
+    finite_b = np.sort(mags_b[np.isfinite(mags_b)])
+    if finite_a.size == 0 or finite_b.size == 0:
+        return True
+    span = max(float(finite_a[-1] - finite_a[0]), float(finite_b[-1] - finite_b[0]), 1e-12)
+    scale = max(
+        abs(float(finite_a[0])),
+        abs(float(finite_a[-1])),
+        abs(float(finite_b[0])),
+        abs(float(finite_b[-1])),
+        1.0,
+    )
+    support_tol = max(1e-3 * span, 1e-6 * scale)
+    if abs(float(finite_a[0] - finite_b[0])) > support_tol:
+        return False
+    if abs(float(finite_a[-1] - finite_b[-1])) > support_tol:
+        return False
+    if finite_a.size == finite_b.size:
+        diff = np.abs(finite_a - finite_b)
+    else:
+        n_q = min(max(finite_a.size, finite_b.size, 64), 2048)
+        u = np.linspace(0.0, 1.0, n_q)
+        qa = np.interp(u, np.linspace(0.0, 1.0, finite_a.size), finite_a)
+        qb = np.interp(u, np.linspace(0.0, 1.0, finite_b.size), finite_b)
+        diff = np.abs(qa - qb)
+    w1 = float(np.mean(diff))
+    max_q = float(np.max(diff))
+    return w1 <= max(5e-4 * span, 1e-6 * scale) and max_q <= max(2e-3 * span, 1e-6 * scale)
+
+
 def merge_identical_curves(
     series: Sequence[DistributionSeries],
     *,
-    rtol: float = 1e-4,
-    atol: float = 1e-6,
+    common_edges: np.ndarray | None = None,
+    cdf_tol: float = 5e-3,
+    w1_tol: float = 2e-3,
 ) -> list[MergedContinuousCurve]:
-    """Group continuous curves with matching centres and agreeing densities."""
+    """Group continuous curves whose distributions agree phase-insensitively.
 
-    groups: list[tuple[np.ndarray, np.ndarray, list[str]]] = []
-    for centres, densities, _magnitudes, label in series:
+    Comparison uses empirical quantile / Wasserstein-1 distance when raw
+    magnitudes are available together with cumulative-distribution (KS + W1)
+    agreement on the histogram bins, so symmetry-equivalent sites with shifted
+    phase origins on a finite grid merge cleanly while genuinely distinct
+    distributions remain separate.
+    """
+
+    groups: list[tuple[DistributionSeries, list[np.ndarray], list[str]]] = []
+    for item in series:
+        centres, densities, magnitudes, label = item
         placed = False
-        for ref_centres, ref_densities, group_labels in groups:
-            if ref_centres.shape != centres.shape or ref_densities.shape != densities.shape:
-                continue
-            scale_x = max(float(np.max(np.abs(ref_centres))) if ref_centres.size else 1.0, 1.0)
-            scale_y = max(float(np.max(np.abs(ref_densities))) if ref_densities.size else 1.0, 1.0)
-            if np.allclose(centres, ref_centres, rtol=1e-6, atol=1e-9 * scale_x) and np.allclose(
-                densities, ref_densities, rtol=rtol, atol=atol * scale_y
+        for ref_item, group_densities, group_labels in groups:
+            ref_centres, ref_densities, ref_magnitudes, _ref_label = ref_item
+            if (
+                magnitudes.size
+                and ref_magnitudes.size
+                and not _sample_quantiles_agree(ref_magnitudes, magnitudes)
             ):
-                group_labels.append(label)
-                placed = True
-                break
+                continue
+            if not _histogram_cdfs_agree(
+                ref_centres,
+                ref_densities,
+                centres,
+                densities,
+                common_edges=common_edges,
+                cdf_tol=cdf_tol,
+                w1_tol=w1_tol,
+            ):
+                continue
+            group_labels.append(label)
+            if ref_centres.shape == centres.shape and np.allclose(
+                ref_centres, centres, rtol=1e-6, atol=1e-9
+            ):
+                group_densities.append(densities)
+            placed = True
+            break
         if not placed:
-            groups.append((centres, densities, [label]))
+            groups.append((item, [densities], [label]))
     return [
         MergedContinuousCurve(
-            centres_T=centres,
-            densities_per_T=densities,
+            centres_T=ref_item[0],
+            densities_per_T=np.mean(group_densities, axis=0),
             labels=tuple(labels),
             merged_label=merged_series_label(labels),
         )
-        for centres, densities, labels in groups
+        for ref_item, group_densities, labels in groups
     ]
+
+
+def prepare_distribution_plot(
+    series: Sequence[DistributionSeries],
+) -> PreparedDistributionPlot:
+    """Prepare binned densities, merged curves/lines and site average for plotting and export.
+
+    Both the distribution plot dialog and its tabular export consume this helper
+    so the plotted site average and exported ``p_average`` column always match.
+    """
+
+    total_sites = len(series)
+    if total_sites == 0:
+        empty = np.asarray([], dtype=float)
+        return PreparedDistributionPlot(
+            total_sites=0,
+            continuous=(),
+            single_valued=(),
+            merged_curves=(),
+            merged_lines=(),
+            plot_low=0.0,
+            plot_high=1.0,
+            common_edges=None,
+            interval_edges=empty,
+            site_densities=(),
+            average_density=empty,
+            show_average=False,
+        )
+
+    continuous, single_valued = partition_single_valued_series(series)
+    common_edges: np.ndarray | None = None
+    if len(continuous) > 1:
+        common = common_binned_series(continuous)
+        if common is not None:
+            continuous, common_edges = common
+
+    x_limits = [
+        field_axis_limits(centres, magnitudes) for centres, _densities, magnitudes, _label in series
+    ]
+    plot_low = min(limit[0] for limit in x_limits)
+    plot_high = max(limit[1] for limit in x_limits)
+    if common_edges is None:
+        for centres, _densities, _magnitudes, _label in continuous:
+            edges = histogram_edges_from_centres(centres, plot_low, plot_high)
+            plot_low = min(plot_low, float(edges[0]))
+            plot_high = max(plot_high, float(edges[-1]))
+
+    merged_curves = tuple(merge_identical_curves(continuous, common_edges=common_edges))
+    merged_lines = tuple(merge_identical_single_valued(single_valued))
+    show_average = (
+        total_sites > 1 and bool(continuous) and (len(merged_curves) > 1 or bool(merged_lines))
+    )
+
+    if not continuous:
+        empty = np.asarray([], dtype=float)
+        interval_edges = empty
+        site_densities: tuple[np.ndarray, ...] = ()
+        average_density = empty
+    elif common_edges is not None:
+        interval_edges = common_edges
+        site_densities = tuple(densities for _c, densities, _m, _l in continuous)
+        average_density = np.sum(site_densities, axis=0) / float(total_sites)
+    else:
+        interval_edges, values_list, average_density = averaged_density_intervals(
+            continuous, plot_low, plot_high, total_sites=total_sites
+        )
+        site_densities = tuple(values_list)
+
+    return PreparedDistributionPlot(
+        total_sites=total_sites,
+        continuous=tuple(continuous),
+        single_valued=tuple(single_valued),
+        merged_curves=merged_curves,
+        merged_lines=merged_lines,
+        plot_low=plot_low,
+        plot_high=plot_high,
+        common_edges=common_edges,
+        interval_edges=interval_edges,
+        site_densities=site_densities,
+        average_density=average_density,
+        show_average=show_average,
+    )
 
 
 def merge_identical_single_valued(
