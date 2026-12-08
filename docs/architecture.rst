@@ -564,12 +564,14 @@ defined by two of these modules, and a pinned count may only fall.
        (``unrelaxed_results_note``) and the hidden note on stored results
        calculated with an older method (``older_method_results_note``).
    * - ``mufinder.app.magnetic_field_widget``
-     - The Magnetic Fields page (``MagneticFieldWidget``) and its Calculation
-       Settings dialog. The page opens its dialogs from their own modules:
+     - The Magnetic Fields page (``MagneticFieldWidget``). The page opens its
+       dialogs from their own modules:
        the Magnetic Structure Builder (``mufinder.app.magnetic_structure_builder``,
        also providing the reusable ``MagneticStructureBuilderPanel``),
        with its texture dialog (``mufinder.app.magnetic_texture_dialog``); the
        muon-site dialog (``mufinder.app.magnetic_site_dialog``); the
+       contact-shell dialog (``ContactShellDialog`` in
+       ``mufinder.app.magnetic_field_configure_dialog``); the
        field-distribution plot (``mufinder.app.magnetic_field_distribution_dialog``);
        the demagnetizing-sample dialog (``mufinder.app.demagnetizing_dialogs``,
        beside ``mufinder.app.sample_photo_dialog``); and the dipolar-tensor and
@@ -582,6 +584,21 @@ defined by two of these modules, and a pinned count may only fall.
        ``mufinder.services.magnetic_field_sites``, and its calculations run
        off the GUI thread through ``mufinder.services.magnetic_field_calculation``
        and ``mufinder.app.blocking_call``.
+   * - ``mufinder.app.magnetic_field_configure_dialog``
+     - Magnetic Fields row-configuration dialogs: the contact-shell override
+       dialog (``ContactShellDialog``), the manual muon-site entry dialog
+       (``ManualMuonSiteDialog``), the Hyperfine Coupling result picker
+       (``HyperfineResultPickerDialog``), and the single-row / ``<mixed>``
+       multi-row parameter dialog (``MagneticFieldConfigureDialog``), which
+       builds :class:`~mufinder.services.magnetic_field_rows.MagneticFieldRowPatch`
+       updates applied through ``mufinder.services.magnetic_field_rows``.
+   * - ``mufinder.app.magnetic_field_results_dialog``
+     - Non-modal Magnetic Fields row results window
+       (``MagneticFieldResultsDialog``) displaying commensurate grouped and
+       per-image tables, term-by-term breakdowns, incommensurate ``p(|B|)``
+       distributions via ``mufinder.app.magnetic_field_distribution_dialog``,
+       CSV/Markdown and plot exports, and secondary launchers for dipolar
+       tensors and nuclear widths.
    * - ``mufinder.app.magnetic_component_dialogs``
      - The component, atom-phase and preset dialogs, and what the Magnetic
        Fields dialogs share: the atom-target cards and their selector

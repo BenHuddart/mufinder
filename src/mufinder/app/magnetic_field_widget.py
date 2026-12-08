@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 import threading
 from typing import Any
 
@@ -14,9 +13,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QDialogButtonBox,
-    QDoubleSpinBox,
-    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -25,7 +21,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
-    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -49,6 +44,7 @@ from mufinder.app.magnetic_component_dialogs import (
     component_q_label,
     selector_label,
 )
+from mufinder.app.magnetic_field_configure_dialog import ContactShellDialog
 from mufinder.app.magnetic_field_distribution_dialog import MagneticFieldDistributionDialog
 from mufinder.app.magnetic_site_dialog import MuonSiteSelectionDialog
 from mufinder.app.magnetic_structure_builder import MagneticStructureBuilderDialog
@@ -125,15 +121,10 @@ from mufinder.services.magnetic_field_results import (
     UNRELAXED_ESTIMATE_SUFFIX,
     UNRELAXED_SITE_NOTE,
     is_unrelaxed_site_source,
+    payload_merges_dipolar_and_lorentz,
+    saved_distribution_breakdown_entries,
 )
-from mufinder.services.magnetic_field_settings import (
-    CONTACT_RADIUS_DECIMALS,
-    MAX_CONTACT_NEIGHBOURS,
-    MAX_CONTACT_RADIUS_ANG,
-    MIN_CONTACT_RADIUS_ANG,
-    MagneticFieldCalculationSettings,
-    contact_rcont_or_default,
-)
+from mufinder.services.magnetic_field_settings import MagneticFieldCalculationSettings
 from mufinder.services.magnetic_field_sites import (
     CUSTOM_SITE_SOURCE,
     MagneticMuonSiteOption,
@@ -176,95 +167,6 @@ _PAGE_VECTOR_BOXES: dict[str, Any] = {
     "box_width": 80,
     "stretch": False,
 }
-
-
-class ContactShellDialog(QDialog):
-    """Dialog for the nearest-neighbour contact-shell parameters."""
-
-    def __init__(
-        self,
-        settings: MagneticFieldCalculationSettings = MagneticFieldCalculationSettings(),
-        *,
-        contact_tie_check: Callable[[int, float], Sequence[str]] | None = None,
-        parent: QWidget | None = None,
-    ) -> None:
-        """``contact_tie_check`` returns the contact-shell tie warnings for a
-        Contact neighbours and radius pair; without it no warning is shown."""
-
-        super().__init__(parent)
-        self.setWindowTitle("Contact shell")
-        self._contact_tie_check = contact_tie_check
-        self._settings = settings
-
-        layout = QVBoxLayout(self)
-        form = QFormLayout()
-        self._contact_nnn = QSpinBox(self)
-        self._contact_nnn.setAccessibleName("Contact neighbours")
-        self._contact_nnn.setRange(1, MAX_CONTACT_NEIGHBOURS)
-        self._contact_nnn.setValue(int(settings.contact_nnn))
-        self._contact_nnn.setToolTip(
-            "Number of nearest magnetic ions whose 1/r³-weighted mean moment sets the contact "
-            "field. Used only when a hyperfine coupling is set."
-        )
-        self._contact_rcont = QDoubleSpinBox(self)
-        self._contact_rcont.setAccessibleName("Contact radius")
-        self._contact_rcont.setDecimals(CONTACT_RADIUS_DECIMALS)
-        self._contact_rcont.setRange(MIN_CONTACT_RADIUS_ANG, MAX_CONTACT_RADIUS_ANG)
-        self._contact_rcont.setSingleStep(0.5)
-        self._contact_rcont.setValue(float(settings.contact_rcont))
-        self._contact_rcont.setToolTip(
-            "Only magnetic ions closer than this to the muon enter the contact shell. "
-            "Used only when a hyperfine coupling is set."
-        )
-        form.addRow("Contact neighbours (nnn)", self._contact_nnn)
-        form.addRow("Contact radius (Å)", self._contact_rcont)
-        layout.addLayout(form)
-
-        self._contact_tie_warning = QLabel(self)
-        self._contact_tie_warning.setWordWrap(True)
-        style_warning_text(self._contact_tie_warning)
-        layout.addWidget(self._contact_tie_warning)
-        for spinbox in (self._contact_nnn, self._contact_rcont):
-            spinbox.setKeyboardTracking(False)
-            spinbox.valueChanged.connect(self._refresh_contact_tie_warning)
-        self._refresh_contact_tie_warning()
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def _refresh_contact_tie_warning(self) -> None:
-        """Show whether the Contact neighbours split a tie of the nearest magnetic ions."""
-
-        warnings = (
-            tuple(
-                self._contact_tie_check(
-                    int(self._contact_nnn.value()), float(self._contact_rcont.value())
-                )
-            )
-            if self._contact_tie_check is not None
-            else ()
-        )
-        text = ""
-        if warnings:
-            text = warnings[0]
-            if len(warnings) > 1:
-                others = len(warnings) - 1
-                text += f" The same holds at {others} more {'site' if others == 1 else 'sites'}."
-        self._contact_tie_warning.setText(text)
-        self._contact_tie_warning.setVisible(bool(text))
-
-    def settings(self) -> MagneticFieldCalculationSettings:
-        """The contact-shell settings as the dialog shows them."""
-
-        return replace(
-            self._settings,
-            contact_nnn=int(self._contact_nnn.value()),
-            contact_rcont=contact_rcont_or_default(self._contact_rcont.value()),
-        )
 
 
 class MagneticFieldWidget(QWidget):
@@ -1576,57 +1478,20 @@ class MagneticFieldWidget(QWidget):
     def _distribution_breakdown_rows(cls, payload: Mapping[str, object]) -> list[tuple[str, ...]]:
         """Return the mean and RMS rows of a distribution payload, or none for an old record."""
 
-        terms = payload.get("terms")
-        if not isinstance(terms, Mapping):
-            return []
-        merged = payload.get("dipolar_lorentz")
-        merge = cls._merges_dipolar_and_lorentz(payload) and isinstance(merged, Mapping)
-        entries = []
-        for label, key in cls._DISTRIBUTION_BREAKDOWN_TERMS:
-            if merge and key == "lorentz":
-                continue
-            if key == "applied":
-                term = terms.get(key)
-                if not isinstance(term, Mapping):
-                    continue
-                try:
-                    applied_mean = np.asarray(term.get("mean_T"), dtype=float)
-                    applied_rms = float(term.get("rms_T"))
-                except (TypeError, ValueError):
-                    continue
-                if applied_mean.shape != (3,) or (
-                    applied_rms == 0.0 and not np.any(applied_mean != 0.0)
-                ):
-                    continue
-            if merge and key == "dipolar":
-                entries.append((cls._MERGED_DIPOLAR_LORENTZ_LABEL, merged))
-            else:
-                entries.append((label, terms.get(key)))
-        entries.append(
-            ("Total", {"mean_T": payload.get("mean_T"), "rms_T": payload.get("total_rms_T")})
-        )
-        rows: list[tuple[str, ...]] = []
-        for label, term in entries:
-            if not isinstance(term, Mapping):
-                return []
-            try:
-                mean = np.asarray(term.get("mean_T"), dtype=float)
-                rms = float(term.get("rms_T"))
-            except (TypeError, ValueError):
-                return []
-            if mean.shape != (3,):
-                return []
-            rows.append(
-                (label, *format_vector_components(mean, scale=rms), format_table_number(rms))
+        return [
+            (
+                entry.label,
+                *format_vector_components(entry.mean_T, scale=entry.rms_T),
+                format_table_number(entry.rms_T),
             )
-        return rows
+            for entry in saved_distribution_breakdown_entries(payload)
+        ]
 
     @staticmethod
     def _merges_dipolar_and_lorentz(payload: Mapping[str, object]) -> bool:
         """Return whether a result was calculated for a structure with a component at q != 0."""
 
-        parameters = payload.get("calculation_parameters")
-        return isinstance(parameters, Mapping) and bool(parameters.get("modulated", False))
+        return payload_merges_dipolar_and_lorentz(payload)
 
     @staticmethod
     def _contact_shell_warning_lines(payload: Mapping[str, object]) -> list[str]:

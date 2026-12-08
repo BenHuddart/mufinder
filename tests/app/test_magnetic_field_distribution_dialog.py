@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from PySide6.QtCore import QEvent
+
 import mufinder.app.magnetic_field_distribution_dialog as magnetic_field_distribution_dialog_module
 from mufinder.app import export_dialogs
 from mufinder.app.magnetic_field_distribution_dialog import MagneticFieldDistributionDialog
@@ -602,5 +604,35 @@ def test_grouped_continuous_distribution_export_records_multiplicity_and_weight(
             for note in export.notes
         )
         assert any("Single-valued site:" in note and "weight 1/4" in note for note in export.notes)
+    finally:
+        dialog.close()
+
+
+def test_distribution_dialog_preserves_zoom_on_theme_change(qapp) -> None:
+    from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
+
+    result = SimpleNamespace(
+        site_label="site 1",
+        fields_T=np.asarray([[0.0, 0.0, 1.0], [0.0, 0.0, 3.0]], dtype=float),
+        histogram_centres_T=np.asarray([1.0, 3.0], dtype=float),
+        histogram_counts=np.asarray([4.0, 2.0], dtype=float),
+    )
+    dialog = MagneticFieldDistributionDialog(result)
+    toolbar = NavigationToolbar2QT(dialog._canvas, dialog)
+    try:
+        axis = dialog._figure.axes[0]
+        initial_xlim = axis.get_xlim()
+        toolbar.push_current()
+        axis.set_xlim(1.2, 2.4)
+        axis.set_ylim(0.1, 0.45)
+        toolbar.push_current()
+
+        dialog.changeEvent(QEvent(QEvent.Type.PaletteChange))
+
+        assert dialog._figure.axes[0] is axis
+        assert axis.get_xlim() == pytest.approx((1.2, 2.4))
+        assert axis.get_ylim() == pytest.approx((0.1, 0.45))
+        toolbar.back()
+        assert axis.get_xlim() == pytest.approx(initial_xlim)
     finally:
         dialog.close()

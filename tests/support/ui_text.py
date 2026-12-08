@@ -14,7 +14,13 @@ TITLE_PROPER_NOUNS = ("MuFinder", "Qt", "Hubbard", "Gaussian", "Fourier")
 #: out on purpose: ``Muon Sites``, ``K-Point Grid``, ``Analysis`` and ``Journal``
 #: would let ``Export Muon Sites CIF``, ``Add K-Point Grid``, ``Delete Analysis…``
 #: and ``Export Journal`` pass, where the words name things, not pages.
-TITLE_PAGE_NAMES = ("Magnetic Fields", "Quantum Corrections", "Energy Barriers", "Job Dashboard")
+TITLE_PAGE_NAMES = (
+    "Hyperfine Coupling",
+    "Magnetic Fields",
+    "Quantum Corrections",
+    "Energy Barriers",
+    "Job Dashboard",
+)
 
 #: Phrases in buttons and menus that name a workflow page rather than a thing,
 #: checked when ``controls=True``.

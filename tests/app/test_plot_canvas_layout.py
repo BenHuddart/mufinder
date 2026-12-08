@@ -30,6 +30,7 @@ from mufinder.app.energy_barriers_widget import (
 )
 from mufinder.app.geometry_progress_dialog import GeometryProgressDialog
 from mufinder.app.magnetic_field_distribution_dialog import MagneticFieldDistributionDialog
+from mufinder.app.magnetic_field_results_dialog import MagneticFieldResultsDialog
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
 from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, create_plot_canvas
 from mufinder.app.polarisation_widget import PolarisationWidget
@@ -197,6 +198,42 @@ def _field_distribution() -> QDialog:
     return dialog
 
 
+def _field_results_distribution() -> QDialog:
+    from mufinder.science.magnetic_fields import MagneticFieldDistributionResult
+    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
+    from mufinder.services.project_service import ProjectService
+
+    directory = tempfile.TemporaryDirectory()
+    service = ProjectService()
+    document = service.create_project(Path(directory.name) / "results.mufinder", "Results")
+    host = _cubic_host()
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    row = add_manual_row(document, (0.25, 0.25, 0.25), label="Helix site")
+    centres = np.linspace(0.0, 0.2, 40)
+    counts = 100.0 * np.exp(-(((centres - 0.1) / 0.03) ** 2))
+    fields = np.column_stack((np.zeros_like(centres), np.zeros_like(centres), centres))
+    dist = MagneticFieldDistributionResult(
+        site_label="site 1",
+        muon_position=(0.25, 0.25, 0.25),
+        fields_T=fields,
+        histogram_centres_T=centres,
+        histogram_counts=counts,
+        calculation_parameters={
+            "radius_ang": 100.0,
+            "cells": [21, 21, 21],
+            "resolved_phase_sampling": "sobol",
+            "phase_sample_count": 40,
+            "histogram_bins": 40,
+        },
+    )
+    store_row_field_result(document, row.id, kind="distribution", results=[dist])
+    dialog = MagneticFieldResultsDialog(document, row.id)
+    dialog.project_directory = directory
+    assert dialog._dist_figure.axes[0].lines, "field-results distribution drew no histogram"
+    return dialog
+
+
 def _texture_magnitude_map() -> QDialog:
     dialog = MagneticTextureDialog(_cubic_host())
     # A sub-unit amplitude gives the colour bar its widest tick labels (0.35, 0.30, ...).
@@ -322,6 +359,7 @@ PLOT_DIALOGS: dict[str, Callable[[], QDialog]] = {
     "relaxation-clustering-kmeans": lambda: _relaxation_clustering(2),
     "relaxation-displacements": _displacements,
     "magnetic-field-distribution": _field_distribution,
+    "magnetic-field-results-distribution": _field_results_distribution,
     "magnetic-texture-magnitude-map": _texture_magnitude_map,
     "convergence-examiner": _convergence_examiner,
     "geometry-progress": _geometry_progress,

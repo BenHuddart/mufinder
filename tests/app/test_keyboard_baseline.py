@@ -610,6 +610,109 @@ def _field_distribution(ctx):
     return _field_distribution()
 
 
+def _manual_muon_site(ctx):
+    from mufinder.app.magnetic_field_configure_dialog import ManualMuonSiteDialog
+    from tests.support.magnetic_field_sites import feo_host_structure
+
+    return ManualMuonSiteDialog(feo_host_structure(), initial_position=(0.25, 0.25, 0.25))
+
+
+def _hyperfine_result_picker(ctx):
+    from mufinder.app.magnetic_field_configure_dialog import HyperfineResultPickerDialog
+    from mufinder.services.hyperfine_results import HyperfinePrefillCandidate
+
+    return HyperfineResultPickerDialog(
+        [
+            HyperfinePrefillCandidate(
+                result_id=uuid4(),
+                label="hf_site_1 (0.125 Å⁻³)",
+                coupling_angstrom3=0.125,
+            ),
+            HyperfinePrefillCandidate(
+                result_id=uuid4(),
+                label="hf_site_1_alt (0.130 Å⁻³)",
+                coupling_angstrom3=0.13,
+            ),
+        ]
+    )
+
+
+def _magnetic_field_configure(ctx, *, multi: bool = False):
+    from mufinder.app.magnetic_field_configure_dialog import MagneticFieldConfigureDialog
+    from mufinder.science.demagnetization import DemagnetizingSample
+    from mufinder.services.magnetic_field_rows import add_manual_row
+    from mufinder.services.magnetic_samples import create_sample
+    from mufinder.services.project_service import ProjectService
+    from tests.support.magnetic_field_sites import feo_host_structure
+
+    service = ProjectService()
+    doc = service.create_project(ctx.tmp / f"mf_cfg_{multi}.mufinder", "MF Configure")
+    host = feo_host_structure()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    sample = create_sample(doc, name="Sphere", sample=DemagnetizingSample(shape="sphere"))
+    row1 = add_manual_row(
+        doc,
+        (0.25, 0.25, 0.25),
+        label="Site 1",
+        sample_id=sample.id,
+        contact_coupling=0.1,
+    )
+    rows = [row1]
+    if multi:
+        row2 = add_manual_row(
+            doc,
+            (0.25, 0.5, 0.25),
+            label="Site 2",
+            sample_id=sample.id,
+            include_equivalent_sites=False,
+            contact_coupling=0.2,
+            contact_coupling_unit="T_per_muB",
+        )
+        rows.append(row2)
+    return MagneticFieldConfigureDialog(doc, rows)
+
+
+def _magnetic_field_results(ctx, *, distribution: bool = False):
+    import numpy as np
+    from mufinder.app.magnetic_field_results_dialog import MagneticFieldResultsDialog
+    from mufinder.science.magnetic_fields import MagneticFieldDistributionResult
+    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
+    from mufinder.services.project_service import ProjectService
+    from tests.support.field_results import field_result
+    from tests.support.magnetic_field_sites import feo_host_structure
+
+    service = ProjectService()
+    doc = service.create_project(ctx.tmp / f"mf_res_{distribution}.mufinder", "MF Results")
+    host = feo_host_structure()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    row = add_manual_row(doc, (0.25, 0.25, 0.25), label="Site 1")
+    if distribution:
+        centres = np.linspace(0.05, 0.25, 25)
+        counts = 100.0 * np.exp(-(((centres - 0.15) / 0.04) ** 2))
+        fields = np.column_stack((np.zeros_like(centres), np.zeros_like(centres), centres))
+        dist = MagneticFieldDistributionResult(
+            site_label="site 1",
+            muon_position=(0.25, 0.25, 0.25),
+            fields_T=fields,
+            histogram_centres_T=centres,
+            histogram_counts=counts,
+            calculation_parameters={
+                "radius_ang": 100.0,
+                "cells": [21, 21, 21],
+                "resolved_phase_sampling": "sobol",
+                "phase_sample_count": 25,
+                "histogram_bins": 25,
+            },
+        )
+        store_row_field_result(doc, row.id, kind="distribution", results=[dist])
+    else:
+        res = field_result((0.01, 0.02, 0.15), label="site 1")
+        store_row_field_result(doc, row.id, kind="commensurate", results=[res])
+    return MagneticFieldResultsDialog(doc, row.id)
+
+
 def _project_defaults(ctx):
     from mufinder.app.project_defaults_widget import ProjectDefaultsDialog
     from tests.app.test_project_defaults_widget import _summary
@@ -637,16 +740,26 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "GeometryProgressDialog": _geometry_progress,
     "HubbardUDialog": _hubbard_u,
     "HyperfineCouplingConfigDialog": _hyperfine_config,
+    "HyperfineResultPickerDialog": _hyperfine_result_picker,
     "ImportBatchChooser": _import_batch_chooser,
     "KPointGridDialog": _kpoint_grid,
     "KPointSpacingDialog": _kpoint_spacing,
     "LocalSubmissionDialog": _local_submission,
     "MagneticComponentDialog": _magnetic_component,
+    "MagneticFieldConfigureDialog": _magnetic_field_configure,
+    "MagneticFieldConfigureDialog (multi-row)": lambda ctx: _magnetic_field_configure(
+        ctx, multi=True
+    ),
     "MagneticFieldDistributionDialog": _field_distribution,
+    "MagneticFieldResultsDialog": _magnetic_field_results,
+    "MagneticFieldResultsDialog (distribution)": lambda ctx: _magnetic_field_results(
+        ctx, distribution=True
+    ),
     "MagneticPresetDialog": _magnetic_preset,
     "MagneticStructureBuilderDialog": _structure_builder,
     "MagneticStructureManagerDialog": _magnetic_structure_manager,
     "MagneticTextureDialog": _magnetic_texture,
+    "ManualMuonSiteDialog": _manual_muon_site,
     "MuonChargeStateDialog": _charge_state,
     "MuonCouplingPairDialog": _coupling_pair,
     "MuonSiteSelectionDialog": _site_selection,

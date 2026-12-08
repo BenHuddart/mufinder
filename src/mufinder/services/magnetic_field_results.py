@@ -76,7 +76,11 @@ owner is the simulation, with its settings and sources beside the result.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+import math
 from typing import Any
+
+import numpy as np
 
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import (
@@ -1264,6 +1268,87 @@ def commensurate_field_entries(result: Result) -> Iterator[Mapping[str, Any]]:
     entries = result.data.get("results")
     if isinstance(entries, list):
         yield from (entry for entry in entries if isinstance(entry, Mapping))
+
+
+MERGED_DIPOLAR_LORENTZ_LABEL = "Dipolar (incl. Lorentz)"
+DISTRIBUTION_BREAKDOWN_TERMS: tuple[tuple[str, str], ...] = (
+    ("Dipolar", "dipolar"),
+    ("Lorentz", "lorentz"),
+    ("Contact", "contact"),
+    ("Demagnetizing", "demag"),
+    ("Applied", "applied"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class DistributionBreakdownEntry:
+    """One term row of a saved incommensurate field-distribution breakdown."""
+
+    label: str
+    mean_T: tuple[float, float, float]
+    rms_T: float
+
+
+def payload_merges_dipolar_and_lorentz(payload: Mapping[str, object]) -> bool:
+    """Return whether a saved field payload was computed for a modulated (``q != 0``) order."""
+
+    parameters = payload.get("calculation_parameters")
+    return isinstance(parameters, Mapping) and bool(parameters.get("modulated", False))
+
+
+def saved_distribution_breakdown_entries(
+    payload: Mapping[str, object],
+) -> list[DistributionBreakdownEntry]:
+    """Return the mean/RMS term entries of a saved distribution payload, or ``[]`` if absent."""
+
+    terms = payload.get("terms")
+    if not isinstance(terms, Mapping):
+        return []
+    merged = payload.get("dipolar_lorentz")
+    merge = payload_merges_dipolar_and_lorentz(payload) and isinstance(merged, Mapping)
+    raw_entries: list[tuple[str, object]] = []
+    for label, key in DISTRIBUTION_BREAKDOWN_TERMS:
+        if merge and key == "lorentz":
+            continue
+        if key == "applied":
+            term = terms.get(key)
+            if not isinstance(term, Mapping):
+                continue
+            try:
+                applied_mean = np.asarray(term.get("mean_T"), dtype=float)
+                applied_rms = float(term.get("rms_T"))
+            except (TypeError, ValueError):
+                continue
+            if applied_mean.shape != (3,) or (
+                applied_rms == 0.0 and not np.any(applied_mean != 0.0)
+            ):
+                continue
+        if merge and key == "dipolar":
+            raw_entries.append((MERGED_DIPOLAR_LORENTZ_LABEL, merged))
+        else:
+            raw_entries.append((label, terms.get(key)))
+    raw_entries.append(
+        ("Total", {"mean_T": payload.get("mean_T"), "rms_T": payload.get("total_rms_T")})
+    )
+    parsed: list[DistributionBreakdownEntry] = []
+    for label, term in raw_entries:
+        if not isinstance(term, Mapping):
+            return []
+        try:
+            mean = np.asarray(term.get("mean_T"), dtype=float)
+            rms = float(term.get("rms_T"))
+        except (TypeError, ValueError):
+            return []
+        if mean.shape != (3,) or not math.isfinite(rms) or not bool(np.all(np.isfinite(mean))):
+            return []
+        parsed.append(
+            DistributionBreakdownEntry(
+                label=label,
+                mean_T=(float(mean[0]), float(mean[1]), float(mean[2])),
+                rms_T=rms,
+            )
+        )
+    return parsed
 
 
 def _owner(result: Result) -> str | None:

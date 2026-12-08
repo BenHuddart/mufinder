@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 
 from mufinder.castep_io.magres import hyperfine_tensor_for_species, parse_magres_hyperfine
-from mufinder.domain.models import Result, Structure
+from mufinder.domain.models import CalculationRun, Job, Result, StoppingSite, Structure
 from mufinder.science.hyperfine import HyperfineError, per_bohr3_to_per_angstrom3
 from mufinder.services.hyperfine_results import (
     HANDOFF_COUPLING_UNIT,
@@ -17,10 +17,12 @@ from mufinder.services.hyperfine_results import (
     apply_magnetic_field_handoff,
     contact_shell_inputs,
     handoff_unavailable_reason,
+    hyperfine_prefill_candidates_for_row,
     hyperfine_result_payload,
     mulliken_spins_in_structure_order,
     plan_magnetic_field_handoff,
 )
+from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
 from mufinder.services.project_service import ProjectService
 from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE
 
@@ -334,3 +336,75 @@ def test_hyperfine_result_payload_omits_pseudo_keys_and_ignores_legacy_pseudo_ke
     assert target.coupling == pytest.approx(
         per_bohr3_to_per_angstrom3(result.data["spin_density_bohr3"]) / 2.0
     )
+
+
+def test_prefill_rejects_hyperfine_result_with_different_relaxed_structure_id(
+    tmp_path: Path,
+) -> None:
+    document = _document(tmp_path)
+    host = Structure(
+        id=uuid4(),
+        lattice_vectors=[[_EDGE, 0.0, 0.0], [0.0, _EDGE, 0.0], [0.0, 0.0, _EDGE]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    document.structures[host.id] = host
+    document.project.host_structure_id = host.id
+
+    relaxed_a = _structure()
+    relaxed_b = _structure()
+    document.structures[relaxed_a.id] = relaxed_a
+    document.structures[relaxed_b.id] = relaxed_b
+
+    relax_job = Job(id=uuid4(), label="relax_site_1")
+    document.jobs[relax_job.id] = relax_job
+    relax_run = CalculationRun(id=uuid4(), job_id=relax_job.id, run_index=1)
+    relax_res = Result(
+        id=uuid4(),
+        calculation_run_id=relax_run.id,
+        result_type="geometry_optimization",
+        derived_structure_ids=[relaxed_a.id],
+    )
+    relax_run.result_id = relax_res.id
+    document.runs[relax_run.id] = relax_run
+    document.results[relax_res.id] = relax_res
+
+    site = StoppingSite(
+        id=uuid4(),
+        name="Site A",
+        host_structure_id=host.id,
+        fractional_position=[0.25, 0.25, 0.25],
+        representative_job_id=relax_job.id,
+    )
+    document.stopping_sites[site.id] = site
+    row = add_row_from_stopping_site(document, site.id)
+
+    shell = contact_shell_inputs(_structure(), (2.2, -0.02, 2.0))
+    # Mismatched relaxed_structure_id must NOT match even though job/site IDs match.
+    hf_job_mismatch = Job(id=uuid4(), label="hf_other_struct")
+    document.jobs[hf_job_mismatch.id] = hf_job_mismatch
+    run_mismatch = CalculationRun(id=uuid4(), job_id=hf_job_mismatch.id, run_index=1)
+    document.runs[run_mismatch.id] = run_mismatch
+    res_mismatch = _result(shell, site_job=str(relax_job.id), structure_id=str(relaxed_b.id))
+    res_mismatch.calculation_run_id = run_mismatch.id
+    res_mismatch.data["source_site_id"] = str(site.id)
+    document.results[res_mismatch.id] = res_mismatch
+
+    candidates, reason = hyperfine_prefill_candidates_for_row(document, row)
+    assert candidates == []
+    assert "No completed Hyperfine Coupling" in reason
+
+    # Matching relaxed_structure_id IS returned.
+    hf_job_match = Job(id=uuid4(), label="hf_same_struct")
+    document.jobs[hf_job_match.id] = hf_job_match
+    run_match = CalculationRun(id=uuid4(), job_id=hf_job_match.id, run_index=1)
+    document.runs[run_match.id] = run_match
+    res_match = _result(shell, site_job=str(relax_job.id), structure_id=str(relaxed_a.id))
+    res_match.calculation_run_id = run_match.id
+    res_match.data["source_site_id"] = str(site.id)
+    document.results[res_match.id] = res_match
+
+    candidates, reason = hyperfine_prefill_candidates_for_row(document, row)
+    assert reason == ""
+    assert len(candidates) == 1
+    assert candidates[0].result_id == res_match.id

@@ -20,7 +20,8 @@ from uuid import UUID
 
 from mufinder.castep_io.magres import HyperfineTensor
 from mufinder.castep_io.output_parser import parse_castep_mulliken_atomic_spins
-from mufinder.domain.models import CalculationRun, Result, Structure
+from mufinder.domain.charge_states import muon_charge_state_label
+from mufinder.domain.models import CalculationRun, MagneticFieldRow, Result, Structure
 from mufinder.science.hyperfine import (
     HyperfineError,
     per_angstrom3_to_per_bohr3,
@@ -254,6 +255,144 @@ class HandoffTarget:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class HyperfinePrefillCandidate:
+    """One completed Hyperfine Coupling result usable to fill a row's contact coupling."""
+
+    result_id: UUID
+    label: str
+    coupling_angstrom3: float
+    warning: str = ""
+
+    @property
+    def coupling_text(self) -> str:
+        return format_coupling(self.coupling_angstrom3)
+
+
+def _hyperfine_result_matches_row(
+    document: ProjectDocument,
+    row: MagneticFieldRow,
+    data: Mapping[str, Any],
+) -> bool:
+    if row.stopping_site_id is None:
+        return False
+    site = document.stopping_sites.get(row.stopping_site_id)
+    if site is None:
+        return False
+    from mufinder.services.magnetic_field_rows import row_relaxed_structure_id
+
+    relaxed_id = row_relaxed_structure_id(document, row)
+    result_relaxed_id = data.get("relaxed_structure_id")
+    has_result_relaxed_id = result_relaxed_id is not None and str(result_relaxed_id).strip() != ""
+    if relaxed_id is not None and has_result_relaxed_id:
+        return _same_id(result_relaxed_id, relaxed_id)
+    if site.representative_job_id is not None and _same_id(
+        data.get("source_relaxation_job_id"), site.representative_job_id
+    ):
+        return True
+    if site.representative_site_id is not None and _same_id(
+        data.get("source_site_id"), site.representative_site_id
+    ):
+        return True
+    return False
+
+
+def _hyperfine_candidate_base_label(document: ProjectDocument, result: Result) -> str:
+    run = run_for_hyperfine_result(document, result)
+    if run is not None:
+        job = document.jobs.get(run.job_id)
+        if job is not None and job.label.strip():
+            return job.label.strip()
+    data = result.data if isinstance(result.data, Mapping) else {}
+    raw_charge = str(data.get("charge_state", "") or "").strip()
+    if raw_charge:
+        return f"Hyperfine result ({muon_charge_state_label(raw_charge)})"
+    return "Hyperfine result"
+
+
+def hyperfine_prefill_candidates_for_row(
+    document: ProjectDocument | None,
+    row: MagneticFieldRow | None,
+    *,
+    contact_nnn: int | None = None,
+    contact_rcont: float | None = None,
+) -> tuple[list[HyperfinePrefillCandidate], str]:
+    """Return completed Hyperfine Coupling couplings matching ``row`` and any unavailable reason.
+
+    Evaluates each matching result's spin density against ``(contact_nnn, contact_rcont)``
+    (falling back to the row's contact-shell settings, then defaults). Returns
+    ``(candidates, unavailable_reason)`` where ``unavailable_reason`` is empty whenever
+    at least one candidate is usable.
+    """
+
+    if document is None or row is None:
+        return [], "No calculation row selected."
+    if row.stopping_site_id is None:
+        return (
+            [],
+            "Fill from Hyperfine Coupling is only available for sites from a structural relaxation.",
+        )
+    site = document.stopping_sites.get(row.stopping_site_id)
+    if site is None:
+        return [], "The selected stopping site is no longer in the project."
+
+    nnn = _int_or(
+        row.contact_nnn if contact_nnn is None else contact_nnn,
+        DEFAULT_CONTACT_NNN,
+    )
+    rcont = _float_or(
+        row.contact_rcont if contact_rcont is None else contact_rcont,
+        DEFAULT_CONTACT_RCONT,
+    )
+    newest_by_job, standalone = newest_hyperfine_results(document)
+    all_results: list[Result] = [*newest_by_job.values(), *standalone]
+
+    candidates: list[HyperfinePrefillCandidate] = []
+    failure_reasons: list[str] = []
+    matched_any = False
+    for result in all_results:
+        data = result.data if isinstance(result.data, Mapping) else {}
+        if not _hyperfine_result_matches_row(document, row, data):
+            continue
+        matched_any = True
+        reason = handoff_unavailable_reason(result)
+        if reason:
+            failure_reasons.append(reason)
+            continue
+        shell = data["contact_shell"]
+        try:
+            spin_density_angstrom3 = per_bohr3_to_per_angstrom3(data["spin_density_bohr3"])
+            shell_inputs = {
+                "muon_cartesian": shell["muon_cartesian_ang"],
+                "ion_cartesian": shell["host_cartesian_ang"],
+                "ion_moments_mub": shell["host_moments_muB"],
+                "lattice_vectors": shell["lattice_vectors_ang"],
+                "nnn": nnn,
+                "rcont": rcont,
+            }
+            coupling = contact_coupling_from_moments(spin_density_angstrom3, **shell_inputs)
+            warning = contact_shell_tie_from_moments(**shell_inputs)
+        except (HyperfineError, MagneticFieldError, KeyError, TypeError, ValueError) as exc:
+            failure_reasons.append(str(exc))
+            continue
+        base_label = _hyperfine_candidate_base_label(document, result)
+        candidates.append(
+            HyperfinePrefillCandidate(
+                result_id=result.id,
+                label=f"{base_label} ({format_coupling(coupling)} Å⁻³)",
+                coupling_angstrom3=float(coupling),
+                warning=warning,
+            )
+        )
+
+    if candidates:
+        candidates.sort(key=lambda item: item.label.casefold())
+        return candidates, ""
+    if matched_any and failure_reasons:
+        return [], failure_reasons[0]
+    return [], "No completed Hyperfine Coupling results match this site."
+
+
 def format_coupling(value: float) -> str:
     """Format a coupling in Å^-3 per μB the way the hand-off writes it."""
 
@@ -411,11 +550,13 @@ def _float_or(value: object, default: float) -> float:
 __all__ = [
     "HANDOFF_COUPLING_UNIT",
     "HandoffTarget",
+    "HyperfinePrefillCandidate",
     "NO_MULLIKEN_SPINS_WARNING",
     "apply_magnetic_field_handoff",
     "contact_shell_inputs",
     "format_coupling",
     "handoff_unavailable_reason",
+    "hyperfine_prefill_candidates_for_row",
     "hyperfine_result_payload",
     "hyperfine_results",
     "mulliken_spins_in_structure_order",

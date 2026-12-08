@@ -537,3 +537,98 @@ def test_the_parameter_dialog_census_counts_an_added_parameter_and_the_changes_t
     finally:
         added.close()
         changed.close()
+
+
+def test_magnetic_field_configure_and_manual_site_dialogs_name_every_control(
+    qapp, tmp_path
+) -> None:
+    from mufinder.app.magnetic_field_configure_dialog import (
+        HyperfineResultPickerDialog,
+        MagneticFieldConfigureDialog,
+        ManualMuonSiteDialog,
+    )
+    from mufinder.science.demagnetization import DemagnetizingSample
+    from mufinder.services.hyperfine_results import HyperfinePrefillCandidate
+    from mufinder.services.magnetic_field_rows import add_manual_row
+    from mufinder.services.magnetic_samples import create_sample
+    from mufinder.services.project_service import ProjectService
+    from tests.support.magnetic_field_sites import feo_host_structure
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "acc_cfg.mufinder", "AccCfg")
+    host = feo_host_structure()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    sample = create_sample(doc, name="Sphere", sample=DemagnetizingSample(shape="sphere"))
+    row1 = add_manual_row(doc, (0.25, 0.25, 0.25), label="Manual 1", sample_id=sample.id)
+    row2 = add_manual_row(doc, (0.25, 0.5, 0.25), label="Manual 2", sample_id=sample.id)
+
+    dialogs = [
+        ManualMuonSiteDialog(host, document=doc, initial_position=(0.25, 0.25, 0.25)),
+        HyperfineResultPickerDialog(
+            [
+                HyperfinePrefillCandidate(
+                    result_id=uuid4(), label="hf1 (0.1 Å⁻³)", coupling_angstrom3=0.1
+                )
+            ]
+        ),
+        MagneticFieldConfigureDialog(doc, [row1]),
+        MagneticFieldConfigureDialog(doc, [row1, row2]),
+    ]
+    for dialog in dialogs:
+        dialog.show()
+        qapp.processEvents()
+        try:
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == [], type(dialog).__name__
+        finally:
+            dialog.close()
+
+
+def test_magnetic_field_results_dialog_names_every_control(qapp, tmp_path) -> None:
+    import numpy as np
+    from mufinder.app.magnetic_field_results_dialog import MagneticFieldResultsDialog
+    from mufinder.science.magnetic_fields import MagneticFieldDistributionResult
+    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
+    from mufinder.services.project_service import ProjectService
+    from tests.support.field_results import field_result
+    from tests.support.magnetic_field_sites import feo_host_structure
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "acc_res.mufinder", "AccRes")
+    host = feo_host_structure()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    comm_row = add_manual_row(doc, (0.25, 0.25, 0.25), label="Comm site")
+    store_row_field_result(
+        doc,
+        comm_row.id,
+        kind="commensurate",
+        results=[field_result((0.0, 0.0, 0.12), label="site 1")],
+    )
+    dist_row = add_manual_row(doc, (0.25, 0.5, 0.25), label="Dist site")
+    centres = np.linspace(0.05, 0.25, 20)
+    counts = np.ones_like(centres) * 5.0
+    fields = np.column_stack((np.zeros_like(centres), np.zeros_like(centres), centres))
+    store_row_field_result(
+        doc,
+        dist_row.id,
+        kind="distribution",
+        results=[
+            MagneticFieldDistributionResult(
+                site_label="site 1",
+                muon_position=(0.25, 0.5, 0.25),
+                fields_T=fields,
+                histogram_centres_T=centres,
+                histogram_counts=counts,
+            )
+        ],
+    )
+
+    for row in (comm_row, dist_row):
+        dialog = MagneticFieldResultsDialog(doc, row.id)
+        dialog.show()
+        qapp.processEvents()
+        try:
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == [], row.label
+        finally:
+            dialog.close()

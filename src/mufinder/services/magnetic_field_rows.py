@@ -43,6 +43,7 @@ from mufinder.domain.models import (
     magnetic_field_row_owner,
     utc_now,
 )
+from mufinder.domain.text import plural
 from mufinder.persistence.codec import float_triplet_or_none, to_jsonable, uuid_or_none
 from mufinder.science.demagnetization import DemagnetizingSample
 from mufinder.science.magnetic_fields import (
@@ -621,7 +622,27 @@ def duplicate_row(
     return copy_row
 
 
-def update_row(
+@dataclass(frozen=True, slots=True)
+class _ValidatedRowUpdate:
+    label: str
+    stopping_site_id: UUID | None
+    manual_fractional_position: tuple[float, float, float] | None
+    magnetic_structure_id: UUID | None
+    sample_id: UUID | None
+    include_equivalent_sites: bool
+    include_distortion: bool
+    contact_coupling: float
+    contact_coupling_unit: str
+    contact_nnn: int | None
+    contact_rcont: float | None
+    use_measured_magnetization: bool
+    measured_magnetization: tuple[float, float, float] | None
+    inputs_changed: bool
+    has_last_error: bool
+    last_error: str
+
+
+def _prepare_row_update(
     document: ProjectDocument,
     row_id: UUID,
     *,
@@ -639,8 +660,8 @@ def update_row(
     use_measured_magnetization: Any = _UNSET,
     measured_magnetization: Any = _UNSET,
     last_error: Any = _UNSET,
-) -> MagneticFieldRow:
-    """Update one or more fields of ``row_id`` while enforcing row invariants."""
+) -> tuple[MagneticFieldRow, _ValidatedRowUpdate]:
+    """Validate one row update without mutating ``row_id``."""
 
     row = document.magnetic_field_rows.get(row_id)
     if row is None:
@@ -764,24 +785,284 @@ def update_row(
         or new_meas != row.measured_magnetization
     )
 
-    row.label = new_label
-    row.stopping_site_id = new_stopping_site_id
-    row.manual_fractional_position = new_manual_pos
-    row.magnetic_structure_id = new_mag_struct_id
-    row.sample_id = new_sample_id
-    row.include_equivalent_sites = new_equiv
-    row.include_distortion = new_include_distortion
-    row.contact_coupling = new_coupling
-    row.contact_coupling_unit = new_unit
-    row.contact_nnn = new_nnn
-    row.contact_rcont = new_rcont
-    row.use_measured_magnetization = new_use_meas
-    row.measured_magnetization = new_meas
-    if last_error is not _UNSET:
-        row.last_error = str(last_error) if last_error is not None else ""
-    elif inputs_changed:
+    return row, _ValidatedRowUpdate(
+        label=new_label,
+        stopping_site_id=new_stopping_site_id,
+        manual_fractional_position=new_manual_pos,
+        magnetic_structure_id=new_mag_struct_id,
+        sample_id=new_sample_id,
+        include_equivalent_sites=new_equiv,
+        include_distortion=new_include_distortion,
+        contact_coupling=new_coupling,
+        contact_coupling_unit=new_unit,
+        contact_nnn=new_nnn,
+        contact_rcont=new_rcont,
+        use_measured_magnetization=new_use_meas,
+        measured_magnetization=new_meas,
+        inputs_changed=inputs_changed,
+        has_last_error=last_error is not _UNSET,
+        last_error=str(last_error) if last_error is not _UNSET and last_error is not None else "",
+    )
+
+
+def _commit_row_update(row: MagneticFieldRow, validated: _ValidatedRowUpdate) -> MagneticFieldRow:
+    row.label = validated.label
+    row.stopping_site_id = validated.stopping_site_id
+    row.manual_fractional_position = validated.manual_fractional_position
+    row.magnetic_structure_id = validated.magnetic_structure_id
+    row.sample_id = validated.sample_id
+    row.include_equivalent_sites = validated.include_equivalent_sites
+    row.include_distortion = validated.include_distortion
+    row.contact_coupling = validated.contact_coupling
+    row.contact_coupling_unit = validated.contact_coupling_unit
+    row.contact_nnn = validated.contact_nnn
+    row.contact_rcont = validated.contact_rcont
+    row.use_measured_magnetization = validated.use_measured_magnetization
+    row.measured_magnetization = validated.measured_magnetization
+    if validated.has_last_error:
+        row.last_error = validated.last_error
+    elif validated.inputs_changed:
         row.last_error = ""
     return row
+
+
+def update_row(
+    document: ProjectDocument,
+    row_id: UUID,
+    *,
+    label: Any = _UNSET,
+    stopping_site_id: Any = _UNSET,
+    manual_fractional_position: Any = _UNSET,
+    magnetic_structure_id: Any = _UNSET,
+    sample_id: Any = _UNSET,
+    include_equivalent_sites: Any = _UNSET,
+    include_distortion: Any = _UNSET,
+    contact_coupling: Any = _UNSET,
+    contact_coupling_unit: Any = _UNSET,
+    contact_nnn: Any = _UNSET,
+    contact_rcont: Any = _UNSET,
+    use_measured_magnetization: Any = _UNSET,
+    measured_magnetization: Any = _UNSET,
+    last_error: Any = _UNSET,
+) -> MagneticFieldRow:
+    """Update one or more fields of ``row_id`` while enforcing row invariants."""
+
+    row, validated = _prepare_row_update(
+        document,
+        row_id,
+        label=label,
+        stopping_site_id=stopping_site_id,
+        manual_fractional_position=manual_fractional_position,
+        magnetic_structure_id=magnetic_structure_id,
+        sample_id=sample_id,
+        include_equivalent_sites=include_equivalent_sites,
+        include_distortion=include_distortion,
+        contact_coupling=contact_coupling,
+        contact_coupling_unit=contact_coupling_unit,
+        contact_nnn=contact_nnn,
+        contact_rcont=contact_rcont,
+        use_measured_magnetization=use_measured_magnetization,
+        measured_magnetization=measured_magnetization,
+        last_error=last_error,
+    )
+    return _commit_row_update(row, validated)
+
+
+@dataclass(frozen=True, slots=True)
+class MagneticFieldRowPatch:
+    """Only the fields edited for one or more :class:`MagneticFieldRow` records.
+
+    Fields not named in ``changed_fields`` are left untouched when applied to rows,
+    preserving per-row values for any ``<mixed>`` multi-row field left unedited.
+    ``measured_magnetization_components`` tracks per-component ``(Mx, My, Mz)``
+    overrides independently so editing one component preserves untouched components
+    on each row without coercing blanks to zeros.
+    """
+
+    manual_fractional_position: tuple[float, float, float] | None = None
+    include_equivalent_sites: bool | None = None
+    include_distortion: bool | None = None
+    contact_coupling: float | None = None
+    contact_coupling_unit: str | None = None
+    contact_nnn: int | None = None
+    contact_rcont: float | None = None
+    use_measured_magnetization: bool | None = None
+    measured_magnetization: tuple[float, float, float] | None = None
+    measured_magnetization_components: tuple[float | None, float | None, float | None] = (
+        None,
+        None,
+        None,
+    )
+    changed_fields: frozenset[str] = frozenset()
+
+    def resolved_measured_magnetization_for_row(
+        self, row: MagneticFieldRow
+    ) -> tuple[float, float, float] | None:
+        """Merge component overrides onto ``row.measured_magnetization`` without inventing zeros."""
+
+        if "measured_magnetization" not in self.changed_fields:
+            return row.measured_magnetization
+        if self.measured_magnetization is not None:
+            return self.measured_magnetization
+        existing = row.measured_magnetization
+        merged: list[float] = []
+        for index, override in enumerate(self.measured_magnetization_components):
+            if override is not None:
+                merged.append(float(override))
+            elif existing is not None:
+                merged.append(float(existing[index]))
+            else:
+                return None
+        return (merged[0], merged[1], merged[2])
+
+    def update_kwargs_for_row(self, row: MagneticFieldRow) -> tuple[dict[str, Any], bool]:
+        """Return ``(update_row_kwargs, skipped_measured_magnetization)`` for ``row``.
+
+        Measured-magnetisation changes are applied only to rows with an assigned
+        sample (``row.sample_id is not None``); unsampled rows are skipped and
+        reported via ``skipped_measured_magnetization=True``.
+        """
+
+        kwargs: dict[str, Any] = {}
+        for field_name in (
+            "manual_fractional_position",
+            "include_equivalent_sites",
+            "include_distortion",
+            "contact_coupling",
+            "contact_coupling_unit",
+            "contact_nnn",
+            "contact_rcont",
+        ):
+            if field_name in self.changed_fields:
+                kwargs[field_name] = getattr(self, field_name)
+
+        measured_changed = bool(
+            {"use_measured_magnetization", "measured_magnetization"} & self.changed_fields
+        )
+        skipped_measured = False
+        if measured_changed:
+            if row.sample_id is None:
+                skipped_measured = True
+            else:
+                if "use_measured_magnetization" in self.changed_fields:
+                    kwargs["use_measured_magnetization"] = self.use_measured_magnetization
+                if "measured_magnetization" in self.changed_fields:
+                    merged = self.resolved_measured_magnetization_for_row(row)
+                    will_use = (
+                        bool(kwargs["use_measured_magnetization"])
+                        if "use_measured_magnetization" in kwargs
+                        else bool(row.use_measured_magnetization)
+                    )
+                    if merged is not None:
+                        kwargs["measured_magnetization"] = merged
+                    elif will_use:
+                        raise ValueError(
+                            "Enter all three measured magnetization components (Mx, My, Mz)."
+                        )
+                    else:
+                        skipped_measured = True
+        return kwargs, skipped_measured
+
+    def update_kwargs(self) -> dict[str, Any]:
+        """Return unconditional keyword arguments for single-row callers without per-row merging."""
+
+        kwargs: dict[str, Any] = {}
+        for field_name in self.changed_fields:
+            if field_name == "measured_magnetization":
+                if self.measured_magnetization is not None:
+                    kwargs[field_name] = self.measured_magnetization
+                elif all(comp is not None for comp in self.measured_magnetization_components):
+                    x, y, z = self.measured_magnetization_components
+                    assert x is not None and y is not None and z is not None
+                    kwargs[field_name] = (float(x), float(y), float(z))
+            else:
+                kwargs[field_name] = getattr(self, field_name)
+        return kwargs
+
+
+@dataclass(frozen=True, slots=True)
+class MagneticFieldConfigurePatchOutcome:
+    """Result of applying a :class:`MagneticFieldRowPatch` across one or more rows."""
+
+    updated_rows: tuple[MagneticFieldRow, ...]
+    skipped_measured_magnetization_row_ids: tuple[UUID, ...] = ()
+    skipped_measured_magnetization_labels: tuple[str, ...] = ()
+    skipped_unsampled_row_ids: tuple[UUID, ...] = ()
+    skipped_incomplete_vector_row_ids: tuple[UUID, ...] = ()
+
+    @property
+    def skipped_measured_magnetization_message(self) -> str:
+        """Plain-language summary of rows skipped for measured magnetisation, or ``""``."""
+
+        count = len(self.skipped_measured_magnetization_row_ids)
+        if not count:
+            return ""
+        if self.skipped_unsampled_row_ids and self.skipped_incomplete_vector_row_ids:
+            return (
+                f"Skipped measured bulk magnetisation on {plural(count, 'row')} "
+                "without an assigned sample or saved magnetisation vector."
+            )
+        if self.skipped_incomplete_vector_row_ids and not self.skipped_unsampled_row_ids:
+            return (
+                f"Skipped partial measured bulk magnetisation edit on {plural(count, 'row')} "
+                "with no saved magnetisation vector."
+            )
+        return (
+            f"Skipped measured bulk magnetisation on {plural(count, 'row')} "
+            "with no assigned sample."
+        )
+
+
+def apply_magnetic_field_configure_patch(
+    document: ProjectDocument,
+    row_ids: Sequence[UUID],
+    patch: MagneticFieldRowPatch,
+) -> MagneticFieldConfigurePatchOutcome:
+    """Validate and atomically apply ``patch`` to every row in ``row_ids``.
+
+    Every targeted row is validated before any row is mutated so a validation
+    failure on a later row never leaves earlier rows partially modified.
+    Measured-magnetisation edits are applied only to rows with an assigned
+    sample and a resolvable three-component vector; rows that cannot accept the
+    measured-magnetisation change keep their other patched fields and are
+    reported in :attr:`MagneticFieldConfigurePatchOutcome.skipped_measured_magnetization_row_ids`.
+    """
+
+    plan: list[tuple[MagneticFieldRow, _ValidatedRowUpdate | None, bool, bool]] = []
+    for row_id in row_ids:
+        row = document.magnetic_field_rows.get(row_id)
+        if row is None:
+            continue
+        kwargs, skipped_measured = patch.update_kwargs_for_row(row)
+        validated: _ValidatedRowUpdate | None = None
+        if kwargs:
+            _, validated = _prepare_row_update(document, row_id, **kwargs)
+        plan.append((row, validated, skipped_measured, row.sample_id is None))
+
+    updated: list[MagneticFieldRow] = []
+    skipped_ids: list[UUID] = []
+    skipped_labels: list[str] = []
+    skipped_unsampled: list[UUID] = []
+    skipped_incomplete: list[UUID] = []
+    for row, validated, skipped_measured, is_unsampled in plan:
+        if skipped_measured:
+            skipped_ids.append(row.id)
+            skipped_labels.append(row.label or str(row.id))
+            if is_unsampled:
+                skipped_unsampled.append(row.id)
+            else:
+                skipped_incomplete.append(row.id)
+        if validated is not None:
+            updated.append(_commit_row_update(row, validated))
+        else:
+            updated.append(row)
+    return MagneticFieldConfigurePatchOutcome(
+        updated_rows=tuple(updated),
+        skipped_measured_magnetization_row_ids=tuple(skipped_ids),
+        skipped_measured_magnetization_labels=tuple(skipped_labels),
+        skipped_unsampled_row_ids=tuple(skipped_unsampled),
+        skipped_incomplete_vector_row_ids=tuple(skipped_incomplete),
+    )
 
 
 def remove_rows(
@@ -1649,10 +1930,13 @@ def finalize_migrated_magnetic_field_entities(
 
 __all__ = [
     "MAGNETIC_FIELD_ROW_OWNER_PREFIX",
+    "MagneticFieldConfigurePatchOutcome",
+    "MagneticFieldRowPatch",
     "MagneticFieldRowStatus",
     "MagneticFieldRowStatusInfo",
     "add_manual_row",
     "add_row_from_stopping_site",
+    "apply_magnetic_field_configure_patch",
     "duplicate_row",
     "finalize_migrated_magnetic_field_entities",
     "list_magnetic_field_rows",
