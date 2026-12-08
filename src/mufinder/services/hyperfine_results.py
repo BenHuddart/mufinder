@@ -282,8 +282,10 @@ def _hyperfine_result_matches_row(
     from mufinder.services.magnetic_field_rows import row_relaxed_structure_id
 
     relaxed_id = row_relaxed_structure_id(document, row)
-    if relaxed_id is not None and _same_id(data.get("relaxed_structure_id"), relaxed_id):
-        return True
+    result_relaxed_id = data.get("relaxed_structure_id")
+    has_result_relaxed_id = result_relaxed_id is not None and str(result_relaxed_id).strip() != ""
+    if relaxed_id is not None and has_result_relaxed_id:
+        return _same_id(result_relaxed_id, relaxed_id)
     if site.representative_job_id is not None and _same_id(
         data.get("source_relaxation_job_id"), site.representative_job_id
     ):

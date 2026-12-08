@@ -91,12 +91,20 @@ def draw_distribution_plot(
     results: Sequence[object],
     *,
     title: str,
+    preserve_limits: bool = False,
 ) -> str | None:
     """Render ``results`` as a normalised ``p(|B|)`` density plot onto ``figure``/``canvas``.
 
-    Returns the error text if binning failed (for example on a non-finite sample),
-    or ``None`` on success.
+    When ``preserve_limits`` is true and an axis is already drawn, keeps its current
+    x/y view limits (preserving user zoom/pan across theme changes). Returns the error
+    text if binning failed (for example on a non-finite sample), or ``None`` on success.
     """
+
+    previous_limits: tuple[tuple[float, float], tuple[float, float]] | None = None
+    if preserve_limits and figure.axes:
+        prev_axis = figure.axes[0]
+        if prev_axis.lines:
+            previous_limits = (prev_axis.get_xlim(), prev_axis.get_ylim())
 
     palette = current_palette()
     figure.set_facecolor(palette.bg_surface)
@@ -219,8 +227,12 @@ def draw_distribution_plot(
     else:
         y_top = max(y_max * 1.08, 1e-6)
 
-    axis.set_xlim(low, high)
-    axis.set_ylim(0.0, y_top)
+    if previous_limits is not None:
+        axis.set_xlim(*previous_limits[0])
+        axis.set_ylim(*previous_limits[1])
+    else:
+        axis.set_xlim(low, high)
+        axis.set_ylim(0.0, y_top)
     if total_sites > 1 or bool(prepared.merged_lines):
         style_plot_legend(axis.legend(loc="best", frameon=True))
     canvas.draw_idle()  # type: ignore[attr-defined]
@@ -435,14 +447,15 @@ class MagneticFieldDistributionDialog(QDialog):
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
         super().changeEvent(event)
         if is_theme_change_event(event):
-            self._draw_plot()
+            self._draw_plot(preserve_limits=True)
 
-    def _draw_plot(self) -> None:
+    def _draw_plot(self, *, preserve_limits: bool = False) -> None:
         self._series_error = draw_distribution_plot(
             self._figure,
             self._canvas,
             self._results,
             title=self._title_label(),
+            preserve_limits=preserve_limits,
         )
 
     @staticmethod

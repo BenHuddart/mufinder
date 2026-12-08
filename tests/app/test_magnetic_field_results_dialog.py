@@ -6,6 +6,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import numpy as np
+import pytest
+from PySide6.QtCore import QEvent
 
 import mufinder.app.magnetic_field_results_dialog as results_dialog_module
 from mufinder.app.magnetic_field_results_dialog import (
@@ -14,7 +16,15 @@ from mufinder.app.magnetic_field_results_dialog import (
     render_field_results_markdown,
 )
 from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, current_palette
-from mufinder.domain.models import StoppingSite, STOPPING_SITE_UEP_ORIGIN
+from mufinder.domain.models import (
+    CalculationRun,
+    Job,
+    Result,
+    StoppingSite,
+    STOPPING_SITE_CLUSTER_ORIGIN,
+    STOPPING_SITE_UEP_ORIGIN,
+    Structure,
+)
 from mufinder.science.demagnetization import DemagnetizingSample
 from mufinder.science.magnetic_fields import (
     DistributionConvergenceCheck,
@@ -69,13 +79,14 @@ def _setup_project(tmp_path, name: str = "MFResults"):
 
 def _commensurate_group_result(
     *,
+    site_label: str = "site 1",
     modulated: bool = False,
     with_distortion: bool = True,
     applied: tuple[float, float, float] = (0.0, 0.0, 0.0),
     contact_warnings: tuple[str, ...] = (),
 ) -> MagneticFieldResult:
     m1 = MagneticFieldGroupMember(
-        site_label="site 1",
+        site_label=site_label,
         muon_position=(0.25, 0.25, 0.25),
         dipolar=(0.0, 0.0, 0.10),
         lorentz=(0.0, 0.0, 0.05),
@@ -85,7 +96,7 @@ def _commensurate_group_result(
         distortion=(0.0, 0.0, 0.005) if with_distortion else None,
     )
     m2 = MagneticFieldGroupMember(
-        site_label="site 1 equiv 2",
+        site_label=f"{site_label} equiv 2",
         muon_position=(0.75, 0.75, 0.75),
         dipolar=(0.0, 0.0, -0.10),
         lorentz=(0.0, 0.0, -0.05),
@@ -102,7 +113,7 @@ def _commensurate_group_result(
     if contact_warnings:
         params["contact_shell_warnings"] = list(contact_warnings)
     return MagneticFieldResult(
-        site_label="site 1",
+        site_label=site_label,
         muon_position=m1.muon_position,
         dipolar=m1.dipolar,
         lorentz=m1.lorentz,
@@ -167,6 +178,7 @@ def test_results_dialog_commensurate_grouped_per_image_and_breakdown(qapp, tmp_p
         sample_id=sample.id,
     )
     res = _commensurate_group_result(
+        site_label="Interstitial A",
         modulated=False,
         with_distortion=True,
         applied=(0.0, 0.0, 0.0),
@@ -182,19 +194,20 @@ def test_results_dialog_commensurate_grouped_per_image_and_breakdown(qapp, tmp_p
         # FactCard displays inputs + automatic lattice sum.
         facts = dict(item for group in dialog._fact_card.facts() for item in group)
         assert "Interstitial A" in facts["Site"]
+        assert "(distortion-corrected)" in facts["Site"]
         assert facts["Magnetic structure"] == "Fe FM"
         assert facts["Sample"] == "Sphere"
         assert facts["Lattice sum"] == "Sphere 100 Å (35 × 35 × 35 cells)"
 
         # Grouped table: 1 group, count 2.
         assert dialog._comm_group_table.rowCount() == 1
-        assert dialog._comm_group_table.item(0, 0).text() == "site 1"
+        assert dialog._comm_group_table.item(0, 0).text() == "Interstitial A"
         assert dialog._comm_group_table.item(0, 1).text() == "2"
 
         # Per-image table shows both equivalent images.
         assert dialog._per_image_table.rowCount() == 2
-        assert dialog._per_image_table.item(0, 0).text() == "site 1"
-        assert dialog._per_image_table.item(1, 0).text() == "site 1 equiv 2"
+        assert dialog._per_image_table.item(0, 0).text() == "Interstitial A"
+        assert dialog._per_image_table.item(1, 0).text() == "Interstitial A equiv 2"
 
         # Breakdown for image 0 shows positive Bz; selecting image 1 flips Bz negative.
         terms = [
@@ -491,5 +504,211 @@ def test_results_dialog_handles_ungrouped_single_site_non_finite_and_popout(qapp
         assert dialog._dist_plot_frame.is_popped_out()
         dialog._dist_plot_frame.show_here()
         assert not dialog._dist_plot_frame.is_popped_out()
+    finally:
+        dialog.close()
+
+
+def test_results_dialog_closes_popout_when_leaving_distribution_view(qapp, tmp_path) -> None:
+    _service, doc, _host, mag_struct, _sample = _setup_project(tmp_path, "PopoutClose")
+    row = add_manual_row(
+        doc, (0.25, 0.25, 0.25), label="Popout row", magnetic_structure_id=mag_struct.id
+    )
+    store_row_field_result(doc, row.id, kind="distribution", results=[_distribution_result()])
+
+    dialog = MagneticFieldResultsDialog(doc, row.id)
+    try:
+        dialog.show()
+        qapp.processEvents()
+
+        # 1. Switching from distribution to commensurate closes any popped-out plot window.
+        dialog._dist_plot_frame.pop_out()
+        assert dialog._dist_plot_frame.is_popped_out()
+        store_row_field_result(
+            doc, row.id, kind="commensurate", results=[_commensurate_group_result()]
+        )
+        dialog.refresh(doc)
+        assert not dialog._dist_plot_frame.is_popped_out()
+        assert dialog._stack.currentWidget() is dialog._commensurate_page
+
+        # 2. Removing the row while distribution plot is popped out closes it.
+        store_row_field_result(doc, row.id, kind="distribution", results=[_distribution_result()])
+        dialog.refresh(doc)
+        dialog._dist_plot_frame.pop_out()
+        assert dialog._dist_plot_frame.is_popped_out()
+        remove_rows(doc, [row.id])
+        dialog.refresh(doc)
+        assert not dialog._dist_plot_frame.is_popped_out()
+        assert dialog._stack.currentWidget() is dialog._empty_page
+    finally:
+        dialog.close()
+
+
+def test_results_dialog_warns_when_saved_results_belong_to_incomplete_or_stale_row(
+    qapp, tmp_path
+) -> None:
+    _service, doc, _host, mag_struct, _sample = _setup_project(tmp_path, "IncompleteStale")
+    row = add_manual_row(
+        doc, (0.25, 0.25, 0.25), label="Saved site", magnetic_structure_id=mag_struct.id
+    )
+    store_row_field_result(doc, row.id, kind="commensurate", results=[_commensurate_group_result()])
+
+    dialog = MagneticFieldResultsDialog(doc, row.id)
+    try:
+        assert not dialog._status_banner.isVisibleTo(dialog)
+
+        # Clearing magnetic_structure_id makes the row INCOMPLETE while saved results stay visible.
+        update_row(doc, row.id, magnetic_structure_id=None)
+        dialog.refresh(doc)
+        assert dialog._stack.currentWidget() is dialog._commensurate_page
+        assert dialog._status_banner.isVisibleTo(dialog)
+        assert "incomplete" in dialog._status_banner.text().lower()
+        assert "out of date" in dialog._status_banner.text().lower()
+
+        # Restoring then deleting the referenced magnetic structure makes the row STALE.
+        update_row(doc, row.id, magnetic_structure_id=mag_struct.id)
+        del doc.magnetic_structures[mag_struct.id]
+        dialog.refresh(doc)
+        assert dialog._status_banner.isVisibleTo(dialog)
+        assert "out of date" in dialog._status_banner.text().lower()
+    finally:
+        dialog.close()
+
+
+def test_results_dialog_distribution_export_uses_recorded_source_job_provenance(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host, mag_struct, _sample = _setup_project(tmp_path, "Provenance")
+    job_a = Job(id=uuid4(), label="relax_site_A")
+    job_b = Job(id=uuid4(), label="relax_site_B")
+    doc.jobs[job_a.id] = job_a
+    doc.jobs[job_b.id] = job_b
+    site_a = StoppingSite(
+        id=uuid4(),
+        name="Site A",
+        host_structure_id=host.id,
+        fractional_position=(0.25, 0.25, 0.25),
+        representative_job_id=job_a.id,
+    )
+    site_b = StoppingSite(
+        id=uuid4(),
+        name="Site B",
+        host_structure_id=host.id,
+        fractional_position=(0.5, 0.5, 0.5),
+        representative_job_id=job_b.id,
+    )
+    doc.stopping_sites[site_a.id] = site_a
+    doc.stopping_sites[site_b.id] = site_b
+
+    row = add_row_from_stopping_site(
+        doc, site_a.id, label="Row A", magnetic_structure_id=mag_struct.id
+    )
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="distribution",
+        results=[_distribution_result()],
+        source_job_id=job_a.id,
+    )
+
+    # Switch the row to site B without recalculating -> provenance must still credit job A!
+    update_row(doc, row.id, stopping_site_id=site_b.id)
+
+    dialog = MagneticFieldResultsDialog(doc, row.id)
+    try:
+        out_path = tmp_path / "dist_prov.dat"
+        monkeypatch.setattr(
+            results_dialog_module, "ask_save_path", lambda *_args, **_kwargs: out_path
+        )
+        monkeypatch.setattr(results_dialog_module, "report_export_saved", lambda *_args: None)
+        dialog._export_plot_button.click()
+        text = out_path.read_text(encoding="utf-8")
+        assert "relax_site_A" in text
+        assert "relax_site_B" not in text
+    finally:
+        dialog.close()
+
+
+def test_results_dialog_facts_stay_tied_to_saved_calculation_payload(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host, mag_struct, _sample = _setup_project(tmp_path, "SavedFacts")
+    relaxed_struct = Structure(
+        id=uuid4(),
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
+    )
+    doc.structures[relaxed_struct.id] = relaxed_struct
+    relax_job = Job(id=uuid4(), label="relax_site_A")
+    doc.jobs[relax_job.id] = relax_job
+    relax_run = CalculationRun(id=uuid4(), job_id=relax_job.id, run_index=1)
+    relax_res = Result(
+        id=uuid4(),
+        calculation_run_id=relax_run.id,
+        result_type="geometry_optimization",
+        derived_structure_ids=[relaxed_struct.id],
+    )
+    relax_run.result_id = relax_res.id
+    doc.runs[relax_run.id] = relax_run
+    doc.results[relax_res.id] = relax_res
+    site = StoppingSite(
+        id=uuid4(),
+        name="Site A",
+        host_structure_id=host.id,
+        fractional_position=[0.25, 0.25, 0.25],
+        origin_kind=STOPPING_SITE_CLUSTER_ORIGIN,
+        representative_job_id=relax_job.id,
+    )
+    doc.stopping_sites[site.id] = site
+    row = add_row_from_stopping_site(
+        doc,
+        site.id,
+        label="Site A",
+        magnetic_structure_id=mag_struct.id,
+        include_distortion=False,
+    )
+    saved_res = _commensurate_group_result(site_label="Site A", with_distortion=False)
+    store_row_field_result(doc, row.id, kind="commensurate", results=[saved_res])
+
+    # Toggle live row distortion flag ON after calculation -> saved result was NOT distortion-corrected.
+    update_row(doc, row.id, include_distortion=True)
+
+    dialog = MagneticFieldResultsDialog(doc, row.id)
+    try:
+        facts = dict(item for group in dialog._fact_card.facts() for item in group)
+        assert "(distortion-corrected)" not in facts["Site"]
+        assert "(0.2500, 0.2500, 0.2500)" in facts["Site"]
+
+        md_path = tmp_path / "saved_facts.md"
+        monkeypatch.setattr(
+            results_dialog_module, "ask_save_path", lambda *_args, **_kwargs: md_path
+        )
+        monkeypatch.setattr(results_dialog_module, "report_export_saved", lambda *_args: None)
+        dialog._export_table_button.click()
+        md_text = md_path.read_text(encoding="utf-8")
+        assert "(distortion-corrected)" not in md_text
+        assert "Inputs changed since the last calculation" in md_text
+    finally:
+        dialog.close()
+
+
+def test_results_dialog_preserves_distribution_zoom_on_theme_change(qapp, tmp_path) -> None:
+    _service, doc, _host, mag_struct, _sample = _setup_project(tmp_path, "ZoomTheme")
+    row = add_manual_row(
+        doc, (0.25, 0.25, 0.25), label="Zoom site", magnetic_structure_id=mag_struct.id
+    )
+    store_row_field_result(doc, row.id, kind="distribution", results=[_distribution_result()])
+
+    dialog = MagneticFieldResultsDialog(doc, row.id)
+    try:
+        axis = dialog._dist_figure.axes[0]
+        axis.set_xlim(0.08, 0.19)
+        axis.set_ylim(0.5, 4.5)
+
+        dialog.changeEvent(QEvent(QEvent.Type.PaletteChange))
+
+        restored = dialog._dist_figure.axes[0]
+        assert restored.get_xlim() == pytest.approx((0.08, 0.19))
+        assert restored.get_ylim() == pytest.approx((0.5, 4.5))
     finally:
         dialog.close()

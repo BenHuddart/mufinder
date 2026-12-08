@@ -80,6 +80,7 @@ from mufinder.app.workflow_table_utils import (
 )
 from mufinder.domain.models import MagneticFieldRow, magnetic_field_row_owner
 from mufinder.domain.text import plural
+from mufinder.persistence.codec import uuid_or_none
 from mufinder.science.magnetic_fields import (
     MagneticFieldDistributionResult,
     distribution_fields_from_json,
@@ -103,6 +104,7 @@ from mufinder.services.magnetic_field_rows import (
     row_site_source,
 )
 from mufinder.services.magnetic_field_settings import phase_sampling_label
+from mufinder.services.magnetic_field_sites import CUSTOM_SITE_SOURCE
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.tabular_export import export_provenance, write_table_export
 
@@ -607,6 +609,10 @@ class MagneticFieldResultsDialog(QDialog):
         self._selected_group_members: list[Mapping[str, object]] = []
         self._is_estimate = False
         self._is_older_method = False
+        self._recorded_source_job_id: UUID | None = None
+        self._has_recorded_source_job_key = False
+        self._recorded_site_source: str | None = None
+        self._row_status: MagneticFieldRowStatus | None = None
         self._flat_facts: list[Fact] = []
         self._active_notes: list[str] = []
         self._plot_error: str | None = None
@@ -698,7 +704,7 @@ class MagneticFieldResultsDialog(QDialog):
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
         super().changeEvent(event)
         if is_theme_change_event(event) and self._result_kind == "distribution":
-            self._redraw_distribution_plot()
+            self._redraw_distribution_plot(preserve_limits=True)
 
     # --- Page builders ------------------------------------------------------
 
@@ -907,6 +913,7 @@ class MagneticFieldResultsDialog(QDialog):
         self._document = document
         row = document.magnetic_field_rows.get(self._row_id) if document is not None else None
         if document is None or row is None:
+            self._dist_plot_frame.show_here()
             self.setWindowTitle("Field results")
             self._fact_card.set_message("This calculation row is no longer in the project.")
             self._status_banner.setVisible(False)
@@ -916,6 +923,10 @@ class MagneticFieldResultsDialog(QDialog):
             self._result_kind = ""
             self._payloads = []
             self._distribution_objects = []
+            self._recorded_source_job_id = None
+            self._has_recorded_source_job_key = False
+            self._recorded_site_source = None
+            self._row_status = None
             self._flat_facts = []
             self._active_notes = []
             self._empty_label.setText("This calculation row is no longer in the project.")
@@ -958,11 +969,42 @@ class MagneticFieldResultsDialog(QDialog):
 
         # Status & warning banners.
         status_info = magnetic_field_row_status_detail(document, row)
+        self._row_status = status_info.status
+        self._has_recorded_source_job_key = data is not None and "source_job_id" in data
+        self._recorded_source_job_id = (
+            uuid_or_none(data.get("source_job_id")) if data is not None else None
+        )
+        raw_site_source = data.get("site_source") if data is not None else None
+        self._recorded_site_source = (
+            str(raw_site_source).strip() if raw_site_source is not None else None
+        )
+
         status_banner_text = ""
-        if status_info.status == MagneticFieldRowStatus.EDITED:
-            status_banner_text = (
-                "Inputs changed since the last calculation. Recalculate to update these results."
-            )
+        if payloads:
+            reason = status_info.reason.strip().rstrip(".")
+            if status_info.status == MagneticFieldRowStatus.EDITED:
+                status_banner_text = (
+                    "Inputs changed since the last calculation. Recalculate to update these "
+                    "results."
+                )
+            elif status_info.status == MagneticFieldRowStatus.INCOMPLETE:
+                status_banner_text = (
+                    f"Row inputs are incomplete ({reason}). These saved results may be out of date."
+                    if reason
+                    else "Row inputs are incomplete. These saved results may be out of date."
+                )
+            elif status_info.status == MagneticFieldRowStatus.STALE:
+                status_banner_text = (
+                    f"{reason}. These saved results may be out of date."
+                    if reason
+                    else "These saved results may be out of date."
+                )
+            elif status_info.status == MagneticFieldRowStatus.FAILED:
+                status_banner_text = (
+                    f"Last calculation failed: {reason}. Showing earlier saved results."
+                    if reason
+                    else "Last calculation failed. Showing earlier saved results."
+                )
         elif status_info.status in {MagneticFieldRowStatus.STALE, MagneticFieldRowStatus.FAILED}:
             status_banner_text = status_info.reason
         self._status_banner.setText(status_banner_text)
@@ -998,6 +1040,7 @@ class MagneticFieldResultsDialog(QDialog):
         ]
 
         if not payloads or kind not in {"commensurate", "distribution"}:
+            self._dist_plot_frame.show_here()
             self._result_kind = ""
             self._payloads = []
             self._distribution_objects = []
@@ -1015,6 +1058,7 @@ class MagneticFieldResultsDialog(QDialog):
 
         non_finite = non_finite_field_label(payloads)
         if non_finite is not None:
+            self._dist_plot_frame.show_here()
             self._result_kind = ""
             self._payloads = []
             self._distribution_objects = []
@@ -1034,6 +1078,7 @@ class MagneticFieldResultsDialog(QDialog):
         self._export_table_button.setEnabled(True)
 
         if kind == "commensurate":
+            self._dist_plot_frame.show_here()
             self._distribution_objects = []
             self._populate_commensurate_view()
             self._stack.setCurrentWidget(self._commensurate_page)
@@ -1052,23 +1097,49 @@ class MagneticFieldResultsDialog(QDialog):
         row: MagneticFieldRow,
         payloads: Sequence[Mapping[str, object]],
     ) -> list[Fact]:
-        pos = row_fractional_position(document, row)
-        pos_text = _format_position(pos) if pos is not None else NO_VALUE_TEXT
-        if row.stopping_site_id is not None:
-            site = document.stopping_sites.get(row.stopping_site_id)
-            site_name = (
-                site.name if site is not None and site.name else row.label or "Stopping site"
+        if payloads:
+            first = payloads[0]
+            raw_label = first.get("site_label")
+            saved_label = raw_label.strip() if isinstance(raw_label, str) else ""
+            saved_pos: object = first.get("muon_position")
+            if saved_pos is None:
+                members = _commensurate_members(first)
+                if members:
+                    saved_pos = members[0].get("muon_position")
+            if saved_pos is not None:
+                pos_text = _format_position(saved_pos)
+            else:
+                pos = row_fractional_position(document, row)
+                pos_text = _format_position(pos) if pos is not None else NO_VALUE_TEXT
+            if saved_label:
+                site_name = saved_label
+            elif row.stopping_site_id is not None:
+                site = document.stopping_sites.get(row.stopping_site_id)
+                site_name = (
+                    site.name if site is not None and site.name else row.label or "Stopping site"
+                )
+            else:
+                site_name = row.label or "Manual site"
+            distortion_used = any(
+                "distortion_T" in entry
+                or (
+                    isinstance(entry.get("calculation_parameters"), Mapping)
+                    and bool(entry["calculation_parameters"].get("distortion_corrected", False))
+                )
+                for entry in payloads
             )
         else:
-            site_name = row.label or "Manual site"
-        distortion_used = row.include_distortion or any(
-            "distortion_T" in entry
-            or (
-                isinstance(entry.get("calculation_parameters"), Mapping)
-                and bool(entry["calculation_parameters"].get("distortion_corrected", False))
-            )
-            for entry in payloads
-        )
+            pos = row_fractional_position(document, row)
+            pos_text = _format_position(pos) if pos is not None else NO_VALUE_TEXT
+            if row.stopping_site_id is not None:
+                site = document.stopping_sites.get(row.stopping_site_id)
+                site_name = (
+                    site.name if site is not None and site.name else row.label or "Stopping site"
+                )
+            else:
+                site_name = row.label or "Manual site"
+            distortion_used = bool(row.include_distortion)
+
         site_value = f"{site_name} {pos_text}" + (
             " (distortion-corrected)" if distortion_used else ""
         )
@@ -1244,7 +1315,7 @@ class MagneticFieldResultsDialog(QDialog):
         self._contact_warning_banner.setText("\n".join(warnings))
         self._contact_warning_banner.setVisible(bool(warnings))
 
-    def _redraw_distribution_plot(self) -> None:
+    def _redraw_distribution_plot(self, *, preserve_limits: bool = False) -> None:
         title = distribution_title_label(
             self._distribution_objects,
             estimate=self._is_estimate,
@@ -1255,6 +1326,7 @@ class MagneticFieldResultsDialog(QDialog):
             self._dist_canvas,
             self._distribution_objects,
             title=title,
+            preserve_limits=preserve_limits,
         )
         self._export_plot_button.setEnabled(
             bool(self._distribution_objects) and self._plot_error is None
@@ -1269,7 +1341,11 @@ class MagneticFieldResultsDialog(QDialog):
         self.nuclear_widths_requested.emit(self._row_id)
 
     def _row_source_job_ids(self) -> tuple[UUID, ...]:
-        if self._document is None:
+        if self._recorded_source_job_id is not None:
+            return (self._recorded_source_job_id,)
+        if self._has_recorded_source_job_key or self._recorded_site_source == CUSTOM_SITE_SOURCE:
+            return ()
+        if self._document is None or self._row_status != MagneticFieldRowStatus.COMPLETED:
             return ()
         row = self._document.magnetic_field_rows.get(self._row_id)
         if row is None or row.stopping_site_id is None:

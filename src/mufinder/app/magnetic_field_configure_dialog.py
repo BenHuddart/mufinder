@@ -16,7 +16,7 @@ Provides:
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 import math
 from typing import Any
 from uuid import UUID
@@ -59,6 +59,7 @@ from mufinder.domain.models import (
     Structure,
     canonical_contact_coupling_unit,
 )
+from mufinder.domain.text import plural
 from mufinder.science.ase_bridge import reduced_formula
 from mufinder.science.magnetic_fields import (
     CONTACT_COUPLING_UNIT_OPTIONS,
@@ -76,11 +77,13 @@ from mufinder.services.hyperfine_results import (
 )
 from mufinder.services.magnetic_field_results import is_unrelaxed_site_source
 from mufinder.services.magnetic_field_rows import (
+    MagneticFieldConfigurePatchOutcome,
+    MagneticFieldRowPatch,
+    apply_magnetic_field_configure_patch,
     list_magnetic_field_rows,
     row_fractional_position,
     row_has_relaxed_structure,
     row_site_source,
-    update_row,
 )
 from mufinder.services.magnetic_field_settings import (
     CONTACT_RADIUS_DECIMALS,
@@ -106,7 +109,7 @@ _SAMPLE_SHAPE_LABELS: dict[str, str] = {
     "voxel_grid": "Voxel grid",
 }
 _VECTOR_BOX_OPTIONS: dict[str, Any] = {
-    "text": "0.0",
+    "text": "",
     "minimum": -1_000.0,
     "maximum": 1_000.0,
     "decimals": 6,
@@ -133,19 +136,49 @@ def _default_manual_site_label(
     return f"Manual site {number}"
 
 
+def _parse_decimal_edit(edit: DecimalLineEdit) -> float | None:
+    text = edit.text().strip()
+    if not text or not edit.hasAcceptableInput():
+        return None
+    try:
+        parsed = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(parsed):
+        return None
+    if not (edit.minimum() <= parsed <= edit.maximum()):
+        return None
+    return parsed
+
+
+def _fractional_edits_error(edits: Sequence[DecimalLineEdit]) -> str | None:
+    for edit in edits:
+        text = edit.text().strip()
+        if not text:
+            return "Enter finite fractional coordinates (fx, fy, fz)."
+        try:
+            parsed = float(text)
+        except ValueError:
+            return "Enter finite fractional coordinates (fx, fy, fz)."
+        if not math.isfinite(parsed):
+            return "Enter finite fractional coordinates (fx, fy, fz)."
+        if parsed < edit.minimum() or parsed > edit.maximum():
+            return (
+                "Fractional coordinates (fx, fy, fz) must be between "
+                f"{edit.minimum():g} and {edit.maximum():g}."
+            )
+        if not edit.hasAcceptableInput():
+            return "Enter valid fractional coordinates (fx, fy, fz)."
+    return None
+
+
 def _parse_fractional_edits(
     edits: Sequence[DecimalLineEdit],
 ) -> tuple[float, float, float] | None:
     values: list[float] = []
     for edit in edits:
-        text = edit.text().strip()
-        if not text:
-            return None
-        try:
-            parsed = float(text)
-        except ValueError:
-            return None
-        if not math.isfinite(parsed):
+        parsed = _parse_decimal_edit(edit)
+        if parsed is None:
             return None
         values.append(parsed)
     return (values[0], values[1], values[2])
@@ -172,6 +205,8 @@ class ContactShellDialog(QDialog):
         settings: MagneticFieldCalculationSettings = MagneticFieldCalculationSettings(),
         *,
         contact_tie_check: Callable[[int, float], Sequence[str]] | None = None,
+        nnn_mixed: bool = False,
+        rcont_mixed: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         """``contact_tie_check`` returns the contact-shell tie warnings for a
@@ -181,13 +216,45 @@ class ContactShellDialog(QDialog):
         self.setWindowTitle("Contact shell")
         self._contact_tie_check = contact_tie_check
         self._settings = settings
+        self._nnn_mixed = bool(nnn_mixed)
+        self._rcont_mixed = bool(rcont_mixed)
+        self._nnn_edited = False
+        self._rcont_edited = False
 
         layout = QVBoxLayout(self)
+        if self._nnn_mixed or self._rcont_mixed:
+            if self._nnn_mixed and self._rcont_mixed:
+                notice = (
+                    "Contact neighbours and contact radius differ across the selected rows. "
+                    "Only values you change here will be updated."
+                )
+            elif self._nnn_mixed:
+                notice = (
+                    "Contact neighbours (nnn) differs across the selected rows. Leave it "
+                    "unchanged to keep each row's value."
+                )
+            else:
+                notice = (
+                    "Contact radius (rcont) differs across the selected rows. Leave it "
+                    "unchanged to keep each row's value."
+                )
+            self._mixed_hint = QLabel(notice, self)
+            self._mixed_hint.setWordWrap(True)
+            style_hint_text(self._mixed_hint)
+            layout.addWidget(self._mixed_hint)
+        else:
+            self._mixed_hint = None
+
         form = QFormLayout()
         self._contact_nnn = QSpinBox(self)
         self._contact_nnn.setAccessibleName("Contact neighbours")
-        self._contact_nnn.setRange(1, MAX_CONTACT_NEIGHBOURS)
-        self._contact_nnn.setValue(int(settings.contact_nnn))
+        if self._nnn_mixed:
+            self._contact_nnn.setRange(0, MAX_CONTACT_NEIGHBOURS)
+            self._contact_nnn.setSpecialValueText(_MIXED_TEXT)
+            self._contact_nnn.setValue(0)
+        else:
+            self._contact_nnn.setRange(1, MAX_CONTACT_NEIGHBOURS)
+            self._contact_nnn.setValue(int(settings.contact_nnn))
         self._contact_nnn.setToolTip(
             "Number of nearest magnetic ions whose 1/r³-weighted mean moment sets the contact "
             "field. Used only when a hyperfine coupling is set."
@@ -195,9 +262,14 @@ class ContactShellDialog(QDialog):
         self._contact_rcont = QDoubleSpinBox(self)
         self._contact_rcont.setAccessibleName("Contact radius")
         self._contact_rcont.setDecimals(CONTACT_RADIUS_DECIMALS)
-        self._contact_rcont.setRange(MIN_CONTACT_RADIUS_ANG, MAX_CONTACT_RADIUS_ANG)
         self._contact_rcont.setSingleStep(0.5)
-        self._contact_rcont.setValue(float(settings.contact_rcont))
+        if self._rcont_mixed:
+            self._contact_rcont.setRange(0.0, MAX_CONTACT_RADIUS_ANG)
+            self._contact_rcont.setSpecialValueText(_MIXED_TEXT)
+            self._contact_rcont.setValue(0.0)
+        else:
+            self._contact_rcont.setRange(MIN_CONTACT_RADIUS_ANG, MAX_CONTACT_RADIUS_ANG)
+            self._contact_rcont.setValue(float(settings.contact_rcont))
         self._contact_rcont.setToolTip(
             "Only magnetic ions closer than this to the muon enter the contact shell. "
             "Used only when a hyperfine coupling is set."
@@ -210,9 +282,14 @@ class ContactShellDialog(QDialog):
         self._contact_tie_warning.setWordWrap(True)
         style_warning_text(self._contact_tie_warning)
         layout.addWidget(self._contact_tie_warning)
-        for spinbox in (self._contact_nnn, self._contact_rcont):
-            spinbox.setKeyboardTracking(False)
-            spinbox.valueChanged.connect(self._refresh_contact_tie_warning)
+        self._contact_nnn.setKeyboardTracking(False)
+        self._contact_rcont.setKeyboardTracking(False)
+        self._contact_nnn.valueChanged.connect(self._on_nnn_changed)
+        self._contact_rcont.valueChanged.connect(self._on_rcont_changed)
+        if (nnn_line := self._contact_nnn.lineEdit()) is not None:
+            nnn_line.textEdited.connect(self._on_nnn_text_edited)
+        if (rcont_line := self._contact_rcont.lineEdit()) is not None:
+            rcont_line.textEdited.connect(self._on_rcont_text_edited)
         self._refresh_contact_tie_warning()
 
         buttons = QDialogButtonBox(
@@ -222,16 +299,45 @@ class ContactShellDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _on_nnn_changed(self, _value: int) -> None:
+        self._nnn_edited = True
+        self._refresh_contact_tie_warning()
+
+    def _on_nnn_text_edited(self, _text: str) -> None:
+        self._nnn_edited = True
+
+    def _on_rcont_changed(self, _value: float) -> None:
+        self._rcont_edited = True
+        self._refresh_contact_tie_warning()
+
+    def _on_rcont_text_edited(self, _text: str) -> None:
+        self._rcont_edited = True
+
+    def nnn_edited(self) -> bool:
+        """Return whether the user changed ``contact_nnn`` to a concrete value."""
+
+        self._contact_nnn.interpretText()
+        if self._nnn_mixed and int(self._contact_nnn.value()) < 1:
+            return False
+        return self._nnn_edited
+
+    def rcont_edited(self) -> bool:
+        """Return whether the user changed ``contact_rcont`` to a concrete value."""
+
+        self._contact_rcont.interpretText()
+        if self._rcont_mixed and float(self._contact_rcont.value()) < MIN_CONTACT_RADIUS_ANG:
+            return False
+        return self._rcont_edited
+
     def _refresh_contact_tie_warning(self) -> None:
         """Show whether the Contact neighbours split a tie of the nearest magnetic ions."""
 
+        nnn_val = int(self._contact_nnn.value())
+        rcont_val = float(self._contact_rcont.value())
+        has_concrete = nnn_val >= 1 and rcont_val >= MIN_CONTACT_RADIUS_ANG
         warnings = (
-            tuple(
-                self._contact_tie_check(
-                    int(self._contact_nnn.value()), float(self._contact_rcont.value())
-                )
-            )
-            if self._contact_tie_check is not None
+            tuple(self._contact_tie_check(nnn_val, rcont_val))
+            if self._contact_tie_check is not None and has_concrete
             else ()
         )
         text = ""
@@ -246,10 +352,18 @@ class ContactShellDialog(QDialog):
     def settings(self) -> MagneticFieldCalculationSettings:
         """The contact-shell settings as the dialog shows them."""
 
+        self._contact_nnn.interpretText()
+        self._contact_rcont.interpretText()
+        nnn_val = int(self._contact_nnn.value())
+        rcont_val = float(self._contact_rcont.value())
         return replace(
             self._settings,
-            contact_nnn=int(self._contact_nnn.value()),
-            contact_rcont=contact_rcont_or_default(self._contact_rcont.value()),
+            contact_nnn=nnn_val if nnn_val >= 1 else int(self._settings.contact_nnn),
+            contact_rcont=(
+                contact_rcont_or_default(rcont_val)
+                if rcont_val >= MIN_CONTACT_RADIUS_ANG
+                else float(self._settings.contact_rcont)
+            ),
         )
 
 
@@ -385,7 +499,11 @@ class ManualMuonSiteDialog(QDialog):
             return "Enter a label for the manual muon site."
         if label.casefold() in self._taken_labels:
             return f"A calculation row named '{label}' already exists for this host."
-        parsed = _parse_fractional_edits((self._fx_edit, self._fy_edit, self._fz_edit))
+        edits = (self._fx_edit, self._fy_edit, self._fz_edit)
+        coord_error = _fractional_edits_error(edits)
+        if coord_error is not None:
+            return coord_error
+        parsed = _parse_fractional_edits(edits)
         if parsed is None:
             return "Enter finite fractional coordinates (fx, fy, fz)."
         if self._host_structure.species and self._host_structure.lattice_vectors:
@@ -483,55 +601,6 @@ class HyperfineResultPickerDialog(QDialog):
         self._warning_label.setVisible(bool(warning))
 
 
-@dataclass(frozen=True, slots=True)
-class MagneticFieldRowPatch:
-    """Only the fields edited in :class:`MagneticFieldConfigureDialog`.
-
-    Fields not named in ``changed_fields`` are left untouched when applied to rows,
-    preserving per-row values for any ``<mixed>`` multi-row field the user did not edit.
-    """
-
-    manual_fractional_position: tuple[float, float, float] | None = None
-    include_equivalent_sites: bool | None = None
-    include_distortion: bool | None = None
-    contact_coupling: float | None = None
-    contact_coupling_unit: str | None = None
-    contact_nnn: int | None = None
-    contact_rcont: float | None = None
-    use_measured_magnetization: bool | None = None
-    measured_magnetization: tuple[float, float, float] | None = None
-    changed_fields: frozenset[str] = frozenset()
-
-    def update_kwargs(self) -> dict[str, Any]:
-        """Return keyword arguments for :func:`mufinder.services.magnetic_field_rows.update_row`."""
-
-        kwargs: dict[str, Any] = {}
-        for field_name in self.changed_fields:
-            kwargs[field_name] = getattr(self, field_name)
-        return kwargs
-
-
-def apply_magnetic_field_configure_patch(
-    document: ProjectDocument,
-    row_ids: Sequence[UUID],
-    patch: MagneticFieldRowPatch,
-) -> list[MagneticFieldRow]:
-    """Apply ``patch`` to every row in ``row_ids`` via :func:`update_row`."""
-
-    kwargs = patch.update_kwargs()
-    if not kwargs:
-        return [
-            document.magnetic_field_rows[row_id]
-            for row_id in row_ids
-            if row_id in document.magnetic_field_rows
-        ]
-    updated: list[MagneticFieldRow] = []
-    for row_id in row_ids:
-        if row_id in document.magnetic_field_rows:
-            updated.append(update_row(document, row_id, **kwargs))
-    return updated
-
-
 class MagneticFieldConfigureDialog(QDialog):
     """Per-row and ``<mixed>`` multi-row configuration dialog for Magnetic Fields rows."""
 
@@ -569,22 +638,27 @@ class MagneticFieldConfigureDialog(QDialog):
         else:
             self._relaxed_status = "Mixed"
 
-        # Contact-shell state (effective nnn/rcont across rows).
-        effective_shells = {
-            (
-                _DEFAULT_FIELD_OPTIONS.nnn if row.contact_nnn is None else int(row.contact_nnn),
-                float(_DEFAULT_FIELD_OPTIONS.rcont)
-                if row.contact_rcont is None
-                else float(row.contact_rcont),
-            )
+        # Contact-shell state (effective nnn and rcont tracked independently).
+        effective_nnn = {
+            _DEFAULT_FIELD_OPTIONS.nnn if row.contact_nnn is None else int(row.contact_nnn)
             for row in self._rows
         }
-        self._shell_mixed = len(effective_shells) > 1
-        if len(effective_shells) == 1:
-            self._contact_nnn, self._contact_rcont = next(iter(effective_shells))
-        else:
-            self._contact_nnn = _DEFAULT_FIELD_OPTIONS.nnn
-            self._contact_rcont = float(_DEFAULT_FIELD_OPTIONS.rcont)
+        effective_rcont = {
+            float(_DEFAULT_FIELD_OPTIONS.rcont)
+            if row.contact_rcont is None
+            else float(row.contact_rcont)
+            for row in self._rows
+        }
+        self._nnn_mixed = len(effective_nnn) > 1
+        self._rcont_mixed = len(effective_rcont) > 1
+        self._contact_nnn = (
+            next(iter(effective_nnn)) if not self._nnn_mixed else _DEFAULT_FIELD_OPTIONS.nnn
+        )
+        self._contact_rcont = (
+            next(iter(effective_rcont))
+            if not self._rcont_mixed
+            else float(_DEFAULT_FIELD_OPTIONS.rcont)
+        )
 
         # Coupling & unit initial mixed state.
         coupling_values = {float(row.contact_coupling) for row in self._rows}
@@ -601,13 +675,27 @@ class MagneticFieldConfigureDialog(QDialog):
         distortion_values = {bool(row.include_distortion) for row in self._rows}
         self._distortion_mixed = self._relaxed_status == "TRUE" and len(distortion_values) > 1
 
-        # Sample & measured magnetisation initial mixed state.
+        # Sample & measured magnetisation initial mixed state (scoped to sampled rows).
         self._sample_ids = {row.sample_id for row in self._rows}
-        self._has_any_sample = any(row.sample_id is not None for row in self._rows)
-        use_meas_values = {bool(row.use_measured_magnetization) for row in self._rows}
+        self._sampled_rows = tuple(row for row in self._rows if row.sample_id is not None)
+        self._unsampled_rows = tuple(row for row in self._rows if row.sample_id is None)
+        self._has_any_sample = bool(self._sampled_rows)
+        use_meas_values = {bool(row.use_measured_magnetization) for row in self._sampled_rows}
         self._use_measured_mixed = len(use_meas_values) > 1
-        meas_vectors = {row.measured_magnetization for row in self._rows}
-        self._measured_vec_mixed = len(meas_vectors) > 1
+        self._measured_comp_mixed: list[bool] = [False, False, False]
+        self._measured_comp_common: list[float | None] = [None, None, None]
+        self._touched_measured_components: set[int] = set()
+        for axis in range(3):
+            axis_values = {
+                None
+                if row.measured_magnetization is None
+                else float(row.measured_magnetization[axis])
+                for row in self._sampled_rows
+            }
+            if len(axis_values) > 1:
+                self._measured_comp_mixed[axis] = True
+            elif len(axis_values) == 1:
+                self._measured_comp_common[axis] = next(iter(axis_values))
 
         self._prefill_candidates: list[HyperfinePrefillCandidate] = []
         self._prefill_unavailable_reason = ""
@@ -634,9 +722,10 @@ class MagneticFieldConfigureDialog(QDialog):
             or self._distortion_mixed
             or self._coupling_mixed
             or self._unit_mixed
-            or self._shell_mixed
+            or self._nnn_mixed
+            or self._rcont_mixed
             or self._use_measured_mixed
-            or self._measured_vec_mixed
+            or any(self._measured_comp_mixed)
         )
         self._mixed_notice.setVisible(any_mixed)
 
@@ -801,6 +890,19 @@ class MagneticFieldConfigureDialog(QDialog):
             )
         self._use_measured_checkbox.stateChanged.connect(self._on_use_measured_state_changed)
 
+        self._sample_scope_hint = QLabel("", self)
+        self._sample_scope_hint.setWordWrap(True)
+        style_hint_text(self._sample_scope_hint)
+        if self._sampled_rows and self._unsampled_rows:
+            self._sample_scope_hint.setText(
+                f"Measured bulk magnetisation applies only to the "
+                f"{plural(len(self._sampled_rows), 'row')} with an assigned sample; "
+                f"{plural(len(self._unsampled_rows), 'row')} without a sample will be skipped."
+            )
+            self._sample_scope_hint.setVisible(True)
+        else:
+            self._sample_scope_hint.setVisible(False)
+
         self._measured_mag_input = VectorInput(
             name="Measured bulk magnetisation",
             tooltip=lambda axis: (
@@ -809,17 +911,17 @@ class MagneticFieldConfigureDialog(QDialog):
             ),
             **_VECTOR_BOX_OPTIONS,
         )
-        if self._measured_vec_mixed:
-            for edit in self._measured_mag_input.edits:
+        for axis, edit in enumerate(self._measured_mag_input.edits):
+            if self._measured_comp_mixed[axis]:
                 edit.setText("")
                 edit.setPlaceholderText(_MIXED_TEXT)
-        else:
-            common_vec = next(iter(meas_vectors))
-            self._measured_mag_input.set_value(
-                common_vec if common_vec is not None else (0.0, 0.0, 0.0)
-            )
-        for edit in self._measured_mag_input.edits:
-            edit.textEdited.connect(self._on_measured_vector_edited)
+            elif self._measured_comp_common[axis] is not None:
+                edit.setText(f"{self._measured_comp_common[axis]:g}")
+                edit.setPlaceholderText("")
+            else:
+                edit.setText("")
+                edit.setPlaceholderText("")
+            edit.textEdited.connect(lambda _text, ax=axis: self._on_measured_component_edited(ax))
 
         formula = (
             ""
@@ -985,6 +1087,8 @@ class MagneticFieldConfigureDialog(QDialog):
         demag_form.setContentsMargins(card_margins())
         demag_form.setSpacing(form_spacing())
         demag_form.addRow("Sample", self._sample_summary_label)
+        if self._sampled_rows and self._unsampled_rows:
+            demag_form.addRow("", self._sample_scope_hint)
         demag_form.addRow("", self._use_measured_checkbox)
 
         vector_widget = QWidget(demag_group)
@@ -1058,12 +1162,12 @@ class MagneticFieldConfigureDialog(QDialog):
         self._refresh_measured_mag_enabled()
         self._refresh_manual_readout_and_warnings()
 
-    def _on_measured_vector_edited(self, _text: str) -> None:
+    def _on_measured_component_edited(self, axis: int) -> None:
         self._touched.add("measured_magnetization")
-        if self._measured_vec_mixed:
-            self._measured_vec_mixed = False
-            for edit in self._measured_mag_input.edits:
-                edit.setPlaceholderText("")
+        self._touched_measured_components.add(axis)
+        if self._measured_comp_mixed[axis]:
+            self._measured_comp_mixed[axis] = False
+            self._measured_mag_input.edits[axis].setPlaceholderText("")
         self._refresh_manual_readout_and_warnings()
 
     def _on_open_contact_shell(self) -> None:
@@ -1074,18 +1178,26 @@ class MagneticFieldConfigureDialog(QDialog):
         dialog = ContactShellDialog(
             seed,
             contact_tie_check=self._contact_tie_checker(),
+            nnn_mixed=self._nnn_mixed,
+            rcont_mixed=self._rcont_mixed,
             parent=self,
         )
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
             updated = dialog.settings()
+            nnn_edited = dialog.nnn_edited()
+            rcont_edited = dialog.rcont_edited()
         finally:
             dialog.deleteLater()
-        self._contact_nnn = int(updated.contact_nnn)
-        self._contact_rcont = float(updated.contact_rcont)
-        self._shell_mixed = False
-        self._touched.update({"contact_nnn", "contact_rcont"})
+        if nnn_edited:
+            self._contact_nnn = int(updated.contact_nnn)
+            self._nnn_mixed = False
+            self._touched.add("contact_nnn")
+        if rcont_edited:
+            self._contact_rcont = float(updated.contact_rcont)
+            self._rcont_mixed = False
+            self._touched.add("contact_rcont")
         self._refresh_shell_summary()
         self._refresh_hyperfine_prefill_state()
 
@@ -1161,8 +1273,18 @@ class MagneticFieldConfigureDialog(QDialog):
             return None
 
     def _refresh_shell_summary(self) -> None:
-        if self._shell_mixed:
+        if self._nnn_mixed and self._rcont_mixed:
             self._shell_summary_label.setText(f"Contact shell: {_MIXED_TEXT}")
+            return
+        if self._nnn_mixed:
+            self._shell_summary_label.setText(
+                f"Shell: nnn = {_MIXED_TEXT}, rcont = {self._contact_rcont:g} Å"
+            )
+            return
+        if self._rcont_mixed:
+            self._shell_summary_label.setText(
+                f"Shell: nnn = {self._contact_nnn}, rcont = {_MIXED_TEXT}"
+            )
             return
         default_nnn = _DEFAULT_FIELD_OPTIONS.nnn
         default_rcont = float(_DEFAULT_FIELD_OPTIONS.rcont)
@@ -1175,6 +1297,7 @@ class MagneticFieldConfigureDialog(QDialog):
         )
 
     def _refresh_hyperfine_prefill_state(self) -> None:
+        self._fill_hyperfine_button.setText("Fill from Hyperfine Coupling")
         if self._read_only:
             self._prefill_candidates = []
             self._prefill_unavailable_reason = "Read-only inspection."
@@ -1194,17 +1317,26 @@ class MagneticFieldConfigureDialog(QDialog):
             self._fill_hyperfine_button.setEnabled(False)
             self._fill_hyperfine_button.setToolTip(self._prefill_unavailable_reason)
             return
-        nnn = None if self._shell_mixed else self._contact_nnn
-        rcont = None if self._shell_mixed else self._contact_rcont
+        if self._nnn_mixed or self._rcont_mixed:
+            self._prefill_candidates = []
+            self._prefill_unavailable_reason = (
+                "Selected rows use different contact shells. Set a common contact shell via "
+                "'Shell…' before filling from Hyperfine Coupling."
+            )
+            self._fill_hyperfine_button.setEnabled(False)
+            self._fill_hyperfine_button.setToolTip(self._prefill_unavailable_reason)
+            return
         candidates, reason = hyperfine_prefill_candidates_for_row(
             self._document,
             self._rows[0],
-            contact_nnn=nnn,
-            contact_rcont=rcont,
+            contact_nnn=self._contact_nnn,
+            contact_rcont=self._contact_rcont,
         )
         self._prefill_candidates = candidates
         self._prefill_unavailable_reason = reason
         self._fill_hyperfine_button.setEnabled(bool(candidates))
+        if len(candidates) > 1:
+            self._fill_hyperfine_button.setText("Fill from Hyperfine Coupling…")
         if candidates:
             tooltip = (
                 f"Fill the contact coupling from completed Hyperfine Coupling result "
@@ -1231,11 +1363,29 @@ class MagneticFieldConfigureDialog(QDialog):
         text = self._coupling_edit.text().strip()
         if not text:
             return None if "contact_coupling" not in self._touched and self._coupling_mixed else 0.0
+        return _parse_decimal_edit(self._coupling_edit)
+
+    def _parse_measured_component(self, axis: int) -> tuple[float | None, str | None]:
+        edit = self._measured_mag_input.edits[axis]
+        axis_name = ("x", "y", "z")[axis]
+        text = edit.text().strip()
+        if not text:
+            return None, None
         try:
-            val = float(text)
+            value = float(text)
         except ValueError:
-            return None
-        return val if math.isfinite(val) else None
+            return None, f"Measured bulk magnetisation {axis_name} must be a finite number."
+        if not math.isfinite(value):
+            return None, f"Measured bulk magnetisation {axis_name} must be a finite number."
+        if value < edit.minimum() or value > edit.maximum():
+            return (
+                None,
+                f"Measured bulk magnetisation {axis_name} must be between "
+                f"{edit.minimum():g} and {edit.maximum():g}.",
+            )
+        if not edit.hasAcceptableInput():
+            return None, f"Measured bulk magnetisation {axis_name} must be a valid number."
+        return value, None
 
     def _validation_error(self) -> str | None:
         if self._read_only:
@@ -1244,7 +1394,11 @@ class MagneticFieldConfigureDialog(QDialog):
             assert self._manual_fx is not None
             assert self._manual_fy is not None
             assert self._manual_fz is not None
-            parsed = _parse_fractional_edits((self._manual_fx, self._manual_fy, self._manual_fz))
+            edits = (self._manual_fx, self._manual_fy, self._manual_fz)
+            coord_error = _fractional_edits_error(edits)
+            if coord_error is not None:
+                return coord_error
+            parsed = _parse_fractional_edits(edits)
             if parsed is None:
                 return "Enter finite fractional coordinates (fx, fy, fz)."
             if (
@@ -1274,23 +1428,57 @@ class MagneticFieldConfigureDialog(QDialog):
                 except ValueError as exc:
                     return str(exc)
 
-        if (
-            self._has_any_sample
-            and self._use_measured_checkbox.checkState() == Qt.CheckState.Checked
-        ):
-            if self._measured_vec_mixed and "measured_magnetization" not in self._touched:
-                if any(row.measured_magnetization is None for row in self._rows):
-                    return "Enter a measured bulk magnetisation vector (Mx, My, Mz)."
-            elif "measured_magnetization" in self._touched or not self._measured_vec_mixed:
-                try:
-                    self._measured_mag_input.value("Measured bulk magnetisation")
-                except ValueError as exc:
-                    return str(exc)
-        elif "measured_magnetization" in self._touched:
-            try:
-                self._measured_mag_input.value("Measured bulk magnetisation")
-            except ValueError as exc:
-                return str(exc)
+        if self._has_any_sample:
+            for axis in sorted(self._touched_measured_components):
+                val, err = self._parse_measured_component(axis)
+                if err is not None:
+                    return err
+                if val is None:
+                    axis_name = ("x", "y", "z")[axis]
+                    return f"Enter a finite value for measured bulk magnetisation {axis_name}."
+
+            use_meas_override: bool | None = None
+            if (
+                "use_measured_magnetization" in self._touched
+                and self._use_measured_checkbox.checkState() != Qt.CheckState.PartiallyChecked
+            ):
+                use_meas_override = (
+                    self._use_measured_checkbox.checkState() == Qt.CheckState.Checked
+                )
+
+            for row in self._sampled_rows:
+                will_use = (
+                    use_meas_override
+                    if use_meas_override is not None
+                    else bool(row.use_measured_magnetization)
+                )
+                if not will_use:
+                    continue
+                for axis in range(3):
+                    if axis in self._touched_measured_components:
+                        val, err = self._parse_measured_component(axis)
+                        if err is not None:
+                            return err
+                        if val is None:
+                            return (
+                                "Enter all three measured bulk magnetisation components "
+                                "(Mx, My, Mz)."
+                            )
+                    elif self._measured_comp_mixed[axis]:
+                        if row.measured_magnetization is None:
+                            return (
+                                "Enter all three measured bulk magnetisation components "
+                                "(Mx, My, Mz)."
+                            )
+                    else:
+                        val, err = self._parse_measured_component(axis)
+                        if err is not None:
+                            return err
+                        if val is None and row.measured_magnetization is None:
+                            return (
+                                "Enter all three measured bulk magnetisation components "
+                                "(Mx, My, Mz)."
+                            )
 
         return None
 
@@ -1410,18 +1598,22 @@ class MagneticFieldConfigureDialog(QDialog):
             changed.add("use_measured_magnetization")
 
         measured_vec: tuple[float, float, float] | None = None
-        if "measured_magnetization" in self._touched:
-            measured_vec = self._measured_mag_input.value("Measured bulk magnetisation")
-            changed.add("measured_magnetization")
-        elif (
-            use_measured is True
-            and not self._measured_vec_mixed
-            and any(row.measured_magnetization is None for row in self._rows)
-        ):
-            # Enabling measured magnetisation on a row whose saved vector was None commits the
-            # displayed vector so ``update_row`` never fails with missing vector.
-            measured_vec = self._measured_mag_input.value("Measured bulk magnetisation")
-            changed.add("measured_magnetization")
+        measured_components: tuple[float | None, float | None, float | None] = (
+            None,
+            None,
+            None,
+        )
+        if self._has_any_sample and self._touched_measured_components:
+            comps: list[float | None] = [None, None, None]
+            for axis in sorted(self._touched_measured_components):
+                val, err = self._parse_measured_component(axis)
+                if err is None and val is not None:
+                    comps[axis] = val
+            if any(comp is not None for comp in comps):
+                measured_components = (comps[0], comps[1], comps[2])
+                if comps[0] is not None and comps[1] is not None and comps[2] is not None:
+                    measured_vec = (comps[0], comps[1], comps[2])
+                changed.add("measured_magnetization")
 
         return MagneticFieldRowPatch(
             manual_fractional_position=manual_pos,
@@ -1435,6 +1627,7 @@ class MagneticFieldConfigureDialog(QDialog):
             contact_rcont=contact_rcont,
             use_measured_magnetization=use_measured,
             measured_magnetization=measured_vec,
+            measured_magnetization_components=measured_components,
             changed_fields=frozenset(changed),
         )
 
@@ -1456,6 +1649,7 @@ __all__ = [
     "ContactShellDialog",
     "HyperfineResultPickerDialog",
     "MagneticFieldConfigureDialog",
+    "MagneticFieldConfigurePatchOutcome",
     "MagneticFieldRowPatch",
     "ManualMuonSiteDialog",
     "apply_magnetic_field_configure_patch",

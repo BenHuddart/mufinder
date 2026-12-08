@@ -476,6 +476,7 @@ def test_configure_dialog_hyperfine_prefill_single_multi_and_unavailable(
     dlg_one = MagneticFieldConfigureDialog(doc, [row])
     try:
         assert dlg_one._fill_hyperfine_button.isEnabled()
+        assert dlg_one._fill_hyperfine_button.text() == "Fill from Hyperfine Coupling"
         dlg_one._fill_hyperfine_button.click()
         assert dlg_one._coupling_edit.text() == candidates[0].coupling_text
         assert dlg_one._unit_combo.currentData() == "angstrom^-3"
@@ -486,7 +487,7 @@ def test_configure_dialog_hyperfine_prefill_single_multi_and_unavailable(
     finally:
         dlg_one.close()
 
-    # 4. Multiple matching results -> opens HyperfineResultPickerDialog and uses chosen one.
+    # 4. Multiple matching results -> button gets ellipsis, opens HyperfineResultPickerDialog.
     _add_hyperfine_result(
         doc,
         host,
@@ -507,6 +508,7 @@ def test_configure_dialog_hyperfine_prefill_single_multi_and_unavailable(
     dlg_two = MagneticFieldConfigureDialog(doc, [row])
     try:
         assert dlg_two._fill_hyperfine_button.isEnabled()
+        assert dlg_two._fill_hyperfine_button.text() == "Fill from Hyperfine Coupling…"
         dlg_two._fill_hyperfine_button.click()
         assert dlg_two._coupling_edit.text() == all_candidates[1].coupling_text
     finally:
@@ -574,8 +576,17 @@ def test_configure_dialog_contact_shell_and_measured_magnetization(
 
         dlg_sample._use_measured_checkbox.setChecked(True)
         assert dlg_sample._measured_mag_input.isEnabled()
+        # Partial entry on a row with no saved vector must not coerce blanks to 0.0.
         dlg_sample._measured_mag_input.edits[2].setText("1.25")
-        dlg_sample._on_measured_vector_edited("1.25")
+        dlg_sample._on_measured_component_edited(2)
+        assert not dlg_sample._ok_button.isEnabled()
+        assert "all three" in dlg_sample._warning_label.text().lower()
+
+        dlg_sample._measured_mag_input.edits[0].setText("0.0")
+        dlg_sample._on_measured_component_edited(0)
+        dlg_sample._measured_mag_input.edits[1].setText("0.0")
+        dlg_sample._on_measured_component_edited(1)
+        assert dlg_sample._ok_button.isEnabled()
         dlg_sample.accept()
         apply_magnetic_field_configure_patch(doc, [row_with_sample.id], dlg_sample.patch())
         assert row_with_sample.contact_nnn == 4
@@ -624,13 +635,22 @@ def test_configure_dialog_many_rows_intro_and_mixed_measured_validation(qapp, tm
         assert "'Row 5'" in dialog._intro_label.toolTip()
 
         # Enabling measured magnetisation while vector is still <mixed> and some rows have None
-        # blocks acceptance until the user enters a vector.
+        # blocks acceptance until all three components are explicitly entered.
         dialog._use_measured_checkbox.setCheckState(Qt.CheckState.Checked)
         assert not dialog._ok_button.isEnabled()
-        assert "Enter a measured bulk magnetisation vector" in dialog._warning_label.text()
+        assert "measured bulk magnetisation" in dialog._warning_label.text().lower()
 
+        # Editing only Mz still leaves Mx and My missing for rows with None.
         dialog._measured_mag_input.edits[2].setText("0.75")
-        dialog._on_measured_vector_edited("0.75")
+        dialog._on_measured_component_edited(2)
+        assert not dialog._ok_button.isEnabled()
+        assert dialog._measured_mag_input.edits[0].placeholderText() == "<mixed>"
+        assert dialog._measured_mag_input.edits[1].placeholderText() == "<mixed>"
+
+        dialog._measured_mag_input.edits[0].setText("0.0")
+        dialog._on_measured_component_edited(0)
+        dialog._measured_mag_input.edits[1].setText("0.0")
+        dialog._on_measured_component_edited(1)
         assert dialog._ok_button.isEnabled()
         dialog.accept()
         apply_magnetic_field_configure_patch(doc, [r.id for r in rows], dialog.patch())
@@ -680,3 +700,225 @@ def test_configure_dialog_hyperfine_prefill_shows_contact_tie_warning(qapp, tmp_
         assert dialog._warning_label.text().strip() != ""
     finally:
         dialog.close()
+
+
+def test_contact_shell_dialog_preserves_untouched_mixed_shell_parameters(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, _host = _project_with_host(tmp_path, "MixedShell")
+    row1 = add_manual_row(doc, (0.2, 0.25, 0.25), label="Shell 1", contact_nnn=2, contact_rcont=3.5)
+    row2 = add_manual_row(doc, (0.3, 0.25, 0.25), label="Shell 2", contact_nnn=5, contact_rcont=6.0)
+
+    # 1. Opening Shell… and clicking OK without changing anything leaves both fields untouched.
+    monkeypatch.setattr(
+        configure_dialog_module.ContactShellDialog,
+        "exec",
+        lambda _dlg: QDialog.DialogCode.Accepted,
+    )
+    dlg_noop = MagneticFieldConfigureDialog(doc, [row1, row2])
+    try:
+        assert "<mixed>" in dlg_noop._shell_summary_label.text()
+        dlg_noop._shell_button.click()
+        assert dlg_noop.patch().changed_fields == frozenset()
+        apply_magnetic_field_configure_patch(doc, [row1.id, row2.id], dlg_noop.patch())
+        assert (row1.contact_nnn, row1.contact_rcont) == (2, pytest.approx(3.5))
+        assert (row2.contact_nnn, row2.contact_rcont) == (5, pytest.approx(6.0))
+    finally:
+        dlg_noop.close()
+
+    # 2. Editing only rcont updates rcont on both rows while preserving each row's nnn.
+    def _edit_only_rcont(shell_dlg: ContactShellDialog) -> int:
+        assert shell_dlg._contact_nnn.specialValueText() == "<mixed>"
+        assert shell_dlg._contact_nnn.value() == 0
+        shell_dlg._contact_rcont.setValue(4.25)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(configure_dialog_module.ContactShellDialog, "exec", _edit_only_rcont)
+    dlg_rcont = MagneticFieldConfigureDialog(doc, [row1, row2])
+    try:
+        dlg_rcont._shell_button.click()
+        assert "nnn = <mixed>" in dlg_rcont._shell_summary_label.text()
+        assert "4.25" in dlg_rcont._shell_summary_label.text()
+        patch = dlg_rcont.patch()
+        assert patch.changed_fields == frozenset({"contact_rcont"})
+        apply_magnetic_field_configure_patch(doc, [row1.id, row2.id], patch)
+        assert row1.contact_nnn == 2
+        assert row2.contact_nnn == 5
+        assert row1.contact_rcont == pytest.approx(4.25)
+        assert row2.contact_rcont == pytest.approx(4.25)
+    finally:
+        dlg_rcont.close()
+
+    # 3. Unifying mixed nnn to the default value (3) still marks contact_nnn as changed.
+    def _unify_nnn_to_default(shell_dlg: ContactShellDialog) -> int:
+        shell_dlg._contact_nnn.setValue(3)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(configure_dialog_module.ContactShellDialog, "exec", _unify_nnn_to_default)
+    dlg_default = MagneticFieldConfigureDialog(doc, [row1, row2])
+    try:
+        dlg_default._shell_button.click()
+        patch = dlg_default.patch()
+        assert patch.changed_fields == frozenset({"contact_nnn"})
+        apply_magnetic_field_configure_patch(doc, [row1.id, row2.id], patch)
+        assert row1.contact_nnn == 3
+        assert row2.contact_nnn == 3
+        assert row1.contact_rcont == pytest.approx(4.25)
+        assert row2.contact_rcont == pytest.approx(4.25)
+    finally:
+        dlg_default.close()
+
+
+def test_hyperfine_prefill_requires_common_contact_shell_on_multi_row_selection(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    service, doc, host = _project_with_host(tmp_path, "MultiShellHF")
+    site, relaxed_struct, relax_job = _add_relaxed_stopping_site(service, doc, host)
+    _add_hyperfine_result(
+        doc, host, relaxed_struct, relax_job, job_label="hf_pos", spin_density_bohr3=0.02
+    )
+    row1 = add_row_from_stopping_site(
+        doc, site.id, label="Site nnn1", contact_nnn=1, contact_rcont=4.0
+    )
+    row2 = add_row_from_stopping_site(
+        doc, site.id, label="Site nnn2", contact_nnn=2, contact_rcont=4.0
+    )
+
+    dialog = MagneticFieldConfigureDialog(doc, [row1, row2])
+    try:
+        assert not dialog._fill_hyperfine_button.isEnabled()
+        assert "common contact shell" in dialog._fill_hyperfine_button.toolTip().lower()
+
+        # Once the user sets a common shell via Shell…, Fill from Hyperfine Coupling enables.
+        def _set_common_nnn(shell_dlg: ContactShellDialog) -> int:
+            shell_dlg._contact_nnn.setValue(2)
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(configure_dialog_module.ContactShellDialog, "exec", _set_common_nnn)
+        dialog._shell_button.click()
+        assert dialog._fill_hyperfine_button.isEnabled()
+        assert dialog._fill_hyperfine_button.text() == "Fill from Hyperfine Coupling"
+    finally:
+        dialog.close()
+
+
+def test_measured_magnetization_per_component_mixed_editing_preserves_untouched_axes(
+    qapp, tmp_path
+) -> None:
+    _service, doc, _host = _project_with_host(tmp_path, "PerCompMixed")
+    sample = create_sample(doc, name="Sphere", sample=DemagnetizingSample(shape="sphere"))
+    row1 = add_manual_row(
+        doc,
+        (0.2, 0.25, 0.25),
+        label="Vec 1",
+        sample_id=sample.id,
+        use_measured_magnetization=True,
+        measured_magnetization=(1.0, 2.0, 3.0),
+    )
+    row2 = add_manual_row(
+        doc,
+        (0.3, 0.25, 0.25),
+        label="Vec 2",
+        sample_id=sample.id,
+        use_measured_magnetization=True,
+        measured_magnetization=(4.0, 2.0, 6.0),
+    )
+
+    dialog = MagneticFieldConfigureDialog(doc, [row1, row2])
+    try:
+        # Mx and Mz are mixed; My is common (2).
+        assert dialog._measured_mag_input.edits[0].placeholderText() == "<mixed>"
+        assert dialog._measured_mag_input.edits[1].text() == "2"
+        assert dialog._measured_mag_input.edits[1].placeholderText() == ""
+        assert dialog._measured_mag_input.edits[2].placeholderText() == "<mixed>"
+
+        # Edit ONLY Mz -> Mx stays <mixed> and each row keeps its own Mx and My.
+        dialog._measured_mag_input.edits[2].setText("9.5")
+        dialog._on_measured_component_edited(2)
+        assert dialog._measured_mag_input.edits[0].placeholderText() == "<mixed>"
+        assert dialog._ok_button.isEnabled()
+        dialog.accept()
+        patch = dialog.patch()
+        assert patch.measured_magnetization is None
+        assert patch.measured_magnetization_components == (None, None, pytest.approx(9.5))
+        apply_magnetic_field_configure_patch(doc, [row1.id, row2.id], patch)
+        assert row1.measured_magnetization == pytest.approx((1.0, 2.0, 9.5))
+        assert row2.measured_magnetization == pytest.approx((4.0, 2.0, 9.5))
+    finally:
+        dialog.close()
+
+
+def test_measured_magnetization_multi_row_skips_unsampled_rows_and_reports_outcome(
+    qapp, tmp_path
+) -> None:
+    _service, doc, _host = _project_with_host(tmp_path, "SampledScope")
+    sample = create_sample(doc, name="Sphere", sample=DemagnetizingSample(shape="sphere"))
+    sampled_row = add_manual_row(
+        doc,
+        (0.2, 0.25, 0.25),
+        label="With sample",
+        sample_id=sample.id,
+    )
+    unsampled_row = add_manual_row(
+        doc,
+        (0.3, 0.25, 0.25),
+        label="No sample",
+        sample_id=None,
+    )
+
+    dialog = MagneticFieldConfigureDialog(doc, [sampled_row, unsampled_row])
+    try:
+        assert dialog._sample_summary_label.text() == "Mixed"
+        assert dialog._sample_scope_hint.isVisibleTo(dialog)
+        assert "skipped" in dialog._sample_scope_hint.text().lower()
+
+        dialog._equiv_checkbox.setChecked(False)
+        dialog._use_measured_checkbox.setChecked(True)
+        for axis, val in enumerate(("0.0", "0.5", "1.5")):
+            dialog._measured_mag_input.edits[axis].setText(val)
+            dialog._on_measured_component_edited(axis)
+        assert dialog._ok_button.isEnabled()
+        dialog.accept()
+
+        outcome = apply_magnetic_field_configure_patch(
+            doc, [sampled_row.id, unsampled_row.id], dialog.patch()
+        )
+        assert sampled_row.include_equivalent_sites is False
+        assert unsampled_row.include_equivalent_sites is False
+        assert sampled_row.use_measured_magnetization is True
+        assert sampled_row.measured_magnetization == pytest.approx((0.0, 0.5, 1.5))
+        assert unsampled_row.use_measured_magnetization is False
+        assert unsampled_row.measured_magnetization is None
+        assert outcome.skipped_measured_magnetization_row_ids == (unsampled_row.id,)
+        assert outcome.skipped_measured_magnetization_labels == ("No sample",)
+        assert "1 row" in outcome.skipped_measured_magnetization_message
+    finally:
+        dialog.close()
+
+
+def test_manual_coordinates_out_of_range_rejected_in_both_dialogs(qapp, tmp_path) -> None:
+    _service, doc, host = _project_with_host(tmp_path, "CoordRange")
+
+    manual_dlg = ManualMuonSiteDialog(host, document=doc, initial_position=(0.25, 0.25, 0.25))
+    try:
+        assert manual_dlg._add_button.isEnabled()
+        manual_dlg._fx_edit.setText("10.2")
+        assert not manual_dlg._add_button.isEnabled()
+        assert "between -10 and 10" in manual_dlg._warning_label.text()
+        manual_dlg.accept()
+        assert manual_dlg.result() != QDialog.DialogCode.Accepted
+    finally:
+        manual_dlg.close()
+
+    row = add_manual_row(doc, (0.25, 0.25, 0.25), label="Manual row")
+    cfg_dlg = MagneticFieldConfigureDialog(doc, [row])
+    try:
+        assert cfg_dlg._manual_fx is not None
+        cfg_dlg._manual_fx.setText("-10.5")
+        cfg_dlg._on_manual_position_edited("-10.5")
+        assert not cfg_dlg._ok_button.isEnabled()
+        assert "between -10 and 10" in cfg_dlg._warning_label.text()
+        cfg_dlg.accept()
+        assert cfg_dlg.result() != QDialog.DialogCode.Accepted
+    finally:
+        cfg_dlg.close()
