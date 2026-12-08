@@ -8,11 +8,13 @@ from uuid import UUID
 
 import numpy as np
 
-from mufinder.domain.models import Result
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.models import CalculationDefinition, Job, Result, Structure
 from mufinder.persistence.codec import to_jsonable
 from mufinder.science.uep import StationaryPointClassification, UepOptimizationResult
+from mufinder.science.uep_clustering import group_uep_minima
 from mufinder.services.project_document import ProjectDocument
-from mufinder.services.uep_results import UEP_BATCH_SEARCH_RESULT_TYPE
+from mufinder.services.uep_results import UEP_BATCH_SEARCH_RESULT_TYPE, store_uep_batch_search
 
 _CUBE_LATTICE = ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
 
@@ -82,3 +84,57 @@ def store_search(
     )
     document.results[record.id] = record
     return record
+
+
+def store_grouped_uep_search(
+    document: ProjectDocument,
+    host: Structure,
+    *,
+    label: str = "UEP host",
+    minima: Sequence[
+        tuple[tuple[float, float, float], float] | tuple[tuple[float, float, float], float, int]
+    ] = (
+        ((0.25, 0.25, 0.25), -16.0, 4),
+        ((0.5, 0.0, 0.0), -15.6, 2),
+    ),
+    tolerance_ang: float = 0.25,
+    job: Job | None = None,
+) -> Job:
+    """Store a grouped UEP batch search using real :func:`fake_optimization` and :func:`group_uep_minima`.
+
+    Each entry of ``minima`` is ``(fractional_position, classical_energy_ev)`` or
+    ``(fractional_position, classical_energy_ev, count)`` where ``count`` repeats
+    the minimum so the grouped cluster has ``count`` members while exercising real
+    asymmetric-unit representatives and :func:`store_uep_batch_search`.
+    """
+
+    if job is None:
+        job = Job(
+            label=label,
+            workflow_stage=WorkflowStage.UEP,
+            calc_type="uep",
+            status=JobStatus.COMPLETED,
+        )
+        document.jobs[job.id] = job
+        definition = CalculationDefinition(
+            workflow_stage=WorkflowStage.UEP,
+            calc_type="uep",
+            input_structure_ids=[host.id],
+            parameters={"job_ids_by_label": {label: str(job.id)}},
+        )
+        document.calculations[definition.id] = definition
+    lattice = tuple(tuple(float(value) for value in vector) for vector in host.lattice_vectors)
+    optimizations: list[UepOptimizationResult] = []
+    for entry in minima:
+        frac = entry[0]
+        energy = entry[1]
+        count = entry[2] if len(entry) == 3 else 1
+        for _ in range(max(1, int(count))):
+            optimizations.append(fake_optimization(frac, classical=energy, lattice_vectors=lattice))
+    summary = group_uep_minima(optimizations, source_structure=host, tolerance_ang=tolerance_ang)
+    store_uep_batch_search(
+        document,
+        job,
+        to_jsonable({"settings": {}, "results": optimizations, "grouping": summary, "log": ""}),
+    )
+    return job

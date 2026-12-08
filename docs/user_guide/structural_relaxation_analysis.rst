@@ -436,7 +436,8 @@ Select a site to see it on the right. The 3D view shows the host cell with the
 listed sites, the selected one ringed. Below it the facts panel gives:
 
 - for an unrelaxed UEP site, an estimate note above the facts card noting that
-  fields computed at a UEP site are estimates;
+  fields computed at a UEP site are estimates, plus a coordinate-frame warning
+  if an orphaned generated UEP start has no verified host-cell coordinate frame;
 - ``Origin``: the analysis and cluster (or UEP search and site) the site came
   from, and ``Grouped by``, the clustering method and its settings; a relaxed
   site in no cluster reads ``Single relaxation`` and an orphaned generated UEP

@@ -457,7 +457,8 @@ defined by two of these modules, and a pinned count may only fall.
        sort keys, count text, use links and the survey layer it hands its
        ``CellSurveyWidget``; renames and notes go through
        ``rename_stopping_site`` and ``set_site_notes``. For unrelaxed UEP sites
-       the facts panel shows ``UNRELAXED_SITE_NOTE`` above the facts card and
+       the facts panel shows ``UNRELAXED_SITE_NOTE`` above the facts card (plus
+       any coordinate-frame warning on an unverified generated UEP site) and
        omits ``Relaxed with``. In select mode
        (``choose_sites`` with a ``SiteSelectionRequest``) it chooses sites
        for a page instead: a leading check column, the pinned sites the page
@@ -1340,15 +1341,18 @@ defined by two of these modules, and a pinned count may only fall.
        when workspaces are stored, when a pin is stored or removed, when
        relaxations are imported or an import is removed, when UEP batch
        searches are stored or forgotten (``uep_results``), when UEP cluster
-       sites are added or removed, and when a muon relaxation or UEP job
+       sites are added or removed, when a muon relaxation or UEP job
        completes, is continued, is reset or is removed
        (``reconcile_after_relaxation_change`` and ``job_file_cleanup``; a
        removed relaxation first leaves every analysis workspace holding it, its
        grouping cleared, through
-       ``analysis_workspaces.release_removed_relaxations``). Downstream
+       ``analysis_workspaces.release_removed_relaxations``), and when a
+       Magnetic Fields form or workspace changes or is deleted while stale
+       orphan sites exist (``reconcile_after_magnetic_field_change``). Downstream
        use is read from the stored rows, and for Magnetic Fields through
        ``magnetic_field_results.magnetic_field_owner_forms`` (matching specific
-       UEP sites by source key when recorded).
+       UEP sites by source key and saved position consistency so repeat UEP
+       searches never misattribute links).
        The module also reads the records (``stopping_sites``,
        ``stopping_site_by_key``, ``pinned_stopping_sites``,
        ``pinned_sites_state``, ``stopping_sites_state``), renames them and stores notes
@@ -1620,7 +1624,10 @@ defined by two of these modules, and a pinned count may only fall.
        storing a finished, regrouped or discarded search
        (``store_uep_batch_search``, which also records the minima as a finding
        and reconciles stopping sites), reading them (``uep_batch_searches``,
-       ``uep_batch_search``), the
+       ``uep_batch_search``), shared UEP site-label, source-job and
+       periodic-position helpers (``UEP_CLUSTER_SITE_METHODS``,
+       ``UEP_POSITION_TOLERANCE``, ``normalize_uep_site_label``,
+       ``uep_source_job_id``, ``uep_positions_close``), the
        Generation page's UEP rows (``uep_cluster_source_rows``) and regrouping a
        stored search with a retired or missing grouping when a project loads
        (``regroup_saved_uep_searches``). It also reads and keeps the analysis

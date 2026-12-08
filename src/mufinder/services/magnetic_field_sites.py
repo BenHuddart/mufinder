@@ -28,10 +28,7 @@ from mufinder.persistence.codec import (
     int_or_none,
     uuid_or_none,
 )
-from mufinder.science.lattice import (
-    fractional_to_cartesian,
-    minimum_image_delta,
-)
+from mufinder.science.lattice import fractional_to_cartesian
 from mufinder.services.analysis_workspaces import analysis_workspaces
 from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_PAGE_OWNER,
@@ -41,7 +38,13 @@ from mufinder.services.magnetic_field_results import (
 from mufinder.services.muon_sites_summary import pinned_sites_by_representative
 from mufinder.services.project_document import ProjectDocument, active_host_structure
 from mufinder.services.project_summary import magnetic_field_workspaces
-from mufinder.services.uep_results import uep_batch_searches
+from mufinder.services.uep_results import (
+    UEP_CLUSTER_SITE_METHODS,
+    normalize_uep_site_label,
+    uep_batch_searches,
+    uep_positions_close,
+    uep_source_job_id,
+)
 from mufinder.services.uep_grouping import (
     uep_result_host_position,
     uep_search_lattice,
@@ -54,15 +57,7 @@ RELAXATION_SITE_SOURCE = "relaxation_clustering"
 #: The source of a fractional position typed in by the user.
 CUSTOM_SITE_SOURCE = "custom"
 
-#: Minimum-image fractional distance tolerance for matching periodic-equivalent UEP positions.
-_UEP_POSITION_TOLERANCE = 1e-6
-
-_LEGACY_UEP_LABEL_RE = re.compile(r"^uep\s+(?:cluster|site)(?:\s+(\d+.*))?$", re.IGNORECASE)
 _LEGACY_CLUSTER_LABEL_RE = re.compile(r"^cluster\s+(\d+.*)$", re.IGNORECASE)
-
-#: Generation methods of the stored UEP cluster sites the page offers. A site that
-#: an older project stored as ``uep_batch_cluster`` is not offered.
-UEP_CLUSTER_SITE_METHODS = frozenset({"uep_cluster", "uep_cluster_member"})
 
 _SOURCE_LABELS = {
     UEP_SITE_SOURCE: "UEP sites (unrelaxed estimate)",
@@ -92,17 +87,6 @@ def site_source_label(source: str) -> str:
     return _SOURCE_LABELS.get(source, source.replace("_", " ").title())
 
 
-def normalize_uep_site_label(label: str) -> str:
-    """Normalise legacy ``UEP cluster N`` / ``UEP Site N`` labels to ``UEP site N``."""
-
-    text = str(label).strip()
-    match = _LEGACY_UEP_LABEL_RE.match(text)
-    if match is None:
-        return text
-    suffix = match.group(1)
-    return f"UEP site {suffix}" if suffix else "UEP site"
-
-
 def normalize_uep_cluster_label(cluster_label: str | None) -> str | None:
     """Normalise a legacy UEP ``Cluster N`` label to ``Site N`` for display."""
 
@@ -120,34 +104,6 @@ def _generated_uep_site_label(raw_label: str | None) -> str:
     if normalized.lower().startswith("generated "):
         return normalized
     return f"Generated {normalized}"
-
-
-def _periodic_positions_close(
-    left: tuple[float, float, float],
-    right: tuple[float, float, float],
-    *,
-    tolerance: float = _UEP_POSITION_TOLERANCE,
-) -> bool:
-    if not all(math.isfinite(value) for value in (*left, *right)):
-        return False
-    delta = minimum_image_delta(left, right)
-    return math.sqrt(delta[0] ** 2 + delta[1] ** 2 + delta[2] ** 2) <= tolerance
-
-
-def _uep_source_job_id(properties: Mapping[str, object] | None) -> str | None:
-    if not isinstance(properties, Mapping):
-        return None
-    raw = properties.get("source_job_id")
-    if isinstance(raw, str) and raw.strip():
-        return raw.strip()
-    if isinstance(raw, UUID):
-        return str(raw)
-    source_key = properties.get("uep_source_key")
-    if isinstance(source_key, str) and ":" in source_key:
-        prefix = source_key.split(":", 1)[0].strip()
-        if uuid_or_none(prefix) is not None:
-            return prefix
-    return None
 
 
 def _site_name(option: MagneticMuonSiteOption) -> str:
@@ -183,22 +139,20 @@ def matching_muon_site_index(
     if target is None:
         return None
     target_job_id = (
-        _uep_source_job_id(target.properties) if target.source == UEP_SITE_SOURCE else None
+        uep_source_job_id(target.properties) if target.source == UEP_SITE_SOURCE else None
     )
     for index, option in enumerate(options):
         if not same_muon_site(option, target):
             continue
-        if target_job_id is not None and _uep_source_job_id(option.properties) != target_job_id:
+        if target_job_id is not None and uep_source_job_id(option.properties) != target_job_id:
             continue
         return index
     if target.source == UEP_SITE_SOURCE and target_job_id is not None:
         for index, option in enumerate(options):
             if (
                 option.source == UEP_SITE_SOURCE
-                and _uep_source_job_id(option.properties) == target_job_id
-                and _periodic_positions_close(
-                    option.fractional_position, target.fractional_position
-                )
+                and uep_source_job_id(option.properties) == target_job_id
+                and uep_positions_close(option.fractional_position, target.fractional_position)
             ):
                 return index
     return None
@@ -337,10 +291,10 @@ def uep_cluster_muon_site_options(
         cartesian = float_triplet(site.initial_cartesian_position)
         if not all(math.isfinite(value) for value in (*fractional, *cartesian)):
             continue
-        source_job_id = _uep_source_job_id(site.properties)
+        source_job_id = uep_source_job_id(site.properties)
         live_positions = live_positions_by_job.get(source_job_id) if source_job_id else None
         if live_positions and any(
-            _periodic_positions_close(fractional, live_position) for live_position in live_positions
+            uep_positions_close(fractional, live_position) for live_position in live_positions
         ):
             continue
         key = f"site:{site.id}"

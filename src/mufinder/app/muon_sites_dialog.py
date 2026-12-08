@@ -402,6 +402,12 @@ class MuonSitesDialog(StructureViewerDialog):
         self.stale_label.setWordWrap(True)
         self.stale_label.setTextFormat(Qt.TextFormat.PlainText)
         facts_layout.addWidget(self.stale_label)
+        self.warning_label = QLabel(facts)
+        style_warning_text(self.warning_label)
+        self.warning_label.setWordWrap(True)
+        self.warning_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.warning_label.hide()
+        facts_layout.addWidget(self.warning_label)
         self.estimate_label = QLabel(UNRELAXED_SITE_NOTE, facts)
         style_hint_text(self.estimate_label)
         self.estimate_label.setWordWrap(True)
@@ -764,6 +770,8 @@ class MuonSitesDialog(StructureViewerDialog):
                         elif row.stale_reason:
                             item.setForeground(muted_text_brush())
                             tips.append(f"Stale: {row.stale_reason}")
+                        if row.warning_text:
+                            tips.append(row.warning_text)
                         if tips:
                             item.setToolTip("\n".join(tips))
                         self.table.setItem(index, column + self._offset, item)
@@ -861,6 +869,7 @@ class MuonSitesDialog(StructureViewerDialog):
         if row is None:
             self.site_title.setText("")
             self.stale_label.hide()
+            self.warning_label.hide()
             self.estimate_label.hide()
             self.fact_card.set_message(NO_SITE_SHOWN_TEXT)
             self.no_use_label.hide()
@@ -874,6 +883,8 @@ class MuonSitesDialog(StructureViewerDialog):
             f"This site is stale. {row.stale_reason}" if row.stale_reason else ""
         )
         self.stale_label.setVisible(bool(row.stale_reason))
+        self.warning_label.setText(row.warning_text)
+        self.warning_label.setVisible(bool(row.warning_text))
         is_uep = row.origin_kind == STOPPING_SITE_UEP_ORIGIN
         self.estimate_label.setVisible(is_uep)
         groups = [list(group) for group in row.facts]

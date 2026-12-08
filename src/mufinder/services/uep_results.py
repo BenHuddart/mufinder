@@ -25,6 +25,8 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, dataclass
 import logging
+import math
+import re
 from typing import Any
 from uuid import UUID
 
@@ -34,6 +36,7 @@ from mufinder.persistence.migrations import (
     UEP_ANALYSIS_STATES_KEY,
     UEP_BATCH_SEARCH_RESULT_TYPE,
 )
+from mufinder.science.lattice import minimum_image_delta
 from mufinder.science.site_generation import SiteGenerationError
 from mufinder.science.uep import finite_float, optimization_result_from_dict, triple_from_payload
 from mufinder.science.uep_clustering import (
@@ -63,6 +66,54 @@ UEP_SEARCH_SETTING_KEYS = (
 )
 #: Display-state keys that select groups, which no longer exist once a search is regrouped.
 _SELECTION_KEYS = ("batch_selected_keys", "batch_selected_row")
+#: Generation methods of stored UEP cluster sites (excludes retired ``uep_batch_cluster``).
+UEP_CLUSTER_SITE_METHODS = frozenset({"uep_cluster", "uep_cluster_member"})
+#: Minimum-image fractional distance tolerance for matching periodic-equivalent UEP positions.
+UEP_POSITION_TOLERANCE = 1e-6
+_LEGACY_UEP_LABEL_RE = re.compile(r"^uep\s+(?:cluster|site)(?:\s+(\d+.*))?$", re.IGNORECASE)
+
+
+def normalize_uep_site_label(label: str) -> str:
+    """Normalise legacy ``UEP cluster N`` / ``UEP Site N`` labels to ``UEP site N``."""
+
+    text = str(label).strip()
+    match = _LEGACY_UEP_LABEL_RE.match(text)
+    if match is None:
+        return text
+    suffix = match.group(1)
+    return f"UEP site {suffix}" if suffix else "UEP site"
+
+
+def uep_source_job_id(properties: Mapping[str, object] | None) -> str | None:
+    """Return the UEP source job id recorded in ``properties``, or ``None``."""
+
+    if not isinstance(properties, Mapping):
+        return None
+    raw = properties.get("source_job_id")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    if isinstance(raw, UUID):
+        return str(raw)
+    source_key = properties.get("uep_source_key")
+    if isinstance(source_key, str) and ":" in source_key:
+        prefix = source_key.split(":", 1)[0].strip()
+        if uuid_or_none(prefix) is not None:
+            return prefix
+    return None
+
+
+def uep_positions_close(
+    left: tuple[float, float, float],
+    right: tuple[float, float, float],
+    *,
+    tolerance: float = UEP_POSITION_TOLERANCE,
+) -> bool:
+    """Return whether two fractional positions are periodic-equivalent within ``tolerance``."""
+
+    if not all(math.isfinite(value) for value in (*left, *right)):
+        return False
+    delta = minimum_image_delta(left, right)
+    return math.sqrt(delta[0] ** 2 + delta[1] ** 2 + delta[2] ** 2) <= tolerance
 
 
 @dataclass(frozen=True, slots=True)
@@ -498,9 +549,12 @@ def regroup_saved_uep_searches(document: ProjectDocument) -> set[UUID]:
 __all__ = [
     "UEP_ANALYSIS_STATES_KEY",
     "UEP_BATCH_SEARCH_RESULT_TYPE",
+    "UEP_CLUSTER_SITE_METHODS",
+    "UEP_POSITION_TOLERANCE",
     "UEP_SEARCH_SETTING_KEYS",
     "UepBatchSearch",
     "forget_uep_source_jobs",
+    "normalize_uep_site_label",
     "regroup_saved_uep_searches",
     "store_uep_analysis_state",
     "store_uep_batch_search",
@@ -508,4 +562,6 @@ __all__ = [
     "uep_batch_search",
     "uep_batch_searches",
     "uep_cluster_source_rows",
+    "uep_positions_close",
+    "uep_source_job_id",
 ]

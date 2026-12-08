@@ -33,10 +33,11 @@ from mufinder.app.muon_sites_dialog import (
 )
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import STOPPING_SITE_UEP_ORIGIN, CalculationDefinition, Job
+from mufinder.domain.models import STOPPING_SITE_UEP_ORIGIN, CalculationDefinition, MuonSite
 from mufinder.domain.workflows import HYPERFINE_SET_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
-from mufinder.services.magnetic_field_results import UNRELAXED_SITE_NOTE
+from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE, UNRELAXED_SITE_NOTE
 from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
+from mufinder.services.site_generation_service import UEP_COORDINATE_WARNING
 from mufinder.services.stopping_sites import (
     NEEDS_RELAXED_STRUCTURE_REASON,
     NOT_GROUPED_ANALYSIS,
@@ -46,14 +47,16 @@ from mufinder.services.stopping_sites import (
     ON_PAGE_REASON,
     SiteSelectionRequest,
     reconcile_after_relaxation_change,
+    reconcile_stopping_sites,
     relaxed_site_selection_reason,
     rename_stopping_site,
     stopping_sites,
 )
-from mufinder.services.uep_results import store_uep_batch_search
+from mufinder.services.uep_results import forget_uep_source_jobs
 from tests.support.controllers import make_context
 from tests.support.muon_sites import host_project, relaxation_job_id, two_site_project
 from tests.support.qt import open_and_take_focus, pump_until
+from tests.support.uep_results import store_grouped_uep_search
 
 
 @pytest.fixture
@@ -1146,63 +1149,11 @@ def test_choose_sites_returns_the_ticked_keys_or_nothing_on_cancel(
     )
 
 
-def _add_uep_site(doc, host, *, label: str = "FeO UEP") -> Job:
-    job = Job(
-        label=label,
-        workflow_stage=WorkflowStage.UEP,
-        calc_type="uep",
-        status=JobStatus.COMPLETED,
-    )
-    doc.jobs[job.id] = job
-    definition = CalculationDefinition(
-        workflow_stage=WorkflowStage.UEP,
-        calc_type="uep",
-        input_structure_ids=[host.id],
-        parameters={"job_ids_by_label": {label: str(job.id)}},
-    )
-    doc.calculations[definition.id] = definition
-    lattice = host.lattice_vectors
-    frac = [0.25, 0.25, 0.25]
-    cart = [sum(frac[axis] * lattice[axis][coord] for axis in range(3)) for coord in range(3)]
-    store_uep_batch_search(
-        doc,
-        job,
-        {
-            "settings": {},
-            "results": [
-                {
-                    "optimized_fractional_position": frac,
-                    "optimized_position_ang": cart,
-                    "classical_energy_ev": -16.0,
-                    "success": True,
-                    "classification": {"label": "minimum"},
-                }
-            ],
-            "grouping": {
-                "clustering_method": "symmetry_distance",
-                "threshold_ang": 0.25,
-                "energy_tolerance_ev": 1e-3,
-                "clusters": [
-                    {
-                        "cluster_index": 1,
-                        "size": 3,
-                        "representative_index": 0,
-                        "representative_fractional_position": frac,
-                        "representative_position_ang": cart,
-                        "minimum_energy_ev": -16.0,
-                        "member_indexes": [0],
-                    }
-                ],
-            },
-            "log": "",
-        },
-    )
-    return job
-
-
 def test_uep_only_project_shows_unrelaxed_sites_and_estimate_facts(qapp, tmp_path) -> None:
     _service, doc, host = host_project(tmp_path, "UEP only")
-    job = _add_uep_site(doc, host, label="FeO UEP")
+    job = store_grouped_uep_search(
+        doc, host, label="FeO UEP", minima=[((0.25, 0.25, 0.25), -16.0, 3)]
+    )
 
     dialog = _dialog(doc)
     assert not dialog.pinned_only_box.isChecked()
@@ -1214,6 +1165,7 @@ def test_uep_only_project_shows_unrelaxed_sites_and_estimate_facts(qapp, tmp_pat
     assert dialog.table.item(0, 6).text() == "No"
     assert dialog.estimate_label.isVisible()
     assert dialog.estimate_label.text() == UNRELAXED_SITE_NOTE
+    assert not dialog.warning_label.isVisible()
     facts = dict(item for group in dialog.fact_card.facts() for item in group)
     assert facts["UEP source job"] == "FeO UEP"
     assert "Relaxed with" not in facts
@@ -1232,9 +1184,87 @@ def test_uep_only_project_shows_unrelaxed_sites_and_estimate_facts(qapp, tmp_pat
     dialog.reject()
 
 
+def test_unverified_generated_uep_site_shows_coordinate_warning_in_catalogue(qapp, project) -> None:
+    unverified = MuonSite(
+        label="UEP cluster 1",
+        generation_method="uep_cluster",
+        source_structure_id=project.host.id,
+        initial_fractional_position=[0.25, 0.25, 0.25],
+        initial_cartesian_position=[1.0, 1.0, 1.0],
+        properties={"source_job_label": "Legacy UEP"},
+    )
+    project.doc.sites[unverified.id] = unverified
+    reconcile_stopping_sites(project.doc)
+    uep_record = next(
+        record
+        for record in stopping_sites(project.doc)
+        if record.origin_kind == STOPPING_SITE_UEP_ORIGIN
+    )
+
+    dialog = _dialog(project.doc, site_id=uep_record.id)
+    assert dialog.estimate_label.isVisible()
+    assert dialog.warning_label.isVisible()
+    assert dialog.warning_label.text() == UEP_COORDINATE_WARNING
+    uep_row_index = _names(dialog).index(uep_record.name)
+    assert UEP_COORDINATE_WARNING in dialog.table.item(uep_row_index, 0).toolTip()
+
+    # Switching back to a relaxed site hides both UEP warning and estimate labels.
+    dialog.select_site(_record(project.doc, "8c · site 1").id)
+    assert not dialog.warning_label.isVisible()
+    assert not dialog.estimate_label.isVisible()
+    dialog.reject()
+
+
+def test_clearing_magnetic_fields_reference_and_deleting_workspace_prunes_stale_uep_site(
+    qapp, shown_main_window, tmp_path
+) -> None:
+    from tests.support.main_window import open_project_with_host
+
+    window = shown_main_window
+    _service, doc, host = open_project_with_host(window, tmp_path)
+    job = store_grouped_uep_search(
+        doc, host, label="FeO UEP", minima=[((0.25, 0.25, 0.25), -16.0, 2)]
+    )
+    (uep_record,) = stopping_sites(doc)
+    selected_site = {
+        "source": UEP_SITE_SOURCE,
+        "label": "UEP site 1",
+        "fractional_position": [0.25, 0.25, 0.25],
+        "properties": {
+            "source_job_id": str(job.id),
+            "cluster": {"cluster_index": 1, "representative_index": 0},
+        },
+    }
+    doc.ui_state["magnetic_field_form"] = {"selected_muon_site": selected_site}
+    doc.ui_state["magnetic_field_workspaces"] = [
+        {"id": "mf-ws-1", "title": "UEP field", "form": {"selected_muon_site": selected_site}},
+        {"id": "mf-ws-2", "title": "Second field", "form": {"selected_muon_site": selected_site}},
+    ]
+    forget_uep_source_jobs(doc, {job.id})
+    assert uep_record.id in doc.stopping_sites
+    assert doc.stopping_sites[uep_record.id].stale_reason
+
+    # Clearing the main Magnetic Fields form keeps the stale site while workspaces still use it.
+    window._on_magnetic_field_form_state_changed({"selected_muon_site": None})
+    assert uep_record.id in doc.stopping_sites
+
+    # Clearing one workspace keeps the stale site while the second workspace still uses it.
+    window._on_magnetic_field_workspace_form_state_changed("mf-ws-1", {"selected_muon_site": None})
+    assert uep_record.id in doc.stopping_sites
+
+    # Deleting the last Magnetic Fields workspace referencing it prunes the stale site immediately.
+    window._delete_magnetic_field_workspace("mf-ws-2", confirm=False)
+    assert uep_record.id not in doc.stopping_sites
+    dialog = _dialog(doc)
+    assert dialog.table.rowCount() == 0
+    dialog.reject()
+
+
 def test_uep_rows_filter_cleanly_alongside_relaxed_sites(qapp, project) -> None:
     _pin(project)
-    job = _add_uep_site(project.doc, project.host, label="FeO UEP")
+    job = store_grouped_uep_search(
+        project.doc, project.host, label="FeO UEP", minima=[((0.25, 0.25, 0.25), -16.0, 3)]
+    )
     dialog = _dialog(project.doc)
 
     # Pinned relaxed sites start shown; unticking Pinned only reveals the UEP site too.
@@ -1263,7 +1293,9 @@ def test_uep_rows_filter_cleanly_alongside_relaxed_sites(qapp, project) -> None:
 
 
 def test_castep_select_mode_hides_and_greys_uep_sites_with_relaxed_reason(qapp, project) -> None:
-    _add_uep_site(project.doc, project.host, label="FeO UEP")
+    store_grouped_uep_search(
+        project.doc, project.host, label="FeO UEP", minima=[((0.25, 0.25, 0.25), -16.0, 3)]
+    )
     dialog = _dialog(project.doc, select=_request(project.doc))
 
     # Can be used here is checked by default and hides the UEP site.
@@ -1290,7 +1322,9 @@ def test_castep_select_mode_hides_and_greys_uep_sites_with_relaxed_reason(qapp, 
 
 def test_select_mode_allows_unrelaxed_and_already_selected_sites(qapp, project) -> None:
     _pin(project)
-    _add_uep_site(project.doc, project.host, label="FeO UEP")
+    store_grouped_uep_search(
+        project.doc, project.host, label="FeO UEP", minima=[((0.25, 0.25, 0.25), -16.0, 3)]
+    )
     uep_record = next(
         record
         for record in stopping_sites(project.doc)

@@ -231,6 +231,7 @@ from mufinder.services.uep_results import (
     UEP_ANALYSIS_STATES_KEY,
     uep_cluster_source_rows,
 )
+from mufinder.services.stopping_sites import reconcile_after_magnetic_field_change
 from mufinder.services.analysis_workspaces import analysis_workspaces
 from mufinder.services.muon_sites_summary import (
     muon_sites_summary_empty_states,
@@ -3249,6 +3250,7 @@ class MainWindow(QMainWindow):
         self._document.ui_state[self._MAGNETIC_FIELD_FORM_KEY] = store_magnetic_field_results(
             self._document, MAGNETIC_FIELD_PAGE_OWNER, state, journal_title="Magnetic Fields"
         )
+        reconcile_after_magnetic_field_change(self._document)
         self._refresh_journal_view()
 
     def _normalize_magnetic_field_workspace_title(self, title: object) -> str:
@@ -3289,27 +3291,20 @@ class MainWindow(QMainWindow):
             return
         workspace = next(
             (
-                workspace
-                for workspace in self._magnetic_field_workspaces_state()
-                if str(workspace.get("id", "")).strip() == workspace_id
+                w
+                for w in self._magnetic_field_workspaces_state()
+                if str(w.get("id", "")).strip() == workspace_id
             ),
             None,
         )
         if workspace is None:
             return
-        self._replace_magnetic_field_workspace(
-            workspace_id,
-            {
-                "form": store_magnetic_field_results(
-                    self._document,
-                    workspace_id,
-                    state,
-                    journal_title=self._normalize_magnetic_field_workspace_title(
-                        workspace.get("title", "")
-                    ),
-                )
-            },
+        title = self._normalize_magnetic_field_workspace_title(workspace.get("title", ""))
+        form = store_magnetic_field_results(
+            self._document, workspace_id, state, journal_title=title
         )
+        self._replace_magnetic_field_workspace(workspace_id, {"form": form})
+        reconcile_after_magnetic_field_change(self._document)
         self._refresh_journal_view()
 
     def _on_magnetic_field_workspace_title_changed(self, workspace_id: str, title: str) -> None:
@@ -3384,20 +3379,20 @@ class MainWindow(QMainWindow):
         title = self._normalize_magnetic_field_workspace_title(
             target.get("title", "Magnetic Field Workspace")
         )
-        if confirm:
-            if not workflow_table_utils.confirm_destructive(
-                self,
-                "Delete magnetic field workspace",
-                f"Delete magnetic field workspace '{title}'?",
-                accept_label="Delete workspace",
-            ):
-                return
+        if confirm and not workflow_table_utils.confirm_destructive(
+            self,
+            "Delete magnetic field workspace",
+            f"Delete magnetic field workspace '{title}'?",
+            accept_label="Delete workspace",
+        ):
+            return
         self._document.ui_state[self._MAGNETIC_FIELD_WORKSPACES_KEY] = [
             workspace
             for workspace in workspaces
             if str(workspace.get("id", "")).strip() != workspace_id
         ]
         remove_magnetic_field_results(self._document, workspace_id)
+        reconcile_after_magnetic_field_change(self._document)
         self._sync_magnetic_field_workspace_views()
         self._refresh_navigator()
         route = self._project_navigator.active_route()  # rebuilt pages are shown again
