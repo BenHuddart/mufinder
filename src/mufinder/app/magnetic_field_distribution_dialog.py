@@ -85,6 +85,65 @@ def distribution_title_label(
     return f"{label} ({', '.join(marks)})" if marks else label
 
 
+_COLOUR_ROLE_ATTR = "_mufinder_distribution_colour_role"
+
+
+def _tag_colour_role(artist: object, kind: str, index: int = 0) -> None:
+    setattr(artist, _COLOUR_ROLE_ATTR, (kind, index))
+
+
+def restyle_distribution_plot(figure: Figure, canvas: object) -> None:
+    """Restyle an already-drawn distribution figure in place for the current theme.
+
+    Updates figure/axis/artist/legend colours without calling ``figure.clear()``,
+    preserving the ``Axes`` instance, current zoom/pan limits, and any
+    ``NavigationToolbar2QT`` Home/Back/Forward history stack.
+    """
+
+    palette = current_palette()
+    series_colours = plot_series_colours()
+    figure.set_facecolor(palette.bg_surface)
+    if not figure.axes:
+        canvas.draw_idle()  # type: ignore[attr-defined]
+        return
+    axis = figure.axes[0]
+    style_plot_axes(axis)
+
+    for line in axis.lines:
+        role = getattr(line, _COLOUR_ROLE_ATTR, None)
+        if not isinstance(role, tuple) or len(role) != 2:
+            continue
+        kind, idx = role
+        if kind == "categorical":
+            line.set_color(categorical_colour(int(idx)))
+        elif kind == "total":
+            line.set_color(series_colours.total)
+
+    for collection in axis.collections:
+        role = getattr(collection, _COLOUR_ROLE_ATTR, None)
+        if not isinstance(role, tuple) or len(role) != 2:
+            continue
+        kind, idx = role
+        if kind == "categorical":
+            colour = categorical_colour(int(idx))
+            collection.set_facecolor(colour)
+            collection.set_edgecolor(colour)
+        elif kind == "total":
+            colour = series_colours.total
+            collection.set_facecolor(colour)
+            collection.set_edgecolor(colour)
+
+    for text in axis.texts:
+        role = getattr(text, _COLOUR_ROLE_ATTR, None)
+        if isinstance(role, tuple) and role and role[0] == "muted":
+            text.set_color(palette.text_muted)
+
+    if axis.get_legend() is not None:
+        style_plot_legend(axis.legend(loc="best", frameon=True))
+
+    canvas.draw_idle()  # type: ignore[attr-defined]
+
+
 def draw_distribution_plot(
     figure: Figure,
     canvas: object,
@@ -129,7 +188,7 @@ def draw_distribution_plot(
         series_error = str(exc)
 
     if not series:
-        axis.text(
+        empty_text = axis.text(
             0.5,
             0.5,
             "No distribution samples available."
@@ -140,6 +199,7 @@ def draw_distribution_plot(
             color=palette.text_muted,
             transform=axis.transAxes,
         )
+        _tag_colour_role(empty_text, "muted")
         canvas.draw_idle()  # type: ignore[attr-defined]
         return series_error
 
@@ -168,8 +228,10 @@ def draw_distribution_plot(
             color=categorical_colour(colour_index),
             label=curve.merged_label,
         )[0]
+        _tag_colour_role(line, "categorical", colour_index)
         fill_alpha = 0.24 if total_sites == 1 else 0.06
-        axis.fill_between(plot_x, plot_y, color=line.get_color(), alpha=fill_alpha)
+        fill = axis.fill_between(plot_x, plot_y, color=line.get_color(), alpha=fill_alpha)
+        _tag_colour_role(fill, "categorical", colour_index)
         if curve.densities_per_T.size:
             y_max = max(y_max, float(np.max(curve.densities_per_T)))
         colour_index += 1
@@ -185,7 +247,9 @@ def draw_distribution_plot(
             color=plot_series_colours().total,
             label="Site average",
         )[0]
-        axis.fill_between(avg_x, avg_y, color=avg_line.get_color(), alpha=0.16)
+        _tag_colour_role(avg_line, "total")
+        avg_fill = axis.fill_between(avg_x, avg_y, color=avg_line.get_color(), alpha=0.16)
+        _tag_colour_role(avg_fill, "total")
         if prepared.average_density.size:
             y_max = max(y_max, float(np.max(prepared.average_density)))
 
@@ -197,7 +261,7 @@ def draw_distribution_plot(
                 weight = entry.count / float(total_sites)
                 weight_text = f", {entry.count}/{total_sites}" if total_sites > 1 else ""
                 label = f"{entry.merged_label} ({entry.field_T:.4g} T{weight_text})"
-                axis.plot(
+                marker_line = axis.plot(
                     [entry.field_T, entry.field_T],
                     [0.0, weight],
                     linestyle="--",
@@ -206,14 +270,15 @@ def draw_distribution_plot(
                     markevery=[1],
                     color=categorical_colour(colour_index),
                     label=label,
-                )
+                )[0]
+                _tag_colour_role(marker_line, "categorical", colour_index)
                 colour_index += 1
         else:
             y_top = max(y_max * 1.08, 1e-6)
             marker_height = 0.85 * y_top
             for entry in prepared.merged_lines:
                 label = f"{entry.merged_label} ({entry.field_T:.4g} T, {entry.count}/{total_sites})"
-                axis.plot(
+                marker_line = axis.plot(
                     [entry.field_T, entry.field_T],
                     [0.0, marker_height],
                     linestyle="--",
@@ -222,7 +287,8 @@ def draw_distribution_plot(
                     markevery=[1],
                     color=categorical_colour(colour_index),
                     label=label,
-                )
+                )[0]
+                _tag_colour_role(marker_line, "categorical", colour_index)
                 colour_index += 1
     else:
         y_top = max(y_max * 1.08, 1e-6)
@@ -245,6 +311,7 @@ def _distribution_export_notes(
     *,
     estimate: bool = False,
     older_method: bool = False,
+    extra_notes: Sequence[str] = (),
     single_valued: Sequence[tuple[float, str]] = (),
     single_valued_multiplicities: Sequence[int] = (),
     continuous_columns: Sequence[tuple[str, str, int]] = (),
@@ -257,6 +324,10 @@ def _distribution_export_notes(
         lines.append(f"Estimate: {UNRELAXED_SITE_NOTE}")
     if older_method:
         lines.append(f"Older method: {OLDER_METHOD_RESULTS_NOTE}")
+    for note in extra_notes:
+        cleaned = str(note).strip()
+        if cleaned:
+            lines.append(cleaned)
     for col_name, label, mult in continuous_columns:
         if total_sites > 1 or mult > 1:
             lines.append(
@@ -307,6 +378,7 @@ def build_distribution_table_export(
     *,
     estimate: bool = False,
     older_method: bool = False,
+    extra_notes: Sequence[str] = (),
     provenance: ExportProvenance = ExportProvenance(),
 ) -> TableExport:
     """Build the plotted distributions as a :class:`TableExport`."""
@@ -319,7 +391,12 @@ def build_distribution_table_export(
     total_sites = prepared.total_sites
     if not series:
         notes = _distribution_export_notes(
-            results, series, estimate=estimate, older_method=older_method, total_sites=total_sites
+            results,
+            series,
+            estimate=estimate,
+            older_method=older_method,
+            extra_notes=extra_notes,
+            total_sites=total_sites,
         )
         return TableExport(
             title="MuFinder field distribution export",
@@ -333,6 +410,7 @@ def build_distribution_table_export(
             series,
             estimate=estimate,
             older_method=older_method,
+            extra_notes=extra_notes,
             single_valued=prepared.single_valued,
             single_valued_multiplicities=prepared.single_valued_multiplicities,
             total_sites=total_sites,
@@ -382,6 +460,7 @@ def build_distribution_table_export(
         series,
         estimate=estimate,
         older_method=older_method,
+        extra_notes=extra_notes,
         single_valued=prepared.single_valued,
         single_valued_multiplicities=prepared.single_valued_multiplicities,
         continuous_columns=continuous_meta,
@@ -447,7 +526,7 @@ class MagneticFieldDistributionDialog(QDialog):
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
         super().changeEvent(event)
         if is_theme_change_event(event):
-            self._draw_plot(preserve_limits=True)
+            restyle_distribution_plot(self._figure, self._canvas)
 
     def _draw_plot(self, *, preserve_limits: bool = False) -> None:
         self._series_error = draw_distribution_plot(

@@ -7,7 +7,6 @@ from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent
 
 import mufinder.app.magnetic_field_results_dialog as results_dialog_module
 from mufinder.app.magnetic_field_results_dialog import (
@@ -259,8 +258,9 @@ def test_results_dialog_commensurate_modulated_merges_dipolar_lorentz_and_legacy
 
 
 def test_results_dialog_distribution_plot_breakdown_and_plot_export(
-    qapp, tmp_path, monkeypatch
+    restore_app_theme, tmp_path, monkeypatch
 ) -> None:
+    qapp = restore_app_theme
     _service, doc, _host, mag_struct, sample = _setup_project(tmp_path, "Dist")
     row = add_manual_row(
         doc,
@@ -692,7 +692,9 @@ def test_results_dialog_facts_stay_tied_to_saved_calculation_payload(
         dialog.close()
 
 
-def test_results_dialog_preserves_distribution_zoom_on_theme_change(qapp, tmp_path) -> None:
+def test_results_dialog_preserves_distribution_zoom_on_theme_change(
+    restore_app_theme, tmp_path
+) -> None:
     _service, doc, _host, mag_struct, _sample = _setup_project(tmp_path, "ZoomTheme")
     row = add_manual_row(
         doc, (0.25, 0.25, 0.25), label="Zoom site", magnetic_structure_id=mag_struct.id
@@ -701,14 +703,89 @@ def test_results_dialog_preserves_distribution_zoom_on_theme_change(qapp, tmp_pa
 
     dialog = MagneticFieldResultsDialog(doc, row.id)
     try:
+        dialog.show()
+        restore_app_theme.processEvents()
+        dialog._dist_plot_frame.pop_out()
+        popped = dialog._dist_plot_frame.popped_out_window
+        assert popped is not None
+        toolbar = popped.toolbar
         axis = dialog._dist_figure.axes[0]
+        initial_xlim = axis.get_xlim()
+        toolbar.push_current()
         axis.set_xlim(0.08, 0.19)
         axis.set_ylim(0.5, 4.5)
+        toolbar.push_current()
 
-        dialog.changeEvent(QEvent(QEvent.Type.PaletteChange))
+        apply_theme(restore_app_theme, THEME_DARK)
+        restore_app_theme.processEvents()
 
-        restored = dialog._dist_figure.axes[0]
-        assert restored.get_xlim() == pytest.approx((0.08, 0.19))
-        assert restored.get_ylim() == pytest.approx((0.5, 4.5))
+        # Same Axes instance, preserved zoom limits, and working toolbar Back history.
+        assert dialog._dist_figure.axes[0] is axis
+        assert axis.get_xlim() == pytest.approx((0.08, 0.19))
+        assert axis.get_ylim() == pytest.approx((0.5, 4.5))
+        toolbar.back()
+        assert axis.get_xlim() == pytest.approx(initial_xlim)
+    finally:
+        dialog._dist_plot_frame.show_here()
+        dialog.close()
+
+
+def test_results_dialog_labels_current_assignments_and_exports_status_warning(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, _host, mag_struct, sample = _setup_project(tmp_path, "OutOfDateFacts")
+    other_struct = create_magnetic_structure(
+        doc,
+        name="Other AFM",
+        model=MagneticStructureModel(
+            components=(
+                build_collinear_component(
+                    label="Fe AFM",
+                    selector=AtomSelector.species("Fe"),
+                    q_coeff=(0.5, 0.0, 0.0),
+                    moment=(0.0, 0.0, 1.5),
+                ),
+            )
+        ),
+    )
+    row = add_manual_row(
+        doc,
+        (0.25, 0.25, 0.25),
+        label="Reassigned site",
+        magnetic_structure_id=mag_struct.id,
+        sample_id=sample.id,
+    )
+    store_row_field_result(doc, row.id, kind="distribution", results=[_distribution_result()])
+
+    # Reassign magnetic structure and clear sample without recalculating -> EDITED status.
+    update_row(doc, row.id, magnetic_structure_id=other_struct.id, sample_id=None)
+
+    dialog = MagneticFieldResultsDialog(doc, row.id)
+    try:
+        facts = dict(item for group in dialog._fact_card.facts() for item in group)
+        assert "Current magnetic structure" in facts
+        assert facts["Current magnetic structure"] == "Other AFM"
+        assert "Current sample" in facts
+        assert facts["Current sample"] == "None"
+        assert "Magnetic structure" not in facts
+        assert "Sample" not in facts
+
+        md_path = tmp_path / "reassigned.md"
+        monkeypatch.setattr(
+            results_dialog_module, "ask_save_path", lambda *_args, **_kwargs: md_path
+        )
+        monkeypatch.setattr(results_dialog_module, "report_export_saved", lambda *_args: None)
+        dialog._export_table_button.click()
+        md_text = md_path.read_text(encoding="utf-8")
+        assert "**Current magnetic structure:** Other AFM" in md_text
+        assert "**Current sample:** None" in md_text
+
+        dat_path = tmp_path / "reassigned.dat"
+        monkeypatch.setattr(
+            results_dialog_module, "ask_save_path", lambda *_args, **_kwargs: dat_path
+        )
+        dialog._export_plot_button.click()
+        dat_text = dat_path.read_text(encoding="utf-8")
+        assert "# Warning: Inputs changed since the last calculation." in dat_text
     finally:
         dialog.close()

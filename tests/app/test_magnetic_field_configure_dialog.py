@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import math
 from uuid import uuid4
 
 import pytest
@@ -922,3 +923,172 @@ def test_manual_coordinates_out_of_range_rejected_in_both_dialogs(qapp, tmp_path
         assert cfg_dlg.result() != QDialog.DialogCode.Accepted
     finally:
         cfg_dlg.close()
+
+
+def test_hyperfine_prefill_recalculates_or_prompts_when_contact_shell_changes(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    service, doc, host = _project_with_host(tmp_path, "ShellRecalc")
+    site, relaxed_struct, relax_job = _add_relaxed_stopping_site(service, doc, host)
+    # Two Fe ions at different distances with different moments -> nnn=1 vs nnn=2 gives different coupling.
+    hf_job = Job(id=uuid4(), label="hf_recalc")
+    doc.jobs[hf_job.id] = hf_job
+    hf_run = CalculationRun(id=uuid4(), job_id=hf_job.id, run_index=1)
+    hf_res = Result(
+        id=uuid4(),
+        calculation_run_id=hf_run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={
+            "spin_density_bohr3": 0.02,
+            "contact_shell": {
+                "lattice_vectors_ang": [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]],
+                "muon_cartesian_ang": [4.0, 4.0, 4.0],
+                "host_cartesian_ang": [[2.5, 4.0, 4.0], [6.0, 4.0, 4.0]],
+                "host_moments_muB": [1.0, 3.0],
+            },
+            "source_relaxation_job_id": str(relax_job.id),
+            "relaxed_structure_id": str(relaxed_struct.id),
+            "charge_state": POSITIVE_MUON_CHARGE_STATE,
+        },
+    )
+    hf_run.result_id = hf_res.id
+    doc.runs[hf_run.id] = hf_run
+    doc.results[hf_res.id] = hf_res
+
+    row = add_row_from_stopping_site(
+        doc, site.id, label="Recalc site", contact_nnn=1, contact_rcont=3.5
+    )
+    dialog = MagneticFieldConfigureDialog(doc, [row])
+    try:
+        dialog._fill_hyperfine_button.click()
+        coupling_nnn1 = float(dialog._coupling_edit.text())
+        assert dialog._ok_button.isEnabled()
+
+        # 1. Changing to nnn=2 (valid) recalculates the filled coupling automatically.
+        def _set_nnn2(shell_dlg: ContactShellDialog) -> int:
+            shell_dlg._contact_nnn.setValue(2)
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(configure_dialog_module.ContactShellDialog, "exec", _set_nnn2)
+        dialog._shell_button.click()
+        coupling_nnn2 = float(dialog._coupling_edit.text())
+        assert not math.isclose(coupling_nnn1, coupling_nnn2, rel_tol=1e-3)
+        assert dialog._ok_button.isEnabled()
+
+        # 2. Changing to nnn=4, rcont=5.0 (reaches outside the 8 Å cell) invalidates prefill.
+        def _set_nnn4(shell_dlg: ContactShellDialog) -> int:
+            shell_dlg._contact_nnn.setValue(4)
+            shell_dlg._contact_rcont.setValue(5.0)
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(configure_dialog_module.ContactShellDialog, "exec", _set_nnn4)
+        dialog._shell_button.click()
+        assert not dialog._ok_button.isEnabled()
+        assert "contact shell changed" in dialog._warning_label.text().lower()
+
+        # Entering a manual coupling clears the stale-prefill prompt and re-enables OK.
+        dialog._coupling_edit.setText("0.25")
+        dialog._on_coupling_edited("0.25")
+        assert dialog._ok_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_contact_shell_dialog_rejects_radii_below_minimum_in_mixed_mode(qapp) -> None:
+    dlg = ContactShellDialog(nnn_mixed=True, rcont_mixed=True)
+    try:
+        assert dlg._ok_button is not None
+        assert dlg._ok_button.isEnabled()
+        assert not dlg.rcont_edited()
+
+        dlg._contact_rcont.setValue(0.05)
+        assert not dlg._ok_button.isEnabled()
+        assert "at least 0.1" in dlg._contact_tie_warning.text()
+        dlg.accept()
+        assert dlg.result() != QDialog.DialogCode.Accepted
+        assert not dlg.rcont_edited()
+
+        # Restoring to 0.0 (<mixed>) re-enables OK and leaves rcont unedited.
+        dlg._contact_rcont.setValue(0.0)
+        assert dlg._ok_button.isEnabled()
+        assert not dlg.rcont_edited()
+    finally:
+        dlg.close()
+
+
+def test_prefilled_high_precision_coords_and_small_hyperfine_coupling_stay_valid(
+    qapp, tmp_path
+) -> None:
+    service, doc, host = _project_with_host(tmp_path, "SmallValues")
+    manual_row = add_manual_row(
+        doc,
+        (0.000123456, 0.25, 0.5),
+        label="Tiny coord",
+    )
+    cfg_manual = MagneticFieldConfigureDialog(doc, [manual_row])
+    try:
+        assert cfg_manual._manual_fx is not None
+        assert cfg_manual._manual_fx.hasAcceptableInput()
+        assert cfg_manual._ok_button.isEnabled()
+        # Unrelated edit (toggle equivalent sites) succeeds without re-rejecting coordinates.
+        cfg_manual._equiv_checkbox.setChecked(False)
+        assert cfg_manual._ok_button.isEnabled()
+        cfg_manual.accept()
+        assert cfg_manual.result() == QDialog.DialogCode.Accepted
+    finally:
+        cfg_manual.close()
+
+    # Small hyperfine prefill (~1.23456789e-6 and ~1.234567e-4) satisfies coupling validator.
+    site, relaxed_struct, relax_job = _add_relaxed_stopping_site(service, doc, host)
+    _add_hyperfine_result(
+        doc,
+        host,
+        relaxed_struct,
+        relax_job,
+        job_label="hf_tiny",
+        spin_density_bohr3=1.23456789e-6 * 2.0 * (0.529177210903**3),
+    )
+    site_row = add_row_from_stopping_site(
+        doc, site.id, label="Tiny HF", contact_nnn=2, contact_rcont=4.0
+    )
+    cfg_hf = MagneticFieldConfigureDialog(doc, [site_row])
+    try:
+        cfg_hf._fill_hyperfine_button.click()
+        assert cfg_hf._coupling_edit.hasAcceptableInput()
+        assert cfg_hf._ok_button.isEnabled()
+        cfg_hf.accept()
+        assert cfg_hf.result() == QDialog.DialogCode.Accepted
+    finally:
+        cfg_hf.close()
+
+
+def test_unchecking_measured_magnetization_clears_invalid_edit_and_enables_ok(
+    qapp, tmp_path
+) -> None:
+    _service, doc, _host = _project_with_host(tmp_path, "DisableAfterInvalid")
+    sample = create_sample(doc, name="Sphere", sample=DemagnetizingSample(shape="sphere"))
+    row = add_manual_row(
+        doc,
+        (0.25, 0.25, 0.25),
+        label="Sampled row",
+        sample_id=sample.id,
+        use_measured_magnetization=False,
+        measured_magnetization=None,
+    )
+    dialog = MagneticFieldConfigureDialog(doc, [row])
+    try:
+        dialog._use_measured_checkbox.setChecked(True)
+        dialog._measured_mag_input.edits[0].setText("5000.0")  # out of [-1000, 1000] range
+        dialog._on_measured_component_edited(0)
+        assert not dialog._ok_button.isEnabled()
+
+        # Unchecking Measured bulk magnetisation re-enables OK without repairing disabled boxes.
+        dialog._use_measured_checkbox.setChecked(False)
+        assert dialog._ok_button.isEnabled()
+        dialog.accept()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        patch = dialog.patch()
+        assert patch.use_measured_magnetization is False
+        assert "measured_magnetization" not in patch.changed_fields
+    finally:
+        dialog.close()

@@ -193,6 +193,43 @@ def _sample_summary_label(saved_sample: SavedSample) -> str:
     return name
 
 
+def _format_for_decimal_edit(value: float, *, decimals: int) -> str:
+    """Format ``value`` so it satisfies ``DecimalLineEdit(..., decimals=decimals)``."""
+
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        return ""
+    if numeric == 0.0:
+        return "0"
+    plain = f"{numeric:g}"
+    mantissa = plain.lower().split("e", 1)[0]
+    if "." not in mantissa or len(mantissa.split(".", 1)[1]) <= decimals:
+        return plain
+    sci = f"{numeric:.{decimals}e}"
+    mant, exp = sci.split("e", 1)
+    if "." in mant:
+        mant = mant.rstrip("0").rstrip(".")
+    return f"{mant}e{exp}"
+
+
+def _format_text_for_decimal_edit(
+    edit: DecimalLineEdit, text: str, numeric: float, *, decimals: int
+) -> str:
+    """Keep ``text`` when it satisfies ``edit``'s validator, else reformat ``numeric``."""
+
+    stripped = text.strip()
+    if stripped:
+        mantissa = stripped.lower().split("e", 1)[0]
+        if "." not in mantissa or len(mantissa.split(".", 1)[1]) <= decimals:
+            try:
+                parsed = float(stripped)
+            except ValueError:
+                parsed = float("nan")
+            if math.isfinite(parsed) and edit.minimum() <= parsed <= edit.maximum():
+                return stripped
+    return _format_for_decimal_edit(numeric, decimals=decimals)
+
+
 def _format_triplet(values: Sequence[float], *, decimals: int = 4) -> str:
     return f"({values[0]:.{decimals}f}, {values[1]:.{decimals}f}, {values[2]:.{decimals}f})"
 
@@ -282,6 +319,15 @@ class ContactShellDialog(QDialog):
         self._contact_tie_warning.setWordWrap(True)
         style_warning_text(self._contact_tie_warning)
         layout.addWidget(self._contact_tie_warning)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self._ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
         self._contact_nnn.setKeyboardTracking(False)
         self._contact_rcont.setKeyboardTracking(False)
         self._contact_nnn.valueChanged.connect(self._on_nnn_changed)
@@ -291,13 +337,6 @@ class ContactShellDialog(QDialog):
         if (rcont_line := self._contact_rcont.lineEdit()) is not None:
             rcont_line.textEdited.connect(self._on_rcont_text_edited)
         self._refresh_contact_tie_warning()
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
 
     def _on_nnn_changed(self, _value: int) -> None:
         self._nnn_edited = True
@@ -312,6 +351,36 @@ class ContactShellDialog(QDialog):
 
     def _on_rcont_text_edited(self, _text: str) -> None:
         self._rcont_edited = True
+        if self._rcont_mixed:
+            rcont_error = self._rcont_validation_error()
+            if self._ok_button is not None:
+                self._ok_button.setEnabled(rcont_error is None)
+            if rcont_error is not None:
+                self._contact_tie_warning.setText(rcont_error)
+                self._contact_tie_warning.setVisible(True)
+            elif self._contact_tie_check is None:
+                self._contact_tie_warning.setText("")
+                self._contact_tie_warning.setVisible(False)
+
+    def _rcont_validation_error(self) -> str | None:
+        if not self._rcont_mixed:
+            return None
+        rcont_val = float(self._contact_rcont.value())
+        if (rcont_line := self._contact_rcont.lineEdit()) is not None:
+            raw_text = rcont_line.text().strip()
+            if raw_text and raw_text != _MIXED_TEXT:
+                try:
+                    typed = float(raw_text)
+                except ValueError:
+                    typed = None
+                if typed is not None and math.isfinite(typed):
+                    rcont_val = typed
+        if 1e-9 < rcont_val < MIN_CONTACT_RADIUS_ANG - 1e-9:
+            return (
+                f"Contact radius must be at least {MIN_CONTACT_RADIUS_ANG:g} Å "
+                f"(or left as '{_MIXED_TEXT}')."
+            )
+        return None
 
     def nnn_edited(self) -> bool:
         """Return whether the user changed ``contact_nnn`` to a concrete value."""
@@ -325,16 +394,27 @@ class ContactShellDialog(QDialog):
         """Return whether the user changed ``contact_rcont`` to a concrete value."""
 
         self._contact_rcont.interpretText()
-        if self._rcont_mixed and float(self._contact_rcont.value()) < MIN_CONTACT_RADIUS_ANG:
+        rcont_val = float(self._contact_rcont.value())
+        if self._rcont_mixed and rcont_val <= 1e-9:
+            return False
+        if rcont_val < MIN_CONTACT_RADIUS_ANG - 1e-9:
             return False
         return self._rcont_edited
 
     def _refresh_contact_tie_warning(self) -> None:
-        """Show whether the Contact neighbours split a tie of the nearest magnetic ions."""
+        """Show radius validation errors or contact-shell tie warnings."""
+
+        rcont_error = self._rcont_validation_error()
+        if self._ok_button is not None:
+            self._ok_button.setEnabled(rcont_error is None)
+        if rcont_error is not None:
+            self._contact_tie_warning.setText(rcont_error)
+            self._contact_tie_warning.setVisible(True)
+            return
 
         nnn_val = int(self._contact_nnn.value())
         rcont_val = float(self._contact_rcont.value())
-        has_concrete = nnn_val >= 1 and rcont_val >= MIN_CONTACT_RADIUS_ANG
+        has_concrete = nnn_val >= 1 and rcont_val >= MIN_CONTACT_RADIUS_ANG - 1e-9
         warnings = (
             tuple(self._contact_tie_check(nnn_val, rcont_val))
             if self._contact_tie_check is not None and has_concrete
@@ -349,6 +429,18 @@ class ContactShellDialog(QDialog):
         self._contact_tie_warning.setText(text)
         self._contact_tie_warning.setVisible(bool(text))
 
+    def accept(self) -> None:
+        self._contact_nnn.interpretText()
+        self._contact_rcont.interpretText()
+        rcont_error = self._rcont_validation_error()
+        if rcont_error is not None:
+            self._contact_tie_warning.setText(rcont_error)
+            self._contact_tie_warning.setVisible(True)
+            if self._ok_button is not None:
+                self._ok_button.setEnabled(False)
+            return
+        super().accept()
+
     def settings(self) -> MagneticFieldCalculationSettings:
         """The contact-shell settings as the dialog shows them."""
 
@@ -361,7 +453,7 @@ class ContactShellDialog(QDialog):
             contact_nnn=nnn_val if nnn_val >= 1 else int(self._settings.contact_nnn),
             contact_rcont=(
                 contact_rcont_or_default(rcont_val)
-                if rcont_val >= MIN_CONTACT_RADIUS_ANG
+                if rcont_val >= MIN_CONTACT_RADIUS_ANG - 1e-9
                 else float(self._settings.contact_rcont)
             ),
         )
@@ -408,7 +500,7 @@ class ManualMuonSiteDialog(QDialog):
         self._fx_edit, self._fy_edit, self._fz_edit = (
             DecimalLineEdit(
                 self,
-                text=f"{val:g}",
+                text=_format_for_decimal_edit(val, decimals=6),
                 minimum=-10.0,
                 maximum=10.0,
                 decimals=6,
@@ -700,6 +792,8 @@ class MagneticFieldConfigureDialog(QDialog):
         self._prefill_candidates: list[HyperfinePrefillCandidate] = []
         self._prefill_unavailable_reason = ""
         self._prefill_warning = ""
+        self._prefilled_hyperfine_result_id: UUID | None = None
+        self._prefill_stale_error = ""
 
         # Header widgets.
         quoted_names = [f"'{row.label}'" if row.label.strip() else "" for row in self._rows]
@@ -741,7 +835,7 @@ class MagneticFieldConfigureDialog(QDialog):
             edits = tuple(
                 DecimalLineEdit(
                     self,
-                    text=f"{float(val):g}",
+                    text=_format_for_decimal_edit(val, decimals=6),
                     minimum=-10.0,
                     maximum=10.0,
                     decimals=6,
@@ -815,7 +909,11 @@ class MagneticFieldConfigureDialog(QDialog):
         self._distortion_checkbox.stateChanged.connect(self._on_distortion_state_changed)
 
         # Contact hyperfine coupling controls.
-        initial_coupling_text = "" if self._coupling_mixed else f"{next(iter(coupling_values)):g}"
+        initial_coupling_text = (
+            ""
+            if self._coupling_mixed
+            else _format_for_decimal_edit(next(iter(coupling_values)), decimals=8)
+        )
         self._coupling_edit = DecimalLineEdit(
             self,
             text=initial_coupling_text,
@@ -916,7 +1014,7 @@ class MagneticFieldConfigureDialog(QDialog):
                 edit.setText("")
                 edit.setPlaceholderText(_MIXED_TEXT)
             elif self._measured_comp_common[axis] is not None:
-                edit.setText(f"{self._measured_comp_common[axis]:g}")
+                edit.setText(_format_for_decimal_edit(self._measured_comp_common[axis], decimals=6))
                 edit.setPlaceholderText("")
             else:
                 edit.setText("")
@@ -1138,6 +1236,8 @@ class MagneticFieldConfigureDialog(QDialog):
 
     def _on_coupling_edited(self, _text: str) -> None:
         self._touched.add("contact_coupling")
+        self._prefilled_hyperfine_result_id = None
+        self._prefill_stale_error = ""
         self._prefill_warning = ""
         self._coupling_edit.setPlaceholderText("0.0")
         self._refresh_manual_readout_and_warnings()
@@ -1159,6 +1259,9 @@ class MagneticFieldConfigureDialog(QDialog):
                     checked = state == Qt.CheckState.Checked.value
                     self._use_measured_checkbox.setTristate(False)
                     self._use_measured_checkbox.setChecked(checked)
+            if state == Qt.CheckState.Unchecked.value:
+                self._touched_measured_components.clear()
+                self._touched.discard("measured_magnetization")
         self._refresh_measured_mag_enabled()
         self._refresh_manual_readout_and_warnings()
 
@@ -1169,6 +1272,25 @@ class MagneticFieldConfigureDialog(QDialog):
             self._measured_comp_mixed[axis] = False
             self._measured_mag_input.edits[axis].setPlaceholderText("")
         self._refresh_manual_readout_and_warnings()
+
+    def _apply_hyperfine_candidate(self, chosen: HyperfinePrefillCandidate) -> None:
+        formatted = _format_text_for_decimal_edit(
+            self._coupling_edit,
+            chosen.coupling_text,
+            chosen.coupling_angstrom3,
+            decimals=8,
+        )
+        with QSignalBlocker(self._coupling_edit):
+            self._coupling_edit.setPlaceholderText("0.0")
+            self._coupling_edit.setText(formatted)
+        unit_index = self._unit_combo.findData(HANDOFF_COUPLING_UNIT)
+        if unit_index >= 0:
+            with QSignalBlocker(self._unit_combo):
+                self._unit_combo.setCurrentIndex(unit_index)
+        self._touched.update({"contact_coupling", "contact_coupling_unit"})
+        self._prefilled_hyperfine_result_id = chosen.result_id
+        self._prefill_stale_error = ""
+        self._prefill_warning = chosen.warning
 
     def _on_open_contact_shell(self) -> None:
         seed = MagneticFieldCalculationSettings(
@@ -1200,6 +1322,28 @@ class MagneticFieldConfigureDialog(QDialog):
             self._touched.add("contact_rcont")
         self._refresh_shell_summary()
         self._refresh_hyperfine_prefill_state()
+        if (nnn_edited or rcont_edited) and self._prefilled_hyperfine_result_id is not None:
+            matched = next(
+                (
+                    cand
+                    for cand in self._prefill_candidates
+                    if cand.result_id == self._prefilled_hyperfine_result_id
+                ),
+                None,
+            )
+            if matched is not None:
+                self._apply_hyperfine_candidate(matched)
+            else:
+                self._prefilled_hyperfine_result_id = None
+                self._prefill_warning = ""
+                reason = self._prefill_unavailable_reason.strip()
+                self._prefill_stale_error = (
+                    "The contact shell changed after filling from Hyperfine Coupling"
+                    + (f" ({reason.rstrip('.')})" if reason else "")
+                    + ". Refill from Hyperfine Coupling or enter a contact coupling before "
+                    "applying."
+                )
+        self._refresh_manual_readout_and_warnings()
 
     def _on_fill_from_hyperfine(self) -> None:
         self._refresh_hyperfine_prefill_state()
@@ -1218,15 +1362,7 @@ class MagneticFieldConfigureDialog(QDialog):
                 picker.deleteLater()
         if chosen is None:
             return
-        with QSignalBlocker(self._coupling_edit):
-            self._coupling_edit.setPlaceholderText("0.0")
-            self._coupling_edit.setText(chosen.coupling_text)
-        unit_index = self._unit_combo.findData(HANDOFF_COUPLING_UNIT)
-        if unit_index >= 0:
-            with QSignalBlocker(self._unit_combo):
-                self._unit_combo.setCurrentIndex(unit_index)
-        self._touched.update({"contact_coupling", "contact_coupling_unit"})
-        self._prefill_warning = chosen.warning
+        self._apply_hyperfine_candidate(chosen)
         self._refresh_manual_readout_and_warnings()
 
     # --- Internal refresh & validation --------------------------------------
@@ -1390,7 +1526,7 @@ class MagneticFieldConfigureDialog(QDialog):
     def _validation_error(self) -> str | None:
         if self._read_only:
             return None
-        if self._single_manual_row:
+        if self._single_manual_row and "manual_fractional_position" in self._touched:
             assert self._manual_fx is not None
             assert self._manual_fy is not None
             assert self._manual_fz is not None
@@ -1414,6 +1550,9 @@ class MagneticFieldConfigureDialog(QDialog):
                 if clearance is not None:
                     return clearance
 
+        if self._prefill_stale_error:
+            return self._prefill_stale_error
+
         if "contact_coupling" in self._touched:
             coupling_val = self._parsed_coupling_value()
             if coupling_val is None:
@@ -1428,7 +1567,10 @@ class MagneticFieldConfigureDialog(QDialog):
                 except ValueError as exc:
                     return str(exc)
 
-        if self._has_any_sample:
+        if (
+            self._has_any_sample
+            and self._use_measured_checkbox.checkState() != Qt.CheckState.Unchecked
+        ):
             for axis in sorted(self._touched_measured_components):
                 val, err = self._parse_measured_component(axis)
                 if err is not None:

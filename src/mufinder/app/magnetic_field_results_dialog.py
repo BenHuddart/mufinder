@@ -54,6 +54,7 @@ from mufinder.app.magnetic_field_distribution_dialog import (
     build_distribution_table_export,
     distribution_title_label,
     draw_distribution_plot,
+    restyle_distribution_plot,
 )
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.result_notes import older_method_results_note
@@ -89,12 +90,15 @@ from mufinder.science.magnetic_fields import (
 from mufinder.services.magnetic_field_calculation import non_finite_field_label
 from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_RESULT_TYPE,
+    MERGED_DIPOLAR_LORENTZ_LABEL,
     UNRELAXED_SITE_NOTE,
     field_result_uses_older_method,
     is_unrelaxed_site_source,
     magnetic_field_owner_form,
     magnetic_field_owner_model,
     owner_host_moments_moved,
+    payload_merges_dipolar_and_lorentz,
+    saved_distribution_breakdown_entries,
 )
 from mufinder.services.magnetic_field_rows import (
     MagneticFieldRowStatus,
@@ -133,14 +137,6 @@ _COMMENSURATE_TERMS = (
     ("Distortion correction", "distortion_T"),
     ("Applied", "applied_T"),
 )
-_DISTRIBUTION_TERMS = (
-    ("Dipolar", "dipolar"),
-    ("Lorentz", "lorentz"),
-    ("Contact", "contact"),
-    ("Demagnetizing", "demag"),
-    ("Applied", "applied"),
-)
-_MERGED_DIPOLAR_LORENTZ_LABEL = "Dipolar (incl. Lorentz)"
 
 
 def _safe_filename_stem(label: str) -> str:
@@ -156,8 +152,7 @@ def _entry_multiplicity(payload: Mapping[str, object]) -> int:
 
 
 def _merges_dipolar_and_lorentz(payload: Mapping[str, object]) -> bool:
-    params = payload.get("calculation_parameters")
-    return isinstance(params, Mapping) and bool(params.get("modulated", False))
+    return payload_merges_dipolar_and_lorentz(payload)
 
 
 def _contact_shell_warning_lines(payload: Mapping[str, object]) -> list[str]:
@@ -195,7 +190,7 @@ def _commensurate_breakdown_rows(
         if key == "applied_T" and (vector.shape != (3,) or not np.any(vector != 0.0)):
             continue
         if merge and key == "dipolar_T":
-            label = _MERGED_DIPOLAR_LORENTZ_LABEL
+            label = MERGED_DIPOLAR_LORENTZ_LABEL
             lorentz = np.asarray(payload.get("lorentz_T", ()), dtype=float)
             vector = vector + lorentz if lorentz.shape == vector.shape == (3,) else np.empty(0)
         if vector.shape == (3,):
@@ -221,48 +216,14 @@ def _commensurate_breakdown_rows(
 
 
 def _distribution_breakdown_rows(payload: Mapping[str, object]) -> list[tuple[str, ...]]:
-    terms = payload.get("terms")
-    if not isinstance(terms, Mapping):
-        return []
-    merged = payload.get("dipolar_lorentz")
-    merge = _merges_dipolar_and_lorentz(payload) and isinstance(merged, Mapping)
-    entries: list[tuple[str, object]] = []
-    for label, key in _DISTRIBUTION_TERMS:
-        if merge and key == "lorentz":
-            continue
-        if key == "applied":
-            term = terms.get(key)
-            if not isinstance(term, Mapping):
-                continue
-            try:
-                applied_mean = np.asarray(term.get("mean_T"), dtype=float)
-                applied_rms = float(term.get("rms_T"))
-            except (TypeError, ValueError):
-                continue
-            if applied_mean.shape != (3,) or (
-                applied_rms == 0.0 and not np.any(applied_mean != 0.0)
-            ):
-                continue
-        if merge and key == "dipolar":
-            entries.append((_MERGED_DIPOLAR_LORENTZ_LABEL, merged))
-        else:
-            entries.append((label, terms.get(key)))
-    entries.append(
-        ("Total", {"mean_T": payload.get("mean_T"), "rms_T": payload.get("total_rms_T")})
-    )
-    rows: list[tuple[str, ...]] = []
-    for label, term in entries:
-        if not isinstance(term, Mapping):
-            return []
-        try:
-            mean = np.asarray(term.get("mean_T"), dtype=float)
-            rms = float(term.get("rms_T"))
-        except (TypeError, ValueError):
-            return []
-        if mean.shape != (3,):
-            return []
-        rows.append((label, *format_vector_components(mean, scale=rms), format_table_number(rms)))
-    return rows
+    return [
+        (
+            entry.label,
+            *format_vector_components(entry.mean_T, scale=entry.rms_T),
+            format_table_number(entry.rms_T),
+        )
+        for entry in saved_distribution_breakdown_entries(payload)
+    ]
 
 
 def _commensurate_members(payload: Mapping[str, object]) -> list[Mapping[str, object]]:
@@ -613,6 +574,7 @@ class MagneticFieldResultsDialog(QDialog):
         self._has_recorded_source_job_key = False
         self._recorded_site_source: str | None = None
         self._row_status: MagneticFieldRowStatus | None = None
+        self._status_banner_text = ""
         self._flat_facts: list[Fact] = []
         self._active_notes: list[str] = []
         self._plot_error: str | None = None
@@ -704,7 +666,7 @@ class MagneticFieldResultsDialog(QDialog):
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
         super().changeEvent(event)
         if is_theme_change_event(event) and self._result_kind == "distribution":
-            self._redraw_distribution_plot(preserve_limits=True)
+            restyle_distribution_plot(self._dist_figure, self._dist_canvas)
 
     # --- Page builders ------------------------------------------------------
 
@@ -927,6 +889,7 @@ class MagneticFieldResultsDialog(QDialog):
             self._has_recorded_source_job_key = False
             self._recorded_site_source = None
             self._row_status = None
+            self._status_banner_text = ""
             self._flat_facts = []
             self._active_notes = []
             self._empty_label.setText("This calculation row is no longer in the project.")
@@ -960,14 +923,8 @@ class MagneticFieldResultsDialog(QDialog):
             else []
         )
 
-        # Build FactCard groups.
-        input_facts = self._input_facts(document, row, payloads)
-        num_facts = _numerical_settings_facts(payloads, kind=kind) if payloads else []
-        fact_groups = [input_facts, num_facts] if num_facts else [input_facts]
-        self._fact_card.set_groups(fact_groups)
-        self._flat_facts = [*input_facts, *num_facts]
-
-        # Status & warning banners.
+        # Status & warning banners (resolved before FactCard so out-of-date rows clearly label
+        # current live assignments separately from the saved calculation).
         status_info = magnetic_field_row_status_detail(document, row)
         self._row_status = status_info.status
         self._has_recorded_source_job_key = data is not None and "source_job_id" in data
@@ -978,6 +935,24 @@ class MagneticFieldResultsDialog(QDialog):
         self._recorded_site_source = (
             str(raw_site_source).strip() if raw_site_source is not None else None
         )
+
+        is_out_of_date = bool(
+            payloads
+            and status_info.status
+            in {
+                MagneticFieldRowStatus.EDITED,
+                MagneticFieldRowStatus.INCOMPLETE,
+                MagneticFieldRowStatus.STALE,
+                MagneticFieldRowStatus.FAILED,
+            }
+        )
+
+        # Build FactCard groups.
+        input_facts = self._input_facts(document, row, payloads, out_of_date=is_out_of_date)
+        num_facts = _numerical_settings_facts(payloads, kind=kind) if payloads else []
+        fact_groups = [input_facts, num_facts] if num_facts else [input_facts]
+        self._fact_card.set_groups(fact_groups)
+        self._flat_facts = [*input_facts, *num_facts]
 
         status_banner_text = ""
         if payloads:
@@ -1007,6 +982,7 @@ class MagneticFieldResultsDialog(QDialog):
                 )
         elif status_info.status in {MagneticFieldRowStatus.STALE, MagneticFieldRowStatus.FAILED}:
             status_banner_text = status_info.reason
+        self._status_banner_text = status_banner_text
         self._status_banner.setText(status_banner_text)
         self._status_banner.setVisible(bool(status_banner_text))
 
@@ -1096,6 +1072,8 @@ class MagneticFieldResultsDialog(QDialog):
         document: ProjectDocument,
         row: MagneticFieldRow,
         payloads: Sequence[Mapping[str, object]],
+        *,
+        out_of_date: bool = False,
     ) -> list[Fact]:
         if payloads:
             first = payloads[0]
@@ -1156,10 +1134,12 @@ class MagneticFieldResultsDialog(QDialog):
             saved_sample = document.magnetic_samples.get(row.sample_id)
             sample_value = saved_sample.name if saved_sample is not None else "Missing"
 
+        struct_label = "Current magnetic structure" if out_of_date else "Magnetic structure"
+        sample_label = "Current sample" if out_of_date else "Sample"
         return [
             ("Site", site_value),
-            ("Magnetic structure", struct_value),
-            ("Sample", sample_value),
+            (struct_label, struct_value),
+            (sample_label, sample_value),
         ]
 
     # --- Commensurate view population ---------------------------------------
@@ -1418,10 +1398,12 @@ class MagneticFieldResultsDialog(QDialog):
         )
         if path is None:
             return
+        extra_notes = (f"Warning: {self._status_banner_text}",) if self._status_banner_text else ()
         table_export = build_distribution_table_export(
             self._distribution_objects,
             estimate=self._is_estimate,
             older_method=self._is_older_method,
+            extra_notes=extra_notes,
             provenance=export_provenance(self._document, self._row_source_job_ids()),
         )
         if not write_export(self, path, lambda target: write_table_export(table_export, target)):

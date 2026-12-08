@@ -121,6 +121,8 @@ from mufinder.services.magnetic_field_results import (
     UNRELAXED_ESTIMATE_SUFFIX,
     UNRELAXED_SITE_NOTE,
     is_unrelaxed_site_source,
+    payload_merges_dipolar_and_lorentz,
+    saved_distribution_breakdown_entries,
 )
 from mufinder.services.magnetic_field_settings import MagneticFieldCalculationSettings
 from mufinder.services.magnetic_field_sites import (
@@ -1476,57 +1478,20 @@ class MagneticFieldWidget(QWidget):
     def _distribution_breakdown_rows(cls, payload: Mapping[str, object]) -> list[tuple[str, ...]]:
         """Return the mean and RMS rows of a distribution payload, or none for an old record."""
 
-        terms = payload.get("terms")
-        if not isinstance(terms, Mapping):
-            return []
-        merged = payload.get("dipolar_lorentz")
-        merge = cls._merges_dipolar_and_lorentz(payload) and isinstance(merged, Mapping)
-        entries = []
-        for label, key in cls._DISTRIBUTION_BREAKDOWN_TERMS:
-            if merge and key == "lorentz":
-                continue
-            if key == "applied":
-                term = terms.get(key)
-                if not isinstance(term, Mapping):
-                    continue
-                try:
-                    applied_mean = np.asarray(term.get("mean_T"), dtype=float)
-                    applied_rms = float(term.get("rms_T"))
-                except (TypeError, ValueError):
-                    continue
-                if applied_mean.shape != (3,) or (
-                    applied_rms == 0.0 and not np.any(applied_mean != 0.0)
-                ):
-                    continue
-            if merge and key == "dipolar":
-                entries.append((cls._MERGED_DIPOLAR_LORENTZ_LABEL, merged))
-            else:
-                entries.append((label, terms.get(key)))
-        entries.append(
-            ("Total", {"mean_T": payload.get("mean_T"), "rms_T": payload.get("total_rms_T")})
-        )
-        rows: list[tuple[str, ...]] = []
-        for label, term in entries:
-            if not isinstance(term, Mapping):
-                return []
-            try:
-                mean = np.asarray(term.get("mean_T"), dtype=float)
-                rms = float(term.get("rms_T"))
-            except (TypeError, ValueError):
-                return []
-            if mean.shape != (3,):
-                return []
-            rows.append(
-                (label, *format_vector_components(mean, scale=rms), format_table_number(rms))
+        return [
+            (
+                entry.label,
+                *format_vector_components(entry.mean_T, scale=entry.rms_T),
+                format_table_number(entry.rms_T),
             )
-        return rows
+            for entry in saved_distribution_breakdown_entries(payload)
+        ]
 
     @staticmethod
     def _merges_dipolar_and_lorentz(payload: Mapping[str, object]) -> bool:
         """Return whether a result was calculated for a structure with a component at q != 0."""
 
-        parameters = payload.get("calculation_parameters")
-        return isinstance(parameters, Mapping) and bool(parameters.get("modulated", False))
+        return payload_merges_dipolar_and_lorentz(payload)
 
     @staticmethod
     def _contact_shell_warning_lines(payload: Mapping[str, object]) -> list[str]:

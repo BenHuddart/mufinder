@@ -1257,3 +1257,82 @@ def test_prepared_worker_metadata_and_contact_unit_alias_roundtrip(tmp_path: Pat
         magnetic_field_row_status(reloaded, reloaded.magnetic_field_rows[row2.id])
         == MagneticFieldRowStatus.COMPLETED
     )
+
+
+def test_apply_configure_patch_is_atomic_on_validation_failure(tmp_path: Path) -> None:
+    from mufinder.services.magnetic_field_rows import (
+        MagneticFieldRowPatch,
+        apply_magnetic_field_configure_patch,
+    )
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "atomic_patch.mufinder", "AtomicPatch")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    stop, _ = _make_relaxed_stopping_site(doc, host)
+
+    relaxed_row = add_row_from_stopping_site(
+        doc, stop.id, label="Relaxed row", include_equivalent_sites=True, include_distortion=False
+    )
+    manual_row = add_manual_row(
+        doc, (0.5, 0.0, 0.0), label="Manual row", include_equivalent_sites=True
+    )
+
+    patch = MagneticFieldRowPatch(
+        include_equivalent_sites=False,
+        include_distortion=True,
+        changed_fields=frozenset({"include_equivalent_sites", "include_distortion"}),
+    )
+    with pytest.raises(ValueError, match="relaxed structure"):
+        apply_magnetic_field_configure_patch(doc, [relaxed_row.id, manual_row.id], patch)
+
+    # Row 1 must remain completely untouched because Row 2 failed validation.
+    assert relaxed_row.include_equivalent_sites is True
+    assert relaxed_row.include_distortion is False
+    assert manual_row.include_equivalent_sites is True
+
+
+def test_apply_configure_patch_reports_sampled_rows_that_cannot_store_partial_component(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.magnetic_field_rows import (
+        MagneticFieldRowPatch,
+        apply_magnetic_field_configure_patch,
+    )
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "partial_comp.mufinder", "PartialComp")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    sample = create_sample(doc, name="Sphere", sample=DemagnetizingSample(shape="sphere"))
+
+    row_with_vec = add_manual_row(
+        doc,
+        (0.25, 0.25, 0.25),
+        label="With vector",
+        sample_id=sample.id,
+        use_measured_magnetization=True,
+        measured_magnetization=(1.0, 2.0, 3.0),
+    )
+    row_without_vec = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        label="No vector",
+        sample_id=sample.id,
+        use_measured_magnetization=False,
+        measured_magnetization=None,
+    )
+
+    patch = MagneticFieldRowPatch(
+        measured_magnetization_components=(None, None, 9.5),
+        changed_fields=frozenset({"measured_magnetization"}),
+    )
+    outcome = apply_magnetic_field_configure_patch(
+        doc, [row_with_vec.id, row_without_vec.id], patch
+    )
+    assert row_with_vec.measured_magnetization == pytest.approx((1.0, 2.0, 9.5))
+    assert row_without_vec.measured_magnetization is None
+    assert outcome.skipped_measured_magnetization_row_ids == (row_without_vec.id,)
+    assert outcome.skipped_incomplete_vector_row_ids == (row_without_vec.id,)
+    assert outcome.skipped_unsampled_row_ids == ()
+    assert "no saved magnetisation vector" in outcome.skipped_measured_magnetization_message.lower()

@@ -609,6 +609,8 @@ def test_grouped_continuous_distribution_export_records_multiplicity_and_weight(
 
 
 def test_distribution_dialog_preserves_zoom_on_theme_change(qapp) -> None:
+    from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
+
     result = SimpleNamespace(
         site_label="site 1",
         fields_T=np.asarray([[0.0, 0.0, 1.0], [0.0, 0.0, 3.0]], dtype=float),
@@ -616,15 +618,21 @@ def test_distribution_dialog_preserves_zoom_on_theme_change(qapp) -> None:
         histogram_counts=np.asarray([4.0, 2.0], dtype=float),
     )
     dialog = MagneticFieldDistributionDialog(result)
+    toolbar = NavigationToolbar2QT(dialog._canvas, dialog)
     try:
         axis = dialog._figure.axes[0]
+        initial_xlim = axis.get_xlim()
+        toolbar.push_current()
         axis.set_xlim(1.2, 2.4)
         axis.set_ylim(0.1, 0.45)
+        toolbar.push_current()
 
         dialog.changeEvent(QEvent(QEvent.Type.PaletteChange))
 
-        restored = dialog._figure.axes[0]
-        assert restored.get_xlim() == pytest.approx((1.2, 2.4))
-        assert restored.get_ylim() == pytest.approx((0.1, 0.45))
+        assert dialog._figure.axes[0] is axis
+        assert axis.get_xlim() == pytest.approx((1.2, 2.4))
+        assert axis.get_ylim() == pytest.approx((0.1, 0.45))
+        toolbar.back()
+        assert axis.get_xlim() == pytest.approx(initial_xlim)
     finally:
         dialog.close()
