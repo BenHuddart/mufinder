@@ -79,6 +79,7 @@ def map_muon_distortion(
     muon_position: Sequence[float],
     *,
     muon_tolerance_ang: float = DEFAULT_MUON_TOLERANCE_ANG,
+    snap_tolerance: float = MUON_FRACTIONAL_SNAP_TOLERANCE,
     error: type[Exception] = MuonDistortionError,
 ) -> MuonDistortion:
     """Pair the host ions of a relaxed muon supercell with their pristine sites.
@@ -130,7 +131,7 @@ def map_muon_distortion(
     site = np.asarray(
         wrap_fractional(
             np.asarray(muon_position, dtype=float).reshape(3),
-            snap_tolerance=MUON_FRACTIONAL_SNAP_TOLERANCE,
+            snap_tolerance=float(snap_tolerance),
         )
     )
     lattice_shift = np.round(muon_unit - site)
@@ -188,18 +189,21 @@ def equivalent_site_distortion(
     sites.
     """
 
-    target = np.asarray(
-        wrap_fractional(
-            np.asarray(muon_position, dtype=float).reshape(3),
-            snap_tolerance=MUON_FRACTIONAL_SNAP_TOLERANCE,
-        )
-    )
     source = np.asarray(distortion.muon_fractional, dtype=float)
     if operation is not None:
+        target = np.asarray(
+            wrap_fractional(np.asarray(muon_position, dtype=float).reshape(3), snap_tolerance=1e-12)
+        )
         rotation = np.asarray(operation[0], dtype=float)
         translation = np.asarray(operation[1], dtype=float)
         image = source @ rotation.T + translation
-        shift = np.round(target - image)
+        delta = target - image
+        shift = np.round(delta)
+        if np.any(np.abs(delta - shift) > 1e-5):
+            raise error(
+                "The supplied symmetry operation does not map the distorted structure's site "
+                "onto the requested muon position."
+            )
         total_translation = translation + shift
         if (
             np.allclose(rotation, np.eye(3), atol=1e-12)
@@ -215,6 +219,12 @@ def equivalent_site_distortion(
             target,
             error=error,
         )
+    target = np.asarray(
+        wrap_fractional(
+            np.asarray(muon_position, dtype=float).reshape(3),
+            snap_tolerance=MUON_FRACTIONAL_SNAP_TOLERANCE,
+        )
+    )
     if _same_fractional(source, target, tolerance):
         return distortion
     cell = spglib_cell(pristine_structure)

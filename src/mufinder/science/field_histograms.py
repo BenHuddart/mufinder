@@ -167,6 +167,18 @@ def _distribution_entries(results: Sequence[object]) -> list[tuple[DistributionS
     return entries
 
 
+def distribution_series_with_multiplicities(
+    results: Sequence[object],
+) -> tuple[list[DistributionSeries], list[int]]:
+    """Return ``(series, multiplicities)`` from a single pass over ``results``."""
+
+    entries = _distribution_entries(results)
+    return (
+        [series for series, _multiplicity in entries],
+        [multiplicity for _series, multiplicity in entries],
+    )
+
+
 def distribution_series(results: Sequence[object]) -> list[DistributionSeries]:
     """Return one probability-density series (T^-1) per distribution result with a histogram or samples.
 
@@ -179,13 +191,15 @@ def distribution_series(results: Sequence[object]) -> list[DistributionSeries]:
     samples it bins include a non-finite magnitude.
     """
 
-    return [series for series, _multiplicity in _distribution_entries(results)]
+    series, _multiplicities = distribution_series_with_multiplicities(results)
+    return series
 
 
 def series_multiplicities(results: Sequence[object]) -> list[int]:
     """Return the multiplicity weight matching each entry of :func:`distribution_series`."""
 
-    return [multiplicity for _series, multiplicity in _distribution_entries(results)]
+    _series, multiplicities = distribution_series_with_multiplicities(results)
+    return multiplicities
 
 
 def partition_single_valued_series(

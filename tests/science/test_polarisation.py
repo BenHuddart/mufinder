@@ -580,3 +580,133 @@ def test_public_polarisation_api_weights_grouped_results_and_preserves_distinct_
     sim_grp = simulate_polarisation(sim_settings, cof2_grp, lattice_vectors=cof2.lattice_vectors)
     sim_raw = simulate_polarisation(sim_settings, cof2_raw, lattice_vectors=cof2.lattice_vectors)
     np.testing.assert_allclose(sim_grp.static.polarisation, sim_raw.static.polarisation, atol=1e-14)
+
+
+def test_grouped_distributions_zf_powder_beating_and_member_expansion_and_auto_sigma() -> None:
+    from mufinder.science.magnetic_fields import (
+        FieldHarmonicDecomposition,
+        MagneticFieldDistributionResult,
+        MagneticFieldOptions,
+        calculate_commensurate_fields,
+        distribution_fields_from_json,
+        group_incommensurate_field_distributions,
+    )
+    from mufinder.science.nuclear_relaxation import calculate_nuclear_width_tensors
+    from mufinder.science.polarisation import PolarisationError, expand_grouped_field_results
+    from tests.support.magnetic_field_sites import cof2_antiferromagnet, cof2_host
+
+    # 1. Two constant-magnitude distributions at 0.2000 T and 0.2002 T grouped within 0.25 mT
+    #    beat over 0-10 us in ZF powder and must expand rather than collapsing to one trace.
+    f1 = np.tile(np.asarray([[0.0, 0.0, 0.2000]]), (8, 1))
+    f2 = np.tile(np.asarray([[0.0, 0.0, 0.2002]]), (8, 1))
+    d1 = MagneticFieldDistributionResult(
+        "d1", (0.1, 0.0, 0.0), f1, np.asarray([0.2000]), np.asarray([8.0])
+    )
+    d2 = MagneticFieldDistributionResult(
+        "d2", (0.2, 0.0, 0.0), f2, np.asarray([0.2002]), np.asarray([8.0])
+    )
+    (d_grp,) = group_incommensurate_field_distributions([d1, d2])
+    times_long = np.linspace(0.0, 10.0, 1001)
+    p_grp = calculate_polarisation([d_grp], times_long, polycrystalline=True).polarisation
+    p_raw = calculate_polarisation([d1, d2], times_long, polycrystalline=True).polarisation
+    np.testing.assert_allclose(p_grp, p_raw, atol=1e-14)
+
+    # 2. Regrouped x3 + x1 distributions preserve 3:1 weights in vector-sensitive Polarisation.
+    d3 = MagneticFieldDistributionResult(
+        "d3", (0.1, 0.0, 0.0), f1, np.asarray([0.2000]), np.asarray([8.0]), multiplicity=3
+    )
+    d1_neg = MagneticFieldDistributionResult(
+        "d1_neg", (0.2, 0.0, 0.0), -f1, np.asarray([0.2000]), np.asarray([8.0]), multiplicity=1
+    )
+    (regrouped,) = group_incommensurate_field_distributions([d3, d1_neg])
+    times = np.linspace(0.0, 1.0, 201)
+    tf_regrouped = calculate_tf_polarisation(
+        [regrouped], times, applied_field=(0.0, 0.0, 0.1), polycrystalline=False
+    )
+    tf_explicit = calculate_tf_polarisation(
+        [d3, d1_neg],
+        times,
+        applied_field=(0.0, 0.0, 0.1),
+        polycrystalline=False,
+        site_weights=[3.0, 1.0],
+    )
+    np.testing.assert_allclose(tf_regrouped.polarisation, tf_explicit.polarisation, atol=1e-14)
+
+    # 3. Expanding a cross-calculation member replaces parent sampling keys (no stale grid key)
+    #    and rebuilds the member's histogram from its own reconstructed fields.
+    params_grid = {
+        "phase_sampling": "grid",
+        "resolved_phase_sampling": "grid",
+        "phase_sampling_seed": 1,
+        "phase_sample_count": 64,
+        "phase_basis_rlu": [[0.11, 0.0, 0.0]],
+        "component_phase_coefficients": [[1.0]],
+        "listed_phase_q_rlu": [],
+    }
+    params_sobol = {
+        "phase_sampling": "sobol",
+        "phase_sampling_seed": 7,
+        "phase_sample_count": 64,
+        "phase_basis_rlu": [[0.11, 0.0, 0.0]],
+        "component_phase_coefficients": [[1.0]],
+        "listed_phase_q_rlu": [],
+    }
+    h_grid = FieldHarmonicDecomposition(
+        offset_T=(0.0, 0.0, 0.0),
+        continuous_cos_T=np.asarray([[0.2, 0.0, 0.0]]),
+        continuous_sin_T=np.asarray([[0.0, 0.2, 0.0]]),
+        listed_cos_T=np.zeros((0, 3)),
+        listed_sin_T=np.zeros((0, 3)),
+    )
+    h_sobol = FieldHarmonicDecomposition(
+        offset_T=(0.0, 0.0, 0.0),
+        continuous_cos_T=np.asarray([[0.0, 0.2001, 0.0]]),
+        continuous_sin_T=np.asarray([[-0.2001, 0.0, 0.0]]),
+        listed_cos_T=np.zeros((0, 3)),
+        listed_sin_T=np.zeros((0, 3)),
+    )
+    fg = distribution_fields_from_json(
+        {"fields_T_harmonics": h_grid.to_json(), "calculation_parameters": params_grid}
+    )
+    fs = distribution_fields_from_json(
+        {"fields_T_harmonics": h_sobol.to_json(), "calculation_parameters": params_sobol}
+    )
+    dg = MagneticFieldDistributionResult(
+        "g",
+        (0.1, 0.0, 0.0),
+        fg,
+        np.asarray([0.2]),
+        np.asarray([64.0]),
+        params_grid,
+        fields_T_harmonics=h_grid,
+    )
+    ds = MagneticFieldDistributionResult(
+        "s",
+        (0.2, 0.0, 0.0),
+        fs,
+        np.asarray([0.2001]),
+        np.asarray([64.0]),
+        params_sobol,
+        fields_T_harmonics=h_sobol,
+    )
+    (cross_grp,) = group_incommensurate_field_distributions([dg, ds])
+    expanded, _weights, _tensors = expand_grouped_field_results([cross_grp], polycrystalline=False)
+    assert len(expanded) == 2
+    sobol_expanded = next(item for item in expanded if item.site_label == "s")
+    assert "resolved_phase_sampling" not in sobol_expanded.calculation_parameters
+    assert sobol_expanded.calculation_parameters["phase_sampling"] == "sobol"
+    assert sobol_expanded.histogram_centres_T[0] == pytest.approx(0.2001, abs=1e-6)
+
+    # 4. Public API refuses to broadcast a single nuclear width tensor across distinct orbit members.
+    cof2 = cof2_host()
+    cof2_grp = calculate_commensurate_fields(
+        cof2, cof2_antiferromagnet(), [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=20.0)
+    )
+    single_tensor = calculate_nuclear_width_tensors(cof2, cof2_grp[0].muon_position)
+    with pytest.raises(PolarisationError, match="one nuclear width tensor per symmetry-equivalent"):
+        calculate_polarisation(
+            cof2_grp,
+            times,
+            sigma_nuclear="auto",
+            nuclear_width_tensors=[single_tensor],
+        )

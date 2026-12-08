@@ -450,17 +450,22 @@ def test_find_equivalent_muon_sites_deduplicates_across_the_cell_boundary() -> N
 
 
 def test_find_equivalent_muon_sites_seeds_a_site_just_below_a_face_at_zero() -> None:
-    # Within 1e-6 below 1 a coordinate is taken as 0; further below it stays unsnapped.
-    snapped = find_equivalent_muon_sites(_structure(label="P1"), [-1e-7, 0.25, 0.25])
-    kept = find_equivalent_muon_sites(_structure(label="P1"), [-5e-6, 0.25, 0.25])
-    kept_unmerged = find_equivalent_muon_sites(
-        _structure(label="P1"), [-5e-6, 0.25, 0.25], merge_tolerance_ang=0.0
+    # Orbit generation wraps modulo 1 without snapping coordinates near cell faces, so
+    # centring-related positions such as (-5e-7, 0.2, 0.3) and (0.4999995, 0.7, 0.8) in a
+    # 3 Å bcc cell produce the exact same canonical unsnapped orbit.
+    bcc = Structure(
+        label="bcc",
+        lattice_vectors=[[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]],
+        species=["Fe", "Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
     )
-
-    assert snapped[0] == pytest.approx((0.0, 0.25, 0.25), abs=1e-15)
-    assert kept[0] == pytest.approx((5e-6, 0.25, 0.25), abs=1e-15)
-    assert kept_unmerged[0] == pytest.approx((1.0 - 5e-6, 0.25, 0.25), abs=1e-15)
-    assert len(snapped) == len(kept)
+    near_face = find_equivalent_muon_sites(bcc, [-0.0000005, 0.2, 0.3])
+    centred = find_equivalent_muon_sites(bcc, [0.4999995, 0.7, 0.8])
+    assert len(near_face) == len(centred)
+    for left, right in zip(near_face, centred, strict=True):
+        assert left == pytest.approx(right, abs=1e-12)
+    # Neither is snapped onto 0.0 or 0.5.
+    assert any(abs(pos[0] - 0.4999995) < 1e-12 for pos in near_face)
 
 
 # Finite dipolar field
@@ -3833,7 +3838,10 @@ def test_cof2_rigid_lattice_dipolar_field_at_the_4c_site(real_muesr) -> None:
 def test_cof2_sublattice_dipolar_tensors_match_de_renzi(real_muesr) -> None:
     corner, body = (
         calculate_dipolar_tensors_for_atoms(
-            _cof2(), [(0.5, 0.0, 0.0)], magnetic_ion_indices=[index]
+            _cof2(),
+            [(0.5, 0.0, 0.0)],
+            magnetic_ion_indices=[index],
+            options=_single_site_options(),
         )[0]
         for index in (0, 1)
     )
@@ -3984,21 +3992,34 @@ def test_the_mnsi_contact_shell_warns_at_two_neighbours_and_not_at_three(monkeyp
     # share one helix phase and so one moment; at sites II to IV they differ.
     _install_fake_muesr(monkeypatch, locfield=_zero_locfield)
 
-    def _warnings(nnn: int) -> list[list[str]]:
+    def _warnings(nnn: int) -> tuple[list[str], list[list[str]]]:
         results = calculate_incommensurate_field_distributions(
             mnsi_structure(),
             mnsi_helix(),
             [MNSI_MUON],
             options=mnsi_options(nnn=nnn, group_equivalent_sites=False),
         )
-        return [_contact_warnings(result) for result in results]
+        site_one = [
+            _contact_warnings(result)
+            for result in results
+            if np.allclose(result.muon_position, MNSI_MUON, atol=1e-6)
+        ]
+        others = [
+            _contact_warnings(result)
+            for result in results
+            if not np.allclose(result.muon_position, MNSI_MUON, atol=1e-6)
+        ]
+        assert len(site_one) == 1
+        return site_one[0], others
 
-    site_one, *others = _warnings(2)
+    site_one, others = _warnings(2)
     assert site_one == []
     assert len(others) == 3
     assert all(len(site) == 1 and "keeps 2 of the 3 magnetic ions" in site[0] for site in others)
     assert "1.760 Å" in others[0][0] and "nnn = 3 includes them all" in others[0][0]
-    assert _warnings(3) == [[], [], [], []]
+    site_one_3, others_3 = _warnings(3)
+    assert site_one_3 == []
+    assert others_3 == [[], [], []]
 
 
 def test_the_tie_checker_reports_each_site_for_a_live_setting() -> None:
@@ -5174,15 +5195,13 @@ def test_near_special_position_merges_within_0_05_angstrom_without_snapping() ->
     orbit = find_equivalent_muon_sites(fe, displaced_in)
 
     assert len(orbit) == 6
-    # Canonical unsnapped symmetry image sits exactly 0.02 Å from (0.5, 0, 0) (not snapped).
-    assert orbit[0] == pytest.approx((0.5, 0.0, delta_in), abs=1e-15)
-    orbit_set = sorted(orbit, key=lambda p: tuple(round(v, 8) for v in p))
-    # Both orbit size and exact canonical unsnapped coordinates are invariant to starting image.
+    # Every canonical representative sits unsnapped at 0.02 Å from its octahedral site.
+    assert any(pos == pytest.approx((0.5, 0.0, delta_in), abs=1e-15) for pos in orbit)
+    # Orbit size, exact canonical coordinates and exact ordering are strictly invariant.
     for image in (displaced_in, *orbit):
         from_image = find_equivalent_muon_sites(fe, image)
         assert len(from_image) == 6
-        from_set = sorted(from_image, key=lambda p: tuple(round(v, 8) for v in p))
-        for left, right in zip(orbit_set, from_set, strict=True):
+        for left, right in zip(orbit, from_image, strict=True):
             assert left == pytest.approx(right, abs=1e-14)
 
     # 0.08 Å off (0.5, 0, 0): adjacent 4-fold images are ~0.113 Å apart (> 0.05 Å),
@@ -5190,7 +5209,7 @@ def test_near_special_position_merges_within_0_05_angstrom_without_snapping() ->
     delta_out = 0.08 / _FE_A
     orbit_out = find_equivalent_muon_sites(fe, (0.5, delta_out, 0.0))
     assert len(orbit_out) == 24
-    assert orbit_out[0] == pytest.approx((0.5, delta_out, 0.0), abs=1e-15)
+    assert any(pos == pytest.approx((0.5, delta_out, 0.0), abs=1e-15) for pos in orbit_out)
 
 
 def test_merged_orbit_fields_are_independent_of_starting_image_for_displaced_fe(real_muesr) -> None:
@@ -5207,6 +5226,7 @@ def test_merged_orbit_fields_are_independent_of_starting_image_for_displaced_fe(
     for left, right in zip(from_y, from_z, strict=True):
         assert left.magnitude == pytest.approx(right.magnitude, abs=1e-12)
         assert left.total == pytest.approx(right.total, abs=1e-12)
+        assert [m.site_label for m in left.members] == [m.site_label for m in right.members]
         # Coordinates remain unsnapped (each sits 0.032 Å from its octahedral site).
         for member in left.members:
             assert any(
@@ -5214,40 +5234,150 @@ def test_merged_orbit_fields_are_independent_of_starting_image_for_displaced_fe(
             )
 
 
-def test_site_distortions_carries_generating_operation_for_close_fractional_images() -> None:
+def test_site_distortions_carries_generating_operation_for_close_fractional_images(
+    real_muesr,
+) -> None:
     # On a 100 Å axis, 0.5 + 0.0004 and 0.5 - 0.0004 are 0.08 Å apart (> 0.05 Å merge tolerance)
-    # yet only 8e-4 apart in fractional coordinates (< 1e-3). Carrying the generating inversion
-    # operation must invert the displacement pattern instead of short-circuiting to identity.
+    # yet only 8e-4 apart in fractional coordinates (< 1e-3). Exercised through public
+    # calculate_commensurate_fields, the inversion-related site must receive the inverted
+    # distortion pattern rather than short-circuiting to identity.
     pristine = Structure(
         label="LongCell",
         lattice_vectors=[[100.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
         species=["Fe", "O", "O"],
-        fractional_positions=[[0.0, 0.0, 0.0], [0.48, 0.5, 0.5], [0.52, 0.5, 0.5]],
+        fractional_positions=[[0.5, 0.0, 0.0], [0.48, 0.5, 0.5], [0.52, 0.5, 0.5]],
     )
     muon_pos = (0.5004, 0.5, 0.5)
-    # Displace the Fe atom along +x in the distorted structure anchored at muon_pos.
+    # Displace the Fe ion along +x (toward +x muon, away from -x muon) in the distorted cell.
     distorted = Structure(
         label="LongCellDistorted",
         lattice_vectors=[[100.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
         species=["Fe", "O", "O", "H:mu"],
         fractional_positions=[
-            [0.001, 0.0, 0.0],
+            [0.502, 0.0, 0.0],
             [0.48, 0.5, 0.5],
             [0.52, 0.5, 0.5],
             list(muon_pos),
         ],
     )
-    opts = MagneticFieldOptions(find_equivalent_sites=True, orbit_merge_tolerance_ang=0.05)
-    expanded = module._expanded_muon_positions(pristine, [muon_pos], opts)
-    distortions = module._site_distortions(pristine, [muon_pos], [distorted], opts)
-    assert len(expanded) == 2
-    assert len(distortions) == 2
-    assert distortions[0] is not None and distortions[1] is not None
-    # The two sites have opposite x-displacements on the displaced Fe ion.
-    dx_0 = float(distortions[0].displacements[0, 0])
-    dx_1 = float(distortions[1].displacements[0, 0])
-    assert abs(dx_0) > 0.05
-    assert dx_1 == pytest.approx(-dx_0, abs=1e-9)
+    model = MagneticStructureModel(
+        components=(
+            MagneticComponent(
+                component_id="fe",
+                label="Fe",
+                kind="collinear",
+                selector=AtomSelector.species("Fe"),
+                terms=(FourierTerm((0.0, 0.0, 0.0), ComplexVector.from_vector([0.0, 0.0, 2.0])),),
+            ),
+        )
+    )
+    opts = MagneticFieldOptions(
+        radius=12.0,
+        find_equivalent_sites=True,
+        group_equivalent_sites=False,
+        orbit_merge_tolerance_ang=0.05,
+    )
+    results = calculate_commensurate_fields(
+        pristine, model, [muon_pos], distorted_structures=[distorted], options=opts
+    )
+    assert len(results) == 2
+    assert results[0].distortion is not None and results[1].distortion is not None
+    # Under spatial inversion r -> -r, the dipolar tensor is even and a collinear [001] moment is
+    # axial (even), so the inversion-transported distortion gives the exact same correction vector
+    # at both sites (failing to invert moves Fe in the wrong direction and breaks the match).
+    assert abs(results[0].distortion[2]) > 1e-4
+    np.testing.assert_allclose(results[1].distortion, results[0].distortion, rtol=1e-6, atol=1e-9)
+    # Cross-check: without inverting the displacement, the opposite-site correction differs strongly.
+    wrong_distorted = Structure(
+        label="WrongSign",
+        lattice_vectors=[[100.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe", "O", "O", "H:mu"],
+        fractional_positions=[
+            [0.502, 0.0, 0.0],
+            [0.48, 0.5, 0.5],
+            [0.52, 0.5, 0.5],
+            [0.4996, 0.5, 0.5],
+        ],
+    )
+    (uninverted,) = calculate_commensurate_fields(
+        pristine,
+        model,
+        [(0.4996, 0.5, 0.5)],
+        distorted_structures=[wrong_distorted],
+        options=_single_site_options(radius=12.0),
+    )
+    assert uninverted.distortion is not None
+    assert abs(results[1].distortion[0] - uninverted.distortion[0]) > 1e-4
+
+
+def test_magnetic_field_options_honors_explicit_legacy_equivalent_tolerance(real_muesr) -> None:
+    fe = _iron()
+    model = _iron_model()
+    # 0.02 Å off (0.5, 0, 0) is ~0.007 fractional: legacy equivalent_tolerance=1e-4 does NOT
+    # merge the 4-fold cluster (24 sites), while default 0.05 Å Cartesian merge merges to 6 sites.
+    delta = 0.02 / _FE_A
+    legacy_opts = MagneticFieldOptions(
+        radius=12.0,
+        find_equivalent_sites=True,
+        group_equivalent_sites=False,
+        equivalent_tolerance=1e-4,
+    )
+    legacy_results = calculate_commensurate_fields(
+        fe, model, [(0.5, delta, 0.0)], options=legacy_opts
+    )
+    assert len(legacy_results) == 24
+
+    conflict_opts = MagneticFieldOptions(
+        radius=12.0,
+        find_equivalent_sites=True,
+        equivalent_tolerance=1e-4,
+        orbit_merge_tolerance_ang=0.02,
+    )
+    with pytest.raises(MagneticFieldError, match="not both"):
+        calculate_commensurate_fields(fe, model, [(0.5, delta, 0.0)], options=conflict_opts)
+
+
+def test_group_incommensurate_prevents_chaining_and_incompatible_applied_and_keeps_weights() -> (
+    None
+):
+    # 1. Single-valued distributions at 200.0, 200.2, 200.4 mT must not transitively chain.
+    def _const_dist(label: str, pos, bz: float, *, applied=(0.0, 0.0, 0.0), mult: int = 1):
+        fields = np.tile(np.asarray([[0.0, 0.0, bz]], dtype=float), (8, 1))
+        return MagneticFieldDistributionResult(
+            site_label=label,
+            muon_position=pos,
+            fields_T=fields,
+            histogram_centres_T=np.asarray([abs(bz)]),
+            histogram_counts=np.asarray([8.0]),
+            applied_T=applied,
+            multiplicity=mult,
+        )
+
+    chain = [
+        _const_dist("s1", (0.1, 0.0, 0.0), 0.2000),
+        _const_dist("s2", (0.2, 0.0, 0.0), 0.2002),
+        _const_dist("s3", (0.3, 0.0, 0.0), 0.2004),
+    ]
+    grouped_chain = module.group_incommensurate_field_distributions(chain)
+    assert len(grouped_chain) == 2
+    assert [g.multiplicity for g in grouped_chain] == [2, 1]
+
+    # 2. Distributions with incompatible stored applied_T must not merge.
+    a_zero = _const_dist("a", (0.1, 0.0, 0.0), 0.2000, applied=(0.0, 0.0, 0.0))
+    a_ext = _const_dist("b", (0.2, 0.0, 0.0), 0.2000, applied=(0.0, 0.0, 0.1))
+    grouped_app = module.group_incommensurate_field_distributions([a_zero, a_ext])
+    assert len(grouped_app) == 2
+
+    # 3. Regrouping multiplicity=3 (empty members) + multiplicity=1 preserves 3:1 member weights.
+    d3 = _const_dist("g3", (0.1, 0.0, 0.0), 0.2000, mult=3)
+    d1 = _const_dist("g1", (0.2, 0.0, 0.0), -0.2000, mult=1)
+    (regrouped,) = module.group_incommensurate_field_distributions([d3, d1])
+    assert regrouped.multiplicity == 4
+    assert [m.multiplicity for m in regrouped.members] == [3, 1]
+    restored = MagneticFieldDistributionResult.from_json(
+        json.loads(json.dumps(regrouped.to_json()))
+    )
+    assert [m.multiplicity for m in restored.members] == [3, 1]
 
 
 def test_group_commensurate_field_results_respects_0_25_mT_tolerance_and_order() -> None:

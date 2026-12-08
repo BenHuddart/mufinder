@@ -4521,29 +4521,73 @@ def test_magnetic_field_widget_displays_grouped_multiplicities_and_member_hints(
         widget.close()
 
     # Parallel members with a small magnitude spread report aligned directions plus group mean |B|,
-    # while tiny antiparallel members report varying directions.
-    parallel_hint = MagneticFieldWidget._group_member_hint(
-        {
-            "multiplicity": 2,
-            "group_mean_magnitude_T": 0.2001,
-            "members": [
-                {"total_T": [0.0, 0.0, 0.2000]},
-                {"total_T": [0.0, 0.0, 0.2002]},
-            ],
-        },
-        kind="commensurate",
-    )
-    assert "field vector directions vary" not in parallel_hint
-    assert "group mean |B| =" in parallel_hint
+    # while tiny antiparallel members report varying directions — exercised via public form restore.
+    parallel_widget = MagneticFieldWidget()
+    parallel_widget.set_document(document)
+    try:
+        parallel_widget.set_form_state(
+            {
+                "magnetic_field_results": {
+                    "kind": "commensurate",
+                    "results": [
+                        {
+                            "site_label": "Parallel group",
+                            "muon_position": [0.1, 0.0, 0.0],
+                            "dipolar_T": [0.0, 0.0, 0.2000],
+                            "lorentz_T": [0.0, 0.0, 0.0],
+                            "contact_T": [0.0, 0.0, 0.0],
+                            "demag_T": [0.0, 0.0, 0.0],
+                            "total_T": [0.0, 0.0, 0.2000],
+                            "magnitude_T": 0.2000,
+                            "group_mean_magnitude_T": 0.2001,
+                            "multiplicity": 2,
+                            "members": [
+                                {
+                                    "site_label": "m1",
+                                    "muon_position": [0.1, 0.0, 0.0],
+                                    "total_T": [0.0, 0.0, 0.2000],
+                                },
+                                {
+                                    "site_label": "m2",
+                                    "muon_position": [0.2, 0.0, 0.0],
+                                    "total_T": [0.0, 0.0, 0.2002],
+                                },
+                            ],
+                        },
+                        {
+                            "site_label": "Tiny antiparallel",
+                            "muon_position": [0.3, 0.0, 0.0],
+                            "dipolar_T": [0.0, 0.0, 1e-6],
+                            "lorentz_T": [0.0, 0.0, 0.0],
+                            "contact_T": [0.0, 0.0, 0.0],
+                            "demag_T": [0.0, 0.0, 0.0],
+                            "total_T": [0.0, 0.0, 1e-6],
+                            "magnitude_T": 1e-6,
+                            "multiplicity": 2,
+                            "members": [
+                                {
+                                    "site_label": "m1",
+                                    "muon_position": [0.3, 0.0, 0.0],
+                                    "total_T": [0.0, 0.0, 1e-6],
+                                },
+                                {
+                                    "site_label": "m2",
+                                    "muon_position": [0.4, 0.0, 0.0],
+                                    "total_T": [0.0, 0.0, -1e-6],
+                                },
+                            ],
+                        },
+                    ],
+                }
+            }
+        )
+        parallel_widget._result_table.selectRow(0)
+        assert "field vector directions vary" not in parallel_widget._breakdown_hint.text()
+        assert "group mean |B| =" in parallel_widget._breakdown_hint.text()
 
-    tiny_antiparallel_hint = MagneticFieldWidget._group_member_hint(
-        {
-            "multiplicity": 2,
-            "members": [
-                {"total_T": [0.0, 0.0, 1e-6]},
-                {"total_T": [0.0, 0.0, -1e-6]},
-            ],
-        },
-        kind="commensurate",
-    )
-    assert "field vector directions vary across members" in tiny_antiparallel_hint
+        parallel_widget._result_table.selectRow(1)
+        assert (
+            "field vector directions vary across members" in parallel_widget._breakdown_hint.text()
+        )
+    finally:
+        parallel_widget.close()

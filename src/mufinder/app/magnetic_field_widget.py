@@ -81,8 +81,8 @@ from mufinder.science.magnetic_fields import (
     distribution_fields_from_json,
     contact_coupling_to_angstrom_minus3,
     contact_shell_tie_checker,
-    field_directions_vary,
     muon_site_clearance_error,
+    summarize_commensurate_group,
 )
 from mufinder.science.magnetic_structure import (
     MagneticStructureModel,
@@ -1724,36 +1724,19 @@ class MagneticFieldWidget(QWidget):
             return ""
         if kind != "commensurate":
             return f"Group of {plural(mult, 'equivalent site')} with matching |B| distribution."
+        summary = summarize_commensurate_group(payload)
         parts: list[str] = []
-        raw_members = payload.get("members")
-        directions_vary = False
-        member_mags: list[float] = []
-        if isinstance(raw_members, Sequence) and not isinstance(raw_members, (str, bytes)):
-            vectors = []
-            for member in raw_members:
-                if isinstance(member, Mapping):
-                    vec = np.asarray(member.get("total_T", ()), dtype=float)
-                    if vec.shape == (3,):
-                        vectors.append(vec)
-                        member_mags.append(float(np.linalg.norm(vec)))
-            if len(vectors) > 1:
-                directions_vary = field_directions_vary(vectors)
-        if directions_vary:
+        if summary.directions_vary:
             parts.append(
                 f"Group of {plural(mult, 'equivalent site')} with matching |B| "
                 "(field vector directions vary across members)."
             )
         else:
             parts.append(f"Group of {plural(mult, 'equivalent site')} with matching |B|.")
-        raw_group_mean = payload.get("group_mean_magnitude_T")
-        mean_mag: float | None = None
-        if isinstance(raw_group_mean, (int, float)) and not isinstance(raw_group_mean, bool):
-            mean_mag = float(raw_group_mean)
-        elif len(member_mags) > 1 and max(member_mags) - min(member_mags) > 1e-9:
-            mean_mag = float(np.mean(member_mags))
-        if mean_mag is not None:
+        if summary.group_mean_magnitude_T is not None:
             parts.append(
-                f"Representative vector shown; group mean |B| = {format_table_number(mean_mag)} T."
+                "Representative vector shown; group mean |B| = "
+                f"{format_table_number(summary.group_mean_magnitude_T)} T."
             )
         return " ".join(parts)
 

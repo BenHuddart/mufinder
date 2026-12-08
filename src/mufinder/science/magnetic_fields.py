@@ -630,9 +630,24 @@ def _sampling_parameters(params: Mapping[str, object]) -> dict[str, object]:
     return {key: params[key] for key in _HARMONIC_SAMPLING_KEYS if key in params}
 
 
+def effective_distribution_member_parameters(
+    parent_params: Mapping[str, object],
+    member_params: Mapping[str, object],
+) -> dict[str, object]:
+    """Return effective ``calculation_parameters`` for one member, replacing sampling keys."""
+
+    if not member_params:
+        return dict(parent_params)
+    merged = {
+        key: value for key, value in parent_params.items() if key not in _HARMONIC_SAMPLING_KEYS
+    }
+    merged.update(member_params)
+    return merged
+
+
 @dataclass(frozen=True, slots=True)
 class MagneticFieldDistributionMember:
-    """One symmetry image inside a grouped :class:`MagneticFieldDistributionResult`."""
+    """One symmetry image (or weighted sub-group) inside a grouped distribution."""
 
     site_label: str
     muon_position: tuple[float, float, float]
@@ -645,6 +660,7 @@ class MagneticFieldDistributionMember:
     fields_T_factors: tuple[np.ndarray, np.ndarray] | None = None
     fields_T: np.ndarray | None = None
     calculation_parameters: Mapping[str, object] = field(default_factory=dict)
+    multiplicity: int = 1
 
     def to_json(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -671,6 +687,8 @@ class MagneticFieldDistributionMember:
             payload["fields_T"] = np.asarray(self.fields_T, dtype=float).tolist()
         if self.calculation_parameters:
             payload["calculation_parameters"] = dict(self.calculation_parameters)
+        if self.multiplicity != 1:
+            payload["multiplicity"] = int(self.multiplicity)
         return payload
 
     @classmethod
@@ -704,6 +722,7 @@ class MagneticFieldDistributionMember:
             fields_T_factors=factors,
             fields_T=fields,
             calculation_parameters=dict(raw_params) if isinstance(raw_params, Mapping) else {},
+            multiplicity=_parse_multiplicity(payload.get("multiplicity"), default=1),
         )
 
 
@@ -714,15 +733,9 @@ def distribution_member_fields(
     """Reconstruct ``(n, 3)`` field samples for one member of a grouped distribution, or ``None``."""
 
     if member.fields_T_harmonics is not None:
-        if member.calculation_parameters:
-            params = {
-                key: value
-                for key, value in parent.calculation_parameters.items()
-                if key not in _HARMONIC_SAMPLING_KEYS
-            }
-            params.update(member.calculation_parameters)
-        else:
-            params = dict(parent.calculation_parameters)
+        params = effective_distribution_member_parameters(
+            parent.calculation_parameters, member.calculation_parameters
+        )
         return distribution_fields_from_json(
             {
                 "fields_T_harmonics": member.fields_T_harmonics.to_json(),
@@ -734,6 +747,57 @@ def distribution_member_fields(
     if member.fields_T is not None and np.asarray(member.fields_T, dtype=float).size > 0:
         return np.asarray(member.fields_T, dtype=float)
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class CommensurateGroupSummary:
+    """Direction-variation and group-mean summary for a grouped commensurate entry."""
+
+    directions_vary: bool
+    group_mean_magnitude_T: float | None
+
+
+def summarize_commensurate_group(
+    entry: MagneticFieldResult | Mapping[str, object],
+    *,
+    spread_tolerance_T: float = 1e-9,
+) -> CommensurateGroupSummary:
+    """Return direction variation and optional group mean ``|B|`` for a commensurate group."""
+
+    if isinstance(entry, MagneticFieldResult):
+        vectors = [member.total for member in entry.members]
+        directions_vary = len(vectors) > 1 and field_directions_vary(vectors)
+        mean_mag = (
+            entry.group_mean_magnitude
+            if entry.group_magnitude_spread > spread_tolerance_T
+            else None
+        )
+        return CommensurateGroupSummary(
+            directions_vary=directions_vary,
+            group_mean_magnitude_T=mean_mag,
+        )
+
+    raw_members = entry.get("members")
+    vectors_list: list[np.ndarray] = []
+    member_mags: list[float] = []
+    if isinstance(raw_members, Sequence) and not isinstance(raw_members, (str, bytes)):
+        for member in raw_members:
+            if isinstance(member, Mapping):
+                vec = np.asarray(member.get("total_T", ()), dtype=float)
+                if vec.shape == (3,) and np.all(np.isfinite(vec)):
+                    vectors_list.append(vec)
+                    member_mags.append(float(np.linalg.norm(vec)))
+    directions_vary = len(vectors_list) > 1 and field_directions_vary(vectors_list)
+    raw_group_mean = entry.get("group_mean_magnitude_T")
+    mean_mag: float | None = None
+    if isinstance(raw_group_mean, (int, float)) and not isinstance(raw_group_mean, bool):
+        mean_mag = float(raw_group_mean)
+    elif len(member_mags) > 1 and max(member_mags) - min(member_mags) > spread_tolerance_T:
+        mean_mag = float(np.mean(member_mags))
+    return CommensurateGroupSummary(
+        directions_vary=directions_vary,
+        group_mean_magnitude_T=mean_mag,
+    )
 
 
 def field_directions_vary(
@@ -1428,6 +1492,24 @@ def has_reciprocal_phase_aliases(
     )
 
 
+#: Default value of deprecated ``MagneticFieldOptions.equivalent_tolerance`` (fractional).
+_DEFAULT_EQUIVALENT_TOLERANCE = 1e-3
+
+
+def _mod1_position(position: Sequence[float]) -> np.ndarray:
+    """Wrap fractional coordinates into ``[0, 1)`` without cell-face snapping.
+
+    Uses ``1e-12`` only to fold IEEE-754 wrap-around roundoff (such as ``-1e-16 % 1``)
+    back to ``0.0`` while keeping physical near-face coordinates (e.g. ``-5e-7``)
+    unsnapped so orbit generation commutes with centring translations.
+    """
+
+    return np.asarray(
+        wrap_fractional(np.asarray(position, dtype=float).reshape(3), snap_tolerance=1e-12),
+        dtype=float,
+    )
+
+
 def _orbit_position_key(
     position: tuple[float, float, float],
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
@@ -1445,20 +1527,19 @@ def _equivalent_muon_site_images(
 ) -> tuple[tuple[tuple[float, float, float], np.ndarray, np.ndarray], ...]:
     """Return ``(position, rotation, translation)`` for each canonical merged orbit image.
 
-    Single-linkage connected components within ``merge_tolerance_ang`` Å are
-    formed over the full symmetry orbit; inside each component the
-    lexicographically smallest wrapped fractional coordinate (by ``1e-8``-rounded
-    key) is chosen verbatim without snapping onto a special position, and
-    components are ordered by that same canonical key so both the returned
-    coordinates and their order are independent of which symmetry image was
-    supplied. Each entry retains the exact spglib ``(rotation, translation)``
-    that mapped ``muon_position`` onto it.
+    Wraps inputs and symmetry images modulo 1 without cell-face snapping so
+    orbit generation commutes with centring translations and preserves exact
+    ``op(mu) == target (mod Z^3)``. Single-linkage connected components within
+    ``merge_tolerance_ang`` Å each select their lexicographically smallest
+    wrapped fractional coordinate, and all components are sorted by that same
+    canonical key so coordinates, order and labels are strictly invariant to
+    which symmetry image was supplied.
     """
 
     tol = float(merge_tolerance_ang)
     if not math.isfinite(tol) or tol < 0.0:
         raise MagneticFieldError("merge_tolerance_ang must be finite and >= 0")
-    mu = _muon_home_cell_position(muon_position)
+    mu = _mod1_position(muon_position)
     cell = spglib_cell(structure)
     if cell is None:
         raise MagneticFieldError(
@@ -1475,7 +1556,7 @@ def _equivalent_muon_site_images(
         _tuple3(mu): (np.eye(3, dtype=float), np.zeros(3, dtype=float))
     }
     for image, rot, trans in zip(raw_images, rotations, translations, strict=True):
-        wrapped = _tuple3(_muon_home_cell_position(image))
+        wrapped = _tuple3(_mod1_position(image))
         if wrapped not in unique_entries:
             unique_entries[wrapped] = (
                 np.asarray(rot, dtype=float),
@@ -1503,20 +1584,16 @@ def _equivalent_muon_site_images(
     within |= within.T
 
     visited = [False] * len(unique_raw)
-    first_rep: tuple[tuple[float, float, float], np.ndarray, np.ndarray] | None = None
-    other_reps: list[tuple[tuple[float, float, float], np.ndarray, np.ndarray]] = []
+    representatives: list[tuple[tuple[float, float, float], np.ndarray, np.ndarray]] = []
     for start in range(len(unique_raw)):
         if visited[start]:
             continue
         queue = deque([start])
         visited[start] = True
         component: list[tuple[float, float, float]] = []
-        contains_input = start == 0
         while queue:
             current = queue.popleft()
             component.append(unique_raw[current])
-            if current == 0:
-                contains_input = True
             for neighbour in np.flatnonzero(within[current]):
                 idx = int(neighbour)
                 if not visited[idx]:
@@ -1524,15 +1601,75 @@ def _equivalent_muon_site_images(
                     queue.append(idx)
         chosen = min(component, key=_orbit_position_key)
         rot, trans = unique_entries[chosen]
-        entry = (chosen, rot, trans)
-        if contains_input:
-            first_rep = entry
-        else:
-            other_reps.append(entry)
-    other_reps.sort(key=lambda entry: _orbit_position_key(entry[0]))
-    if first_rep is not None:
-        return (first_rep, *other_reps)
-    return tuple(other_reps)
+        representatives.append((chosen, rot, trans))
+    representatives.sort(key=lambda entry: _orbit_position_key(entry[0]))
+    return tuple(representatives)
+
+
+def _equivalent_muon_site_images_fractional(
+    structure: Structure,
+    muon_position: Sequence[float],
+    *,
+    tolerance: float,
+) -> tuple[tuple[tuple[float, float, float], np.ndarray, np.ndarray], ...]:
+    """Legacy fractional-tolerance orbit deduplication carrying generating ``(R, t)``."""
+
+    tol = float(tolerance)
+    if not math.isfinite(tol) or tol < 0.0:
+        raise MagneticFieldError("equivalent_tolerance must be finite and >= 0")
+    mu = _mod1_position(muon_position)
+    cell = spglib_cell(structure)
+    if cell is None:
+        raise MagneticFieldError(
+            "spglib could not determine symmetry operations: a species is not an element"
+        )
+    operations = symmetry_operations(cell, symprec=SYMMETRY_TOLERANCE_ANG)
+    if operations is None:
+        raise MagneticFieldError("spglib could not determine symmetry operations")
+    rotations, translations = operations
+    raw_images = operation_images(mu, rotations, translations)
+    unique_entries: dict[tuple[float, float, float], tuple[np.ndarray, np.ndarray]] = {
+        _tuple3(mu): (np.eye(3, dtype=float), np.zeros(3, dtype=float))
+    }
+    for image, rot, trans in zip(raw_images, rotations, translations, strict=True):
+        wrapped = _tuple3(_mod1_position(image))
+        if wrapped not in unique_entries:
+            unique_entries[wrapped] = (
+                np.asarray(rot, dtype=float),
+                np.asarray(trans, dtype=float),
+            )
+    unique_raw = list(unique_entries.keys())
+    if len(unique_raw) <= 1:
+        pos = unique_raw[0]
+        rot, trans = unique_entries[pos]
+        return ((pos, rot, trans),)
+    coords = np.asarray(unique_raw, dtype=float)
+    diff = coords[:, np.newaxis, :] - coords[np.newaxis, :, :]
+    diff -= np.round(diff)
+    frac_dist = np.linalg.norm(diff, axis=2)
+    within = frac_dist <= max(tol, 1e-12)
+    within |= within.T
+    visited = [False] * len(unique_raw)
+    representatives: list[tuple[tuple[float, float, float], np.ndarray, np.ndarray]] = []
+    for start in range(len(unique_raw)):
+        if visited[start]:
+            continue
+        queue = deque([start])
+        visited[start] = True
+        component: list[tuple[float, float, float]] = []
+        while queue:
+            current = queue.popleft()
+            component.append(unique_raw[current])
+            for neighbour in np.flatnonzero(within[current]):
+                idx = int(neighbour)
+                if not visited[idx]:
+                    visited[idx] = True
+                    queue.append(idx)
+        chosen = min(component, key=_orbit_position_key)
+        rot, trans = unique_entries[chosen]
+        representatives.append((chosen, rot, trans))
+    representatives.sort(key=lambda entry: _orbit_position_key(entry[0]))
+    return tuple(representatives)
 
 
 def find_equivalent_muon_sites(
@@ -1790,7 +1927,19 @@ def _member_from_distribution(
         fields_T_factors=factors,
         fields_T=raw_fields,
         calculation_parameters=member_sampling,
+        multiplicity=max(1, int(result.multiplicity)),
     )
+
+
+def _compatible_applied_T(
+    left: tuple[float, float, float] | None,
+    right: tuple[float, float, float] | None,
+    *,
+    tol_T: float = 1e-12,
+) -> bool:
+    vec_left = np.zeros(3, dtype=float) if left is None else np.asarray(left, dtype=float)
+    vec_right = np.zeros(3, dtype=float) if right is None else np.asarray(right, dtype=float)
+    return bool(np.allclose(vec_left, vec_right, rtol=0.0, atol=tol_T))
 
 
 def group_incommensurate_field_distributions(
@@ -1849,28 +1998,36 @@ def group_incommensurate_field_distributions(
     for i in range(n):
         _stop_if_cancelled(should_cancel)
         prep_i = prepared[i]
+        applied_i = items[i].applied_T
         for j in range(i + 1, n):
-            if distributions_agree_prepared(prep_i, prepared[j], single_valued_tol_T=tol):
+            if _compatible_applied_T(
+                applied_i, items[j].applied_T
+            ) and distributions_agree_prepared(prep_i, prepared[j], single_valued_tol_T=tol):
                 within[i, j] = True
                 within[j, i] = True
 
-    visited = [False] * n
-    components: list[list[MagneticFieldDistributionResult]] = []
-    for start in range(n):
-        if visited[start]:
-            continue
-        queue = deque([start])
-        visited[start] = True
-        component: list[MagneticFieldDistributionResult] = []
-        while queue:
-            current = queue.popleft()
-            component.append(items[current])
-            for neighbour in np.flatnonzero(within[current]):
-                idx = int(neighbour)
-                if not visited[idx]:
-                    visited[idx] = True
-                    queue.append(idx)
-        components.append(component)
+    # Deterministic complete-linkage (clique) clustering over canonically ordered indices so
+    # every pair in a group satisfies the agreement criterion without transitive chaining.
+    canonical_order = sorted(
+        range(n),
+        key=lambda idx: (
+            prepared[idx].mean_T,
+            prepared[idx].rms_T,
+            _canonical_position_key(items[idx].muon_position),
+            items[idx].site_label,
+        ),
+    )
+    index_groups: list[list[int]] = []
+    for idx in canonical_order:
+        placed = False
+        for group in index_groups:
+            if all(within[idx, member_idx] for member_idx in group):
+                group.append(idx)
+                placed = True
+                break
+        if not placed:
+            index_groups.append([idx])
+    components = [[items[idx] for idx in group] for group in index_groups]
 
     label_root = base_label if base_label is not None else _strip_orbit_suffix(items[0].site_label)
 
@@ -1918,6 +2075,7 @@ def group_incommensurate_field_distributions(
         for item in sorted_comp:
             if item.members:
                 item_sampling = _sampling_parameters(item.calculation_parameters)
+                member_mult_sum = 0
                 for member in item.members:
                     if member.fields_T_harmonics is not None:
                         effective_sampling = (
@@ -1930,7 +2088,8 @@ def group_incommensurate_field_distributions(
                         elif member.calculation_parameters:
                             member = replace(member, calculation_parameters={})
                     member_list.append(member)
-                total_mult += max(int(item.multiplicity), len(item.members))
+                    member_mult_sum += max(1, int(member.multiplicity))
+                total_mult += max(int(item.multiplicity), member_mult_sum)
             else:
                 member_list.append(
                     _member_from_distribution(item, parent_sampling_params=rep_sampling)
@@ -4103,6 +4262,31 @@ def _build_muesr_sample(structure: Structure, muon_positions_frac: Sequence[Sequ
     return sample
 
 
+def _resolve_orbit_images(
+    structure: Structure,
+    position: Sequence[float],
+    options: MagneticFieldOptions,
+) -> tuple[tuple[tuple[float, float, float], np.ndarray, np.ndarray], ...]:
+    legacy_set = float(options.equivalent_tolerance) != _DEFAULT_EQUIVALENT_TOLERANCE
+    merge_set = float(options.orbit_merge_tolerance_ang) != ORBIT_MERGE_TOLERANCE_ANG
+    if legacy_set and merge_set:
+        raise MagneticFieldError(
+            "specify orbit_merge_tolerance_ang or deprecated fractional equivalent_tolerance, "
+            "not both"
+        )
+    if legacy_set:
+        return _equivalent_muon_site_images_fractional(
+            structure,
+            position,
+            tolerance=float(options.equivalent_tolerance),
+        )
+    return _equivalent_muon_site_images(
+        structure,
+        position,
+        merge_tolerance_ang=float(options.orbit_merge_tolerance_ang),
+    )
+
+
 def _expanded_muon_positions_by_site_with_operations(
     structure: Structure,
     muon_sites: Sequence[MuonSite | Sequence[float]],
@@ -4113,21 +4297,22 @@ def _expanded_muon_positions_by_site_with_operations(
     for index, site in enumerate(muon_sites, start=1):
         if isinstance(site, MuonSite):
             label = site.label or f"site {index}"
-            position = _muon_home_cell_position(site.current_fractional_position())
+            raw_position = site.current_fractional_position()
         else:
             label = f"site {index}"
-            position = _muon_home_cell_position(site)
+            raw_position = site
+        position = (
+            _mod1_position(raw_position)
+            if options.find_equivalent_sites
+            else _muon_home_cell_position(raw_position)
+        )
         clearance_error = muon_site_clearance_error(structure, position, label=label)
         if clearance_error is not None:
             raise MagneticFieldError(clearance_error)
         if not options.find_equivalent_sites:
             by_site.append((label, [(label, position, identity)]))
             continue
-        equivalents = _equivalent_muon_site_images(
-            structure,
-            position,
-            merge_tolerance_ang=float(options.orbit_merge_tolerance_ang),
-        )
+        equivalents = _resolve_orbit_images(structure, position, options)
         entries = [
             (f"{label} equiv {equiv_index}", np.asarray(equiv, dtype=float), (rot, trans))
             for equiv_index, (equiv, rot, trans) in enumerate(equivalents, start=1)
@@ -4189,7 +4374,13 @@ def _site_distortions(
             continue
         representative = site.current_fractional_position() if isinstance(site, MuonSite) else site
         distortion = map_muon_distortion(
-            structure, distorted, representative, error=MagneticFieldError
+            structure,
+            distorted,
+            representative,
+            snap_tolerance=1e-12
+            if options.find_equivalent_sites
+            else MUON_FRACTIONAL_SNAP_TOLERANCE,
+            error=MagneticFieldError,
         )
         out.extend(
             equivalent_site_distortion(

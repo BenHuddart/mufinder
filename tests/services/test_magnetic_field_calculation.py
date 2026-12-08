@@ -447,3 +447,84 @@ def test_more_phase_sets_than_a_list_holds_are_a_distribution_over_every_set(rea
     assert np.asarray(distribution.fields_T).shape == (729, 3)
     assert distribution.calculation_parameters["resolved_phase_sampling"] == "grid"
     assert calculation.status == "Results: sampled 1 incommensurate field distribution."
+
+
+def test_non_finite_field_label_validates_distribution_member_samples() -> None:
+    from mufinder.science.magnetic_fields import (
+        FieldHarmonicDecomposition,
+        MagneticFieldDistributionMember,
+        MagneticFieldDistributionResult,
+    )
+    from mufinder.services.magnetic_field_calculation import non_finite_field_label
+
+    good_fields = [[0.0, 0.0, 0.1]]
+    base_payload = {
+        "site_label": "grouped site",
+        "fields_T": good_fields,
+        "members": [{"site_label": "m1", "mean_T": [0.0, 0.0, 0.1], "fields_T": good_fields}],
+    }
+    assert non_finite_field_label([base_payload]) is None
+
+    nan_raw = {
+        **base_payload,
+        "members": [{"site_label": "m1", "fields_T": [[0.0, float("nan"), 0.1]]}],
+    }
+    assert non_finite_field_label([nan_raw]) == "grouped site"
+
+    nan_factors = {
+        **base_payload,
+        "members": [
+            {
+                "site_label": "m1",
+                "fields_T_factors": {
+                    "continuous_T": [[0.0, 0.0, float("inf")]],
+                    "listed_T": [[0.0, 0.0, 0.0]],
+                },
+            }
+        ],
+    }
+    assert non_finite_field_label([nan_factors]) == "grouped site"
+
+    nan_harmonics = {
+        **base_payload,
+        "members": [
+            {
+                "site_label": "m1",
+                "fields_T_harmonics": {
+                    "offset_T": [0.0, 0.0, 0.0],
+                    "continuous_cos_T": [[0.0, float("nan"), 0.0]],
+                    "continuous_sin_T": [[0.0, 0.0, 0.0]],
+                    "listed_cos_T": [],
+                    "listed_sin_T": [],
+                },
+            }
+        ],
+    }
+    assert non_finite_field_label([nan_harmonics]) == "grouped site"
+
+    # Object form also checks member harmonics coefficients.
+    bad_harmonics = FieldHarmonicDecomposition(
+        offset_T=(0.0, 0.0, 0.0),
+        continuous_cos_T=np.asarray([[0.0, float("nan"), 0.0]]),
+        continuous_sin_T=np.asarray([[0.0, 0.0, 0.0]]),
+        listed_cos_T=np.zeros((0, 3)),
+        listed_sin_T=np.zeros((0, 3)),
+    )
+    bad_obj = MagneticFieldDistributionResult(
+        site_label="obj site",
+        muon_position=(0.1, 0.2, 0.3),
+        fields_T=np.asarray(good_fields, dtype=float),
+        histogram_centres_T=np.asarray([0.1]),
+        histogram_counts=np.asarray([1.0]),
+        multiplicity=2,
+        members=(
+            MagneticFieldDistributionMember(
+                site_label="m1",
+                muon_position=(0.1, 0.2, 0.3),
+                mean_T=(0.0, 0.0, 0.1),
+                std_T=(0.0, 0.0, 0.0),
+                fields_T_harmonics=bad_harmonics,
+            ),
+        ),
+    )
+    assert non_finite_field_label([bad_obj]) == "obj site"

@@ -323,16 +323,14 @@ def test_find_equivalent_muon_sites_is_invariant_to_starting_image_and_never_sna
     for point in _POINTS:
         actual = find_equivalent_muon_sites(host, point, merge_tolerance_ang=merge_tolerance_ang)
         assert actual
-        actual_sorted = sorted(actual, key=lambda p: tuple(round(v, 8) for v in p))
-        # Both orbit size and the set of canonical unsnapped coordinates are invariant
+        # Orbit size, unsnapped coordinates and canonical ordering are strictly invariant
         # regardless of which symmetry image is supplied.
         for image in actual:
             from_image = find_equivalent_muon_sites(
                 host, image, merge_tolerance_ang=merge_tolerance_ang
             )
             assert len(from_image) == len(actual)
-            from_sorted = sorted(from_image, key=lambda p: tuple(round(v, 8) for v in p))
-            for left, right in zip(actual_sorted, from_sorted, strict=True):
+            for left, right in zip(actual, from_image, strict=True):
                 assert left == pytest.approx(right, abs=1e-12)
 
 

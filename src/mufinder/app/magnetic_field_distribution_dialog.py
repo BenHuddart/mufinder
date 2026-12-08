@@ -26,10 +26,9 @@ from mufinder.persistence.codec import float_triplet
 from mufinder.science.field_histograms import (
     DistributionSeries,
     density_steps_with_zero_baseline,
-    distribution_series,
+    distribution_series_with_multiplicities,
     interval_steps_with_zero_baseline,
     prepare_distribution_plot,
-    series_multiplicities,
     unique_column_names,
 )
 from mufinder.science.magnetic_fields import MagneticFieldError
@@ -103,10 +102,11 @@ class MagneticFieldDistributionDialog(QDialog):
         axis.xaxis.set_major_formatter(x_formatter)
 
         try:
-            series = self._distribution_series()
+            series, multiplicities = self._distribution_series_with_multiplicities()
         except MagneticFieldError as exc:
             # Samples binned here (no stored histogram) may hold a non-finite field.
             series = []
+            multiplicities = []
             self._series_error = str(exc)
 
         if not series:
@@ -124,7 +124,6 @@ class MagneticFieldDistributionDialog(QDialog):
             self._canvas.draw_idle()
             return
 
-        multiplicities = self._distribution_multiplicities()
         prepared = prepare_distribution_plot(
             series,
             multiplicities=multiplicities if any(m > 1 for m in multiplicities) else None,
@@ -238,11 +237,14 @@ class MagneticFieldDistributionDialog(QDialog):
         ]
         return f"{label} ({', '.join(marks)})" if marks else label
 
-    def _distribution_series(self) -> list[DistributionSeries]:
-        return distribution_series(self._results)
+    def _distribution_series_with_multiplicities(
+        self,
+    ) -> tuple[list[DistributionSeries], list[int]]:
+        return distribution_series_with_multiplicities(self._results)
 
-    def _distribution_multiplicities(self) -> list[int]:
-        return series_multiplicities(self._results)
+    def _distribution_series(self) -> list[DistributionSeries]:
+        series, _multiplicities = self._distribution_series_with_multiplicities()
+        return series
 
     def _export_data(self) -> None:
         path = ask_save_path(
@@ -259,8 +261,7 @@ class MagneticFieldDistributionDialog(QDialog):
     def _table_export(self) -> TableExport:
         """The plotted distributions as columns: field centres, each site's density and their average."""
 
-        series = self._distribution_series()
-        multiplicities = self._distribution_multiplicities()
+        series, multiplicities = self._distribution_series_with_multiplicities()
         prepared = prepare_distribution_plot(
             series,
             multiplicities=multiplicities if any(m > 1 for m in multiplicities) else None,
