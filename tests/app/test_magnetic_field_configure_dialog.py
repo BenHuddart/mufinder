@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QLabel
+from PySide6.QtWidgets import QDialog, QGroupBox, QLabel
 
 import mufinder.app.magnetic_field_configure_dialog as configure_dialog_module
 from mufinder.app.magnetic_field_configure_dialog import (
@@ -605,6 +605,9 @@ def test_configure_dialog_read_only_inspect_changes_nothing(qapp, tmp_path) -> N
     dialog = MagneticFieldConfigureDialog(doc, [row], read_only=True)
     try:
         assert dialog.windowTitle() == "Inspect magnetic field parameters"
+        group_titles = [box.title() for box in dialog.findChildren(QGroupBox)]
+        assert "Muon site and contact field" in group_titles
+        assert all("&" not in title for title in group_titles)
         assert not dialog._equiv_checkbox.isEnabled()
         assert not dialog._coupling_edit.isEnabled()
         assert not dialog._unit_combo.isEnabled()

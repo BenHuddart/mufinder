@@ -1118,8 +1118,8 @@ class MagneticFieldConfigureDialog(QDialog):
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(SPACING.md)
 
-        # Group 1: Muon site & contact field
-        site_group = QGroupBox("Muon site & contact field", content)
+        # Group 1: Muon site and contact field
+        site_group = QGroupBox("Muon site and contact field", content)
         site_form = QFormLayout(site_group)
         site_form.setContentsMargins(card_margins())
         site_form.setSpacing(form_spacing())
