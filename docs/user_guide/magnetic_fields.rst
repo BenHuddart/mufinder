@@ -42,8 +42,12 @@ A typical pass through the page is:
    compute it on the :doc:`/user_guide/hyperfine_coupling` page and hand it
    over from there.
 2. In the ``Muon Site`` card, click ``Select muon site…`` (see `Choose the
-   muon site`_). Tick ``Include equivalent sites`` to calculate all
-   symmetry-equivalent positions of that site.
+   muon site`_). ``Include equivalent sites`` is ticked by default so MuFinder
+   expands the site's symmetry orbit (merging near-coincident images within
+   ``0.05 Å`` without snapping the supplied coordinates) and groups images with
+   matching ``|B|`` (within ``0.25 mT``) or matching ``|B|`` distributions,
+   reporting each group's multiplicity ``(×N)``. Untick it to evaluate only the
+   single selected position.
 3. In the ``Calculation`` card, choose a ``Demagnetizing field`` shape (see
    `Set the demagnetizing field`_). Numerical summation and sampling settings
    are chosen automatically (see `Set the calculation parameters`_).
@@ -1049,21 +1053,17 @@ and keeps the entered components. An incommensurate distribution records the
 value it used with its calculation parameters, or none when it used the model
 value.
 
-Applied field
-~~~~~~~~~~~~~
+Internal fields only
+~~~~~~~~~~~~~~~~~~~~
 
-The ``Applied field`` row of the Calculation card takes an external field in
-tesla, as three Cartesian components ``x``, ``y`` and ``z`` in the frame of the
-host lattice vectors. MuFinder adds it to the field at every muon site, so a
-result in an applied field is the internal field plus the applied one, and the
-breakdown lists it as its ``Applied`` row. The field is saved with the form; an
-empty component counts as zero, and a component that is not a finite decimal
-number stops the calculation with an error. Changing a component clears the
-shown results, like the other calculation settings.
-
-The applied field does not change the magnetic model: the moments stay as the
-model sets them, so the row describes a field small enough not to reorient
-them, such as the longitudinal or transverse field of a μSR measurement.
+Magnetic Fields calculates internal fields only (``Dipolar``, ``Lorentz``,
+``Contact``, ``Demagnetizing``, and ``Distortion correction`` when a relaxed
+supercell is used). External applied fields are purely additive and are
+configured on the :doc:`/user_guide/polarisation` page so one internal-field
+calculation serves arbitrary applied-field scans and multi-site combinations.
+Legacy saved field results that carry a non-zero ``applied_T`` vector still
+display their ``Applied`` row in the breakdown and simulate identically on
+``Polarisation``.
 
 How the demagnetizing field is calculated
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1284,7 +1284,8 @@ correct for it:
    relaxed structure is available (see `Correct for the relaxed structure`_).
 2. Tick ``Correct the local field for muon-induced displacements`` in the
    ``Select muon site`` dialog.
-3. Optionally tick ``Include equivalent sites`` on the page.
+3. Leave ``Include equivalent sites`` ticked (the default) to expand the orbit
+   and group equivalent ``|B|`` values, or untick it to evaluate one site.
 4. Click ``Calculate dipolar field``. Corrected rows read ``field
    (distortion-corrected)`` in the ``Result`` column, and the vector total
    includes the correction. The ``Distortion correction`` term appears in the
@@ -1655,29 +1656,31 @@ For developers: the muon-site source is stored as ``site_source`` (``uep_cluster
 ``magnetic_dipolar_tensor`` and ``nuclear_relaxation`` whose ``data["owner"]``
 is ``magnetic_fields`` for the page or the workspace id for a saved workspace.
 A ``magnetic_field`` record holds ``kind`` (``commensurate`` or
-``distribution``) and one ``results`` entry per site: a commensurate entry
-stores ``site_label``, ``muon_position``, ``total_T``, ``magnitude_T`` and its
-field terms (the correction is stored as ``distortion_T`` beside the uncorrected
-``dipolar_T``), and ``calculation_parameters`` with ``radius_ang``, ``cells``, ``contact_coupling``
-in ``Å⁻³``, ``nnn`` and ``rcont``, and ``contact_shell_warnings`` when there are
-any; a distribution entry stores compact harmonic coefficients under
-``fields_T_harmonics`` (see :ref:`Multi-q Incommensurate Sampling
-<magnetic-fields-incommensurate-sampling>`), the histogram,
-``calculation_parameters`` (with ``radius_ang``, ``cells``,
+``distribution``) and one ``results`` entry per unique field group (or per site
+when ungrouped): a commensurate entry stores ``site_label``, ``muon_position``,
+``total_T``, ``magnitude_T``, its field terms (the correction is stored as
+``distortion_T`` beside the uncorrected ``dipolar_T``), ``multiplicity`` and
+``members`` when grouped, and ``calculation_parameters`` with ``radius_ang``,
+``cells``, ``contact_coupling`` in ``Å⁻³``, ``nnn`` and ``rcont``, and
+``contact_shell_warnings`` when there are any; a distribution entry stores
+compact harmonic coefficients under ``fields_T_harmonics`` (see :ref:`Multi-q
+Incommensurate Sampling <magnetic-fields-incommensurate-sampling>`), the
+histogram, ``calculation_parameters`` (with ``radius_ang``, ``cells``,
 ``phase_sample_count``, ``phase_sampling``, ``histogram_bins`` and
 ``contact_shell_warnings``), its ``convergence`` checks, ``terms`` (each of
-``dipolar``, ``lorentz``, ``contact``, ``demag`` and ``applied`` with its
-``mean_T`` and ``rms_T``), ``total_rms_T``, and the constant ``applied_T`` and
-``demag_T`` vectors. Legacy distribution entries storing ``fields_T_factors`` or
-``fields_T`` remain readable. Such a result with ``q ≠ 0``, and every
-distribution, records ``translation_method_version``. Every field result and
-every tensor row records ``host_moment_method_version``. A
-``magnetic_dipolar_tensor`` record holds ``results`` and a
-``nuclear_relaxation`` record holds ``result``. The form state saves the
-measured magnetisation as ``use_measured_magnetization`` and
-``measured_magnetization``, the applied field as ``applied_field_T``, and the
-contact shell as ``contact_nnn`` and ``contact_rcont``. A ``nuclear_relaxation``
-result keeps its explicit sum radius as ``convergence_radius_a``. See :doc:`/compatibility_policy` for the persisted
+``dipolar``, ``lorentz``, ``contact`` and ``demag``, plus ``applied`` when
+present, with its ``mean_T`` and ``rms_T``), ``total_rms_T``, ``multiplicity``
+and ``members`` (with each member's compact harmonics) when grouped, and the
+constant ``demag_T`` (and legacy ``applied_T`` when present) vectors. Legacy
+distribution entries storing ``fields_T_factors`` or ``fields_T`` remain
+readable. Such a result with ``q ≠ 0``, and every distribution, records
+``translation_method_version``. Every field result and every tensor row records
+``host_moment_method_version``. A ``magnetic_dipolar_tensor`` record holds
+``results`` and a ``nuclear_relaxation`` record holds ``result``. The form state
+saves the measured magnetisation as ``use_measured_magnetization`` and
+``measured_magnetization``, and the contact shell as ``contact_nnn`` and
+``contact_rcont``. A ``nuclear_relaxation`` result keeps its explicit sum radius
+as ``convergence_radius_a``. See :doc:`/compatibility_policy` for the persisted
 names.
 
 Dependency handling

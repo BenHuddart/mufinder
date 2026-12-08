@@ -29,6 +29,7 @@ from mufinder.science.field_histograms import (
     distribution_series,
     interval_steps_with_zero_baseline,
     prepare_distribution_plot,
+    series_multiplicities,
     unique_column_names,
 )
 from mufinder.science.magnetic_fields import MagneticFieldError
@@ -123,7 +124,11 @@ class MagneticFieldDistributionDialog(QDialog):
             self._canvas.draw_idle()
             return
 
-        prepared = prepare_distribution_plot(series)
+        multiplicities = self._distribution_multiplicities()
+        prepared = prepare_distribution_plot(
+            series,
+            multiplicities=multiplicities if any(m > 1 for m in multiplicities) else None,
+        )
         total_sites = prepared.total_sites
         low, high = prepared.plot_low, prepared.plot_high
 
@@ -236,6 +241,9 @@ class MagneticFieldDistributionDialog(QDialog):
     def _distribution_series(self) -> list[DistributionSeries]:
         return distribution_series(self._results)
 
+    def _distribution_multiplicities(self) -> list[int]:
+        return series_multiplicities(self._results)
+
     def _export_data(self) -> None:
         path = ask_save_path(
             self, "Export field distribution", "field_distribution.dat", DATA_TEXT_FORMATS
@@ -252,10 +260,17 @@ class MagneticFieldDistributionDialog(QDialog):
         """The plotted distributions as columns: field centres, each site's density and their average."""
 
         series = self._distribution_series()
-        prepared = prepare_distribution_plot(series)
+        multiplicities = self._distribution_multiplicities()
+        prepared = prepare_distribution_plot(
+            series,
+            multiplicities=multiplicities if any(m > 1 for m in multiplicities) else None,
+        )
         total_sites = prepared.total_sites
         notes = self._export_notes(
-            series, single_valued=prepared.single_valued, total_sites=total_sites
+            series,
+            single_valued=prepared.single_valued,
+            single_valued_multiplicities=prepared.single_valued_multiplicities,
+            total_sites=total_sites,
         )
         export = TableExport(
             title="MuFinder field distribution export",
@@ -267,7 +282,12 @@ class MagneticFieldDistributionDialog(QDialog):
             return export
         if not prepared.continuous:
             fields = np.asarray([value for value, _label in prepared.single_valued], dtype=float)
-            weights = np.full(len(prepared.single_valued), 1.0 / float(total_sites), dtype=float)
+            sv_mults = (
+                prepared.single_valued_multiplicities
+                if len(prepared.single_valued_multiplicities) == len(prepared.single_valued)
+                else (1,) * len(prepared.single_valued)
+            )
+            weights = np.asarray(sv_mults, dtype=float) / float(total_sites)
             columns = [
                 TableColumn("B_T", fields, unit="T"),
                 TableColumn("weight", weights),
@@ -308,15 +328,23 @@ class MagneticFieldDistributionDialog(QDialog):
         series: Sequence[DistributionSeries],
         *,
         single_valued: Sequence[tuple[float, str]] = (),
+        single_valued_multiplicities: Sequence[int] = (),
         total_sites: int = 0,
     ) -> list[str]:
         lines = [f"Distributions: {len(series)}"]
+        if total_sites > len(series):
+            lines.append(f"Total equivalent sites: {total_sites}")
         if self._estimate:
             lines.append(f"Estimate: {UNRELAXED_SITE_NOTE}")
         if self._older_method:
             lines.append(f"Older method: {OLDER_METHOD_RESULTS_NOTE}")
-        for field_T, label in single_valued:
-            weight = f" (weight 1/{total_sites})" if total_sites > 1 else ""
+        sv_mults = (
+            list(single_valued_multiplicities)
+            if len(single_valued_multiplicities) == len(single_valued)
+            else [1] * len(single_valued)
+        )
+        for (field_T, label), mult in zip(single_valued, sv_mults, strict=True):
+            weight = f" (weight {mult}/{total_sites})" if total_sites > 1 else ""
             lines.append(f"Single-valued site: {label} B_T = {field_T:.12g} T{weight}")
         for index, result in enumerate(self._results, start=1):
             label = str(getattr(result, "site_label", f"site {index}"))

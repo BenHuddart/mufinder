@@ -1199,7 +1199,13 @@ def _field_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
     vector_head = "Mean field (T)" if distribution else "Field (T)"
     table_rows = tuple(
         (
-            str(row.get("site_label") or ""),
+            (
+                f"{row.get('site_label') or ''} (×{mult})"
+                if isinstance((mult := row.get("multiplicity")), int)
+                and not isinstance(mult, bool)
+                and mult > 1
+                else str(row.get("site_label") or "")
+            ),
             _position_text(row.get("muon_position")),
             f"{value:.4g}" if (value := _number(row.get(size_key))) is not None else "—",
             _vector_text(row.get(vector_key)),

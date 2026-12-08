@@ -64,6 +64,8 @@ def test_retired_numerical_and_approximant_keys_are_read_and_ignored() -> None:
         "phase_sample_count": 65536,
         "monte_carlo": True,
         "random": 42,
+        "applied_field_T": [0.0, 0.0, 0.1],
+        "applied_field": [0.0, 0.0, 0.1],
         "contact_nnn": 3,
         "contact_rcont": 3.456,
     }

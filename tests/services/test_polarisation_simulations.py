@@ -11,7 +11,11 @@ import pytest
 
 from mufinder.science.magnetic_fields import MagneticFieldDistributionResult
 from mufinder.science.nuclear_relaxation import calculate_nuclear_width_tensors
-from mufinder.science.polarisation import PolarisationError, calculate_polarisation
+from mufinder.science.polarisation import (
+    PolarisationError,
+    calculate_polarisation,
+    calculate_tf_polarisation,
+)
 from mufinder.science.polarisation_simulation import PolarisationSettings, simulate_polarisation
 from mufinder.services.magnetic_field_results import (
     CALCULATION_METHOD_VERSION,
@@ -35,6 +39,7 @@ from mufinder.services.magnetic_field_results import (
     store_magnetic_field_results,
 )
 from mufinder.services.polarisation_simulations import (
+    PolarisationSimulationRequest,
     SimulationSource,
     field_results_for_source,
     field_sources,
@@ -900,3 +905,182 @@ def test_a_simulation_from_pre_sphere_fields_is_marked_until_fields_and_simulati
     fresh = _simulate_page(document)
     assert fresh.sources[0].sphere_method_version == SPHERE_METHOD_VERSION
     assert older_method_sources(fresh, document) == []
+
+
+def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
+    real_muesr, tmp_path: Path
+) -> None:
+    from mufinder.domain.models import Structure
+    from mufinder.science.magnetic_fields import (
+        MagneticFieldOptions,
+        calculate_commensurate_fields,
+        calculate_incommensurate_field_distributions,
+    )
+    from mufinder.science.magnetic_structure import (
+        AtomSelector,
+        MagneticStructureModel,
+        build_collinear_component,
+    )
+    from tests.support.mnsi import MNSI_MUON, mnsi_helix, mnsi_options, mnsi_structure
+
+    # 1. bcc Fe octahedral [001]: 2 groups (×4, ×2) vs ungrouped 6 sites.
+    fe = Structure(
+        label="Fe",
+        lattice_vectors=[[2.868, 0.0, 0.0], [0.0, 2.868, 0.0], [0.0, 0.0, 2.868]],
+        species=["Fe", "Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+    )
+    fe_model = MagneticStructureModel(
+        components=(
+            build_collinear_component(
+                label="FM",
+                selector=AtomSelector.all(),
+                q_coeff=(0.0, 0.0, 0.0),
+                moment=(0.0, 0.0, 2.2),
+            ),
+        )
+    )
+    fe_grp = calculate_commensurate_fields(
+        fe, fe_model, [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=30.0)
+    )
+    fe_raw = calculate_commensurate_fields(
+        fe,
+        fe_model,
+        [(0.5, 0.0, 0.0)],
+        options=MagneticFieldOptions(radius=30.0, group_equivalent_sites=False),
+    )
+
+    def _sim(host: Structure, entries, settings: PolarisationSettings):
+        req = PolarisationSimulationRequest(
+            simulation_id="sim",
+            title="Sim",
+            settings=settings,
+            sources=(SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "r1", "Page", 1.0),),
+            field_results=(tuple(entries),),
+            site_sources=(None,),
+            lattice_vectors=tuple(
+                (float(x), float(y), float(z)) for x, y, z in host.lattice_vectors
+            ),
+            host=None,
+        )
+        return run_prepared_polarisation_simulation(req).simulation.static
+
+    zf_poly = PolarisationSettings(polycrystalline=True, end_time_us=2.0, time_points=201)
+    zf_sc = PolarisationSettings(polycrystalline=False, end_time_us=2.0, time_points=201)
+    # Polycrystal ZF does not repeat identical per-image traces: 2 traces weighted (4/6, 2/6).
+    fe_poly_grp = _sim(fe, fe_grp, zf_poly)
+    assert len(fe_poly_grp.site_labels) == 2
+    np.testing.assert_allclose(fe_poly_grp.site_weights, [4.0 / 6.0, 2.0 / 6.0])
+    fe_rep = [replace(fe_grp[0], multiplicity=1, members=())] * 4 + [
+        replace(fe_grp[1], multiplicity=1, members=())
+    ] * 2
+    np.testing.assert_allclose(
+        fe_poly_grp.polarisation, _sim(fe, fe_rep, zf_poly).polarisation, atol=1e-14
+    )
+    # Single-crystal Fe matches ungrouped raw sites to machine precision.
+    np.testing.assert_allclose(
+        _sim(fe, fe_grp, zf_sc).polarisation,
+        _sim(fe, fe_raw, zf_sc).polarisation,
+        atol=1e-14,
+    )
+
+    # 2. CoF2 4c: 1 group (×4) with +Bz and -Bz members.
+    a, c, u = 4.695, 3.180, 0.306
+    cof2 = Structure(
+        label="CoF2",
+        lattice_vectors=[[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, c]],
+        species=["Co", "Co", "F", "F", "F", "F"],
+        fractional_positions=[
+            [0.0, 0.0, 0.0],
+            [0.5, 0.5, 0.5],
+            [u, u, 0.0],
+            [1.0 - u, 1.0 - u, 0.0],
+            [0.5 + u, 0.5 - u, 0.5],
+            [0.5 - u, 0.5 + u, 0.5],
+        ],
+    )
+    cof2_model = MagneticStructureModel(
+        components=(
+            build_collinear_component(
+                label="Co1",
+                selector=AtomSelector.indices([0]),
+                q_coeff=(0.0, 0.0, 0.0),
+                moment=(0.0, 0.0, 2.64),
+            ),
+            build_collinear_component(
+                label="Co2",
+                selector=AtomSelector.indices([1]),
+                q_coeff=(0.0, 0.0, 0.0),
+                moment=(0.0, 0.0, -2.64),
+            ),
+        )
+    )
+    cof2_grp = calculate_commensurate_fields(
+        cof2, cof2_model, [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=30.0)
+    )
+    cof2_raw = calculate_commensurate_fields(
+        cof2,
+        cof2_model,
+        [(0.5, 0.0, 0.0)],
+        options=MagneticFieldOptions(radius=30.0, group_equivalent_sites=False),
+    )
+    # Single-crystal TF expands +Bz and -Bz members so both precession frequencies appear exactly.
+    tf_sc = PolarisationSettings(
+        geometry="transverse",
+        polycrystalline=False,
+        added_applied_field_T=(0.0, 0.0, 0.1),
+        end_time_us=2.0,
+        time_points=201,
+    )
+    np.testing.assert_allclose(
+        _sim(cof2, cof2_grp, tf_sc).polarisation,
+        _sim(cof2, cof2_raw, tf_sc).polarisation,
+        atol=1e-14,
+    )
+
+    # 3. MnSi 4a: 2 grouped distributions (×1, ×3).
+    mnsi = mnsi_structure()
+    mnsi_grp = calculate_incommensurate_field_distributions(
+        mnsi, mnsi_helix(), [MNSI_MUON], options=mnsi_options(radius=30.0)
+    )
+    mnsi_raw = calculate_incommensurate_field_distributions(
+        mnsi,
+        mnsi_helix(),
+        [MNSI_MUON],
+        options=mnsi_options(radius=30.0, group_equivalent_sites=False),
+    )
+    mnsi_poly_grp = _sim(mnsi, mnsi_grp, zf_poly)
+    assert len(mnsi_poly_grp.site_labels) == 2
+    np.testing.assert_allclose(mnsi_poly_grp.site_weights, [0.25, 0.75])
+    mnsi_rep = [replace(mnsi_grp[0], multiplicity=1, members=())] + [
+        replace(mnsi_grp[1], multiplicity=1, members=())
+    ] * 3
+    np.testing.assert_allclose(
+        mnsi_poly_grp.polarisation, _sim(mnsi, mnsi_rep, zf_poly).polarisation, atol=1e-14
+    )
+    # Single-crystal ZF expands member harmonics and matches raw 4 sites to < 1e-14.
+    np.testing.assert_allclose(
+        _sim(mnsi, mnsi_grp, zf_sc).polarisation,
+        _sim(mnsi, mnsi_raw, zf_sc).polarisation,
+        atol=1e-14,
+    )
+
+
+def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(document) -> None:
+    legacy = _field((0.0, 0.0, 0.25), applied=(0.0, 0.0, 0.1), label="legacy")
+    _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, _commensurate(legacy))
+
+    source = next(s for s in field_sources(document) if s.owner == MAGNETIC_FIELD_PAGE_OWNER)
+    assert source.applied_T == (0.0, 0.0, 0.1)
+
+    settings = PolarisationSettings(geometry="transverse", end_time_us=1.0, time_points=101)
+    record = run_polarisation_simulation(
+        document,
+        title="Legacy TF",
+        settings=settings,
+        sources=[SimulationSource(source.owner, source.record_id, source.title, 1.0)],
+    )
+    expected = calculate_tf_polarisation([legacy], settings.times_us)
+    np.testing.assert_allclose(
+        record.simulation.static.polarisation, expected.polarisation, atol=1e-14
+    )

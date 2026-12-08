@@ -59,10 +59,13 @@ fractional position in ``Select muon site``.
    The octahedral site as a custom position. The tetrahedral site is
    (0.5, 0.25, 0).
 
-Ticking ``Include equivalent sites`` on the page makes the calculation list
-every symmetry-equivalent position of the chosen site. For a ferromagnet that
-matters: the sites are equivalent by the lattice symmetry, but not by the
-magnetic symmetry, since the moment along c picks out one direction.
+``Include equivalent sites`` is ticked by default on the page so MuFinder
+evaluates every symmetry-equivalent position of the chosen site and groups them
+by unique ``|B|`` with multiplicity weights (``×4`` and ``×2`` for the six
+octahedral sites; ``×4`` and ``×8`` for the twelve tetrahedral sites). For a
+ferromagnet that matters: the sites are equivalent by the lattice symmetry, but
+not by the magnetic symmetry, since the moment along ``c`` picks out one
+direction.
 
 The field at the muon
 ---------------------

@@ -23,6 +23,7 @@ from mufinder.science.field_histograms import (
     partition_single_valued_series,
     prepare_distribution_plot,
     sanitize_column_name,
+    series_multiplicities,
     single_valued_field,
     unique_column_names,
 )
@@ -280,8 +281,33 @@ def test_prepare_distribution_plot_merges_real_mnsi_sites_and_normalises_average
     from mufinder.science.magnetic_fields import calculate_incommensurate_field_distributions
     from tests.support.mnsi import MNSI_MUON, mnsi_helix, mnsi_options, mnsi_structure
 
-    results = calculate_incommensurate_field_distributions(
+    # Grouped results (default): 2 entries with multiplicities [1, 3].
+    grouped = calculate_incommensurate_field_distributions(
         mnsi_structure(), mnsi_helix(), [MNSI_MUON], options=mnsi_options()
+    )
+    assert len(grouped) == 2
+    assert [r.multiplicity for r in grouped] == [1, 3]
+    prepared_grouped = prepare_distribution_plot(
+        distribution_series(grouped), multiplicities=series_multiplicities(grouped)
+    )
+    assert prepared_grouped.total_sites == 4
+    assert len(prepared_grouped.merged_lines) == 1
+    assert prepared_grouped.merged_lines[0].count == 1
+    assert len(prepared_grouped.merged_curves) == 1
+    assert prepared_grouped.merged_curves[0].count == 3
+    assert "(×3)" in prepared_grouped.merged_curves[0].merged_label
+    assert prepared_grouped.show_average is True
+    widths_grouped = np.diff(prepared_grouped.interval_edges)
+    assert np.sum(prepared_grouped.average_density * widths_grouped) == pytest.approx(
+        0.75, rel=1e-6
+    )
+
+    # Ungrouped 4 sites also merge identically.
+    results = calculate_incommensurate_field_distributions(
+        mnsi_structure(),
+        mnsi_helix(),
+        [MNSI_MUON],
+        options=mnsi_options(group_equivalent_sites=False),
     )
     prepared = prepare_distribution_plot(distribution_series(results))
 

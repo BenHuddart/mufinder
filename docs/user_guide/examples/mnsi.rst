@@ -42,10 +42,11 @@ chirality fixes the sense of the helix.
 Amato *et al.* (2014) find the positive muon at another 4a position, with
 x = 0.532, so at (0.532, 0.532, 0.532). It is not the result of a CASTEP
 relaxation here, so it is entered as a custom fractional position in ``Select
-muon site``. With ``Include equivalent sites`` ticked the calculation lists the
-four positions of that orbit. For a helix they are not alike: one of them lies on
-the propagation axis, along [111], and the other three are equivalent to each
-other. They are called site I and sites II, III and IV below.
+muon site``. With ``Include equivalent sites`` ticked (the default) MuFinder
+evaluates all four positions of that orbit and groups them by their ``|B|``
+distributions into two entries: one on the propagation axis along ``[111]``
+(``×1``, site I) and the other three with identical continuous ``|B|``
+distributions (``×3``, sites II, III and IV).
 
 The helix
 ---------

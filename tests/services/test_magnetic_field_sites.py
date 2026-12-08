@@ -116,7 +116,7 @@ def test_a_uep_group_gives_the_field_of_its_lowest_member_as_found(
 
     assert option.fractional_position == pytest.approx(member)
     assert option.cartesian_position == pytest.approx((member[0] * a, member[1] * a, member[2] * c))
-    options = MagneticFieldOptions()
+    options = MagneticFieldOptions(find_equivalent_sites=False)
     (afm,) = calculate_commensurate_fields(
         host, cof2_antiferromagnet(), [option.fractional_position], options=options
     )
@@ -130,7 +130,10 @@ def test_a_uep_group_gives_the_field_of_its_lowest_member_as_found(
 
 def _field(host, model, site) -> tuple[list[float], float]:
     (result,) = calculate_commensurate_fields(
-        host, model, [site.fractional_position], options=MagneticFieldOptions()
+        host,
+        model,
+        [site.fractional_position],
+        options=MagneticFieldOptions(find_equivalent_sites=False),
     )
     return [float(value) for value in result.total], float(result.magnitude)
 

@@ -42,6 +42,8 @@ RETIRED_CALCULATION_SETTING_KEYS: frozenset[str] = frozenset(
         "phase_sample_count",
         "monte_carlo",
         "random",
+        "applied_field_T",
+        "applied_field",
     }
 )
 
@@ -89,11 +91,12 @@ class MagneticFieldCalculationSettings:
     def with_state(self, state: Mapping[str, object]) -> MagneticFieldCalculationSettings:
         """These settings updated from saved Magnetic Fields form ``state``.
 
-        Retired numerical and approximant keys (``supercell``,
+        Retired numerical, approximant and applied-field keys (``supercell``,
         ``phase_lookup_angles``, ``incommensurate_samples``, ``phase_sampling``,
         ``histogram_bins``, ``use_commensurate_approximants``,
         ``approximant_tolerance``, ``approximant_max_period``, ``nangles``,
-        ``phase_sample_count``, ``monte_carlo``, ``random``) are ignored.
+        ``phase_sample_count``, ``monte_carlo``, ``random``,
+        ``applied_field_T``, ``applied_field``) are ignored.
         Unreadable contact values fall back to their defaults.
         """
 

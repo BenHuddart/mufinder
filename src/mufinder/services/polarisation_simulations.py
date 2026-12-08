@@ -56,11 +56,16 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+import numpy as np
+
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord, Result, Structure
 from mufinder.science.magnetic_fields import (
+    distribution_fields_from_json,
     distribution_has_samples,
+    MagneticFieldDistributionMember,
     MagneticFieldDistributionResult,
+    MagneticFieldGroupMember,
     MagneticFieldResult,
 )
 from mufinder.science.nuclear_relaxation import (
@@ -112,9 +117,7 @@ MAGNETIC_FIELD_PAGE_TITLE = "Magnetic Fields"
 
 # The keys each kind of field entry needs to be decoded.
 _FIELD_KEYS = {
-    "commensurate": frozenset(
-        {"muon_position", "dipolar_T", "lorentz_T", "contact_T", "demag_T", "applied_T"}
-    ),
+    "commensurate": frozenset({"muon_position", "dipolar_T", "lorentz_T", "contact_T", "demag_T"}),
     "distribution": frozenset(),
 }
 # How each kind of field record decodes its entries.
@@ -399,6 +402,69 @@ def prepare_polarisation_simulation(
     )
 
 
+def _entry_multiplicity(entry: FieldResult) -> int:
+    raw = getattr(entry, "multiplicity", 1)
+    if isinstance(raw, bool) or not isinstance(raw, (int, np.integer)):
+        return 1
+    return max(1, int(raw))
+
+
+def _needs_member_vectors(
+    settings: PolarisationSettings,
+    entries: Sequence[FieldResult],
+) -> bool:
+    """Return whether polarisation depends on individual member field vectors, not only ``|B|``."""
+
+    if not settings.polycrystalline or settings.sigma_from_nuclear_widths:
+        return True
+    added = settings.added_applied_field_T
+    if added is not None and any(value != 0.0 for value in added):
+        return True
+    for entry in entries:
+        applied = entry.applied if isinstance(entry, MagneticFieldResult) else entry.applied_T
+        if applied is not None and any(value != 0.0 for value in applied):
+            return True
+    return False
+
+
+def _commensurate_members_same_vector(members: Sequence[MagneticFieldGroupMember]) -> bool:
+    if len(members) <= 1:
+        return True
+    ref = np.asarray(members[0].total, dtype=float)
+    return all(
+        float(np.linalg.norm(np.asarray(member.total, dtype=float) - ref)) <= 1e-12
+        for member in members[1:]
+    )
+
+
+def _expand_distribution_member(
+    parent: MagneticFieldDistributionResult,
+    member: MagneticFieldDistributionMember,
+) -> MagneticFieldDistributionResult:
+    assert member.fields_T_harmonics is not None
+    fields = distribution_fields_from_json(
+        {
+            "fields_T_harmonics": member.fields_T_harmonics.to_json(),
+            "calculation_parameters": parent.calculation_parameters,
+        }
+    )
+    return MagneticFieldDistributionResult(
+        site_label=member.site_label,
+        muon_position=member.muon_position,
+        fields_T=fields,
+        histogram_centres_T=parent.histogram_centres_T,
+        histogram_counts=parent.histogram_counts,
+        calculation_parameters=dict(parent.calculation_parameters),
+        terms=dict(member.terms),
+        total_rms_T=member.total_rms_T,
+        applied_T=parent.applied_T,
+        demag_T=parent.demag_T,
+        dipolar_lorentz=member.dipolar_lorentz,
+        fields_T_harmonics=member.fields_T_harmonics,
+        multiplicity=1,
+    )
+
+
 def run_prepared_polarisation_simulation(
     request: PolarisationSimulationRequest,
 ) -> PolarisationSimulationRecord:
@@ -410,8 +476,51 @@ def run_prepared_polarisation_simulation(
     results: list[FieldResult] = []
     weights: list[float] = []
     for source, entries in zip(request.sources, request.field_results, strict=True):
-        results.extend(entries)
-        weights.extend([float(source.weight) / len(entries)] * len(entries))
+        total_mult = sum(_entry_multiplicity(entry) for entry in entries)
+        if total_mult <= 0:
+            continue
+        vector_sensitive = _needs_member_vectors(settings, entries)
+        for entry in entries:
+            mult = _entry_multiplicity(entry)
+            entry_weight = float(source.weight) * float(mult) / float(total_mult)
+            if (
+                vector_sensitive
+                and isinstance(entry, MagneticFieldResult)
+                and len(entry.members) > 1
+                and (
+                    settings.sigma_from_nuclear_widths
+                    or not _commensurate_members_same_vector(entry.members)
+                )
+            ):
+                member_weight = entry_weight / float(len(entry.members))
+                for member in entry.members:
+                    results.append(
+                        MagneticFieldResult(
+                            site_label=member.site_label,
+                            muon_position=member.muon_position,
+                            dipolar=member.dipolar,
+                            lorentz=member.lorentz,
+                            contact=member.contact,
+                            demag=member.demag,
+                            applied=member.applied,
+                            distortion=member.distortion,
+                            calculation_parameters=dict(entry.calculation_parameters),
+                        )
+                    )
+                    weights.append(member_weight)
+            elif (
+                vector_sensitive
+                and isinstance(entry, MagneticFieldDistributionResult)
+                and len(entry.members) > 1
+                and all(member.fields_T_harmonics is not None for member in entry.members)
+            ):
+                member_weight = entry_weight / float(len(entry.members))
+                for member in entry.members:
+                    results.append(_expand_distribution_member(entry, member))
+                    weights.append(member_weight)
+            else:
+                results.append(entry)
+                weights.append(entry_weight)
     if sum(weights) <= 0.0:
         raise PolarisationError("at least one source needs a positive weight")
     tensors = None

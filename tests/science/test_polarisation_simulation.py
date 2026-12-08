@@ -297,7 +297,10 @@ def test_malformed_simulation_payload_is_refused() -> None:
 @pytest.fixture
 def mnsi_sites(real_muesr):
     return calculate_incommensurate_field_distributions(
-        mnsi_structure(), mnsi_helix(), [MNSI_MUON], options=mnsi_options()
+        mnsi_structure(),
+        mnsi_helix(),
+        [MNSI_MUON],
+        options=mnsi_options(group_equivalent_sites=False),
     )
 
 

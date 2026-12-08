@@ -112,15 +112,20 @@ So:
   :math:`-\mathbf{B}`;
 - a helix of period 3 gives three rows, whose :math:`|\mathbf{B}|` can all differ;
 - a helix of period 4 gives four rows, in two pairs of opposite vectors;
-- with ``Include equivalent sites`` on, the rows multiply: an orbit of 16 at period 3
-  gives 48.
+- with ``Include equivalent sites`` on (the default), images closer than ``0.05 Å``
+  are merged without snapping the supplied site coordinates, and images (plus
+  commensurate translations) whose ``|B|`` agrees within ``0.25 mT`` are grouped
+  into unique ``|B|`` entries carrying their multiplicity ``(×N)`` and every
+  member's full field vector.
 
-Each row stands for the same number of translation-equivalent sites. Assuming the
-muon stops equally on each image and is static, quote every distinct
-:math:`|\mathbf{B}|` with the share of rows that give it. A share counts rows, not
-sites, and ``Polarisation`` weights each row equally, with no further weights. In a
-single crystal the vectors matter as well as :math:`|\mathbf{B}|`, and they belong to
-the one magnetic domain that was built.
+Each member image stands for the same number of translation-equivalent sites.
+Assuming the muon stops equally on each image and is static, quote every distinct
+:math:`|\mathbf{B}|` with its multiplicity weight. ``Polarisation`` weights each
+unique field group by its multiplicity in zero-field powder simulations and uses
+the full member vectors whenever field directions matter (single-crystal
+geometries, applied fields, or nuclear dipolar widths). In a single crystal the
+vectors matter as well as :math:`|\mathbf{B}|`, and they belong to the one
+magnetic domain that was built.
 
 A wavevector of period 13 or more, such as ``q = (0.22, 0, 0)`` of period 50, counts
 as incommensurate, whether or not it is a fraction: MuFinder samples its phases as a

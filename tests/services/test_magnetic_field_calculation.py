@@ -92,8 +92,12 @@ def test_fe_fields_are_those_of_the_science_call(real_muesr) -> None:
 
     assert calculation.kind == COMMENSURATE_RESULTS
     assert calculation.results == expected
-    assert len(expected) == 12
-    assert calculation.status == "Results: calculated 12 commensurate field values."
+    assert len(expected) == 2
+    assert sum(item.multiplicity for item in expected) == 12
+    assert (
+        calculation.status
+        == "Results: calculated 2 unique commensurate field values across 12 equivalent sites."
+    )
 
 
 def test_mnsi_distributions_are_those_of_the_science_call(real_muesr) -> None:
@@ -110,9 +114,13 @@ def test_mnsi_distributions_are_those_of_the_science_call(real_muesr) -> None:
     assert [result.site_label for result in calculation.results] == [
         result.site_label for result in expected
     ]
+    assert [result.multiplicity for result in calculation.results] == [1, 3]
     for result, reference in zip(calculation.results, expected, strict=True):
         np.testing.assert_array_equal(result.fields_T, reference.fields_T)
-    assert calculation.status == "Results: sampled 4 incommensurate field distributions."
+    assert (
+        calculation.status
+        == "Results: sampled 2 unique incommensurate field distributions across 4 equivalent sites."
+    )
 
 
 def test_a_field_at_a_uep_site_is_marked_as_an_estimate(real_muesr) -> None:
@@ -362,7 +370,12 @@ def test_the_calculation_classifies_q_with_the_options_it_was_given(real_muesr) 
         _fe(),
         _fe_helix(1.0 / 13.0),
         _site((0.1, 0.2, 0.3)),
-        MagneticFieldOptions(radius=20.0, commensurate_max_period=13),
+        MagneticFieldOptions(
+            radius=20.0,
+            commensurate_max_period=13,
+            find_equivalent_sites=False,
+            group_equivalent_sites=False,
+        ),
     )
 
     assert calculation.kind == COMMENSURATE_RESULTS
@@ -392,7 +405,9 @@ def test_the_period_of_q_chooses_between_a_list_and_a_distribution(
         _fe(),
         _fe_helix(q),
         _site((0.1, 0.2, 0.3)),
-        MagneticFieldOptions(radius=20.0),
+        MagneticFieldOptions(
+            radius=20.0, find_equivalent_sites=False, group_equivalent_sites=False
+        ),
     )
 
     assert calculation.kind == kind
@@ -424,7 +439,7 @@ def test_more_phase_sets_than_a_list_holds_are_a_distribution_over_every_set(rea
         _fe(),
         model,
         _site((0.1, 0.2, 0.3)),
-        MagneticFieldOptions(radius=20.0),
+        MagneticFieldOptions(radius=20.0, find_equivalent_sites=False),
     )
 
     assert calculation.kind == DISTRIBUTION_RESULTS
