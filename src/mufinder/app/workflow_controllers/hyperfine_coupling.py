@@ -29,11 +29,13 @@ Owns the hyperfine workflow: each relaxed muon source runs as one CASTEP
   accepted. A coupling already handed to a Magnetic Fields form is that form's
   input and stays as it is.
 - **Magnetic Fields hand-off.** :meth:`HyperfineCouplingController.use_in_magnetic_fields`
-  fills every Magnetic Fields form showing the result's site via
+  fills every active-host :class:`~mufinder.domain.models.MagneticFieldRow`
+  targeting the result's site via
   :func:`~mufinder.services.hyperfine_results.plan_magnetic_field_handoff` and
-  :func:`~mufinder.services.hyperfine_results.apply_magnetic_field_handoff`,
-  confirming before replacing a different nonzero coupling, refreshing the
-  Magnetic Fields views and persisting UI state.
+  :func:`~mufinder.services.hyperfine_results.apply_magnetic_field_handoff`
+  (or creates a new row for that stopping site if none exists yet), confirming
+  before replacing a different nonzero coupling, refreshing the Magnetic Fields
+  page, and persisting the project.
 """
 
 from __future__ import annotations
@@ -52,15 +54,20 @@ from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, R
 from mufinder.domain.text import natural_sort_key, plural
 from mufinder.science.hyperfine import HyperfineError
 from mufinder.services.hyperfine_results import (
+    HANDOFF_COUPLING_UNIT,
     NO_MULLIKEN_SPINS_WARNING,
     apply_magnetic_field_handoff,
+    compute_hyperfine_coupling_for_shell,
     contact_shell_inputs,
+    find_stopping_site_for_hyperfine_result,
+    format_coupling,
     handoff_unavailable_reason,
     hyperfine_result_payload,
     mulliken_spins_in_structure_order,
     newest_hyperfine_results,
     plan_magnetic_field_handoff,
 )
+from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_service import ProjectDocument
@@ -139,18 +146,18 @@ class HyperfineCouplingDeps:
 
     The host-mismatch handlers ask whether to switch the active host (shared
     with every host-guarded workflow); ``show_page`` opens a navigator route;
-    ``store_unedited_magnetic_field_forms`` records any unedited Magnetic
-    Fields forms before hand-off; ``refresh_magnetic_field_view`` refreshes the
-    Magnetic Fields page and its workspaces afterwards; and ``shutting_down``
-    reports whether the window is closing.
+    ``refresh_magnetic_field_view`` refreshes the Magnetic Fields page and open
+    results windows afterwards; ``select_magnetic_field_rows`` (optional)
+    highlights target rows after navigating to Magnetic Fields; and
+    ``shutting_down`` reports whether the window is closing.
     """
 
     handle_structure_host_mismatch: Callable[[object], bool]
     handle_site_host_mismatch: Callable[[object], bool]
     show_page: Callable[[str], object]
-    store_unedited_magnetic_field_forms: Callable[[], None]
     refresh_magnetic_field_view: Callable[[], None]
     shutting_down: Callable[[], bool]
+    select_magnetic_field_rows: Callable[[Sequence[object]], object] | None = None
 
 
 class HyperfineCouplingController(RelaxedSiteSourceController):
@@ -367,11 +374,13 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         return result
 
     def use_in_magnetic_fields(self, result_id: str) -> None:
-        """Fill the Hyperfine coupling of every Magnetic Fields form showing the result's site.
+        """Fill the contact coupling of every Magnetic Fields row targeting the result's site.
 
-        Nothing changes when no form shows the site. A form holding a different
-        coupling is overwritten only after confirmation; a form whose contact
-        shell cannot give a coupling is skipped and named.
+        When no active-host row targets the site yet, a new row is created for
+        the matching stopping site with the computed coupling and selected on
+        the Magnetic Fields page. A row holding a different nonzero coupling is
+        overwritten only after confirmation; a row whose contact shell cannot
+        give a coupling is skipped and named.
         """
 
         run_guarded_action(
@@ -389,19 +398,50 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         if result is None:
             return
         title = "Use in Magnetic Fields"
-        self._deps.store_unedited_magnetic_field_forms()
         try:
             targets = plan_magnetic_field_handoff(document, result)
         except HyperfineError as exc:
             self._context.show_info(title, str(exc))
             return
         if not targets:
-            self._context.show_info(
-                title,
-                "No Magnetic Fields form shows this muon site. Select the site on the Magnetic "
-                "Fields page or in a saved workspace first; nothing was changed.",
+            site = find_stopping_site_for_hyperfine_result(document, result)
+            if site is None:
+                self._context.show_info(
+                    title,
+                    "No Magnetic Fields row or active-host stopping site matches this hyperfine "
+                    "result. Add the site on Magnetic Fields first; nothing was changed.",
+                )
+                return
+            try:
+                coupling, warning = compute_hyperfine_coupling_for_shell(result)
+            except HyperfineError as exc:
+                self._context.show_info(title, str(exc))
+                return
+            row = add_row_from_stopping_site(
+                document,
+                site.id,
+                contact_coupling=coupling,
+                contact_coupling_unit=HANDOFF_COUPLING_UNIT,
+                disambiguate_label=True,
             )
+            self._deps.refresh_magnetic_field_view()
+            self._context.persist_ui_state(
+                failure_message=(
+                    "The hyperfine coupling was handed to Magnetic Fields, but autosave failed."
+                )
+            )
+            self._deps.show_page("magnetic_fields")
+            if self._deps.select_magnetic_field_rows is not None:
+                self._deps.select_magnetic_field_rows([str(row.id)])
+            message = (
+                f"Added '{row.label}' to Magnetic Fields with contact coupling "
+                f"{format_coupling(coupling)} Å⁻³."
+            )
+            if warning:
+                message += f"\n\nWarning:\n{row.label}: {warning}"
+            self._context.show_info(title, message)
             return
+
         overwritten = [target for target in targets if target.overwrites]
         if overwritten:
             listing = "\n".join(
@@ -411,7 +451,7 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
             if not workflow_table_utils.confirm_destructive(
                 self.dialog_parent(),
                 "Replace hyperfine coupling",
-                "These Magnetic Fields forms already hold a different hyperfine coupling:",
+                "These Magnetic Fields rows already hold a different hyperfine coupling:",
                 detail=f"{listing}\n\nReplace it with the computed value?",
                 accept_label="Replace",
             ):
@@ -423,6 +463,9 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
                 "The hyperfine coupling was handed to Magnetic Fields, but autosave failed."
             )
         )
+        updated_ids = [str(target.row_id) for target in targets if target.coupling is not None]
+        if updated_ids and self._deps.select_magnetic_field_rows is not None:
+            self._deps.select_magnetic_field_rows(updated_ids)
         lines = [
             f"{target.title}: {target.new_text} Å⁻³"
             for target in targets
@@ -430,7 +473,7 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
         ]
         skipped = [f"{target.title}: {target.error}" for target in targets if target.error]
         ambiguous = [f"{target.title}: {target.warning}" for target in targets if target.warning]
-        message = f"Filled the hyperfine coupling of {plural(changed, 'Magnetic Fields form')}."
+        message = f"Filled the hyperfine coupling of {plural(changed, 'Magnetic Fields row')}."
         if lines:
             message += "\n\n" + "\n".join(lines)
         if ambiguous:

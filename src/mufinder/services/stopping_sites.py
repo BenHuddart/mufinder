@@ -61,7 +61,6 @@ from mufinder.domain.models import (
     Structure,
     utc_now,
 )
-from mufinder.domain.routes import magnetic_field_workspace_route
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import (
     float_or_none,
@@ -203,10 +202,10 @@ class SiteUse:
 
     ``owner`` identifies the row's holder: a definition id for Hyperfine
     Coupling and Quantum Corrections, a path key for Energy Barriers, and the
-    page or workspace id for Magnetic Fields. ``label`` is its name there.
-    ``route`` is the navigator route of the page that shows the row and
-    ``row_key`` the key of its row on that page (the source key, or the path
-    key), ``""`` for a Magnetic Fields page or workspace, which has no rows.
+    row owner ``magnetic_field_row:<row.id>`` for Magnetic Fields. ``label``
+    is its name there. ``route`` is the navigator route of the page that shows
+    the row and ``row_key`` the key of its row on that page (the source key,
+    path key, or ``str(row.id)``).
     """
 
     kind: SiteUseKind
@@ -702,52 +701,6 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             label = str(source.get("label", "")).strip() or key
             kind = SiteUseKind.ENERGY_BARRIERS
             uses.append(_DownstreamUse(SiteUse(kind, key, label, kind.value, key), jobs=jobs))
-    for owner, label, form in _magnetic_field_forms(document):
-        site = form.get("selected_muon_site")
-        if not isinstance(site, Mapping):
-            continue
-        properties = site.get("properties")
-        uep_key = _magnetic_field_uep_source_key(site)
-        uep_job = uuid_or_none(
-            uep_source_job_id(properties if isinstance(properties, Mapping) else None)
-        )
-        uep_position = (
-            float_triplet_or_none(site.get("fractional_position"))
-            if uep_key or uep_job is not None
-            else None
-        )
-        if uep_position is not None and not all(math.isfinite(value) for value in uep_position):
-            uep_position = None
-        route = (
-            MAGNETIC_FIELDS_ROUTE
-            if owner == MAGNETIC_FIELDS_ROUTE
-            else magnetic_field_workspace_route(owner)
-        )
-        if uep_key:
-            use = SiteUse(SiteUseKind.MAGNETIC_FIELDS, owner, label, route)
-            uses.append(
-                _DownstreamUse(
-                    use,
-                    key=uep_key,
-                    uep_job_id=uep_job,
-                    uep_position=uep_position,
-                    dedup_owner=owner,
-                )
-            )
-            continue
-        jobs = frozenset(_field_site_job_ids(properties))
-        if jobs:
-            # The page's owner is its route; a saved workspace has a route of its own.
-            use = SiteUse(SiteUseKind.MAGNETIC_FIELDS, owner, label, route)
-            uses.append(
-                _DownstreamUse(
-                    use,
-                    jobs=jobs,
-                    uep_job_id=uep_job,
-                    uep_position=uep_position,
-                    dedup_owner=owner,
-                )
-            )
     for row in sorted(
         document.magnetic_field_rows.values(),
         key=lambda item: (item.position, item.created_at, str(item.id)),
@@ -766,7 +719,7 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             _DownstreamUse(
                 use,
                 stopping_site_id=row.stopping_site_id,
-                dedup_owner=row.legacy_owner or owner,
+                dedup_owner=owner,
             )
         )
     return uses
@@ -892,19 +845,6 @@ def _result_row_key_for_definition(
         return ""
     result = by_job.get(job.id)
     return result_row_key(result.id) if result is not None else ""
-
-
-def _magnetic_field_forms(
-    document: ProjectDocument,
-) -> list[tuple[str, str, Mapping[str, object]]]:
-    # Deferred: ``magnetic_field_results`` reaches this module through the summary.
-    from mufinder.services.magnetic_field_results import magnetic_field_owner_forms
-
-    return [
-        (owner, name, form)
-        for owner, name, form in magnetic_field_owner_forms(document)
-        if owner and form is not None
-    ]
 
 
 def _field_site_job_ids(properties: object) -> tuple[UUID, ...]:
@@ -1981,7 +1921,9 @@ def _sync_pinned_flags(document: ProjectDocument) -> None:
         )
 
 
-def reconcile_stopping_sites(document: ProjectDocument | None) -> set[UUID]:
+def reconcile_stopping_sites(
+    document: ProjectDocument | None, *, prune_stale: bool = True
+) -> set[UUID]:
     """Bring ``document.stopping_sites`` and the summary pins in step with the project.
 
     Builds one record per cluster of every grouped workspace and one per
@@ -2050,13 +1992,14 @@ def reconcile_stopping_sites(document: ProjectDocument | None) -> set[UUID]:
             continue
         if usage is None:
             usage = _usage_index(document)
-        if is_uep:
-            if not usage.has_uncovered_use(
-                record, live + kept, same_record_in_live=same_record_in_live
-            ):
+        if prune_stale:
+            if is_uep:
+                if not usage.has_uncovered_use(
+                    record, live + kept, same_record_in_live=same_record_in_live
+                ):
+                    continue
+            elif not _kept_record_stays(record, usage):
                 continue
-        elif not _kept_record_stays(record, usage):
-            continue
         if same_record_in_live:
             record.id = uuid4()
             record.created_at = utc_now()
@@ -2828,16 +2771,14 @@ def site_catalogue_sort_key(row: SiteBrowserRow, column: int) -> tuple[object, .
 def site_use_link_text(use: SiteUse) -> str:
     """Return a ``Used in`` link's text: the page, the row's name there and an arrow.
 
-    ``"Hyperfine Coupling: 8g · cluster 1 →"``; the Magnetic Fields page has no
-    rows, so its link names the page alone and a saved workspace's names the
-    workspace.
+    ``"Hyperfine Coupling: 8g · cluster 1 →"`` or ``"Magnetic Fields: Site 1 →"``.
     """
 
     # Deferred: ``project_summary`` reaches this module through the magnetic-field results.
     from mufinder.services.project_summary import stage_info
 
     page = stage_info(use.kind.value).title
-    if use.kind is SiteUseKind.MAGNETIC_FIELDS and use.route == MAGNETIC_FIELDS_ROUTE:
+    if not use.label.strip():
         return f"{page} →"
     return f"{page}: {use.label} →"
 

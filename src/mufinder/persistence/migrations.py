@@ -60,6 +60,14 @@ MigrationStep = Callable[[dict[str, Any], EntityPayloads, dict[str, Any]], set[E
 
 _SWEEP_STAGES = frozenset({"convergence_cutoff", "convergence_kpoint"})
 
+DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS = frozenset(
+    {
+        "magnetic_field_form",
+        "magnetic_field_workspaces",
+    }
+)
+"""Retired Magnetic Fields ``ui_state`` keys kept until Schema 10 → 11 post-load finalization."""
+
 RETIRED_UI_STATE_KEYS = frozenset(
     {
         "default_cut_off_energy",
@@ -69,6 +77,9 @@ RETIRED_UI_STATE_KEYS = frozenset(
         "default_cut_off_stress_threshold",
         "default_kpoint_stress_threshold",
         "_integrity_warnings",
+        "magnetic_field_form",
+        "magnetic_field_workspaces",
+        "show_every_relaxed_site_magnetic_fields",
     }
 )
 """Top-level ``ui_state`` keys that nothing reads any more.
@@ -77,8 +88,14 @@ The ``default_*`` keys copied the adopted convergence defaults, which the
 project's ``recommended_*`` fields record. ``_integrity_warnings`` held what the
 integrity check found at a load and was saved with the rest of the state, so the
 warning came back after the problem was mended; the check now runs at each load
-and its findings are never saved. :func:`drop_retired_ui_state_keys` removes
-them when a project loads, whatever its schema version.
+and its findings are never saved. ``magnetic_field_form``,
+``magnetic_field_workspaces``, and ``show_every_relaxed_site_magnetic_fields``
+held the pre-schema-11 Magnetic Fields form, child workspaces, and site-picker
+scope before Magnetic Fields moved to durable ``SavedMagneticStructure``,
+``SavedSample``, and ``MagneticFieldRow`` entities and the Site catalogue.
+:func:`drop_retired_ui_state_keys` removes them when a project loads, whatever
+its schema version (after Schema 10 → 11 post-load finalization finishes
+reading legacy forms).
 """
 
 
@@ -111,16 +128,24 @@ def migrate_project_payloads(
     return changed
 
 
-def drop_retired_ui_state_keys(ui_state: dict[str, Any]) -> set[EntityKey]:
+def drop_retired_ui_state_keys(
+    ui_state: dict[str, Any],
+    *,
+    exclude: Collection[str] = (),
+) -> set[EntityKey]:
     """Remove every :data:`RETIRED_UI_STATE_KEYS` entry from ``ui_state`` in place.
 
-    Returns ``{UI_STATE_KEY}`` when a key was removed, so the next save
-    rewrites ``ui_state`` without it, and an empty set otherwise.
+    Any key listed in ``exclude`` is left untouched for the caller to drop later
+    (for example while Schema 10 -> 11 post-load finalization finishes reading
+    legacy Magnetic Fields forms). Returns ``{UI_STATE_KEY}`` when a key was
+    removed, so the next save rewrites ``ui_state`` without it, and an empty set
+    otherwise.
     """
 
     if not isinstance(ui_state, dict):
         return set()
-    retired = RETIRED_UI_STATE_KEYS.intersection(ui_state)
+    candidates = RETIRED_UI_STATE_KEYS.difference(exclude) if exclude else RETIRED_UI_STATE_KEYS
+    retired = candidates.intersection(ui_state)
     for key in retired:
         del ui_state[key]
     return {UI_STATE_KEY} if retired else set()

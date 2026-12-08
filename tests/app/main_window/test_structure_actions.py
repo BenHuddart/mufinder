@@ -343,7 +343,6 @@ def test_a_spin_typed_on_a_moved_host_keeps_the_mark_on_its_magnetic_results(
     )
     assert field_result_uses_older_method(field.data)
     assert dipolar_tensor_uses_older_method({**tensors.data["results"][0], **version})
-    assert not window._magnetic_field_view._older_method_note.isHidden()
     window.close()
 
 
@@ -371,8 +370,7 @@ def _assert_built_model_kept(window, document, host, built) -> None:
     assert document.project.magnetic_structure == built
     assert host.properties["magnetic_structure"] == built
     select_route(window, "magnetic_fields")
-    shown = window._magnetic_field_view.collect_workspace_state()["magnetic_structure"]
-    assert shown == built
+    assert window._main_stack.currentWidget() is window._magnetic_field_view
 
 
 def test_host_page_spin_edit_keeps_a_built_magnetic_model(main_window, tmp_path: Path) -> None:

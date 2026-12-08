@@ -57,7 +57,6 @@ from mufinder.services.polarisation_simulations import (
     store_polarisation_simulation,
 )
 from mufinder.services.project_service import ProjectService
-from mufinder.services.project_summary import MAGNETIC_FIELD_WORKSPACES_KEY
 from tests.support.controllers import muon_host_document
 from tests.support.field_results import field_result
 from tests.support.magnetic_fields import (
@@ -89,7 +88,7 @@ def _store_fields(document, owner: str, value: dict[str, object]) -> None:
 
 
 def _add_workspace(document, workspace_id: str, title: str) -> None:
-    document.ui_state.setdefault(MAGNETIC_FIELD_WORKSPACES_KEY, []).append(
+    document.ui_state.setdefault("magnetic_field_workspaces", []).append(
         {"id": workspace_id, "title": title}
     )
 

@@ -27,7 +27,6 @@ from uuid import uuid4
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractButton,
     QApplication,
     QDialog,
     QFileDialog,
@@ -82,11 +81,6 @@ KNOWN_EXCEPTIONS: dict[tuple[str, str], tuple[str | None, str]] = {
         "Built when first opened, after the job dashboard, so Qt puts it last in the "
         "window's Tab chain and Tab leaves it for the navigator first.",
     ),
-    ("page:magnetic_fields_workspace", "exit"): (
-        None,
-        "Built when pinned, after the job dashboard, so Qt puts it last in the window's "
-        "Tab chain and Tab leaves it for the navigator first.",
-    ),
     ("page:muon_analysis (with an analysis)", "order"): (
         "_workspace_tabs",
         "An analysis's tab is built after the job dashboard, so Qt puts it last in the "
@@ -103,10 +97,6 @@ KNOWN_EXCEPTIONS: dict[tuple[str, str], tuple[str | None, str]] = {
 # excuses that path alone.
 LATE_EXITS: dict[str, tuple[list[str], list[str]]] = {
     "page:energy_barriers": (
-        ["navigator", "dashboard", "status bar"],
-        ["status bar", "dashboard", "navigator"],
-    ),
-    "page:magnetic_fields_workspace": (
         ["navigator", "dashboard", "status bar"],
         ["status bar", "dashboard", "navigator"],
     ),
@@ -355,13 +345,6 @@ def _failed_job(ctx):
     return _dialog(reports, can_resubmit=True, can_continue=True)
 
 
-def _site_selection(ctx):
-    from mufinder.app.magnetic_site_dialog import MuonSiteSelectionDialog
-    from tests.support.magnetic_field_sites import feo_host_structure, uep_cluster_document
-
-    return MuonSiteSelectionDialog(uep_cluster_document(ctx.tmp), feo_host_structure())
-
-
 def _site_catalogue(ctx):
     from mufinder.app.muon_sites_dialog import MuonSitesDialog
     from tests.support.muon_sites import host_project, two_site_project
@@ -545,10 +528,8 @@ def _comparison_job(ctx):
 
 
 def _contact_shell(ctx):
-    from mufinder.app.magnetic_field_widget import (
-        ContactShellDialog,
-        MagneticFieldCalculationSettings,
-    )
+    from mufinder.app.magnetic_field_configure_dialog import ContactShellDialog
+    from mufinder.services.magnetic_field_settings import MagneticFieldCalculationSettings
 
     return ContactShellDialog(MagneticFieldCalculationSettings(contact_nnn=3, contact_rcont=4.0))
 
@@ -762,7 +743,6 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ManualMuonSiteDialog": _manual_muon_site,
     "MuonChargeStateDialog": _charge_state,
     "MuonCouplingPairDialog": _coupling_pair,
-    "MuonSiteSelectionDialog": _site_selection,
     "MuonSitesDialog": _site_catalogue,
     "NewProjectDialog": _new_project,
     "NuclearRelaxationDialog": _nuclear_relaxation,
@@ -948,7 +928,6 @@ def test_every_known_exception_names_a_target_and_a_rule() -> None:
     # The rules each kind of target is checked against.
     checked = {name: {"reach", "order", "group", "enter", "escape"} for name in DIALOGS}
     checked |= {f"page:{case}": {"reach", "order", "group", "exit"} for case in _page_cases()}
-    checked["page:magnetic_fields_workspace"] = {"exit"}
 
     for target, rule in KNOWN_EXCEPTIONS:
         assert target in checked, target
@@ -1113,26 +1092,6 @@ def test_tab_leaves_every_page_for_the_dashboard_then_the_navigator(case, staged
         return
 
     _check(f"page:{case}", _exit_faults(f"page:{case}", window, page))
-
-
-def test_tab_leaves_a_pinned_magnetic_fields_workspace_for_the_dashboard(
-    staged_window, monkeypatch
-) -> None:
-    window = staged_window
-    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Pinned", True))
-    assert window.show_page("magnetic_fields")
-    (save,) = [
-        button
-        for button in window._magnetic_field_view.findChildren(QAbstractButton)
-        if button.accessibleName() == "Save Workspace" and button.isVisible()
-    ]
-    save.click()
-    QApplication.processEvents()
-    page = window._main_stack.currentWidget()
-    assert page.workspace_title() == "Pinned"
-
-    target = "page:magnetic_fields_workspace"
-    _check(target, _exit_faults(target, window, page))
 
 
 def test_the_job_dashboard_meets_the_keyboard_baseline(staged_window) -> None:

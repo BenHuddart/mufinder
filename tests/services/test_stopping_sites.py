@@ -27,7 +27,6 @@ from mufinder.services.muon_sites_summary import (
 )
 from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_PAGE_OWNER,
-    UEP_SITE_SOURCE,
 )
 from mufinder.services.project_survey import SurveyMarkerKind
 from mufinder.services.site_generation_service import (
@@ -837,12 +836,10 @@ def test_browser_rows_link_each_use_to_its_page_and_row(project, monkeypatch) ->
             }
         ]
     }
-    cluster = {"representative_job_id": str(first.representative_job_id)}
-    site_state = {"properties": {"cluster": cluster}}
-    doc.ui_state["magnetic_field_form"] = {"selected_muon_site": site_state}
-    doc.ui_state["magnetic_field_workspaces"] = [
-        {"id": "w1", "title": "Pinned field", "form": {"selected_muon_site": site_state}}
-    ]
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
+
+    row_1 = add_row_from_stopping_site(doc, first.site_id, label="Pinned field")
+    row_2 = add_row_from_stopping_site(doc, first.site_id, label="Second field")
 
     # Each link names its row as the page does: a site as the Site column gives
     # it, a path as the Energy Barriers paths table gives it.
@@ -862,15 +859,15 @@ def test_browser_rows_link_each_use_to_its_page_and_row(project, monkeypatch) ->
         (SiteUseKind.HYPERFINE_COUPLING, "hyperfine_coupling", key, hyperfine_name),
         (SiteUseKind.QUANTUM_CORRECTIONS, "quantum_corrections", key, phonon_name),
         (SiteUseKind.ENERGY_BARRIERS, "energy_barriers", "path-1", path_label),
-        (SiteUseKind.MAGNETIC_FIELDS, "magnetic_fields", "", "Magnetic fields"),
-        (SiteUseKind.MAGNETIC_FIELDS, "magnetic_fields/workspace/w1", "", "Pinned field"),
+        (SiteUseKind.MAGNETIC_FIELDS, "magnetic_fields", str(row_1.id), "Pinned field"),
+        (SiteUseKind.MAGNETIC_FIELDS, "magnetic_fields", str(row_2.id), "Second field"),
     ]
     assert [site_use_link_text(use) for use in uses] == [
         "Hyperfine Coupling: 8c · site 1 →",
         "Quantum Corrections: 8c · site 1 →",
         f"Energy Barriers: {path_label} →",
-        "Magnetic Fields →",
         "Magnetic Fields: Pinned field →",
+        "Magnetic Fields: Second field →",
     ]
     assert _rows_by_name(doc)["4b · site 2"].uses[0].kind is SiteUseKind.ENERGY_BARRIERS
     assert MAGNETIC_FIELDS_ROUTE == MAGNETIC_FIELD_PAGE_OWNER
@@ -1378,6 +1375,8 @@ def test_generated_asymmetric_unit_representative_deduplicates_against_raw_uep_m
 
 
 def test_uep_stale_record_kept_only_while_referenced_downstream(project) -> None:
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site, remove_rows
+
     _service, doc, host = project
     job = store_grouped_uep_search(
         doc,
@@ -1386,17 +1385,7 @@ def test_uep_stale_record_kept_only_while_referenced_downstream(project) -> None
         minima=[((0.25, 0.25, 0.25), -16.0, 4), ((0.5, 0.0, 0.0), -15.6, 2)],
     )
     first, second = _uep_records_of(doc)
-    doc.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": {
-            "source": UEP_SITE_SOURCE,
-            "label": "UEP site 1",
-            "fractional_position": [0.25, 0.25, 0.25],
-            "properties": {
-                "source_job_id": str(job.id),
-                "cluster": {"cluster_index": 1, "representative_index": 0},
-            },
-        }
-    }
+    mf_row = add_row_from_stopping_site(doc, first.id, label="UEP field")
 
     # Only the referenced UEP site reports Magnetic Fields usage.
     assert [use.kind for use in site_usage(doc, first)] == [SiteUseKind.MAGNETIC_FIELDS]
@@ -1430,12 +1419,14 @@ def test_uep_stale_record_kept_only_while_referenced_downstream(project) -> None
     assert row.analysis_name == "UEP (FeO UEP)"
 
     # Clearing the downstream reference prunes the stale UEP site.
-    doc.ui_state.pop("magnetic_field_form")
+    remove_rows(doc, [mf_row.id])
     reconcile_stopping_sites(doc)
     assert doc.stopping_sites == {}
 
 
 def test_repeat_uep_search_reusing_index_zero_keeps_referenced_minimum_stale(project) -> None:
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site, remove_rows
+
     _service, doc, host = project
     job = store_grouped_uep_search(
         doc,
@@ -1444,17 +1435,7 @@ def test_repeat_uep_search_reusing_index_zero_keeps_referenced_minimum_stale(pro
         minima=[((0.25, 0.25, 0.25), -16.0, 2), ((0.5, 0.0, 0.0), -15.6, 1)],
     )
     first, _second = _uep_records_of(doc)
-    doc.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": {
-            "source": UEP_SITE_SOURCE,
-            "label": "UEP site 1",
-            "fractional_position": [0.25, 0.25, 0.25],
-            "properties": {
-                "source_job_id": str(job.id),
-                "cluster": {"cluster_index": 1, "representative_index": 0},
-            },
-        }
-    }
+    mf_row = add_row_from_stopping_site(doc, first.id, label="UEP field")
 
     # A repeat search on the same job reuses representative index 0 for a different minimum.
     store_grouped_uep_search(doc, host, job=job, minima=[((0.5, 0.5, 0.0), -16.5, 2)])
@@ -1473,12 +1454,14 @@ def test_repeat_uep_search_reusing_index_zero_keeps_referenced_minimum_stale(pro
     assert reconcile_stopping_sites(doc) == set()
 
     # Once Magnetic Fields no longer uses the old minimum, reconciliation prunes only the stale record.
-    doc.ui_state.pop("magnetic_field_form")
+    remove_rows(doc, [mf_row.id])
     reconcile_stopping_sites(doc)
     assert [record.id for record in _uep_records_of(doc)] == [new_live.id]
 
 
 def test_unverified_generated_uep_site_surfaces_coordinate_warning(project) -> None:
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
+
     service, doc, host = project
     unverified = MuonSite(
         label="UEP cluster 1",
@@ -1508,14 +1491,7 @@ def test_unverified_generated_uep_site_surfaces_coordinate_warning(project) -> N
     assert rows_by_site[verified.id].warning_text == ""
 
     # The warning persists if the unverified site is kept stale for a Magnetic Fields reference.
-    doc.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": {
-            "source": UEP_SITE_SOURCE,
-            "label": "Generated UEP site 1",
-            "fractional_position": [0.25, 0.25, 0.25],
-            "properties": {"generated_site_id": str(unverified.id)},
-        }
-    }
+    add_row_from_stopping_site(doc, rows_by_site[unverified.id].site_id, label="UEP field")
     service.remove_candidate_sites(doc, [unverified.id])
     stale_row = next(
         row for row in site_browser_rows(doc) if row.stale_reason == STALE_UEP_SITE_REMOVED_REASON
@@ -1568,6 +1544,8 @@ def test_repeat_uep_search_reuses_symmetry_orbits_across_many_clusters(
 
 
 def test_removed_referenced_generated_uep_site_stays_stale_until_unused(project) -> None:
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site, remove_rows
+
     service, doc, host = project
     site = MuonSite(
         label="UEP site 1",
@@ -1580,20 +1558,13 @@ def test_removed_referenced_generated_uep_site_stays_stale_until_unused(project)
     doc.sites[site.id] = site
     reconcile_stopping_sites(doc)
     (record,) = _uep_records_of(doc)
-    doc.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": {
-            "source": UEP_SITE_SOURCE,
-            "label": "Generated UEP site 1",
-            "fractional_position": [0.25, 0.25, 0.25],
-            "properties": {"generated_site_id": str(site.id)},
-        }
-    }
+    mf_row = add_row_from_stopping_site(doc, record.id, label="UEP field")
 
     service.remove_candidate_sites(doc, [site.id])
     assert record.id in doc.stopping_sites
     assert doc.stopping_sites[record.id].stale_reason == STALE_UEP_SITE_REMOVED_REASON
 
-    doc.ui_state.pop("magnetic_field_form")
+    remove_rows(doc, [mf_row.id])
     reconcile_stopping_sites(doc)
     assert doc.stopping_sites == {}
 
@@ -1687,18 +1658,10 @@ def test_magnetic_field_uep_link_stays_only_on_actual_minimum_when_index_reused(
     job = store_grouped_uep_search(
         doc, host, label="FeO UEP", minima=[(original_pos, -16.0, 1)], tolerance_ang=0.25
     )
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
+
     (original_record,) = _uep_records_of(doc)
-    doc.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": {
-            "source": UEP_SITE_SOURCE,
-            "label": "UEP site 1",
-            "fractional_position": list(original_pos),
-            "properties": {
-                "source_job_id": str(job.id),
-                "cluster": {"cluster_index": 1, "representative_index": 0},
-            },
-        }
-    }
+    add_row_from_stopping_site(doc, original_record.id, label="UEP site 1")
 
     # Repeat search reuses index 0 for a nearby distinct minimum and moves the original to index 1.
     store_grouped_uep_search(
@@ -1728,6 +1691,7 @@ def test_magnetic_field_uep_link_stays_only_on_actual_minimum_when_index_reused(
 def test_every_magnetic_field_uep_option_including_generated_asymmetric_image_links_to_catalogue(
     project,
 ) -> None:
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
     from mufinder.services.magnetic_field_sites import uep_cluster_muon_site_options
     from mufinder.services.site_generation_service import generate_candidate_sites
     from mufinder.services.uep_results import uep_batch_search
@@ -1762,25 +1726,23 @@ def test_every_magnetic_field_uep_option_including_generated_asymmetric_image_li
     assert {opt.label for opt in options} == {"UEP site 1", "Generated UEP site 1"}
 
     (live_record,) = _uep_records_of(doc)
-    for option in options:
-        doc.ui_state["magnetic_field_form"] = {
-            "selected_muon_site": {
-                "source": option.source,
-                "label": option.label,
-                "fractional_position": list(option.fractional_position),
-                "properties": dict(option.properties or {}),
-            }
-        }
-        assert len(site_usage(doc, live_record)) == 1
-        (row,) = site_browser_rows(doc)
-        assert row.site_id == live_record.id
-        assert len(row.uses) == 1
+    mf_row = add_row_from_stopping_site(doc, live_record.id, label="UEP field")
+    assert len(site_usage(doc, live_record)) == 1
+    (row,) = site_browser_rows(doc)
+    assert row.site_id == live_record.id
+    assert len(row.uses) == 1
+    assert row.uses[0].row_key == str(mf_row.id)
 
 
 def test_reconcile_after_magnetic_field_change_prunes_stale_without_rebuilding_live_sites(
     project, monkeypatch
 ) -> None:
     import mufinder.services.stopping_sites as stopping_sites_mod
+    from mufinder.services.magnetic_field_rows import (
+        add_row_from_stopping_site,
+        remove_rows,
+        update_row,
+    )
     from mufinder.services.stopping_sites import reconcile_after_magnetic_field_change
 
     _service, doc, host = project
@@ -1792,17 +1754,7 @@ def test_reconcile_after_magnetic_field_change_prunes_stale_without_rebuilding_l
     )
     live_record = next(r for r in _uep_records_of(doc) if r.representative_job_id == live_job.id)
     stale_record = next(r for r in _uep_records_of(doc) if r.representative_job_id == stale_job.id)
-    doc.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": {
-            "source": UEP_SITE_SOURCE,
-            "label": "UEP site 1",
-            "fractional_position": [0.5, 0.0, 0.0],
-            "properties": {
-                "source_job_id": str(stale_job.id),
-                "cluster": {"cluster_index": 1, "representative_index": 0},
-            },
-        }
-    }
+    mf_row = add_row_from_stopping_site(doc, stale_record.id, label="Stale UEP field")
     forget_uep_source_jobs(doc, {stale_job.id})
     assert doc.stopping_sites[stale_record.id].stale_reason
 
@@ -1813,17 +1765,17 @@ def test_reconcile_after_magnetic_field_change_prunes_stale_without_rebuilding_l
     monkeypatch.setattr(stopping_sites_mod, "_uep_wyckoff", fail_full_reconcile)
 
     # Unrelated Magnetic Fields edit while the stale site is still referenced does nothing.
-    doc.ui_state["magnetic_field_form"]["sphere_radius_ang"] = 30.0
+    update_row(doc, mf_row.id, include_equivalent_sites=False)
     assert not reconcile_after_magnetic_field_change(doc)
     assert set(doc.stopping_sites) == {live_record.id, stale_record.id}
 
-    # Clearing the last reference prunes only the stale record without rebuilding live sites.
-    doc.ui_state["magnetic_field_form"]["selected_muon_site"] = None
+    # Removing the row referencing the stale site prunes only the stale record without rebuilding live sites.
+    remove_rows(doc, [mf_row.id])
     assert reconcile_after_magnetic_field_change(doc)
     assert set(doc.stopping_sites) == {live_record.id}
 
 
-def test_durable_magnetic_field_row_keeps_site_used_even_when_legacy_form_names_another_site(
+def test_durable_magnetic_field_row_is_sole_source_of_site_usage(
     tmp_path: Path,
 ) -> None:
     from mufinder.domain.models import MagneticFieldRow
@@ -1854,7 +1806,7 @@ def test_durable_magnetic_field_row_keeps_site_used_even_when_legacy_form_names_
     stop_a = next(s for s in doc.stopping_sites.values() if s.representative_job_id == job_a)
     stop_b = next(s for s in doc.stopping_sites.values() if s.representative_job_id == job_b)
 
-    # Legacy form names site A; migrated durable row initially also points to site A.
+    # Even if stray retired ui_state exists, Used in reads strictly from document.magnetic_field_rows.
     doc.ui_state["magnetic_field_form"] = {
         "selected_muon_site": {
             "source": "relaxation_clustering",
@@ -1874,20 +1826,17 @@ def test_durable_magnetic_field_row_keeps_site_used_even_when_legacy_form_names_
     )
     doc.magnetic_field_rows[row.id] = row
 
-    # When both point to site A, site_usage AND site_browser_rows deduplicate to one use.
     assert len(site_usage(doc, stop_a)) == 1
     assert site_usage(doc, stop_b) == []
-    browser_by_id = {browser_row.site_id: browser_row for browser_row in site_browser_rows(doc)}
-    assert len(browser_by_id[stop_a.id].uses) == 1
-    assert browser_by_id[stop_b.id].uses == ()
 
-    # Move the durable row to site B while legacy form still points to site A.
+    # Move the durable row to site B: usage moves cleanly from site A to site B.
     update_row(doc, row.id, stopping_site_id=stop_b.id)
-    assert len(site_usage(doc, stop_a)) == 1
+    assert site_usage(doc, stop_a) == []
     assert len(site_usage(doc, stop_b)) == 1
     browser_by_id = {browser_row.site_id: browser_row for browser_row in site_browser_rows(doc)}
-    assert len(browser_by_id[stop_a.id].uses) == 1
+    assert browser_by_id[stop_a.id].uses == ()
     assert len(browser_by_id[stop_b.id].uses) == 1
+    assert browser_by_id[stop_b.id].uses[0].row_key == str(row.id)
 
     # Remove site B's backing cluster from the workspace and reconcile: site B MUST stay as stale
     # because the durable row still references it!

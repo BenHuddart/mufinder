@@ -1938,30 +1938,6 @@ def transparent_spin_box_stylesheet() -> str:
         """
 
 
-def magnetic_fields_stylesheet() -> str:
-    """Return the stylesheet the Magnetic Fields page and its muon-site dialog set on themselves.
-
-    Option rows, labels and stacked pages draw on their parent's background, and
-    radio buttons and checkboxes get more room. It holds no colours, so it
-    stays right when the theme changes.
-    """
-
-    return f"""
-        QRadioButton, QCheckBox {{
-            background: transparent;
-            spacing: 10px;
-            padding-top: {SPACING.xs}px;
-            padding-bottom: {SPACING.xs}px;
-        }}
-        QWidget#magneticMuonSiteInlinePanel {{
-            background: transparent;
-        }}
-        QStackedWidget, QStackedWidget > QWidget, QLabel {{
-            background: transparent;
-        }}
-        """
-
-
 def magnetic_structure_builder_stylesheet() -> str:
     """Return the stylesheet the Magnetic Structure Builder sets on itself.
 

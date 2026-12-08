@@ -830,6 +830,7 @@ class MagneticFieldResultsDialog(QDialog):
         self._dist_hint_label.setVisible(False)
         left_layout.addWidget(self._dist_hint_label)
 
+        left_panel.setMinimumWidth(460)
         splitter.addWidget(left_panel)
 
         # Right pane: PlotFrame + Export plot data…
@@ -862,8 +863,9 @@ class MagneticFieldResultsDialog(QDialog):
         right_layout.addLayout(plot_footer)
 
         splitter.addWidget(right_panel)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(0, 5)
+        splitter.setStretchFactor(1, 6)
+        splitter.setSizes([500, 620])
         layout.addWidget(splitter, 1)
         return page
 

@@ -5,20 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 
 _COMPARISON_ROUTE_PREFIX = "pristine_relaxation/comparison/"
-MAGNETIC_FIELD_WORKSPACE_ROUTE_PREFIX = "magnetic_fields/workspace/"
 RELAXATION_ANALYSIS_WORKSPACE_ROUTE_PREFIX = "muon_analysis/workspace/"
-
-
-def magnetic_field_workspace_route(workspace_id: str) -> str:
-    """The navigator route of one saved magnetic-field workspace."""
-
-    return f"{MAGNETIC_FIELD_WORKSPACE_ROUTE_PREFIX}{workspace_id}"
-
-
-def magnetic_field_workspace_id_from_route(route: object) -> str | None:
-    """The magnetic-field workspace a navigator route names, or ``None`` for any other route."""
-
-    return _workspace_id_from_route(route, MAGNETIC_FIELD_WORKSPACE_ROUTE_PREFIX)
 
 
 def relaxation_analysis_workspace_route(workspace_id: str) -> str:

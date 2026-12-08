@@ -11,7 +11,6 @@ from PySide6.QtWidgets import QGroupBox
 
 from mufinder.app.blocking_call import BlockingCallCancelled
 from mufinder.app.magnetic_analysis_dialogs import DipolarTensorDialog, NuclearRelaxationDialog
-from mufinder.app.magnetic_field_widget import MagneticFieldWidget
 from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T
 from mufinder.science.magnetic_fields import (
     CONTACT_FIELD_T_PER_ANGSTROM_MINUS3_PER_MUB,
@@ -196,40 +195,38 @@ def test_tensor_and_nuclear_dialogs_mark_results_at_a_uep_site_as_estimates(
 def test_tensor_and_nuclear_estimates_survive_a_reload_whatever_site_is_selected(
     qapp, tmp_path
 ) -> None:
+    from mufinder.services.magnetic_field_sites import default_muon_site
+
     service = ProjectService()
     document = uep_cluster_document(tmp_path)
-    widget = MagneticFieldWidget()
-    widget.set_document(document)
-    site = widget.selected_muon_site()
+    host = document.structures[document.project.host_structure_id]
+    site = default_muon_site(document, host)
     assert site.source == "uep_clustering"
     tensor_dialog = _tensor_dialog(site)
     tensor_dialog._calculate()
     nuclear_dialog = _nuclear_dialog(site)
     nuclear_dialog._calculate()
-    widget._dipolar_tensor_results_state = tensor_dialog.results_state()
-    widget._nuclear_relaxation_results_state = nuclear_dialog.results_state()
-    document.ui_state["magnetic_field_form"] = store_magnetic_field_results(
-        document, MAGNETIC_FIELD_PAGE_OWNER, widget.collect_state()
+    store_magnetic_field_results(
+        document,
+        MAGNETIC_FIELD_PAGE_OWNER,
+        {
+            "dipolar_tensor_results": tensor_dialog.results_state(),
+            "nuclear_relaxation_results": nuclear_dialog.results_state(),
+        },
     )
     service.save_project(document)
-    for closed in (tensor_dialog, nuclear_dialog, widget):
+    for closed in (tensor_dialog, nuclear_dialog):
         closed.close()
 
     reloaded = service.load_project(document.project_root)
-    restored = MagneticFieldWidget()
-    restored.set_document(reloaded)
-    restored.set_form_state(
-        attach_magnetic_field_results(
-            reloaded, MAGNETIC_FIELD_PAGE_OWNER, reloaded.ui_state["magnetic_field_form"]
-        )
-    )
+    restored_state = attach_magnetic_field_results(reloaded, MAGNETIC_FIELD_PAGE_OWNER, {})
     # The results keep their own source after another site is chosen.
     other_site = _site_from("custom")
-    restored_tensor = _tensor_dialog(other_site, restored._dipolar_tensor_results_state)
-    restored_nuclear = _nuclear_dialog(other_site, restored._nuclear_relaxation_results_state)
+    restored_tensor = _tensor_dialog(other_site, restored_state["dipolar_tensor_results"])
+    restored_nuclear = _nuclear_dialog(other_site, restored_state["nuclear_relaxation_results"])
     assert not restored_tensor._estimate_note.isHidden()
     assert not restored_nuclear._estimate_note.isHidden()
-    for closed in (restored_tensor, restored_nuclear, restored):
+    for closed in (restored_tensor, restored_nuclear):
         closed.close()
 
 

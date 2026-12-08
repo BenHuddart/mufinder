@@ -95,29 +95,27 @@ The field at the muon
 ---------------------
 
 The field is the sum of the dipolar field from the Mn moments, the Lorentz
-field and the contact field. The Lorentz field is zero for a helix. The sample has no demagnetizing field, so
-the ``Demagnetizing field`` is ``None``. The dipolar field is a lattice sum, and
-as the moment direction changes along the helix its value at the muon depends on
-the phase of the helix at the muon.
+field and the contact field. The Lorentz field is zero for a helix. The sample
+has no demagnetizing field, so the row's ``Sample`` is ``None``. The dipolar
+field is a lattice sum, and as the moment direction changes along the helix its
+value at the muon depends on the phase of the helix at the muon.
 
 That is why the field is a distribution. The phase of the helix at a given muon
 is set by where the muon stopped relative to the origin of the helix, and since
 the helix is incommensurate every phase occurs somewhere in the crystal, with
-equal weight. ``Calculate dipolar field`` therefore samples the phase on a grid
-and lists one row per site, showing the mean ``|B|`` of the distribution.
+equal weight. Calculating the row therefore samples the phase on a grid and
+reports the mean and range of ``|B|`` inline, while the row's results window
+lists the grouped distributions, term-by-term statistics, convergence checks,
+and ``p(|B|)`` plot.
 
 .. figure:: ../../_generated/screenshots/mnsi_magnetic_fields_page.webp
-   :alt: The Magnetic Fields page for the MnSi helix: four distribution rows,
-         site 1 equiv 1 with a mean of 0.0879129 T and the other three with
-         0.154144 T, and the field terms and three convergence checks of the
-         selected row.
+   :alt: The Magnetic Fields page for the MnSi helix showing the 4a site row
+         with its assigned helical magnetic structure and inline distribution
+         summary.
 
-   The four 4a sites of one magnetic domain, computed by MuFinder from the model
-   above. Site I has a mean field magnitude of 0.0879 T. The other three have a mean of
-   0.1541 T. The selected row's field terms and convergence checks are listed
-   under the table: every term averages to zero over the phase, and the RMS
-   column shows the contact field, 0.194 T, outweighing the dipolar field,
-   0.081 T.
+   The 4a site row of the MnSi helix on ``Magnetic Fields``. Opening the row's
+   results window shows site I (mean 0.0879 T) and sites II–IV (mean 0.1541 T),
+   along with the term-by-term RMS breakdown and convergence checks.
 
 Site I, on the axis, sees a circle: its field has the same magnitude at every
 phase, 87.9 mT, an isolated line. Sites II to IV see an ellipse, so their

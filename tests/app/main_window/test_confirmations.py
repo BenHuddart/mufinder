@@ -58,12 +58,15 @@ def test_close_without_saving_skips_the_save(
     assert window.isVisible() is False
 
 
-def test_magnetic_field_workspace_delete_names_its_action(
+def test_magnetic_field_row_remove_names_its_action(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from mufinder.services.magnetic_field_rows import add_manual_row
+
     window = main_window
     _service, document, _host = open_project_with_host(window, tmp_path)
-    document.ui_state["magnetic_field_workspaces"] = [{"id": "ws-1", "title": "Helix"}]
+    row = add_manual_row(document, (0.25, 0.25, 0.25), label="Helix")
+    window._refresh_ui_after_project_change()
     answers = [False, True]
     prompts: list[tuple[str, str, str]] = []
 
@@ -72,22 +75,14 @@ def test_magnetic_field_workspace_delete_names_its_action(
         return answers.pop(0)
 
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm)
-    window._delete_magnetic_field_workspace("ws-1")
-    assert document.ui_state["magnetic_field_workspaces"] != []
+    window._magnetic_fields_controller.remove_rows([row.id])
+    assert row.id in document.magnetic_field_rows
 
-    window._delete_magnetic_field_workspace("ws-1")
+    window._magnetic_fields_controller.remove_rows([row.id])
 
-    assert document.ui_state["magnetic_field_workspaces"] == []
+    assert row.id not in document.magnetic_field_rows
     assert (
-        prompts
-        == [
-            (
-                "Delete magnetic field workspace",
-                "Delete magnetic field workspace 'Helix'?",
-                "Delete workspace",
-            )
-        ]
-        * 2
+        prompts == [("Remove field calculations", "Remove 1 field calculation row?", "Remove")] * 2
     )
 
 

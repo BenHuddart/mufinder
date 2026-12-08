@@ -302,37 +302,30 @@ def _confirm_and_remove_first_uep_row(window, monkeypatch: pytest.MonkeyPatch) -
 def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Issue #139: save a UEP site from a relaxed source, remove the UEP row, reopen."""
-
-    from PySide6.QtWidgets import QDialog, QInputDialog
+    """Issue #139: add a UEP site row, remove the UEP job row, reopen with site position intact."""
 
     from mufinder.app.main_window import MainWindow
-    from mufinder.app.magnetic_site_dialog import MuonSiteSelectionDialog
-    from mufinder.services.magnetic_field_sites import site_cartesian_position
-    from tests.support.qt import click_button
+    from mufinder.services.magnetic_field_rows import (
+        add_row_from_stopping_site,
+        list_magnetic_field_rows,
+        row_fractional_position,
+    )
+    from mufinder.services.stopping_sites import reconcile_stopping_sites
 
-    doc, host, site = _relaxed_uep_project(tmp_path)
+    doc, _host, site = _relaxed_uep_project(tmp_path)
     assert site.fractional_position == pytest.approx((0.5, 0.0, 0.75))
-    expected_cartesian = site_cartesian_position((0.5, 0.0, 0.75), host)
+    reconcile_stopping_sites(doc)
+    (uep_stop,) = doc.stopping_sites.values()
+    add_row_from_stopping_site(doc, uep_stop.id, label="UEP field")
     service = ProjectService()
     service.save_project(doc)
 
-    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("Pinned UEP", True))
-    monkeypatch.setattr(
-        MuonSiteSelectionDialog,
-        "exec",
-        lambda dialog: (dialog.accept(), QDialog.DialogCode.Accepted)[1],
-    )
     window = main_window
     reopened = MainWindow()
     try:
         assert window.open_project(doc.project_root)
         assert window.show_page("magnetic_fields")
-        # Select the UEP site and pin a workspace through the Magnetic Fields UI controls.
-        click_button(window._magnetic_field_view._select_site_button)
-        assert window._magnetic_field_view.selected_muon_site() == site
-        click_button(window._magnetic_field_view._pin_button)
-        window._save_project_action.trigger()
+        assert window._magnetic_field_view.row_count() == 1
 
         # Drive the confirmed Remove action through the UI; removal autosaves the project.
         confirmed = _confirm_and_remove_first_uep_row(window, monkeypatch)
@@ -342,18 +335,10 @@ def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
         # Reopen the on-disk project in a fresh window via the public open_project entry point.
         assert reopened.open_project(doc.project_root)
         assert reopened._document.jobs == {}
-
-        page_site = reopened._magnetic_field_view.selected_muon_site()
-        assert page_site is not None
-        assert page_site.fractional_position == pytest.approx((0.5, 0.0, 0.75))
-        assert page_site.cartesian_position == pytest.approx(expected_cartesian)
-
-        assert len(reopened._magnetic_field_workspace_widgets) == 1
-        (workspace_widget,) = reopened._magnetic_field_workspace_widgets.values()
-        workspace_site = workspace_widget.selected_muon_site()
-        assert workspace_site is not None
-        assert workspace_site.fractional_position == pytest.approx((0.5, 0.0, 0.75))
-        assert workspace_site.cartesian_position == pytest.approx(expected_cartesian)
+        (row,) = list_magnetic_field_rows(reopened._document)
+        pos = row_fractional_position(reopened._document, row)
+        assert pos is not None
+        assert pos == pytest.approx((0.5, 0.0, 0.75))
     finally:
         reopened.close()
         window.close()
@@ -362,14 +347,18 @@ def test_removing_uep_row_keeps_saved_magnetic_fields_site_position_on_reopen(
 def test_removing_uep_row_after_opening_legacy_supercell_selection_keeps_repaired_position(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Opening a project with a legacy job-cell UEP site repairs it before row removal autosaves."""
+    """Opening a Schema 10 project with a legacy job-cell UEP site repairs it before row removal autosaves."""
+
+    import json as _json
 
     from mufinder.app.main_window import MainWindow
     from mufinder.persistence.codec import to_jsonable
-    from mufinder.services.magnetic_field_sites import site_cartesian_position
+    from mufinder.services.magnetic_field_rows import (
+        list_magnetic_field_rows,
+        row_fractional_position,
+    )
 
-    doc, host, site = _relaxed_uep_project(tmp_path)
-    expected_cartesian = site_cartesian_position((0.5, 0.0, 0.75), host)
+    doc, _host, site = _relaxed_uep_project(tmp_path)
     doc.ui_state["magnetic_field_form"] = {
         "selected_muon_site": to_jsonable(
             {
@@ -383,8 +372,13 @@ def test_removing_uep_row_after_opening_legacy_supercell_selection_keeps_repaire
             }
         )
     }
+    doc.project.schema_version = 10
     service = ProjectService()
     service.save_project(doc)
+    manifest_path = doc.project_root / "project.json"
+    raw = _json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw["schema_version"] = 10
+    manifest_path.write_text(_json.dumps(raw, indent=2, sort_keys=True), encoding="utf-8")
 
     window = main_window
     reopened = MainWindow()
@@ -397,10 +391,10 @@ def test_removing_uep_row_after_opening_legacy_supercell_selection_keeps_repaire
 
         assert reopened.open_project(doc.project_root)
         assert reopened._document.jobs == {}
-        page_site = reopened._magnetic_field_view.selected_muon_site()
-        assert page_site is not None
-        assert page_site.fractional_position == pytest.approx((0.5, 0.0, 0.75))
-        assert page_site.cartesian_position == pytest.approx(expected_cartesian)
+        (row,) = list_magnetic_field_rows(reopened._document)
+        pos = row_fractional_position(reopened._document, row)
+        assert pos is not None
+        assert pos == pytest.approx((0.5, 0.0, 0.75))
     finally:
         reopened.close()
         window.close()

@@ -19,7 +19,7 @@ The panel emits the route the user picks (``route_selected``, or
 route-to-page map and tells the panel which row to show as current, which
 emits nothing. Workspace and comparison-table rows have a context menu that asks
 for their deletion (``delete_analysis_requested``,
-``delete_magnetic_workspace_requested``, ``delete_comparison_table_requested``).
+``delete_comparison_table_requested``).
 
 Below the list, fixed at the panel's foot, the ``Site catalogue…`` button asks
 for the Site catalogue (``site_catalogue_requested``); it is enabled while a
@@ -70,8 +70,6 @@ from mufinder.app.theme import (
 from mufinder.domain.routes import (
     comparison_route,
     comparison_table_id_from_route,
-    magnetic_field_workspace_id_from_route,
-    magnetic_field_workspace_route,
     relaxation_analysis_workspace_id_from_route,
     relaxation_analysis_workspace_route,
 )
@@ -82,7 +80,6 @@ from mufinder.services.project_summary import (
     STAGE_PHASES,
     StageStatus,
     group_stage_keys,
-    magnetic_field_workspaces,
     stage_group,
     stage_info,
     stage_statuses,
@@ -243,15 +240,6 @@ def _workspaces(document: ProjectDocument | None, stage_key: str) -> list[tuple[
         return [
             (relaxation_analysis_workspace_route(workspace_id), label)
             for workspace_id, label in analysis_workspace_labels(document)
-        ]
-    if stage_key == "magnetic_fields":
-        return [
-            (
-                magnetic_field_workspace_route(str(workspace["id"]).strip()),
-                str(workspace.get("title", "")).strip() or "Magnetic Fields",
-            )
-            for workspace in magnetic_field_workspaces(document)
-            if str(workspace.get("id", "")).strip()
         ]
     return []
 
@@ -558,7 +546,6 @@ class ProjectNavigator(QFrame):
     route_selected = Signal(object)
     home_requested = Signal()
     delete_analysis_requested = Signal(str)
-    delete_magnetic_workspace_requested = Signal(str)
     delete_comparison_table_requested = Signal(object)
     site_catalogue_requested = Signal()
 
@@ -763,9 +750,9 @@ class ProjectNavigator(QFrame):
     def context_menu(self, route: str) -> QMenu | None:
         """Build the right-click menu for ``route``'s row, if it has one.
 
-        User-created workspace rows (structural-relaxation analyses, saved
-        magnetic field workspaces and comparison tables) can be deleted from the
-        navigator; stages and the shell rows have no menu.
+        User-created workspace rows (structural-relaxation analyses and
+        comparison tables) can be deleted from the navigator; stages and the
+        shell rows have no menu.
         """
 
         if not self._has_document or not self.has_route(route):
@@ -775,13 +762,6 @@ class ProjectNavigator(QFrame):
             action = menu.addAction("Delete analysis…")
             action.triggered.connect(
                 lambda _checked=False, wid=analysis_id: self.delete_analysis_requested.emit(wid)
-            )
-        elif (magnetic_id := magnetic_field_workspace_id_from_route(route)) is not None:
-            action = menu.addAction("Delete workspace…")
-            action.triggered.connect(
-                lambda _checked=False, wid=magnetic_id: (
-                    self.delete_magnetic_workspace_requested.emit(wid)
-                )
             )
         elif (table_id := comparison_table_id_from_route(route)) is not None:
             action = menu.addAction("Delete comparison table…")

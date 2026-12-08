@@ -258,23 +258,22 @@ c on the corner Co, and −2.64 μB on the body-centre Co.
 
    The antiferromagnet as two collinear components.
 
-The muon site is the pinned 4c cluster, with the correction for the
-muon-induced displacements turned on. No demagnetizing field is needed: the
-antiferromagnet has no net moment.
+The muon site is the pinned 4c cluster, added via ``Add sites…`` with the
+correction for the muon-induced displacements enabled in ``Configure…``. No
+demagnetizing sample is needed: the antiferromagnet has no net moment.
 
 .. figure:: ../../_generated/screenshots/magnetic_muon_site_dialog.webp
-   :alt: The Select Muon Site dialog listing the five pinned sites, the 4c
-         positive-muon cluster selected and the displacement correction ticked.
+   :alt: The Site catalogue opened from Magnetic Fields showing the pinned CoF2
+         stopping sites available for selection.
 
-   The relaxed 4c site, with the distortion correction.
+   Adding the relaxed 4c site from the Site catalogue.
 
 .. figure:: ../../_generated/screenshots/cof2_magnetic_fields_page.webp
-   :alt: The Magnetic Fields page for CoF2: a distortion-corrected field of
-         0.1996 T along c, broken down into a 0.2655 T dipolar term and a
-         0.066 T distortion correction.
+   :alt: The Magnetic Fields page for CoF2 showing the 4c site calculation row
+         with its assigned antiferromagnetic structure and 0.1996 T result.
 
-   The field at the 4c site: 0.2655 T from the rigid lattice, 0.1996 T with
-   the synthetic distortion.
+   The distortion-corrected 4c calculation row on ``Magnetic Fields``: 0.2655 T
+   from the rigid lattice, 0.1996 T with the synthetic distortion.
 
 The field at the undistorted 4c site is 0.2655 T along c, the 0.265 T of the
 MuFinder paper and of De Renzi *et al.*'s rigid-dipole estimate (2650 G).
@@ -310,14 +309,6 @@ zero-field polycrystal width is σ = 1.49 μs⁻¹ (see
          sigma 1.49 per microsecond at the distortion-corrected 4c site.
 
    The nuclear dipolar width at the 4c site.
-
-``Save Workspace`` keeps the calculation as a workspace of its own.
-
-.. figure:: ../../_generated/screenshots/cof2_magnetic_field_workspace.webp
-   :alt: The saved CoF2 4c site magnetic-field workspace with its
-         distortion-corrected result.
-
-   The saved field workspace.
 
 Hopping between 4c sites
 ------------------------

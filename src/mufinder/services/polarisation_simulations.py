@@ -113,7 +113,6 @@ from mufinder.services.magnetic_field_results import (
 )
 from mufinder.services.magnetic_field_sites import site_source_job_ids
 from mufinder.services.project_document import ProjectDocument, active_host_structure
-from mufinder.services.project_summary import magnetic_field_workspaces
 from mufinder.services.study_findings import (
     FINGERPRINT_KEY,
     SUBJECT_KEY,
@@ -802,7 +801,7 @@ def _field_source(document: ProjectDocument, owner: str, title: str) -> FieldSou
 
 
 def _source_titles(document: ProjectDocument) -> dict[str, str]:
-    """The active host's owners that can hold field results: durable rows, then uncovered legacy forms."""
+    """The active host's owners that can hold field results: durable rows, plus uncovered legacy page results."""
 
     titles: dict[str, str] = {}
     # Cover legacy aliases across ALL hosts so an inactive host's migrated page/workspace
@@ -826,10 +825,14 @@ def _source_titles(document: ProjectDocument) -> dict[str, str]:
         titles[owner] = row.label.strip() or MAGNETIC_FIELD_PAGE_TITLE
     if MAGNETIC_FIELD_PAGE_OWNER not in covered_legacy:
         titles[MAGNETIC_FIELD_PAGE_OWNER] = MAGNETIC_FIELD_PAGE_TITLE
-    for workspace in magnetic_field_workspaces(document):
-        workspace_id = str(workspace.get("id", "")).strip()
-        if workspace_id and workspace_id not in covered_legacy:
-            titles[workspace_id] = str(workspace.get("title") or workspace_id)
+    raw_workspaces = document.ui_state.get("magnetic_field_workspaces")
+    if isinstance(raw_workspaces, list):
+        for entry in raw_workspaces:
+            if not isinstance(entry, Mapping):
+                continue
+            owner = str(entry.get("id", "")).strip()
+            if owner and owner not in covered_legacy and owner not in titles:
+                titles[owner] = str(entry.get("title", "")).strip() or MAGNETIC_FIELD_PAGE_TITLE
     return titles
 
 

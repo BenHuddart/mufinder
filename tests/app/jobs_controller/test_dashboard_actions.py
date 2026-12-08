@@ -1543,9 +1543,8 @@ def test_an_empty_dashboard_opens_one_row_tall(
         window.hide()
 
 
-@pytest.mark.parametrize("field_name", ["propagation", "hyperfine", "measured"])
 def test_dismiss_flush_preserves_typing_and_saves_the_typed_value(
-    project_with_host, monkeypatch, qapp, field_name
+    project_with_host, monkeypatch, qapp
 ) -> None:
     window, service, document = project_with_host
     host = document.structures[document.project.host_structure_id]
@@ -1557,17 +1556,8 @@ def test_dismiss_flush_preserves_typing_and_saves_the_typed_value(
     )
     job.status = JobStatus.ENDED
     job.end_reason = EndReason.UNKNOWN
-    magnetic = window._magnetic_field_view
-    if field_name == "propagation":
-        select_route(window, "host_structure")
-        edit = window._host_structure_view._propagation_x
-    else:
-        select_route(window, "magnetic_fields")
-        if field_name == "hyperfine":
-            edit = magnetic._hyperfine_coupling
-        else:
-            magnetic._measured_magnetization_check.setChecked(True)
-            edit = magnetic._measured_magnetization_input.edits[0]
+    select_route(window, "host_structure")
+    edit = window._host_structure_view._propagation_x
     window.show()
     window.activateWindow()
     edit.setFocus()
@@ -1588,17 +1578,8 @@ def test_dismiss_flush_preserves_typing_and_saves_the_typed_value(
     assert edit.text() == "00.12"
     window._save_project()
     loaded = service.load_project(document.project_root)
-    if field_name == "propagation":
-        assert host.properties["propagation_vector"][0] == 0.12
-        assert loaded.structures[host.id].properties["propagation_vector"][0] == 0.12
-    else:
-        state = loaded.ui_state[window._MAGNETIC_FIELD_FORM_KEY]
-        key = {
-            "hyperfine": "hyperfine_coupling",
-            "measured": "measured_magnetization",
-        }[field_name]
-        value = state[key] if field_name == "hyperfine" else state[key][0]
-        assert float(value) == 0.12
+    assert host.properties["propagation_vector"][0] == 0.12
+    assert loaded.structures[host.id].properties["propagation_vector"][0] == 0.12
 
 
 def test_host_refresh_updates_an_idle_field(project_with_host) -> None:

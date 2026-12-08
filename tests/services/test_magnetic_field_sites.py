@@ -688,24 +688,34 @@ def test_load_project_repairs_legacy_supercell_uep_selections_as_tidying(tmp_pat
     document.ui_state["magnetic_field_workspaces"] = [
         {"id": "ws-1", "title": "Pinned", "form": {"selected_muon_site": dict(legacy_site)}}
     ]
+    document.project.schema_version = 10
     service.save_project(document)
+    manifest_path = document.project_root / "project.json"
+    import json as _json
 
-    reopened = service.load_project(document.project_root)
+    raw_manifest = _json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw_manifest["schema_version"] = 10
+    manifest_path.write_text(_json.dumps(raw_manifest, indent=2, sort_keys=True), encoding="utf-8")
 
-    expected_cartesian = list(site_cartesian_position((0.5, 0.0, 0.75), host))
-    assert reopened.ui_state["magnetic_field_form"]["selected_muon_site"][
-        "fractional_position"
-    ] == pytest.approx([0.5, 0.0, 0.75])
-    assert reopened.ui_state["magnetic_field_form"]["selected_muon_site"][
-        "cartesian_position"
-    ] == pytest.approx(expected_cartesian)
-    assert reopened.ui_state["magnetic_field_workspaces"][0]["form"]["selected_muon_site"][
-        "fractional_position"
-    ] == pytest.approx([0.5, 0.0, 0.75])
-    assert service.unsaved_changes(reopened) is UnsavedChanges.TIDYING
+    loader = ProjectService()
+    reopened = loader.load_project(document.project_root)
 
-    # Once saved in host-cell coordinates, reopening reports no unsaved changes.
-    service.save_project(reopened)
+    assert "magnetic_field_form" not in reopened.ui_state
+    assert "magnetic_field_workspaces" not in reopened.ui_state
+    from mufinder.services.magnetic_field_rows import list_magnetic_field_rows
+
+    migrated_rows = list_magnetic_field_rows(reopened)
+    assert len(migrated_rows) == 2
+    for row in migrated_rows:
+        if row.stopping_site_id is not None:
+            pos = reopened.stopping_sites[row.stopping_site_id].fractional_position
+        else:
+            pos = row.manual_fractional_position
+        assert pos == pytest.approx([0.5, 0.0, 0.75])
+    assert loader.unsaved_changes(reopened) is UnsavedChanges.TIDYING
+
+    # Once saved in schema 11, reopening reports no unsaved changes.
+    loader.save_project(reopened)
     fresh = ProjectService()
     clean = fresh.load_project(document.project_root)
     assert repair_saved_uep_site_selections(clean) is False

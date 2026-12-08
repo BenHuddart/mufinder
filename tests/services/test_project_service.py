@@ -2195,11 +2195,13 @@ def test_schema_3_project_loads_with_magnetic_field_results_as_result_records(
         record.result_type for record in magnetic_field_results(loaded, _SCHEMA_3_WORKSPACE_ID)
     }
     assert workspace == {MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE, NUCLEAR_RELAXATION_RESULT_TYPE}
-    assert loaded.ui_state["magnetic_field_form"] == {"histogram_bins": 512}
-    assert loaded.ui_state["magnetic_field_workspaces"][0]["form"] == {"histogram_bins": 256}
-    assert attach_magnetic_field_results(
-        loaded, _SCHEMA_3_WORKSPACE_ID, loaded.ui_state["magnetic_field_workspaces"][0]["form"]
-    )["nuclear_relaxation_results"] == {"mode": "zero_field_powder", "sigma_us_inv": 0.4}
+    assert "magnetic_field_form" not in loaded.ui_state
+    assert "magnetic_field_workspaces" not in loaded.ui_state
+    by_legacy = {row.legacy_owner: row for row in loaded.magnetic_field_rows.values()}
+    assert {MAGNETIC_FIELD_PAGE_OWNER, _SCHEMA_3_WORKSPACE_ID} <= set(by_legacy)
+    assert attach_magnetic_field_results(loaded, _SCHEMA_3_WORKSPACE_ID, {})[
+        "nuclear_relaxation_results"
+    ] == {"mode": "zero_field_powder", "sigma_us_inv": 0.4}
 
 
 def test_schema_3_project_is_persisted_with_result_records_by_the_next_save(tmp_path: Path) -> None:
@@ -2214,15 +2216,16 @@ def test_schema_3_project_is_persisted_with_result_records_by_the_next_save(tmp_
         json.loads((root / "project.json").read_text())["schema_version"] == PROJECT_SCHEMA_VERSION
     )
     state = json.loads((root / "state.json").read_text())
-    assert "magnetic_field_results" not in state["magnetic_field_form"]
-    assert "dipolar_tensor_results" not in state["magnetic_field_workspaces"][0]["form"]
+    assert "magnetic_field_form" not in state
+    assert "magnetic_field_workspaces" not in state
     assert {path.stem for path in (root / "entities" / "results").glob("*.json")} == {
         str(record_id) for record_id in record_ids
     }
 
     reloaded = ProjectService().load_project(root)
     assert {record.id for record in magnetic_field_results(reloaded)} == record_ids
-    assert reloaded.ui_state["magnetic_field_form"] == {"histogram_bins": 512}
+    by_legacy = {row.legacy_owner: row for row in reloaded.magnetic_field_rows.values()}
+    assert {MAGNETIC_FIELD_PAGE_OWNER, _SCHEMA_3_WORKSPACE_ID} <= set(by_legacy)
 
 
 _SCHEMA_4_FIXTURE = Path(__file__).parents[1] / "fixtures" / "projects" / "schema_v4_dipolar_tensor"

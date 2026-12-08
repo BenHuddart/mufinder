@@ -564,14 +564,20 @@ defined by two of these modules, and a pinned count may only fall.
        (``unrelaxed_results_note``) and the hidden note on stored results
        calculated with an older method (``older_method_results_note``).
    * - ``mufinder.app.magnetic_field_widget``
-     - The Magnetic Fields page (``MagneticFieldWidget``). The page opens its
-       dialogs from their own modules:
-       the Magnetic Structure Builder (``mufinder.app.magnetic_structure_builder``,
-       also providing the reusable ``MagneticStructureBuilderPanel``),
-       with its texture dialog (``mufinder.app.magnetic_texture_dialog``); the
-       muon-site dialog (``mufinder.app.magnetic_site_dialog``); the
-       contact-shell dialog (``ContactShellDialog`` in
-       ``mufinder.app.magnetic_field_configure_dialog``); the
+     - The Magnetic Fields page (``MagneticFieldWidget``), presenting a unified
+       8-column ``Field Calculations`` table (``Label``, ``Site``,
+       ``Magnetic structure``, ``Sample``, ``Status``, ``|B| (T)``,
+       ``Parameters`` and per-row remove), header launchers for the magnetic
+       structure and sample managers, row selection and context actions, and a
+       bottom ``Run Calculations`` card. The page delegates all orchestration to
+       ``mufinder.app.magnetic_fields_controller`` and opens its dialogs from
+       their own modules: the Magnetic Structure Builder
+       (``mufinder.app.magnetic_structure_builder``, also providing the reusable
+       ``MagneticStructureBuilderPanel``), with its texture dialog
+       (``mufinder.app.magnetic_texture_dialog``); the row-configuration,
+       contact-shell, manual-site and hyperfine-picker dialogs
+       (``mufinder.app.magnetic_field_configure_dialog``); the non-modal row
+       results window (``mufinder.app.magnetic_field_results_dialog``); the
        field-distribution plot (``mufinder.app.magnetic_field_distribution_dialog``);
        the demagnetizing-sample dialog (``mufinder.app.demagnetizing_dialogs``,
        beside ``mufinder.app.sample_photo_dialog``); and the dipolar-tensor and
@@ -580,10 +586,20 @@ defined by two of these modules, and a pinned count may only fall.
        ``mufinder.app.magnetic_structure_manager_dialog``
        (``MagneticStructureManagerDialog``) and
        ``mufinder.app.sample_editor_dialog`` (``SampleEditorDialog``). The
-       dialogs never import the page. Its site options come from
-       ``mufinder.services.magnetic_field_sites``, and its calculations run
-       off the GUI thread through ``mufinder.services.magnetic_field_calculation``
-       and ``mufinder.app.blocking_call``.
+       dialogs never import the page. Its calculations run off the GUI thread
+       through ``mufinder.services.magnetic_field_calculation`` and
+       ``mufinder.app.blocking_call``.
+   * - ``mufinder.app.magnetic_fields_controller``
+     - Orchestration controller (``MagneticFieldsController``,
+       ``MagneticFieldsDeps``) for the Magnetic Fields page: row CRUD
+       (``Add sites…`` through the Site catalogue, ``Add manual site…``, inline
+       label rename, multi-row magnetic-structure and sample assignment,
+       single/multi-row ``Configure…``, duplicate and confirmed removal),
+       project-asset manager launchers, off-GUI-thread batch calculations with
+       confirmed cancellation, non-modal ``MagneticFieldResultsDialog``
+       lifecycle (reuse, live refresh, and close on row removal, host switch or
+       project close), ``Dipolar tensor…`` and ``Nuclear widths…`` secondary
+       analyses, failure inspection and ``Polarisation →`` hand-off.
    * - ``mufinder.app.magnetic_field_configure_dialog``
      - Magnetic Fields row-configuration dialogs: the contact-shell override
        dialog (``ContactShellDialog``), the manual muon-site entry dialog
@@ -674,10 +690,9 @@ defined by two of these modules, and a pinned count may only fall.
        the saved text on their next refresh. Invalid intermediate text remains
        protected after focus leaves. Explicit loads and resets force replacement.
        ``DecimalLineEdit.refresh_value`` and ``VectorInput.set_value`` with
-       ``preserve_edits`` use this same helper. The Host Structure page and
-       Magnetic Fields page and workspaces, Relaxation Analysis workspace
-       names and Energy Barriers maximum path length use it on dashboard
-       refreshes.
+       ``preserve_edits`` use this same helper. The Host Structure page,
+       Relaxation Analysis workspace names and Energy Barriers maximum path
+       length use it on dashboard refreshes.
        The paste shortcut in editable text widgets
        (``TextEditingShortcutFilter``, ``install_text_editing_shortcuts``):
        V with Control or Meta pastes into the focused line edit, text edit,
@@ -688,9 +703,9 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.pinned_sites_scope``
      - The "Show every relaxed site" check box, pinned-sites notice and
        ``Go to Muon Sites →`` link above a downstream site list
-       (``PinnedSitesScopeBar``), shared by energy barriers and the Magnetic
-       Fields muon-site dialog. A page with steps can keep the link in view as
-       ``Change on Muon Sites →`` (``link_always_shown``).
+       (``PinnedSitesScopeBar``), used by energy barriers. A page with steps
+       can keep the link in view as ``Change on Muon Sites →``
+       (``link_always_shown``).
    * - ``mufinder.app.workflow_row_widget``
      - The label-keyed row-table widget base that pristine relaxation, muon
        relaxation and UEP subclass (``RowTableWidget``, and
@@ -1003,9 +1018,9 @@ defined by two of these modules, and a pinned count may only fall.
        Feature stylesheets a widget sets on itself come from here too.
        ``feature_dialog_stylesheet`` takes the palette current when a dialog
        opens, so it suits dialogs built each time they are opened; the
-       stylesheets of long-lived widgets (``magnetic_fields_stylesheet``,
-       ``magnetic_structure_builder_stylesheet``) carry no colours that would
-       go stale when the theme changes, and their coloured rules are sections
+       stylesheet of the long-lived Magnetic Structure Builder
+       (``magnetic_structure_builder_stylesheet``) carries no colours that would
+       go stale when the theme changes, and its coloured rules are sections
        of the application stylesheet. Painted widgets take their colours from
        here (``texture_preview_colors`` for the magnetic texture preview).
        Long-lived item views and modeless dialogs that set explicit foreground
@@ -1055,10 +1070,9 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.domain.routes``
      - The navigator route of a comparison table, which the Journal's link and
        the comparison controller both name (``comparison_route``), and of a saved
-       magnetic-field or relaxation analysis workspace, which the navigator and
-       the main window both name (``magnetic_field_workspace_route``,
-       ``relaxation_analysis_workspace_route`` and their ``*_id_from_route``
-       readers)
+       relaxation analysis workspace, which the navigator and the main window
+       both name (``relaxation_analysis_workspace_route`` and
+       ``relaxation_analysis_workspace_id_from_route``)
    * - ``mufinder.services.job_execution_controller``
      - Job state transitions: submission, start, completion, failure, cancellation
        and retrieval (``JobExecutionController``; see :doc:`/job_lifecycle`);
@@ -1369,12 +1383,11 @@ defined by two of these modules, and a pinned count may only fall.
        removed relaxation first leaves every analysis workspace holding it, its
        grouping cleared, through
        ``analysis_workspaces.release_removed_relaxations``), and when a
-       Magnetic Fields form or workspace changes or is deleted while stale
-       orphan sites exist (``reconcile_after_magnetic_field_change``). Downstream
-       use is read from the stored rows, and for Magnetic Fields through
-       ``magnetic_field_results.magnetic_field_owner_forms`` (matching specific
-       UEP sites by source key and saved position consistency so repeat UEP
-       searches never misattribute links).
+       Magnetic Fields row changes or is deleted while stale orphan sites exist
+       (``reconcile_after_magnetic_field_change``). Downstream use is read from
+       the stored rows, including ``document.magnetic_field_rows`` for Magnetic
+       Fields (linking directly to ``magnetic_fields`` with
+       ``row_key=str(row.id)``).
        The module also reads the records (``stopping_sites``,
        ``stopping_site_by_key``, ``pinned_stopping_sites``,
        ``pinned_sites_state``, ``stopping_sites_state``), renames them and stores notes
@@ -1589,9 +1602,9 @@ defined by two of these modules, and a pinned count may only fall.
        (``equivalent_site_count``) and words a cancelled calculation's status
        (``cancelled_status``).
    * - ``mufinder.services.magnetic_field_results``
-     - The Magnetic Fields page's and each saved magnetic-field workspace's
-       latest field, dipolar-tensor, nuclear-relaxation and muon-polarisation
-       results as ``Result`` records with no calculation run, keyed by owner
+     - Each Magnetic Fields row's latest field, dipolar-tensor,
+       nuclear-relaxation and muon-polarisation results as ``Result`` records
+       with no calculation run, keyed by owner
        (``store_magnetic_field_results``, ``attach_magnetic_field_results``,
        ``remove_magnetic_field_results``, ``magnetic_field_results``,
        ``store_polarisation_result``, ``polarisation_result``; see
@@ -2944,11 +2957,12 @@ Controller summary
        sign-corrected tensor and contact field, and the
        contact-shell inputs from the source relaxation's Mulliken spins
        (:mod:`mufinder.services.hyperfine_results`, which plans and applies the
-       hand-off to Magnetic Fields forms). ``use_in_magnetic_fields`` runs that
-       hand-off — recording unedited Magnetic Fields forms, confirming before
-       overwriting a different coupling, refreshing the Magnetic Fields views,
-       persisting UI state and reporting filled, warned and skipped forms — via
-       narrow window callbacks on ``HyperfineCouplingDeps``. It subclasses
+       hand-off to Magnetic Fields rows). ``use_in_magnetic_fields`` runs that
+       hand-off — confirming before overwriting a different coupling, creating
+       a new Magnetic Fields row when none matches the site yet, refreshing the
+       Magnetic Fields table and open results windows, persisting project state
+       and reporting filled, warned and skipped rows — via narrow window
+       callbacks on ``HyperfineCouplingDeps``. It subclasses
        ``RelaxedSiteSourceController``, which lists, stores and names its
        source rows and, through ``CompletedRowEditsController``, owns its
        Configure dialog (``configure_sources``); it names the row's magres job,
@@ -2961,7 +2975,7 @@ Controller summary
        definition — the active definition for a current source row, or the
        older owning definition for a historical ``result:<id>`` row —
        reconciles stopping sites and saves). A coupling the hand-off already
-       wrote into a Magnetic Fields form is left as it is when the row runs
+       wrote into a Magnetic Fields row is left as it is when the row runs
        again.
    * - ``EnergyBarriersController``
      - Keyed by diffusion-path source key, stamped on each spec as
@@ -3799,11 +3813,10 @@ the baseline: Enter in the cluster submission dialog's editable queue box keeps
 the typed name instead of pressing OK, Enter in the Magnetic Structure Builder
 presses Use Structure only from a focused button, and the Geometry Progress
 dialog's criteria table is display-only and not a Tab stop. The Energy Barriers
-page and a pinned Magnetic Fields workspace are built after the job dashboard,
-when first opened or pinned, so Qt puts them last in the window's Tab chain and
-Tab leaves them for the navigator first. So is each analysis's tab on Muon Site
-Analysis, so Tab leaves its tab bar for the dashboard and comes back to the
-analysis.
+page is built after the job dashboard, when first opened, so Qt puts it last in
+the window's Tab chain and Tab leaves it for the navigator first. So is each
+analysis's tab on Muon Site Analysis, so Tab leaves its tab bar for the
+dashboard and comes back to the analysis.
 
 Cross-platform appearance
 -------------------------

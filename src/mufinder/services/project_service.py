@@ -58,6 +58,7 @@ from mufinder.persistence.migration_save import (
     save_migration_snapshot,
 )
 from mufinder.persistence.migrations import (
+    DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS,
     LEGACY_ANALYSIS_WORKSPACES_KEY,
     LEGACY_MUON_SITES_SUMMARY_KEY,
     drop_retired_ui_state_keys,
@@ -675,7 +676,10 @@ class ProjectService:
         # and the next save writes ui_state without them.
         stored_version = stored_schema_version(manifest)
         migrated_keys = migrate_project_payloads(manifest, payloads, ui_state)
-        migrated_keys |= drop_retired_ui_state_keys(ui_state)
+        migrated_keys |= drop_retired_ui_state_keys(
+            ui_state,
+            exclude=DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS if stored_version < 11 else (),
+        )
         needs_migration_journal = False
         if stored_version <= PROJECT_SCHEMA_VERSION:
             # A build from before schema 8 keeps the manifest's version and saves UEP
@@ -790,10 +794,17 @@ class ProjectService:
         # Deferred: ``stopping_sites`` reaches this module through ``source_candidates``.
         from mufinder.services.stopping_sites import reconcile_stopping_sites
 
+        needs_magnetic_finalization = stored_version < 11 and bool(
+            document.magnetic_structures
+            or document.magnetic_samples
+            or document.magnetic_field_rows
+        )
         pins_before = to_jsonable(document.project.muon_sites_summary)
         manifest_before = self._manifest_hash(document)
         try:
-            reconciled = reconcile_stopping_sites(document)
+            reconciled = reconcile_stopping_sites(
+                document, prune_stale=not needs_magnetic_finalization
+            )
         except Exception:  # noqa: BLE001 - reconciling the sites must not stop a project opening.
             _LOG.exception("Could not reconcile the stopping sites of %s", project_root)
             reconciled = set()
@@ -801,11 +812,7 @@ class ProjectService:
             self._content_hashes.pop((root_key, "stopping_sites", str(site_id)), None)
             unsaved_keys.add(("stopping_sites", str(site_id)))
         magnetic_finalization_warning: str | None = None
-        if stored_version < 11 and (
-            document.magnetic_structures
-            or document.magnetic_samples
-            or document.magnetic_field_rows
-        ):
+        if needs_magnetic_finalization:
             from mufinder.services.magnetic_field_rows import (
                 finalize_migrated_magnetic_field_entities,
             )
@@ -829,6 +836,23 @@ class ProjectService:
             for entity_type, entity_id in finalized:
                 self._content_hashes.pop((root_key, entity_type, entity_id), None)
                 unsaved_keys.add((entity_type, entity_id))
+        if stored_version < 11 and magnetic_finalization_warning is None:
+            dropped_deferred = drop_retired_ui_state_keys(document.ui_state)
+            if dropped_deferred:
+                self._content_hashes.pop(
+                    (root_key, self._UI_STATE_ENTITY_TYPE, self._UI_STATE_ENTITY_ID),
+                    None,
+                )
+                unsaved_keys |= dropped_deferred
+        if needs_magnetic_finalization:
+            try:
+                pruned = reconcile_stopping_sites(document, prune_stale=True)
+            except Exception:  # noqa: BLE001 - pruning unreferenced stale sites must not stop opening.
+                _LOG.exception("Could not prune stale stopping sites of %s", project_root)
+                pruned = set()
+            for site_id in pruned:
+                self._content_hashes.pop((root_key, "stopping_sites", str(site_id)), None)
+                unsaved_keys.add(("stopping_sites", str(site_id)))
         # An upgrade made here is kept by the next save, even if nothing else changes:
         # no recorded hash is what ``unsaved_changes`` reports as still to write.
         ui_key = (root_key, self._UI_STATE_ENTITY_TYPE, self._UI_STATE_ENTITY_ID)

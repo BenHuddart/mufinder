@@ -44,8 +44,10 @@ from mufinder.science.spglib_compat import host_symmetry
 from mufinder.services import supercell_assets
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.magnetic_field_results import (
+    MAGNETIC_FIELD_RESULT_TYPE,
     MUON_POLARISATION_RESULT_TYPE,
     SIMULATION_OWNER_PREFIX,
+    magnetic_field_result,
 )
 from mufinder.services.uep_results import uep_batch_searches
 from mufinder.services.project_document import (
@@ -55,9 +57,6 @@ from mufinder.services.project_document import (
     job_for_mapping_key,
 )
 from mufinder.workflow.muon_site import ACTIVE_MUON_RELAXATION_DEFINITION_KEY
-
-#: ``ui_state`` key holding the magnetic-field workspaces.
-MAGNETIC_FIELD_WORKSPACES_KEY = "magnetic_field_workspaces"
 
 
 class StageStatus(StrEnum):
@@ -234,7 +233,7 @@ WORKFLOW_STAGES: tuple[WorkflowStageInfo, ...] = (
     ),
     _stage_entry(
         WorkflowStage.MAGNETIC_FIELD,
-        "Define at least one magnetic component.",
+        "Complete at least one magnetic-field calculation.",
     ),
     WorkflowStageInfo(
         "polarisation",
@@ -383,8 +382,40 @@ def relaxation_analysis_complete(document: ProjectDocument) -> bool:
     return has_analysis_workspaces(document)
 
 
+def _active_host_magnetic_structures(document: ProjectDocument) -> list[object]:
+    host_id = document.project.host_structure_id
+    return [
+        entry
+        for entry in document.magnetic_structures.values()
+        if host_id is None or entry.host_structure_id is None or entry.host_structure_id == host_id
+    ]
+
+
+def _active_host_magnetic_rows(document: ProjectDocument) -> list[object]:
+    host_id = document.project.host_structure_id
+    return [
+        row
+        for row in document.magnetic_field_rows.values()
+        if host_id is None or row.host_structure_id is None or row.host_structure_id == host_id
+    ]
+
+
+def _row_has_calculated_field(document: ProjectDocument, row_id: UUID) -> bool:
+    from mufinder.domain.models import magnetic_field_row_owner
+
+    return (
+        magnetic_field_result(
+            document, magnetic_field_row_owner(row_id), MAGNETIC_FIELD_RESULT_TYPE
+        )
+        is not None
+    )
+
+
 def magnetic_fields_complete(document: ProjectDocument) -> bool:
-    return magnetic_structure_has_components(document.project.magnetic_structure)
+    return any(
+        _row_has_calculated_field(document, row.id)  # type: ignore[attr-defined]
+        for row in _active_host_magnetic_rows(document)
+    )
 
 
 def magnetic_structure_has_components(magnetic_structure: object) -> bool:
@@ -534,10 +565,6 @@ def latest_run_for_job(document: ProjectDocument, job_id: UUID) -> CalculationRu
     return max(runs, key=lambda run: run.run_index) if runs else None
 
 
-def magnetic_field_workspaces(document: ProjectDocument) -> list[dict[str, object]]:
-    return _dict_list(document.ui_state.get(MAGNETIC_FIELD_WORKSPACES_KEY))
-
-
 def structure_formula(structure: Structure) -> str:
     """Return the reduced chemical formula of a structure's non-muon atoms (``SrTiO3``)."""
 
@@ -616,7 +643,7 @@ OTHER_RESULT_STAGES = (
 
 #: What each later workflow's facts say while it has nothing to show.
 _NOTHING_YET = {
-    "magnetic_fields": "No magnetic model yet",
+    "magnetic_fields": "No field calculations yet",
     "polarisation": "No polarisation simulations yet",
     "hyperfine_coupling": "No hyperfine calculations yet",
     "quantum_corrections": "No quantum calculations yet",
@@ -773,7 +800,9 @@ def _has_partial_work(document: ProjectDocument, key: str) -> bool:
     if key == "muon_relaxations":
         return any(site.status in {"staged", "relaxed"} for site in document.sites.values())
     if key == "magnetic_fields":
-        return bool(magnetic_field_workspaces(document))
+        return bool(_active_host_magnetic_structures(document)) or bool(
+            _active_host_magnetic_rows(document)
+        )
     return False
 
 
@@ -916,15 +945,19 @@ def _analysis_facts(document: ProjectDocument) -> tuple[str, ...]:
 
 def _magnetic_facts(document: ProjectDocument) -> tuple[str, ...]:
     facts: list[str] = []
-    magnetic_structure = document.project.magnetic_structure
-    components = (
-        magnetic_structure.get("components") if isinstance(magnetic_structure, Mapping) else None
+    rows = _active_host_magnetic_rows(document)
+    completed = sum(
+        1
+        for row in rows
+        if _row_has_calculated_field(document, row.id)  # type: ignore[attr-defined]
     )
-    if isinstance(components, list) and components:
-        facts.append(plural(len(components), "magnetic component"))
-    workspaces = magnetic_field_workspaces(document)
-    if workspaces:
-        facts.append(plural(len(workspaces), "saved workspace"))
+    if completed:
+        facts.append(f"{plural(completed, 'field calculation')} complete")
+    elif rows:
+        facts.append(plural(len(rows), "calculation row"))
+    structures = _active_host_magnetic_structures(document)
+    if structures:
+        facts.append(plural(len(structures), "magnetic structure"))
     return tuple(facts) or (_NOTHING_YET["magnetic_fields"],)
 
 
@@ -1016,7 +1049,6 @@ def _dict_list(value: object) -> list[dict[str, object]]:
 __all__: Iterable[str] = (
     "COMPLETION_CHECKS",
     "OTHER_RESULT_STAGES",
-    "MAGNETIC_FIELD_WORKSPACES_KEY",
     "STAGE_GROUPS",
     "STAGE_PHASES",
     "WORKFLOW_STAGES",

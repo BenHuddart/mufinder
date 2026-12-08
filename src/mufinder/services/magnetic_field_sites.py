@@ -37,7 +37,6 @@ from mufinder.services.magnetic_field_results import (
 )
 from mufinder.services.muon_sites_summary import pinned_sites_by_representative
 from mufinder.services.project_document import ProjectDocument, active_host_structure
-from mufinder.services.project_summary import magnetic_field_workspaces
 from mufinder.services.uep_results import (
     UEP_CLUSTER_SITE_METHODS,
     normalize_uep_site_label,
@@ -410,7 +409,10 @@ def repair_saved_uep_site_selections(document: ProjectDocument) -> bool:
     page_form = magnetic_field_owner_form(document, MAGNETIC_FIELD_PAGE_OWNER)
     if isinstance(page_form, dict):
         forms.append(page_form)
-    for workspace in magnetic_field_workspaces(document):
+    raw_workspaces = document.ui_state.get("magnetic_field_workspaces")
+    for workspace in raw_workspaces if isinstance(raw_workspaces, list) else ():
+        if not isinstance(workspace, Mapping):
+            continue
         workspace_id = str(workspace.get("id", "")).strip()
         if not workspace_id:
             continue

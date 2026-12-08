@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -107,42 +107,84 @@ def _document(tmp_path: Path):
     return ProjectService().create_project(tmp_path / "h.mufinder", "H")
 
 
-def _site_state(*, job_id: str | None = None, structure_id: str | None = None) -> dict:
-    return {
-        "source": "relaxation_clustering",
-        "label": "Analysis cluster 1",
-        "fractional_position": [0.25, 0.25, 0.25],
-        "distortion_structure_id": structure_id,
-        "properties": {"cluster": {"representative_job_id": job_id}} if job_id else {},
-    }
+def _add_stopping_site_row(
+    document,
+    *,
+    label: str,
+    job_id: UUID | None = None,
+    structure_id: UUID | None = None,
+    contact_nnn: int | None = None,
+    contact_rcont: float | None = None,
+    contact_coupling: float = 0.0,
+    contact_coupling_unit: str = "angstrom^-3",
+):
+    from mufinder.domain.models import (
+        STOPPING_SITE_CLUSTER_ORIGIN,
+        CalculationRun,
+        Job,
+        StoppingSite,
+    )
+    from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
+
+    if document.project.host_structure_id is None:
+        host = Structure(
+            id=uuid4(),
+            lattice_vectors=[[_EDGE, 0.0, 0.0], [0.0, _EDGE, 0.0], [0.0, 0.0, _EDGE]],
+            species=["Fe"],
+            fractional_positions=[[0.0, 0.0, 0.0]],
+        )
+        document.structures[host.id] = host
+        document.project.host_structure_id = host.id
+    if structure_id is not None and job_id is None:
+        job_id = uuid4()
+        relaxed = _structure()
+        relaxed.id = structure_id
+        document.structures[relaxed.id] = relaxed
+        res = Result(derived_structure_ids=[relaxed.id])
+        document.results[res.id] = res
+        job = Job(id=job_id)
+        document.jobs[job.id] = job
+        run = CalculationRun(job_id=job.id, result_id=res.id)
+        document.runs[run.id] = run
+    site = StoppingSite(
+        name=label,
+        host_structure_id=document.project.host_structure_id,
+        origin_kind=STOPPING_SITE_CLUSTER_ORIGIN,
+        representative_job_id=job_id,
+        fractional_position=[0.25, 0.25, 0.25],
+    )
+    document.stopping_sites[site.id] = site
+    return add_row_from_stopping_site(
+        document,
+        site.id,
+        label=label,
+        contact_nnn=contact_nnn,
+        contact_rcont=contact_rcont,
+        contact_coupling=contact_coupling,
+        contact_coupling_unit=contact_coupling_unit,
+    )
 
 
-def test_handoff_fills_every_form_showing_the_site_with_its_own_shell(tmp_path: Path) -> None:
+def test_handoff_fills_every_row_showing_the_site_with_its_own_shell(tmp_path: Path) -> None:
     document = _document(tmp_path)
-    relaxation_job, relaxed_structure = str(uuid4()), str(uuid4())
+    relaxation_job, relaxed_structure = uuid4(), uuid4()
     shell = contact_shell_inputs(_structure(), (2.2, -0.02, 2.0))
-    result = _result(shell, site_job=relaxation_job, structure_id=relaxed_structure)
-    document.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": _site_state(job_id=relaxation_job),
-        "contact_nnn": 1,
-    }
-    document.ui_state["magnetic_field_workspaces"] = [
-        {
-            "id": "w1",
-            "title": "Workspace",
-            "form": {
-                "selected_muon_site": _site_state(structure_id=relaxed_structure),
-                "contact_nnn": 2,
-                "hyperfine_coupling": "-0.5",
-                "hyperfine_coupling_unit": "T_per_muB",
-            },
-        },
-        {"id": "w2", "title": "Other site", "form": {"selected_muon_site": _site_state()}},
-    ]
+    result = _result(shell, site_job=str(relaxation_job), structure_id=str(relaxed_structure))
+    row_a = _add_stopping_site_row(document, label="Row A", job_id=relaxation_job, contact_nnn=1)
+    row_b = _add_stopping_site_row(
+        document,
+        label="Row B",
+        structure_id=relaxed_structure,
+        contact_nnn=2,
+        contact_coupling=-0.5,
+        contact_coupling_unit="T_per_muB",
+    )
+    other_row = _add_stopping_site_row(document, label="Other site")
 
     targets = plan_magnetic_field_handoff(document, result)
 
-    assert [target.title for target in targets] == ["Magnetic Fields", "Workspace"]
+    assert [target.title for target in targets] == ["Row A", "Row B"]
+    assert [target.row_id for target in targets] == [row_a.id, row_b.id]
     rho = per_bohr3_to_per_angstrom3(result.data["spin_density_bohr3"])
     # nnn=1 takes the nearer Fe (0.5 Å along x is 1.92 Å away, moment 2.0).
     assert targets[0].coupling == pytest.approx(rho / 2.0)
@@ -150,11 +192,9 @@ def test_handoff_fills_every_form_showing_the_site_with_its_own_shell(tmp_path: 
     assert targets[1].overwrites
     assert targets[1].existing_display == "-0.5 T/μB"
     assert apply_magnetic_field_handoff(document, targets) == 2
-    main = document.ui_state["magnetic_field_form"]
-    assert main["hyperfine_coupling_unit"] == HANDOFF_COUPLING_UNIT
-    assert float(main["hyperfine_coupling"]) == pytest.approx(rho / 2.0, rel=1e-5)
-    other = document.ui_state["magnetic_field_workspaces"][1]["form"]
-    assert "hyperfine_coupling" not in other
+    assert row_a.contact_coupling_unit == HANDOFF_COUPLING_UNIT
+    assert row_a.contact_coupling == pytest.approx(rho / 2.0, rel=1e-5)
+    assert other_row.contact_coupling == 0.0
 
 
 @pytest.mark.parametrize(
@@ -171,8 +211,8 @@ def test_handoff_confirms_only_replacing_a_nonzero_coupling(
     existing_text: str, existing_unit: str, overwrites: bool
 ) -> None:
     target = HandoffTarget(
-        title="Magnetic Fields",
-        workspace_id=None,
+        title="Row A",
+        row_id=uuid4(),
         existing_text=existing_text,
         existing_unit=existing_unit,
         coupling=-0.02,
@@ -181,33 +221,30 @@ def test_handoff_confirms_only_replacing_a_nonzero_coupling(
     assert target.overwrites is overwrites
 
 
-def test_handoff_without_a_matching_form_changes_nothing(tmp_path: Path) -> None:
+def test_handoff_without_a_matching_row_changes_nothing(tmp_path: Path) -> None:
     document = _document(tmp_path)
     result = _result(
         contact_shell_inputs(_structure(), (2.2, 0.0, 2.0)),
         site_job=str(uuid4()),
         structure_id=str(uuid4()),
     )
-    document.ui_state["magnetic_field_form"] = {"selected_muon_site": _site_state()}
+    other = _add_stopping_site_row(document, label="Other site")
 
     assert plan_magnetic_field_handoff(document, result) == []
     assert apply_magnetic_field_handoff(document, []) == 0
-    assert "hyperfine_coupling" not in document.ui_state["magnetic_field_form"]
+    assert other.contact_coupling == 0.0
 
 
-def test_handoff_skips_a_form_whose_shell_fails(tmp_path: Path) -> None:
+def test_handoff_skips_a_row_whose_shell_fails(tmp_path: Path) -> None:
     document = _document(tmp_path)
-    relaxation_job = str(uuid4())
+    relaxation_job = uuid4()
     result = _result(
         contact_shell_inputs(_structure(), (2.2, 0.0, 2.0)),
-        site_job=relaxation_job,
+        site_job=str(relaxation_job),
         structure_id=str(uuid4()),
     )
     # A 0.5 Å contact radius reaches no magnetic ion.
-    document.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": _site_state(job_id=relaxation_job),
-        "contact_rcont": 0.5,
-    }
+    _add_stopping_site_row(document, label="Row A", job_id=relaxation_job, contact_rcont=0.5)
 
     (target,) = plan_magnetic_field_handoff(document, result)
 
@@ -223,57 +260,72 @@ def test_a_result_without_mulliken_spins_cannot_be_handed_over(tmp_path: Path) -
         plan_magnetic_field_handoff(_document(tmp_path), result)
 
 
-def test_handoff_clears_field_results_only_of_forms_whose_coupling_changes(
+def test_handoff_marks_completed_row_edited_when_coupling_changes(
     tmp_path: Path,
 ) -> None:
     from mufinder.domain.models import Result as StoredResult
     from mufinder.services.magnetic_field_results import (
         MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE,
-        MAGNETIC_FIELD_PAGE_OWNER,
         MAGNETIC_FIELD_RESULT_TYPE,
         magnetic_field_result,
     )
+    from mufinder.services.magnetic_field_rows import (
+        MagneticFieldRowStatus,
+        magnetic_field_row_owner,
+        magnetic_field_row_status,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
 
     document = _document(tmp_path)
-    relaxation_job = str(uuid4())
+    relaxation_job = uuid4()
     result = _result(
         contact_shell_inputs(_structure(), (2.2, -0.02, 2.0)),
-        site_job=relaxation_job,
+        site_job=str(relaxation_job),
         structure_id=str(uuid4()),
     )
-    document.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": _site_state(job_id=relaxation_job),
-        "contact_nnn": 1,
-    }
-    for result_type in (MAGNETIC_FIELD_RESULT_TYPE, MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE):
-        stored = StoredResult(result_type=result_type, data={"owner": MAGNETIC_FIELD_PAGE_OWNER})
-        document.results[stored.id] = stored
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from tests.support.magnetic_fields import z_moment_component
+
+    row = _add_stopping_site_row(document, label="Row A", job_id=relaxation_job, contact_nnn=1)
+    saved_mag = create_magnetic_structure(
+        document,
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "Fe1", 0),)).to_json(),
+    )
+    row.magnetic_structure_id = saved_mag.id
+    store_row_field_result(
+        document,
+        row.id,
+        kind="commensurate",
+        results=[{"site_label": "Row A", "muon_position": [0.25, 0.25, 0.25], "magnitude_T": 0.1}],
+    )
+    owner = magnetic_field_row_owner(row.id)
+    tensor = StoredResult(result_type=MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE, data={"owner": owner})
+    document.results[tensor.id] = tensor
+    assert magnetic_field_row_status(document, row) == MagneticFieldRowStatus.COMPLETED
 
     targets = plan_magnetic_field_handoff(document, result)
     apply_magnetic_field_handoff(document, targets)
 
-    # The field results used the old contact term; the dipolar tensors did not.
-    assert (
-        magnetic_field_result(document, MAGNETIC_FIELD_PAGE_OWNER, MAGNETIC_FIELD_RESULT_TYPE)
-        is None
-    )
-    assert (
-        magnetic_field_result(
-            document, MAGNETIC_FIELD_PAGE_OWNER, MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE
-        )
-        is not None
-    )
+    # Updating the coupling marks the completed row EDITED while preserving results for comparison.
+    assert magnetic_field_row_status(document, row) == MagneticFieldRowStatus.EDITED
+    assert magnetic_field_result(document, owner, MAGNETIC_FIELD_RESULT_TYPE) is not None
+    assert magnetic_field_result(document, owner, MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE) is not None
 
-    # Handing the same coupling over again changes nothing, so a new result stays.
-    fresh = StoredResult(
-        result_type=MAGNETIC_FIELD_RESULT_TYPE, data={"owner": MAGNETIC_FIELD_PAGE_OWNER}
+    # After recalculation, handing the same coupling over again leaves the row COMPLETED.
+    store_row_field_result(
+        document,
+        row.id,
+        kind="commensurate",
+        results=[{"site_label": "Row A", "muon_position": [0.25, 0.25, 0.25], "magnitude_T": 0.2}],
     )
-    document.results[fresh.id] = fresh
+    assert magnetic_field_row_status(document, row) == MagneticFieldRowStatus.COMPLETED
     apply_magnetic_field_handoff(document, plan_magnetic_field_handoff(document, result))
-    assert fresh.id in document.results
+    assert magnetic_field_row_status(document, row) == MagneticFieldRowStatus.COMPLETED
 
 
-def test_handoff_warns_when_the_form_shell_splits_a_tie_of_different_moments(
+def test_handoff_warns_when_the_row_shell_splits_a_tie_of_different_moments(
     tmp_path: Path,
 ) -> None:
     # The muon sits halfway between two Fe with different Mulliken moments.
@@ -283,36 +335,29 @@ def test_handoff_warns_when_the_form_shell_splits_a_tie_of_different_moments(
         fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.0, 0.0], [0.5, 0.0, 0.0]],
     )
     document = _document(tmp_path)
-    job = str(uuid4())
+    job = uuid4()
     result = _result(
-        contact_shell_inputs(structure, (2.2, -0.02, 1.8)), site_job=job, structure_id=str(uuid4())
+        contact_shell_inputs(structure, (2.2, -0.02, 1.8)),
+        site_job=str(job),
+        structure_id=str(uuid4()),
     )
-    document.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": _site_state(job_id=job),
-        "contact_nnn": 1,
-    }
-    document.ui_state["magnetic_field_workspaces"] = [
-        {
-            "id": "w1",
-            "title": "Workspace",
-            "form": {"selected_muon_site": _site_state(job_id=job), "contact_nnn": 2},
-        }
-    ]
+    _add_stopping_site_row(document, label="Row 1", job_id=job, contact_nnn=1)
+    _add_stopping_site_row(document, label="Row 2", job_id=job, contact_nnn=2)
 
-    main, workspace = plan_magnetic_field_handoff(document, result)
+    first, second = plan_magnetic_field_handoff(document, result)
 
-    assert main.coupling is not None
-    assert "keeps 1 of the 2 magnetic ions" in main.warning
-    assert "nnn = 2 includes them all" in main.warning
-    assert workspace.warning == ""
+    assert first.coupling is not None
+    assert "keeps 1 of the 2 magnetic ions" in first.warning
+    assert "nnn = 2 includes them all" in first.warning
+    assert second.warning == ""
 
 
 def test_hyperfine_result_payload_omits_pseudo_keys_and_ignores_legacy_pseudo_keys(
     tmp_path: Path,
 ) -> None:
-    relaxation_job, relaxed_structure = str(uuid4()), str(uuid4())
+    relaxation_job, relaxed_structure = uuid4(), uuid4()
     shell = contact_shell_inputs(_structure(), (2.2, -0.02, 2.0))
-    result = _result(shell, site_job=relaxation_job, structure_id=relaxed_structure)
+    result = _result(shell, site_job=str(relaxation_job), structure_id=str(relaxed_structure))
 
     assert "pseudo_spin_density_bohr3" not in result.data
     assert "pseudo_contact_field_T" not in result.data
@@ -327,10 +372,7 @@ def test_hyperfine_result_payload_omits_pseudo_keys_and_ignores_legacy_pseudo_ke
         },
     )
     document = _document(tmp_path)
-    document.ui_state["magnetic_field_form"] = {
-        "selected_muon_site": _site_state(job_id=relaxation_job),
-        "contact_nnn": 1,
-    }
+    _add_stopping_site_row(document, label="Row 1", job_id=relaxation_job, contact_nnn=1)
     assert handoff_unavailable_reason(legacy) == ""
     (target,) = plan_magnetic_field_handoff(document, legacy)
     assert target.coupling == pytest.approx(

@@ -561,9 +561,9 @@ def test_schema_10_project_migrates_losslessly_and_survives_save_reload_with_pol
         magnetic_field_row_result(loaded, page_row.id, NUCLEAR_RELAXATION_RESULT_TYPE) is not None
     )
     assert len(magnetic_field_results(loaded, MAGNETIC_FIELD_PAGE_OWNER)) == 3
-    attached = attach_magnetic_field_results(
-        loaded, MAGNETIC_FIELD_PAGE_OWNER, loaded.ui_state["magnetic_field_form"]
-    )
+    assert "magnetic_field_form" not in loaded.ui_state
+    assert "magnetic_field_workspaces" not in loaded.ui_state
+    attached = attach_magnetic_field_results(loaded, MAGNETIC_FIELD_PAGE_OWNER, {})
     assert attached["nuclear_relaxation_results"]["sigma_us_inv"] == pytest.approx(0.31)
 
     # Polarisation simulation survives non-stale and field_sources has zero duplicates!
@@ -777,7 +777,6 @@ def test_legacy_recalculation_invalidates_row_fingerprint_and_preserves_journal_
     tmp_path: Path,
 ) -> None:
     from mufinder.domain.models import MagneticFieldRow
-    from mufinder.domain.routes import magnetic_field_workspace_route
     from mufinder.services.journal import build_journal
 
     service = ProjectService()
@@ -843,16 +842,13 @@ def test_legacy_recalculation_invalidates_row_fingerprint_and_preserves_journal_
     journal_entries = [
         entry for day in build_journal("LegacyBridge", doc.provenance).days for entry in day.entries
     ]
-    page_finding = next(
+    mf_findings = [
         e
         for e in journal_entries
         if "Magnetic field calculated" in e.title and e.route == MAGNETIC_FIELD_PAGE_OWNER
-    )
-    ws_finding = next(
-        e for e in journal_entries if e.route == magnetic_field_workspace_route("ws-1")
-    )
-    assert page_finding.route == MAGNETIC_FIELD_PAGE_OWNER
-    assert ws_finding.route == magnetic_field_workspace_route("ws-1")
+    ]
+    assert len(mf_findings) == 2
+    assert all(e.open_label == "Open in Magnetic Fields" for e in mf_findings)
 
 
 def test_measured_magnetization_requires_vector_in_crud_status_and_options(tmp_path: Path) -> None:
@@ -1336,3 +1332,104 @@ def test_apply_configure_patch_reports_sampled_rows_that_cannot_store_partial_co
     assert outcome.skipped_incomplete_vector_row_ids == (row_without_vec.id,)
     assert outcome.skipped_unsampled_row_ids == ()
     assert "no saved magnetisation vector" in outcome.skipped_measured_magnetization_message.lower()
+
+
+def test_summarize_row_field_result_formats_commensurate_groups_distributions_and_warnings(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE
+    from mufinder.services.magnetic_field_rows import (
+        row_has_custom_parameters,
+        summarize_row_field_result,
+    )
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "summary.mufinder", "Summary")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    mag = create_magnetic_structure(doc, name="FM", model=_fm_model())
+    row = add_manual_row(doc, (0.25, 0.25, 0.25), label="Site 1", magnetic_structure_id=mag.id)
+
+    assert row_has_custom_parameters(row) is False
+    row.contact_coupling = 0.15
+    assert row_has_custom_parameters(row) is True
+
+    # Before any calculation.
+    empty = summarize_row_field_result(doc, row)
+    assert empty.text == "–"
+    assert empty.warnings == ()
+
+    # Single site (mult 1).
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[{"site_label": "s1", "muon_position": [0.25, 0.25, 0.25], "magnitude_T": 0.5421}],
+    )
+    single = summarize_row_field_result(doc, row)
+    assert single.text == "0.5421"
+    assert single.warnings == ()
+
+    # Single unique group with multiplicity 4.
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[
+            {"site_label": f"s{i}", "muon_position": [0.25, 0.25, 0.25], "magnitude_T": 0.5421}
+            for i in range(4)
+        ],
+    )
+    grouped = summarize_row_field_result(doc, row)
+    assert grouped.text == "0.5421 (×4)"
+
+    # Two distinct groups.
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[
+            {"site_label": f"a{i}", "muon_position": [0.25, 0.25, 0.25], "magnitude_T": 0.9260}
+            for i in range(4)
+        ]
+        + [
+            {"site_label": f"b{i}", "muon_position": [0.5, 0.0, 0.0], "magnitude_T": 1.8520}
+            for i in range(2)
+        ],
+    )
+    two = summarize_row_field_result(doc, row)
+    assert two.text == "0.9260 (×4), 1.8520 (×2)"
+
+    # Three+ distinct groups -> min–max range with group count + full list in tooltip.
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[
+            {"site_label": "a", "muon_position": [0.1, 0.1, 0.1], "magnitude_T": 0.3120},
+            {"site_label": "b", "muon_position": [0.2, 0.2, 0.2], "magnitude_T": 0.5100},
+            {"site_label": "c", "muon_position": [0.3, 0.3, 0.3], "magnitude_T": 0.8415},
+        ],
+    )
+    many = summarize_row_field_result(doc, row)
+    assert many.text == "0.3120–0.8415 (3 groups)"
+    assert "0.5100" in many.tooltip
+
+    # Incommensurate distribution + unrelaxed UEP site warning.
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="distribution",
+        site_source=UEP_SITE_SOURCE,
+        results=[
+            {
+                "site_label": "s1",
+                "muon_position": [0.25, 0.25, 0.25],
+                "fields_T": [[0.0, 0.0, 0.12], [0.0, 0.0, 0.34], [0.0, 0.0, 0.482]],
+            }
+        ],
+    )
+    dist = summarize_row_field_result(doc, row)
+    assert dist.text == "0.3140 (0.120–0.482) ⚠"
+    assert dist.warnings
+    assert "unrelaxed" in dist.tooltip.lower()

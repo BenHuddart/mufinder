@@ -50,6 +50,7 @@ from mufinder.science.magnetic_fields import (
     MagneticFieldError,
     MagneticFieldOptions,
     contact_coupling_to_angstrom_minus3,
+    distribution_fields_from_json,
     muon_site_clearance_error,
 )
 from mufinder.science.magnetic_structure import (
@@ -70,6 +71,7 @@ from mufinder.services.magnetic_field_results import (
     MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE,
     MAGNETIC_FIELD_RESULT_TYPE,
     NUCLEAR_RELAXATION_RESULT_TYPE,
+    OLDER_METHOD_RESULTS_NOTE,
     PLATE_METHOD_VERSION,
     PLATE_METHOD_VERSION_KEY,
     SPHERE_METHOD_VERSION,
@@ -77,9 +79,15 @@ from mufinder.services.magnetic_field_results import (
     TRANSLATION_METHOD_VERSION,
     TRANSLATION_METHOD_VERSION_KEY,
     UEP_SITE_SOURCE,
+    UNRELAXED_SITE_NOTE,
+    _field_calculated_record,
+    field_result_uses_older_method,
+    is_unrelaxed_site_source,
     magnetic_field_owner_form,
+    magnetic_field_owner_model,
     magnetic_field_result,
     magnetic_field_results,
+    owner_host_moments_moved,
     recorded_host_moment_method_version,
     remove_magnetic_field_results,
     tensor_rows_with_host_moment_versions,
@@ -103,7 +111,8 @@ from mufinder.services.magnetic_structures import (
     magnetic_structure_model,
 )
 from mufinder.services.project_document import ProjectDocument
-from mufinder.services.study_findings import input_fingerprint
+from mufinder.services.quantum_results import WARNING_MARK
+from mufinder.services.study_findings import input_fingerprint, record_finding
 from mufinder.services.uep_results import uep_positions_close
 
 _RELAXED_STOPPING_ORIGINS = frozenset(
@@ -447,6 +456,7 @@ def add_row_from_stopping_site(
     contact_rcont: float | None = None,
     use_measured_magnetization: bool = False,
     measured_magnetization: Sequence[float] | None = None,
+    host_structure_id: UUID | None = None,
     disambiguate_label: bool = True,
 ) -> MagneticFieldRow:
     """Create and persist a :class:`MagneticFieldRow` backed by ``stopping_site_id``."""
@@ -454,7 +464,15 @@ def add_row_from_stopping_site(
     site = document.stopping_sites.get(stopping_site_id)
     if site is None:
         raise ValueError("Selected stopping site does not exist in this project.")
-    host_id = site.host_structure_id or document.project.host_structure_id
+    if host_structure_id is not None:
+        host_id = host_structure_id
+    elif (
+        document.project.host_structure_id is not None
+        and document.project.host_structure_id in document.structures
+    ):
+        host_id = document.project.host_structure_id
+    else:
+        host_id = site.host_structure_id
     if host_id is None or host_id not in document.structures:
         raise ValueError("Load a host structure before adding a field calculation row.")
     _validate_structure_and_sample_refs(
@@ -1349,6 +1367,7 @@ def store_row_field_result(
     translation_method_version: int | None = None,
     host_moment_method_version: int = HOST_MOMENT_METHOD_VERSION,
     sphere_method_version: int = SPHERE_METHOD_VERSION,
+    record_journal: bool = False,
 ) -> Result:
     """Store dipolar-field ``results`` on ``row_id``, stamping its fingerprint.
 
@@ -1420,6 +1439,8 @@ def store_row_field_result(
     elif translation_method_applies(data):
         data[TRANSLATION_METHOD_VERSION_KEY] = TRANSLATION_METHOD_VERSION
 
+    owner = magnetic_field_row_owner(row_id)
+    previous = magnetic_field_result(document, owner, MAGNETIC_FIELD_RESULT_TYPE)
     record = _replace_row_result(document, row_id, MAGNETIC_FIELD_RESULT_TYPE, data)
     resolved_fingerprint = (
         calculated_fingerprint
@@ -1432,6 +1453,26 @@ def store_row_field_result(
     )
     row.calculated_fingerprint = resolved_fingerprint
     row.last_error = ""
+    if record_journal and (
+        previous is None or previous.data.get("results") != record.data.get("results")
+    ):
+        form_proxy: dict[str, object] = {
+            "selected_muon_site": {
+                "label": row.label,
+                "include_distortion": bool(row.include_distortion),
+            },
+            "include_equivalent_sites": bool(row.include_equivalent_sites),
+        }
+        record_finding(
+            document,
+            _field_calculated_record(
+                document,
+                owner,
+                row.label or "Magnetic Fields",
+                record.data,
+                form_proxy,
+            ),
+        )
     return record
 
 
@@ -1579,6 +1620,191 @@ def row_field_options(
         rcont=(
             float(_DEFAULT_OPTIONS.rcont) if row.contact_rcont is None else float(row.contact_rcont)
         ),
+    )
+
+
+def row_has_custom_parameters(row: MagneticFieldRow) -> bool:
+    """Return whether ``row`` overrides any per-row calculation parameter from defaults."""
+
+    return (
+        not row.include_equivalent_sites
+        or bool(row.include_distortion)
+        or abs(float(row.contact_coupling)) > 1e-15
+        or row.contact_nnn is not None
+        or row.contact_rcont is not None
+        or bool(row.use_measured_magnetization)
+    )
+
+
+def _entry_multiplicity(payload: Mapping[str, object]) -> int:
+    raw = payload.get("multiplicity", 1)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return 1
+    return max(1, int(raw))
+
+
+def _distribution_magnitude_bounds(
+    payload: Mapping[str, object],
+) -> tuple[float, float, float] | None:
+    """Return ``(mean_mag, min_mag, max_mag)`` in Tesla for one distribution payload."""
+
+    import numpy as np
+
+    try:
+        fields = distribution_fields_from_json(payload)
+    except (TypeError, ValueError):
+        fields = np.zeros((0, 3), dtype=float)
+    if fields.ndim == 2 and fields.shape[1] == 3 and fields.size:
+        mags = np.linalg.norm(fields, axis=1)
+        return (float(np.mean(mags)), float(np.min(mags)), float(np.max(mags)))
+    centres = np.asarray(payload.get("histogram_centres_T", ()), dtype=float)
+    counts = np.asarray(payload.get("histogram_counts", ()), dtype=float)
+    if centres.size and centres.shape == counts.shape and np.any(counts > 0):
+        mask = np.isfinite(centres) & np.isfinite(counts) & (counts > 0)
+        if np.any(mask):
+            c = centres[mask]
+            w = counts[mask]
+            return (float(np.sum(c * w) / float(np.sum(w))), float(np.min(c)), float(np.max(c)))
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class RowFieldSummary:
+    """Inline ``|B| (T)`` cell summary, warnings, and tooltip for one calculation row."""
+
+    text: str
+    warnings: tuple[str, ...]
+    tooltip: str
+
+
+def summarize_row_field_result(
+    document: ProjectDocument,
+    row: MagneticFieldRow,
+    *,
+    missing_text: str = "–",
+) -> RowFieldSummary:
+    """Format the inline ``|B| (T)`` cell text, warning flags, and tooltip for ``row``."""
+
+    record = magnetic_field_row_result(document, row.id, MAGNETIC_FIELD_RESULT_TYPE)
+    if record is None or not isinstance(record.data, Mapping):
+        return RowFieldSummary(text=missing_text, warnings=(), tooltip="")
+    data = record.data
+    kind = str(data.get("kind", "")).strip()
+    raw_entries = data.get("results")
+    entries = (
+        [entry for entry in raw_entries if isinstance(entry, Mapping)]
+        if isinstance(raw_entries, list)
+        else []
+    )
+    if not entries:
+        return RowFieldSummary(text=missing_text, warnings=(), tooltip="")
+
+    warnings: list[str] = []
+    if is_unrelaxed_site_source(data.get("site_source")):
+        warnings.append(UNRELAXED_SITE_NOTE)
+    owner = magnetic_field_row_owner(row.id)
+    if field_result_uses_older_method(
+        data,
+        magnetic_field_owner_form(document, owner),
+        magnetic_field_owner_model(document, owner),
+        host_moments_moved=owner_host_moments_moved(document, owner),
+    ):
+        warnings.append(OLDER_METHOD_RESULTS_NOTE)
+    for entry in entries:
+        params = entry.get("calculation_parameters")
+        raw_contact = params.get("contact_shell_warnings") if isinstance(params, Mapping) else None
+        if isinstance(raw_contact, Sequence) and not isinstance(raw_contact, (str, bytes)):
+            for warning in raw_contact:
+                if isinstance(warning, str) and warning.strip():
+                    text = f"Contact shell: {warning.strip()}"
+                    if text not in warnings:
+                        warnings.append(text)
+        raw_checks = entry.get("convergence")
+        if isinstance(raw_checks, Sequence) and not isinstance(raw_checks, (str, bytes)):
+            for check in raw_checks:
+                if isinstance(check, Mapping) and not check.get("converged", True):
+                    label = str(check.get("label", check.get("setting", "Convergence"))).strip()
+                    msg = str(check.get("message", "Not converged")).strip()
+                    line = f"{label}: {msg}" if msg else f"{label}: needs attention"
+                    if line not in warnings:
+                        warnings.append(line)
+
+    tooltip_lines: list[str] = []
+    if kind == "commensurate":
+        raw_groups: list[tuple[float, int, str]] = []
+        for idx, entry in enumerate(entries, start=1):
+            raw_mag = entry.get("magnitude_T")
+            if isinstance(raw_mag, (int, float)) and not isinstance(raw_mag, bool):
+                mag = float(raw_mag)
+            else:
+                total = float_triplet_or_none(entry.get("total_T"))
+                mag = math.sqrt(sum(c * c for c in total)) if total is not None else 0.0
+            mult = _entry_multiplicity(entry)
+            site_label = str(entry.get("site_label") or f"Group {idx}")
+            raw_groups.append((mag, mult, site_label))
+
+        # Merge entries whose |B| matches within 1e-4 T (preserving pre-grouped multiplicity too).
+        groups: list[tuple[float, int, str]] = []
+        for mag, mult, site_label in raw_groups:
+            merged = False
+            for g_idx, (g_mag, g_mult, g_label) in enumerate(groups):
+                if abs(g_mag - mag) <= 1e-4:
+                    total_mult = g_mult + mult
+                    weighted_mag = (g_mag * g_mult + mag * mult) / total_mult
+                    groups[g_idx] = (weighted_mag, total_mult, g_label)
+                    merged = True
+                    break
+            if not merged:
+                groups.append((mag, mult, site_label))
+
+        def _fmt_group(mag: float, mult: int) -> str:
+            return f"{mag:.4f}" if mult == 1 else f"{mag:.4f} (×{mult})"
+
+        if len(groups) == 1:
+            base_text = _fmt_group(groups[0][0], groups[0][1])
+        elif len(groups) == 2:
+            base_text = ", ".join(_fmt_group(mag, mult) for mag, mult, _ in groups)
+        else:
+            mags = [mag for mag, _, _ in groups]
+            base_text = f"{min(mags):.4f}–{max(mags):.4f} ({len(groups)} groups)"
+        for mag, mult, site_label in groups:
+            tooltip_lines.append(f"{site_label}: {_fmt_group(mag, mult)} T")
+    elif kind == "distribution":
+        stats: list[tuple[float, float, float, int, str]] = []
+        for idx, entry in enumerate(entries, start=1):
+            bounds = _distribution_magnitude_bounds(entry)
+            if bounds is None:
+                continue
+            mean_mag, min_mag, max_mag = bounds
+            mult = _entry_multiplicity(entry)
+            site_label = str(entry.get("site_label") or f"Group {idx}")
+            stats.append((mean_mag, min_mag, max_mag, mult, site_label))
+        if not stats:
+            return RowFieldSummary(text=missing_text, warnings=tuple(warnings), tooltip="")
+        if len(stats) == 1:
+            mean_mag, min_mag, max_mag, _mult, _label = stats[0]
+            base_text = f"{mean_mag:.4f} ({min_mag:.3f}–{max_mag:.3f})"
+        else:
+            total_mult = sum(item[3] for item in stats)
+            weighted_mean = sum(item[0] * item[3] for item in stats) / max(1, total_mult)
+            overall_min = min(item[1] for item in stats)
+            overall_max = max(item[2] for item in stats)
+            base_text = f"{weighted_mean:.4f} ({overall_min:.3f}–{overall_max:.3f})"
+        for mean_mag, min_mag, max_mag, mult, site_label in stats:
+            mult_suffix = f" (×{mult})" if mult > 1 else ""
+            tooltip_lines.append(
+                f"{site_label}{mult_suffix}: mean {mean_mag:.4f} T, range {min_mag:.3f}–{max_mag:.3f} T"
+            )
+    else:
+        return RowFieldSummary(text=missing_text, warnings=tuple(warnings), tooltip="")
+
+    display_text = f"{base_text} {WARNING_MARK}" if warnings else base_text
+    if warnings:
+        tooltip_lines.extend(f"{WARNING_MARK} {warning}" for warning in warnings)
+    return RowFieldSummary(
+        text=display_text,
+        warnings=tuple(warnings),
+        tooltip="\n".join(tooltip_lines),
     )
 
 
@@ -1904,6 +2130,11 @@ def finalize_migrated_magnetic_field_entities(
                         ):
                             row.include_distortion = True
                         row_changed = True
+                if row.stopping_site_id is None:
+                    repaired_pos = float_triplet_or_none(raw_site.get("fractional_position"))
+                    if repaired_pos is not None and repaired_pos != row.manual_fractional_position:
+                        row.manual_fractional_position = repaired_pos
+                        row_changed = True
             if row.include_distortion and not row_has_relaxed_structure(document, row):
                 row.include_distortion = False
                 row_changed = True
@@ -1934,6 +2165,7 @@ __all__ = [
     "MagneticFieldRowPatch",
     "MagneticFieldRowStatus",
     "MagneticFieldRowStatusInfo",
+    "RowFieldSummary",
     "add_manual_row",
     "add_row_from_stopping_site",
     "apply_magnetic_field_configure_patch",
@@ -1952,6 +2184,7 @@ __all__ = [
     "reorder_rows",
     "row_field_options",
     "row_fractional_position",
+    "row_has_custom_parameters",
     "row_has_relaxed_structure",
     "row_id_from_owner",
     "row_muon_site_option",
@@ -1961,6 +2194,7 @@ __all__ = [
     "store_row_dipolar_tensor_result",
     "store_row_field_result",
     "store_row_nuclear_relaxation_result",
+    "summarize_row_field_result",
     "unique_row_label",
     "update_row",
 ]

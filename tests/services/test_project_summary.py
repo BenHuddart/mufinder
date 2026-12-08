@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import timedelta, timezone
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
 
@@ -357,17 +356,21 @@ def test_a_naive_time_from_an_older_project_counts_as_utc(tmp_path: Path) -> Non
 
 
 def test_other_results_join_the_later_workflows_that_have_started(tmp_path: Path) -> None:
+    from mufinder.services.magnetic_field_rows import add_manual_row
+
+    service = ProjectService()
     document = _empty_project(tmp_path)
     assert summarize_project(document).other_results == ""
 
+    service.add_structure(document, perovskite_host())
     barrier = Result(result_type=NUDGED_ELASTIC_BAND_CALC_TYPE, data={"barrier_height_eV": 0.3})
     phonon = Result(result_type=QUANTUM_PHONON_CALC_TYPE, data={})
     document.results[barrier.id] = barrier
     document.results[phonon.id] = phonon
-    document.ui_state["magnetic_field_workspaces"] = [{"id": str(uuid4()), "title": "AFM"}]
+    add_manual_row(document, label="AFM", fractional_position=(0.25, 0.25, 0.25))
 
     assert summarize_project(document).other_results == (
-        "Magnetic Fields: 1 saved workspace · Quantum Corrections: 1 phonon result"
+        "Magnetic Fields: 1 calculation row · Quantum Corrections: 1 phonon result"
         " · Energy Barriers: 1 barrier, lowest 0.30 eV"
     )
 
@@ -489,14 +492,87 @@ def test_energy_barriers_goal_names_neb() -> None:
     assert goal == "Complete at least one NEB barrier calculation."
 
 
-def test_magnetic_workspace_without_components_is_in_progress(tmp_path: Path) -> None:
+def test_magnetic_fields_stage_status_follows_durable_structures_rows_and_results(
+    tmp_path: Path,
+) -> None:
+    """Issue #739: host spins alone are NOT_STARTED; structures/rows are IN_PROGRESS; calculated rows are COMPLETE."""
+
+    from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_RESULT_TYPE
+    from mufinder.services.magnetic_field_rows import (
+        add_manual_row,
+        magnetic_field_row_owner,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.project_summary import magnetic_fields_complete
+
+    service = ProjectService()
     document = _empty_project(tmp_path)
-    document.ui_state["magnetic_field_workspaces"] = [{"id": str(uuid4()), "title": "AFM"}]
+    host = host_structure(species=("Fe", "O"), positions=[(0.0, 0.0, 0.0), (0.5, 0.5, 0.5)])
+    host.properties["atomic_spins"] = [2.2, 0.0]
+    service.add_structure(document, host)
 
-    magnetic = summarize_project(document).stage("magnetic_fields")
+    # Host spins typed on Host Structure do NOT start or complete Magnetic Fields.
+    stage = summarize_project(document).stage("magnetic_fields")
+    assert stage.status == StageStatus.NOT_STARTED
+    assert stage.facts == ("No field calculations yet",)
+    assert magnetic_fields_complete(document) is False
+    goal = next(info.completion_goal for info in WORKFLOW_STAGES if info.key == "magnetic_fields")
+    assert goal == "Complete at least one magnetic-field calculation."
 
-    assert magnetic.status == StageStatus.IN_PROGRESS
-    assert magnetic.facts == ("1 saved workspace",)
+    # Adding a saved magnetic structure puts Magnetic Fields IN_PROGRESS.
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+
+    saved_struct = create_magnetic_structure(
+        document,
+        name="AFM",
+        model=MagneticStructureModel().to_json(),
+    )
+    stage = summarize_project(document).stage("magnetic_fields")
+    assert stage.status == StageStatus.IN_PROGRESS
+    assert stage.facts == ("1 magnetic structure",)
+    assert magnetic_fields_complete(document) is False
+
+    # Adding a row without a calculated result keeps it IN_PROGRESS.
+    row = add_manual_row(
+        document,
+        label="Site 1",
+        fractional_position=(0.25, 0.25, 0.25),
+        magnetic_structure_id=saved_struct.id,
+    )
+    stage = summarize_project(document).stage("magnetic_fields")
+    assert stage.status == StageStatus.IN_PROGRESS
+    assert stage.facts == ("1 calculation row", "1 magnetic structure")
+    assert magnetic_fields_complete(document) is False
+
+    # Storing a field result for the row completes Magnetic Fields.
+    store_row_field_result(
+        document,
+        row.id,
+        kind="commensurate",
+        results=[
+            {
+                "site_label": "Site 1",
+                "muon_position": [0.25, 0.25, 0.25],
+                "dipolar_T": [0.0, 0.0, 0.1],
+                "lorentz_T": [0.0, 0.0, 0.0],
+                "contact_T": [0.0, 0.0, 0.0],
+                "demag_T": [0.0, 0.0, 0.0],
+                "total_T": [0.0, 0.0, 0.1],
+                "magnitude_T": 0.1,
+            }
+        ],
+    )
+    assert any(
+        res.result_type == MAGNETIC_FIELD_RESULT_TYPE
+        and isinstance(res.data, dict)
+        and res.data.get("owner") == magnetic_field_row_owner(row.id)
+        for res in document.results.values()
+    )
+    stage = summarize_project(document).stage("magnetic_fields")
+    assert stage.status == StageStatus.COMPLETE
+    assert stage.facts == ("1 field calculation complete", "1 magnetic structure")
+    assert magnetic_fields_complete(document) is True
 
 
 def test_structure_formula_reduces_counts_and_skips_the_muon() -> None:

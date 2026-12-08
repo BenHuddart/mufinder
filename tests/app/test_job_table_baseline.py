@@ -90,6 +90,9 @@ NOT_JOB_TABLES: dict[str, str] = {
     "muon_candidates:Candidate Sites": (
         "Candidate muon sites before any job: staged into Muon Relaxations, never run."
     ),
+    "magnetic_fields:Field Calculations": (
+        "Local in-app magnetic-field calculations, not CASTEP jobs tracked on the Job Dashboard."
+    ),
 }
 
 

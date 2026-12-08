@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from mufinder.services.job_monitoring import job_status_word
 from collections.abc import Callable, Iterator
-from dataclasses import replace
 from pathlib import Path
 import threading
 import time
@@ -27,7 +26,6 @@ from PySide6.QtWidgets import (
     QToolButton,
 )
 
-import mufinder.app.magnetic_field_widget as magnetic_field_widget_module
 import mufinder.services.magnetic_field_calculation as magnetic_field_calculation_module
 import mufinder.app.cluster_controller as cluster_controller_module
 import mufinder.app.main_window as main_window_module
@@ -71,7 +69,6 @@ from mufinder.science.magnetic_structure import (
     build_collinear_component,
 )
 from mufinder.services.magnetic_field_results import (
-    MAGNETIC_FIELD_PAGE_OWNER,
     MAGNETIC_FIELD_RESULT_TYPE,
     magnetic_field_results,
 )
@@ -265,11 +262,16 @@ def test_main_window_routes_to_muon_relaxation_panel(qapp, tmp_path: Path) -> No
     window.close()
 
 
-def test_main_window_routes_to_magnetic_fields_panel_and_persists_model(
+def test_main_window_routes_to_magnetic_fields_panel_and_persists_rows(
     qapp, tmp_path: Path
 ) -> None:
-    window = MainWindow()
+    from mufinder.services.magnetic_field_rows import (
+        add_manual_row,
+        list_magnetic_field_rows,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
 
+    window = MainWindow()
     service = ProjectService()
     doc = service.create_project(tmp_path / "ui_magnetic_doc.mufinder", "UI Magnetic")
     host = Structure(
@@ -279,76 +281,33 @@ def test_main_window_routes_to_magnetic_fields_panel_and_persists_model(
         fractional_positions=[[0.0, 0.0, 0.0]],
     )
     service.add_structure(doc, host)
+    mag = create_magnetic_structure(doc, name="FM", model=_magnetic_model("Main field").to_json())
+    row = add_manual_row(
+        doc,
+        (0.25, 0.5, 0.75),
+        label="Custom site",
+        magnetic_structure_id=mag.id,
+        contact_nnn=3,
+        contact_rcont=4.5,
+    )
     window._document = doc
     window._refresh_ui_after_project_change()
 
     select_route(window, "magnetic_fields")
-
-    payload = {"schema_version": 1, "q_basis_rlu": [[0.0, 0.0, 0.0]] * 3, "components": [{}]}
-    window._on_magnetic_field_structure_changed(payload)
-
     assert window._main_stack.currentWidget() is window._magnetic_field_view
-    assert doc.project.magnetic_structure == payload
-    assert host.properties["magnetic_structure"] == payload
-    window.close()
-
-
-def test_main_window_restores_magnetic_field_form_state(qapp, tmp_path: Path) -> None:
-    window = MainWindow()
-
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "ui_magnetic_form_doc.mufinder", "UI Magnetic Form")
-    host = Structure(
-        label="Fe",
-        lattice_vectors=[[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]],
-        species=["Fe"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
-    service.add_structure(doc, host)
-    doc.ui_state["magnetic_field_form"] = {
-        "demag_shape": "none",
-        "supercell": [18, 20, 22],
-        "include_equivalent_sites": True,
-        "incommensurate_samples": 8192,
-        "histogram_bins": 1024,
-        "contact_nnn": 3,
-        "contact_rcont": 4.5,
-        "selected_muon_site": {
-            "source": "custom",
-            "label": "Custom site",
-            "fractional_position": [0.25, 0.5, 0.75],
-            "cartesian_position": [0.75, 1.5, 2.25],
-        },
-    }
-
-    window._document = doc
-    window._refresh_ui_after_project_change()
-
-    view = window._magnetic_field_view
-    assert view._demag_shape() == "none"
-    assert view.field_options().radius == pytest.approx(100.0)
-    assert view.field_options().find_equivalent_sites is True
-    assert view.field_options().nnn == 3
-    assert view.field_options().rcont == 4.5
-    assert view.selected_muon_site().fractional_position == (0.25, 0.5, 0.75)
-
-    view.set_calculation_settings(replace(view.calculation_settings(), contact_nnn=4))
-
-    assert doc.ui_state["magnetic_field_form"]["contact_nnn"] == 4
+    assert window._magnetic_field_view.row_count() == 1
+    assert window._magnetic_field_view.row_id_at(0) == row.id
 
     service.save_project(doc)
     reloaded = service.load_project(doc.project_root)
     reloaded_window = MainWindow()
     reloaded_window._document = reloaded
     reloaded_window._refresh_ui_after_project_change()
-    reloaded_view = reloaded_window._magnetic_field_view
-
-    assert reloaded_view._demag_shape() == "none"
-    assert reloaded_view.field_options().radius == pytest.approx(100.0)
-    assert reloaded_view.field_options().find_equivalent_sites is True
-    assert reloaded_view.field_options().nnn == 4
-    assert reloaded_view.field_options().rcont == 4.5
-    assert reloaded_view.selected_muon_site().fractional_position == (0.25, 0.5, 0.75)
+    (reloaded_row,) = list_magnetic_field_rows(reloaded)
+    assert reloaded_row.label == "Custom site"
+    assert reloaded_row.contact_nnn == 3
+    assert reloaded_row.contact_rcont == 4.5
+    assert reloaded_window._magnetic_field_view.row_count() == 1
 
     window.close()
     reloaded_window.close()
@@ -357,8 +316,16 @@ def test_main_window_restores_magnetic_field_form_state(qapp, tmp_path: Path) ->
 def test_main_window_persists_magnetic_field_calculation_results(
     qapp, tmp_path: Path, monkeypatch
 ) -> None:
-    window = MainWindow()
+    from mufinder.services.magnetic_field_rows import (
+        MagneticFieldRowStatus,
+        add_manual_row,
+        magnetic_field_row_owner,
+        magnetic_field_row_status,
+        update_row,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
 
+    window = MainWindow()
     service = ProjectService()
     doc = service.create_project(
         tmp_path / "ui_magnetic_results_doc.mufinder", "UI Magnetic Results"
@@ -370,6 +337,13 @@ def test_main_window_persists_magnetic_field_calculation_results(
         fractional_positions=[[0.0, 0.0, 0.0]],
     )
     service.add_structure(doc, host)
+    mag = create_magnetic_structure(doc, name="FM", model=_magnetic_model("Main field").to_json())
+    row = add_manual_row(
+        doc,
+        (0.25, 0.25, 0.25),
+        label="Custom site",
+        magnetic_structure_id=mag.id,
+    )
 
     class _Result:
         site_label = "site 1"
@@ -399,24 +373,16 @@ def test_main_window_persists_magnetic_field_calculation_results(
 
     window._document = doc
     window._refresh_ui_after_project_change()
-    window._magnetic_field_view.set_model(_magnetic_model("Main field"))
-    window._magnetic_field_view._selected_muon_site = (
-        magnetic_field_widget_module.MagneticMuonSiteOption(
-            source="custom",
-            label="Custom site",
-            fractional_position=(0.25, 0.25, 0.25),
-            cartesian_position=(0.75, 0.75, 0.75),
-        )
-    )
-    window._magnetic_field_view.calculate_fields()
+    window._magnetic_fields_controller.calculate_rows([row.id])
 
-    assert "magnetic_field_results" not in doc.ui_state["magnetic_field_form"]
+    assert "magnetic_field_form" not in doc.ui_state
     (record,) = magnetic_field_results(doc)
     assert record.result_type == MAGNETIC_FIELD_RESULT_TYPE
     assert record.calculation_run_id is None
-    assert record.data["owner"] == MAGNETIC_FIELD_PAGE_OWNER
+    assert record.data["owner"] == magnetic_field_row_owner(row.id)
     assert record.data["kind"] == "commensurate"
     assert record.data["results"][0]["total_T"] == [0.1, 0.2, 0.3]
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
 
     service.save_project(doc)
     reloaded = service.load_project(doc.project_root)
@@ -425,16 +391,13 @@ def test_main_window_persists_magnetic_field_calculation_results(
     reloaded_window._document = reloaded
     reloaded_window._refresh_ui_after_project_change()
 
-    assert reloaded_window._magnetic_field_view._result_table.rowCount() == 1
-    assert reloaded_window._magnetic_field_view._result_table.item(0, 1).text() == "0.1"
-    assert "magnetic_field_results" not in reloaded.ui_state["magnetic_field_form"]
+    assert reloaded_window._magnetic_field_view.row_count() == 1
+    assert "0.3742" in reloaded_window._magnetic_field_view.table.item(0, 5).text()
 
-    # A form change that invalidates the results removes the record.
-    reloaded_view = reloaded_window._magnetic_field_view
-    settings = reloaded_view.calculation_settings()
-    reloaded_view.set_calculation_settings(replace(settings, contact_nnn=settings.contact_nnn + 1))
-
-    assert magnetic_field_results(reloaded) == []
+    # Editing a row parameter marks it edited while preserving its previous result.
+    reloaded_row = reloaded.magnetic_field_rows[row.id]
+    update_row(reloaded, reloaded_row.id, contact_nnn=4)
+    assert magnetic_field_row_status(reloaded, reloaded_row) == MagneticFieldRowStatus.EDITED
 
     window.close()
     reloaded_window.close()
@@ -443,48 +406,55 @@ def test_main_window_persists_magnetic_field_calculation_results(
 def test_main_window_magnetic_field_results_do_not_leak_into_the_next_project(
     qapp, tmp_path: Path
 ) -> None:
+    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
+
     window = MainWindow()
     service = ProjectService()
     first = service.create_project(tmp_path / "first.mufinder", "First")
+    host = Structure(
+        label="Fe",
+        lattice_vectors=[[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(first, host)
+    row = add_manual_row(first, (0.25, 0.25, 0.25), label="First row")
+    store_row_field_result(
+        first,
+        row.id,
+        kind="commensurate",
+        results=[{"site_label": "s1", "muon_position": [0.25, 0.25, 0.25], "magnitude_T": 0.4}],
+    )
     second = service.create_project(tmp_path / "second.mufinder", "Second")
-    # The second project has saved page settings but no result records.
-    second.ui_state["magnetic_field_form"] = {"histogram_bins": 640}
 
     window._document = first
     window._refresh_ui_after_project_change()
-    view = window._magnetic_field_view
-    view.set_form_state(
-        {
-            "histogram_bins": 512,
-            "dipolar_tensor_results": [{"site_label": "site 1"}],
-            "nuclear_relaxation_results": {"mode": "zero_field_powder", "sigma_us_inv": 0.4},
-        }
-    )
-    view._emit_form_state_changed()
-    assert len(magnetic_field_results(first)) == 2
+    assert window._magnetic_field_view.row_count() == 1
 
     window._document = second
     window._refresh_ui_after_project_change()
-    view._emit_form_state_changed()
 
-    state = view.collect_state()
-    assert state["dipolar_tensor_results"] == []
-    assert state["nuclear_relaxation_results"] == {}
+    assert window._magnetic_field_view.row_count() == 0
     assert magnetic_field_results(second) == []
     window.close()
 
 
-def test_main_window_pinned_magnetic_field_workspace_owns_a_copy_of_the_page_results(
+def test_main_window_duplicates_renames_and_removes_magnetic_field_row(
     qapp,
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    window = MainWindow()
-
-    service = ProjectService()
-    doc = service.create_project(
-        tmp_path / "ui_magnetic_pin_results_doc.mufinder", "UI Magnetic Pin Results"
+    from mufinder.app import workflow_table_utils
+    from mufinder.services.magnetic_field_rows import (
+        add_manual_row,
+        list_magnetic_field_rows,
+        magnetic_field_row_owner,
+        store_row_field_result,
     )
+
+    window = MainWindow()
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "ui_magnetic_rows_doc.mufinder", "UI Magnetic Rows")
     host = Structure(
         label="Fe",
         lattice_vectors=[[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]],
@@ -492,138 +462,32 @@ def test_main_window_pinned_magnetic_field_workspace_owns_a_copy_of_the_page_res
         fractional_positions=[[0.0, 0.0, 0.0]],
     )
     service.add_structure(doc, host)
+    row = add_manual_row(doc, (0.25, 0.25, 0.25), label="Helix", contact_nnn=4)
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[{"site_label": "s1", "muon_position": [0.25, 0.25, 0.25], "magnitude_T": 0.374}],
+    )
     window._document = doc
     window._refresh_ui_after_project_change()
     window._set_active_route("magnetic_fields")
-    view = window._magnetic_field_view
-    view.set_form_state(
-        {
-            "magnetic_field_results": {
-                "kind": "commensurate",
-                "results": [
-                    {"site_label": "site 1", "total_T": [0.1, 0.2, 0.3], "magnitude_T": 0.374}
-                ],
-            },
-            "nuclear_relaxation_results": {"mode": "zero_field_powder", "sigma_us_inv": 0.4},
-        }
-    )
-    view._emit_form_state_changed()
-    monkeypatch.setattr(
-        main_window_module.QInputDialog,
-        "getText",
-        lambda *_args, **_kwargs: ("Pinned results", True),
-    )
 
-    view._pin_button.click()
+    window._magnetic_fields_controller.duplicate_row(row.id)
+    rows = list_magnetic_field_rows(doc)
+    assert len(rows) == 2
+    dup = rows[1]
+    assert dup.contact_nnn == 4
+    assert magnetic_field_results(doc, magnetic_field_row_owner(dup.id)) == []
 
-    workspace_id = doc.ui_state["magnetic_field_workspaces"][0]["id"]
-    assert "magnetic_field_results" not in doc.ui_state["magnetic_field_workspaces"][0]["form"]
-    page_records = magnetic_field_results(doc, MAGNETIC_FIELD_PAGE_OWNER)
-    workspace_records = magnetic_field_results(doc, workspace_id)
-    assert len(page_records) == 2
-    assert {record.result_type for record in workspace_records} == {
-        record.result_type for record in page_records
-    }
-    assert not {record.id for record in workspace_records} & {record.id for record in page_records}
-    assert window._magnetic_field_workspace_widgets[workspace_id]._result_table.rowCount() == 1
+    window._magnetic_fields_controller.rename_row(dup.id, "Renamed helix")
+    assert dup.label == "Renamed helix"
 
-    service.save_project(doc)
-    reloaded = service.load_project(doc.project_root)
-    reloaded_window = MainWindow()
-    reloaded_window._document = reloaded
-    reloaded_window._refresh_ui_after_project_change()
-    reloaded_widget = reloaded_window._magnetic_field_workspace_widgets[workspace_id]
-    assert reloaded_widget._result_table.rowCount() == 1
-    assert reloaded_widget.collect_state()["nuclear_relaxation_results"]["sigma_us_inv"] == 0.4
-
-    reloaded_widget._delete_workspace_button.click()
-
-    assert magnetic_field_results(reloaded, workspace_id) == []
-    assert len(magnetic_field_results(reloaded, MAGNETIC_FIELD_PAGE_OWNER)) == 2
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_args, **_kwargs: True)
+    window._magnetic_fields_controller.remove_rows([dup.id])
+    assert [r.id for r in list_magnetic_field_rows(doc)] == [row.id]
+    assert len(magnetic_field_results(doc, magnetic_field_row_owner(row.id))) == 1
     window.close()
-    reloaded_window.close()
-
-
-def test_main_window_pins_restores_renames_and_deletes_magnetic_field_workspace(
-    qapp,
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    window = MainWindow()
-
-    service = ProjectService()
-    doc = service.create_project(
-        tmp_path / "ui_magnetic_workspace_doc.mufinder", "UI Magnetic Workspace"
-    )
-    host = Structure(
-        label="Fe",
-        lattice_vectors=[[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]],
-        species=["Fe"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
-    service.add_structure(doc, host)
-    window._document = doc
-    window._refresh_ui_after_project_change()
-    window._set_active_route("magnetic_fields")
-    window._magnetic_field_view.set_model(_magnetic_model("Main helix"))
-    window._magnetic_field_view._none_radio.setChecked(True)
-    window._magnetic_field_view.set_calculation_settings(
-        replace(window._magnetic_field_view.calculation_settings(), contact_nnn=4)
-    )
-    main_structure = dict(doc.project.magnetic_structure)
-    monkeypatch.setattr(
-        main_window_module.QInputDialog,
-        "getText",
-        lambda *_args, **_kwargs: ("Pinned helix", True),
-    )
-
-    window._magnetic_field_view._pin_button.click()
-
-    workspaces = doc.ui_state["magnetic_field_workspaces"]
-    assert len(workspaces) == 1
-    workspace_id = workspaces[0]["id"]
-    route = window._magnetic_field_workspace_route(workspace_id)
-    workspace_row = window._project_navigator.row(route)
-    workspace_widget = window._magnetic_field_workspace_widgets[workspace_id]
-    assert workspace_row is not None
-    assert workspace_row.label == "Pinned helix"
-    assert window._main_stack.currentWidget() is workspace_widget
-    assert workspace_widget.workspace_title() == "Pinned helix"
-    assert workspace_widget.field_options().nnn == 4
-
-    workspace_widget.set_model(_magnetic_model("Copied helix"))
-
-    assert doc.project.magnetic_structure == main_structure
-    assert doc.ui_state["magnetic_field_workspaces"][0]["magnetic_structure"]["components"][0][
-        "label"
-    ] == ("Copied helix")
-
-    workspace_widget._title_edit.setText("Renamed helix")
-    workspace_widget._on_title_edit_finished()
-
-    assert doc.ui_state["magnetic_field_workspaces"][0]["title"] == "Renamed helix"
-    workspace_row = window._project_navigator.row(route)
-    assert workspace_row is not None
-    assert workspace_row.label == "Renamed helix"
-
-    service.save_project(doc)
-    reloaded = service.load_project(doc.project_root)
-    reloaded_window = MainWindow()
-    reloaded_window._document = reloaded
-    reloaded_window._refresh_ui_after_project_change()
-    reloaded_workspace = reloaded.ui_state["magnetic_field_workspaces"][0]
-    reloaded_workspace_widget = reloaded_window._magnetic_field_workspace_widgets[workspace_id]
-    assert reloaded_workspace["title"] == "Renamed helix"
-    assert reloaded_workspace_widget.workspace_title() == "Renamed helix"
-    assert reloaded.project.magnetic_structure == main_structure
-
-    reloaded_window._set_active_route(route)
-    reloaded_workspace_widget._delete_workspace_button.click()
-
-    assert reloaded.ui_state["magnetic_field_workspaces"] == []
-    assert reloaded_window._main_stack.currentWidget() is reloaded_window._magnetic_field_view
-    window.close()
-    reloaded_window.close()
 
 
 def test_main_window_routes_to_quantum_view_and_construction_placeholders(

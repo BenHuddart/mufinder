@@ -79,8 +79,8 @@ Application shell
   sites`` (``UEP``, ``Muon Sites`` with ``Generation``, ``Relaxations`` and
   ``Analysis``) and ``Interpret`` (``Hyperfine Coupling``, ``Magnetic Fields``,
   ``Polarisation``, ``Quantum Corrections``, ``Energy Barriers``). Saved
-  comparison tables, analysis workspaces and magnetic-field workspaces are
-  listed one step in under their stage. Each stage shows a seal: a dotted ring
+  comparison tables and analysis workspaces are listed one step in under their
+  stage. Each stage shows a seal: a dotted ring
   when not started, a half-filled seal when under way and a gold seal with a
   tick when complete; its tooltip says when it is complete. ``Convergence
   Testing`` and ``Muon Sites`` are complete once every stage under them is.
@@ -90,9 +90,8 @@ Application shell
   :doc:`/user_guide/host_structure`). The arrow keys move between
   rows and step over the headings. Dragging the navigator's right edge resizes
   it, and MuFinder remembers the width; a name too long for it is shortened,
-  with the full name in its tooltip. Analysis-workspace and saved
-  magnetic-field-workspace rows have a right-click delete action; no other row
-  has a context menu.
+  with the full name in its tooltip. Comparison-table and analysis-workspace
+  rows have a right-click delete action; no other row has a context menu.
   Below the list, ``Site catalogue…`` opens the ``Site catalogue``, as
   ``View > Site catalogue…`` does; Tab reaches it after the list.
 - The ``Job Dashboard`` tray at the bottom of the window lists the jobs that
@@ -114,7 +113,7 @@ Application shell
   finishes one panel, such as a form column, a viewer's controls or a scrolling
   list, before the next, and inside a panel goes top to bottom, then left to
   right along a row. Shift+Tab goes back the same way. A set of round option
-  buttons you choose one of, such as the demagnetizing field on Magnetic Fields, is one
+  buttons you choose one of, such as the sample shape in ``Samples…``, is one
   stop: Tab stops on the chosen option, or, while it cannot be chosen, on the
   first option that can, and the arrow keys move the choice. In a dialog, Enter
   presses the highlighted default button and Escape cancels; Enter in the
@@ -319,9 +318,10 @@ fitted Wyckoff labels, analyses the host displacements around a site, and
 exports the relaxed positions as CIF. ``Pin to summary`` copies a workspace's
 distinct sites to the ``Muon Sites`` summary page, which shows one card per
 charge state with a ranked site table, a 3D preview, links back into the
-analysis, and CIF export of the pinned sites. Quantum Corrections, Energy
-Barriers and the Magnetic Fields muon-site dialog list the pinned sites by
-default, with a ``Show every relaxed site`` option for the full list.
+analysis, and CIF export of the pinned sites. Quantum Corrections and Energy
+Barriers list the pinned sites by default, with a ``Show every relaxed site``
+option for the full list; Magnetic Fields adds relaxed and UEP sites directly
+from the shared Site catalogue.
 
 See :doc:`/user_guide/structural_relaxation_analysis`.
 :doc:`/user_guide/examples/cof2` clusters its relaxations into three sites,
@@ -335,24 +335,23 @@ Hyperfine Coupling
 ``Hyperfine Coupling`` runs one spin-polarised CASTEP ``MAGRES`` hyperfine job
 for each relaxed muon site and reports the muon's PAW-reconstructed isotropic
 and dipolar hyperfine couplings and its contact field. A result's coupling can
-be handed to the Magnetic Fields forms that show its site. See
+be handed to the Magnetic Fields rows for its site (or pulled in from each
+row's ``Configure…`` dialog). See
 :doc:`/user_guide/hyperfine_coupling` and
 :doc:`/user_guide/hyperfine_coupling_theory`.
 
 Magnetic Fields
 ~~~~~~~~~~~~~~~
 
-The ``Magnetic Fields`` workflow builds magnetic structures in the
-propagation-vector formalism, including from the host spins and as skyrmion or
-custom Fourier textures, which report their topological charge per magnetic
-cell and can be shown as a moment-magnitude map, and calculates at a chosen muon
-site. Components can be
-edited, duplicated, reordered and disabled without deleting them. A panel shows
-and edits the stored propagation-vector basis and which components use each
-row, and a component q can be taken from a basis row or a combination of rows.
-Guided helix, conical, cycloid and spin-density-wave presets are set from the
-crystal axes, and a checklist tracks the build and flags disabled,
-zero-moment and unpreviewed incommensurate structures. It calculates:
+The ``Magnetic Fields`` workflow presents a unified ``Field Calculations``
+table pairing candidate muon sites with saved magnetic structures (managed in
+``Magnetic structures…``) and optional demagnetizing samples (managed in
+``Samples…``). Magnetic structures use the propagation-vector formalism,
+including host-spin conversion and skyrmion or custom Fourier textures that
+report their topological charge per magnetic cell and moment-magnitude map.
+Components can be edited, duplicated, reordered and disabled without deleting
+them, with a shared propagation-vector basis, guided helix/conical/cycloid/SDW
+presets, and a build checklist. Each calculation row computes:
 
 - the dipolar field of commensurate structures, one row per translation with a
   distinct magnetic phase up to period 12, optionally corrected for the
@@ -372,12 +371,12 @@ zero-moment and unpreviewed incommensurate structures. It calculates:
   crystals and polycrystals, from bundled natural-abundance isotope data, with
   an optional muon-induced distortion correction.
 
-Muon sites come from relaxation clustering, UEP sites or a custom
-fractional position; relaxation clusters are offered first once they exist,
-and fields, dipolar tensors and nuclear relaxation computed at an unrelaxed
-UEP site are labelled as estimates. Settings are saved as named workspaces, and
-the latest results of the page and of each workspace are saved as project
-results.
+Muon sites are added from the shared Site catalogue (relaxed sites and
+unrelaxed UEP estimates) or as manual fractional coordinates; fields, dipolar
+tensors and nuclear widths computed at an unrelaxed UEP site are marked as
+estimates. Magnetic structures, samples, calculation rows and each row's latest
+results are stored as durable project entities, and completed rows open in
+non-modal results windows for side-by-side comparison.
 
 See :doc:`/user_guide/magnetic_fields`. :doc:`/user_guide/examples/cof2`
 calculates the distortion-corrected field of an antiferromagnet and its nuclear
@@ -389,8 +388,8 @@ Polarisation
 ~~~~~~~~~~~~
 
 The ``Polarisation`` page simulates the muon polarisation :math:`P(t)` and its
-spectrum from the field results of the Magnetic Fields page and its saved
-workspaces, weighted and combined: in zero, longitudinal or transverse field,
+spectrum from completed Magnetic Fields rows, weighted and combined: in zero,
+longitudinal or transverse field,
 for a single crystal in a chosen orientation or a polycrystal, with
 phenomenological or nuclear-dipolar damping and optional strong-collision
 dynamics. Every simulation is kept in the project, is marked stale when its

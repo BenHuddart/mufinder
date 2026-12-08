@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from typing import Any, Literal, TypeVar
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from PySide6.QtCore import (
     QByteArray,
@@ -28,8 +28,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QHBoxLayout,
-    QInputDialog,
-    QLineEdit,
     QMainWindow,
     QMessageBox,
     QStackedWidget,
@@ -113,6 +111,7 @@ from mufinder.app.job_dashboard_tray import ClippablePageArea, JobDashboardTray
 from mufinder.app.jobs_controller import JobsController, JobsControllerDeps
 from mufinder.app.journal_widget import JournalWidget
 from mufinder.app.magnetic_field_widget import MagneticFieldWidget
+from mufinder.app.magnetic_fields_controller import MagneticFieldsController, MagneticFieldsDeps
 from mufinder.app.polarisation_widget import PolarisationWidget
 from mufinder.app.muon_generation_widget import MuonGenerationWidget
 from mufinder.app.new_project_dialog import NewProjectDialog
@@ -214,16 +213,8 @@ from mufinder.services.job_results import (
 from mufinder.services.job_progress import JobProgressMonitor
 from mufinder.services.local_runner import LocalJobRunner
 from mufinder.app import workflow_table_utils
-from mufinder.services.magnetic_field_results import (
-    MAGNETIC_FIELD_PAGE_OWNER,
-    attach_magnetic_field_results,
-    remove_magnetic_field_results,
-    store_magnetic_field_results,
-)
 from mufinder.services.generation_runs import generation_run_groups, generation_site_rows
 from mufinder.domain.routes import (
-    magnetic_field_workspace_id_from_route,
-    magnetic_field_workspace_route,
     relaxation_analysis_workspace_id_from_route,
     relaxation_analysis_workspace_route,
 )
@@ -231,7 +222,6 @@ from mufinder.services.uep_results import (
     UEP_ANALYSIS_STATES_KEY,
     uep_cluster_source_rows,
 )
-from mufinder.services.stopping_sites import reconcile_after_magnetic_field_change
 from mufinder.services.analysis_workspaces import analysis_workspaces
 from mufinder.services.muon_sites_summary import (
     muon_sites_summary_empty_states,
@@ -313,9 +303,7 @@ class MainWindow(QMainWindow):
     _ACTIVE_MUON_RELAXATION_DEFINITION_KEY = MuonRelaxationController.active_key
     _ACTIVE_UEP_DEFINITION_KEY = UepController.active_key
     _UEP_ANALYSIS_STATES_KEY = UEP_ANALYSIS_STATES_KEY
-    _MAGNETIC_FIELD_FORM_KEY = "magnetic_field_form"
     _POLARISATION_FORM_KEY = "polarisation_form"
-    _MAGNETIC_FIELD_WORKSPACES_KEY = "magnetic_field_workspaces"
 
     def __init__(self) -> None:
         super().__init__()
@@ -403,7 +391,6 @@ class MainWindow(QMainWindow):
         self._shutting_down = False
         self._recent_projects = RecentProjects(self._settings, self)
         self._file_dialogs = RememberedFileDialogs(self._settings, self)
-        self._magnetic_field_workspace_widgets: dict[str, MagneticFieldWidget] = {}
 
         app = QApplication.instance()
         if app is not None:
@@ -424,9 +411,6 @@ class MainWindow(QMainWindow):
         self._project_navigator = ProjectNavigator()
         self._project_navigator.route_selected.connect(self._show_route)
         self._project_navigator.home_requested.connect(self._show_project_home)
-        self._project_navigator.delete_magnetic_workspace_requested.connect(
-            self._delete_magnetic_field_workspace
-        )
 
         self._main_stack = QStackedWidget()
         self._home_page = HomePage(self._recent_projects, self)
@@ -712,18 +696,21 @@ class MainWindow(QMainWindow):
         self._muon_sites_summary_view.focus_site_requested.connect(workspaces.focus_pinned_site)
         self._muon_sites_summary_view.unpin_requested.connect(workspaces.unpin)
         self._magnetic_field_view = MagneticFieldWidget()
-        self._magnetic_field_view.magnetic_structure_changed.connect(
-            self._on_magnetic_field_structure_changed
-        )
-        self._magnetic_field_view.form_state_changed.connect(
-            self._on_magnetic_field_form_state_changed
-        )
-        self._magnetic_field_view.pin_requested.connect(self._on_magnetic_field_pin_requested)
-        self._magnetic_field_view.open_muon_sites_requested.connect(
-            lambda: self._set_active_route("muon_sites")
-        )
-        self._magnetic_field_view.open_polarisation_requested.connect(
-            lambda: self._open_polarisation_for(MAGNETIC_FIELD_PAGE_OWNER)
+        self._magnetic_fields_controller = MagneticFieldsController(
+            MagneticFieldsDeps(
+                document=lambda: self._document,
+                dialog_parent=lambda: self,
+                persist_document=self._persist_document_ui_state,
+                refresh_navigator=self._refresh_navigator,
+                refresh_journal=self._refresh_journal_view,
+                refresh_polarisation=self._refresh_polarisation_view,
+                show_status=lambda message: self.statusBar().showMessage(message),
+                show_page=self.show_page,
+                open_polarisation_for_owners=self._open_polarisation_for_owners,
+                shutting_down=lambda: self._shutting_down,
+            ),
+            self._magnetic_field_view,
+            parent=self,
         )
         self._polarisation_view = PolarisationWidget()
         self._polarisation_view.form_state_changed.connect(self._on_polarisation_form_state_changed)
@@ -1453,6 +1440,9 @@ class MainWindow(QMainWindow):
 
         for controller in getattr(self, "_workflow_controllers", ()):
             controller.close_dialogs()
+        magnetic_fields = getattr(self, "_magnetic_fields_controller", None)
+        if magnetic_fields is not None:
+            magnetic_fields.close_results_windows()
 
     def _refresh_ui_after_project_change(self) -> None:
         if self._document is None:
@@ -1478,17 +1468,16 @@ class MainWindow(QMainWindow):
                 self._jobs.reset_tracking_for_project_change()
             with trace.stage("project titles"):
                 self._apply_project_change_titles()
-            with trace.stage("comparison and magnetic workspace views"):
+            with trace.stage("comparison views"):
                 self._comparison_tables_controller.sync_view()
-                self._sync_magnetic_field_workspace_views()
             with trace.stage("_refresh_navigator"):
                 self._refresh_navigator(preserve_selection=False)
             with trace.stage("_refresh_jobs_table"):
                 self._refresh_jobs_table()
             with trace.stage("_refresh_host_structure_view"):
                 self._refresh_host_structure_view(force=True)
-            with trace.stage("_refresh_magnetic_field_view"):
-                self._refresh_magnetic_field_view()
+            with trace.stage("magnetic fields view"):
+                self._magnetic_fields_controller.refresh_view()
             with trace.stage("_refresh_polarisation_view"):
                 self._refresh_polarisation_view()
             with trace.stage("_refresh_muon_generation_table"):
@@ -1624,17 +1613,6 @@ class MainWindow(QMainWindow):
             snapshot=kpoint_snapshot,
             placeholder_message=self._overview_placeholder_message("k-point"),
         )
-
-    def _magnetic_field_workspaces_state(self) -> list[dict[str, object]]:
-        if self._document is None:
-            return []
-        workspaces = self._document.ui_state.get(self._MAGNETIC_FIELD_WORKSPACES_KEY, [])
-        if not isinstance(workspaces, list):
-            return []
-        return [workspace for workspace in workspaces if isinstance(workspace, dict)]
-
-    def _magnetic_field_workspace_route(self, workspace_id: str) -> str:
-        return magnetic_field_workspace_route(workspace_id)
 
     def _relaxation_analysis_workspace_route(self, workspace_id: str) -> str:
         return relaxation_analysis_workspace_route(workspace_id)
@@ -1804,7 +1782,11 @@ class MainWindow(QMainWindow):
             self._muon_sites_summary_view,
             on_show=self._refresh_muon_sites_summary,
         )
-        registry.register(WorkflowStage.MAGNETIC_FIELD, self._magnetic_field_view)
+        registry.register(
+            WorkflowStage.MAGNETIC_FIELD,
+            self._magnetic_field_view,
+            on_show=self._magnetic_fields_controller.refresh_view,
+        )
         registry.register(
             "polarisation",
             self._polarisation_view,
@@ -1839,15 +1821,6 @@ class MainWindow(QMainWindow):
 
             return self._relaxation_analysis_view, _on_show
 
-        def _resolve_magnetic_workspace(route: object):
-            workspace_id = magnetic_field_workspace_id_from_route(route)
-            if workspace_id is None:
-                return None
-            return (
-                self._magnetic_field_workspace_widgets.get(workspace_id, self._magnetic_field_view),
-                None,
-            )
-
         def _resolve_comparison_table(route: object):
             table_id = comparison_table_id_from_route(route)
             if table_id is None:
@@ -1860,7 +1833,6 @@ class MainWindow(QMainWindow):
             return target, None
 
         registry.register_resolver(_resolve_analysis_workspace)
-        registry.register_resolver(_resolve_magnetic_workspace)
         registry.register_resolver(_resolve_comparison_table)
         return registry
 
@@ -1874,98 +1846,6 @@ class MainWindow(QMainWindow):
         # and by the mutation-driven refresh calls, so recomputing every check
         # on each tab switch (which scans jobs/results) is wasted work.
         self._sync_project_home()
-
-    def _sync_magnetic_field_workspace_views(self) -> None:
-        for widget in self._magnetic_field_workspace_widgets.values():
-            self._main_stack.removeWidget(widget)
-            widget.deleteLater()
-        self._magnetic_field_workspace_widgets.clear()
-
-        if self._document is None:
-            return
-
-        for workspace in self._magnetic_field_workspaces_state():
-            workspace_id = str(workspace.get("id", "")).strip()
-            if not workspace_id:
-                continue
-            title = str(workspace.get("title", "Magnetic Fields")).strip() or "Magnetic Fields"
-            magnetic_structure = workspace.get("magnetic_structure")
-            form_state = workspace.get("form", {})
-            widget = MagneticFieldWidget(parent=self)
-            widget.set_document(
-                self._document,
-                magnetic_structure=magnetic_structure
-                if isinstance(magnetic_structure, Mapping)
-                else None,
-                title=title,
-                title_editable=True,
-                deletable=True,
-            )
-            widget.set_form_state(
-                attach_magnetic_field_results(self._document, workspace_id, form_state),
-                preserve_edits=True,
-            )
-            widget.magnetic_structure_changed.connect(
-                lambda payload, workspace_id=workspace_id: (
-                    self._on_magnetic_field_workspace_structure_changed(
-                        workspace_id,
-                        payload,
-                    )
-                )
-            )
-            widget.form_state_changed.connect(
-                lambda state, workspace_id=workspace_id: (
-                    self._on_magnetic_field_workspace_form_state_changed(
-                        workspace_id,
-                        state,
-                    )
-                )
-            )
-            widget.workspace_title_changed.connect(
-                lambda title, workspace_id=workspace_id: (
-                    self._on_magnetic_field_workspace_title_changed(
-                        workspace_id,
-                        title,
-                    )
-                )
-            )
-            widget.pin_requested.connect(self._on_magnetic_field_pin_requested)
-            widget.open_muon_sites_requested.connect(lambda: self._set_active_route("muon_sites"))
-            widget.open_polarisation_requested.connect(
-                lambda workspace_id=workspace_id: self._open_polarisation_for(workspace_id)
-            )
-            widget.delete_requested.connect(
-                lambda workspace_id=workspace_id: self._delete_magnetic_field_workspace(
-                    workspace_id
-                )
-            )
-            self._main_stack.addWidget(widget)
-            self._magnetic_field_workspace_widgets[workspace_id] = widget
-
-    def _refresh_magnetic_field_workspace_views(self) -> None:
-        if self._document is None:
-            return
-        for workspace in self._magnetic_field_workspaces_state():
-            workspace_id = str(workspace.get("id", "")).strip()
-            widget = self._magnetic_field_workspace_widgets.get(workspace_id)
-            if widget is None:
-                continue
-            title = str(workspace.get("title", "Magnetic Fields")).strip() or "Magnetic Fields"
-            magnetic_structure = workspace.get("magnetic_structure")
-            form_state = workspace.get("form", {})
-            widget.set_document(
-                self._document,
-                magnetic_structure=magnetic_structure
-                if isinstance(magnetic_structure, Mapping)
-                else None,
-                title=title,
-                title_editable=True,
-                deletable=True,
-            )
-            widget.set_form_state(
-                attach_magnetic_field_results(self._document, workspace_id, form_state),
-                preserve_edits=True,
-            )
 
     def _set_active_route(self, route: str) -> None:
         if route == PROJECT_HOME_ROUTE:
@@ -2329,8 +2209,10 @@ class MainWindow(QMainWindow):
             handle_structure_host_mismatch=lambda m: self._handle_structure_host_mismatch(m),
             handle_site_host_mismatch=lambda m: self._handle_site_host_mismatch(m),
             show_page=lambda route: self.show_page(route),
-            store_unedited_magnetic_field_forms=lambda: self._store_unedited_magnetic_field_forms(),
-            refresh_magnetic_field_view=lambda: self._refresh_magnetic_field_view(),
+            refresh_magnetic_field_view=lambda: self._magnetic_fields_controller.refresh_view(),
+            select_magnetic_field_rows=lambda keys: self._magnetic_field_view.select_rows_for_keys(
+                keys
+            ),
             shutting_down=lambda: self._shutting_down,
         )
 
@@ -2440,6 +2322,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_pinned_site_consumers(self, *, include_summary: bool = False) -> None:
         self._hyperfine_coupling_controller.refresh_view()
+        self._magnetic_fields_controller.refresh_view()
         self._quantum_corrections_controller.refresh_view()
         self._energy_barriers_controller.refresh_view()
         if include_summary:
@@ -2968,26 +2851,6 @@ class MainWindow(QMainWindow):
 
         return f"{message}; {self._kpoint_status_note}" if self._kpoint_status_note else message
 
-    def _store_unedited_magnetic_field_forms(self) -> None:
-        """Store the state of each Magnetic Fields form that has none, as its page shows it.
-
-        A form never edited stores nothing, though its page shows a default
-        muon site; the hyperfine hand-off reads the stored forms, so it must
-        see that site too.
-        """
-
-        if self._document is None:
-            return
-        if not self._document.ui_state.get(self._MAGNETIC_FIELD_FORM_KEY):
-            self._on_magnetic_field_form_state_changed(self._magnetic_field_view.collect_state())
-        for workspace in self._magnetic_field_workspaces_state():
-            workspace_id = str(workspace.get("id", "")).strip()
-            widget = self._magnetic_field_workspace_widgets.get(workspace_id)
-            if widget is not None and not workspace.get("form"):
-                self._on_magnetic_field_workspace_form_state_changed(
-                    workspace_id, widget.collect_state()
-                )
-
     def _on_uep_supercell_edit_requested(self, payload: object) -> None:
         self._edit_row_supercell(
             self._uep_view,
@@ -3044,7 +2907,7 @@ class MainWindow(QMainWindow):
         if self._document is None:
             self._host_structure_view.set_structure(None)
             self._host_structure_view.set_promotable_hosts([], None)
-            self._refresh_magnetic_field_view()
+            self._magnetic_fields_controller.refresh_view()
             self._muon_generation_view.set_active_host(None)
             return
 
@@ -3053,7 +2916,7 @@ class MainWindow(QMainWindow):
         self._host_structure_view.set_promotable_hosts(promotable, host and host.id)
         source = self._project_service.host_structure_source(self._document, host, promotable)
         self._host_structure_view.set_structure(host, source=source, force=force)
-        self._refresh_magnetic_field_view()
+        self._magnetic_fields_controller.refresh_view()
         self._muon_generation_view.set_active_host(host)
 
     def _on_active_host_change_requested(self, structure_id_str: str) -> None:
@@ -3181,20 +3044,6 @@ class MainWindow(QMainWindow):
             multi_source_guidance="Please select only structures that share a single source host.",
         )
 
-    def _refresh_magnetic_field_view(self) -> None:
-        self._magnetic_field_view.set_document(self._document)
-        if self._document is None:
-            return
-        self._magnetic_field_view.set_form_state(
-            attach_magnetic_field_results(
-                self._document,
-                MAGNETIC_FIELD_PAGE_OWNER,
-                self._document.ui_state.get(self._MAGNETIC_FIELD_FORM_KEY, {}),
-            ),
-            preserve_edits=True,
-        )
-        self._refresh_magnetic_field_workspace_views()
-
     def _on_host_magnetic_configuration_changed(self, payload: object) -> None:
         if self._document is None or not isinstance(payload, dict):
             return
@@ -3203,18 +3052,8 @@ class MainWindow(QMainWindow):
             payload.get("atomic_spins", []),
             payload.get("propagation_vector", [0.0, 0.0, 0.0]),
         ):
-            self._refresh_magnetic_field_view()
+            self._magnetic_fields_controller.refresh_view()
             self._refresh_navigator()
-
-    def _on_magnetic_field_structure_changed(self, payload: object) -> None:
-        if self._document is None or not isinstance(payload, dict):
-            return
-        self._document.project.magnetic_structure = payload
-        host_id = self._document.project.host_structure_id
-        host = self._document.structures.get(host_id) if host_id is not None else None
-        if host is not None:
-            host.properties["magnetic_structure"] = payload
-        self._refresh_navigator()
 
     def _refresh_polarisation_view(self) -> None:
         self._polarisation_view.set_document(
@@ -3224,11 +3063,11 @@ class MainWindow(QMainWindow):
             else self._document.ui_state.get(self._POLARISATION_FORM_KEY, {}),
         )
 
-    def _open_polarisation_for(self, owner: str) -> None:
-        """Show the Polarisation page with ``owner``'s field results selected."""
+    def _open_polarisation_for_owners(self, owners: Sequence[str]) -> None:
+        """Show the Polarisation page with ``owners`` selected."""
 
         self._set_active_route("polarisation")
-        self._polarisation_view.select_sources([owner])
+        self._polarisation_view.select_sources(owners)
 
     def _on_polarisation_form_state_changed(self, state: dict) -> None:
         if self._document is None or self._shutting_down:
@@ -3243,162 +3082,3 @@ class MainWindow(QMainWindow):
             failure_message="The polarisation simulation was kept, but autosave failed."
         )
         self._refresh_journal_view()
-
-    def _on_magnetic_field_form_state_changed(self, state: dict) -> None:
-        if self._document is None or self._shutting_down:
-            return
-        self._document.ui_state[self._MAGNETIC_FIELD_FORM_KEY] = store_magnetic_field_results(
-            self._document, MAGNETIC_FIELD_PAGE_OWNER, state, journal_title="Magnetic Fields"
-        )
-        reconcile_after_magnetic_field_change(self._document)
-        self._refresh_journal_view()
-
-    def _normalize_magnetic_field_workspace_title(self, title: object) -> str:
-        normalized = str(title).strip()
-        return normalized or "Magnetic Field Workspace"
-
-    def _replace_magnetic_field_workspace(
-        self, workspace_id: str, updates: Mapping[str, object]
-    ) -> bool:
-        if self._document is None:
-            return False
-        workspaces = list(self._magnetic_field_workspaces_state())
-        updated = False
-        for index, workspace in enumerate(workspaces):
-            if str(workspace.get("id", "")).strip() != workspace_id:
-                continue
-            replacement = dict(workspace)
-            replacement.update(updates)
-            workspaces[index] = replacement
-            updated = True
-            break
-        if not updated:
-            return False
-        self._document.ui_state[self._MAGNETIC_FIELD_WORKSPACES_KEY] = workspaces
-        return True
-
-    def _on_magnetic_field_workspace_structure_changed(
-        self, workspace_id: str, payload: object
-    ) -> None:
-        if self._document is None or not isinstance(payload, dict):
-            return
-        self._replace_magnetic_field_workspace(workspace_id, {"magnetic_structure": payload})
-
-    def _on_magnetic_field_workspace_form_state_changed(
-        self, workspace_id: str, state: dict
-    ) -> None:
-        if self._document is None or self._shutting_down:
-            return
-        workspace = next(
-            (
-                w
-                for w in self._magnetic_field_workspaces_state()
-                if str(w.get("id", "")).strip() == workspace_id
-            ),
-            None,
-        )
-        if workspace is None:
-            return
-        title = self._normalize_magnetic_field_workspace_title(workspace.get("title", ""))
-        form = store_magnetic_field_results(
-            self._document, workspace_id, state, journal_title=title
-        )
-        self._replace_magnetic_field_workspace(workspace_id, {"form": form})
-        reconcile_after_magnetic_field_change(self._document)
-        self._refresh_journal_view()
-
-    def _on_magnetic_field_workspace_title_changed(self, workspace_id: str, title: str) -> None:
-        if self._document is None or self._shutting_down:
-            return
-        normalized = self._normalize_magnetic_field_workspace_title(title)
-        if not self._replace_magnetic_field_workspace(workspace_id, {"title": normalized}):
-            return
-        widget = self._magnetic_field_workspace_widgets.get(workspace_id)
-        if widget is not None:
-            widget.set_workspace_title(normalized, editable=True, deletable=True)
-        self._refresh_navigator()
-        self._set_active_route(self._magnetic_field_workspace_route(workspace_id))
-        self._persist_document_ui_state(
-            failure_message="Magnetic field workspace title was updated, but autosave failed."
-        )
-
-    def _on_magnetic_field_pin_requested(self, snapshot: dict) -> None:
-        if self._document is None or self._shutting_down:
-            return
-        default_title = self._normalize_magnetic_field_workspace_title(
-            snapshot.get("title", "Magnetic Field Workspace")
-        )
-        title, accepted = QInputDialog.getText(
-            self,
-            "Save magnetic field workspace",
-            "Workspace name:",
-            QLineEdit.EchoMode.Normal,
-            default_title,
-        )
-        if not accepted:
-            return
-        normalized = self._normalize_magnetic_field_workspace_title(title)
-        workspace_id = str(uuid4())
-        magnetic_structure = snapshot.get("magnetic_structure")
-        form_state = snapshot.get("form", {})
-        workspace = {
-            "id": workspace_id,
-            "title": normalized,
-            "magnetic_structure": (
-                magnetic_structure if isinstance(magnetic_structure, dict) else None
-            ),
-            "form": store_magnetic_field_results(
-                self._document, workspace_id, form_state if isinstance(form_state, dict) else {}
-            ),
-        }
-        workspaces = list(self._magnetic_field_workspaces_state())
-        workspaces.append(workspace)
-        self._document.ui_state[self._MAGNETIC_FIELD_WORKSPACES_KEY] = workspaces
-        self._sync_magnetic_field_workspace_views()
-        self._refresh_navigator()
-        self._set_active_route(self._magnetic_field_workspace_route(workspace_id))
-        self._persist_document_ui_state(
-            failure_message="Magnetic field workspace was saved, but autosave failed."
-        )
-        self.statusBar().showMessage(f"Saved magnetic field workspace '{normalized}'")
-
-    def _delete_magnetic_field_workspace(self, workspace_id: str, *, confirm: bool = True) -> None:
-        if self._document is None:
-            return
-        workspaces = list(self._magnetic_field_workspaces_state())
-        target = next(
-            (
-                workspace
-                for workspace in workspaces
-                if str(workspace.get("id", "")).strip() == workspace_id
-            ),
-            None,
-        )
-        if target is None:
-            return
-        title = self._normalize_magnetic_field_workspace_title(
-            target.get("title", "Magnetic Field Workspace")
-        )
-        if confirm and not workflow_table_utils.confirm_destructive(
-            self,
-            "Delete magnetic field workspace",
-            f"Delete magnetic field workspace '{title}'?",
-            accept_label="Delete workspace",
-        ):
-            return
-        self._document.ui_state[self._MAGNETIC_FIELD_WORKSPACES_KEY] = [
-            workspace
-            for workspace in workspaces
-            if str(workspace.get("id", "")).strip() != workspace_id
-        ]
-        remove_magnetic_field_results(self._document, workspace_id)
-        reconcile_after_magnetic_field_change(self._document)
-        self._sync_magnetic_field_workspace_views()
-        self._refresh_navigator()
-        route = self._project_navigator.active_route()  # rebuilt pages are shown again
-        gone = route is None or magnetic_field_workspace_id_from_route(route) == workspace_id
-        self._set_active_route("magnetic_fields" if gone else route)
-        self._persist_document_ui_state(
-            failure_message="Magnetic field workspace was deleted, but autosave failed."
-        )
-        self.statusBar().showMessage(f"Deleted magnetic field workspace '{title}'")

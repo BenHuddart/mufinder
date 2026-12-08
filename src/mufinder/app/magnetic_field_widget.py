@@ -1,1919 +1,1033 @@
-"""Magnetic Fields workflow page and its contact-shell dialog."""
+"""Unified Magnetic Fields workflow page (``Field Calculations`` table)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-import threading
-from typing import Any
+from collections.abc import Sequence
+from dataclasses import dataclass
+from uuid import UUID
 
-import numpy as np
-from PySide6.QtCore import Qt, Signal
+import shiboken6
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QComboBox,
-    QDialog,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
-    QMessageBox,
     QPushButton,
-    QRadioButton,
-    QTableWidget,
+    QSizePolicy,
     QTableWidgetItem,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
-from mufinder.app.text_editing import refresh_line_edit
-from mufinder.app.decimal_input import DecimalLineEdit, VectorInput
-from mufinder.app.demagnetizing_dialogs import (
-    ADVANCED_DEMAG_SHAPES,
-    DemagnetizingFieldAdvancedDialog,
-    demag_sample_summary,
+from mufinder.app import workflow_table_utils
+from mufinder.app.action_errors import guard_action, run_guarded_action
+from mufinder.app.selection_snapshot import (
+    SelectionSnapshotComboBox,
+    SelectionSnapshotPushButton,
+    SelectionSnapshotToolButton,
+    focus_table_after_removal,
+    focus_table_cell,
+    resolve_target_keys,
+    select_and_reveal_table_rows,
 )
-from mufinder.app.icons import icon
-from mufinder.app.magnetic_analysis_dialogs import DipolarTensorDialog, NuclearRelaxationDialog
-from mufinder.app.magnetic_component_dialogs import (
-    component_kind_label,
-    component_moment_label,
-    component_q_label,
-    selector_label,
-)
-from mufinder.app.magnetic_field_configure_dialog import ContactShellDialog
-from mufinder.app.magnetic_field_distribution_dialog import MagneticFieldDistributionDialog
-from mufinder.app.magnetic_site_dialog import MuonSiteSelectionDialog
-from mufinder.app.magnetic_structure_builder import MagneticStructureBuilderDialog
-from mufinder.app.result_notes import older_method_results_note
 from mufinder.app.theme import (
-    magnetic_fields_stylesheet,
+    SPACING,
+    card_margins,
+    form_spacing,
+    is_theme_change_event,
+    make_empty_state_label,
+    muted_text_brush,
+    page_margins,
+    status_brush,
     style_hint_text,
+    style_inline_group,
     style_section_subtitle,
     style_section_title,
-    style_warning_text,
 )
 from mufinder.app.workflow_table_utils import (
+    REMOVE_ACTION_TEXT,
+    REMOVE_SELECTED_TEXT,
+    RowMenuAction,
+    apply_padded_table_rows,
+    bind_delete_shortcuts,
+    bind_row_context_menu,
     create_workflow_table,
-    format_table_number,
-    format_vector_components,
+    distribute_spare_column_width,
+    name_row_control,
+    reapply_status_column_colors,
+    selected_table_rows,
+    set_header_tooltips,
+    style_workflow_configure_button,
 )
-from mufinder.app.table_keyboard import keep_tab_on_chosen_option
-from mufinder.domain.models import Structure
+from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.domain.text import plural
-from mufinder.persistence.codec import float_triplet_or_none, to_jsonable, uuid_or_none
-from mufinder.science.ase_bridge import host_elements, reduced_formula
-from mufinder.science.demagnetization import DemagnetizingSample
-from mufinder.science.magnetic_fields import (
-    CONTACT_COUPLING_UNIT_OPTIONS,
-    MagneticFieldDependencyError,
-    MagneticFieldDistributionResult,
-    MagneticFieldError,
-    MagneticFieldOptions,
-    classify_magnetic_model,
-    distribution_fields_from_json,
-    contact_coupling_to_angstrom_minus3,
-    contact_shell_tie_checker,
-    muon_site_clearance_error,
-    summarize_commensurate_group,
+
+_ROW_ID_ROLE = int(Qt.ItemDataRole.UserRole) + 41
+_ACCEPTED_LABEL_ROLE = int(Qt.ItemDataRole.UserRole) + 42
+
+CHOOSE_STRUCTURE_TEXT = "Choose structure…"
+MANAGE_STRUCTURES_TEXT = "Manage magnetic structures…"
+NO_SAMPLE_TEXT = "None"
+MANAGE_SAMPLES_TEXT = "Manage samples…"
+CALCULATE_ALL_TEXT = "Calculate all"
+CALCULATE_SELECTED_TEXT = "Calculate selected"
+EMPTY_ROWS_TEXT = (
+    "No field calculations yet. Use 'Add sites…' or 'Add manual site…' to add a muon site."
 )
-from mufinder.science.magnetic_structure import (
-    MagneticStructureModel,
-    enabled_magnetic_components,
-    host_spin_moments_moved_by_label,
-    magnetic_model_for_host,
+
+#: Unified Field Calculations table headers and tooltips, in column order.
+FIELD_CALCULATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("Label", "Editable label for this calculation row; must be unique for the active host."),
+    ("Site", "Muon stopping site from the Site catalogue or manual fractional coordinates."),
+    (
+        "Magnetic structure",
+        "Saved magnetic structure for this calculation; choose Manage magnetic structures… to create or edit one.",
+    ),
+    (
+        "Sample",
+        "Optional demagnetizing sample geometry; choose None to omit demagnetizing fields.",
+    ),
+    (
+        "Status",
+        "Calculation status: incomplete, ready, completed, edited, stale, or failed.",
+    ),
+    (
+        "|B| (T)",
+        "Calculated local magnetic field magnitude (commensurate unique-|B| groups or incommensurate mean and range).",
+    ),
+    (
+        "Parameters",
+        "Configure equivalent sites, distortion correction, hyperfine contact coupling, and measured magnetisation.",
+    ),
+    ("", "Remove this calculation row and its stored field results."),
 )
-from mufinder.science.nuclear_relaxation import (
-    NuclearRelaxationError,
-    NuclearRelaxationOptions,
-)
-from mufinder.services.magnetic_field_calculation import (
-    COMMENSURATE_RESULTS,
-    cancelled_status,
-    non_finite_field_label,
-    prepare_dipolar_tensor_calculation,
-    prepare_magnetic_field_calculation,
-    prepare_nuclear_relaxation_calculation,
-    run_prepared_dipolar_tensor_calculation,
-    run_prepared_magnetic_field_calculation,
-    run_prepared_nuclear_relaxation_calculation,
-    site_count_text,
-)
-from mufinder.services.magnetic_field_results import (
-    CALCULATION_METHOD_VERSION,
-    CALCULATION_VERSION_KEY,
-    HOST_MOMENT_METHOD_VERSION,
-    HOST_MOMENT_METHOD_VERSION_KEY,
-    PLATE_METHOD_VERSION,
-    PLATE_METHOD_VERSION_KEY,
-    SPHERE_METHOD_VERSION,
-    SPHERE_METHOD_VERSION_KEY,
-    TRANSLATION_METHOD_VERSION,
-    TRANSLATION_METHOD_VERSION_KEY,
-    UEP_SITE_SOURCE,
-    field_result_uses_older_method,
-    translation_method_applies,
-    sample_predates_plate_method,
-    with_unrecorded_host_moment_versions,
-    UNRELAXED_ESTIMATE_SUFFIX,
-    UNRELAXED_SITE_NOTE,
-    is_unrelaxed_site_source,
-    payload_merges_dipolar_and_lorentz,
-    saved_distribution_breakdown_entries,
-)
-from mufinder.services.magnetic_field_settings import MagneticFieldCalculationSettings
-from mufinder.services.magnetic_field_sites import (
-    CUSTOM_SITE_SOURCE,
-    MagneticMuonSiteOption,
-    default_muon_site,
-    distortion_structure,
-    normalize_uep_cluster_label,
-    normalize_uep_site_label,
-    site_cartesian_position,
-    site_source_job_ids,
-    site_source_label,
-    uep_site_in_host_cell,
-)
-from mufinder.services.project_document import active_host_structure
-from mufinder.services.project_service import ProjectDocument
-from mufinder.services.tabular_export import export_provenance
-
-_DISTORTION_CORRECTED_FIELD = "field (distortion-corrected)"
 
 
-_DISTORTION_CORRECTED_DISTRIBUTION = "distribution mean (distortion-corrected)"
+@dataclass(frozen=True, slots=True)
+class MagneticFieldRowDisplay:
+    """Presentation model for one row in the ``Field Calculations`` table."""
 
-
-def _distribution_label(calculation_parameters: object) -> str:
-    """The Result column text of a distribution row, marking a distortion-corrected one."""
-
-    corrected = isinstance(calculation_parameters, Mapping) and bool(
-        calculation_parameters.get("distortion_corrected", False)
-    )
-    return _DISTORTION_CORRECTED_DISTRIBUTION if corrected else "distribution mean"
-
-
-_DISTRIBUTION_RESULT_ROLE = int(Qt.ItemDataRole.UserRole) + 42
-# The page's measured-magnetisation boxes: their range and width, and the
-# unit label that follows them in the row.
-_PAGE_VECTOR_BOXES: dict[str, Any] = {
-    "text": "0.0",
-    "minimum": -1_000.0,
-    "maximum": 1_000.0,
-    "decimals": 6,
-    "box_width": 80,
-    "stretch": False,
-}
+    row_id: UUID
+    label: str
+    site_text: str
+    site_tooltip: str
+    magnetic_structure_id: UUID | None
+    sample_id: UUID | None
+    status: str
+    status_reason: str
+    field_text: str
+    field_tooltip: str
+    configured: bool
+    has_result: bool
+    has_error: bool
+    can_calculate: bool
+    can_open_analysis: bool
+    stale: bool = False
 
 
 class MagneticFieldWidget(QWidget):
-    """Magnetic-field workflow page."""
+    """Unified Magnetic Fields workflow page with an 8-column ``Field Calculations`` table."""
 
-    magnetic_structure_changed = Signal(object)
-    form_state_changed = Signal(dict)
-    pin_requested = Signal(dict)
-    open_muon_sites_requested = Signal()
-    open_polarisation_requested = Signal()
-    workspace_title_changed = Signal(str)
-    delete_requested = Signal()
+    manage_magnetic_structures_requested = Signal(object, bool)
+    manage_samples_requested = Signal(object, bool)
+    add_sites_requested = Signal()
+    add_manual_site_requested = Signal()
+    row_renamed = Signal(object, str)
+    magnetic_structure_assigned = Signal(object, object)
+    sample_assigned = Signal(object, object)
+    configure_requested = Signal(object)
+    duplicate_requested = Signal(object)
+    remove_requested = Signal(object, bool)
+    calculate_requested = Signal(object)
+    open_results_requested = Signal(object)
+    dipolar_tensor_requested = Signal(object)
+    nuclear_widths_requested = Signal(object)
+    inspect_failure_requested = Signal(object)
+    open_polarisation_requested = Signal(object)
 
-    _COMPONENT_SUMMARY_HEADERS = ("Component", "Type", "Apply to", "q", "Moment")
-    _BREAKDOWN_HEADERS = ("Term", "Bx (T)", "By (T)", "Bz (T)", "|B| (T)")
-    _DISTRIBUTION_BREAKDOWN_HEADERS = (
-        "Term",
-        "Mean Bx (T)",
-        "Mean By (T)",
-        "Mean Bz (T)",
-        "RMS |B| (T)",
-    )
-    # Summary tables grow to this many rows, then scroll, so long models cannot push the controls off the page.
-    _SUMMARY_MAX_VISIBLE_ROWS = 8
-    # Commensurate result payload keys, in the order the breakdown lists them.
-    _BREAKDOWN_TERMS = (
-        ("Dipolar", "dipolar_T"),
-        ("Lorentz", "lorentz_T"),
-        ("Contact", "contact_T"),
-        ("Demagnetizing", "demag_T"),
-        ("Distortion correction", "distortion_T"),
-        ("Applied", "applied_T"),
-    )
-    # For a modulated structure only the sum of the lattice sum and the continuum
-    # outside the sphere is physical, so the breakdown shows them as one row.
-    _MERGED_DIPOLAR_LORENTZ_LABEL = "Dipolar (incl. Lorentz)"
-    # Distribution payload ``terms`` keys, in the order the breakdown lists them.
-    _DISTRIBUTION_BREAKDOWN_TERMS = (
-        ("Dipolar", "dipolar"),
-        ("Lorentz", "lorentz"),
-        ("Contact", "contact"),
-        ("Demagnetizing", "demag"),
-        ("Applied", "applied"),
-    )
+    _LABEL_COLUMN = 0
+    _SITE_COLUMN = 1
+    _STRUCTURE_COLUMN = 2
+    _SAMPLE_COLUMN = 3
+    _STATUS_COLUMN = 4
+    _FIELD_COLUMN = 5
+    _PARAMETERS_COLUMN = 6
+    _REMOVE_COLUMN = 7
+
+    _FLEX_COLUMN_WEIGHTS = {
+        _LABEL_COLUMN: 2,
+        _SITE_COLUMN: 3,
+        _STRUCTURE_COLUMN: 2,
+        _SAMPLE_COLUMN: 2,
+        _FIELD_COLUMN: 3,
+    }
+    _STARTING_COLUMN_WIDTHS = {
+        _LABEL_COLUMN: 110,
+        _SITE_COLUMN: 165,
+        _STRUCTURE_COLUMN: 130,
+        _SAMPLE_COLUMN: 110,
+        _FIELD_COLUMN: 145,
+    }
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setAccessibleName("Magnetic Fields workflow")
 
-        self._document: ProjectDocument | None = None
-        self._host_structure: Structure | None = None
-        self._model = MagneticStructureModel()
-        # Whether the model came from a spin record whose label rule moves a moment, so
-        # results that record no host moment method version were calculated without it.
-        self._host_moments_moved = False
-        self._selected_muon_site: MagneticMuonSiteOption | None = None
-        # Counts set_document and set_form_state calls, so a calculation that
-        # finishes after the project reloaded the page does not overwrite it.
-        self._page_reloads = 0
-        self._loaded_demag_form: Mapping[str, object] | None = None
-        self._distribution_results: list[object] = []
-        self._field_results_state: dict[str, object] | None = None
-        self._dipolar_tensor_selector_state: dict[str, object] = {"mode": "assigned"}
-        self._dipolar_tensor_results_state: list[dict[str, object]] = []
-        self._nuclear_relaxation_options_state: dict[str, object] = (
-            NuclearRelaxationOptions().to_json()
-        )
-        self._nuclear_relaxation_results_state: dict[str, object] = {}
-        self._restoring_form_state = False
-        self._restoring_title = False
+        self._rows: list[MagneticFieldRowDisplay] = []
+        self._rows_by_id: dict[UUID, MagneticFieldRowDisplay] = {}
+        self._magnetic_structures: list[tuple[UUID, str]] = []
+        self._samples: list[tuple[UUID, str]] = []
+        self._has_host = False
+        self._rebuilding = False
 
-        self._title = QLabel("Magnetic Fields")
+        # Header controls.
+        self._title = QLabel("Magnetic Fields", self)
         style_section_title(self._title)
-        self._title_edit = QLineEdit("Magnetic Fields")
-        self._title_edit.setVisible(False)
-        self._title_edit.setMaxLength(80)
-        self._title_edit.editingFinished.connect(self._on_title_edit_finished)
-        self._subtitle = QLabel("Configure the magnetic model used for local field calculations.")
+        self._subtitle = QLabel(
+            "Calculate local magnetic fields and field distributions at candidate muon sites.",
+            self,
+        )
         self._subtitle.setWordWrap(True)
         style_section_subtitle(self._subtitle)
-        self._pin_button = QToolButton()
-        self._pin_button.setIcon(icon("save_workspace"))
-        self._pin_button.setToolTip("Save this magnetic-field workspace.")
-        self._pin_button.setAccessibleName("Save Workspace")
-        self._pin_button.clicked.connect(self._emit_pin_requested)
-        self._delete_workspace_button = QToolButton()
-        self._delete_workspace_button.setIcon(icon("delete"))
-        self._delete_workspace_button.setToolTip("Delete this saved magnetic-field workspace.")
-        self._delete_workspace_button.setAccessibleName("Delete Workspace")
-        self._delete_workspace_button.setVisible(False)
-        self._delete_workspace_button.clicked.connect(self.delete_requested.emit)
 
-        self._structure_summary = QLabel("Magnetic structure: -")
-        self._structure_summary.setWordWrap(True)
-        self._classification = QLabel("Structure type: -")
-        self._component_summary_table = self._summary_table(
-            self._COMPONENT_SUMMARY_HEADERS,
-            stretch_column=4,
-            accessible_name="Magnetic Structure Components",
+        self._magnetic_structures_button = QPushButton("Magnetic structures…", self)
+        self._magnetic_structures_button.setToolTip(
+            "Create, edit, and manage saved magnetic structures for the active host."
         )
-        self._component_summary_table.setVisible(False)
-        self._edit_structure_button = QPushButton("Edit magnetic structure…")
-        self._edit_structure_button.clicked.connect(self._open_structure_builder)
+        self._magnetic_structures_button.clicked.connect(
+            guard_action(
+                "opening Magnetic structure manager",
+                lambda: self.manage_magnetic_structures_requested.emit((), False),
+                parent=self,
+            )
+        )
 
-        self._site_summary = QLabel("Muon site: -")
-        self._site_summary.setWordWrap(True)
-        style_hint_text(self._site_summary)
-        self._select_site_button = QPushButton("Select muon site…")
-        self._select_site_button.clicked.connect(self._open_muon_site_dialog)
-        self._include_equivalent_sites = QCheckBox("Include equivalent sites")
-        self._include_equivalent_sites.setChecked(True)
-        self._include_equivalent_sites.setToolTip(
-            "Calculate internal fields for all symmetry-equivalent positions of the selected "
-            "muon site, grouped by unique |B|."
+        self._samples_button = QPushButton("Samples…", self)
+        self._samples_button.setToolTip(
+            "Create, edit, and manage saved demagnetizing sample shapes for the active host."
         )
-        self._include_equivalent_sites.toggled.connect(self._on_form_setting_changed)
+        self._samples_button.clicked.connect(
+            guard_action(
+                "opening Sample editor",
+                lambda: self.manage_samples_requested.emit((), False),
+                parent=self,
+            )
+        )
 
-        self._sphere_radio = QRadioButton("Sphere")
-        self._plate_radio = QRadioButton("Infinite plate")
-        self._none_radio = QRadioButton("None")
-        self._advanced_demag_radio = QRadioButton("Advanced shape")
-        self._none_radio.setChecked(True)
-        self._demag_sample = DemagnetizingSample()
-        self._advanced_demag_summary = QLabel("No advanced shape selected.")
-        self._advanced_demag_summary.setWordWrap(True)
-        self._advanced_demag_summary.setVisible(False)
-        style_hint_text(self._advanced_demag_summary)
-        self._advanced_demag_button = QPushButton("Advanced…")
-        self._advanced_demag_button.clicked.connect(self._open_advanced_demag_dialog)
-        self._sphere_radio.toggled.connect(self._on_demag_shape_toggled)
-        self._plate_radio.toggled.connect(self._on_demag_shape_toggled)
-        self._none_radio.toggled.connect(self._on_demag_shape_toggled)
-        self._advanced_demag_radio.toggled.connect(self._on_demag_shape_toggled)
-        self._measured_magnetization_check = QCheckBox("Measured bulk magnetisation")
-        self._measured_magnetization_check.setToolTip(
-            "Use a measured bulk magnetisation, for example from magnetometry, for the demagnetizing field "
-            "instead of the model's uniform moment, which assumes a single domain."
-        )
-        self._measured_magnetization_check.toggled.connect(self._on_measured_magnetization_toggled)
-        self._measured_magnetization_input = VectorInput(
-            name="Measured Bulk Magnetisation",
-            tooltip=lambda axis: (
-                f"Cartesian {axis} component of the measured bulk magnetisation, "
-                "in μB per formula unit."
-            ),
-            **_PAGE_VECTOR_BOXES,
-        )
-        self._measured_magnetization_input.setEnabled(False)
-        self._measured_magnetization_input.textChanged.connect(self._on_form_setting_changed)
-        self._measured_magnetization_unit = QLabel("μB per formula unit")
-        style_hint_text(self._measured_magnetization_unit)
-
-        self._settings = MagneticFieldCalculationSettings()
-        self._hyperfine_coupling = self._hyperfine_coupling_input()
-        self._hyperfine_units = QComboBox()
-        self._hyperfine_units.setAccessibleName("Hyperfine Coupling Units")
-        for unit_key, label in CONTACT_COUPLING_UNIT_OPTIONS:
-            self._hyperfine_units.addItem(label, unit_key)
-        self._hyperfine_coupling.textChanged.connect(self._on_form_setting_changed)
-        self._hyperfine_units.currentIndexChanged.connect(self._on_form_setting_changed)
-        self._contact_shell_button = QPushButton("Contact shell…")
-        self._contact_shell_button.setToolTip(
-            "Configure the nearest magnetic ions averaged for the contact hyperfine field."
-        )
-        self._contact_shell_button.clicked.connect(self._open_contact_shell_dialog)
-
-        self._calculate_button = QPushButton("Calculate dipolar field")
-        self._calculate_button.clicked.connect(self.calculate_fields)
-        self._dipolar_tensor_button = QPushButton("Dipolar tensor…")
-        self._dipolar_tensor_button.clicked.connect(self._open_dipolar_tensor_dialog)
-        self._nuclear_relaxation_button = QPushButton("Nuclear relaxation…")
-        self._nuclear_relaxation_button.clicked.connect(self._open_nuclear_relaxation_dialog)
-        self._open_distribution_button = QPushButton("Open distribution plot")
-        self._open_distribution_button.setEnabled(False)
-        self._open_distribution_button.clicked.connect(self._open_distribution_plot)
-        self._polarisation_button = QPushButton("Polarisation →")
-        self._polarisation_button.setToolTip(
-            "Simulate the muon polarisation from these field results on the Polarisation page."
-        )
-        self._polarisation_button.setEnabled(False)
-        self._polarisation_button.clicked.connect(self.open_polarisation_requested.emit)
-        self._calculation_status = QLabel("Results: -")
-        self._calculation_status.setWordWrap(True)
-        style_hint_text(self._calculation_status)
-        self._older_method_note = older_method_results_note(self)
-        self._result_table = create_workflow_table(
-            ("Site", "Bx (T)", "By (T)", "Bz (T)", "|B| (T)", "Result"),
+        # Field Calculations table.
+        self._table = create_workflow_table(
+            tuple(header for header, _tip in FIELD_CALCULATION_COLUMNS),
+            editable=True,
+            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
             stretch_last_section=False,
-            accessible_name="Field Results",
+            accessible_name="Field Calculations",
+            parent=self,
         )
-        self._result_table.itemSelectionChanged.connect(self._sync_distribution_plot_button)
-        self._result_table.itemSelectionChanged.connect(self._refresh_field_breakdown)
-        self._configure_result_table_columns()
-        self._breakdown_label = QLabel("Field breakdown")
-        self._breakdown_table = self._summary_table(
-            self._BREAKDOWN_HEADERS, stretch_column=0, accessible_name="Field Breakdown"
+        apply_padded_table_rows(self._table)
+        header = self._table.horizontalHeader()
+        for col, width in self._STARTING_COLUMN_WIDTHS.items():
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            self._table.setColumnWidth(col, width)
+        header.setSectionResizeMode(self._REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
+        self._table.setColumnWidth(self._REMOVE_COLUMN, 34)
+        set_header_tooltips(
+            self._table,
+            {header_text: tip for header_text, tip in FIELD_CALCULATION_COLUMNS if tip},
         )
-        self._breakdown_hint = QLabel("")
-        self._breakdown_hint.setWordWrap(True)
-        style_hint_text(self._breakdown_hint)
-        self._breakdown_contact_warning = QLabel("")
-        self._breakdown_contact_warning.setWordWrap(True)
-        style_warning_text(self._breakdown_contact_warning)
-        self._breakdown_contact_warning.setVisible(False)
+        distribute_spare_column_width(self._table, self._FLEX_COLUMN_WEIGHTS)
+        self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._table.setToolTip(
+            "Right-click selected rows to calculate, open results, configure, duplicate, "
+            "run dipolar tensor or nuclear width analysis, or remove them."
+        )
+        self._table.itemSelectionChanged.connect(self._refresh_action_states)
+        self._table.itemChanged.connect(self._on_label_item_changed)
+        self._table.cellDoubleClicked.connect(self._on_cell_double_clicked)
 
-        self.setStyleSheet(magnetic_fields_stylesheet())
-        self._build_layout()
-        self._refresh_demag_summary()
-        self._refresh_field_breakdown()
-        self._sync_enabled_state()
+        self._empty_label = make_empty_state_label(EMPTY_ROWS_TEXT, parent=self)
 
-    def _build_layout(self) -> None:
-        layout = QVBoxLayout(self)
+        # Action bar controls.
+        self._add_sites_button = QPushButton("Add sites…", self)
+        self._add_sites_button.setToolTip(
+            "Choose relaxed or UEP sites from the Site catalogue to add to Field Calculations."
+        )
+        self._add_sites_button.clicked.connect(
+            guard_action("adding sites", self.add_sites_requested.emit, parent=self)
+        )
+
+        self._add_manual_site_button = QPushButton("Add manual site…", self)
+        self._add_manual_site_button.setToolTip(
+            "Add a calculation row at custom host-cell fractional coordinates."
+        )
+        self._add_manual_site_button.clicked.connect(
+            guard_action(
+                "adding a manual muon site", self.add_manual_site_requested.emit, parent=self
+            )
+        )
+
+        self._open_results_button = QPushButton("Open results", self)
+        self._open_results_button.clicked.connect(
+            guard_action("opening field results", self._emit_open_results, parent=self)
+        )
+
+        self._polarisation_button = QPushButton("Polarisation →", self)
+        self._polarisation_button.clicked.connect(
+            guard_action("opening Polarisation", self._emit_open_polarisation, parent=self)
+        )
+
+        self._selection_count_label = QLabel("", self)
+        style_hint_text(self._selection_count_label)
+
+        self._remove_selected_button = QPushButton(REMOVE_SELECTED_TEXT, self)
+        self._remove_selected_button.clicked.connect(
+            guard_action("removing calculation rows", self._emit_remove_selected, parent=self)
+        )
+
+        self._batch_configure_button = QPushButton("Configure selected parameters…", self)
+        self._batch_configure_button.clicked.connect(
+            guard_action(
+                "configuring calculation parameters", self._emit_batch_configure, parent=self
+            )
+        )
+
+        # Bottom Run Calculations controls.
+        self._calculate_button = QPushButton(CALCULATE_ALL_TEXT, self)
+        self._calculate_button.clicked.connect(
+            guard_action("calculating magnetic fields", self._emit_calculate, parent=self)
+        )
+
+        self._init_page_layout()
+        self._menu_connection = bind_row_context_menu(
+            self._table,
+            key_for_row=self.row_id_at,
+            actions=self._row_menu_actions(),
+        )
+        self._delete_shortcuts = bind_delete_shortcuts(
+            self._table,
+            self._on_delete_shortcut,
+            action="removing selected field calculation rows",
+        )
+        self.set_state(rows=(), magnetic_structures=(), samples=(), has_host=False)
+
+    def _init_page_layout(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(page_margins())
+        root.setSpacing(form_spacing())
+
         header_row = QHBoxLayout()
-        header_row.addWidget(self._title)
-        header_row.addWidget(self._title_edit)
-        header_row.addStretch(1)
-        header_row.addWidget(self._pin_button)
-        header_row.addWidget(self._delete_workspace_button)
-        layout.addLayout(header_row)
-        layout.addWidget(self._subtitle)
+        header_row.setSpacing(form_spacing())
+        title_column = QVBoxLayout()
+        title_column.setContentsMargins(0, 0, 0, 0)
+        title_column.setSpacing(SPACING.xs)
+        title_column.addWidget(self._title)
+        title_column.addWidget(self._subtitle)
+        header_row.addLayout(title_column, 1)
+        header_buttons = QHBoxLayout()
+        header_buttons.setContentsMargins(0, 0, 0, 0)
+        header_buttons.setSpacing(form_spacing())
+        header_buttons.addWidget(self._magnetic_structures_button)
+        header_buttons.addWidget(self._samples_button)
+        header_row.addLayout(header_buttons)
+        root.addLayout(header_row)
 
-        structure_group = QGroupBox("Magnetic Structure")
-        structure_layout = QVBoxLayout(structure_group)
-        structure_header_layout = QHBoxLayout()
-        structure_layout.addLayout(structure_header_layout)
-        structure_left_layout = QVBoxLayout()
-        structure_left_layout.addWidget(self._structure_summary)
-        structure_left_layout.addWidget(self._classification)
-        action_row = QHBoxLayout()
-        action_row.addWidget(self._edit_structure_button)
-        action_row.addStretch(1)
-        structure_left_layout.addLayout(action_row)
-        structure_right_layout = QVBoxLayout()
-        hyperfine_label = QLabel("Hyperfine coupling")
-        hyperfine_label.setBuddy(self._hyperfine_coupling)
-        hyperfine_label.setToolTip(
-            "Contact hyperfine coupling that sets the Fermi contact field. Internally converted to Å⁻³."
-        )
-        hyperfine_row = QHBoxLayout()
-        hyperfine_row.addWidget(self._hyperfine_coupling)
-        hyperfine_row.addWidget(self._hyperfine_units)
-        hyperfine_row.addWidget(self._contact_shell_button)
-        structure_right_layout.addWidget(hyperfine_label)
-        structure_right_layout.addLayout(hyperfine_row)
-        structure_right_layout.addStretch(1)
-        structure_header_layout.addLayout(structure_left_layout, 1)
-        structure_header_layout.addLayout(structure_right_layout)
-        structure_layout.addWidget(self._component_summary_table)
-        layout.addWidget(structure_group)
+        calc_group = QGroupBox("Field Calculations", self)
+        calc_layout = QVBoxLayout(calc_group)
+        calc_layout.setContentsMargins(card_margins())
+        calc_layout.setSpacing(form_spacing())
+        calc_layout.addWidget(self._table, 1)
+        calc_layout.addWidget(self._empty_label, 1)
 
-        site_group = QGroupBox("Muon Site")
-        site_layout = QVBoxLayout(site_group)
-        site_action_row = QHBoxLayout()
-        site_action_row.addWidget(self._site_summary, 1)
-        site_action_row.addWidget(self._select_site_button)
-        site_layout.addLayout(site_action_row)
-        site_layout.addWidget(self._include_equivalent_sites)
-        layout.addWidget(site_group)
+        action_bar = QWidget(calc_group)
+        style_inline_group(action_bar)
+        action_layout = WrappingRowLayout(action_bar, spacing=form_spacing())
+        action_layout.setContentsMargins(0, 0, 0, 0)
+        action_layout.addWidget(self._add_sites_button)
+        action_layout.addWidget(self._add_manual_site_button)
+        action_layout.addWidget(self._open_results_button)
+        action_layout.addWidget(self._polarisation_button)
 
-        results_group = QGroupBox("Calculation")
-        results_layout = QVBoxLayout(results_group)
-        demag_row = QHBoxLayout()
-        demag_row.addWidget(QLabel("Demagnetizing field"))
-        demag_options = (
-            self._sphere_radio,
-            self._plate_radio,
-            self._none_radio,
-            self._advanced_demag_radio,
-        )
-        for button in demag_options:
-            demag_row.addWidget(button)
-        keep_tab_on_chosen_option(demag_options)
-        demag_row.addWidget(self._advanced_demag_button)
-        demag_row.addStretch(1)
-        results_layout.addLayout(demag_row)
-        results_layout.addWidget(self._advanced_demag_summary)
-        magnetization_row = QHBoxLayout()
-        magnetization_row.addWidget(self._measured_magnetization_check)
-        magnetization_row.addWidget(self._measured_magnetization_input)
-        magnetization_row.addWidget(self._measured_magnetization_unit)
-        magnetization_row.addStretch(1)
-        results_layout.addLayout(magnetization_row)
-        action_row = QHBoxLayout()
-        action_row.addWidget(self._calculate_button)
-        action_row.addWidget(self._dipolar_tensor_button)
-        action_row.addWidget(self._nuclear_relaxation_button)
-        action_row.addWidget(self._open_distribution_button)
-        action_row.addStretch(1)
-        action_row.addWidget(self._polarisation_button)
-        results_layout.addLayout(action_row)
-        # The note shares the status row at its natural width, so showing it moves the
-        # table only when the status then needs another line, in a narrow window.
-        self._older_method_note.setWordWrap(False)
-        status_row = QHBoxLayout()
-        status_row.addWidget(self._calculation_status, 1)
-        status_row.addWidget(self._older_method_note)
-        results_layout.addLayout(status_row)
-        results_layout.addWidget(self._result_table)
-        results_layout.addWidget(self._breakdown_label)
-        results_layout.addWidget(self._breakdown_table)
-        results_layout.addWidget(self._breakdown_contact_warning)
-        results_layout.addWidget(self._breakdown_hint)
-        layout.addWidget(results_group, 1)
-        layout.addStretch(1)
+        selection_group = QWidget(action_bar)
+        style_inline_group(selection_group)
+        selection_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        selection_layout = QHBoxLayout(selection_group)
+        selection_layout.setContentsMargins(0, 0, 0, 0)
+        selection_layout.setSpacing(form_spacing())
+        selection_layout.addStretch(1)
+        selection_layout.addWidget(self._selection_count_label)
+        selection_layout.addWidget(self._remove_selected_button)
+        selection_layout.addWidget(self._batch_configure_button)
+        action_layout.addWidget(selection_group)
+        calc_layout.addWidget(action_bar)
+        root.addWidget(calc_group, 1)
 
-    def set_document(
+        run_group = QGroupBox("Run Calculations", self)
+        run_layout = QVBoxLayout(run_group)
+        run_layout.setContentsMargins(card_margins())
+        run_row = QHBoxLayout()
+        run_row.setContentsMargins(0, 0, 0, 0)
+        run_row.setSpacing(form_spacing())
+        run_row.addStretch(1)
+        run_row.addWidget(self._calculate_button)
+        run_layout.addLayout(run_row)
+        root.addWidget(run_group)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            reapply_status_column_colors(self._table, self._STATUS_COLUMN)
+
+    # --- Public API ----------------------------------------------------------
+
+    @property
+    def table(self):
+        """Return the ``Field Calculations`` table widget."""
+
+        return self._table
+
+    def row_count(self) -> int:
+        """Return the number of calculation rows currently shown."""
+
+        return self._table.rowCount()
+
+    def set_state(
         self,
-        document: ProjectDocument | None,
         *,
-        magnetic_structure: Mapping[str, object] | None = None,
-        title: str = "Magnetic Fields",
-        title_editable: bool = False,
-        deletable: bool = False,
+        rows: Sequence[MagneticFieldRowDisplay],
+        magnetic_structures: Sequence[tuple[UUID, str]],
+        samples: Sequence[tuple[UUID, str]],
+        has_host: bool,
     ) -> None:
-        self._page_reloads += 1
-        host = None if document is None else active_host_structure(document)
-        self._refreshing_same_document = document is self._document and host is self._host_structure
-        self._document = document
-        self._host_structure = host
-        self.set_workspace_title(
-            title,
-            editable=title_editable,
-            deletable=deletable,
-            preserve_edits=self._refreshing_same_document,
-        )
-        if magnetic_structure is None and document is not None:
-            magnetic_structure = document.project.magnetic_structure
-        self._model = magnetic_model_for_host(magnetic_structure, self._host_structure)
-        self._host_moments_moved = host_spin_moments_moved_by_label(
-            magnetic_structure, self._host_structure
-        )
-        self._selected_muon_site = self._default_muon_site()
-        self._refresh_measured_magnetization_unit()
-        self._sync_enabled_state()
-        self._refresh_summary()
-        self._refresh_site_summary()
+        """Render the active host's field calculation rows while preserving selection."""
 
-    def collect_state(self) -> dict[str, Any]:
-        """Collect magnetic-field tab settings for project persistence."""
-        return {
-            "demag_shape": self._demag_shape(),
-            "demag_sample": self._demag_sample_state(),
-            "use_measured_magnetization": self._measured_magnetization_check.isChecked(),
-            "measured_magnetization": list(self._measured_magnetization_input.value_or_zero()),
-            "include_equivalent_sites": self._include_equivalent_sites.isChecked(),
-            **self._settings.state_items(),
-            "hyperfine_coupling": self._hyperfine_coupling.text().strip(),
-            "hyperfine_coupling_unit": self._current_hyperfine_unit(),
-            "selected_muon_site": self._muon_site_to_state(self._selected_muon_site),
-            "magnetic_field_results": (
-                dict(self._field_results_state)
-                if isinstance(self._field_results_state, dict)
-                else None
-            ),
-            "dipolar_tensor_selector": dict(self._dipolar_tensor_selector_state),
-            "dipolar_tensor_results": [
-                dict(result) for result in self._dipolar_tensor_results_state
-            ],
-            "nuclear_relaxation_options": dict(self._nuclear_relaxation_options_state),
-            "nuclear_relaxation_results": dict(self._nuclear_relaxation_results_state),
-        }
+        previously_selected = set(self.selected_row_ids())
+        self._rows = list(rows)
+        self._rows_by_id = {row.row_id: row for row in self._rows}
+        self._magnetic_structures = list(magnetic_structures)
+        self._samples = list(samples)
+        self._has_host = bool(has_host)
 
-    def _demag_sample_state(self) -> dict[str, object]:
-        """Return the sample to save, with the retired settings its stored results need.
-
-        Results loaded under a voxel grid with another padding or with smoothing read as older
-        from those saved settings, so they stay until the results are cleared or calculated.
-        """
-
-        state = self._demag_sample.to_json()
-        loaded = self._loaded_demag_form
-        if self._field_results_state is not None and sample_predates_plate_method(loaded):
-            sample = loaded.get("demag_sample")
-            if state.get("shape") == "voxel_grid" and isinstance(sample, Mapping):
-                state.update(
-                    {key: sample[key] for key in ("padding", "smoothing") if key in sample}
-                )
-        return state
-
-    def collect_workspace_state(self) -> dict[str, Any]:
-        """Collect the complete workspace snapshot, including magnetic model."""
-        return {
-            "title": self.workspace_title(),
-            "magnetic_structure": to_jsonable(self._model.to_json()),
-            # The copy keeps the model, so it cannot tell its results came from a moved moment.
-            "form": with_unrecorded_host_moment_versions(
-                self.collect_state(), host_moments_moved=self._host_moments_moved
-            ),
-        }
-
-    def workspace_title(self) -> str:
-        title = self._title_edit.text() if self._title_edit.isVisible() else self._title.text()
-        return title.strip() or "Magnetic Fields"
-
-    def set_workspace_title(
-        self,
-        title: str,
-        *,
-        editable: bool = False,
-        deletable: bool = False,
-        preserve_edits: bool = False,
-    ) -> None:
-        normalized = str(title).strip() or "Magnetic Fields"
-        self._restoring_title = True
+        self._rebuilding = True
         try:
-            self._title.setText(normalized)
-            self._title.setVisible(not editable)
-            refresh_line_edit(self._title_edit, normalized, force=not preserve_edits)
-            self._title_edit.setVisible(editable)
-            self._delete_workspace_button.setVisible(deletable)
+            with QSignalBlocker(self._table):
+                self._table.setRowCount(0)
+                for row_index, row in enumerate(self._rows):
+                    self._insert_display_row(row_index, row)
         finally:
-            self._restoring_title = False
+            self._rebuilding = False
 
-    def set_form_state(
-        self, state: Mapping[str, object] | None, *, preserve_edits: bool = False
-    ) -> None:
-        """Restore magnetic-field tab settings from project UI state."""
-        preserve_edits = preserve_edits and getattr(self, "_refreshing_same_document", False)
-        self._page_reloads += 1
-        if not isinstance(state, Mapping) or not state:
-            self._reset_form_state()
-            return
+        has_rows = bool(self._rows)
+        self._table.setVisible(has_rows)
+        self._empty_label.setVisible(not has_rows)
 
-        selected_site = self._muon_site_from_state(state.get("selected_muon_site"))
-        self._restoring_form_state = True
-        try:
-            demag_shape = str(state.get("demag_shape", "")).strip()
-            raw_demag_sample = state.get("demag_sample")
-            self._demag_sample = DemagnetizingSample.from_json(raw_demag_sample)
-            if demag_shape in {"none", "no_demag", "off"}:
-                self._none_radio.setChecked(True)
-            elif demag_shape in {"infinite_plate", "plate"}:
-                self._plate_radio.setChecked(True)
-            elif demag_shape == "sphere":
-                self._sphere_radio.setChecked(True)
-            elif demag_shape in ADVANCED_DEMAG_SHAPES:
-                if self._demag_sample.shape == "none":
-                    self._demag_sample = DemagnetizingSample(shape=demag_shape)
-                self._advanced_demag_radio.setChecked(True)
-            else:
-                self._none_radio.setChecked(True)
-            self._set_measured_magnetization_from_state(
-                state.get("use_measured_magnetization"),
-                state.get("measured_magnetization"),
-                preserve_edits=preserve_edits,
-            )
+        if previously_selected:
+            matching = [
+                index for index, row in enumerate(self._rows) if row.row_id in previously_selected
+            ]
+            if matching:
+                select_and_reveal_table_rows(self._table, matching)
 
-            self._settings = self._settings.with_state(state)
-            self._include_equivalent_sites.setChecked(
-                bool(state.get("include_equivalent_sites", True))
-            )
-            raw_hyperfine = state.get("hyperfine_coupling")
-            if raw_hyperfine is not None:
-                refresh_line_edit(
-                    self._hyperfine_coupling, str(raw_hyperfine), force=not preserve_edits
-                )
-            self._set_hyperfine_unit(
-                str(state.get("hyperfine_coupling_unit", self._current_hyperfine_unit()))
-            )
-            tensor_selector = state.get("dipolar_tensor_selector")
-            if isinstance(tensor_selector, Mapping):
-                self._dipolar_tensor_selector_state = dict(tensor_selector)
-            tensor_results = state.get("dipolar_tensor_results")
-            if isinstance(tensor_results, Sequence) and not isinstance(
-                tensor_results, (str, bytes)
-            ):
-                self._dipolar_tensor_results_state = [
-                    dict(result) for result in tensor_results if isinstance(result, Mapping)
-                ]
-            nuclear_options = state.get("nuclear_relaxation_options")
-            if isinstance(nuclear_options, Mapping):
-                self._nuclear_relaxation_options_state = dict(nuclear_options)
-            nuclear_results = state.get("nuclear_relaxation_results")
-            if isinstance(nuclear_results, Mapping):
-                self._nuclear_relaxation_results_state = dict(nuclear_results)
-            field_results = state.get("magnetic_field_results")
-            self._field_results_state = (
-                dict(field_results) if isinstance(field_results, Mapping) else None
-            )
-            # As saved: it says which sample results loaded from this form used.
-            self._loaded_demag_form = {
-                "demag_shape": state.get("demag_shape"),
-                "demag_sample": state.get("demag_sample"),
-            }
+        self._refresh_action_states()
 
-            if selected_site is not None:
-                self._selected_muon_site = selected_site
-        finally:
-            self._restoring_form_state = False
+    def row_id_at(self, row_index: int) -> UUID | None:
+        """Return the ``MagneticFieldRow.id`` at ``row_index``, or ``None``."""
 
-        self._sync_enabled_state()
-        self._refresh_site_summary()
-        self._refresh_demag_summary()
-        self._restore_field_results()
-        self._refresh_older_method_note()
-
-    def _reset_form_state(self) -> None:
-        self._restoring_form_state = True
-        try:
-            self._none_radio.setChecked(True)
-            self._demag_sample = DemagnetizingSample()
-            self._set_measured_magnetization_from_state(False, None)
-            self._settings = MagneticFieldCalculationSettings()
-            self._include_equivalent_sites.setChecked(True)
-            self._hyperfine_coupling.setText("0.0")
-            self._set_hyperfine_unit("angstrom^-3")
-            self._selected_muon_site = self._default_muon_site()
-            self._dipolar_tensor_selector_state = {"mode": "assigned"}
-            self._dipolar_tensor_results_state = []
-            self._nuclear_relaxation_options_state = NuclearRelaxationOptions().to_json()
-            self._nuclear_relaxation_results_state = {}
-        finally:
-            self._restoring_form_state = False
-
-        self._sync_enabled_state()
-        self._refresh_site_summary()
-        self._refresh_demag_summary()
-        self._clear_results(clear_state=True)
-
-    def _sync_enabled_state(self) -> None:
-        has_host = self._host_structure is not None
-        self._edit_structure_button.setEnabled(has_host)
-        self._select_site_button.setEnabled(has_host)
-        self._include_equivalent_sites.setEnabled(has_host)
-        site_reason = self._muon_site_unavailable_reason() if has_host else None
-        has_components = bool(enabled_magnetic_components(self._model))
-        self._calculate_button.setEnabled(has_host and has_components and site_reason is None)
-        self._dipolar_tensor_button.setEnabled(has_host and site_reason is None)
-        self._nuclear_relaxation_button.setEnabled(has_host and site_reason is None)
-        for button in (self._dipolar_tensor_button, self._nuclear_relaxation_button):
-            button.setToolTip(site_reason or "")
-        if site_reason is None and has_host and not has_components:
-            site_reason = (
-                "Enable at least one magnetic-structure component first."
-                if self._model.components
-                else "Build or import a magnetic structure first."
-            )
-        self._calculate_button.setToolTip(site_reason or "")
-        self._contact_shell_button.setEnabled(has_host)
-        self._hyperfine_coupling.setEnabled(has_host)
-        self._hyperfine_units.setEnabled(has_host)
-        self._measured_magnetization_check.setEnabled(has_host)
-        measured = has_host and self._measured_magnetization_check.isChecked()
-        self._measured_magnetization_input.setEnabled(measured)
-
-    def _refresh_summary(self) -> None:
-        if self._host_structure is None:
-            self._structure_summary.setText("Magnetic structure: no host structure")
-            self._classification.setText("Structure type: -")
-            self._set_summary_rows(self._component_summary_table, ())
-            self._component_summary_table.setVisible(False)
-            return
-        count = len(self._model.components)
-        enabled = enabled_magnetic_components(self._model)
-        disabled = count - len(enabled)
-        suffix = f" ({disabled} disabled)" if disabled else ""
-        self._structure_summary.setText(f"Magnetic structure: {plural(count, 'component')}{suffix}")
-        self._set_summary_rows(
-            self._component_summary_table,
-            [
-                (
-                    component.label,
-                    component_kind_label(component),
-                    selector_label(component.selector, self._host_structure),
-                    component_q_label(self._model, component),
-                    component_moment_label(component),
-                )
-                for component in enabled
-            ],
-        )
-        self._component_summary_table.setVisible(bool(enabled))
-        if count == disabled:
-            self._classification.setText("Structure type: -")
-            return
-        try:
-            classification = classify_magnetic_model(self._host_structure, self._model)
-        except ValueError:
-            self._classification.setText("Structure type: unavailable")
-            return
-        self._classification.setText(f"Structure type: {classification.replace('_', ' ')}")
-
-    def _open_structure_builder(self) -> None:
-        if self._host_structure is None:
-            return
-        dialog = MagneticStructureBuilderDialog(self)
-        dialog.set_context(self._host_structure, self._model)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        self.set_model(dialog.model())
-        notes = dialog.snapped_wavevector_notes()
-        if notes:
-            noun = "wavevector" if len(notes) == 1 else "wavevectors"
-            self._calculation_status.setText(f"Snapped near-rational {noun}: {'; '.join(notes)}.")
-
-    def set_model(self, model: MagneticStructureModel) -> None:
-        """Use ``model`` as the page's magnetic structure, as the Builder's OK does."""
-
-        self._model = model
-        self._host_moments_moved = False
-        self._refresh_summary()
-        self._sync_enabled_state()
-        self._clear_results(clear_state=True)
-        self.magnetic_structure_changed.emit(model.to_json())
-
-    def selected_muon_site(self) -> MagneticMuonSiteOption | None:
-        return self._selected_muon_site
-
-    def _open_muon_site_dialog(self) -> None:
-        dialog = MuonSiteSelectionDialog(
-            self._document, self._host_structure, self._selected_muon_site, self
-        )
-        dialog.open_muon_sites_requested.connect(self.open_muon_sites_requested)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        if dialog.kept_unmatched_site():
-            return
-        self._selected_muon_site = dialog.accepted_site()
-        self._sync_enabled_state()
-        self._refresh_site_summary()
-        self._clear_results(clear_state=True)
-        self._emit_form_state_changed()
-
-    def _default_muon_site(self) -> MagneticMuonSiteOption | None:
-        return default_muon_site(self._document, self._host_structure)
-
-    def _muon_site_unavailable_reason(self) -> str | None:
-        """Return why the selected muon site cannot be calculated, or ``None`` when it can."""
-
-        site = self._selected_muon_site
-        if site is None:
-            return "Choose a muon site first."
-        if self._host_structure is None:
+        if not (0 <= row_index < self._table.rowCount()):
             return None
-        return muon_site_clearance_error(
-            self._host_structure, site.fractional_position, label=site.label
+        item = self._table.item(row_index, self._LABEL_COLUMN)
+        value = item.data(_ROW_ID_ROLE) if item is not None else None
+        return value if isinstance(value, UUID) else None
+
+    def selected_row_ids(self) -> tuple[UUID, ...]:
+        """Return the ``MagneticFieldRow.id`` of every selected row, in table order."""
+
+        ids: list[UUID] = []
+        for row_index in selected_table_rows(self._table):
+            row_id = self.row_id_at(row_index)
+            if row_id is not None:
+                ids.append(row_id)
+        return tuple(ids)
+
+    def select_rows_for_keys(self, keys: Sequence[object]) -> bool:
+        """Select every row whose ``str(row_id)`` or ``UUID`` is in ``keys``."""
+
+        wanted = {str(key) for key in keys if key is not None}
+        if not wanted:
+            return False
+        matching = [index for index, row in enumerate(self._rows) if str(row.row_id) in wanted]
+        if not matching:
+            return False
+        return select_and_reveal_table_rows(self._table, matching)
+
+    def revert_row_label(self, row_id: UUID, original_label: str) -> None:
+        """Put ``original_label`` back into ``row_id``'s label cell and restore focus."""
+
+        row_index = self._row_index_for_id(row_id)
+        if row_index is None:
+            return
+        item = self._table.item(row_index, self._LABEL_COLUMN)
+        if item is None:
+            return
+        self._rebuilding = True
+        try:
+            with QSignalBlocker(self._table):
+                item.setText(original_label)
+                item.setData(_ACCEPTED_LABEL_ROLE, original_label)
+        finally:
+            self._rebuilding = False
+        focus_table_cell(self._table, row_index, self._LABEL_COLUMN, activate=True)
+
+    def focus_after_removal(self, first_removed_row: int) -> None:
+        """Keep keyboard focus on the table after rows were removed."""
+
+        focus_table_after_removal(self._table, first_removed_row)
+
+    def first_row_index_for_ids(self, row_ids: Sequence[UUID]) -> int:
+        """Return the lowest table index among ``row_ids``, or ``0`` if none match."""
+
+        wanted = set(row_ids)
+        indices = [index for index, row in enumerate(self._rows) if row.row_id in wanted]
+        return min(indices) if indices else 0
+
+    # --- Table row construction ---------------------------------------------
+
+    def _insert_display_row(self, row_index: int, row: MagneticFieldRowDisplay) -> None:
+        self._table.insertRow(row_index)
+
+        label_item = QTableWidgetItem(row.label)
+        label_item.setFlags(label_item.flags() | Qt.ItemFlag.ItemIsEditable)
+        label_item.setData(_ROW_ID_ROLE, row.row_id)
+        label_item.setData(_ACCEPTED_LABEL_ROLE, row.label)
+        label_item.setToolTip(row.label)
+        self._table.setItem(row_index, self._LABEL_COLUMN, label_item)
+
+        site_item = QTableWidgetItem(row.site_text)
+        site_item.setFlags(site_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        site_item.setToolTip(row.site_tooltip)
+        if row.stale:
+            site_item.setForeground(muted_text_brush())
+        self._table.setItem(row_index, self._SITE_COLUMN, site_item)
+
+        structure_combo = self._make_asset_combo(
+            row=row,
+            row_index=row_index,
+            control_name="Magnetic structure",
+            options=self._magnetic_structures,
+            current_id=row.magnetic_structure_id,
+            none_label=CHOOSE_STRUCTURE_TEXT,
+            manage_label=MANAGE_STRUCTURES_TEXT,
+            is_sample=False,
+        )
+        self._table.setCellWidget(row_index, self._STRUCTURE_COLUMN, structure_combo)
+
+        sample_combo = self._make_asset_combo(
+            row=row,
+            row_index=row_index,
+            control_name="Sample",
+            options=self._samples,
+            current_id=row.sample_id,
+            none_label=NO_SAMPLE_TEXT,
+            manage_label=MANAGE_SAMPLES_TEXT,
+            is_sample=True,
+        )
+        self._table.setCellWidget(row_index, self._SAMPLE_COLUMN, sample_combo)
+
+        status_item = QTableWidgetItem(row.status)
+        status_item.setFlags(status_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        status_item.setForeground(status_brush(row.status))
+        status_item.setToolTip(row.status_reason or row.status.capitalize())
+        self._table.setItem(row_index, self._STATUS_COLUMN, status_item)
+
+        field_item = QTableWidgetItem(row.field_text)
+        field_item.setFlags(field_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        field_item.setToolTip(
+            row.field_tooltip
+            or ("Double-click or click Open results to inspect." if row.has_result else "")
+        )
+        self._table.setItem(row_index, self._FIELD_COLUMN, field_item)
+
+        configure_button = SelectionSnapshotPushButton(self._table)
+        configure_button.propagates_to_selection = False
+        configure_button.selection_snapshot_key = row.row_id
+        style_workflow_configure_button(
+            configure_button,
+            configured=row.configured,
+            locked=False,
+            workflow_label="magnetic-field",
+            noun="calculation row",
+        )
+        name_row_control(configure_button, "Configure parameters", row.label, row=row_index)
+        configure_button.clicked.connect(
+            guard_action(
+                "configuring calculation parameters",
+                lambda _checked=False, rid=row.row_id: self.configure_requested.emit((rid,)),
+                parent=self,
+            )
+        )
+        self._table.setCellWidget(row_index, self._PARAMETERS_COLUMN, configure_button)
+
+        remove_button = SelectionSnapshotToolButton(self._table)
+        remove_button.selection_snapshot_key = row.row_id
+        remove_button.setObjectName("tableRowRemoveButton")
+        remove_button.setText("✕")
+        remove_button.setAutoRaise(True)
+        remove_button.setToolTip("Remove this calculation row.")
+        name_row_control(remove_button, "Remove", row.label, row=row_index)
+        remove_button.clicked.connect(
+            guard_action(
+                "removing calculation rows",
+                lambda _checked=False, btn=remove_button, rid=row.row_id: (
+                    self._on_row_remove_clicked(btn, rid)
+                ),
+                parent=self,
+            )
+        )
+        self._table.setCellWidget(row_index, self._REMOVE_COLUMN, remove_button)
+
+    def _make_asset_combo(
+        self,
+        *,
+        row: MagneticFieldRowDisplay,
+        row_index: int,
+        control_name: str,
+        options: Sequence[tuple[UUID, str]],
+        current_id: UUID | None,
+        none_label: str,
+        manage_label: str,
+        is_sample: bool,
+    ) -> SelectionSnapshotComboBox:
+        combo = SelectionSnapshotComboBox(self._table)
+        combo.selection_snapshot_key = row.row_id
+        name_row_control(combo, control_name, row.label, row=row_index)
+        self._populate_asset_combo(
+            combo,
+            options=options,
+            current_id=current_id,
+            none_label=none_label,
+            manage_label=manage_label,
+        )
+        combo.currentIndexChanged.connect(
+            lambda _index, cb=combo, rid=row.row_id, sample=is_sample: self._on_asset_combo_changed(
+                cb, rid, is_sample=sample
+            )
+        )
+        return combo
+
+    @staticmethod
+    def _populate_asset_combo(
+        combo: QComboBox,
+        *,
+        options: Sequence[tuple[UUID, str]],
+        current_id: UUID | None,
+        none_label: str,
+        manage_label: str,
+    ) -> None:
+        with QSignalBlocker(combo):
+            combo.clear()
+            combo.addItem(none_label, ("none", None))
+            selected_index = 0
+            for asset_id, name in options:
+                combo.addItem(name, ("asset", asset_id))
+                if current_id is not None and asset_id == current_id:
+                    selected_index = combo.count() - 1
+            if current_id is not None and selected_index == 0:
+                combo.addItem("Missing", ("asset", current_id))
+                selected_index = combo.count() - 1
+            combo.addItem(manage_label, ("manage", None))
+            combo.setCurrentIndex(selected_index)
+            combo.setToolTip(combo.currentText())
+
+    # --- In-row interaction handlers ----------------------------------------
+
+    def _snapshot_row_ids(self, snapshot_rows: Sequence[int]) -> list[UUID]:
+        ids: list[UUID] = []
+        for idx in snapshot_rows:
+            rid = self.row_id_at(idx)
+            if rid is not None:
+                ids.append(rid)
+        return ids
+
+    def _on_asset_combo_changed(
+        self,
+        combo: SelectionSnapshotComboBox,
+        row_id: UUID,
+        *,
+        is_sample: bool,
+    ) -> None:
+        if self._rebuilding:
+            return
+        data = combo.currentData()
+        if not isinstance(data, tuple) or len(data) != 2:
+            return
+        mode, payload = data
+        snapshot_keys = self._snapshot_row_ids(combo.selection_snapshot_rows)
+
+        if mode == "manage":
+            target_ids = resolve_target_keys(
+                combo,
+                clicked_key=row_id,
+                snapshot_keys=snapshot_keys,
+                eligibility=lambda _key: True,
+                parent=self,
+                action="Assign the chosen sample to"
+                if is_sample
+                else "Assign the chosen magnetic structure to",
+            )
+            if shiboken6.isValid(combo):
+                combo.restore_pre_interaction_index()
+            if not target_ids:
+                return
+            if is_sample:
+                self.manage_samples_requested.emit(target_ids, True)
+            else:
+                self.manage_magnetic_structures_requested.emit(target_ids, True)
+            return
+
+        chosen_id = payload if mode == "asset" and isinstance(payload, UUID) else None
+        action_verb = (
+            ("Clear the sample on" if chosen_id is None else "Set this sample on")
+            if is_sample
+            else (
+                "Clear the magnetic structure on"
+                if chosen_id is None
+                else "Set this magnetic structure on"
+            )
+        )
+        target_ids = resolve_target_keys(
+            combo,
+            clicked_key=row_id,
+            snapshot_keys=snapshot_keys,
+            eligibility=lambda _key: True,
+            parent=self,
+            action=action_verb,
+        )
+        if not target_ids:
+            if shiboken6.isValid(combo):
+                combo.restore_pre_interaction_index()
+            return
+        if is_sample:
+            self.sample_assigned.emit(target_ids, chosen_id)
+        else:
+            self.magnetic_structure_assigned.emit(target_ids, chosen_id)
+
+    def _on_label_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._rebuilding or item.column() != self._LABEL_COLUMN:
+            return
+        row_id = item.data(_ROW_ID_ROLE)
+        if not isinstance(row_id, UUID):
+            return
+        previous = str(item.data(_ACCEPTED_LABEL_ROLE) or "")
+        new_text = item.text().strip()
+        if new_text == previous:
+            return
+        run_guarded_action(
+            "renaming calculation row",
+            self.row_renamed.emit,
+            row_id,
+            new_text,
+            parent=self,
         )
 
-    def _refresh_site_summary(self) -> None:
-        if self._host_structure is None:
-            self._site_summary.setText("Muon site: load a host structure first.")
+    def _on_cell_double_clicked(self, row_index: int, column: int) -> None:
+        if column in (
+            self._LABEL_COLUMN,
+            self._STRUCTURE_COLUMN,
+            self._SAMPLE_COLUMN,
+            self._PARAMETERS_COLUMN,
+            self._REMOVE_COLUMN,
+        ):
             return
-        if self._selected_muon_site is None:
-            self._site_summary.setText("Choose a muon site.")
+        row_id = self.row_id_at(row_index)
+        if row_id is None:
             return
-        site = self._selected_muon_site
-        label = (
-            normalize_uep_site_label(site.label) if site.source == UEP_SITE_SOURCE else site.label
-        )
-        cluster_label = (
-            normalize_uep_cluster_label(site.cluster_label)
-            if site.source == UEP_SITE_SOURCE
-            else site.cluster_label
-        )
-        source = site.source_label or site_source_label(site.source)
-        # ``UEP site 2`` already says what ``Site 2`` would add.
-        cluster = (
-            f" ({cluster_label})" if cluster_label and not cluster_label.startswith("Site ") else ""
-        )
-        distortion = (
-            " Local field corrected for muon-induced displacements."
-            if site.include_distortion
+        row = self._rows_by_id.get(row_id)
+        if row is not None and row.has_result:
+            run_guarded_action(
+                "opening field results",
+                self.open_results_requested.emit,
+                (row_id,),
+                parent=self,
+            )
+        elif row is not None and row.has_error:
+            run_guarded_action(
+                "inspecting calculation failure",
+                self.inspect_failure_requested.emit,
+                row_id,
+                parent=self,
+            )
+
+    def _confirm_single_remove(self, row_id: UUID) -> bool:
+        row = self._rows_by_id.get(row_id)
+        name = f"'{row.label}'" if row is not None and row.label else "this calculation row"
+        detail = (
+            "Stored magnetic-field results for this row will also be removed."
+            if row is not None and row.has_result
             else ""
         )
-        estimate = f" {UNRELAXED_SITE_NOTE}" if is_unrelaxed_site_source(site.source) else ""
-        coordinate_warning = str((site.properties or {}).get("coordinate_warning", ""))
-        if coordinate_warning:
-            estimate += f" {coordinate_warning}"
-        clearance_error = self._muon_site_unavailable_reason()
-        refused = f" {clearance_error}" if clearance_error else ""
-        self._site_summary.setText(
-            f"Muon site: {label}{cluster} from {source} at "
-            f"({site.fractional_position[0]:.4f}, {site.fractional_position[1]:.4f}, "
-            f"{site.fractional_position[2]:.4f}).{distortion}{estimate}{refused}"
-        )
-
-    @staticmethod
-    def _hyperfine_coupling_input() -> DecimalLineEdit:
-        edit = DecimalLineEdit(text="0.0", minimum=-1_000_000.0, maximum=1_000_000.0)
-        edit.setToolTip("Set to zero to omit the contact hyperfine contribution.")
-        edit.setMinimumWidth(104)
-        return edit
-
-    @staticmethod
-    def _summary_table(
-        headers: tuple[str, ...], *, stretch_column: int, accessible_name: str
-    ) -> QTableWidget:
-        """Build a read-only table that grows to fit its first rows and scrolls beyond them."""
-
-        table = create_workflow_table(
-            headers,
-            accessible_name=accessible_name,
-            resize_to_contents_columns=tuple(
-                column for column in range(len(headers)) if column != stretch_column
-            ),
-            selection_mode=QAbstractItemView.SelectionMode.NoSelection,
-            stretch_last_section=stretch_column == len(headers) - 1,
-        )
-        table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        table.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
-        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        return table
-
-    @classmethod
-    def _set_summary_rows(cls, table: QTableWidget, rows: Sequence[Sequence[str]]) -> None:
-        table.setRowCount(0)
-        for values in rows:
-            row = table.rowCount()
-            table.insertRow(row)
-            for column, value in enumerate(values):
-                table.setItem(row, column, QTableWidgetItem(str(value)))
-        table.resizeRowsToContents()
-        visible_rows = min(table.rowCount(), cls._SUMMARY_MAX_VISIBLE_ROWS)
-        table.setMaximumHeight(
-            table.horizontalHeader().sizeHint().height()
-            + sum(table.rowHeight(row) for row in range(visible_rows))
-            + 2 * table.frameWidth()
-            + 2
-        )
-
-    def _configure_result_table_columns(self) -> None:
-        header = self._result_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in (1, 2, 3, 4):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-
-    def calculate_fields(self) -> None:
-        """Run the field calculation for the selected site, as the Calculate button does.
-
-        The calculation runs off the GUI thread; once it takes noticeably long
-        a busy dialog with a ``Cancel`` button appears, and cancelling keeps
-        the results shown before it.
-        """
-
-        def refuse(status: str) -> None:
-            self._clear_results(clear_state=True)
-            self._calculation_status.setText(status)
-
-        def fail(status: str, *, save: bool = True) -> None:
-            if self._page_reloads != reloads:
-                # As below: the reloaded page keeps its own results.
-                self._calculation_status.setText(
-                    "Results: the page was reloaded during the calculation; calculate again"
-                )
-                return
-            refuse(status)
-            if save:
-                # The earlier results are gone; save that so they do not come back on reopening.
-                self._emit_form_state_changed()
-
-        if self._host_structure is None:
-            refuse("Results: load a host structure first.")
-            return
-        if not self._model.components:
-            refuse("Results: build or import a magnetic structure first.")
-            return
-        if not enabled_magnetic_components(self._model):
-            refuse("Results: enable at least one magnetic-structure component first.")
-            return
-        site = self.selected_muon_site()
-        if site is None:
-            refuse("Results: select a muon site first.")
-            return
-        site_reason = self._muon_site_unavailable_reason()
-        if site_reason is not None:
-            refuse(f"Results: {site_reason}")
-            return
-        try:
-            options = self.field_options()
-        except ValueError as exc:
-            refuse(f"Results: invalid calculation input - {exc}")
-            return
-        reloads = self._page_reloads
-        try:
-            # The worker calculates a copy of what it needs and never reads the
-            # project, which may change once the calculation is cancelled.
-            request = prepare_magnetic_field_calculation(
-                self._document,
-                self._host_structure,
-                self._model,
-                site,
-                options,
-            )
-            progress = f"the fields at {site_count_text(request.site_count)}…"
-            self._calculation_status.setText(f"Results: calculating {progress}")
-            self._calculate_button.setEnabled(False)
-            # Cancel stops the calculation at its next stage, which frees its core and memory.
-            stop = threading.Event()
-            try:
-                calculation = run_blocking_call(
-                    self,
-                    lambda: run_prepared_magnetic_field_calculation(
-                        request, should_cancel=stop.is_set
-                    ),
-                    title="Magnetic Fields",
-                    description=f"Calculating {progress}",
-                    cancellable=True,
-                    cancel_event=stop,
-                )
-            finally:
-                self._sync_enabled_state()
-        except BlockingCallCancelled:
-            kept = self._result_table.rowCount() > 0
-            self._calculation_status.setText(
-                f"Results: {cancelled_status(keeps_results=kept).lower()}"
-                + (self._estimate_status_suffix() if kept else "")
-            )
-            return
-        except MagneticFieldDependencyError as exc:
-            # A missing dependency says nothing about the results saved already.
-            fail(f"Results unavailable: {exc}", save=False)
-            return
-        except Exception as exc:  # noqa: BLE001 - muesr and muLFC raise untyped errors
-            fail(f"Calculation failed: {exc}")
-            return
-        if self._page_reloads != reloads:
-            # The project reloaded the page while the worker ran: its results
-            # belong to the page as it was, so the reloaded page keeps its own.
-            self._calculation_status.setText(
-                "Results: the page was reloaded during the calculation; calculate again"
-            )
-            return
-        self._clear_results(clear_state=True)
-        if calculation.kind == COMMENSURATE_RESULTS:
-            self._populate_commensurate_results(calculation.results, site_source=site.source)
-        else:
-            self._populate_distribution_results(calculation.results, site_source=site.source)
-        self._calculation_status.setText(calculation.status)
-        self._emit_form_state_changed()
-
-    def calculation_settings(self) -> MagneticFieldCalculationSettings:
-        """The contact-shell settings the next calculation uses."""
-
-        return self._settings
-
-    def set_calculation_settings(self, settings: MagneticFieldCalculationSettings) -> None:
-        """Use ``settings`` from now on; results calculated with the old ones are cleared."""
-
-        self._settings = settings
-        self._on_form_setting_changed()
-
-    def _open_contact_shell_dialog(self) -> None:
-        dialog = ContactShellDialog(
-            self._settings,
-            contact_tie_check=self._contact_tie_checker(),
-            parent=self,
-        )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        self.set_calculation_settings(dialog.settings())
-
-    def _open_dipolar_tensor_dialog(self) -> None:
-        if self._host_structure is None:
-            QMessageBox.information(self, "Dipolar tensor", "Load a host structure first.")
-            return
-        site = self.selected_muon_site()
-        if site is None:
-            QMessageBox.information(self, "Dipolar tensor", "Select a muon site first.")
-            return
-        site_reason = self._muon_site_unavailable_reason()
-        if site_reason is not None:
-            QMessageBox.information(self, "Dipolar tensor", site_reason)
-            return
-        include_equivalent = bool(
-            self._dipolar_tensor_selector_state.get(
-                "include_equivalent_sites",
-                self._include_equivalent_sites.isChecked(),
-            )
-        )
-        dialog = DipolarTensorDialog(
-            self._host_structure,
-            self._model,
-            site,
-            include_equivalent_sites=include_equivalent,
-            selector_state=self._dipolar_tensor_selector_state,
-            results_state=self._dipolar_tensor_results_state,
-            host_moments_moved=self._host_moments_moved,
-            calculate_callback=self._calculate_dipolar_tensors_from_dialog,
-            parent=self,
-        )
-        dialog.exec()
-        self._dipolar_tensor_selector_state = dialog.selector_state()
-        self._dipolar_tensor_results_state = dialog.results_state()
-        self._emit_form_state_changed()
-
-    def _calculate_dipolar_tensors_from_dialog(
-        self, dialog: DipolarTensorDialog
-    ) -> Sequence[object]:
-        """Calculate the dialog's tensors off the GUI thread; raises ``BlockingCallCancelled`` on cancel."""
-
-        if self._host_structure is None:
-            raise MagneticFieldError("load a host structure first")
-        site = self.selected_muon_site()
-        if site is None:
-            raise MagneticFieldError("select a muon site first")
-        request = prepare_dipolar_tensor_calculation(
-            self._host_structure,
-            site,
-            magnetic_ion_indices=dialog.selected_ion_indices(),
-            include_equivalent_sites=dialog.include_equivalent_sites(),
-        )
-        return run_blocking_call(
-            dialog,
-            lambda: run_prepared_dipolar_tensor_calculation(request),
-            title="Dipolar tensor",
-            description=f"Calculating the dipolar tensors at {site_count_text(request.site_count)}…",
-            cancellable=True,
-        )
-
-    def _open_nuclear_relaxation_dialog(self) -> None:
-        if self._host_structure is None:
-            QMessageBox.information(self, "Nuclear relaxation", "Load a host structure first.")
-            return
-        site = self.selected_muon_site()
-        if site is None:
-            QMessageBox.information(self, "Nuclear relaxation", "Select a muon site first.")
-            return
-        site_reason = self._muon_site_unavailable_reason()
-        if site_reason is not None:
-            QMessageBox.information(self, "Nuclear relaxation", site_reason)
-            return
-        distortion_available = distortion_structure(self._document, site) is not None
-        dialog = NuclearRelaxationDialog(
-            muon_site=site,
-            distortion_available=distortion_available,
-            elements=host_elements(self._host_structure.species),
-            options_state=self._nuclear_relaxation_options_state,
-            results_state=self._nuclear_relaxation_results_state,
-            calculate_callback=self._calculate_nuclear_relaxation_from_dialog,
-            parent=self,
-        )
-        dialog.exec()
-        self._nuclear_relaxation_options_state = dialog.options_state()
-        self._nuclear_relaxation_results_state = dialog.results_state()
-        self._emit_form_state_changed()
-
-    def _calculate_nuclear_relaxation_from_dialog(self, dialog: NuclearRelaxationDialog) -> object:
-        """Calculate the dialog's widths off the GUI thread; raises ``BlockingCallCancelled`` on cancel."""
-
-        if self._host_structure is None:
-            raise NuclearRelaxationError("load a host structure first")
-        site = self.selected_muon_site()
-        if site is None:
-            raise NuclearRelaxationError("select a muon site first")
-        site_reason = self._muon_site_unavailable_reason()
-        if site_reason is not None:
-            raise NuclearRelaxationError(site_reason)
-        request = prepare_nuclear_relaxation_calculation(
-            self._document, self._host_structure, site, dialog.options()
-        )
-        return run_blocking_call(
-            dialog,
-            lambda: run_prepared_nuclear_relaxation_calculation(request),
-            title="Nuclear relaxation",
-            description="Calculating the nuclear relaxation…",
-            cancellable=True,
-        )
-
-    def _contact_tie_checker(self) -> Callable[[int, float], tuple[str, ...]] | None:
-        """Return the contact-shell tie check of the selected site, or ``None`` when there is nothing to check.
-
-        There is nothing to check without a host, a contact coupling or a usable muon site.
-        """
-
-        if self._host_structure is None or not self._has_contact_coupling():
-            return None
-        try:
-            site = self.selected_muon_site()
-        except ValueError:
-            return None
-        if site is None or self._muon_site_unavailable_reason() is not None:
-            return None
-        try:
-            return contact_shell_tie_checker(
-                self._host_structure,
-                self._model,
-                [site.fractional_position],
-                find_equivalent_sites=self._include_equivalent_sites.isChecked(),
-            )
-        except ValueError:
-            return None
-
-    def _has_contact_coupling(self) -> bool:
-        try:
-            return self._contact_coupling_angstrom_minus3() is not None
-        except ValueError:
-            return False
-
-    def field_options(self) -> MagneticFieldOptions:
-        """The calculation options the page's form and settings give the next calculation."""
-
-        return MagneticFieldOptions(
-            demag_shape=self._demag_shape(),
-            demag_sample=self._active_demag_sample(),
-            measured_magnetization=self._measured_magnetization(),
-            find_equivalent_sites=self._include_equivalent_sites.isChecked(),
-            contact_coupling=self._contact_coupling_angstrom_minus3(),
-            **self._settings.option_values(),
-        )
-
-    def _demag_shape(self) -> str:
-        if self._advanced_demag_radio.isChecked():
-            return str(self._demag_sample.shape)
-        if self._sphere_radio.isChecked():
-            return "sphere"
-        if self._plate_radio.isChecked():
-            return "infinite_plate"
-        return "none"
-
-    def _active_demag_sample(self) -> DemagnetizingSample | None:
-        """Return the advanced sample, its orientation resolved against the host lattice."""
-
-        if not self._advanced_demag_radio.isChecked():
-            return None
-        if self._host_structure is None:
-            return self._demag_sample
-        return self._demag_sample.resolve_orientation(self._host_structure.lattice_vectors)
-
-    def _open_advanced_demag_dialog(self) -> None:
-        seed = self._demag_sample
-        if seed.shape == "none":
-            seed = DemagnetizingSample(shape="ellipsoid")
-        dialog = DemagnetizingFieldAdvancedDialog(
-            seed,
+        return workflow_table_utils.confirm_destructive(
             self,
-            lattice_vectors=(
-                None if self._host_structure is None else self._host_structure.lattice_vectors
-            ),
-        )
-        try:
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
-            self._demag_sample = dialog.selected_sample()
-        finally:
-            dialog.deleteLater()
-        self._advanced_demag_radio.setChecked(True)
-        self._refresh_demag_summary()
-        self._on_form_setting_changed()
-
-    def _refresh_demag_summary(self) -> None:
-        sample = self._demag_sample
-        shape = str(sample.shape).strip().lower()
-        if shape not in ADVANCED_DEMAG_SHAPES:
-            self._advanced_demag_summary.setText("No advanced shape selected.")
-            return
-        text = demag_sample_summary(sample)
-        if sample.normal_hkl is not None:
-            normal = " ".join(f"{value:g}" for value in sample.normal_hkl)
-            in_plane = " ".join(f"{value:g}" for value in sample.in_plane_uvw or ())
-            text += f"; normal ({normal}), in-plane [{in_plane}]"
-        elif sample.rotation is not None:
-            text += "; rotated sample axes"
-        self._advanced_demag_summary.setText(text)
-
-    def _measured_magnetization(self) -> tuple[float, float, float] | None:
-        if not self._measured_magnetization_check.isChecked():
-            return None
-        return self._measured_magnetization_input.value("measured magnetisation")
-
-    def _set_measured_magnetization_from_state(
-        self, enabled: object, values: object, *, preserve_edits: bool = False
-    ) -> None:
-        self._measured_magnetization_input.set_value(values, preserve_edits=preserve_edits)
-        self._measured_magnetization_check.setChecked(bool(enabled))
-
-    def _refresh_measured_magnetization_unit(self) -> None:
-        formula = (
-            "" if self._host_structure is None else reduced_formula(self._host_structure.species)[0]
-        )
-        self._measured_magnetization_unit.setText(
-            f"μB per {formula} (Cartesian x, y, z)"
-            if formula
-            else "μB per formula unit (Cartesian x, y, z)"
+            "Remove field calculation",
+            f"Remove {name}?",
+            detail=detail,
+            accept_label="Remove",
         )
 
-    def _on_measured_magnetization_toggled(self, _checked: bool) -> None:
-        self._sync_enabled_state()
-        self._on_form_setting_changed()
-
-    def _current_hyperfine_unit(self) -> str:
-        value = self._hyperfine_units.currentData()
-        return str(value or "angstrom^-3")
-
-    def _set_hyperfine_unit(self, unit: str) -> None:
-        index = self._hyperfine_units.findData(unit)
-        if index < 0:
-            index = self._hyperfine_units.findData("angstrom^-3")
-        if index >= 0:
-            self._hyperfine_units.setCurrentIndex(index)
-
-    def _contact_coupling_angstrom_minus3(self) -> float | None:
-        text = self._hyperfine_coupling.text().strip()
-        if not text:
-            return None
-        try:
-            value = float(text)
-        except ValueError as exc:
-            raise ValueError("hyperfine coupling must be a decimal number") from exc
-        if abs(value) <= 1e-15:
-            return None
-        return contact_coupling_to_angstrom_minus3(value, self._current_hyperfine_unit())
-
-    def _on_demag_shape_toggled(self, checked: bool) -> None:
-        self._advanced_demag_summary.setVisible(self._advanced_demag_radio.isChecked())
-        if checked:
-            self._on_form_setting_changed()
-
-    def _on_form_setting_changed(self, *_args: object) -> None:
-        self._clear_results(clear_state=True)
-        self._emit_form_state_changed()
-
-    def _emit_form_state_changed(self) -> None:
-        if self._restoring_form_state:
-            return
-        self.form_state_changed.emit(self.collect_state())
-
-    def _emit_pin_requested(self) -> None:
-        self.pin_requested.emit(self.collect_workspace_state())
-
-    def _on_title_edit_finished(self) -> None:
-        title = self._title_edit.text().strip() or "Magnetic Fields"
-        if self._title_edit.text() != title:
-            self._title_edit.setText(title)
-        self._title.setText(title)
-        if self._restoring_title:
-            return
-        self.workspace_title_changed.emit(title)
-
-    def _muon_site_to_state(self, site: MagneticMuonSiteOption | None) -> dict[str, Any] | None:
-        if site is None:
-            return None
-        payload = to_jsonable(
-            {
-                "source": site.source,
-                "label": site.label,
-                "fractional_position": site.fractional_position,
-                "cartesian_position": site.cartesian_position,
-                "cluster_label": site.cluster_label,
-                "source_label": site.source_label,
-                "distortion_structure_id": site.distortion_structure_id,
-                "include_distortion": site.include_distortion,
-                "properties": site.properties,
-            }
+    def _removal_consequence(self, keys: tuple[UUID, ...]) -> str:
+        with_results = sum(
+            1 for key in keys if (row := self._rows_by_id.get(key)) is not None and row.has_result
         )
-        return payload if isinstance(payload, dict) else None
-
-    def _muon_site_from_state(self, value: object) -> MagneticMuonSiteOption | None:
-        if not isinstance(value, Mapping):
-            return None
-        fractional_position = float_triplet_or_none(value.get("fractional_position"))
-        if fractional_position is None:
-            return None
-        cartesian_position = float_triplet_or_none(value.get("cartesian_position"))
-        if cartesian_position is None and self._host_structure is not None:
-            cartesian_position = site_cartesian_position(fractional_position, self._host_structure)
-
-        distortion_structure_id = uuid_or_none(value.get("distortion_structure_id"))
-
-        properties = value.get("properties")
-        site = MagneticMuonSiteOption(
-            source=str(value.get("source", CUSTOM_SITE_SOURCE)).strip() or CUSTOM_SITE_SOURCE,
-            label=str(value.get("label", "Custom site")).strip() or "Custom site",
-            fractional_position=fractional_position,
-            cartesian_position=cartesian_position,
-            cluster_label=str(value["cluster_label"]) if value.get("cluster_label") else None,
-            source_label=str(value["source_label"]) if value.get("source_label") else None,
-            distortion_structure_id=distortion_structure_id,
-            properties=dict(properties) if isinstance(properties, Mapping) else None,
-            include_distortion=bool(value.get("include_distortion", False))
-            and distortion_structure_id is not None,
-        )
-        if self._document is None or self._host_structure is None:
-            return site
-        return uep_site_in_host_cell(self._document, self._host_structure, site)
-
-    def _clear_results(self, *, clear_state: bool = False) -> None:
-        self._distribution_results = []
-        if clear_state:
-            self._field_results_state = None
-            self._loaded_demag_form = None
-        self._result_table.setRowCount(0)
-        self._calculation_status.setText("Results: -")
-        self._sync_distribution_plot_button()
-        self._refresh_field_breakdown()
-        self._refresh_older_method_note()
-
-    def _refresh_older_method_note(self) -> None:
-        """Show the older-method note while the table holds results that predate the method."""
-
-        self._older_method_note.setVisible(
-            self._result_table.rowCount() > 0 and self._results_use_older_method()
-        )
-
-    def _results_use_older_method(self) -> bool:
-        """Return whether the shown field results predate the current calculation method."""
-
-        return field_result_uses_older_method(
-            self._field_results_state,
-            self._loaded_demag_form,
-            self._model,
-            host_moments_moved=self._host_moments_moved,
-        )
-
-    def _refresh_field_breakdown(self) -> None:
-        """List the field terms that sum to the selected result row.
-
-        A commensurate row lists each term's vector; a distribution row lists
-        each term's mean vector and RMS magnitude over the phase samples.
-        """
-
-        rows: list[tuple[str, ...]] = []
-        hint = ""
-        contact_warnings: list[str] = []
-        headers = self._BREAKDOWN_HEADERS
-        selected_rows = sorted({item.row() for item in self._result_table.selectedItems()})
-        state = self._field_results_state
-        results = state.get("results") if isinstance(state, Mapping) else None
-        if (
-            not selected_rows
-            or not isinstance(results, Sequence)
-            or isinstance(results, (str, bytes))
-        ):
-            hint = (
-                "Select a result row to see its field terms."
-                if self._result_table.rowCount()
-                else ""
-            )
-        elif state.get("kind") != "commensurate":
-            headers = self._DISTRIBUTION_BREAKDOWN_HEADERS
-            if selected_rows[0] >= len(results) or not isinstance(
-                results[selected_rows[0]], Mapping
-            ):
-                hint = "Select a result row to see its field terms."
-            else:
-                payload = results[selected_rows[0]]
-                rows = self._distribution_breakdown_rows(payload)
-                contact_warnings = self._contact_shell_warning_lines(payload)
-                lines = []
-                member_hint = self._group_member_hint(payload, kind="distribution")
-                if member_hint:
-                    lines.append(member_hint)
-                checks = self._convergence_lines(payload.get("convergence"))
-                if checks:
-                    lines.extend(["Convergence checks:", *checks])
-                if not rows:
-                    lines.append(
-                        "This saved distribution has no term breakdown; recalculate to see it."
-                    )
-                elif len(selected_rows) > 1:
-                    lines.append(f"Showing {payload.get('site_label', 'the first selected site')}.")
-                hint = "\n".join(lines)
-        elif selected_rows[0] >= len(results) or not isinstance(results[selected_rows[0]], Mapping):
-            hint = "Select a result row to see its field terms."
-        else:
-            payload = results[selected_rows[0]]
-            contact_warnings = self._contact_shell_warning_lines(payload)
-            merge = self._merges_dipolar_and_lorentz(payload)
-            for label, key in self._BREAKDOWN_TERMS:
-                if merge and key == "lorentz_T":
-                    continue
-                vector = np.asarray(payload.get(key, ()), dtype=float)
-                if key == "applied_T" and (vector.shape != (3,) or not np.any(vector != 0.0)):
-                    continue
-                if merge and key == "dipolar_T":
-                    label = self._MERGED_DIPOLAR_LORENTZ_LABEL
-                    lorentz = np.asarray(payload.get("lorentz_T", ()), dtype=float)
-                    # A malformed saved payload leaves the merged row out, like any other term.
-                    vector = (
-                        vector + lorentz if lorentz.shape == vector.shape == (3,) else np.empty(0)
-                    )
-                if vector.shape == (3,):
-                    rows.append(
-                        (
-                            label,
-                            *format_vector_components(vector),
-                            format_table_number(np.linalg.norm(vector)),
-                        )
-                    )
-            if not rows:
-                hint = "This saved result has no term breakdown; recalculate to see it."
-            else:
-                total = np.asarray(payload.get("total_T", (0.0, 0.0, 0.0)), dtype=float)
-                rows.append(
-                    (
-                        "Total",
-                        *format_vector_components(total),
-                        format_table_number(np.linalg.norm(total)),
-                    )
-                )
-                hint_lines = []
-                member_hint = self._group_member_hint(payload, kind="commensurate")
-                if member_hint:
-                    hint_lines.append(member_hint)
-                if len(selected_rows) > 1:
-                    hint_lines.append(
-                        f"Showing {payload.get('site_label', 'the first selected site')}."
-                    )
-                hint = "\n".join(hint_lines)
-        self._breakdown_table.setHorizontalHeaderLabels(list(headers))
-        self._set_summary_rows(self._breakdown_table, rows)
-        self._breakdown_label.setVisible(bool(rows))
-        self._breakdown_table.setVisible(bool(rows))
-        self._breakdown_hint.setText(hint)
-        self._breakdown_hint.setVisible(bool(hint))
-        self._breakdown_contact_warning.setText("\n".join(contact_warnings))
-        self._breakdown_contact_warning.setVisible(bool(contact_warnings))
-
-    @classmethod
-    def _distribution_breakdown_rows(cls, payload: Mapping[str, object]) -> list[tuple[str, ...]]:
-        """Return the mean and RMS rows of a distribution payload, or none for an old record."""
-
-        return [
-            (
-                entry.label,
-                *format_vector_components(entry.mean_T, scale=entry.rms_T),
-                format_table_number(entry.rms_T),
-            )
-            for entry in saved_distribution_breakdown_entries(payload)
-        ]
-
-    @staticmethod
-    def _merges_dipolar_and_lorentz(payload: Mapping[str, object]) -> bool:
-        """Return whether a result was calculated for a structure with a component at q != 0."""
-
-        return payload_merges_dipolar_and_lorentz(payload)
-
-    @staticmethod
-    def _contact_shell_warning_lines(payload: Mapping[str, object]) -> list[str]:
-        """Return the saved contact-shell tie warnings of a result, each as one line."""
-
-        parameters = payload.get("calculation_parameters")
-        warnings = (
-            parameters.get("contact_shell_warnings") if isinstance(parameters, Mapping) else None
-        )
-        if not isinstance(warnings, Sequence) or isinstance(warnings, (str, bytes)):
-            return []
-        return [f"Contact shell: {warning}" for warning in warnings if isinstance(warning, str)]
-
-    @staticmethod
-    def _convergence_lines(raw_checks: object) -> list[str]:
-        """Return one line per saved convergence check of a distribution result."""
-
-        if not isinstance(raw_checks, Sequence) or isinstance(raw_checks, (str, bytes)):
-            return []
-        lines: list[str] = []
-        for check in raw_checks:
-            if not isinstance(check, Mapping):
-                continue
-            verdict = "OK" if check.get("converged") else "Needs attention"
-            lines.append(
-                f"{check.get('label', check.get('setting', 'Check'))}: {verdict}. {check.get('message', '')}".strip()
-            )
-        return lines
-
-    @staticmethod
-    def _entry_multiplicity(item: object) -> int:
-        raw = (
-            item.get("multiplicity", 1)
-            if isinstance(item, Mapping)
-            else getattr(item, "multiplicity", 1)
-        )
-        if isinstance(raw, bool) or not isinstance(raw, (int, np.integer)):
-            return 1
-        return max(1, int(raw))
-
-    @staticmethod
-    def _site_display_label(label: str, multiplicity: int, *, show_multiplicity: bool) -> str:
-        if multiplicity > 1 or (show_multiplicity and multiplicity >= 1):
-            return f"{label} (×{multiplicity})"
-        return label
-
-    @classmethod
-    def _member_tooltip(cls, item: object, *, kind: str) -> str:
-        raw_members = (
-            item.get("members") if isinstance(item, Mapping) else getattr(item, "members", ())
-        )
-        if not isinstance(raw_members, Sequence) or isinstance(raw_members, (str, bytes)):
+        if with_results <= 0:
             return ""
-        if len(raw_members) <= 1:
-            return ""
-        lines = [f"{plural(len(raw_members), 'equivalent site')} in this group:"]
-        limit = 12
-        for member in raw_members[:limit]:
-            if isinstance(member, Mapping):
-                m_label = str(member.get("site_label", ""))
-                pos = member.get("muon_position")
-                vec = member.get("total_T") if kind == "commensurate" else member.get("mean_T")
-                rms = member.get("total_rms_T")
-            else:
-                m_label = str(getattr(member, "site_label", ""))
-                pos = getattr(member, "muon_position", None)
-                vec = (
-                    getattr(member, "total", None)
-                    if kind == "commensurate"
-                    else getattr(member, "mean_T", None)
-                )
-                rms = getattr(member, "total_rms_T", None)
-            pos_text = (
-                f"({pos[0]:.4f}, {pos[1]:.4f}, {pos[2]:.4f})"
-                if isinstance(pos, Sequence) and len(pos) == 3
-                else "-"
-            )
-            if kind == "commensurate" and isinstance(vec, Sequence) and len(vec) == 3:
-                vec_text = ", ".join(format_vector_components(np.asarray(vec, dtype=float)))
-                lines.append(f"{m_label}: {pos_text}, B = ({vec_text}) T")
-            elif rms is not None:
-                lines.append(
-                    f"{m_label}: {pos_text}, RMS |B| = {format_table_number(float(rms))} T"
-                )
-            else:
-                lines.append(f"{m_label}: {pos_text}")
-        if len(raw_members) > limit:
-            lines.append(f"… and {len(raw_members) - limit} more.")
-        return "\n".join(lines)
+        return f"{plural(with_results, 'stored field result')} will also be removed."
 
-    @classmethod
-    def _group_member_hint(cls, payload: Mapping[str, object], *, kind: str) -> str:
-        mult = cls._entry_multiplicity(payload)
-        if mult <= 1:
-            return ""
-        if kind != "commensurate":
-            return f"Group of {plural(mult, 'equivalent site')} with matching |B| distribution."
-        summary = summarize_commensurate_group(payload)
-        parts: list[str] = []
-        if summary.directions_vary:
-            parts.append(
-                f"Group of {plural(mult, 'equivalent site')} with matching |B| "
-                "(field vector directions vary across members)."
-            )
-        else:
-            parts.append(f"Group of {plural(mult, 'equivalent site')} with matching |B|.")
-        if summary.group_mean_magnitude_T is not None:
-            parts.append(
-                "Representative vector shown; group mean |B| = "
-                f"{format_table_number(summary.group_mean_magnitude_T)} T."
-            )
-        return " ".join(parts)
-
-    def _populate_commensurate_results(self, results: object, *, site_source: str) -> None:
-        self._distribution_results = []
-        result_list = list(results)
-        self._field_results_state = self._field_results_to_state(
-            "commensurate", result_list, site_source=site_source
+    def _on_row_remove_clicked(self, button: SelectionSnapshotToolButton, row_id: UUID) -> None:
+        snapshot_keys = self._snapshot_row_ids(button.selection_snapshot_rows)
+        target_ids = resolve_target_keys(
+            button,
+            clicked_key=row_id,
+            snapshot_keys=snapshot_keys,
+            eligibility=lambda _key: True,
+            parent=self,
+            action="Remove",
+            title="Remove field calculations",
+            confirm_unprompted=lambda: self._confirm_single_remove(row_id),
+            consequence=self._removal_consequence,
         )
-        self._result_table.setRowCount(0)
-        mults = [self._entry_multiplicity(result) for result in result_list]
-        show_mult = any(mult > 1 for mult in mults)
-        for result, mult in zip(result_list, mults, strict=True):
-            total = np.asarray(result.total, dtype=float)
-            self._append_result_row(
-                self._site_display_label(result.site_label, mult, show_multiplicity=show_mult),
-                total,
-                float(result.magnitude),
-                self._result_type_label(
-                    "field" if result.distortion is None else _DISTORTION_CORRECTED_FIELD
-                ),
-                tooltip=self._member_tooltip(result, kind="commensurate"),
-            )
-        self._finish_result_rows()
+        if target_ids:
+            self.remove_requested.emit(target_ids, True)
 
-    def _populate_distribution_results(self, results: object, *, site_source: str) -> None:
-        self._distribution_results = list(results)
-        self._field_results_state = self._field_results_to_state(
-            "distribution", self._distribution_results, site_source=site_source
-        )
-        self._result_table.setRowCount(0)
-        mults = [self._entry_multiplicity(result) for result in self._distribution_results]
-        show_mult = any(mult > 1 for mult in mults)
-        for index, (result, mult) in enumerate(zip(self._distribution_results, mults, strict=True)):
-            fields = np.asarray(result.fields_T, dtype=float)
-            mean = np.mean(fields, axis=0)
-            magnitudes = np.linalg.norm(fields, axis=1)
-            self._append_result_row(
-                self._site_display_label(result.site_label, mult, show_multiplicity=show_mult),
-                mean,
-                float(np.mean(magnitudes)),
-                self._result_type_label(
-                    _distribution_label(getattr(result, "calculation_parameters", None))
-                ),
-                distribution_index=index,
-                tooltip=self._member_tooltip(result, kind="distribution"),
-            )
-        self._finish_result_rows()
-        self._sync_distribution_plot_button()
+    def _on_delete_shortcut(self) -> None:
+        selected = self.selected_row_ids()
+        if selected:
+            self.remove_requested.emit(selected, False)
 
-    def _restore_field_results(self) -> None:
-        state = self._field_results_state
-        self._distribution_results = []
-        self._result_table.setRowCount(0)
-        self._calculation_status.setText("Results: -")
-        if not isinstance(state, Mapping):
-            self._sync_distribution_plot_button()
-            return
-        kind = str(state.get("kind", "")).strip()
-        results = state.get("results")
-        if not isinstance(results, Sequence) or isinstance(results, (str, bytes)):
-            self._sync_distribution_plot_button()
-            return
-        result_payloads = [dict(result) for result in results if isinstance(result, Mapping)]
-        non_finite_label = non_finite_field_label(result_payloads)
-        if non_finite_label is not None:
-            self._calculation_status.setText(
-                f"Results: the saved field at {non_finite_label} is not a finite number "
-                "(NaN or infinity), so it is not shown."
-            )
-            self._sync_distribution_plot_button()
-            return
-        mults = [self._entry_multiplicity(result) for result in result_payloads]
-        show_mult = any(mult > 1 for mult in mults)
-        total_sites = sum(mults)
-        if kind == "commensurate":
-            for result, mult in zip(result_payloads, mults, strict=True):
-                total = np.asarray(result.get("total_T", (0.0, 0.0, 0.0)), dtype=float)
-                if total.shape != (3,):
-                    total = np.zeros(3, dtype=float)
-                magnitude = float(result.get("magnitude_T", np.linalg.norm(total)))
-                result_type = self._result_type_label(
-                    _DISTORTION_CORRECTED_FIELD if "distortion_T" in result else "field"
-                )
-                self._append_result_row(
-                    self._site_display_label(
-                        str(result.get("site_label", "site")), mult, show_multiplicity=show_mult
-                    ),
-                    total,
-                    magnitude,
-                    result_type,
-                    tooltip=self._member_tooltip(result, kind="commensurate"),
-                )
-            self._finish_result_rows()
-            if total_sites > len(result_payloads):
-                status = (
-                    f"Results: restored {plural(len(result_payloads), 'unique commensurate field value')} "
-                    f"across {plural(total_sites, 'equivalent site')}."
-                )
-            else:
-                status = (
-                    f"Results: restored {plural(len(result_payloads), 'commensurate field value')}."
-                )
-            self._calculation_status.setText(status + self._estimate_status_suffix())
-        elif kind == "distribution":
-            self._distribution_results = [
-                self._distribution_result_from_payload(result) for result in result_payloads
+    # --- Context menu -------------------------------------------------------
+
+    def _row_menu_actions(self) -> tuple[RowMenuAction, ...]:
+        def _as_ids(keys: Sequence[object]) -> tuple[UUID, ...]:
+            return tuple(key for key in keys if isinstance(key, UUID))
+
+        def _calculable(keys: Sequence[object]) -> list[UUID]:
+            return [
+                rid
+                for rid in _as_ids(keys)
+                if (row := self._rows_by_id.get(rid)) is not None and row.can_calculate
             ]
-            for index, (result, mult) in enumerate(zip(result_payloads, mults, strict=True)):
-                try:
-                    fields = distribution_fields_from_json(result)
-                except (TypeError, ValueError):
-                    fields = np.zeros((0, 3), dtype=float)
-                if fields.ndim == 2 and fields.shape[1] == 3 and fields.size:
-                    mean = np.mean(fields, axis=0)
-                    magnitude = float(np.mean(np.linalg.norm(fields, axis=1)))
-                else:
-                    mean = np.zeros(3, dtype=float)
-                    magnitude = 0.0
-                self._append_result_row(
-                    self._site_display_label(
-                        str(result.get("site_label", f"site {index + 1}")),
-                        mult,
-                        show_multiplicity=show_mult,
-                    ),
-                    mean,
-                    magnitude,
-                    self._result_type_label(
-                        _distribution_label(result.get("calculation_parameters"))
-                    ),
-                    distribution_index=index,
-                    tooltip=self._member_tooltip(result, kind="distribution"),
-                )
-            self._finish_result_rows()
-            if total_sites > len(result_payloads):
-                status = (
-                    f"Results: restored {plural(len(result_payloads), 'unique incommensurate distribution')} "
-                    f"across {plural(total_sites, 'equivalent site')}."
-                )
-            else:
-                status = f"Results: restored {plural(len(result_payloads), 'incommensurate distribution')}."
-            self._calculation_status.setText(status + self._estimate_status_suffix())
-        self._sync_distribution_plot_button()
 
-    @staticmethod
-    def _distribution_result_from_payload(payload: dict[str, object]) -> object:
-        """Return the saved distribution as a result object, or the payload when it is malformed.
+        def _calculate_tooltip(keys: Sequence[object]) -> str:
+            ids = _as_ids(keys)
+            if not ids or _calculable(ids):
+                return ""
+            reasons = [
+                row.status_reason
+                for rid in ids
+                if (row := self._rows_by_id.get(rid)) is not None and row.status_reason
+            ]
+            return reasons[0] if reasons else "Selected calculation rows are not ready to run."
 
-        The distribution plot reads result attributes, so a restored row must
-        hand it the same kind of object a fresh calculation does.
-        """
+        def _with_results(keys: Sequence[object]) -> list[UUID]:
+            return [
+                rid
+                for rid in _as_ids(keys)
+                if (row := self._rows_by_id.get(rid)) is not None and row.has_result
+            ]
 
-        try:
-            return MagneticFieldDistributionResult.from_json(payload)
-        except (TypeError, ValueError, KeyError):
-            return payload
+        def _single_row(keys: Sequence[object]) -> MagneticFieldRowDisplay | None:
+            ids = _as_ids(keys)
+            return self._rows_by_id.get(ids[0]) if len(ids) == 1 else None
 
-    def _results_are_estimates(self) -> bool:
-        """Return whether the shown field results were computed at an unrelaxed UEP site."""
-
-        state = self._field_results_state
-        return isinstance(state, Mapping) and is_unrelaxed_site_source(state.get("site_source"))
-
-    def _result_type_label(self, result_type: str) -> str:
         return (
-            f"{result_type}, unrelaxed estimate" if self._results_are_estimates() else result_type
-        )
-
-    def _estimate_status_suffix(self) -> str:
-        return UNRELAXED_ESTIMATE_SUFFIX if self._results_are_estimates() else ""
-
-    def _field_results_to_state(
-        self, kind: str, results: object, *, site_source: str
-    ) -> dict[str, object]:
-        payloads: list[dict[str, object]] = []
-        for result in results:
-            if hasattr(result, "to_json"):
-                payload = result.to_json()
-            elif isinstance(result, Mapping):
-                payload = dict(result)
-            else:
-                payload = self._field_result_object_to_state(result)
-            jsonable = to_jsonable(payload)
-            if isinstance(jsonable, Mapping):
-                payloads.append(dict(jsonable))
-        state: dict[str, object] = {
-            "kind": kind,
-            "results": payloads,
-            "site_source": site_source,
-            CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
-            HOST_MOMENT_METHOD_VERSION_KEY: HOST_MOMENT_METHOD_VERSION,
-            SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
-        }
-        if self._demag_shape() == "image_plate":
-            state[PLATE_METHOD_VERSION_KEY] = PLATE_METHOD_VERSION
-        if translation_method_applies(state):
-            state[TRANSLATION_METHOD_VERSION_KEY] = TRANSLATION_METHOD_VERSION
-        return state
-
-    @staticmethod
-    def _field_result_object_to_state(result: object) -> dict[str, object]:
-        if hasattr(result, "fields_T"):
-            fields = np.asarray(getattr(result, "fields_T", []), dtype=float)
-            return {
-                "site_label": str(getattr(result, "site_label", "site")),
-                "muon_position": list(getattr(result, "muon_position", (0.0, 0.0, 0.0))),
-                "fields_T": fields.tolist(),
-                "histogram_centres_T": np.asarray(
-                    getattr(result, "histogram_centres_T", []), dtype=float
-                ).tolist(),
-                "histogram_counts": np.asarray(
-                    getattr(result, "histogram_counts", []), dtype=float
-                ).tolist(),
-                "calculation_parameters": dict(getattr(result, "calculation_parameters", {})),
-            }
-        total = np.asarray(getattr(result, "total", (0.0, 0.0, 0.0)), dtype=float)
-        return {
-            "site_label": str(getattr(result, "site_label", "site")),
-            "muon_position": list(getattr(result, "muon_position", (0.0, 0.0, 0.0))),
-            "total_T": total.tolist(),
-            "magnitude_T": float(getattr(result, "magnitude", np.linalg.norm(total))),
-        }
-
-    def _append_result_row(
-        self,
-        label: str,
-        field: np.ndarray,
-        magnitude: float,
-        result_type: str,
-        *,
-        distribution_index: int | None = None,
-        tooltip: str = "",
-    ) -> None:
-        """Add one result row; end a fill with ``_finish_result_rows``, which fits the rows."""
-
-        row = self._result_table.rowCount()
-        self._result_table.insertRow(row)
-        values = [
-            label,
-            *format_vector_components(field[:3], scale=magnitude),
-            format_table_number(magnitude),
-            result_type,
-        ]
-        for column, value in enumerate(values):
-            item = QTableWidgetItem(str(value))
-            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            if distribution_index is not None:
-                item.setData(_DISTRIBUTION_RESULT_ROLE, int(distribution_index))
-            if tooltip:
-                item.setToolTip(tooltip)
-            self._result_table.setItem(row, column, item)
-
-    def _finish_result_rows(self) -> None:
-        """Fit the appended rows and select the first.
-
-        Runs once per fill: resizing after every row is quadratic in the row count.
-        """
-
-        self._refresh_older_method_note()
-        self._result_table.resizeRowsToContents()
-        if self._result_table.rowCount() > 0:
-            self._result_table.selectRow(0)
-
-    def _selected_distribution_results(self) -> tuple[object, ...]:
-        selected = self._result_table.selectedItems()
-        if not selected:
-            return ()
-        results: list[object] = []
-        for row in sorted({item.row() for item in selected}):
-            item = self._result_table.item(row, 0)
-            if item is None:
-                continue
-            raw_index = item.data(_DISTRIBUTION_RESULT_ROLE)
-            if raw_index is None:
-                continue
-            try:
-                index = int(raw_index)
-            except (TypeError, ValueError):
-                continue
-            if 0 <= index < len(self._distribution_results):
-                results.append(self._distribution_results[index])
-        return tuple(results)
-
-    def _sync_distribution_plot_button(self) -> None:
-        self._open_distribution_button.setEnabled(bool(self._selected_distribution_results()))
-        state = self._field_results_state
-        results = state.get("results") if isinstance(state, Mapping) else None
-        self._polarisation_button.setEnabled(
-            isinstance(results, Sequence)
-            and not isinstance(results, (str, bytes))
-            and bool(results)
-            and non_finite_field_label(
-                [result for result in results if isinstance(result, Mapping)]
-            )
-            is None
-        )
-
-    def _open_distribution_plot(self) -> None:
-        results = self._selected_distribution_results()
-        if not results:
-            QMessageBox.information(
-                self, "Field distribution", "Select an incommensurate distribution result first."
-            )
-            return
-        site = self._selected_muon_site
-        dialog = MagneticFieldDistributionDialog(
-            results,
-            self,
-            estimate=self._results_are_estimates(),
-            older_method=self._results_use_older_method(),
-            provenance=export_provenance(
-                self._document, site_source_job_ids(site.properties if site else None)
+            RowMenuAction(
+                "Calculate",
+                lambda keys: bool(_calculable(keys)),
+                lambda keys: self.calculate_requested.emit(tuple(_calculable(keys))),
+                tooltip_for=_calculate_tooltip,
+            ),
+            RowMenuAction(
+                "Open results",
+                lambda keys: bool(_with_results(keys)),
+                lambda keys: self.open_results_requested.emit(tuple(_with_results(keys))),
+                tooltip_for=lambda keys: (
+                    "" if _with_results(keys) else "Calculate this row first to view results."
+                ),
+            ),
+            RowMenuAction(
+                "Configure…",
+                lambda keys: bool(_as_ids(keys)),
+                lambda keys: self.configure_requested.emit(_as_ids(keys)),
+            ),
+            RowMenuAction(
+                "Duplicate",
+                lambda keys: len(_as_ids(keys)) == 1,
+                lambda keys: self.duplicate_requested.emit(_as_ids(keys)[0]),
+                tooltip_for=lambda keys: (
+                    "" if len(_as_ids(keys)) == 1 else "Select a single row to duplicate."
+                ),
+            ),
+            RowMenuAction(
+                "Dipolar tensor…",
+                lambda keys: (row := _single_row(keys)) is not None and row.can_open_analysis,
+                lambda keys: self.dipolar_tensor_requested.emit(_as_ids(keys)[0]),
+                separator_before=True,
+                tooltip_for=lambda keys: (
+                    ""
+                    if (row := _single_row(keys)) is not None and row.can_open_analysis
+                    else "Select a single row with a valid muon site."
+                ),
+            ),
+            RowMenuAction(
+                "Nuclear widths…",
+                lambda keys: (row := _single_row(keys)) is not None and row.can_open_analysis,
+                lambda keys: self.nuclear_widths_requested.emit(_as_ids(keys)[0]),
+                tooltip_for=lambda keys: (
+                    ""
+                    if (row := _single_row(keys)) is not None and row.can_open_analysis
+                    else "Select a single row with a valid muon site."
+                ),
+            ),
+            RowMenuAction(
+                "Inspect failure",
+                lambda keys: (row := _single_row(keys)) is not None and row.has_error,
+                lambda keys: self.inspect_failure_requested.emit(_as_ids(keys)[0]),
+                tooltip_for=lambda keys: (
+                    ""
+                    if (row := _single_row(keys)) is not None and row.has_error
+                    else "Select a failed row to inspect its error."
+                ),
+            ),
+            RowMenuAction(
+                REMOVE_ACTION_TEXT,
+                lambda keys: bool(_as_ids(keys)),
+                lambda keys: self.remove_requested.emit(_as_ids(keys), False),
+                separator_before=True,
             ),
         )
-        dialog.exec()
+
+    # --- Action bar & run bar state -----------------------------------------
+
+    def _row_index_for_id(self, row_id: UUID) -> int | None:
+        for index, row in enumerate(self._rows):
+            if row.row_id == row_id:
+                return index
+        return None
+
+    def _refresh_action_states(self) -> None:
+        selected_ids = self.selected_row_ids()
+        selected_rows = [self._rows_by_id[rid] for rid in selected_ids if rid in self._rows_by_id]
+        selected_count = len(selected_rows)
+
+        self._magnetic_structures_button.setEnabled(self._has_host)
+        self._samples_button.setEnabled(self._has_host)
+        self._add_sites_button.setEnabled(self._has_host)
+        self._add_manual_site_button.setEnabled(self._has_host)
+
+        if selected_count:
+            self._selection_count_label.setText(f"{selected_count} selected")
+        else:
+            self._selection_count_label.setText("")
+
+        self._remove_selected_button.setEnabled(selected_count > 0)
+        self._batch_configure_button.setEnabled(selected_count > 0)
+
+        selected_with_results = [row for row in selected_rows if row.has_result]
+        self._open_results_button.setEnabled(bool(selected_with_results))
+        self._open_results_button.setToolTip(
+            "Open the non-modal field results window for the selected calculation."
+            if selected_with_results
+            else "Select a calculation row with calculated field results."
+        )
+
+        polarisation_pool = selected_rows if selected_rows else self._rows
+        polarisation_ready = [row for row in polarisation_pool if row.has_result]
+        self._polarisation_button.setEnabled(bool(polarisation_ready))
+        self._polarisation_button.setToolTip(
+            "Simulate muon-spin polarisation from the selected completed field calculations."
+            if selected_rows and polarisation_ready
+            else (
+                "Simulate muon-spin polarisation from all completed field calculations."
+                if polarisation_ready
+                else "Complete at least one field calculation before opening Polarisation."
+            )
+        )
+
+        if selected_rows:
+            self._calculate_button.setText(CALCULATE_SELECTED_TEXT)
+            calculable = [row for row in selected_rows if row.can_calculate]
+            self._calculate_button.setEnabled(bool(calculable))
+            if calculable:
+                self._calculate_button.setToolTip(
+                    f"Calculate local magnetic fields for {plural(len(calculable), 'selected row')}."
+                )
+            else:
+                reason = next((row.status_reason for row in selected_rows if row.status_reason), "")
+                self._calculate_button.setToolTip(
+                    reason or "Selected calculation rows are not ready to run."
+                )
+        else:
+            self._calculate_button.setText(CALCULATE_ALL_TEXT)
+            calculable = [row for row in self._rows if row.can_calculate]
+            self._calculate_button.setEnabled(bool(calculable))
+            if calculable:
+                self._calculate_button.setToolTip(
+                    f"Calculate local magnetic fields for all {plural(len(calculable), 'ready row')}."
+                )
+            elif not self._rows:
+                self._calculate_button.setToolTip(
+                    "Add a muon site and assign a magnetic structure to calculate."
+                )
+            else:
+                reason = next((row.status_reason for row in self._rows if row.status_reason), "")
+                self._calculate_button.setToolTip(reason or "No calculation rows are ready to run.")
+
+    def _emit_open_results(self) -> None:
+        ids = tuple(
+            rid
+            for rid in self.selected_row_ids()
+            if (row := self._rows_by_id.get(rid)) is not None and row.has_result
+        )
+        if ids:
+            self.open_results_requested.emit(ids)
+
+    def _emit_open_polarisation(self) -> None:
+        self.open_polarisation_requested.emit(self.selected_row_ids())
+
+    def _emit_remove_selected(self) -> None:
+        ids = self.selected_row_ids()
+        if ids:
+            self.remove_requested.emit(ids, False)
+
+    def _emit_batch_configure(self) -> None:
+        ids = self.selected_row_ids()
+        if ids:
+            self.configure_requested.emit(ids)
+
+    def _emit_calculate(self) -> None:
+        selected = self.selected_row_ids()
+        if selected:
+            calculable = tuple(
+                rid
+                for rid in selected
+                if (row := self._rows_by_id.get(rid)) is not None and row.can_calculate
+            )
+            if calculable:
+                self.calculate_requested.emit(calculable)
+        else:
+            calculable = tuple(row.row_id for row in self._rows if row.can_calculate)
+            if calculable:
+                self.calculate_requested.emit(calculable)
+
+
+__all__ = [
+    "CALCULATE_ALL_TEXT",
+    "CALCULATE_SELECTED_TEXT",
+    "CHOOSE_STRUCTURE_TEXT",
+    "EMPTY_ROWS_TEXT",
+    "FIELD_CALCULATION_COLUMNS",
+    "MANAGE_SAMPLES_TEXT",
+    "MANAGE_STRUCTURES_TEXT",
+    "MagneticFieldRowDisplay",
+    "MagneticFieldWidget",
+    "NO_SAMPLE_TEXT",
+]
