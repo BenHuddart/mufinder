@@ -80,9 +80,12 @@ from mufinder.app.selection_snapshot import (
     select_and_reveal_table_rows,
 )
 from mufinder.app.theme import (
+    card_margins,
+    form_spacing,
     is_theme_change_event,
     make_empty_state_label,
     muted_text_brush,
+    page_margins,
     status_brush,
     style_hint_text,
     style_section_subtitle,
@@ -127,6 +130,7 @@ from mufinder.app.workflow_table_utils import (
     row_display_name,
     selected_table_rows,
     set_flex_column_base_width,
+    set_header_tooltips,
     set_workflow_table_item,
     standard_row_actions,
     style_workflow_configure_button,
@@ -2928,6 +2932,107 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
 
         self._row_remover = remover
 
+    def _build_unified_jobs_layout(
+        self,
+        *,
+        title: str,
+        subtitle: str,
+        jobs_group_title: str,
+        columns: Sequence[tuple[str, str]],
+        flex_column_weights: Mapping[int, int],
+        primary_action_button: QPushButton | None = None,
+    ) -> None:
+        """Build the standard header, ``Jobs`` table groupbox and bottom ``Run Jobs`` bar."""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
+
+        title_label = QLabel(title)
+        style_section_title(title_label)
+        layout.addWidget(title_label)
+        subtitle_label = QLabel(subtitle)
+        subtitle_label.setWordWrap(True)
+        style_section_subtitle(subtitle_label)
+        layout.addWidget(subtitle_label)
+
+        sources_group = QGroupBox(jobs_group_title)
+        sources_layout = QVBoxLayout(sources_group)
+        sources_layout.setContentsMargins(card_margins())
+        sources_layout.setSpacing(form_spacing())
+
+        self._sources_table = create_workflow_table(
+            tuple(header for header, _tip in columns),
+            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
+            stretch_last_section=False,
+            accessible_name=jobs_group_title,
+        )
+        apply_padded_table_rows(self._sources_table)
+        header = self._sources_table.horizontalHeader()
+        if self._SOURCE_REMOVE_COLUMN is not None:
+            header.setSectionResizeMode(self._SOURCE_REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
+            self._sources_table.setColumnWidth(self._SOURCE_REMOVE_COLUMN, 34)
+        set_header_tooltips(
+            self._sources_table,
+            {header_text: tip for header_text, tip in columns if tip},
+        )
+        if flex_column_weights:
+            distribute_spare_column_width(self._sources_table, flex_column_weights)
+        self._sources_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._sources_table.itemSelectionChanged.connect(self._update_actions)
+        self._sources_table.setToolTip(
+            "Right-click selected rows to run, cancel, inspect, configure, or remove them."
+        )
+        sources_layout.addWidget(self._sources_table, 1)
+        sources_layout.addWidget(self._make_empty_sites_label(sources_group), 1)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(form_spacing())
+        actions.addWidget(self._make_add_sites_button(sources_group))
+        if primary_action_button is not None:
+            actions.addWidget(primary_action_button)
+        actions.addStretch(1)
+        self._selection_count_label = QLabel("", sources_group)
+        style_hint_text(self._selection_count_label)
+        actions.addWidget(self._selection_count_label)
+        self._remove_selected_button = QPushButton(REMOVE_SELECTED_TEXT, sources_group)
+        self._remove_selected_button.clicked.connect(
+            guard_action("removing sites", self._remove_selected_sources, parent=self)
+        )
+        actions.addWidget(self._remove_selected_button)
+        self._batch_configure_button = QPushButton("Configure selected parameters…", sources_group)
+        self._batch_configure_button.clicked.connect(self._emit_batch_configure)
+        actions.addWidget(self._batch_configure_button)
+        sources_layout.addLayout(actions)
+        layout.addWidget(sources_group, 1)
+
+        run_group = QGroupBox("Run Jobs")
+        run_layout = QVBoxLayout(run_group)
+        run_layout.setContentsMargins(card_margins())
+        run_row = QHBoxLayout()
+        run_row.setSpacing(form_spacing())
+        run_row.addStretch(1)
+        self._submit_local_button = QPushButton(run_group)
+        self._submit_cluster_button = QPushButton(run_group)
+        self._submit_local_button.clicked.connect(self._emit_submit_local)
+        self._submit_cluster_button.clicked.connect(self._emit_submit_cluster)
+        run_row.addWidget(self._submit_local_button)
+        run_row.addWidget(self._submit_cluster_button)
+        run_layout.addLayout(run_row)
+        layout.addWidget(run_group)
+
+        self._bind_source_row_menu(extra_actions=(self._remove_action(),))
+        self._bind_remove_keys()
+        self._sources_feedback = SelectionFeedback(
+            self._sources_table,
+            count_label=self._selection_count_label,
+            run_local_button=self._submit_local_button,
+            run_cluster_button=self._submit_cluster_button,
+            status_for_row=self._source_row_status,
+            selection_buttons=(self._remove_selected_button,),
+        )
+        self.set_sources([])
+
     def _make_add_sites_button(self, parent: QWidget) -> QPushButton:
         """Return the ``Add sites…`` button, for the subclass to place in its controls."""
 
@@ -3264,15 +3369,16 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
 
     def _execute_removal(self, keys: Sequence[str]) -> None:
         rows_by_key = {row.key: index for index, row in enumerate(self._source_rows)}
-        removable = [rows_by_key[key] for key in keys if key in rows_by_key]
-        if not removable:
+        targets = [(rows_by_key[key], key) for key in dict.fromkeys(keys) if key in rows_by_key]
+        if not targets:
             return
+        target_keys = [key for _row, key in targets]
         if self._row_remover is not None:
-            self._row_remover.remove_keys(keys)
+            self._row_remover.remove_keys(target_keys)
         else:
-            self.remove_requested.emit(list(keys))
+            self.remove_requested.emit(target_keys)
         remaining = {row.key for row in self._source_rows}
-        gone = [row for row, key in zip(removable, keys, strict=True) if key not in remaining]
+        gone = [row for row, key in targets if key not in remaining]
         if gone:
             focus_table_after_removal(self._sources_table, gone[0])
 
@@ -3305,8 +3411,16 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
             f"Remove {count}",
         ):
             return
-        self.remove_requested.emit(keys)
+        current_rows_by_key = {row.key: index for index, row in enumerate(self._source_rows)}
+        targets = [
+            (current_rows_by_key[key], key)
+            for key in keys
+            if key in current_rows_by_key and self._key_is_removable(key)
+        ]
+        if not targets:
+            return
+        self.remove_requested.emit([key for _row, key in targets])
         remaining = {row.key for row in self._source_rows}
-        gone = [row for row, key in zip(removable, keys, strict=True) if key not in remaining]
+        gone = [row for row, key in targets if key not in remaining]
         if gone:
             focus_table_after_removal(self._sources_table, gone[0])

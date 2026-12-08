@@ -63,7 +63,7 @@ from uuid import UUID
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
-from mufinder.domain.charge_states import is_muonium
+from mufinder.domain.charge_states import canonical_charge_state, is_muonium
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
@@ -1288,11 +1288,9 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             phonon_path = None if output_dir is None else output_dir / f"{seed_name}.phonon"
 
         zpe = muon_zpe(phonon)
-        candidate = self._source_candidate_for_job(job)
+        source_provenance = self._input_source_provenance(job)
         payload: dict[str, object] = {
-            "source_site_id": str(candidate.site.id) if candidate is not None else None,
-            "source_relaxation_job_id": str(candidate.job.id) if candidate is not None else None,
-            "charge_state": charge_state_for_job(candidate.job) if candidate is not None else None,
+            **source_provenance,
             "phonon_file": str(phonon_path) if phonon_path is not None else "",
             "gamma_only": len(phonon.qpoints) == 1 and phonon.qpoints[0].is_gamma,
             "phonon_mode_eigenvalues_cm": [
@@ -1322,9 +1320,88 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         warnings = [] if mass_warning is None else [mass_warning]
         return ControllerResult(payload=payload, warnings=warnings)
 
-    def _source_candidate_for_job(self, job: Job) -> QuantumSourceCandidate | None:
-        _definition, key = self.definition_and_key_for_job(job)
-        return None if key is None else self.candidate_by_key(key)
+    def _input_source_provenance(self, job: Job) -> dict[str, str | None]:
+        """Resolve input-time source site, relaxation job and charge state for ``job``.
+
+        Reads the owning definition's ``phonon_source_run_ids_by_label`` and
+        stored ``configuration["sources"]`` entry first so a site that was
+        re-relaxed or became ineligible while the phonon job ran still records
+        the relaxation that actually seeded its inputs, falling back to the
+        current eligible candidate only for fields not recorded there.
+        """
+
+        source_site_id: str | None = None
+        source_relaxation_job_id: str | None = None
+        charge_state: str | None = None
+        document = self._context.document()
+        definition, key = self.definition_and_key_for_job(job)
+
+        if document is not None and definition is not None and key is not None:
+            source_runs = definition.parameters.get(PHONON_SOURCE_RUN_MAPPING)
+            raw_run_id = source_runs.get(key) if isinstance(source_runs, Mapping) else None
+            if isinstance(raw_run_id, str) and raw_run_id.strip():
+                try:
+                    source_run = document.runs.get(UUID(raw_run_id.strip()))
+                except ValueError:
+                    source_run = None
+                if source_run is not None and source_run.job_id is not None:
+                    source_relaxation_job_id = str(source_run.job_id)
+                    source_job = document.jobs.get(source_run.job_id)
+                    charge_state = charge_state_for_job(source_job)
+
+            config = definition.parameters.get("configuration")
+            sources = config.get("sources") if isinstance(config, Mapping) else None
+            if isinstance(sources, list):
+                for entry in sources:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    entry_key = str(entry.get("key") or entry.get("site_id") or "").strip()
+                    if entry_key != key:
+                        continue
+                    raw_site = entry.get("site_id")
+                    if isinstance(raw_site, str) and raw_site.strip():
+                        source_site_id = raw_site.strip()
+                    if source_relaxation_job_id is None:
+                        raw_job = entry.get("source_relaxation_job_id")
+                        if isinstance(raw_job, str) and raw_job.strip():
+                            source_relaxation_job_id = raw_job.strip()
+                    if charge_state is None:
+                        raw_charge = entry.get("charge_state")
+                        if isinstance(raw_charge, str) and raw_charge.strip():
+                            charge_state = canonical_charge_state(raw_charge)
+                        elif source_relaxation_job_id is not None:
+                            try:
+                                entry_job = document.jobs.get(UUID(source_relaxation_job_id))
+                            except ValueError:
+                                entry_job = None
+                            charge_state = charge_state_for_job(entry_job)
+                    break
+
+            if source_site_id is None:
+                raw_prefix, _sep, charge_suffix = key.partition(":")
+                try:
+                    parsed_site_id = UUID(raw_prefix)
+                except ValueError:
+                    parsed_site_id = None
+                if parsed_site_id is not None and parsed_site_id in document.sites:
+                    source_site_id = str(parsed_site_id)
+                if charge_state is None and charge_suffix:
+                    charge_state = canonical_charge_state(charge_suffix)
+
+        if key is not None and (
+            source_site_id is None or source_relaxation_job_id is None or charge_state is None
+        ):
+            candidate = self.candidate_by_key(key)
+            if candidate is not None:
+                source_site_id = source_site_id or str(candidate.site.id)
+                source_relaxation_job_id = source_relaxation_job_id or str(candidate.job.id)
+                charge_state = charge_state or charge_state_for_job(candidate.job)
+
+        return {
+            "source_site_id": source_site_id,
+            "source_relaxation_job_id": source_relaxation_job_id,
+            "charge_state": charge_state,
+        }
 
     # --- view contract ---
 

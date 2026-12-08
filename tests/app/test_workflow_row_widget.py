@@ -608,3 +608,35 @@ def test_a_stale_chosen_site_is_greyed_with_the_reason(page) -> None:
     assert STALE_REASON in [
         table.item(1, c).text() for c in range(table.columnCount()) if table.item(1, c)
     ]
+
+
+def test_removal_revalidates_targets_when_table_rebuilds_during_confirmation(
+    page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.controllers import StubRowRemover
+
+    widget, make_row, _title = page
+    widget.set_sources([make_row("a"), make_row("b"), make_row("c")])
+    removed: list[list[str]] = []
+
+    def _drop(keys) -> None:
+        removed.append(list(keys))
+        widget.set_sources([row for row in widget._source_rows if row.key not in keys])
+
+    widget.set_row_remover(StubRowRemover(_drop))
+
+    # Simulate a dashboard refresh while the confirmation dialog is open: row "b"
+    # disappears (turning into an orphan key) before the user clicks Remove.
+    def _confirm_with_rebuild(*_args, **_kwargs) -> bool:
+        widget.set_sources([make_row("a"), make_row("result:orphan-b"), make_row("c")])
+        return True
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm_with_rebuild)
+    open_and_take_focus(widget)
+    widget._sources_table.selectRow(0)
+    widget._sources_table.selectRow(1)
+    widget._remove_source_keys(["a", "b"])
+
+    assert removed == [["a"]]
+    assert [row.key for row in widget._source_rows] == ["result:orphan-b", "c"]
+    assert widget._sources_table.hasFocus()

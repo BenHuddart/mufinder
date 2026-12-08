@@ -157,3 +157,24 @@ def test_a_project_with_no_definition_ranks_nothing(document) -> None:
 
     assert ranking.results == {}
     assert ranking.newest_results == {}
+
+
+def test_reverse_only_run_result_id_link_is_found_by_zpe_ranking(document) -> None:
+    from mufinder.domain.models import CalculationRun, Result
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
+
+    key, job = _phonon_job(document, None, label="A", total_energy=-100.0)
+    result = Result(
+        calculation_run_id=None,
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={"muon_zpe_total_eV": 0.55},
+    )
+    run = CalculationRun(job_id=job.id, result_id=result.id, status=JobStatus.COMPLETED)
+    document.runs[run.id] = run
+    document.results[result.id] = result
+
+    ranking = _ranking(document)
+
+    assert ranking.results == {key: result}
+    assert ranking.zpe_eV(key) == pytest.approx(0.55)
+    assert ranking.newest_results == {job.id: result}

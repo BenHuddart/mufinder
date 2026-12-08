@@ -86,6 +86,7 @@ from mufinder.app.workflow_config_codecs import store_workflow_row_configuration
 from mufinder.app.workflow_controllers.base import (
     WorkflowControllerContext,
     confirm_active_host,
+    dedupe_jobs,
 )
 from mufinder.app.workflow_controllers.completed_row_edits import CompletedRowEditsController
 from mufinder.app.workflow_controllers.labelled_rows import removed_row_keys
@@ -717,9 +718,13 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         for raw_key in keys:
             key = str(raw_key)
             if key.startswith(RESULT_ROW_PREFIX):
-                job = self._job_for_orphan_result_key(key)
-            else:
-                job = self.row_job(active_def, key) if active_def is not None else None
+                row_jobs, _bound_def, _bound_key = self._orphan_removal_jobs(key)
+                for job in row_jobs:
+                    if job.id not in seen:
+                        jobs.append(job)
+                        seen.add(job.id)
+                continue
+            job = self.row_job(active_def, key) if active_def is not None else None
             if job is not None and job.id not in seen:
                 jobs.append(job)
                 seen.add(job.id)
@@ -754,6 +759,29 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         if run is None or run.job_id is None:
             return None
         return document.jobs.get(run.job_id)
+
+    def _orphan_removal_jobs(
+        self, key: str
+    ) -> tuple[list[Job], CalculationDefinition | None, str | None]:
+        """Return ``(jobs, bound_def, bound_key)`` owned by an orphan ``result:<id>`` row.
+
+        When the orphan result's job is bound to ``(bound_def, bound_key)``,
+        every job :meth:`removal_jobs_for_key` names for that row (such as a
+        legacy singlepoint alongside a phonon job) is included so removing the
+        row cleans up all of them together.
+        """
+
+        job = self._job_for_orphan_result_key(key)
+        if job is None:
+            return [], None, None
+        bound_def, bound_key = self.definition_and_key_for_job(job)
+        if bound_def is not None and bound_key:
+            return (
+                dedupe_jobs([job, *self.removal_jobs_for_key(bound_def, bound_key)]),
+                bound_def,
+                bound_key,
+            )
+        return [job], bound_def, bound_key
 
     def keys_leaving_catalogue_for_removal(self, keys: Sequence[object]) -> set[str]:
         """Return one table row key per stale site that leaves the Site catalogue when ``keys`` go together."""
@@ -820,11 +848,10 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
 
         def row_jobs(key: str) -> list[tuple[Job, Path | None]]:
             if key.startswith(RESULT_ROW_PREFIX):
-                job = self._job_for_orphan_result_key(key)
-                if job is None:
+                orphan_jobs, bound_def, bound_key = self._orphan_removal_jobs(key)
+                if not orphan_jobs:
                     self._orphan_removal_bindings.pop(key, None)
                     return []
-                bound_def, bound_key = self.definition_and_key_for_job(job)
                 if bound_def is not None and bound_key:
                     self._orphan_removal_bindings[key] = (bound_def.id, bound_key)
                 else:
@@ -834,7 +861,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
                     if bound_def is not None
                     else self.planned_output_root(None)
                 )
-                return [(job, root)]
+                return [(job, root) for job in orphan_jobs]
             if active_def is None:
                 return []
             root = output_directory(active_def)

@@ -2822,12 +2822,18 @@ Controller summary
        a row's legacy singlepoint so starting the phonon job again may clean
        the directory they share. It also owns the Configure dialog's seed,
        with its lock explanation (``configure_request``), and the analysis window
-       (``open_analysis``, ``close_analysis_dialogs``). ``refresh_view`` builds one row per site from
-       ``services.zpe_ranking``, whose stale-ZPE rule reads the run ``materialize``
-       records in ``phonon_source_run_ids_by_label`` (a job
-       without a record is settled by its timestamps where they prove it). A completed result
-       that no listed site's job stands behind gets a read-only row with an empty
-       key, outside the ranking. It subclasses ``RelaxedSiteSourceController``
+       (``open_analysis``, ``close_analysis_dialogs``). ``refresh_view`` builds
+       one row per site from ``services.zpe_ranking``, whose stale-ZPE rule
+       reads the run ``materialize`` records in
+       ``phonon_source_run_ids_by_label`` (a job without a record is settled by
+       its timestamps where they prove it). A completed result that no listed
+       site's job stands behind gets a read-only row keyed by ``result:<id>``
+       with its recovered site name and charge state, outside the ranking;
+       ``key_for_job`` and Site catalogue ``Used in`` links resolve to that key,
+       ``Open analysis`` opens it, and row removal deletes it through the shared
+       ``remove_keys`` procedure (cleaning both phonon and legacy singlepoint
+       jobs, their definition mappings and any open analysis window). It
+       subclasses ``RelaxedSiteSourceController``
        (``mufinder.app.workflow_controllers.relaxed_site_sources``), which
        lists, stores and names its source rows and, through
        ``CompletedRowEditsController``, runs a completed row again with other
