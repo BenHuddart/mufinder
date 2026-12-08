@@ -368,6 +368,17 @@ class StoppingSite:
 
 #: Default contact hyperfine coupling unit for :class:`MagneticFieldRow`.
 DEFAULT_CONTACT_COUPLING_UNIT = "angstrom^-3"
+#: Valid contact hyperfine coupling unit identifiers for :class:`MagneticFieldRow`.
+VALID_CONTACT_COUPLING_UNITS: tuple[str, ...] = (
+    "angstrom^-3",
+    "T_per_muB",
+    "MHz_per_muB",
+)
+#: Valid range bounds for :class:`MagneticFieldRow` contact-shell settings.
+MAX_CONTACT_NEIGHBOURS = 64
+MIN_CONTACT_RADIUS_ANG = 0.1
+MAX_CONTACT_RADIUS_ANG = 100.0
+CONTACT_RADIUS_DECIMALS = 2
 #: ``Result.data["owner"]`` prefix for a durable :class:`MagneticFieldRow`.
 MAGNETIC_FIELD_ROW_OWNER_PREFIX = "magnetic_field_row:"
 

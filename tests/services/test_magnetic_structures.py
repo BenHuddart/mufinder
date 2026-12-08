@@ -172,3 +172,24 @@ def test_editing_or_deleting_in_use_magnetic_structure_tracks_rows_and_status(
     assert row.magnetic_structure_id is None
     assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.INCOMPLETE
     assert service.validate_document(doc) == []
+
+
+def test_update_magnetic_structure_does_not_rename_when_model_is_invalid(tmp_path: Path) -> None:
+    from mufinder.science.magnetic_structure import MagneticStructureError
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "atomic_update.mufinder", "AtomicUpdate")
+    service.add_structure(doc, coo_structure())
+
+    mag = create_magnetic_structure(doc, name="Original FM", model=_model(2.0))
+    original_model = dict(mag.model)
+
+    with pytest.raises((MagneticStructureError, ValueError)):
+        update_magnetic_structure(
+            doc,
+            mag.id,
+            name="Should not be applied",
+            model={"schema_version": 2, "components": [{"bad": "component"}]},
+        )
+    assert mag.name == "Original FM"
+    assert mag.model == original_model

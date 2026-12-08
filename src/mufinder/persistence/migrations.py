@@ -28,12 +28,16 @@ from uuid import UUID, uuid4, uuid5
 
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.models import (
+    CONTACT_RADIUS_DECIMALS,
     DEFAULT_CONTACT_COUPLING_UNIT,
     MAGNETIC_FIELD_ROW_OWNER_PREFIX,
+    MAX_CONTACT_NEIGHBOURS,
+    MAX_CONTACT_RADIUS_ANG,
+    MIN_CONTACT_RADIUS_ANG,
     PROJECT_SCHEMA_VERSION,
     STOPPING_SITE_CLUSTER_ORIGIN,
     STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
-    STOPPING_SITE_UEP_ORIGIN,
+    VALID_CONTACT_COUPLING_UNITS,
     as_aware_utc,
 )
 from mufinder.persistence.codec import (
@@ -1274,7 +1278,7 @@ def _normalize_legacy_sample_payload(form: Mapping[str, Any]) -> tuple[str, dict
     sample_dict = raw_sample if isinstance(raw_sample, dict) else {}
     payload = copy.deepcopy(_SAMPLE_DEFAULT_PAYLOAD)
     payload["shape"] = shape
-    if shape == "infinite_plate":
+    if raw_shape == "infinite_plate":
         sample_shape = str(sample_dict.get("shape", "")).strip().lower()
         if sample_shape in {"infinite_plate", "plate"}:
             for key in ("plate_normal_axis", "rotation", "normal_hkl", "in_plane_uvw"):
@@ -1284,7 +1288,7 @@ def _normalize_legacy_sample_payload(form: Mapping[str, Any]) -> tuple[str, dict
             axis = sample_dict["plate_normal_axis"].strip()
             if axis:
                 payload["plate_normal_axis"] = axis
-    elif shape != "sphere":
+    elif shape not in {"sphere", "infinite_plate"}:
         for key in _SAMPLE_KNOWN_KEYS:
             if key != "shape" and key in sample_dict:
                 payload[key] = copy.deepcopy(sample_dict[key])
@@ -1304,30 +1308,6 @@ def _periodic_fractional_close(
     return True
 
 
-def _legacy_uep_source_key(site: Mapping[str, Any]) -> str:
-    explicit = str(site.get("source_key", "")).strip()
-    if explicit:
-        return explicit
-    properties = site.get("properties")
-    if not isinstance(properties, Mapping):
-        return ""
-    generated_id = uuid_or_none(properties.get("generated_site_id"))
-    if generated_id is not None:
-        return f"uep_site:{generated_id}"
-    raw_job_id = properties.get("source_job_id")
-    job_id = str(raw_job_id).strip() if isinstance(raw_job_id, str) else ""
-    cluster = properties.get("cluster")
-    rep_index = (
-        int_or_none(cluster.get("representative_index"))
-        if isinstance(cluster, Mapping)
-        and not isinstance(cluster.get("representative_index"), bool)
-        else None
-    )
-    if job_id and rep_index is not None:
-        return f"uep:{job_id}:{rep_index}"
-    return ""
-
-
 def _match_stopping_site_payload(
     raw_site: Mapping[str, Any],
     stopping_sites: list[dict[str, Any]],
@@ -1335,7 +1315,9 @@ def _match_stopping_site_payload(
     host_id_str: str | None,
 ) -> dict[str, Any] | None:
     source = str(raw_site.get("source", "")).strip()
-    if source == "custom":
+    if source in {"custom", "uep_clustering"}:
+        # UEP selections defer StoppingSite binding to post-reconciliation finalization so
+        # position-aware ranking in services.stopping_sites handles reused UEP indices.
         return None
     fractional = _finite_triplet(raw_site.get("fractional_position"))
     properties = raw_site.get("properties")
@@ -1353,26 +1335,6 @@ def _match_stopping_site_payload(
         if isinstance(item, dict) and item.get("id") and _same_host(item)
     ]
     if not candidates:
-        return None
-
-    if source == "uep_clustering":
-        uep_sites = [
-            item for item in candidates if item.get("origin_kind") == STOPPING_SITE_UEP_ORIGIN
-        ]
-        uep_key = _legacy_uep_source_key(raw_site)
-        if uep_key:
-            for item in uep_sites:
-                if str(item.get("source_key", "")).strip() == uep_key:
-                    return item
-        raw_job_id = uuid_or_none(props.get("source_job_id"))
-        if raw_job_id is not None and fractional is not None:
-            job_str = str(raw_job_id)
-            for item in uep_sites:
-                if str(uuid_or_none(item.get("representative_job_id")) or "") != job_str:
-                    continue
-                item_pos = _finite_triplet(item.get("fractional_position"))
-                if item_pos is not None and _periodic_fractional_close(item_pos, fractional):
-                    return item
         return None
 
     relaxed_sites = [
@@ -1431,16 +1393,16 @@ def _parse_contact_nnn(value: object) -> int | None:
     if isinstance(value, bool) or value is None:
         return None
     parsed = int_or_none(value)
-    if parsed is None or not (1 <= parsed <= 64):
+    if parsed is None or not (1 <= parsed <= MAX_CONTACT_NEIGHBOURS):
         return None
     return parsed
 
 
 def _parse_contact_rcont(value: object) -> float | None:
     parsed = _finite_float(value)
-    if parsed is None or not (0.1 <= parsed <= 100.0):
+    if parsed is None or not (MIN_CONTACT_RADIUS_ANG <= parsed <= MAX_CONTACT_RADIUS_ANG):
         return None
-    return round(parsed, 2)
+    return round(parsed, CONTACT_RADIUS_DECIMALS)
 
 
 def _magnetic_fields_become_durable_entities(
@@ -1633,11 +1595,14 @@ def _magnetic_fields_become_durable_entities(
     for result in entities.get("results", []):
         if not isinstance(result, dict):
             continue
-        if result.get("result_type") not in _MAGNETIC_FIELD_OWNED_RESULT_TYPES:
-            continue
+        result_type = result.get("result_type")
         data = result.get("data")
         owner = str(data.get("owner", "")).strip() if isinstance(data, dict) else ""
-        if owner:
+        if not owner:
+            continue
+        if result_type in _MAGNETIC_FIELD_OWNED_RESULT_TYPES or (
+            result_type == "muon_polarisation" and not owner.startswith("polarisation:")
+        ):
             owned_result_owners.add(owner)
 
     stopping_sites = entities.get("stopping_sites", [])
@@ -1678,7 +1643,9 @@ def _magnetic_fields_become_durable_entities(
         raw_coupling = _finite_float(form.get("hyperfine_coupling"))
         coupling = 0.0 if raw_coupling is None else raw_coupling
         raw_unit = str(form.get("hyperfine_coupling_unit", "")).strip()
-        unit = raw_unit or DEFAULT_CONTACT_COUPLING_UNIT
+        unit = (
+            raw_unit if raw_unit in VALID_CONTACT_COUPLING_UNITS else DEFAULT_CONTACT_COUPLING_UNIT
+        )
         raw_equiv = form.get("include_equivalent_sites")
         include_equivalent_sites = raw_equiv if isinstance(raw_equiv, bool) else True
         use_measured = form.get("use_measured_magnetization") is True
@@ -1722,21 +1689,26 @@ def _magnetic_fields_become_durable_entities(
         return row_payload
 
     page_form = state.get(_MAGNETIC_FIELD_FORM_KEY)
-    if isinstance(page_form, dict) and _MAGNETIC_FIELD_PAGE_OWNER not in existing_by_legacy_owner:
-        raw_site = page_form.get("selected_muon_site")
+    has_page_form = isinstance(page_form, dict)
+    page_form_map: Mapping[str, Any] = page_form if has_page_form else {}
+    if has_page_form:
+        # Migrate configured page sample independently of whether a calculation row is needed.
+        _ensure_sample(active_host_id, page_form_map)
+    if _MAGNETIC_FIELD_PAGE_OWNER not in existing_by_legacy_owner:
+        raw_site = page_form_map.get("selected_muon_site")
         has_site = (
             isinstance(raw_site, Mapping)
             and _finite_triplet(raw_site.get("fractional_position")) is not None
         )
         has_results = _MAGNETIC_FIELD_PAGE_OWNER in owned_result_owners
-        if has_site or page_struct_id is not None or has_results:
+        if has_site or has_results or (has_page_form and page_struct_id is not None):
             site_label = (
                 str(raw_site.get("label", "")).strip() if isinstance(raw_site, Mapping) else ""
             )
             _build_row_payload(
                 legacy_owner=_MAGNETIC_FIELD_PAGE_OWNER,
                 preferred_label=site_label or "Magnetic fields",
-                form=page_form,
+                form=page_form_map,
                 magnetic_structure_id=page_struct_id,
             )
 
@@ -1756,6 +1728,9 @@ def _magnetic_fields_become_durable_entities(
                     ws_title or _magnetic_structure_source_stem(ws_ms) or "Magnetic structure"
                 )
                 ws_struct_id = _ensure_magnetic_structure(active_host_id, ws_ms, preferred_ms)
+            elif isinstance(ws_ms, dict) and isinstance(ws_ms.get("components"), list):
+                # Explicitly cleared built model: preserve unassigned instead of inheriting page model.
+                ws_struct_id = None
             else:
                 ws_struct_id = page_struct_id
             ws_form = workspace.get("form")
@@ -1767,7 +1742,7 @@ def _magnetic_fields_become_durable_entities(
                 magnetic_structure_id=ws_struct_id,
             )
 
-    # --- 4. Re-associate Result records and Polarisation simulation sources --
+    # --- 4. Re-associate Result records, Polarisation sources, and Polarisation form --
     owner_remap = {
         legacy_owner: f"{MAGNETIC_FIELD_ROW_OWNER_PREFIX}{row['id']}"
         for legacy_owner, row in existing_by_legacy_owner.items()
@@ -1803,6 +1778,21 @@ def _magnetic_fields_become_durable_entities(
                             result_changed = True
             if result_changed:
                 changed.add(("results", str(result.get("id"))))
+
+        pol_form = state.get("polarisation_form")
+        if isinstance(pol_form, dict):
+            pol_sources = pol_form.get("sources")
+            if isinstance(pol_sources, list):
+                pol_changed = False
+                for source in pol_sources:
+                    if not isinstance(source, dict):
+                        continue
+                    src_owner = str(source.get("owner", "")).strip()
+                    if src_owner in owner_remap:
+                        source["owner"] = owner_remap[src_owner]
+                        pol_changed = True
+                if pol_changed:
+                    changed.add(UI_STATE_KEY)
 
     return changed
 

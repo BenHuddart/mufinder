@@ -191,6 +191,7 @@ class MagneticFieldCalculationRequest:
     options: MagneticFieldOptions
     distorted_structure: Structure | None
     site_count: int | None
+    input_fingerprint: str | None = None
 
 
 @dataclass(frozen=True)

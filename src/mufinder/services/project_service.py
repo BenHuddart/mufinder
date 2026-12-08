@@ -800,6 +800,7 @@ class ProjectService:
         for site_id in reconciled:
             self._content_hashes.pop((root_key, "stopping_sites", str(site_id)), None)
             unsaved_keys.add(("stopping_sites", str(site_id)))
+        magnetic_finalization_warning: str | None = None
         if stored_version < 11 and (
             document.magnetic_structures
             or document.magnetic_samples
@@ -811,11 +812,17 @@ class ProjectService:
 
             try:
                 finalized = finalize_migrated_magnetic_field_entities(document)
-            except Exception:  # noqa: BLE001 - finalizing migrated magnetic rows must not stop a project opening.
+            except Exception as exc:  # noqa: BLE001 - finalizing migrated magnetic rows must not stop a project opening.
                 _LOG.exception(
                     "Could not finalize migrated magnetic-field entities of %s", project_root
                 )
                 finalized = set()
+                document.project.schema_version = min(document.project.schema_version, 10)
+                manifest["schema_version"] = document.project.schema_version
+                magnetic_finalization_warning = (
+                    "Could not finish upgrading Magnetic Fields records to schema 11; "
+                    f"keeping schema version {document.project.schema_version} so upgrade can retry ({exc})."
+                )
             for entity_type, entity_id in finalized:
                 self._content_hashes.pop((root_key, entity_type, entity_id), None)
                 unsaved_keys.add((entity_type, entity_id))
@@ -843,6 +850,8 @@ class ProjectService:
         }
 
         document.integrity_warnings = self.validate_document(document)
+        if magnetic_finalization_warning is not None:
+            document.integrity_warnings.append(magnetic_finalization_warning)
         self.settle_ui_state(document)
         return document
 

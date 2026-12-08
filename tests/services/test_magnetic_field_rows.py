@@ -74,6 +74,10 @@ from mufinder.services.project_service import ProjectService, UnsavedChanges
 from tests.support.magnetic_fields import coo_structure, z_moment_component
 
 
+def _fm_model() -> MagneticStructureModel:
+    return MagneticStructureModel(components=(z_moment_component("c1", "Co1", 0),))
+
+
 def _make_relaxed_stopping_site(
     doc,
     host: Structure,
@@ -282,7 +286,12 @@ def test_row_status_projection_covers_all_six_states(tmp_path: Path) -> None:
     assert magnetic_field_row_status(doc, stale_row) == MagneticFieldRowStatus.STALE
 
 
-def test_prepare_and_run_calculation_directly_from_row(tmp_path: Path) -> None:
+def test_prepare_and_run_calculation_directly_from_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.science.magnetic_fields import MagneticFieldResult
+    from mufinder.services import magnetic_field_calculation as calc_module
+
     service = ProjectService()
     doc = service.create_project(tmp_path / "calc.mufinder", "Calc")
     host = coo_structure()
@@ -302,9 +311,31 @@ def test_prepare_and_run_calculation_directly_from_row(tmp_path: Path) -> None:
         include_equivalent_sites=False,
     )
 
+    stub_result = MagneticFieldResult(
+        site_label="Midpoint",
+        muon_position=(0.5, 0.0, 0.0),
+        dipolar=(0.0, 0.0, 0.15),
+        lorentz=(0.0, 0.0, 0.05),
+        contact=(0.0, 0.0, 0.0),
+        demag=(0.0, 0.0, -0.05),
+        applied=(0.0, 0.0, 0.0),
+    )
+    monkeypatch.setattr(
+        calc_module,
+        "calculate_commensurate_fields",
+        lambda *_args, **_kwargs: [stub_result],
+    )
+
     request = prepare_magnetic_field_calculation_for_row(doc, row.id)
+    assert request.input_fingerprint == magnetic_field_row_fingerprint(doc, row)
     outcome = run_prepared_magnetic_field_calculation(request)
-    record = store_row_field_result(doc, row.id, kind=outcome.kind, results=outcome.results)
+    record = store_row_field_result(
+        doc,
+        row.id,
+        kind=outcome.kind,
+        results=outcome.results,
+        calculated_fingerprint=request.input_fingerprint,
+    )
 
     assert record.data["owner"] == magnetic_field_row_owner(row.id)
     assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
@@ -565,3 +596,387 @@ def test_schema_10_project_migrates_losslessly_and_survives_save_reload_with_pol
         assert magnetic_field_row_status(reloaded, row) == magnetic_field_row_status(
             loaded, loaded.magnetic_field_rows[row.id]
         )
+
+
+def test_uep_migration_matches_by_position_when_repeat_search_reuses_index_zero(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.models import STOPPING_SITE_UEP_ORIGIN, StoppingSite
+    from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE
+    from tests.support.uep_results import store_grouped_uep_search
+
+    root = tmp_path / "uep_reused_index.mufinder"
+    service = ProjectService()
+    doc = service.create_project(root, "UepReusedIndex")
+    host = coo_structure()
+    service.add_structure(doc, host)
+
+    # Repeat UEP search reuses representative_index 0 for a NEW minimum at (0.1, 0.1, 0.1).
+    uep_job = store_grouped_uep_search(doc, host, minima=[((0.1, 0.1, 0.1), -1.5, 1)])
+    # Stale earlier UEP StoppingSite at (0.5, 0.5, 0.5) also carried source_key uep:<job_id>:0.
+    stale_old = StoppingSite(
+        name="Old UEP site 1",
+        host_structure_id=host.id,
+        origin_kind=STOPPING_SITE_UEP_ORIGIN,
+        representative_job_id=uep_job.id,
+        source_key=f"uep:{uep_job.id}:0",
+        fractional_position=[0.5, 0.5, 0.5],
+        stale_reason="Its UEP search was replaced.",
+    )
+    doc.stopping_sites[stale_old.id] = stale_old
+
+    doc.ui_state["magnetic_field_workspaces"] = [
+        {
+            "id": "ws-old-uep",
+            "title": "Old UEP selection",
+            "form": {
+                "selected_muon_site": {
+                    "source": UEP_SITE_SOURCE,
+                    "label": "Old UEP site 1",
+                    "fractional_position": [0.5, 0.5, 0.5],
+                    "properties": {
+                        "source_job_id": str(uep_job.id),
+                        "cluster": {"cluster_index": 1, "representative_index": 0},
+                    },
+                }
+            },
+        }
+    ]
+
+    doc.project.schema_version = 10
+    service.save_project(doc)
+    manifest_path = root / "project.json"
+    raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw_manifest["schema_version"] = 10
+    manifest_path.write_text(json.dumps(raw_manifest, indent=2, sort_keys=True), encoding="utf-8")
+
+    loaded = ProjectService().load_project(root)
+    row = next(r for r in list_magnetic_field_rows(loaded) if r.legacy_owner == "ws-old-uep")
+    # Must bind to the position-matched stale UEP record at (0.5, 0.5, 0.5), NOT the live index-0 site.
+    assert row.stopping_site_id == stale_old.id
+    assert loaded.stopping_sites[row.stopping_site_id].fractional_position == pytest.approx(
+        [0.5, 0.5, 0.5]
+    )
+
+
+def test_finalize_converts_each_legacy_spin_record_from_its_own_moments_and_preserves_hostless(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.models import SavedMagneticStructure
+    from mufinder.services.magnetic_field_rows import finalize_migrated_magnetic_field_entities
+    from mufinder.services.magnetic_structures import magnetic_structure_model
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "raw_spins.mufinder", "RawSpins")
+    host = coo_structure()
+    host.properties["magnetic_structure"] = {
+        "moments": [{"atom_index": 0, "label": "Co1", "vector": [0.0, 0.0, 9.0]}]
+    }
+    service.add_structure(doc, host)
+
+    raw_a = SavedMagneticStructure(
+        name="Spin A",
+        host_structure_id=host.id,
+        model={"moments": [{"atom_index": 0, "label": "Co1", "vector": [0.0, 0.0, 1.5]}]},
+    )
+    raw_b = SavedMagneticStructure(
+        name="Spin B",
+        host_structure_id=host.id,
+        model={"moments": [{"atom_index": 0, "label": "Co1", "vector": [0.0, 0.0, 3.25]}]},
+    )
+    orphan_a = SavedMagneticStructure(
+        name="Orphan A",
+        host_structure_id=None,
+        model={"moments": [{"atom_index": 0, "label": "Co1", "vector": [0.0, 0.0, 1.0]}]},
+    )
+    orphan_b = SavedMagneticStructure(
+        name="Orphan B",
+        host_structure_id=None,
+        model={"moments": [{"atom_index": 0, "label": "Co1", "vector": [0.0, 0.0, 2.0]}]},
+    )
+    for item in (raw_a, raw_b, orphan_a, orphan_b):
+        doc.magnetic_structures[item.id] = item
+
+    finalize_migrated_magnetic_field_entities(doc)
+
+    # Distinct raw records convert from their OWN moments (not host's 9.0) and never merge.
+    assert raw_a.id in doc.magnetic_structures
+    assert raw_b.id in doc.magnetic_structures
+    mz_a = magnetic_structure_model(raw_a).components[0].terms[0].coefficient.real[2]
+    mz_b = magnetic_structure_model(raw_b).components[0].terms[0].coefficient.real[2]
+    assert mz_a == pytest.approx(1.5)
+    assert mz_b == pytest.approx(3.25)
+
+    # Hostless raw records are preserved untouched rather than wiped to empty and merged.
+    assert orphan_a.id in doc.magnetic_structures
+    assert orphan_b.id in doc.magnetic_structures
+    assert orphan_a.model["moments"][0]["vector"] == [0.0, 0.0, 1.0]
+    assert orphan_b.model["moments"][0]["vector"] == [0.0, 0.0, 2.0]
+
+
+def test_fingerprint_tracks_in_place_host_and_distorted_geometry_changes(tmp_path: Path) -> None:
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "geom_fp.mufinder", "GeomFp")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    mag = create_magnetic_structure(doc, name="FM", model=_fm_model())
+    stop, distorted = _make_relaxed_stopping_site(doc, host)
+    row = add_row_from_stopping_site(
+        doc,
+        stop.id,
+        magnetic_structure_id=mag.id,
+        include_distortion=True,
+    )
+    store_row_field_result(
+        doc, row.id, kind="commensurate", results=[{"site_label": "4a", "total_T": [0.0, 0.0, 0.2]}]
+    )
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+
+    # In-place continuation update to distorted structure geometry (same UUID!) flips -> edited.
+    distorted.fractional_positions[0] = [0.02, 0.0, 0.0]
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.EDITED
+
+    # Re-stamp, then mutate host lattice in place -> flips -> edited.
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[{"site_label": "4a", "total_T": [0.0, 0.0, 0.21]}],
+    )
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+    host.lattice_vectors[0] = [4.30, 0.0, 0.0]
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.EDITED
+
+
+def test_prepared_fingerprint_detects_concurrent_edit_before_worker_commits(tmp_path: Path) -> None:
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "concurrent.mufinder", "Concurrent")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    mag = create_magnetic_structure(doc, name="FM", model=_fm_model())
+    row = add_manual_row(doc, (0.5, 0.0, 0.0), label="Site", magnetic_structure_id=mag.id)
+
+    request = prepare_magnetic_field_calculation_for_row(doc, row.id)
+    assert request.input_fingerprint is not None
+
+    # User edits the row while the background worker is still calculating.
+    update_row(doc, row.id, contact_coupling=0.8, contact_coupling_unit="T_per_muB")
+
+    # Worker finishes and commits the fingerprint captured at prepare time -> EDITED, not COMPLETED.
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[{"site_label": "Site", "total_T": [0.0, 0.0, 0.2]}],
+        calculated_fingerprint=request.input_fingerprint,
+    )
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.EDITED
+
+
+def test_legacy_recalculation_invalidates_row_fingerprint_and_preserves_journal_route(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.domain.routes import magnetic_field_workspace_route
+    from mufinder.services.journal import build_journal
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "legacy_bridge.mufinder", "LegacyBridge")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    mag = create_magnetic_structure(doc, name="FM", model=_fm_model())
+
+    page_row = MagneticFieldRow(
+        label="Page row",
+        host_structure_id=host.id,
+        manual_fractional_position=(0.5, 0.0, 0.0),
+        magnetic_structure_id=mag.id,
+        legacy_owner=MAGNETIC_FIELD_PAGE_OWNER,
+    )
+    ws_row = MagneticFieldRow(
+        label="WS row",
+        host_structure_id=host.id,
+        manual_fractional_position=(0.25, 0.25, 0.25),
+        magnetic_structure_id=mag.id,
+        legacy_owner="ws-1",
+    )
+    doc.magnetic_field_rows[page_row.id] = page_row
+    doc.magnetic_field_rows[ws_row.id] = ws_row
+
+    initial_entry = {
+        "site_label": "Site A",
+        "muon_position": [0.5, 0.0, 0.0],
+        "total_T": [0.0, 0.0, 0.2],
+        "magnitude_T": 0.2,
+    }
+    store_row_field_result(doc, page_row.id, kind="commensurate", results=[initial_entry])
+    assert magnetic_field_row_status(doc, page_row) == MagneticFieldRowStatus.COMPLETED
+
+    # Re-saving identical results via legacy bridge keeps the COMPLETED stamp intact.
+    same_form = attach_magnetic_field_results(doc, MAGNETIC_FIELD_PAGE_OWNER, {})
+    store_magnetic_field_results(doc, MAGNETIC_FIELD_PAGE_OWNER, same_form)
+    assert magnetic_field_row_status(doc, page_row) == MagneticFieldRowStatus.COMPLETED
+
+    # Legacy recalculation with different site/values invalidates fingerprint -> EDITED, and
+    # writes journal finding with legacy owner (main page route, NOT magnetic_field_row:<id>).
+    new_entry = {
+        "site_label": "Site B",
+        "muon_position": [0.25, 0.25, 0.25],
+        "total_T": [0.0, 0.0, 0.35],
+        "magnitude_T": 0.35,
+    }
+    store_magnetic_field_results(
+        doc,
+        MAGNETIC_FIELD_PAGE_OWNER,
+        {"magnetic_field_results": {"kind": "commensurate", "results": [new_entry]}},
+        journal_title="Magnetic Fields",
+    )
+    assert page_row.calculated_fingerprint is None
+    assert magnetic_field_row_status(doc, page_row) == MagneticFieldRowStatus.EDITED
+
+    store_magnetic_field_results(
+        doc,
+        "ws-1",
+        {"magnetic_field_results": {"kind": "commensurate", "results": [new_entry]}},
+        journal_title="Helix WS",
+    )
+    journal_entries = [
+        entry for day in build_journal("LegacyBridge", doc.provenance).days for entry in day.entries
+    ]
+    page_finding = next(
+        e
+        for e in journal_entries
+        if "Magnetic field calculated" in e.title and e.route == MAGNETIC_FIELD_PAGE_OWNER
+    )
+    ws_finding = next(
+        e for e in journal_entries if e.route == magnetic_field_workspace_route("ws-1")
+    )
+    assert page_finding.route == MAGNETIC_FIELD_PAGE_OWNER
+    assert ws_finding.route == magnetic_field_workspace_route("ws-1")
+
+
+def test_measured_magnetization_requires_vector_in_crud_status_and_options(tmp_path: Path) -> None:
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.science.magnetic_fields import MagneticFieldError
+    from mufinder.services.magnetic_field_rows import row_field_options
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "meas_vec.mufinder", "MeasVec")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    mag = create_magnetic_structure(doc, name="FM", model=_fm_model())
+    stop, _ = _make_relaxed_stopping_site(doc, host)
+
+    with pytest.raises(ValueError, match="measured magnetization vector"):
+        add_manual_row(
+            doc,
+            (0.5, 0.0, 0.0),
+            magnetic_structure_id=mag.id,
+            use_measured_magnetization=True,
+            measured_magnetization=None,
+        )
+    with pytest.raises(ValueError, match="measured magnetization vector"):
+        add_row_from_stopping_site(
+            doc,
+            stop.id,
+            magnetic_structure_id=mag.id,
+            use_measured_magnetization=True,
+            measured_magnetization=None,
+        )
+
+    row = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        magnetic_structure_id=mag.id,
+        use_measured_magnetization=True,
+        measured_magnetization=(0.0, 0.0, 1.5),
+    )
+    with pytest.raises(ValueError, match="measured magnetization vector"):
+        update_row(doc, row.id, measured_magnetization=None)
+
+    # A row loaded from disk with use_measured_magnetization=True and no vector projects INCOMPLETE.
+    corrupt_row = MagneticFieldRow(
+        label="Disk row",
+        host_structure_id=host.id,
+        manual_fractional_position=(0.5, 0.0, 0.0),
+        magnetic_structure_id=mag.id,
+        use_measured_magnetization=True,
+        measured_magnetization=None,
+    )
+    doc.magnetic_field_rows[corrupt_row.id] = corrupt_row
+    assert magnetic_field_row_status(doc, corrupt_row) == MagneticFieldRowStatus.INCOMPLETE
+    with pytest.raises(MagneticFieldError, match="without a magnetization vector"):
+        row_field_options(doc, corrupt_row)
+
+
+def test_finalization_isolates_malformed_entries_and_fatal_error_does_not_commit_schema_11(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.services import magnetic_field_rows as rows_mod
+
+    # 1. Malformed model (schema_version: null) must not abort finalization of valid rows.
+    root = tmp_path / "malformed_entry.mufinder"
+    service = ProjectService()
+    doc = service.create_project(root, "MalformedEntry")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    doc.project.magnetic_structure = _fm_model().to_json()
+    doc.ui_state["magnetic_field_form"] = store_magnetic_field_results(
+        doc,
+        MAGNETIC_FIELD_PAGE_OWNER,
+        {
+            "demag_shape": "sphere",
+            "selected_muon_site": {
+                "source": "custom",
+                "label": "Valid page",
+                "fractional_position": [0.5, 0.0, 0.0],
+            },
+            "magnetic_field_results": {
+                "kind": "commensurate",
+                "results": [{"site_label": "Valid page", "total_T": [0.0, 0.0, 0.2]}],
+            },
+        },
+    )
+    doc.ui_state["magnetic_field_workspaces"] = [
+        {
+            "id": "ws-bad-model",
+            "title": "Bad schema version",
+            "magnetic_structure": {
+                "schema_version": None,
+                "components": [{"component_id": "bad"}],
+            },
+            "form": {
+                "selected_muon_site": {
+                    "source": "custom",
+                    "label": "Bad WS",
+                    "fractional_position": [0.25, 0.25, 0.25],
+                }
+            },
+        }
+    ]
+    doc.project.schema_version = 10
+    service.save_project(doc)
+    manifest_path = root / "project.json"
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw["schema_version"] = 10
+    manifest_path.write_text(json.dumps(raw, indent=2, sort_keys=True), encoding="utf-8")
+
+    loaded = ProjectService().load_project(root)
+    assert loaded.project.schema_version == 11
+    page_row = next(
+        r for r in list_magnetic_field_rows(loaded) if r.legacy_owner == MAGNETIC_FIELD_PAGE_OWNER
+    )
+    assert page_row.calculated_fingerprint is not None
+    assert magnetic_field_row_status(loaded, page_row) == MagneticFieldRowStatus.COMPLETED
+
+    # 2. Unexpected fatal exception in finalizer must NOT commit schema_version = 11.
+    def _boom(_doc):
+        raise RuntimeError("unexpected finalizer failure")
+
+    monkeypatch.setattr(rows_mod, "finalize_migrated_magnetic_field_entities", _boom)
+    loader = ProjectService()
+    failed_doc = loader.load_project(root)
+    assert failed_doc.project.schema_version == 10
+    assert any("schema 11" in warning for warning in failed_doc.integrity_warnings)
+    loader.save_project(failed_doc)
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["schema_version"] == 10

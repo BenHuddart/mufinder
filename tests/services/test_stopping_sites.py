@@ -1821,3 +1821,73 @@ def test_reconcile_after_magnetic_field_change_prunes_stale_without_rebuilding_l
     doc.ui_state["magnetic_field_form"]["selected_muon_site"] = None
     assert reconcile_after_magnetic_field_change(doc)
     assert set(doc.stopping_sites) == {live_record.id}
+
+
+def test_durable_magnetic_field_row_keeps_site_used_even_when_legacy_form_names_another_site(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.services.magnetic_field_rows import update_row
+    from mufinder.services.project_service import ProjectService
+    from tests.support.structures import silicon_oxide_host
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "durable_ref.mufinder", "DurableRef")
+    host = silicon_oxide_host()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+
+    site_a = add_relaxed_muon_site(doc, label="Site A")
+    site_b = add_relaxed_muon_site(doc, label="Site B")
+    job_a = relaxation_job_id(doc, site_a)
+    job_b = relaxation_job_id(doc, site_b)
+    ws = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, job_a, (0.25, 0.25, 0.25), 0.0),
+            ClusterSpec(2, job_b, (0.5, 0.5, 0.0), 0.1),
+        ],
+        name="Positive muon",
+    )
+    store_workspaces(doc, ws)
+    reconcile_stopping_sites(doc)
+    stop_a = next(s for s in doc.stopping_sites.values() if s.representative_job_id == job_a)
+    stop_b = next(s for s in doc.stopping_sites.values() if s.representative_job_id == job_b)
+
+    # Legacy form names site A; migrated durable row initially also points to site A.
+    doc.ui_state["magnetic_field_form"] = {
+        "selected_muon_site": {
+            "source": "relaxation_clustering",
+            "label": "Site A",
+            "fractional_position": [0.25, 0.25, 0.25],
+            "properties": {
+                "workspace": {"id": str(ws["id"])},
+                "cluster": {"representative_job_id": str(job_a)},
+            },
+        }
+    }
+    row = MagneticFieldRow(
+        label="Migrated row",
+        host_structure_id=host.id,
+        stopping_site_id=stop_a.id,
+        legacy_owner="magnetic_fields",
+    )
+    doc.magnetic_field_rows[row.id] = row
+
+    # When both point to site A, site_usage deduplicates to one Magnetic Fields use.
+    assert len(site_usage(doc, stop_a)) == 1
+    assert site_usage(doc, stop_b) == []
+
+    # Move the durable row to site B while legacy form still points to site A.
+    update_row(doc, row.id, stopping_site_id=stop_b.id)
+    assert len(site_usage(doc, stop_a)) == 1
+    assert len(site_usage(doc, stop_b)) == 1
+
+    # Remove site B's backing cluster from the workspace and reconcile: site B MUST stay as stale
+    # because the durable row still references it!
+    durable_ws = next(iter(doc.analysis_workspaces.values()))
+    durable_ws.clustering["result"]["clusters"] = [durable_ws.clustering["result"]["clusters"][0]]
+    del doc.jobs[job_b]
+    reconcile_stopping_sites(doc)
+    assert stop_b.id in doc.stopping_sites
+    assert doc.stopping_sites[stop_b.id].stale_reason

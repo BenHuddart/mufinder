@@ -20,7 +20,12 @@ from mufinder._version import current_version
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import (
+    CONTACT_RADIUS_DECIMALS,
     DEFAULT_CONTACT_COUPLING_UNIT,
+    MAX_CONTACT_NEIGHBOURS,
+    MAX_CONTACT_RADIUS_ANG,
+    MIN_CONTACT_RADIUS_ANG,
+    VALID_CONTACT_COUPLING_UNITS,
     as_aware_utc,
     CalculationDefinition,
     CalculationRun,
@@ -518,7 +523,18 @@ def magnetic_field_row_from_dict(payload: dict[str, Any]) -> MagneticFieldRow:
     raw_include_equiv = payload.get("include_equivalent_sites")
     include_equivalent_sites = raw_include_equiv if isinstance(raw_include_equiv, bool) else True
     coupling = _finite_float_or_none(payload.get("contact_coupling"))
-    unit = _text(payload.get("contact_coupling_unit")) or DEFAULT_CONTACT_COUPLING_UNIT
+    raw_unit = _text(payload.get("contact_coupling_unit"))
+    unit = raw_unit if raw_unit in VALID_CONTACT_COUPLING_UNITS else DEFAULT_CONTACT_COUPLING_UNIT
+    raw_nnn = _nonbool_int_or_none(payload.get("contact_nnn"))
+    contact_nnn = (
+        raw_nnn if raw_nnn is not None and 1 <= raw_nnn <= MAX_CONTACT_NEIGHBOURS else None
+    )
+    raw_rcont = _finite_float_or_none(payload.get("contact_rcont"))
+    contact_rcont = (
+        round(raw_rcont, CONTACT_RADIUS_DECIMALS)
+        if raw_rcont is not None and MIN_CONTACT_RADIUS_ANG <= raw_rcont <= MAX_CONTACT_RADIUS_ANG
+        else None
+    )
     position = _nonbool_int_or_none(payload.get("position"))
     raw_fingerprint = payload.get("calculated_fingerprint")
     calculated_fingerprint = (
@@ -541,8 +557,8 @@ def magnetic_field_row_from_dict(payload: dict[str, Any]) -> MagneticFieldRow:
         include_distortion=payload.get("include_distortion") is True,
         contact_coupling=0.0 if coupling is None else coupling,
         contact_coupling_unit=unit,
-        contact_nnn=_nonbool_int_or_none(payload.get("contact_nnn")),
-        contact_rcont=_finite_float_or_none(payload.get("contact_rcont")),
+        contact_nnn=contact_nnn,
+        contact_rcont=contact_rcont,
         use_measured_magnetization=payload.get("use_measured_magnetization") is True,
         measured_magnetization=_finite_triplet_or_none(payload.get("measured_magnetization")),
         calculated_fingerprint=calculated_fingerprint,

@@ -159,3 +159,36 @@ def test_editing_or_deleting_in_use_sample_transitions_completed_row_to_edited(
     assert row.sample_id is None
     assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.EDITED
     assert service.validate_document(doc) == []
+
+
+def test_sample_shape_is_canonicalized_lowercase_and_failed_update_does_not_rename(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "canonical_sample.mufinder", "CanonicalSample")
+    service.add_structure(doc, coo_structure())
+
+    from_obj = create_sample(
+        doc,
+        name="Mixed case obj",
+        sample=DemagnetizingSample(shape="Ellipsoid", semi_axes=(2.0, 1.0, 0.5)),
+    )
+    assert from_obj.sample["shape"] == "ellipsoid"
+
+    from_map = create_sample(
+        doc,
+        name="Mixed case map",
+        sample={"shape": "Rectangular_Prism", "prism_lengths": [1.0, 2.0, 3.0]},
+    )
+    assert from_map.sample["shape"] == "rectangular_prism"
+
+    original_sample = dict(from_obj.sample)
+    with pytest.raises(ValueError, match="Ellipsoid semi-axes"):
+        update_sample(
+            doc,
+            from_obj.id,
+            name="Should not be applied",
+            sample=DemagnetizingSample(shape="ellipsoid", semi_axes=(0.0, 1.0, 1.0)),
+        )
+    assert from_obj.name == "Mixed case obj"
+    assert from_obj.sample == original_sample

@@ -19,7 +19,8 @@ manual) whose derived relaxed ``Structure`` exists in the project. Setting
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+import copy
+from dataclasses import dataclass, replace
 from enum import StrEnum
 import json
 import math
@@ -41,7 +42,7 @@ from mufinder.domain.models import (
     magnetic_field_row_owner,
     utc_now,
 )
-from mufinder.persistence.codec import float_triplet_or_none, int_or_none, to_jsonable, uuid_or_none
+from mufinder.persistence.codec import float_triplet_or_none, to_jsonable, uuid_or_none
 from mufinder.science.demagnetization import DemagnetizingSample
 from mufinder.science.magnetic_fields import (
     CONTACT_COUPLING_UNIT_OPTIONS,
@@ -54,7 +55,7 @@ from mufinder.science.magnetic_structure import (
     MagneticStructureError,
     enabled_magnetic_components,
     host_spin_moments_moved_by_label,
-    magnetic_model_for_host,
+    magnetic_model_from_host_spins,
 )
 from mufinder.services.magnetic_field_calculation import (
     MagneticFieldCalculationRequest,
@@ -102,7 +103,6 @@ from mufinder.services.magnetic_structures import (
 )
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.study_findings import input_fingerprint
-from mufinder.services.uep_results import uep_source_job_id
 
 _RELAXED_STOPPING_ORIGINS = frozenset(
     {STOPPING_SITE_CLUSTER_ORIGIN, STOPPING_SITE_SINGLE_RELAXATION_ORIGIN}
@@ -370,6 +370,20 @@ def _validated_contact_nnn(value: int | None) -> int | None:
     return int(value)
 
 
+def _validated_measured_magnetization(
+    use_measured: bool,
+    measured: Sequence[float] | None,
+) -> tuple[float, float, float] | None:
+    parsed = (
+        None
+        if measured is None
+        else _validated_fractional_triplet(measured, "Measured magnetization")
+    )
+    if use_measured and parsed is None:
+        raise ValueError("Enter a measured magnetization vector when using measured magnetization.")
+    return parsed
+
+
 def _validated_contact_rcont(value: float | None) -> float | None:
     if value is None:
         return None
@@ -465,6 +479,8 @@ def add_row_from_stopping_site(
         if disambiguate_label
         else _validate_unique_row_label(document, host_structure_id=host_id, label=base_label)
     )
+    use_measured = bool(use_measured_magnetization)
+    validated_measured = _validated_measured_magnetization(use_measured, measured_magnetization)
     row = MagneticFieldRow(
         label=resolved_label,
         host_structure_id=host_id,
@@ -478,12 +494,8 @@ def add_row_from_stopping_site(
         contact_coupling_unit=_validated_contact_unit(contact_coupling_unit),
         contact_nnn=_validated_contact_nnn(contact_nnn),
         contact_rcont=_validated_contact_rcont(contact_rcont),
-        use_measured_magnetization=bool(use_measured_magnetization),
-        measured_magnetization=(
-            None
-            if measured_magnetization is None
-            else _validated_fractional_triplet(measured_magnetization, "Measured magnetization")
-        ),
+        use_measured_magnetization=use_measured,
+        measured_magnetization=validated_measured,
         position=_next_row_position(document, host_id),
         created_at=utc_now(),
     )
@@ -535,6 +547,8 @@ def add_manual_row(
         if disambiguate_label
         else _validate_unique_row_label(document, host_structure_id=host_id, label=cleaned)
     )
+    use_measured = bool(use_measured_magnetization)
+    validated_measured = _validated_measured_magnetization(use_measured, measured_magnetization)
     row = MagneticFieldRow(
         label=resolved_label,
         host_structure_id=host_id,
@@ -548,12 +562,8 @@ def add_manual_row(
         contact_coupling_unit=_validated_contact_unit(contact_coupling_unit),
         contact_nnn=_validated_contact_nnn(contact_nnn),
         contact_rcont=_validated_contact_rcont(contact_rcont),
-        use_measured_magnetization=bool(use_measured_magnetization),
-        measured_magnetization=(
-            None
-            if measured_magnetization is None
-            else _validated_fractional_triplet(measured_magnetization, "Measured magnetization")
-        ),
+        use_measured_magnetization=use_measured,
+        measured_magnetization=validated_measured,
         position=_next_row_position(document, host_id),
         created_at=utc_now(),
     )
@@ -741,6 +751,8 @@ def update_row(
         new_meas = None
     else:
         new_meas = _validated_fractional_triplet(measured_magnetization, "Measured magnetization")
+    if new_use_meas and new_meas is None:
+        raise ValueError("Enter a measured magnetization vector when using measured magnetization.")
 
     inputs_changed = (
         new_stopping_site_id != row.stopping_site_id
@@ -827,14 +839,34 @@ def reorder_rows(
     return reordered
 
 
+def _structure_geometry_digest(structure: Structure | None) -> dict[str, Any] | None:
+    if structure is None:
+        return None
+    return {
+        "lattice_vectors": [
+            [float(coord) for coord in vector] for vector in structure.lattice_vectors
+        ],
+        "species": list(structure.species),
+        "fractional_positions": [
+            [float(coord) for coord in pos] for pos in structure.fractional_positions
+        ],
+    }
+
+
 def magnetic_field_row_fingerprint(
     document: ProjectDocument,
     row: MagneticFieldRow,
 ) -> str:
     """Return a deterministic SHA-256 digest of every calculation input for ``row``."""
 
+    host = (
+        document.structures.get(row.host_structure_id)
+        if row.host_structure_id is not None
+        else None
+    )
     pos = row_fractional_position(document, row)
     distorted_id = row_relaxed_structure_id(document, row) if row.include_distortion else None
+    distorted_struct = document.structures.get(distorted_id) if distorted_id is not None else None
     saved_struct = (
         document.magnetic_structures.get(row.magnetic_structure_id)
         if row.magnetic_structure_id is not None
@@ -850,10 +882,12 @@ def magnetic_field_row_fingerprint(
     )
     payload = {
         "host_structure_id": None if row.host_structure_id is None else str(row.host_structure_id),
+        "host_geometry": _structure_geometry_digest(host),
         "stopping_site_id": None if row.stopping_site_id is None else str(row.stopping_site_id),
         "fractional_position": None if pos is None else [float(val) for val in pos],
         "include_distortion": bool(row.include_distortion),
         "distorted_structure_id": None if distorted_id is None else str(distorted_id),
+        "distorted_geometry": _structure_geometry_digest(distorted_struct),
         "magnetic_structure_model": None if saved_struct is None else saved_struct.model,
         "sample": None if saved_sample is None else saved_sample.sample,
         "include_equivalent_sites": bool(row.include_equivalent_sites),
@@ -952,6 +986,12 @@ def magnetic_field_row_status_detail(
             "The assigned magnetic structure has no enabled magnetic components.",
         )
 
+    if row.use_measured_magnetization and row.measured_magnetization is None:
+        return MagneticFieldRowStatusInfo(
+            MagneticFieldRowStatus.INCOMPLETE,
+            "Enter a measured magnetization vector.",
+        )
+
     if row.last_error.strip():
         return MagneticFieldRowStatusInfo(
             MagneticFieldRowStatus.FAILED,
@@ -1021,13 +1061,20 @@ def store_row_field_result(
     kind: str,
     results: Sequence[object],
     site_source: str | None = None,
+    calculated_fingerprint: str | None = None,
     calculation_version: int = CALCULATION_METHOD_VERSION,
     plate_method_version: int | None = None,
     translation_method_version: int | None = None,
     host_moment_method_version: int = HOST_MOMENT_METHOD_VERSION,
     sphere_method_version: int = SPHERE_METHOD_VERSION,
 ) -> Result:
-    """Store dipolar-field ``results`` on ``row_id``, stamping its fingerprint."""
+    """Store dipolar-field ``results`` on ``row_id``, stamping its fingerprint.
+
+    Callers committing a background worker outcome should pass
+    ``calculated_fingerprint=request.input_fingerprint`` from
+    :func:`prepare_magnetic_field_calculation_for_row` so any edit made while
+    the worker ran leaves the row projecting ``edited``.
+    """
 
     row = document.magnetic_field_rows.get(row_id)
     if row is None:
@@ -1061,7 +1108,11 @@ def store_row_field_result(
         data[TRANSLATION_METHOD_VERSION_KEY] = TRANSLATION_METHOD_VERSION
 
     record = _replace_row_result(document, row_id, MAGNETIC_FIELD_RESULT_TYPE, data)
-    row.calculated_fingerprint = magnetic_field_row_fingerprint(document, row)
+    row.calculated_fingerprint = (
+        calculated_fingerprint
+        if calculated_fingerprint is not None
+        else magnetic_field_row_fingerprint(document, row)
+    )
     row.last_error = ""
     return record
 
@@ -1197,11 +1248,9 @@ def row_field_options(
         contact_ang3 = contact_coupling_to_angstrom_minus3(
             float(row.contact_coupling), row.contact_coupling_unit
         )
-    measured = (
-        row.measured_magnetization
-        if row.use_measured_magnetization and row.measured_magnetization is not None
-        else None
-    )
+    if row.use_measured_magnetization and row.measured_magnetization is None:
+        raise MagneticFieldError("measured magnetization is enabled without a magnetization vector")
+    measured = row.measured_magnetization if row.use_measured_magnetization else None
     return MagneticFieldOptions(
         demag_shape=demag_shape,
         demag_sample=demag_sample,
@@ -1232,7 +1281,9 @@ def prepare_magnetic_field_calculation_for_row(
     model = magnetic_structure_model(saved_struct)
     site = row_muon_site_option(document, row)
     options = row_field_options(document, row)
-    return prepare_magnetic_field_calculation(document, host, model, site, options)
+    fingerprint = magnetic_field_row_fingerprint(document, row)
+    request = prepare_magnetic_field_calculation(document, host, model, site, options)
+    return replace(request, input_fingerprint=fingerprint)
 
 
 # --- Post-load Schema 10 -> 11 migration finalization ------------------------
@@ -1250,29 +1301,6 @@ def _periodic_close(
     return True
 
 
-def _legacy_uep_source_key(site: Mapping[str, object]) -> str:
-    explicit = str(site.get("source_key", "")).strip()
-    if explicit:
-        return explicit
-    properties = site.get("properties")
-    if not isinstance(properties, Mapping):
-        return ""
-    generated_id = uuid_or_none(properties.get("generated_site_id"))
-    if generated_id is not None:
-        return f"uep_site:{generated_id}"
-    raw_job_id = uep_source_job_id(properties)
-    cluster = properties.get("cluster")
-    rep_index = (
-        int_or_none(cluster.get("representative_index"))
-        if isinstance(cluster, Mapping)
-        and not isinstance(cluster.get("representative_index"), bool)
-        else None
-    )
-    if raw_job_id and rep_index is not None:
-        return f"uep:{raw_job_id}:{rep_index}"
-    return ""
-
-
 def _resolve_stopping_site_for_legacy_site(
     document: ProjectDocument,
     raw_site: Mapping[str, object],
@@ -1282,6 +1310,14 @@ def _resolve_stopping_site_for_legacy_site(
     source = str(raw_site.get("source", "")).strip()
     if source == CUSTOM_SITE_SOURCE:
         return None
+    if source == UEP_SITE_SOURCE:
+        from mufinder.services.stopping_sites import (
+            resolve_uep_stopping_site_for_magnetic_field_site,
+        )
+
+        return resolve_uep_stopping_site_for_magnetic_field_site(
+            document, raw_site, host_structure_id=host_structure_id
+        )
     fractional = float_triplet_or_none(raw_site.get("fractional_position"))
     properties = raw_site.get("properties")
     props = properties if isinstance(properties, Mapping) else {}
@@ -1293,23 +1329,6 @@ def _resolve_stopping_site_for_legacy_site(
         or site.host_structure_id == host_structure_id
     ]
     if not candidates:
-        return None
-
-    if source == UEP_SITE_SOURCE:
-        uep_sites = [site for site in candidates if site.origin_kind == STOPPING_SITE_UEP_ORIGIN]
-        uep_key = _legacy_uep_source_key(raw_site)
-        if uep_key:
-            for site in uep_sites:
-                if site.source_key == uep_key:
-                    return site
-        job_id = uuid_or_none(uep_source_job_id(props))
-        if job_id is not None and fractional is not None:
-            for site in uep_sites:
-                if site.representative_job_id != job_id:
-                    continue
-                site_pos = float_triplet_or_none(site.fractional_position)
-                if site_pos is not None and _periodic_close(site_pos, fractional):
-                    return site
         return None
 
     relaxed_sites = [site for site in candidates if site.origin_kind in _RELAXED_STOPPING_ORIGINS]
@@ -1349,14 +1368,31 @@ def _canonical_json(payload: Mapping[str, Any]) -> str:
     return json.dumps(to_jsonable(payload), sort_keys=True, separators=(",", ":"))
 
 
+def _host_copy_with_raw_spin_record(host: Structure, raw_model: Mapping[str, Any]) -> Structure:
+    """Return a shallow copy of ``host`` whose spin metadata comes solely from ``raw_model``."""
+
+    host_copy = copy.copy(host)
+    raw_props = dict(host.properties)
+    raw_props["magnetic_structure"] = copy.deepcopy(dict(raw_model))
+    if "propagation_vector" in raw_model:
+        raw_props["propagation_vector"] = copy.deepcopy(raw_model["propagation_vector"])
+    else:
+        raw_props.pop("propagation_vector", None)
+    if "moments" in raw_model:
+        raw_props.pop("atomic_spins", None)
+    host_copy.properties = raw_props
+    return host_copy
+
+
 def finalize_migrated_magnetic_field_entities(
     document: ProjectDocument,
 ) -> set[tuple[str, str]]:
     """Finalize Schema 10 -> 11 magnetic-field entities after ``StoppingSite`` reconciliation.
 
     1. Converts any raw host-spin ``SavedMagneticStructure.model`` into canonical
-       ``MagneticStructureModel`` JSON (preserving legacy host-moment method
-       versions on results first) and deduplicates identical structures.
+       ``MagneticStructureModel`` JSON (using that record's own moments, preserving
+       legacy host-moment method versions on results first, and leaving records
+       untouched if no host exists) and deduplicates identical structures.
     2. Normalizes ``SavedSample.sample`` payloads via ``DemagnetizingSample``
        and deduplicates identical samples.
     3. Resolves migrated rows' ``selected_muon_site`` against the now-reconciled
@@ -1364,6 +1400,9 @@ def finalize_migrated_magnetic_field_entities(
        invariant on ``include_distortion``.
     4. Stamps ``calculated_fingerprint`` on migrated rows that already own a
        ``magnetic_field`` ``Result`` so they project ``completed``.
+
+    Malformed individual structures, samples, or rows are isolated so they never
+    abort finalization for the remaining records.
 
     Returns ``(entity_type, entity_id)`` keys for every entity added, modified,
     or deduplicated.
@@ -1385,53 +1424,58 @@ def finalize_migrated_magnetic_field_entities(
         )
         raw_model = entry.model
         if not is_built_magnetic_model(raw_model):
-            # Preserve host-moment version on any keyless results before converting raw host spins.
-            moved = host_spin_moments_moved_by_label(raw_model, host)
-            for row in document.magnetic_field_rows.values():
-                if row.magnetic_structure_id != entry.id:
-                    continue
-                owner = magnetic_field_row_owner(row.id)
-                for result in magnetic_field_results(document, owner):
-                    if not isinstance(result.data, dict):
+            if host is not None and isinstance(raw_model, Mapping):
+                host_with_raw = _host_copy_with_raw_spin_record(host, raw_model)
+                # Preserve host-moment version on any keyless results before converting raw spins.
+                moved = host_spin_moments_moved_by_label(raw_model, host_with_raw)
+                for row in document.magnetic_field_rows.values():
+                    if row.magnetic_structure_id != entry.id:
                         continue
-                    if (
-                        result.result_type == MAGNETIC_FIELD_RESULT_TYPE
-                        and HOST_MOMENT_METHOD_VERSION_KEY not in result.data
-                    ):
-                        result.data[HOST_MOMENT_METHOD_VERSION_KEY] = (
-                            recorded_host_moment_method_version(result.data, moved)
-                        )
-                        touched.add(("results", str(result.id)))
-                    elif (
-                        result.result_type == MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE
-                        and isinstance(result.data.get("results"), list)
-                        and HOST_MOMENT_METHOD_VERSION_KEY not in result.data
-                    ):
-                        form = magnetic_field_owner_form(document, owner)
-                        selector = form.get("dipolar_tensor_selector") if form else None
-                        result.data["results"] = tensor_rows_with_host_moment_versions(
-                            result.data["results"], selector, host_moments_moved=moved
-                        )
-                        touched.add(("results", str(result.id)))
-            try:
-                converted = canonical_magnetic_structure_model(
-                    magnetic_model_for_host(raw_model, host)
-                )
-            except (MagneticStructureError, ValueError):
-                converted = raw_model
-            if converted != entry.model:
-                entry.model = converted
-                touched.add(("magnetic_structures", str(entry.id)))
+                    owner = magnetic_field_row_owner(row.id)
+                    for result in magnetic_field_results(document, owner):
+                        if not isinstance(result.data, dict):
+                            continue
+                        if (
+                            result.result_type == MAGNETIC_FIELD_RESULT_TYPE
+                            and HOST_MOMENT_METHOD_VERSION_KEY not in result.data
+                        ):
+                            result.data[HOST_MOMENT_METHOD_VERSION_KEY] = (
+                                recorded_host_moment_method_version(result.data, moved)
+                            )
+                            touched.add(("results", str(result.id)))
+                        elif (
+                            result.result_type == MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE
+                            and isinstance(result.data.get("results"), list)
+                            and HOST_MOMENT_METHOD_VERSION_KEY not in result.data
+                        ):
+                            form = magnetic_field_owner_form(document, owner)
+                            selector = form.get("dipolar_tensor_selector") if form else None
+                            result.data["results"] = tensor_rows_with_host_moment_versions(
+                                result.data["results"], selector, host_moments_moved=moved
+                            )
+                            touched.add(("results", str(result.id)))
+                try:
+                    converted = canonical_magnetic_structure_model(
+                        magnetic_model_from_host_spins(host_with_raw)
+                    )
+                except (MagneticStructureError, TypeError, ValueError, KeyError):
+                    converted = raw_model
+                if converted != entry.model:
+                    entry.model = converted
+                    touched.add(("magnetic_structures", str(entry.id)))
         else:
             try:
                 normalized = canonical_magnetic_structure_model(raw_model)
-            except (MagneticStructureError, ValueError):
+            except (MagneticStructureError, TypeError, ValueError, KeyError):
                 normalized = raw_model
             if normalized != entry.model:
                 entry.model = normalized
                 touched.add(("magnetic_structures", str(entry.id)))
 
-        dedup_key = (entry.host_structure_id, _canonical_json(entry.model))
+        try:
+            dedup_key = (entry.host_structure_id, _canonical_json(entry.model))
+        except (TypeError, ValueError):
+            continue
         existing_id = struct_by_key.get(dedup_key)
         if existing_id is not None and existing_id != entry.id:
             struct_remap[entry.id] = existing_id
@@ -1453,11 +1497,17 @@ def finalize_migrated_magnetic_field_entities(
         document.magnetic_samples.values(),
         key=lambda item: (item.created_at, str(item.id)),
     ):
-        normalized_sample = to_jsonable(DemagnetizingSample.from_json(entry.sample).to_json())
+        try:
+            normalized_sample = to_jsonable(DemagnetizingSample.from_json(entry.sample).to_json())
+        except (TypeError, ValueError, KeyError):
+            normalized_sample = None
         if isinstance(normalized_sample, dict) and normalized_sample != entry.sample:
             entry.sample = normalized_sample
             touched.add(("magnetic_samples", str(entry.id)))
-        dedup_key = (entry.host_structure_id, _canonical_json(entry.sample))
+        try:
+            dedup_key = (entry.host_structure_id, _canonical_json(entry.sample))
+        except (TypeError, ValueError):
+            continue
         existing_id = sample_by_key.get(dedup_key)
         if existing_id is not None and existing_id != entry.id:
             sample_remap[entry.id] = existing_id
@@ -1475,31 +1525,38 @@ def finalize_migrated_magnetic_field_entities(
     # 3. Resolve StoppingSite references, enforce relaxed_structure, stamp fingerprints.
     for row in document.magnetic_field_rows.values():
         row_changed = False
-        if row.legacy_owner and row.stopping_site_id is None:
-            legacy_form = magnetic_field_owner_form(document, row.legacy_owner)
-            raw_site = (
-                legacy_form.get("selected_muon_site") if isinstance(legacy_form, Mapping) else None
-            )
-            if isinstance(raw_site, Mapping):
-                matched = _resolve_stopping_site_for_legacy_site(
-                    document, raw_site, host_structure_id=row.host_structure_id
+        try:
+            if row.legacy_owner and row.stopping_site_id is None:
+                legacy_form = magnetic_field_owner_form(document, row.legacy_owner)
+                raw_site = (
+                    legacy_form.get("selected_muon_site")
+                    if isinstance(legacy_form, Mapping)
+                    else None
                 )
-                if matched is not None:
-                    row.stopping_site_id = matched.id
-                    row.manual_fractional_position = None
-                    if raw_site.get("include_distortion") is True and row_has_relaxed_structure(
-                        document, row
-                    ):
-                        row.include_distortion = True
-                    row_changed = True
-        if row.include_distortion and not row_has_relaxed_structure(document, row):
-            row.include_distortion = False
-            row_changed = True
-        if row.calculated_fingerprint is None:
-            field_record = magnetic_field_row_result(document, row.id, MAGNETIC_FIELD_RESULT_TYPE)
-            if field_record is not None:
-                row.calculated_fingerprint = magnetic_field_row_fingerprint(document, row)
+                if isinstance(raw_site, Mapping):
+                    matched = _resolve_stopping_site_for_legacy_site(
+                        document, raw_site, host_structure_id=row.host_structure_id
+                    )
+                    if matched is not None:
+                        row.stopping_site_id = matched.id
+                        row.manual_fractional_position = None
+                        if raw_site.get("include_distortion") is True and row_has_relaxed_structure(
+                            document, row
+                        ):
+                            row.include_distortion = True
+                        row_changed = True
+            if row.include_distortion and not row_has_relaxed_structure(document, row):
+                row.include_distortion = False
                 row_changed = True
+            if row.calculated_fingerprint is None:
+                field_record = magnetic_field_row_result(
+                    document, row.id, MAGNETIC_FIELD_RESULT_TYPE
+                )
+                if field_record is not None:
+                    row.calculated_fingerprint = magnetic_field_row_fingerprint(document, row)
+                    row_changed = True
+        except (MagneticFieldError, MagneticStructureError, TypeError, ValueError, KeyError):
+            continue
         if row_changed:
             touched.add(("magnetic_field_rows", str(row.id)))
 

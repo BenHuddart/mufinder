@@ -469,6 +469,7 @@ class _DownstreamUse:
     uep_job_id: UUID | None = None
     uep_position: tuple[float, float, float] | None = None
     stopping_site_id: UUID | None = None
+    dedup_owner: str = ""
 
 
 def _uep_record_positions(record: StoppingSite) -> tuple[tuple[float, float, float], ...]:
@@ -701,9 +702,7 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             label = str(source.get("label", "")).strip() or key
             kind = SiteUseKind.ENERGY_BARRIERS
             uses.append(_DownstreamUse(SiteUse(kind, key, label, kind.value, key), jobs=jobs))
-    legacy_field_owners: set[str] = set()
     for owner, label, form in _magnetic_field_forms(document):
-        legacy_field_owners.add(owner)
         site = form.get("selected_muon_site")
         if not isinstance(site, Mapping):
             continue
@@ -727,7 +726,13 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
         if uep_key:
             use = SiteUse(SiteUseKind.MAGNETIC_FIELDS, owner, label, route)
             uses.append(
-                _DownstreamUse(use, key=uep_key, uep_job_id=uep_job, uep_position=uep_position)
+                _DownstreamUse(
+                    use,
+                    key=uep_key,
+                    uep_job_id=uep_job,
+                    uep_position=uep_position,
+                    dedup_owner=owner,
+                )
             )
             continue
         jobs = frozenset(_field_site_job_ids(properties))
@@ -735,15 +740,19 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             # The page's owner is its route; a saved workspace has a route of its own.
             use = SiteUse(SiteUseKind.MAGNETIC_FIELDS, owner, label, route)
             uses.append(
-                _DownstreamUse(use, jobs=jobs, uep_job_id=uep_job, uep_position=uep_position)
+                _DownstreamUse(
+                    use,
+                    jobs=jobs,
+                    uep_job_id=uep_job,
+                    uep_position=uep_position,
+                    dedup_owner=owner,
+                )
             )
     for row in sorted(
         document.magnetic_field_rows.values(),
         key=lambda item: (item.position, item.created_at, str(item.id)),
     ):
         if row.stopping_site_id is None:
-            continue
-        if row.legacy_owner and row.legacy_owner in legacy_field_owners:
             continue
         owner = f"magnetic_field_row:{row.id}"
         use = SiteUse(
@@ -753,8 +762,68 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             MAGNETIC_FIELDS_ROUTE,
             str(row.id),
         )
-        uses.append(_DownstreamUse(use, stopping_site_id=row.stopping_site_id))
+        uses.append(
+            _DownstreamUse(
+                use,
+                stopping_site_id=row.stopping_site_id,
+                dedup_owner=row.legacy_owner or owner,
+            )
+        )
     return uses
+
+
+def resolve_uep_stopping_site_for_magnetic_field_site(
+    document: ProjectDocument,
+    raw_site: Mapping[str, object],
+    *,
+    host_structure_id: UUID | None = None,
+) -> StoppingSite | None:
+    """Resolve a legacy Magnetic Fields UEP site selection to the best :class:`StoppingSite`.
+
+    Uses the same position-aware ranking as :func:`reconcile_stopping_sites` and
+    :func:`site_usage` so a repeated UEP search that reused representative index
+    ``0`` for a different minimum never steals an earlier selection.
+    """
+
+    uep_sites = [
+        record
+        for record in document.stopping_sites.values()
+        if record.origin_kind == STOPPING_SITE_UEP_ORIGIN
+        and (
+            host_structure_id is None
+            or record.host_structure_id is None
+            or record.host_structure_id == host_structure_id
+        )
+    ]
+    if not uep_sites:
+        return None
+    properties = raw_site.get("properties")
+    props = properties if isinstance(properties, Mapping) else {}
+    uep_key = _magnetic_field_uep_source_key(raw_site)
+    uep_job = uuid_or_none(uep_source_job_id(props))
+    uep_position = float_triplet_or_none(raw_site.get("fractional_position"))
+    if uep_position is not None and not all(math.isfinite(value) for value in uep_position):
+        uep_position = None
+    if uep_position is not None:
+        entry = _DownstreamUse(
+            SiteUse(SiteUseKind.MAGNETIC_FIELDS, "", ""),
+            key=uep_key,
+            uep_job_id=uep_job,
+            uep_position=uep_position,
+        )
+        return _resolve_uep_use_record(document, entry, uep_sites)
+    if uep_key:
+        matches = [record for record in uep_sites if record.source_key == uep_key]
+        if matches:
+            matches.sort(
+                key=lambda record: (
+                    record.stale_reason in _ORPHAN_REASONS,
+                    bool(record.stale_reason),
+                    str(record.id),
+                )
+            )
+            return matches[0]
+    return None
 
 
 def _magnetic_field_uep_source_key(site: Mapping[str, object]) -> str:
@@ -939,14 +1008,21 @@ def site_usage(document: ProjectDocument | None, site: StoppingSite) -> list[Sit
     if all(record.id != site.id for record in records):
         records.append(site)
     uses: list[SiteUse] = []
+    seen_magnetic_owners: set[str] = set()
     for entry in _downstream_uses(document):
         if site.origin_kind == STOPPING_SITE_UEP_ORIGIN and entry.uep_position is not None:
             target = _resolve_uep_use_record(document, entry, records)
-            if target is not None and target.id == site.id:
-                uses.append(entry.use)
+            matched = target is not None and target.id == site.id
+        else:
+            matched = _use_matches_record(document, site, entry)
+        if not matched:
             continue
-        if _use_matches_record(document, site, entry):
-            uses.append(entry.use)
+        if entry.use.kind is SiteUseKind.MAGNETIC_FIELDS:
+            dedup_key = entry.dedup_owner or entry.use.owner
+            if dedup_key in seen_magnetic_owners:
+                continue
+            seen_magnetic_owners.add(dedup_key)
+        uses.append(entry.use)
     return uses
 
 

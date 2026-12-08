@@ -65,8 +65,7 @@ def canonical_sample_payload(
     elif isinstance(sample, Mapping):
         raw_shape = str(sample.get("shape", "")).strip().lower()
         normalized_mapping = dict(sample)
-        if raw_shape == "plate":
-            normalized_mapping["shape"] = "infinite_plate"
+        normalized_mapping["shape"] = "infinite_plate" if raw_shape == "plate" else raw_shape
         parsed = DemagnetizingSample.from_json(normalized_mapping)
     else:
         raise ValueError("Sample must be a DemagnetizingSample or mapping.")
@@ -74,11 +73,12 @@ def canonical_sample_payload(
     shape = str(parsed.shape).strip().lower()
     if shape == "plate":
         shape = "infinite_plate"
-        parsed = DemagnetizingSample.from_json({**parsed.to_json(), "shape": shape})
     if shape not in VALID_SAMPLE_SHAPES:
         raise ValueError(
             f"Saved sample shape must be one of {sorted(VALID_SAMPLE_SHAPES)}, got {parsed.shape!r}."
         )
+    if parsed.shape != shape:
+        parsed = DemagnetizingSample.from_json({**parsed.to_json(), "shape": shape})
     if shape == "infinite_plate":
         if str(parsed.plate_normal_axis).strip().lower() not in _VALID_PLATE_AXES:
             raise ValueError(f"Unsupported plate normal axis: {parsed.plate_normal_axis!r}.")
@@ -232,14 +232,19 @@ def update_sample(
     entry = document.magnetic_samples.get(sample_id)
     if entry is None:
         raise ValueError("Selected sample does not exist in this project.")
-    if name is not None:
-        entry.name = _validate_unique_name(
+    new_name = (
+        _validate_unique_name(
             document,
             host_structure_id=entry.host_structure_id,
             name=name,
             exclude_id=entry.id,
         )
-    entry.sample = canonical_sample_payload(sample)
+        if name is not None
+        else entry.name
+    )
+    new_sample = canonical_sample_payload(sample)
+    entry.name = new_name
+    entry.sample = new_sample
     return entry
 
 

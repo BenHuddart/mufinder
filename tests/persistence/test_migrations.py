@@ -382,7 +382,12 @@ def test_schema_4_dipolar_tensors_are_converted_from_inverse_cubic_angstrom_to_t
 
     changed = migrate_project_payloads({"schema_version": 4}, entities)
 
-    assert changed == {("results", "tensor")}
+    (page_row,) = entities["magnetic_field_rows"]
+    assert changed == {
+        ("results", "tensor"),
+        ("results", "field"),
+        ("magnetic_field_rows", page_row["id"]),
+    }
     np.testing.assert_allclose(
         tensor["data"]["results"][0]["dipolar_tensor_T_per_muB"],
         DIPOLAR_TENSOR_T_PER_MUB_PER_ANGSTROM_MINUS3 * np.asarray(raw),
@@ -406,7 +411,9 @@ def test_schema_4_migration_leaves_malformed_tensors_alone(tensor) -> None:
     record = _tensor_record("tensor", [{"dipolar_tensor_T_per_muB": tensor}, "not a mapping"])
     entities = {"results": [record]}
 
-    assert migrate_project_payloads({"schema_version": 4}, entities) == set()
+    changed = migrate_project_payloads({"schema_version": 4}, entities)
+    (page_row,) = entities["magnetic_field_rows"]
+    assert changed == {("results", "tensor"), ("magnetic_field_rows", page_row["id"])}
     assert record["data"]["results"] == [{"dipolar_tensor_T_per_muB": tensor}, "not a mapping"]
 
 
@@ -1425,8 +1432,11 @@ def test_schema_10_to_11_deduplicates_structures_samples_reassociates_results_an
     assert page_row["use_measured_magnetization"] is True
     assert page_row["measured_magnetization"] == [0.0, 0.0, 1.2]
 
-    # Strict relaxed_structure invariant: UEP and custom rows must clamp include_distortion=False.
-    assert uep_row["stopping_site_id"] == uep_stop_id
+    # Raw payload migration defers UEP StoppingSite binding to post-reconciliation
+    # finalization so position-aware ranking resolves reused UEP indices cleanly;
+    # include_distortion is still strictly clamped False for UEP and manual rows.
+    assert uep_row["stopping_site_id"] is None
+    assert uep_row["manual_fractional_position"] == [0.5, 0.5, 0.5]
     assert uep_row["include_distortion"] is False
     assert uep_row["magnetic_structure_id"] == page_row["magnetic_structure_id"]
     assert uep_row["sample_id"] == page_row["sample_id"]
@@ -1449,11 +1459,11 @@ def test_schema_10_to_11_deduplicates_structures_samples_reassociates_results_an
     assert sim_sources[1]["record_id"] == ws_field_id
     assert changed
 
-    # Re-running step 10->11 on already-migrated payloads is 100% idempotent.
-    from mufinder.persistence.migrations import _magnetic_fields_become_durable_entities
-
+    # Re-running schema 10 -> 11 through the public migrate_project_payloads entry point is idempotent.
     snapshot = copy.deepcopy(entities)
-    assert _magnetic_fields_become_durable_entities(manifest, entities, ui_state) == set()
+    rerun_manifest = {**copy.deepcopy(manifest), "schema_version": 10}
+    assert migrate_project_payloads(rerun_manifest, entities, ui_state) == set()
+    assert rerun_manifest["schema_version"] == PROJECT_SCHEMA_VERSION
     assert entities == snapshot
 
 
@@ -1470,3 +1480,155 @@ def test_schema_10_to_11_handles_missing_and_corrupt_legacy_ui_state_gracefully(
     assert manifest["schema_version"] == 11
     assert changed == set()
     assert entities == {}
+
+
+def test_schema_10_to_11_preserves_empty_workspace_model_simple_plate_page_sample_and_polarisation_form() -> (
+    None
+):
+    host_id = "11111111-1111-4111-8111-111111111111"
+    page_model = _built_model_payload(2.0)
+    manifest: dict[str, object] = {
+        "schema_version": 10,
+        "host_structure_id": host_id,
+        "magnetic_structure": copy.deepcopy(page_model),
+    }
+    entities: dict[str, list[dict[str, object]]] = {
+        "structures": [{"id": host_id, "label": "FeO", "properties": {}}],
+        "results": [],
+    }
+    ui_state: dict[str, object] = {
+        "magnetic_field_form": {
+            "demag_shape": "plate",
+            # Leftover advanced plate sample must be ignored when simple-plate radio is selected.
+            "demag_sample": {
+                "shape": "infinite_plate",
+                "plate_normal_axis": "a",
+                "rotation": [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                "normal_hkl": [1, 0, 0],
+                "in_plane_uvw": [0, 1, 0],
+            },
+            "selected_muon_site": {
+                "source": "custom",
+                "label": "Page site",
+                "fractional_position": [0.5, 0.0, 0.0],
+            },
+        },
+        "magnetic_field_workspaces": [
+            {
+                "id": "ws-cleared",
+                "title": "Cleared model",
+                # Explicit empty built model must NOT inherit page_model.
+                "magnetic_structure": {"schema_version": 2, "components": []},
+                "form": {
+                    "demag_shape": "infinite_plate",
+                    "demag_sample": {
+                        "shape": "infinite_plate",
+                        "plate_normal_axis": "a",
+                        "normal_hkl": [1, 0, 0],
+                    },
+                    "selected_muon_site": {
+                        "source": "custom",
+                        "label": "WS site",
+                        "fractional_position": [0.25, 0.25, 0.25],
+                    },
+                },
+            },
+            {
+                "id": "ws-inherit",
+                "title": "Inherited model",
+                "form": {
+                    "selected_muon_site": {
+                        "source": "custom",
+                        "label": "Inherit site",
+                        "fractional_position": [0.5, 0.5, 0.0],
+                    },
+                },
+            },
+        ],
+        "polarisation_form": {
+            "title": "Saved pol form",
+            "sources": [
+                {"owner": "magnetic_fields", "record_id": "r1", "title": "Page", "weight": 0.5},
+                {"owner": "ws-cleared", "record_id": "r2", "title": "WS", "weight": 0.5},
+            ],
+        },
+    }
+
+    changed = migrate_project_payloads(manifest, entities, ui_state)
+
+    assert UI_STATE_KEY in changed
+    rows_by_legacy = {row["legacy_owner"]: row for row in entities["magnetic_field_rows"]}
+    samples_by_id = {sample["id"]: sample for sample in entities["magnetic_samples"]}
+
+    # Simple "plate" became default c-normal infinite_plate; oriented "infinite_plate" kept axis "a".
+    page_sample = samples_by_id[rows_by_legacy["magnetic_fields"]["sample_id"]]["sample"]
+    ws_sample = samples_by_id[rows_by_legacy["ws-cleared"]["sample_id"]]["sample"]
+    assert page_sample["shape"] == "infinite_plate"
+    assert page_sample["plate_normal_axis"] == "c"
+    assert page_sample["rotation"] is None
+    assert page_sample["normal_hkl"] is None
+    assert ws_sample["shape"] == "infinite_plate"
+    assert ws_sample["plate_normal_axis"] == "a"
+    assert ws_sample["normal_hkl"] == [1, 0, 0]
+
+    # Cleared workspace model stays unassigned (None); absent workspace model inherits page model.
+    assert rows_by_legacy["ws-cleared"]["magnetic_structure_id"] is None
+    assert (
+        rows_by_legacy["ws-inherit"]["magnetic_structure_id"]
+        == rows_by_legacy["magnetic_fields"]["magnetic_structure_id"]
+    )
+
+    # Polarisation form sources remapped to canonical row owners.
+    pol_owners = [src["owner"] for src in ui_state["polarisation_form"]["sources"]]
+    assert pol_owners == [
+        f"magnetic_field_row:{rows_by_legacy['magnetic_fields']['id']}",
+        f"magnetic_field_row:{rows_by_legacy['ws-cleared']['id']}",
+    ]
+
+
+def test_schema_10_to_11_migrates_page_sample_without_row_and_page_results_without_form() -> None:
+    host_id = "11111111-1111-4111-8111-111111111111"
+
+    # Case A: page form has a configured sample but no site, no magnetic structure, no results.
+    manifest_a: dict[str, object] = {"schema_version": 10, "host_structure_id": host_id}
+    entities_a: dict[str, list[dict[str, object]]] = {
+        "structures": [{"id": host_id, "label": "FeO", "properties": {}}],
+    }
+    ui_state_a: dict[str, object] = {
+        "magnetic_field_form": {
+            "demag_shape": "sphere",
+        }
+    }
+    changed_a = migrate_project_payloads(manifest_a, entities_a, ui_state_a)
+    assert len(entities_a["magnetic_samples"]) == 1
+    assert entities_a["magnetic_samples"][0]["sample"]["shape"] == "sphere"
+    assert entities_a.get("magnetic_field_rows", []) == []
+    assert ("magnetic_samples", entities_a["magnetic_samples"][0]["id"]) in changed_a
+
+    # Case B: no magnetic_field_form in ui_state, but page-owned standalone polarisation & field results exist.
+    field_id = "99999999-9999-4999-8999-999999999991"
+    pol_id = "99999999-9999-4999-8999-999999999992"
+    manifest_b: dict[str, object] = {"schema_version": 10, "host_structure_id": host_id}
+    entities_b: dict[str, list[dict[str, object]]] = {
+        "structures": [{"id": host_id, "label": "FeO", "properties": {}}],
+        "results": [
+            {
+                "id": field_id,
+                "result_type": "magnetic_field",
+                "data": {"owner": "magnetic_fields", "kind": "commensurate", "results": []},
+            },
+            {
+                "id": pol_id,
+                "result_type": "muon_polarisation",
+                "data": {"owner": "magnetic_fields", "result": {"times_us": [0.0]}},
+            },
+        ],
+    }
+    changed_b = migrate_project_payloads(manifest_b, entities_b, {})
+    assert len(entities_b["magnetic_field_rows"]) == 1
+    row_id = entities_b["magnetic_field_rows"][0]["id"]
+    expected_owner = f"magnetic_field_row:{row_id}"
+    assert entities_b["results"][0]["data"]["owner"] == expected_owner
+    assert entities_b["results"][1]["data"]["owner"] == expected_owner
+    assert ("results", field_id) in changed_b
+    assert ("results", pol_id) in changed_b

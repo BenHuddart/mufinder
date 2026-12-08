@@ -1813,9 +1813,9 @@ their per-file atomic-write behaviour.
        relaxed ``Structure`` exists. Owned ``magnetic_field``,
        ``magnetic_dipolar_tensor``, ``nuclear_relaxation``, and standalone
        ``muon_polarisation`` results, together with ``muon_polarisation``
-       simulation ``sources[*]["owner"]``, are re-associated to
-       ``magnetic_field_row:<row.id>`` while keeping every ``Result.id`` and
-       ``record_id`` intact. ``ProjectService.load_project`` runs
+       simulation ``sources[*]["owner"]`` and ``ui_state["polarisation_form"]``
+       source owners, are re-associated to ``magnetic_field_row:<row.id>``
+       while keeping every ``Result.id`` and ``record_id`` intact. ``ProjectService.load_project`` runs
        ``finalize_migrated_magnetic_field_entities`` after
        ``reconcile_stopping_sites`` to normalize raw host-spin models and
        samples, resolve ``StoppingSite`` links, enforce the relaxed-structure

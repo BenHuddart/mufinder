@@ -73,7 +73,10 @@ from mufinder.science.polarisation_simulation import (
     PolarisationSettings,
     dynamics_supported,
 )
-from mufinder.services.magnetic_field_results import UNRELAXED_RESULTS_NOTE
+from mufinder.services.magnetic_field_results import (
+    UNRELAXED_RESULTS_NOTE,
+    canonical_magnetic_field_owner,
+)
 from mufinder.services.polarisation_simulations import (
     FieldSource,
     PolarisationSimulationRecord,
@@ -294,8 +297,13 @@ class PolarisationWidget(QWidget):
     def select_sources(self, owners: Sequence[str]) -> None:
         """Use exactly the field results of ``owners`` and clear the simulation selection."""
 
+        resolved = (
+            {canonical_magnetic_field_owner(self._document, owner) for owner in owners}
+            if self._document is not None
+            else set(owners)
+        )
         self._simulations_table.clearSelection()
-        self._set_checked_owners(set(owners))
+        self._set_checked_owners(resolved)
         self._emit_form_state()
 
     def selected_simulation_id(self) -> str | None:
@@ -683,7 +691,14 @@ class PolarisationWidget(QWidget):
         self._sync_controls()
 
     def _fill_sources(self, checked: Sequence[SimulationSource]) -> None:
-        weights = {source.owner: source.weight for source in checked}
+        weights = {
+            (
+                canonical_magnetic_field_owner(self._document, source.owner)
+                if self._document is not None
+                else source.owner
+            ): source.weight
+            for source in checked
+        }
         table = self._sources_table
         table.blockSignals(True)
         try:

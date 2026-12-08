@@ -591,3 +591,41 @@ def test_magnetic_structure_sample_and_row_round_trip_and_tolerate_malformed_fie
     assert bad_row.calculated_fingerprint is None
     assert bad_row.last_error == ""
     assert bad_row.position == 0
+
+
+def test_magnetic_field_row_decoder_validates_contact_ranges_and_units() -> None:
+    out_of_range_low = project_codec.magnetic_field_row_from_dict(
+        {
+            "id": str(uuid4()),
+            "contact_coupling_unit": "not_a_unit",
+            "contact_nnn": 0,
+            "contact_rcont": 0.05,
+        }
+    )
+    assert out_of_range_low.contact_coupling_unit == "angstrom^-3"
+    assert out_of_range_low.contact_nnn is None
+    assert out_of_range_low.contact_rcont is None
+
+    out_of_range_high = project_codec.magnetic_field_row_from_dict(
+        {
+            "id": str(uuid4()),
+            "contact_coupling_unit": "kG_per_muB",
+            "contact_nnn": 65,
+            "contact_rcont": 100.5,
+        }
+    )
+    assert out_of_range_high.contact_coupling_unit == "angstrom^-3"
+    assert out_of_range_high.contact_nnn is None
+    assert out_of_range_high.contact_rcont is None
+
+    valid_edges = project_codec.magnetic_field_row_from_dict(
+        {
+            "id": str(uuid4()),
+            "contact_coupling_unit": "MHz_per_muB",
+            "contact_nnn": 64,
+            "contact_rcont": 0.126,
+        }
+    )
+    assert valid_edges.contact_coupling_unit == "MHz_per_muB"
+    assert valid_edges.contact_nnn == 64
+    assert valid_edges.contact_rcont == 0.13

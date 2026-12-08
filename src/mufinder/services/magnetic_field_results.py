@@ -962,12 +962,18 @@ def store_magnetic_field_results(
     """
 
     storage_owner = canonical_magnetic_field_owner(document, owner)
+    linked_row = _row_for_owner(document, owner)
+    journal_owner = (
+        linked_row.legacy_owner if linked_row is not None and linked_row.legacy_owner else owner
+    )
     for key, result_type, to_data, _ in _FORM_RESULTS:
         data = to_data(to_jsonable(form_state.get(key)))
         existing = magnetic_field_result(document, owner, result_type)
         if data is None:
             if existing is not None:
                 del document.results[existing.id]
+                if linked_row is not None and result_type == MAGNETIC_FIELD_RESULT_TYPE:
+                    linked_row.calculated_fingerprint = None
             continue
         data = {"owner": storage_owner, **data}
         if existing is not None:
@@ -976,6 +982,12 @@ def store_magnetic_field_results(
             del document.results[existing.id]
         record = Result(result_type=result_type, data=data)
         document.results[record.id] = record
+        if linked_row is not None and result_type == MAGNETIC_FIELD_RESULT_TYPE:
+            # Legacy UI recalculations can change site/options outside row CRUD; invalidate
+            # any stale fingerprint so the durable row projects ``edited`` rather than
+            # masking the new results behind an earlier ``completed`` stamp.
+            linked_row.calculated_fingerprint = None
+            linked_row.last_error = ""
         # Only new values count: a source added to an older record is not a calculation.
         if (
             journal_title is not None
@@ -984,7 +996,7 @@ def store_magnetic_field_results(
         ):
             record_finding(
                 document,
-                _field_calculated_record(document, storage_owner, journal_title, data, form_state),
+                _field_calculated_record(document, journal_owner, journal_title, data, form_state),
             )
     return {key: value for key, value in form_state.items() if key not in FORM_RESULT_KEYS}
 
@@ -1232,6 +1244,9 @@ def remove_magnetic_field_results(document: ProjectDocument, owner: str) -> None
 
     for result in magnetic_field_results(document, owner):
         del document.results[result.id]
+    linked_row = _row_for_owner(document, owner)
+    if linked_row is not None:
+        linked_row.calculated_fingerprint = None
 
 
 def commensurate_field_entries(result: Result) -> Iterator[Mapping[str, Any]]:

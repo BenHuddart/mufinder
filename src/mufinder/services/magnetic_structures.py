@@ -181,14 +181,19 @@ def update_magnetic_structure(
     entry = document.magnetic_structures.get(structure_id)
     if entry is None:
         raise ValueError("Selected magnetic structure does not exist in this project.")
-    if name is not None:
-        entry.name = _validate_unique_name(
+    new_name = (
+        _validate_unique_name(
             document,
             host_structure_id=entry.host_structure_id,
             name=name,
             exclude_id=entry.id,
         )
-    entry.model = canonical_magnetic_structure_model(model)
+        if name is not None
+        else entry.name
+    )
+    new_model = canonical_magnetic_structure_model(model)
+    entry.name = new_name
+    entry.model = new_model
     return entry
 
 

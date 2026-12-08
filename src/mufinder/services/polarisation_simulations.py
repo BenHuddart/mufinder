@@ -369,6 +369,17 @@ def prepare_polarisation_simulation(
     site_sources: list[str | None] = []
     for source in sources:
         resolved_owner = canonical_magnetic_field_owner(document, source.owner)
+        if resolved_owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
+            row_id = uuid_or_none(resolved_owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
+            row = None if row_id is None else document.magnetic_field_rows.get(row_id)
+            if (
+                row is not None
+                and row.host_structure_id is not None
+                and row.host_structure_id != host.id
+            ):
+                raise PolarisationError(
+                    f"{row.label or source.title or source.owner} belongs to a different host structure"
+                )
         record = (
             magnetic_field_result(document, resolved_owner, MAGNETIC_FIELD_RESULT_TYPE)
             if resolved_owner in titles
@@ -630,14 +641,21 @@ def simulation_source_job_ids(
         if resolved_owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
             row_id = uuid_or_none(resolved_owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
             row = None if row_id is None else document.magnetic_field_rows.get(row_id)
-            if row is not None and row.stopping_site_id is not None:
-                stopping_site = document.stopping_sites.get(row.stopping_site_id)
+            if row is not None:
+                from mufinder.services.magnetic_field_rows import magnetic_field_row_fingerprint
+
                 if (
-                    stopping_site is not None
-                    and stopping_site.representative_job_id is not None
-                    and stopping_site.representative_job_id not in ids
+                    row.stopping_site_id is not None
+                    and row.calculated_fingerprint is not None
+                    and row.calculated_fingerprint == magnetic_field_row_fingerprint(document, row)
                 ):
-                    ids.append(stopping_site.representative_job_id)
+                    stopping_site = document.stopping_sites.get(row.stopping_site_id)
+                    if (
+                        stopping_site is not None
+                        and stopping_site.representative_job_id is not None
+                        and stopping_site.representative_job_id not in ids
+                    ):
+                        ids.append(stopping_site.representative_job_id)
                 continue
         form = magnetic_field_owner_form(document, source.owner)
         site = form.get("selected_muon_site") if form is not None else None
@@ -772,12 +790,19 @@ def _field_source(document: ProjectDocument, owner: str, title: str) -> FieldSou
 
 
 def _source_titles(document: ProjectDocument) -> dict[str, str]:
-    """The owners that can hold field results: durable rows first, then uncovered legacy forms."""
+    """The active host's owners that can hold field results: durable rows, then uncovered legacy forms."""
 
     titles: dict[str, str] = {}
     covered_legacy: set[str] = set()
+    active_host_id = document.project.host_structure_id
     rows = sorted(
-        document.magnetic_field_rows.values(),
+        (
+            row
+            for row in document.magnetic_field_rows.values()
+            if active_host_id is None
+            or row.host_structure_id is None
+            or row.host_structure_id == active_host_id
+        ),
         key=lambda row: (row.position, row.created_at, str(row.id)),
     )
     for row in rows:
