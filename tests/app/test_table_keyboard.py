@@ -610,6 +610,19 @@ def _magnetic_structure_builder(tmp_path):
     return dialog
 
 
+def _magnetic_structure_manager(tmp_path):
+    from mufinder.app.magnetic_structure_manager_dialog import MagneticStructureManagerDialog
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / "manager.mufinder", "Manager")
+    host = feo_host_structure()
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    create_magnetic_structure(document, name="Helix", model=two_row_helix_model())
+    return MagneticStructureManagerDialog(document=document, source_structure=host)
+
+
 def _magnetic_texture_dialog():
     from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
 
@@ -684,7 +697,14 @@ TABLES = {
     "geometry progress": (_geometry_progress_dialog, ("",)),
     "nuclear relaxation": (_nuclear_relaxation_dialog, ("Element Contributions", "Results")),
     "dipolar tensor": (_dipolar_tensor_dialog, ("",)),
-    "magnetic structure builder": (_magnetic_structure_builder, ("", "")),
+    "magnetic structure builder": (
+        _magnetic_structure_builder,
+        ("Magnetic components", "Propagation-vector basis"),
+    ),
+    "magnetic structure manager": (
+        _magnetic_structure_manager,
+        ("Saved magnetic structures", "Magnetic components", "Propagation-vector basis"),
+    ),
     "magnetic texture": (_magnetic_texture_dialog, ("",)),
     "magnetic component": (_magnetic_component_dialog, ("",)),
     "atom phase": (_atom_phase_dialog, ("Per-Atom Phases",)),

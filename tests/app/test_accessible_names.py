@@ -242,6 +242,62 @@ def test_the_site_catalogue_names_every_control(qapp, tmp_path) -> None:
         dialog.close()
 
 
+def test_magnetic_structure_manager_and_sample_editor_name_every_control(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    import mufinder.app.demagnetizing_dialogs as demag_mod
+    from mufinder.app.magnetic_structure_manager_dialog import MagneticStructureManagerDialog
+    from mufinder.app.sample_editor_dialog import SampleEditorDialog
+    from mufinder.science.demagnetization import DemagnetizingSample
+    from mufinder.services.magnetic_samples import create_sample
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.project_service import ProjectService
+    from tests.app.test_demagnetizing_dialogs import _DemagPreview
+    from tests.support.magnetic_field_sites import feo_host_structure
+    from tests.support.magnetic_fields import two_row_helix_model
+
+    monkeypatch.setattr(demag_mod, "_DemagnetizingPyVistaCanvas", _DemagPreview)
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "assets_a11y.mufinder", "AssetsA11y")
+    host = feo_host_structure()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    create_magnetic_structure(doc, name="Helix", model=two_row_helix_model())
+    create_sample(
+        doc,
+        name="Ellipsoid",
+        sample=DemagnetizingSample(shape="ellipsoid", semi_axes=(2.0, 1.0, 1.0)),
+    )
+
+    mag_dialog = MagneticStructureManagerDialog(
+        document=doc, source_structure=host, select_mode=True
+    )
+    mag_dialog.show()
+    qapp.processEvents()
+    try:
+        assert unnamed_controls(mag_dialog, buddy_addresses(mag_dialog)) == []
+    finally:
+        mag_dialog.close()
+
+    sample_dialog = SampleEditorDialog(document=doc, source_structure=host, select_mode=True)
+    sample_dialog.show()
+    qapp.processEvents()
+    try:
+        assert unnamed_controls(sample_dialog, buddy_addresses(sample_dialog)) == []
+        for shape_key in (
+            "sphere",
+            "infinite_plate",
+            "ellipsoid",
+            "rectangular_prism",
+            "image_plate",
+        ):
+            sample_dialog._shape.setCurrentIndex(sample_dialog._shape.findData(shape_key))
+            qapp.processEvents()
+            assert unnamed_controls(sample_dialog, buddy_addresses(sample_dialog)) == [], shape_key
+    finally:
+        sample_dialog.close()
+
+
 def test_the_relaxation_import_dialog_names_every_control(qapp, tmp_path) -> None:
     from mufinder.app.relaxation_import_dialog import RelaxationImportDialog
     from mufinder.services.relaxation_import import scan_relaxation_folder

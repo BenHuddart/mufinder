@@ -383,6 +383,45 @@ def _structure_builder(ctx):
     return _magnetic_structure_builder(ctx.tmp)
 
 
+def _magnetic_structure_manager(ctx):
+    from mufinder.app.magnetic_structure_manager_dialog import MagneticStructureManagerDialog
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.project_service import ProjectService
+    from tests.support.magnetic_field_sites import feo_host_structure
+    from tests.support.magnetic_fields import two_row_helix_model
+
+    service = ProjectService()
+    doc = service.create_project(ctx.tmp / "mag_manager_kb.mufinder", "MagManagerKB")
+    host = feo_host_structure()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    create_magnetic_structure(doc, name="Helix", model=two_row_helix_model())
+    return MagneticStructureManagerDialog(document=doc, source_structure=host, select_mode=True)
+
+
+def _sample_editor(ctx):
+    import mufinder.app.demagnetizing_dialogs as demag_mod
+    from mufinder.app.sample_editor_dialog import SampleEditorDialog
+    from mufinder.science.demagnetization import DemagnetizingSample
+    from mufinder.services.magnetic_samples import create_sample
+    from mufinder.services.project_service import ProjectService
+    from tests.app.test_demagnetizing_dialogs import _DemagPreview
+    from tests.support.magnetic_field_sites import feo_host_structure
+
+    ctx.monkeypatch.setattr(demag_mod, "_DemagnetizingPyVistaCanvas", _DemagPreview)
+    service = ProjectService()
+    doc = service.create_project(ctx.tmp / "sample_editor_kb.mufinder", "SampleEditorKB")
+    host = feo_host_structure()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    create_sample(
+        doc,
+        name="Ellipsoid",
+        sample=DemagnetizingSample(shape="ellipsoid", semi_axes=(2.0, 1.0, 1.0)),
+    )
+    return SampleEditorDialog(document=doc, source_structure=host, select_mode=True)
+
+
 def _sample_photo(ctx):
     from mufinder.app.sample_photo_dialog import SamplePhotoDialog
     from tests.app.test_sample_photo_dialog import _plate_photo
@@ -616,6 +655,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "MagneticFieldDistributionDialog": _field_distribution,
     "MagneticPresetDialog": _magnetic_preset,
     "MagneticStructureBuilderDialog": _structure_builder,
+    "MagneticStructureManagerDialog": _magnetic_structure_manager,
     "MagneticTextureDialog": _magnetic_texture,
     "MuonChargeStateDialog": _charge_state,
     "MuonCouplingPairDialog": _coupling_pair,
@@ -634,6 +674,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "RelaxationAnalysisJobDialog": _relaxation_analysis_job,
     "RelaxationClusteringDialog": _relaxation_clustering,
     "RelaxationImportDialog": _relaxation_import,
+    "SampleEditorDialog": _sample_editor,
     "SamplePhotoDialog": _sample_photo,
     "StructureViewerDialog": _structure_viewer,
     "SupercellEditorDialog": _supercell_editor,

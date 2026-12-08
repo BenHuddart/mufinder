@@ -1,0 +1,410 @@
+"""Tests for the Magnetic Structure Manager dialog."""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+
+from mufinder.app import workflow_table_utils
+from mufinder.app.magnetic_structure_manager_dialog import MagneticStructureManagerDialog
+from mufinder.science.magnetic_structure import (
+    AtomSelector,
+    MagneticStructureModel,
+    build_collinear_component,
+)
+from mufinder.services.magnetic_field_rows import (
+    MagneticFieldRowStatus,
+    add_manual_row,
+    magnetic_field_row_status,
+    store_row_field_result,
+)
+from mufinder.services.magnetic_structures import (
+    create_magnetic_structure,
+    magnetic_structure_model,
+)
+from mufinder.services.project_service import ProjectService
+from tests.support.field_results import field_result
+from tests.support.magnetic_field_sites import feo_host_structure
+from tests.support.magnetic_fields import collinear_waves_model
+from tests.support.structures import si_pair_host
+
+
+def _make_project(tmp_path, *, with_spins: bool = True):
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "mag_manager.mufinder", "MagManager")
+    host = feo_host_structure() if with_spins else si_pair_host(label="Si")
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    return service, doc, host
+
+
+def _simple_model(moment: float = 2.0) -> MagneticStructureModel:
+    return MagneticStructureModel(
+        components=(
+            build_collinear_component(
+                label="Fe1",
+                selector=AtomSelector.indices([0]),
+                q_coeff=(0.0, 0.0, 0.0),
+                moment=(0.0, 0.0, moment),
+            ),
+        )
+    )
+
+
+def _incommensurate_model() -> MagneticStructureModel:
+    return collinear_waves_model((0.1731, 0.0, 0.0))
+
+
+def _near_rational_model() -> MagneticStructureModel:
+    return collinear_waves_model((0.3333, 0.0, 0.0))
+
+
+def test_manager_creates_names_and_lists_magnetic_structures(qapp, tmp_path) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    dialog = MagneticStructureManagerDialog(document=doc, source_structure=host, select_mode=True)
+    try:
+        assert dialog._asset_table.rowCount() == 0
+        assert not dialog._save_button.isEnabled()
+        assert dialog._save_as_button.isEnabled()
+        assert not dialog._use_button.isEnabled()
+
+        dialog._name_edit.setText("Collinear Fe")
+        dialog._builder._set_model(_simple_model())
+        saved = dialog._save_as_asset()
+        assert saved is not None
+        assert saved.id in doc.magnetic_structures
+        assert dialog._asset_table.rowCount() == 1
+        assert dialog._asset_table.item(0, dialog._NAME_COLUMN).text() == "Collinear Fe"
+        assert dialog._asset_table.item(0, dialog._ORDER_COLUMN).text() == "commensurate"
+        assert dialog._asset_table.item(0, dialog._COMPONENTS_COLUMN).text() == "1"
+        assert dialog._asset_table.item(0, dialog._USAGE_COLUMN).text() == "Not used"
+        assert dialog._status_label.text() == "Saved 'Collinear Fe'"
+        assert dialog._status_label.textFormat() == Qt.TextFormat.PlainText
+        assert dialog._save_button.isEnabled()
+        assert dialog._use_button.isEnabled()
+
+        # Incommensurate and empty structures report their order accurately.
+        dialog._new_asset()
+        dialog._name_edit.setText("Helix")
+        dialog._builder._set_model(_incommensurate_model())
+        assert dialog._save_as_asset() is not None
+
+        dialog._new_asset()
+        dialog._name_edit.setText("Empty draft")
+        assert dialog._save_as_asset() is not None
+
+        orders = {
+            dialog._asset_table.item(r, dialog._NAME_COLUMN).text(): (
+                dialog._asset_table.item(r, dialog._ORDER_COLUMN).text(),
+                dialog._asset_table.item(r, dialog._COMPONENTS_COLUMN).text(),
+            )
+            for r in range(dialog._asset_table.rowCount())
+        }
+        assert orders == {
+            "Collinear Fe": ("commensurate", "1"),
+            "Empty draft": ("empty", "0"),
+            "Helix": ("incommensurate", "1"),
+        }
+    finally:
+        dialog.close()
+
+
+def test_manager_selects_initial_structure_and_returns_selection(qapp, tmp_path) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    first = create_magnetic_structure(doc, name="Alpha", model=_simple_model(1.0))
+    second = create_magnetic_structure(doc, name="Beta", model=_simple_model(3.0))
+
+    dialog = MagneticStructureManagerDialog(
+        document=doc,
+        source_structure=host,
+        initial_structure_id=second.id,
+        select_mode=True,
+    )
+    try:
+        assert dialog.current_structure_id() == second.id
+        assert dialog._name_edit.text() == "Beta"
+        assert dialog._use_button.isVisibleTo(dialog)
+        assert dialog._use_button.isEnabled()
+
+        # Unsaved model edits disable Use selected until saved.
+        dialog._builder._set_model(_simple_model(5.0))
+        assert not dialog._use_button.isEnabled()
+        assert "Save" in dialog._use_button.toolTip()
+
+        # Saving re-enables Use selected; clicking accepts and returns the selected id.
+        assert dialog._save_current() is not None
+        assert dialog._use_button.isEnabled()
+        dialog._use_button.click()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        assert dialog.selected_magnetic_structure_id() == second.id
+        assert first.id != second.id
+    finally:
+        dialog.close()
+
+
+def test_manager_hides_use_selected_when_not_in_select_mode(qapp, tmp_path) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    dialog = MagneticStructureManagerDialog(document=doc, source_structure=host, select_mode=False)
+    try:
+        assert not dialog._use_button.isVisibleTo(dialog)
+    finally:
+        dialog.close()
+
+
+def test_manager_confirms_save_when_completed_rows_will_flip_to_edited(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    entry = create_magnetic_structure(doc, name="AFM", model=_simple_model(2.0))
+    row = add_manual_row(doc, (0.25, 0.25, 0.25), label="Site 1", magnetic_structure_id=entry.id)
+    store_row_field_result(
+        doc, row.id, kind="commensurate", results=[field_result((0.0, 0.0, 0.1))]
+    )
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+
+    prompts: list[tuple[str, str, str, str]] = []
+    answer = [False]
+
+    def fake_confirm(parent, title, text, detail="", accept_label="Remove", **_kwargs):
+        prompts.append((title, text, detail, accept_label))
+        return answer[0]
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", fake_confirm)
+
+    dialog = MagneticStructureManagerDialog(document=doc, source_structure=host)
+    try:
+        assert dialog._asset_table.item(0, dialog._USAGE_COLUMN).text() == "Used by 1 row"
+
+        # Renaming without changing the model does not invalidate completed rows.
+        dialog._name_edit.setText("AFM renamed")
+        assert dialog._save_current() is not None
+        assert prompts == []
+        assert doc.magnetic_structures[entry.id].name == "AFM renamed"
+        assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+
+        # Changing the model asks for confirmation; declining keeps the saved model intact.
+        dialog._builder._set_model(_simple_model(4.0))
+        assert dialog._save_current() is None
+        assert len(prompts) == 1
+        assert "1 completed row" in prompts[0][1]
+        assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+
+        # Accepting updates the model and flips the completed row to edited.
+        answer[0] = True
+        assert dialog._save_current() is not None
+        assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.EDITED
+        assert magnetic_structure_model(doc.magnetic_structures[entry.id]).components[0].terms[
+            0
+        ].coefficient.real[2] == pytest.approx(4.0)
+    finally:
+        dialog.close()
+
+
+def test_manager_snaps_wavevectors_on_save_and_save_as(qapp, tmp_path) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    dialog = MagneticStructureManagerDialog(document=doc, source_structure=host)
+    try:
+        dialog._name_edit.setText("Tripled helix")
+        dialog._builder._set_model(_near_rational_model())
+        saved = dialog._save_as_asset()
+        assert saved is not None
+        assert "snapped near-rational wavevector" in dialog._status_label.text()
+        assert "1/3" in dialog._status_label.text()
+        snapped_q = magnetic_structure_model(saved).q_basis_rlu[0]
+        assert snapped_q == pytest.approx((1.0 / 3.0, 0.0, 0.0))
+
+        # Editing back to a near-rational q and saving in place also snaps and reports.
+        dialog._builder._set_model(_near_rational_model())
+        updated = dialog._save_current()
+        assert updated is not None
+        assert "snapped near-rational wavevector" in dialog._status_label.text()
+        assert magnetic_structure_model(updated).q_basis_rlu[0] == pytest.approx(
+            (1.0 / 3.0, 0.0, 0.0)
+        )
+    finally:
+        dialog.close()
+
+
+def test_manager_duplicates_and_builds_from_host_spins(qapp, tmp_path, monkeypatch) -> None:
+    _service, doc, host = _make_project(tmp_path, with_spins=True)
+    dialog = MagneticStructureManagerDialog(document=doc, source_structure=host)
+    try:
+        created = dialog._create_from_host_spins()
+        assert created is not None
+        assert len(magnetic_structure_model(created).components) == 2
+        assert dialog._status_label.text() == f"Created '{created.name}' from host spins"
+        assert dialog.current_structure_id() == created.id
+
+        duplicated = dialog._duplicate_current()
+        assert duplicated is not None
+        assert duplicated.id != created.id
+        assert duplicated.name == f"{created.name} copy"
+        assert dialog._status_label.text() == f"Duplicated as '{duplicated.name}'"
+        assert dialog._asset_table.rowCount() == 2
+    finally:
+        dialog.close()
+
+    # Host without spins warns cleanly.
+    _s2, doc_no_spins, host_no_spins = _make_project(tmp_path / "nospins", with_spins=False)
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        staticmethod(lambda _p, title, text: warnings.append((title, text))),
+    )
+    dialog2 = MagneticStructureManagerDialog(document=doc_no_spins, source_structure=host_no_spins)
+    try:
+        assert dialog2._create_from_host_spins() is None
+        assert len(warnings) == 1
+        assert warnings[0][0] == "Host spins unavailable"
+    finally:
+        dialog2.close()
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        lambda d: d._delete_button.click(),
+        lambda d: d._delete_shortcuts[0].activated.emit(),
+        lambda d: d._delete_shortcuts[1].activated.emit(),
+    ],
+    ids=["button", "delete_key", "backspace_key"],
+)
+def test_manager_delete_confirms_and_clears_in_use_rows(
+    qapp, tmp_path, monkeypatch, trigger
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    entry = create_magnetic_structure(doc, name="Used model", model=_simple_model())
+    row1 = add_manual_row(doc, (0.25, 0.25, 0.25), label="Row A", magnetic_structure_id=entry.id)
+    row2 = add_manual_row(doc, (0.5, 0.5, 0.5), label="Row B", magnetic_structure_id=entry.id)
+
+    prompts: list[tuple[str, str, str, str]] = []
+    answer = [False]
+
+    def fake_confirm(parent, title, text, detail="", accept_label="Remove", **_kwargs):
+        prompts.append((title, text, detail, accept_label))
+        return answer[0]
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", fake_confirm)
+
+    dialog = MagneticStructureManagerDialog(document=doc, source_structure=host)
+    try:
+        assert dialog._asset_table.item(0, dialog._USAGE_COLUMN).text() == "Used by 2 rows"
+        # Declining leaves structure and row assignments intact.
+        trigger(dialog)
+        assert len(prompts) == 1
+        assert "2 calculation rows" in prompts[0][2]
+        assert entry.id in doc.magnetic_structures
+        assert doc.magnetic_field_rows[row1.id].magnetic_structure_id == entry.id
+
+        # Confirming deletes the structure and clears both row assignments.
+        answer[0] = True
+        trigger(dialog)
+        assert entry.id not in doc.magnetic_structures
+        assert doc.magnetic_field_rows[row1.id].magnetic_structure_id is None
+        assert doc.magnetic_field_rows[row2.id].magnetic_structure_id is None
+        assert dialog._asset_table.rowCount() == 0
+        assert dialog._status_label.text() == "Deleted 'Used model'; cleared 2 rows"
+    finally:
+        dialog.close()
+
+
+def test_manager_validates_empty_and_duplicate_names_and_missing_host(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    create_magnetic_structure(doc, name="Existing", model=_simple_model())
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        staticmethod(lambda _p, title, text: warnings.append((title, text))),
+    )
+
+    dialog = MagneticStructureManagerDialog(document=doc, source_structure=host)
+    try:
+        dialog._new_asset()
+        dialog._name_edit.setText("   ")
+        assert dialog._save_as_asset() is None
+        assert "must not be empty" in warnings[-1][1]
+
+        dialog._name_edit.setText("Existing")
+        assert dialog._save_as_asset() is None
+        assert "already exists" in warnings[-1][1]
+        assert len(doc.magnetic_structures) == 1
+    finally:
+        dialog.close()
+
+    # Without a host structure, actions are disabled cleanly.
+    service2 = ProjectService()
+    empty_doc = service2.create_project(tmp_path / "empty.mufinder", "Empty")
+    dialog_no_host = MagneticStructureManagerDialog(document=empty_doc)
+    try:
+        assert not dialog_no_host._new_button.isEnabled()
+        assert not dialog_no_host._save_as_button.isEnabled()
+        assert not dialog_no_host._from_host_button.isEnabled()
+    finally:
+        dialog_no_host.close()
+
+
+@pytest.mark.parametrize(
+    "finish",
+    [
+        lambda d: d._use_button.click(),
+        lambda d: d.reject(),
+        lambda d: QTest.keyClick(d, Qt.Key.Key_Escape),
+        lambda d: d.close(),
+    ],
+    ids=["accept", "reject", "escape", "close"],
+)
+def test_manager_shuts_viewer_down_once_however_closed(qapp, tmp_path, monkeypatch, finish) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    create_magnetic_structure(doc, name="Spin model", model=_simple_model())
+    dialog = MagneticStructureManagerDialog(document=doc, source_structure=host, select_mode=True)
+    shutdowns: list[int] = []
+    real_shutdown = dialog._viewer.shutdown
+
+    def counted_shutdown():
+        shutdowns.append(1)
+        real_shutdown()
+
+    monkeypatch.setattr(dialog._viewer, "shutdown", counted_shutdown)
+    dialog.show()
+    qapp.processEvents()
+
+    finish(dialog)
+    assert shutdowns == [1]
+    assert dialog.viewers_shut_down()
+    dialog.close()
+    assert shutdowns == [1]
+
+
+def test_manager_return_key_does_not_fire_new_from_name_and_clicks_focused_button_once(
+    qapp, tmp_path
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    dialog = MagneticStructureManagerDialog(document=doc, source_structure=host)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        dialog._name_edit.setText("Typed name")
+        dialog._name_edit.setFocus()
+        QTest.keyClick(dialog._name_edit, Qt.Key.Key_Return)
+        assert dialog._name_edit.text() == "Typed name"
+        assert dialog.isVisible()
+
+        dialog._save_as_button.setFocus()
+        for auto_repeat in (False, True, True):
+            event = QKeyEvent(
+                QEvent.Type.KeyPress,
+                Qt.Key.Key_Return,
+                Qt.KeyboardModifier.NoModifier,
+                autorep=auto_repeat,
+            )
+            QApplication.sendEvent(dialog._save_as_button, event)
+        assert dialog._asset_table.rowCount() == 1
+    finally:
+        dialog.close()

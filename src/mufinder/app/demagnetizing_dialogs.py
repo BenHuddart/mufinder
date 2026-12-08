@@ -198,6 +198,30 @@ class _DemagnetizingPyVistaCanvas(QWidget):
                 transform = np.eye(4, dtype=float)
                 transform[:3, :3] = rotation
                 mesh = mesh.transform(transform, inplace=False)
+        elif shape == "sphere":
+            mesh = self._ellipsoid_mesh(np.ones(3, dtype=float), rotation)
+            extent = 1.0
+        elif shape == "infinite_plate":
+            axis_index = {"a": 0, "x": 0, "b": 1, "y": 1, "c": 2, "z": 2}.get(
+                str(sample.plate_normal_axis).strip().lower(), 2
+            )
+            lengths = np.full(3, 2.0, dtype=float)
+            lengths[axis_index] = 0.14
+            mesh = pv.Cube(
+                bounds=(
+                    -0.5 * lengths[0],
+                    0.5 * lengths[0],
+                    -0.5 * lengths[1],
+                    0.5 * lengths[1],
+                    -0.5 * lengths[2],
+                    0.5 * lengths[2],
+                )
+            )
+            extent = 1.2
+            if rotation is not None:
+                transform = np.eye(4, dtype=float)
+                transform[:3, :3] = rotation
+                mesh = mesh.transform(transform, inplace=False)
         else:
             axes = np.asarray(sample.semi_axes, dtype=float)
             mesh = self._ellipsoid_mesh(axes, rotation)
@@ -350,6 +374,12 @@ class _DemagnetizingPyVistaCanvas(QWidget):
             point_size=0,
             shape_opacity=0.0,
         )
+
+
+def create_sample_preview_canvas(parent: QWidget | None = None) -> QWidget:
+    """Return a PyVista sample preview canvas, raising ``RuntimeError`` if unavailable."""
+
+    return _DemagnetizingPyVistaCanvas(parent)
 
 
 class DemagnetizingFieldAdvancedDialog(StructureViewerDialog):

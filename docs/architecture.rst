@@ -566,12 +566,16 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.magnetic_field_widget``
      - The Magnetic Fields page (``MagneticFieldWidget``) and its Calculation
        Settings dialog. The page opens its dialogs from their own modules:
-       the Magnetic Structure Builder (``mufinder.app.magnetic_structure_builder``),
+       the Magnetic Structure Builder (``mufinder.app.magnetic_structure_builder``,
+       also providing the reusable ``MagneticStructureBuilderPanel``),
+       the Magnetic Structure Manager
+       (``mufinder.app.magnetic_structure_manager_dialog``),
        with its texture dialog (``mufinder.app.magnetic_texture_dialog``); the
        muon-site dialog (``mufinder.app.magnetic_site_dialog``); the
        field-distribution plot (``mufinder.app.magnetic_field_distribution_dialog``);
        the demagnetizing-sample dialog (``mufinder.app.demagnetizing_dialogs``,
-       beside ``mufinder.app.sample_photo_dialog``); and the dipolar-tensor and
+       beside ``mufinder.app.sample_photo_dialog``) and Sample Editor
+       (``mufinder.app.sample_editor_dialog``); and the dipolar-tensor and
        nuclear-width dialogs (``mufinder.app.magnetic_analysis_dialogs``). The
        dialogs never import the page. Its site options come from
        ``mufinder.services.magnetic_field_sites``, and its calculations run

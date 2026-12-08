@@ -2238,7 +2238,7 @@ JOB_TABLE_WIRING_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
         "the workspace tree is a QTreeWidget of analysis members, not a job table.",
     ),
     "app/magnetic_structure_builder.py": (
-        frozenset({"MagneticStructureBuilderDialog.__init__: QMenu("}),
+        frozenset({"MagneticStructureBuilderPanel.__init__: QMenu("}),
         "The Add button's menu; not a row menu.",
     ),
     "app/recent_projects.py": (
@@ -2645,7 +2645,7 @@ ROW_REMOVAL_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
     ),
     "app/magnetic_structure_builder.py": (
         frozenset(
-            {"MagneticStructureBuilderDialog._remove_selected_components: confirm_row_removal"}
+            {"MagneticStructureBuilderPanel._remove_selected_components: confirm_row_removal"}
         ),
         "Removes the builder's magnetic components, which have no jobs, with the same "
         "confirmation.",
