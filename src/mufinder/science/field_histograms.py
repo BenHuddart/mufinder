@@ -1,22 +1,55 @@
-"""Step curves for plotting and exporting muon field-magnitude distributions.
+"""Step curves and densities for plotting and exporting muon field-magnitude distributions.
 
-A distribution series is ``(centres, probabilities, magnitudes, label)``: the
-histogram bin centres in tesla, each bin's probability scaled so the tallest
-bin is 1, the sampled field magnitudes and the site label. These helpers turn
-one or more series into step curves that start and end on a zero baseline
-across a shared field window, and sum overlapping series on common intervals.
+A distribution series is ``(centres, densities, magnitudes, label)``: the
+histogram bin centres in tesla, each bin's probability density in ``T^-1``
+(integrating to 1 over the bins), the sampled field magnitudes and the site
+label. These helpers turn one or more series into step curves on a zero
+baseline, separate single-valued sites from continuous distributions, merge
+identical curves for legends, compute site-average densities and disambiguate
+export column names.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
+import re
 
 import numpy as np
 
-from mufinder.science.magnetic_fields import field_magnitude_histogram
+from mufinder.science.magnetic_fields import automatic_histogram_bins, field_magnitude_histogram
 
-#: One distribution: bin centres (T), scaled probabilities, sampled magnitudes (T), label.
+#: One distribution: bin centres (T), probability densities (T^-1), sampled magnitudes (T), label.
 DistributionSeries = tuple[np.ndarray, np.ndarray, np.ndarray, str]
+
+_TRAILING_INT_RE = re.compile(r"^(.*?)(\d+)$")
+
+
+@dataclass(frozen=True, slots=True)
+class MergedContinuousCurve:
+    """One or more identical continuous distribution curves merged for legend display."""
+
+    centres_T: np.ndarray
+    densities_per_T: np.ndarray
+    labels: tuple[str, ...]
+    merged_label: str
+
+    @property
+    def count(self) -> int:
+        return len(self.labels)
+
+
+@dataclass(frozen=True, slots=True)
+class MergedSingleValuedLine:
+    """One or more single-valued sites sharing the same field magnitude."""
+
+    field_T: float
+    labels: tuple[str, ...]
+    merged_label: str
+
+    @property
+    def count(self) -> int:
+        return len(self.labels)
 
 
 def field_magnitudes(result: object) -> np.ndarray:
@@ -28,23 +61,46 @@ def field_magnitudes(result: object) -> np.ndarray:
     return np.linalg.norm(fields, axis=1)
 
 
-def normalized_probabilities(counts: np.ndarray) -> np.ndarray:
-    """Scale ``counts`` so the largest is 1, or return zeros when none is positive."""
+def normalized_density(counts: np.ndarray, widths: np.ndarray) -> np.ndarray:
+    """Return probability density in ``T^-1`` so ``sum(density * widths) == 1``."""
 
-    counts = np.asarray(counts, dtype=float)
-    if counts.size == 0 or not np.any(counts > 0.0):
-        return np.zeros_like(counts, dtype=float)
-    return counts / float(np.max(counts))
+    counts_arr = np.asarray(counts, dtype=float)
+    widths_arr = np.asarray(widths, dtype=float)
+    total = float(np.sum(counts_arr))
+    if (
+        counts_arr.size == 0
+        or widths_arr.shape != counts_arr.shape
+        or total <= 0.0
+        or np.any(widths_arr <= 0.0)
+    ):
+        return np.zeros_like(counts_arr, dtype=float)
+    return counts_arr / (total * widths_arr)
+
+
+def single_valued_field(centres: np.ndarray, magnitudes: np.ndarray) -> float | None:
+    """Return the field magnitude (T) when all values coincide within relative ``1e-6``, else ``None``."""
+
+    source = magnitudes if magnitudes.size else centres
+    finite = np.asarray(source[np.isfinite(source)], dtype=float)
+    if finite.size == 0:
+        return None
+    data_min = float(np.min(finite))
+    data_max = float(np.max(finite))
+    centre = 0.5 * (data_min + data_max)
+    min_span = max(abs(centre) * 1e-6, 1e-9)
+    if data_max - data_min <= min_span:
+        return float(np.mean(finite))
+    return None
 
 
 def distribution_series(results: Sequence[object]) -> list[DistributionSeries]:
-    """Return one series per distribution result that has a histogram or samples.
+    """Return one probability-density series (T^-1) per distribution result with a histogram or samples.
 
     A result's stored ``histogram_centres_T`` and ``histogram_counts`` are used
     when they match in length; otherwise its sampled fields are binned with
-    :func:`~mufinder.science.magnetic_fields.field_magnitude_histogram` into
-    10 to 80 bins (twice the square root of the sample count), so a single
-    field value gives a narrow spike. A result with neither is left out. Raises
+    :func:`~mufinder.science.magnetic_fields.field_magnitude_histogram` using
+    :func:`~mufinder.science.magnetic_fields.automatic_histogram_bins`. A result
+    with neither is left out. Raises
     :class:`~mufinder.science.magnetic_fields.MagneticFieldError` when the
     samples it bins include a non-finite magnitude.
     """
@@ -57,29 +113,49 @@ def distribution_series(results: Sequence[object]) -> list[DistributionSeries]:
         if centres.size == 0 or counts.size != centres.size:
             if magnitudes.size == 0:
                 continue
-            bins = min(80, max(10, int(np.sqrt(magnitudes.size)) * 2))
+            bins = automatic_histogram_bins(magnitudes.size)
             centres, counts = field_magnitude_histogram(magnitudes, bins=bins)
         if not centres.size or not counts.size:
             continue
-        probabilities = normalized_probabilities(counts)
+        low, high = field_axis_limits(centres, magnitudes)
+        edges = histogram_edges_from_centres(centres, low, high)
+        densities = normalized_density(counts, np.diff(edges))
         label = str(getattr(result, "site_label", f"site {index + 1}"))
-        series.append((centres, probabilities, magnitudes, label))
+        series.append((centres, densities, magnitudes, label))
     return series
+
+
+def partition_single_valued_series(
+    series: Sequence[DistributionSeries],
+) -> tuple[list[DistributionSeries], list[tuple[float, str]]]:
+    """Split ``series`` into continuous distributions and ``(field_T, label)`` single-valued sites."""
+
+    continuous: list[DistributionSeries] = []
+    single_valued: list[tuple[float, str]] = []
+    for item in series:
+        centres, _densities, magnitudes, label = item
+        value = single_valued_field(centres, magnitudes)
+        if value is not None:
+            single_valued.append((value, label))
+        else:
+            continuous.append(item)
+    return continuous, single_valued
 
 
 def common_binned_series(
     series: Sequence[DistributionSeries],
 ) -> tuple[list[DistributionSeries], np.ndarray] | None:
-    """Re-bin every series on one set of edges spanning all their samples.
+    """Re-bin every series onto shared edges spanning all their samples as densities in ``T^-1``.
 
-    Uses at least 10 bins, or the most bins any series has. Returns the
-    re-binned series and the shared edges, or ``None`` when a series has no
-    samples to re-bin.
+    Returns the re-binned series and the shared edges, or ``None`` when ``series``
+    is empty or any series lacks finite samples to re-bin.
     """
 
+    if not series:
+        return None
     finite_magnitudes = [
         magnitudes[np.isfinite(magnitudes)]
-        for _centres, _probabilities, magnitudes, _label in series
+        for _centres, _densities, magnitudes, _label in series
         if magnitudes.size
     ]
     if len(finite_magnitudes) != len(series):
@@ -87,14 +163,20 @@ def common_binned_series(
     all_magnitudes = np.concatenate(finite_magnitudes)
     if all_magnitudes.size == 0:
         return None
-    low, high = field_axis_limits(np.asarray([], dtype=float), all_magnitudes)
-    bins = max(10, max(len(centres) for centres, _probabilities, _magnitudes, _label in series))
+    data_min = float(np.min(all_magnitudes))
+    data_max = float(np.max(all_magnitudes))
+    if data_max <= data_min:
+        low, high = field_axis_limits(np.asarray([], dtype=float), all_magnitudes)
+    else:
+        low, high = data_min, data_max
+    bins = max(10, max(len(centres) for centres, _densities, _magnitudes, _label in series))
     common_edges = np.linspace(low, high, int(bins) + 1, dtype=float)
-    common_centres = common_edges[:-1] + 0.5 * np.diff(common_edges)
+    widths = np.diff(common_edges)
+    common_centres = common_edges[:-1] + 0.5 * widths
     out: list[DistributionSeries] = []
-    for _centres, _probabilities, magnitudes, label in series:
+    for _centres, _densities, magnitudes, label in series:
         counts, _edges = np.histogram(magnitudes[np.isfinite(magnitudes)], bins=common_edges)
-        out.append((common_centres, normalized_probabilities(counts), magnitudes, label))
+        out.append((common_centres, normalized_density(counts, widths), magnitudes, label))
     return out, common_edges
 
 
@@ -132,7 +214,7 @@ def interval_steps_with_zero_baseline(
     if low < edges[0]:
         x_values.extend([float(low), float(min(edges[0], high))])
         y_values.extend([0.0, 0.0])
-    for index, probability in enumerate(values):
+    for index, density in enumerate(values):
         left = max(float(edges[index]), float(low))
         right = min(float(edges[index + 1]), float(high))
         if right <= left:
@@ -141,7 +223,7 @@ def interval_steps_with_zero_baseline(
             x_values.append(left)
             y_values.append(y_values[-1])
         x_values.extend([left, right])
-        y_values.extend([float(probability), float(probability)])
+        y_values.extend([float(density), float(density)])
     if not x_values:
         return np.asarray([low, high], dtype=float), np.asarray([0.0, 0.0], dtype=float)
     if high > edges[-1]:
@@ -154,9 +236,9 @@ def interval_steps_with_zero_baseline(
     return np.asarray(x_values, dtype=float), np.asarray(y_values, dtype=float)
 
 
-def probability_steps_with_zero_baseline(
+def density_steps_with_zero_baseline(
     centres: np.ndarray,
-    probabilities: np.ndarray,
+    densities: np.ndarray,
     low: float,
     high: float,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -167,67 +249,30 @@ def probability_steps_with_zero_baseline(
     """
 
     centres = np.asarray(centres, dtype=float)
-    probabilities = np.asarray(probabilities, dtype=float)
-    if centres.size == 0 or probabilities.size != centres.size or high <= low:
-        return centres, probabilities
+    densities = np.asarray(densities, dtype=float)
+    if centres.size == 0 or densities.size != centres.size or high <= low:
+        return centres, densities
     edges = histogram_edges_from_centres(centres, low, high)
-    return interval_steps_with_zero_baseline(edges, probabilities, low, high)
+    return interval_steps_with_zero_baseline(edges, densities, low, high)
 
 
-def summed_probability_steps(
+def averaged_density_intervals(
     series: Sequence[DistributionSeries],
     low: float,
     high: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return the sum of every series' probability at each bin centre and the window ends.
-
-    Returns the field values, the summed curve and the summed values (the same
-    array twice); the sum is zero at ``low`` and ``high``.
-    """
-
-    x_values = np.unique(
-        np.concatenate(
-            (
-                [low, high],
-                *(
-                    np.asarray(centres, dtype=float)
-                    for centres, _probabilities, _magnitudes, _label in series
-                ),
-            )
-        )
-    )
-    x_values = x_values[np.isfinite(x_values)]
-    x_values.sort()
-    if x_values.size < 2:
-        x_values = np.asarray([low, high], dtype=float)
-    sum_values = np.zeros_like(x_values, dtype=float)
-    for centres, probabilities, _magnitudes, _label in series:
-        edges = histogram_edges_from_centres(np.asarray(centres, dtype=float), low, high)
-        for index, probability in enumerate(probabilities):
-            left = edges[index]
-            right = edges[index + 1]
-            mask = (x_values >= left) & (x_values < right)
-            if index == len(probabilities) - 1:
-                mask = mask | np.isclose(x_values, right)
-            sum_values[mask] += float(probability)
-    sum_values[np.isclose(x_values, low) | np.isclose(x_values, high)] = 0.0
-    return x_values, sum_values, sum_values
-
-
-def summed_probability_intervals(
-    series: Sequence[DistributionSeries],
-    low: float,
-    high: float,
-) -> tuple[np.ndarray, dict[str, np.ndarray], np.ndarray]:
+    *,
+    total_sites: int | None = None,
+) -> tuple[np.ndarray, list[np.ndarray], np.ndarray]:
     """Split ``low``-``high`` at every series' bin edges and read each series on the pieces.
 
-    Returns the interval edges, each label's probability on every interval and
-    their sum.
+    Returns the interval edges, one density array per input series (preserving
+    order even when labels collide) and the site-average density divided by
+    ``total_sites`` (defaulting to ``len(series)``).
     """
 
     source_edges = [
         histogram_edges_from_centres(centres, low, high)
-        for centres, _probabilities, _magnitudes, _label in series
+        for centres, _densities, _magnitudes, _label in series
     ]
     raw_edges = np.concatenate(
         ([low, high], *(np.clip(edges, low, high) for edges in source_edges))
@@ -237,25 +282,134 @@ def summed_probability_intervals(
     if edges.size < 2:
         edges = np.asarray([low, high], dtype=float)
     midpoints = 0.5 * (edges[:-1] + edges[1:])
-    values_by_label: dict[str, np.ndarray] = {}
-    for (centres, probabilities, _magnitudes, label), edges_for_series in zip(
+    values_list: list[np.ndarray] = []
+    for (_centres, densities, _magnitudes, _label), edges_for_series in zip(
         series, source_edges, strict=True
     ):
         values = np.zeros_like(midpoints, dtype=float)
-        for index, probability in enumerate(probabilities):
+        for index, density in enumerate(densities):
             left = edges_for_series[index]
             right = edges_for_series[index + 1]
             mask = (midpoints >= left) & (midpoints < right)
-            if index == len(probabilities) - 1:
+            if index == len(densities) - 1:
                 mask = mask | np.isclose(midpoints, right)
-            values[mask] = float(probability)
-        values_by_label[label] = values
-    sum_values = (
-        np.sum(tuple(values_by_label.values()), axis=0)
-        if values_by_label
+            values[mask] = float(density)
+        values_list.append(values)
+    denom = float(total_sites if total_sites is not None else max(len(series), 1))
+    average_values = (
+        np.sum(values_list, axis=0) / denom
+        if values_list and denom > 0.0
         else np.zeros_like(midpoints)
     )
-    return edges, values_by_label, sum_values
+    return edges, values_list, average_values
+
+
+def merged_series_label(labels: Sequence[str]) -> str:
+    """Format a compact legend label for one or more identical curves."""
+
+    items = [str(label) for label in labels]
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    parsed = [_TRAILING_INT_RE.match(label) for label in items]
+    if all(match is not None for match in parsed):
+        prefixes = {match.group(1) for match in parsed if match is not None}
+        numbers = [int(match.group(2)) for match in parsed if match is not None]
+        if len(prefixes) == 1 and numbers == list(range(numbers[0], numbers[0] + len(numbers))):
+            prefix = prefixes.pop()
+            return f"{prefix}{numbers[0]}–{numbers[-1]} (×{len(items)})"
+    if len(items) <= 3:
+        return f"{', '.join(items)} (×{len(items)})"
+    return f"{items[0]} + {len(items) - 1} identical (×{len(items)})"
+
+
+def merge_identical_curves(
+    series: Sequence[DistributionSeries],
+    *,
+    rtol: float = 1e-4,
+    atol: float = 1e-6,
+) -> list[MergedContinuousCurve]:
+    """Group continuous curves with matching centres and agreeing densities."""
+
+    groups: list[tuple[np.ndarray, np.ndarray, list[str]]] = []
+    for centres, densities, _magnitudes, label in series:
+        placed = False
+        for ref_centres, ref_densities, group_labels in groups:
+            if ref_centres.shape != centres.shape or ref_densities.shape != densities.shape:
+                continue
+            scale_x = max(float(np.max(np.abs(ref_centres))) if ref_centres.size else 1.0, 1.0)
+            scale_y = max(float(np.max(np.abs(ref_densities))) if ref_densities.size else 1.0, 1.0)
+            if np.allclose(centres, ref_centres, rtol=1e-6, atol=1e-9 * scale_x) and np.allclose(
+                densities, ref_densities, rtol=rtol, atol=atol * scale_y
+            ):
+                group_labels.append(label)
+                placed = True
+                break
+        if not placed:
+            groups.append((centres, densities, [label]))
+    return [
+        MergedContinuousCurve(
+            centres_T=centres,
+            densities_per_T=densities,
+            labels=tuple(labels),
+            merged_label=merged_series_label(labels),
+        )
+        for centres, densities, labels in groups
+    ]
+
+
+def merge_identical_single_valued(
+    items: Sequence[tuple[float, str]],
+    *,
+    rtol: float = 1e-6,
+    atol: float = 1e-9,
+) -> list[MergedSingleValuedLine]:
+    """Group single-valued sites whose field magnitudes agree within tolerance."""
+
+    groups: list[tuple[list[float], list[str]]] = []
+    for field_T, label in items:
+        placed = False
+        for fields, labels in groups:
+            ref = fields[0]
+            if abs(field_T - ref) <= max(abs(ref) * rtol, atol):
+                fields.append(field_T)
+                labels.append(label)
+                placed = True
+                break
+        if not placed:
+            groups.append(([field_T], [label]))
+    return [
+        MergedSingleValuedLine(
+            field_T=float(np.mean(fields)),
+            labels=tuple(labels),
+            merged_label=merged_series_label(labels),
+        )
+        for fields, labels in groups
+    ]
+
+
+def sanitize_column_name(label: str) -> str:
+    """Turn a label into an identifier safe for whitespace-delimited data tables."""
+
+    return "".join(char if char.isalnum() or char in {"_", "-"} else "_" for char in label)
+
+
+def unique_column_names(raw_names: Sequence[str], *, reserved: Sequence[str] = ()) -> list[str]:
+    """Sanitize ``raw_names`` and append ``_2``, ``_3``, ... to disambiguate any collision."""
+
+    used = set(reserved)
+    result: list[str] = []
+    for raw in raw_names:
+        base = sanitize_column_name(raw) or "col"
+        candidate = base
+        suffix = 2
+        while candidate in used:
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        used.add(candidate)
+        result.append(candidate)
+    return result
 
 
 def field_axis_limits(centres: np.ndarray, magnitudes: np.ndarray) -> tuple[float, float]:

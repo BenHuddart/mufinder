@@ -79,6 +79,9 @@ from mufinder.science.magnetic_structure import (
     reciprocal_axis_length,
     reciprocal_axis_q_rlu,
     skyrmion_q_basis_rlu,
+    snap_model_wavevectors,
+    snap_wavevector_component,
+    snap_wavevector_rlu,
     split_muesr_model_data_into_helices,
     texture_diagnostics,
     topological_charge_magnetic_unit_cell,
@@ -2813,3 +2816,51 @@ def test_a_stored_model_or_no_host_never_reads_as_moved() -> None:
 
     assert not host_spin_moments_moved_by_label(model, host)
     assert not host_spin_moments_moved_by_label(host.properties["magnetic_structure"], None)
+
+
+def test_snap_wavevector_component_snaps_nearby_low_denominator_rationals() -> None:
+    assert snap_wavevector_component(0.3333) == (pytest.approx(1.0 / 3.0), "1/3")
+    assert snap_wavevector_component(-0.3333) == (pytest.approx(-1.0 / 3.0), "-1/3")
+    assert snap_wavevector_component(0.50005) == (pytest.approx(0.5), "1/2")
+    assert snap_wavevector_component(0.1667) == (pytest.approx(1.0 / 6.0), "1/6")
+    # Already exact rational does not report a change.
+    assert snap_wavevector_component(1.0 / 3.0) == (pytest.approx(1.0 / 3.0), None)
+    # Incommensurate MnSi wavevector and values beyond 1e-4 remain untouched.
+    assert snap_wavevector_component(0.0147) == (pytest.approx(0.0147), None)
+    assert snap_wavevector_component(0.3335) == (pytest.approx(0.3335), None)
+
+
+def test_snap_model_wavevectors_snaps_only_used_basis_vectors_and_formats_notes() -> None:
+    component = build_magnetic_preset_component(
+        "helix",
+        lattice_vectors=_structure().lattice_vectors,
+        q_rlu=(0.3333, 0.0, 0.0),
+        q_coeff=(1.0, 0.0, 0.0),
+        moment=1.0,
+        reference_axis="c",
+        selector=AtomSelector.species("Fe"),
+    )
+    model = MagneticStructureModel(
+        q_basis_rlu=((0.3333, 0.0, 0.0), (0.3333, 0.0, 0.0), (0.0147, 0.0147, 0.0147)),
+        components=(component,),
+    )
+
+    snapped, notes = snap_model_wavevectors(model)
+
+    assert snapped.q_basis_rlu[0] == pytest.approx((1.0 / 3.0, 0.0, 0.0))
+    # Unused basis slot q2 is left untouched.
+    assert snapped.q_basis_rlu[1] == pytest.approx((0.3333, 0.0, 0.0))
+    assert notes == ("q1: (0.3333, 0, 0) → (1/3, 0, 0)",)
+
+    unchanged, empty_notes = snap_model_wavevectors(
+        MagneticStructureModel(
+            q_basis_rlu=((0.0147, 0.0147, 0.0147), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+            components=(component,),
+        )
+    )
+    assert unchanged.q_basis_rlu[0] == pytest.approx((0.0147, 0.0147, 0.0147))
+    assert empty_notes == ()
+    assert snap_wavevector_rlu((0.0147, 0.0147, 0.0147)) == (
+        pytest.approx((0.0147, 0.0147, 0.0147)),
+        None,
+    )

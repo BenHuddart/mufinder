@@ -40,6 +40,7 @@ from mufinder.science.lattice import (
     reciprocal_to_cartesian,
     reduced_lattice,
     shortest_translation_length,
+    sphere_summation_cells,
     vector_length,
     wrap_fractional,
 )
@@ -186,6 +187,31 @@ def test_plane_heights_reject_a_singular_lattice_with_the_callers_error() -> Non
         lattice_module.lattice_plane_heights(
             [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]], error=CallerError
         )
+
+
+def test_sphere_summation_cells_adds_box_margin_from_plane_heights() -> None:
+    # Exact integer R/h = 100 / 5 = 20 still gets +1 cell margin on each side -> 2*(20+1)+1 = 43.
+    assert sphere_summation_cells(_CUBIC, 100.0) == (43, 43, 43)
+    # Non-cubic tetragonal cell derives independent counts per axis.
+    tetragonal = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 20.0]]
+    assert sphere_summation_cells(tetragonal, 100.0) == (53, 53, 13)
+    # Sheared basis uses plane heights (not vector lengths) so the full sphere fits inside the box.
+    sheared = np.array([[2.0, 0.0, 0.0], [10.0, 2.0, 0.0], [6.0, 8.0, 2.0]])
+    cells = sphere_summation_cells(sheared, 10.0)
+    heights = lattice_module.lattice_plane_heights(sheared)
+    assert all(count % 2 == 1 for count in cells)
+    assert all((count - 3) * height / 2.0 >= 10.0 - 1e-12 for count, height in zip(cells, heights))
+
+
+@pytest.mark.parametrize("bad_radius", [0.0, -5.0, float("nan"), float("inf")])
+def test_sphere_summation_cells_rejects_non_positive_or_non_finite_radius(bad_radius) -> None:
+    class CallerError(ValueError):
+        pass
+
+    with pytest.raises(CallerError, match="positive"):
+        sphere_summation_cells(_CUBIC, bad_radius, error=CallerError)
+    with pytest.raises(CallerError, match="singular"):
+        sphere_summation_cells(_SINGULAR, 10.0, error=CallerError)
 
 
 def test_inverse_rejects_singular_lattices() -> None:

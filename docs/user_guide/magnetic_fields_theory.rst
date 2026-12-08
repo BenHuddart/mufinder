@@ -180,182 +180,133 @@ the magnetic model's propagation basis:
    m_\alpha\mathbf{k}_2 +
    n_\alpha\mathbf{k}_3.
 
-For every component, MuFinder first asks ``muesr`` for a one-dimensional
-incommensurate lookup table using ``locfield(..., 'i', nangles=N)``. ``N`` is
-the ``Lookup angles per q`` setting. Each lookup row is a dipolar, Lorentz, and
-contact field contribution for one reduced phase angle in ``[0, 1)``.
+For every component, MuFinder evaluates the exact complex field coefficient
+:math:`\mathbf{B}_\alpha = \mathbf{C}_\alpha + i\,\mathbf{S}_\alpha =
+\mathbf{B}_\alpha(0) + i\,\mathbf{B}_\alpha(1/4)` from two commensurate lattice
+sums inside the fixed 100 Å sphere (one sum when :math:`2\mathbf{q}_\alpha` is a
+reciprocal lattice vector, where :math:`\mathbf{S}_\alpha = \mathbf{0}`). The
+enclosing supercell repeats along each axis are
+:math:`N_i = 2(\lceil R / h_i \rceil + 1) + 1`, where :math:`h_i` is the lattice
+plane height normal to axis :math:`i`, placing every face of the summation box at
+least one plane spacing beyond :math:`R = 100` Å for every home-cell muon site so
+symmetry-equivalent sites see identical spheres.
+
+At any reduced phase :math:`\theta` (in turns), the component field is exact:
+
+.. math::
+
+   \mathbf{B}_\alpha(\theta) =
+   \operatorname{Re}\!\left[e^{-2\pi i \theta}\mathbf{B}_\alpha\right] =
+   \cos(2\pi\theta)\,\mathbf{C}_\alpha + \sin(2\pi\theta)\,\mathbf{S}_\alpha.
 
 Wavevectors differing by a reciprocal lattice vector have the same translation
 phase. A pair such as ``(q, 0, 0)`` and ``(1 − q, 0, 0)`` shares one phase axis
 with opposite signs, in either component order, including when both depend on
 another component's phase. Each component keeps its own Fourier amplitudes and
-phases at the atoms' positions. The backend uses matching signed reciprocal
-representatives so that its lookup rows have the same phase reference.
+phases at the atoms' positions.
 
-MuFinder then identifies the active independent phase dimensions from the
-actual incommensurate component wavevectors, not merely from populated q-basis
-rows. Unused q-basis rows therefore do not add dimensions, and physically
-dependent component wavevectors are sampled through one reduced phase axis with
-the appropriate integer or fractional phase coefficient. At each sampled point
+MuFinder identifies the active independent phase dimensions from the actual
+incommensurate component wavevectors, not merely from populated q-basis rows.
+Unused q-basis rows therefore do not add dimensions, and physically dependent
+component wavevectors are sampled through one reduced phase axis with the
+appropriate integer or fractional phase coefficient. At each sampled point
 ``Phi_n``, a component's own reduced phase is:
 
 .. math::
 
-   p_{\alpha,n} = \operatorname{mod}(\Phi_n \cdot \mathbf{c}_\alpha, 1),
+   \theta_{\alpha,n} = \Phi_n \cdot \mathbf{c}_\alpha,
 
 where ``c_alpha`` is the component's coefficient in the reduced active phase
-basis. MuFinder converts that phase to the nearest lookup-table index,
-
-.. math::
-
-   j_{\alpha,n} =
-   \operatorname{round}(p_{\alpha,n} N) \bmod N,
-
-and sums the component fields at those indices. This is what lets square and
-hexagonal skyrmion-style multi-q structures sample the independent phase space
-instead of behaving like their q vectors are artificially locked together.
+basis, and its field is evaluated directly with the cosine/sine formula above
+without angular lookup-table rounding. This lets square and hexagonal
+skyrmion-style multi-q structures sample the independent phase space cleanly.
 
 A component of period 12 or less that is no whole multiple of the basis (see
-:ref:`What a commensurate result lists <magnetic-fields-translations>`) has no lookup
-table. Its field at a phase :math:`\theta` is
-:math:`\operatorname{Re}[e^{-2\pi i \theta} \mathbf{C}]` from two commensurate sums, as
-for a listed row, and MuFinder finds the distinct sets of these components' phases as a
-commensurate list does. A grid pairs every continuous grid point with every set, within
-the same ``Distribution samples``, so each axis has fewer points; Monte Carlo draws a
-lattice translation per sample, uniform over one period, from its own stream of the
-recorded seed. With no long-period wavevector at all, as for more than 512 sets, a grid
-is one sample per set. With the defaults, a wave of period 4 beside the
-``(0.22, 0, 0)`` helix gives 131,072 samples: each of 32,768 helix phases with each of
-the wave's four phases.
+:ref:`What a commensurate result lists <magnetic-fields-translations>`) is
+evaluated from the same complex coefficient :math:`\mathbf{B}_\alpha` at the
+exact translation phases :math:`\mathbf{q}\cdot\mathbf{T}` its lattice
+translations visit. For 1D and 2D continuous spaces, a deterministic grid pairs
+every continuous grid point with every distinct listed phase set within the
+:math:`2^{18}` sample budget; for 3D and higher spaces (or when there are too
+many listed sets for a grid), scrambled Sobol sampling draws a uniform lattice
+translation per sample from its own stream of the recorded seed. With no
+long-period wavevector at all, as for more than 512 listed sets, the grid holds
+one sample per set.
 
-Each such grid sample is the sum of a continuous part, the same for every set at one
-continuous point, and a listed part, the same for one set at every point. The result is
-stored as those two parts, ``fields_T_factors`` with ``continuous_T`` and ``listed_T``,
-instead of every sample in ``fields_T``, and every sample is rebuilt from them exactly as
-it was summed. The helix and wave above store 32,772 rows, about 2.1 MB, the size of the
-helix alone. A Monte Carlo distribution stores every sample.
+Sampling and histogram bins are chosen automatically from the phase-space
+dimension :math:`d`:
 
-The user-facing sampling controls are:
+1D (``grid``)
+   A deterministic uniform grid of :math:`2^{15} = 32{,}768` phase points.
 
-``Lookup angles per q``
-   The lookup resolution ``N`` used for each component returned by ``muesr``.
-   Increasing this value improves the angular fidelity of each component
-   contribution. It is deliberately separate from the final number of sampled
-   fields.
+2D (``grid``)
+   A deterministic :math:`512 \times 512 = 262{,}144` uniform grid.
 
-``Distribution samples``
-   The target number of sampled fields in the final distribution. Monte Carlo
-   sampling uses this value directly. Grid sampling chooses an equal resolution
-   along each active phase axis without exceeding the target or the lookup
-   resolution.
+3D and higher (``sobol``)
+   A scrambled Sobol low-discrepancy sequence (``scipy.stats.qmc.Sobol``) of
+   :math:`2^{18} = 262{,}144` points, driven by a recorded seed so the exact
+   samples reproduce bit for bit.
 
-``Grid``
-   Builds a deterministic Cartesian grid over the active independent phase
-   dimensions. This is reproducible and is most useful for one- and two-q phase
-   spaces when the requested distribution sample count is affordable.
+Histogram bins
+   Set automatically to :math:`\operatorname{clip}(\lfloor N / 50 \rfloor, 64, 1024)`
+   (655 bins for :math:`2^{15}` samples and 1,024 bins for :math:`2^{18}` samples).
 
-``Monte Carlo``
-   Draws random points in the active phase space and uses ``Distribution
-   samples`` as the total number of phase samples. This keeps large phase spaces
-   bounded, but the resulting histogram has statistical noise. The seed of
-   the random draw is recorded with the result: it is the ``random_seed``
-   option when one is given, and a freshly drawn seed otherwise.
-
-``Auto``
-   Chooses grid sampling for one or two active phase dimensions when the
-   requested distribution sample count is below MuFinder's internal safety cap,
-   and otherwise falls back to Monte Carlo sampling. This is the default because
-   it gives deterministic low-dimensional distributions without accidentally
-   constructing very large arrays.
-
-The calculation parameters saved with an incommensurate result include the
-chosen ``phase_sampling`` mode, the ``resolved_phase_sampling`` it ran as
-(``grid`` or ``montecarlo``), the active ``independent_q_indices``, the
-``phase_basis_rlu`` they span, the ``listed_phase_q_rlu`` of the components whose
-exact phases are sampled beside them, the ``phase_sample_count`` actually used, the
-``phase_sampling_seed`` of a Monte Carlo run (``None`` for a grid), the
-``component_phase_coefficients`` of each lookup table in that basis, and the
-histogram settings. The phase samples themselves are not saved: they follow
-from these parameters, and
-:func:`~mufinder.science.magnetic_fields.regenerate_phase_samples` rebuilds
-them bit for bit, with the coefficients, without a new lattice sum.
+Every distribution entry stores its compact harmonic coefficients
+(``fields_T_harmonics`` holding ``offset_T``, ``continuous_cos_T``,
+``continuous_sin_T``, ``listed_cos_T`` and ``listed_sin_T``) alongside its
+recorded ``calculation_parameters`` (``radius_ang``, ``cells``,
+``phase_sampling``, ``phase_sample_count``, ``histogram_bins``,
+``independent_q_indices``, ``phase_basis_rlu``, ``listed_phase_q_rlu``,
+``phase_sampling_seed`` and ``component_phase_coefficients``). On load,
+:func:`~mufinder.science.magnetic_fields.distribution_fields_from_json` and
+:func:`~mufinder.science.magnetic_fields.regenerate_phase_samples` rebuild every
+sampled field vector bit for bit from those compact parameters without storing
+multi-megabyte sample arrays.
 
 .. _magnetic-fields-convergence-checks:
 
 Convergence Checks
 ~~~~~~~~~~~~~~~~~~
 
-Every incommensurate distribution carries three convergence checks, computed
-from the lookup tables already returned by ``muesr`` without further backend
-calls:
-
-``Lookup angles per q``
-   The distribution is recomputed from every other lookup angle, which is the
-   lookup resolution ``N/2``. The check reports the Kolmogorov-Smirnov
-   distance, the largest difference between the two cumulative distributions
-   of ``|B|``, and passes when it is at most 1%. A failing check advises
-   doubling ``Lookup angles per q``. The check runs only for an even number of
-   lookup angles, since an odd number has no uniform half-resolution lookup.
+Every incommensurate distribution carries two convergence checks, computed
+directly from the exact sampled fields without further lattice sums:
 
 ``Distribution samples``
-   The distribution is recomputed from half the phase samples: every other
-   Monte Carlo sample, or every other grid point along each phase axis, each
-   still with every set of exact phases. A grid of exact phase sets alone holds
-   every set already and has no such check. It
-   passes on the same 1% criterion and advises more distribution samples, or
-   more lookup angles when a grid already uses every lookup angle along its
-   axes.
+   The distribution is compared against half the phase samples: every other grid
+   point along each continuous phase axis (each still paired with every listed
+   phase set), or the first half (:math:`2^{m-1}` digital net) of a scrambled
+   Sobol sequence. A grid of exact phase sets alone holds every set already and
+   has no such check. The check reports the Kolmogorov-Smirnov distance between
+   the two cumulative distributions of ``|B|`` and passes when it is at most 1%.
 
 ``Histogram bins``
    The mean number of samples per occupied histogram bin, which must be at
-   least 20. A failing check advises fewer bins, or more samples (more lookup
-   angles for a grid limited by them). A single-valued distribution passes. A grid
-   that takes each set of exact phases once, with no continuous phase, is exact:
-   more samples would only repeat them, so the check passes and says, for example,
+   least 20. A single-valued distribution passes. A grid that takes each set of
+   exact phases once, with no continuous phase, is exact: more samples would
+   only repeat them, so the check passes and says, for example,
    ``Exact: every one of the 729 sets of phases is a sample.``
 
 A structure whose sampled phase space collapses to a single phase reports only
-the histogram check, and an odd ``Lookup angles per q`` omits the lookup-angle
-check. After a calculation, the status line counts the checks
+the histogram check. After a calculation, the status line counts any checks
 that need attention; selecting a distribution row lists each check with its
-verdict and advice under the results table, for new and restored results.
-The checks are saved with the result as ``convergence`` entries holding
-``setting``, ``label``, ``converged``, ``metric`` and ``message``.
+verdict under the results table, for new and restored results. The checks are
+saved with the result as ``convergence`` entries holding ``setting``, ``label``,
+``converged``, ``metric`` and ``message``.
 
-The defaults pass for a single-q distribution: a one-dimensional grid uses one
-sample per lookup angle, so 32,768 lookup angles give 64 samples per
-occupied bin of a 512-bin histogram. The lookup resolution adds little cost,
-because ``muesr`` evaluates the lattice sum once per component and the lookup
-angles only rotate that sum.
+.. _magnetic-fields-rational-snapping:
 
-.. _magnetic-fields-commensurate-approximants:
+Rational Wavevector Snapping
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Commensurate Approximants
-~~~~~~~~~~~~~~~~~~~~~~~~~
-
-An incommensurate wavevector is often close to a short-period fraction, for
-example a measured ``q = (0.3334, 0, 0)`` near ``(1/3, 0, 0)``. MuFinder looks
-for a commensurate approximant whenever it samples an incommensurate
-distribution: every component of every wavevector is replaced by the fraction
-``p/n`` with the smallest ``n`` up to ``Longest period`` that lies within
-``Tolerance`` of it. When every component has such a fraction, the approximant
-repeats over a magnetic supercell whose size along each axis is the least
-common multiple of the denominators on that axis.
-
-With ``Report finite fields for near-commensurate q`` off, the distribution is
-sampled as usual and the status line names the approximant it found. With the
-option on, MuFinder lists the finite set of fields that the
-translation-equivalent copies ``r + T`` of the muon site see in that magnetic
-supercell. The field at ``r + T`` is the commensurate lattice sum of the
-approximant with every Fourier phase advanced by ``q . T``, listed as
-:ref:`a commensurate result lists it <magnetic-fields-translations>`. ``muesr``
-takes these phases in units of :math:`2\pi`, adding them to ``q . R`` of each
-cell. A structure without an approximant within the
-limits keeps its sampled distribution. MuFinder finds the distinct phase sets
-by stepping one unit translation at a time from the origin, so it never walks
-the whole magnetic supercell. An approximant with more than 512 sets is sampled as a
-distribution, as it is with the option off, and the status line says it had too many
-sets of phases to list.
+When a model is accepted in the Magnetic Structure Builder, any used
+propagation-vector basis component within :math:`10^{-4}` r.l.u. of a low-order
+fraction :math:`p/n` (:math:`1 \le n \le 12`) snaps automatically to the exact
+fraction (lowest denominator first), and the page status notes the change. For
+example, ``0.3333`` snaps to ``1/3`` so the structure is classified as
+commensurate and its translations are listed via the exact single-sum phase
+relation :math:`\operatorname{Re}[e^{-2\pi i \mathbf{q}\cdot\mathbf{T}}\mathbf{C}]`,
+whereas genuinely incommensurate vectors such as ``0.0147`` remain unchanged and
+are evaluated as exact field distributions.
 
 Beyond the dipolar sum, the field calculation includes:
 
@@ -365,7 +316,7 @@ Beyond the dipolar sum, the field calculation includes:
   includes the continuum term along ``q`` (see `The Continuum Outside the
   Sphere`_);
 - the contact hyperfine term, when a ``Hyperfine coupling`` is entered, from
-  the moments of the contact shell set in ``Calculation settings`` (see
+  the moments of the contact shell set in ``Contact shell…`` (see
   `The Contact Term`_ and :ref:`Choose the contact shell
   <magnetic-fields-contact-shell>`);
 - the demagnetizing field for commensurate finite-field calculations and
@@ -404,7 +355,7 @@ angular integral, and :math:`\int_{qR}^\infty j_2(t)\,dt/t = j_1(qR)/(qR)`
 times the mean moment density inside the sphere, which for the same mode is
 :math:`\mathbf{B}_\mathrm{Lor} = \mu_0 \mathbf{M}\, j_1(qR)/(qR)`. MuFinder adds
 the rest, :math:`-3\hat{\mathbf{q}}(\hat{\mathbf{q}}\cdot\mathbf{B}_\mathrm{Lor})`,
-for every Fourier component on the commensurate, approximant and distribution
+for every Fourier component on both the commensurate and distribution
 paths, so the reported ``Lorentz`` term is
 :math:`(1 - 3\hat{\mathbf{q}}\hat{\mathbf{q}})\cdot\mathbf{B}_\mathrm{Lor}`. Here
 :math:`\mathbf{q}` is the shortest wavevector equivalent to the component's,
@@ -536,7 +487,7 @@ When any enabled component of the model has ``q != 0`` (not a reciprocal
 lattice vector), the ``Dipolar`` and ``Lorentz`` rows are replaced by one
 ``Dipolar (incl. Lorentz)`` row, their sum, because only the sum is independent
 of the sphere radius (see `The Continuum Outside the Sphere`_). This applies to
-commensurate, approximant and distribution rows. A model whose components are
+commensurate and distribution rows. A model whose components are
 all uniform keeps the two rows, and so does a saved result that does not record
 whether its model is modulated.
 
@@ -567,11 +518,9 @@ Worked Examples
 ---------------
 
 The ferromagnet is bcc iron and the helix is MnSi. The antiferromagnet uses one
-magnetic ion of 1 μB in a simple cubic cell with ``a = 3 Å``. All use the
-default ``Calculation settings`` (``100 x 100 x 100`` cells, Lorentz sphere
-chosen by ``muesr``) except iron, which uses ``80 x 80 x 80`` cells, and MnSi,
-whose contact shell is its three tied nearest Mn (``Contact neighbours (nnn)``
-3). Positions
+magnetic ion of 1 μB in a simple cubic cell with ``a = 3 Å``. All use the fixed
+100 Å summation sphere with plane-height cells (and MnSi uses a contact shell of
+its three tied nearest Mn, ``Contact neighbours (nnn)`` = 3). Positions
 are fractional. Each number comes from the calculation and is pinned by
 ``tests/science/test_magnetic_fields.py``.
 
@@ -582,13 +531,13 @@ bcc iron has ``a = 2.868 Å`` with Fe at ``(0, 0, 0)`` and ``(1/2, 1/2, 1/2)``
 and 2.2 μB per Fe along ``c``. The bulk magnetisation is
 :math:`\mu_0 M = 2.174` T, so the Lorentz field :math:`\mu_0 M / 3` is 0.7246 T
 along ``c``; MuFinder reports 0.7243 T because ``muesr`` counts the ions inside
-a finite Lorentz sphere. With ``Demagnetizing field`` set to ``Sphere`` the
+a finite 100 Å Lorentz sphere. With ``Demagnetizing field`` set to ``Sphere`` the
 demagnetizing term is -0.7246 T, and the Lorentz and demagnetizing terms sum
 to -0.0003 T, the finite-sphere difference. With ``Infinite plate`` it is
--2.1737 T, and the two sum to -1.4494 T. The ``80 x 80 x 80`` sum keeps the
-cubic symmetry of the Lorentz sphere exactly, so field components that vanish by
-symmetry print as ``0``; at ``100 x 100 x 100`` they carry about 10\ :sup:`-7` T
-of numerical noise.
+-2.1737 T, and the two sum to -1.4494 T. Because the 100 Å sphere sits strictly
+inside its odd plane-height cell box (``73 x 73 x 73`` cells for bcc Fe),
+symmetry-equivalent sites agree to better than :math:`10^{-13}` T and vanishing
+components print as ``0``.
 
 The two interstitial sites of the bcc lattice have a dipolar field that depends
 on how the site's symmetry axis lies relative to the moment. Each site's field
@@ -622,11 +571,11 @@ the equivalent sites is zero.
 A ``Hyperfine coupling`` of -0.5045455 T/μB gives a contact field of -1.11 T,
 the value measured at low temperature, because ``muesr`` takes the contact field
 from the moments of the muon's two nearest Fe. It points against the moment. At
-the octahedral site with its axis along ``a``, the dipolar (-0.9261 T), Lorentz
-(+0.7243 T) and contact (-1.1100 T) terms sum to -1.3118 T with no demagnetizing
-field, and to -2.0364 T with ``Sphere``. A ``Measured bulk magnetisation`` of
+the octahedral site with its axis along ``a``, the dipolar (-0.9260 T), Lorentz
+(+0.7245 T) and contact (-1.1100 T) terms sum to -1.3115 T with no demagnetizing
+field, and to -2.0360 T with ``Sphere``. A ``Measured bulk magnetisation`` of
 2.0 μB per Fe changes the demagnetizing term of a sphere to -0.6587 T and that
-total to -1.9705 T.
+total to -1.9702 T.
 
 A-type antiferromagnet
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -661,24 +610,14 @@ on the axis: the right-handed helix of the same moment spans 86 mT to 209 mT,
 while site I is unchanged.
 
 .. figure:: ../_generated/screenshots/mnsi_field_distribution.webp
-   :alt: The field-distribution plot of the four MnSi muon sites: a single line
-         at 0.088 T and three equal continua from 0.090 T to 0.207 T, peaking at
-         both ends, with their sum.
+   :alt: The field-distribution density plot of the four MnSi muon sites: a
+         marked vertical line at 0.088 T (weight 1/4), one merged curve for the
+         three equivalent continua from 0.090 T to 0.207 T, and the site-average
+         density in inverse tesla.
 
    ``Open distribution plot`` for the four 4a sites of the MnSi helix. The
-   singleton is site I; the other three curves coincide.
-
-Commensurate approximant
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-The helix's ``q = 0.0147`` lies 0.0009 r.l.u. from 1/64, so with ``Longest
-period`` 64 its approximant is ``q = (1/64, 1/64, 1/64)`` with a
-``64 x 64 x 64`` magnetic supercell. ``Report finite fields for
-near-commensurate q`` then lists 64 fields for each site, one per translation
-``r + T`` with a distinct phase. At site II their magnitudes run from 89.7 mT
-to 207.2 mT, the edges of the sampled distribution, and the 64 phases sample the
-same two-horned lineshape. At the default period of 12 no fraction is within
-0.001 r.l.u., so the page samples the distribution.
+   marked vertical line is site I; the other three curves coincide and are
+   merged in the legend alongside the site-average probability density.
 
 References
 ----------

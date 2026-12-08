@@ -57,9 +57,9 @@ def test_dipolar_field_example_matches_the_documented_iron_ferromagnet() -> None
     lines = _run_example("dipolar_field.py")
 
     # docs/user_guide/magnetic_fields_theory.rst, "Ferromagnet", octahedral site.
-    assert "Dipolar Bz: -0.9261 T" in lines
-    assert "Lorentz Bz: 0.7243 T" in lines
-    assert "Total Bz: -0.2018 T" in lines
+    assert "Dipolar Bz: -0.9260 T" in lines
+    assert "Lorentz Bz: 0.7245 T" in lines
+    assert "Total Bz: -0.2015 T" in lines
 
 
 def test_magnetic_structure_export_example_builds_the_antiferromagnet() -> None:
@@ -76,10 +76,10 @@ def test_polarisation_example_finds_the_iron_precession_line() -> None:
 
     lines = _run_example("polarisation.py")
 
-    assert "|B| at each site: 0.2018 T, 0.2018 T, 2.5765 T" in lines
+    assert "|B| at each site: 0.2015 T, 0.2015 T, 2.5766 T" in lines
     assert "Zero-field P(0): 1.000" in lines
-    # gamma_mu / 2 pi x 0.2018 T = 27.35 MHz, on the spectrum's 0.0625 MHz grid.
-    assert "Spectrum peak: 27.36 MHz, 0.202 T" in lines
+    # gamma_mu / 2 pi x 0.2015 T = 27.31 MHz, on the spectrum's 0.0625 MHz grid.
+    assert "Spectrum peak: 27.30 MHz, 0.201 T" in lines
 
 
 def test_dynamics_example_shows_the_tail_and_motional_narrowing() -> None:

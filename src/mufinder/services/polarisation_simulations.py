@@ -59,7 +59,7 @@ from uuid import UUID, uuid4
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord, Result, Structure
 from mufinder.science.magnetic_fields import (
-    distribution_fields_from_json,
+    distribution_has_samples,
     MagneticFieldDistributionResult,
     MagneticFieldResult,
 )
@@ -674,18 +674,9 @@ def _source_translation_method_version(
 
 
 def _has_samples(payload: Mapping[str, object]) -> bool:
-    """Return whether a saved distribution entry holds samples, sample by sample or as factors."""
+    """Return whether a saved distribution entry holds samples, compact or raw."""
 
-    if "fields_T" not in payload and "fields_T_factors" not in payload:
-        return False
-    if "fields_T" in payload and not (
-        isinstance(payload["fields_T"], list) and payload["fields_T"]
-    ):
-        return False
-    try:
-        return distribution_fields_from_json(payload).shape[0] > 0
-    except (TypeError, ValueError):
-        return False
+    return distribution_has_samples(payload)
 
 
 def _field_source(document: ProjectDocument, owner: str, title: str) -> FieldSource | None:

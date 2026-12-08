@@ -22,8 +22,7 @@ short tutorial on the first of them.
   Fields page, with its octahedral and tetrahedral sites, demagnetizing shapes
   and a measured magnetisation.
 - :doc:`/user_guide/examples/mnsi`: the MnSi helimagnet, an incommensurate
-  structure whose field distribution and commensurate approximant are
-  calculated.
+  structure whose field distribution and polarisation spectrum are calculated.
 - :doc:`/user_guide/examples/alpha_n2`: solid nitrogen, the Quantum
   Corrections numbers and analysis window for a muon bound to a molecular
   crystal, from the real CASTEP outputs of a published study.
@@ -359,17 +358,15 @@ zero-moment and unpreviewed incommensurate structures. It calculates:
   distinct magnetic phase up to period 12, optionally corrected for the
   host-ion displacements in a relaxed muon supercell at the site and its
   symmetry-equivalent sites, and the field distribution of incommensurate
-  ones and of longer periods, with Auto, Grid or Monte Carlo multi-q phase sampling and convergence
-  checks for lookup angles, samples and histogram bins; near-commensurate
-  structures can instead list the finite fields of their commensurate
-  approximant; commensurate results list their dipolar, Lorentz, contact,
+  ones and of longer periods, with automatic exact-phase grid or scrambled
+  Sobol sampling and convergence checks for samples and histogram bins;
+  commensurate results list their dipolar, Lorentz, contact,
   demagnetizing, distortion and applied terms;
 - demagnetizing-field corrections for spherical, plate, ellipsoidal and
   rectangular-prism samples and for plates outlined in a photograph, from the
   model's bulk magnetisation or a measured one in μB per formula unit;
 - muon-induced distortion corrections of the dipolar and contact fields, from
-  the relaxed structure, for commensurate fields, approximants and
-  distributions;
+  the relaxed structure, for commensurate fields and distributions;
 - dipolar tensors for selected magnetic ions;
 - nuclear dipolar second moments in zero and transverse field, for single
   crystals and polycrystals, from bundled natural-abundance isotope data, with

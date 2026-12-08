@@ -34,7 +34,7 @@ model = MagneticStructureModel(
 )
 
 # The octahedral site (1/2, 0, 0), summed over an 80 x 80 x 80 block of cells.
-options = MagneticFieldOptions(supercell=(80, 80, 80))
+options = MagneticFieldOptions()
 (result,) = calculate_commensurate_fields(host, model, [(0.5, 0.0, 0.0)], options=options)
 
 print(f"Muon site: {result.muon_position}")

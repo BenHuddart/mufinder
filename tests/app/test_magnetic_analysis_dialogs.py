@@ -610,7 +610,6 @@ def test_dipolar_tensor_dialog_shows_and_updates_recent_results(qapp) -> None:
         MagneticStructureModel(components=(z_moment_component("one", "One", 0),)),
         custom_muon_site((0.25, 0.25, 0.25)),
         include_equivalent_sites=False,
-        supercell=(12, 24, 36),
         results_state=[
             {
                 "site_label": "site 1",
@@ -621,7 +620,7 @@ def test_dipolar_tensor_dialog_shows_and_updates_recent_results(qapp) -> None:
         calculate_callback=_calculate,
     )
 
-    assert "12 x 24 x 36" in dialog._settings_summary.text()
+    assert "100 Å sphere" in dialog._settings_summary.text()
     assert dialog._result_tables[0].item(0, 0).text() == "1"
 
     dialog._calculate()

@@ -311,6 +311,8 @@ def test_main_window_restores_magnetic_field_form_state(qapp, tmp_path: Path) ->
         "include_equivalent_sites": True,
         "incommensurate_samples": 8192,
         "histogram_bins": 1024,
+        "contact_nnn": 3,
+        "contact_rcont": 4.5,
         "selected_muon_site": {
             "source": "custom",
             "label": "Custom site",
@@ -324,15 +326,15 @@ def test_main_window_restores_magnetic_field_form_state(qapp, tmp_path: Path) ->
 
     view = window._magnetic_field_view
     assert view._demag_shape() == "none"
-    assert view.field_options().supercell == (18, 20, 22)
+    assert view.field_options().radius == pytest.approx(100.0)
     assert view.field_options().find_equivalent_sites is True
-    assert view.field_options().phase_sample_count == 8192
-    assert view.field_options().histogram_bins == 1024
+    assert view.field_options().nnn == 3
+    assert view.field_options().rcont == 4.5
     assert view.selected_muon_site().fractional_position == (0.25, 0.5, 0.75)
 
-    view.set_calculation_settings(replace(view.calculation_settings(), histogram_bins=768))
+    view.set_calculation_settings(replace(view.calculation_settings(), contact_nnn=4))
 
-    assert doc.ui_state["magnetic_field_form"]["histogram_bins"] == 768
+    assert doc.ui_state["magnetic_field_form"]["contact_nnn"] == 4
 
     service.save_project(doc)
     reloaded = service.load_project(doc.project_root)
@@ -342,10 +344,10 @@ def test_main_window_restores_magnetic_field_form_state(qapp, tmp_path: Path) ->
     reloaded_view = reloaded_window._magnetic_field_view
 
     assert reloaded_view._demag_shape() == "none"
-    assert reloaded_view.field_options().supercell == (18, 20, 22)
+    assert reloaded_view.field_options().radius == pytest.approx(100.0)
     assert reloaded_view.field_options().find_equivalent_sites is True
-    assert reloaded_view.field_options().phase_sample_count == 8192
-    assert reloaded_view.field_options().histogram_bins == 768
+    assert reloaded_view.field_options().nnn == 4
+    assert reloaded_view.field_options().rcont == 4.5
     assert reloaded_view.selected_muon_site().fractional_position == (0.25, 0.5, 0.75)
 
     window.close()
@@ -430,9 +432,7 @@ def test_main_window_persists_magnetic_field_calculation_results(
     # A form change that invalidates the results removes the record.
     reloaded_view = reloaded_window._magnetic_field_view
     settings = reloaded_view.calculation_settings()
-    reloaded_view.set_calculation_settings(
-        replace(settings, histogram_bins=settings.histogram_bins + 1)
-    )
+    reloaded_view.set_calculation_settings(replace(settings, contact_nnn=settings.contact_nnn + 1))
 
     assert magnetic_field_results(reloaded) == []
 
@@ -568,7 +568,7 @@ def test_main_window_pins_restores_renames_and_deletes_magnetic_field_workspace(
     window._magnetic_field_view.set_model(_magnetic_model("Main helix"))
     window._magnetic_field_view._none_radio.setChecked(True)
     window._magnetic_field_view.set_calculation_settings(
-        replace(window._magnetic_field_view.calculation_settings(), phase_sample_count=8192)
+        replace(window._magnetic_field_view.calculation_settings(), contact_nnn=4)
     )
     main_structure = dict(doc.project.magnetic_structure)
     monkeypatch.setattr(
@@ -589,7 +589,7 @@ def test_main_window_pins_restores_renames_and_deletes_magnetic_field_workspace(
     assert workspace_row.label == "Pinned helix"
     assert window._main_stack.currentWidget() is workspace_widget
     assert workspace_widget.workspace_title() == "Pinned helix"
-    assert workspace_widget.field_options().phase_sample_count == 8192
+    assert workspace_widget.field_options().nnn == 4
 
     workspace_widget.set_model(_magnetic_model("Copied helix"))
 

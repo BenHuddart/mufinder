@@ -13,9 +13,8 @@ cancelled result is discarded.
 ``run_nuclear_relaxation_calculation`` do both in one call.
 
 :func:`run_prepared_magnetic_field_calculation` chooses the calculation the
-page's ``Calculate Dipolar Field`` button runs: the finite field list of a
-commensurate structure, the field list of a commensurate approximant when the
-settings allow one, or sampled field distributions otherwise. It returns the
+page's ``Calculate dipolar field`` button runs: the finite field list of a
+commensurate structure, or sampled field distributions otherwise. It returns the
 results with the status line that describes them.
 """
 
@@ -35,13 +34,10 @@ from mufinder.science.magnetic_fields import (
     MagneticFieldError,
     MagneticFieldOptions,
     MagneticFieldResult,
-    approximant_lists_its_fields,
-    calculate_commensurate_approximant_fields,
     calculate_commensurate_fields,
     calculate_dipolar_tensors_for_atoms,
     calculate_incommensurate_field_distributions,
     classify_magnetic_model,
-    find_commensurate_approximant,
     find_equivalent_muon_sites,
 )
 from mufinder.science.magnetic_structure import MagneticStructureModel
@@ -82,6 +78,15 @@ def non_finite_field_label(results: Sequence[object]) -> str | None:
             factors = result.get("fields_T_factors")
             if isinstance(factors, Mapping):
                 arrays += [factors.get("continuous_T"), factors.get("listed_T")]
+            harmonics = result.get("fields_T_harmonics")
+            if isinstance(harmonics, Mapping):
+                arrays += [
+                    harmonics.get("offset_T"),
+                    harmonics.get("continuous_cos_T"),
+                    harmonics.get("continuous_sin_T"),
+                    harmonics.get("listed_cos_T"),
+                    harmonics.get("listed_sin_T"),
+                ]
         else:
             label = getattr(result, "site_label", None)
             arrays = [getattr(result, key, None) for key in ("total", "magnitude", "fields_T")]
@@ -148,7 +153,6 @@ class MagneticFieldCalculationRequest:
     model: MagneticStructureModel
     site: MagneticMuonSiteOption
     options: MagneticFieldOptions
-    use_approximants: bool
     distorted_structure: Structure | None
     site_count: int | None
 
@@ -168,8 +172,6 @@ def prepare_magnetic_field_calculation(
     model: MagneticStructureModel,
     site: MagneticMuonSiteOption,
     options: MagneticFieldOptions,
-    *,
-    use_approximants: bool,
 ) -> MagneticFieldCalculationRequest:
     """Copy what calculating the fields at ``site`` needs out of ``document``.
 
@@ -189,7 +191,6 @@ def prepare_magnetic_field_calculation(
         model=copy.deepcopy(model),
         site=site,
         options=options,
-        use_approximants=bool(use_approximants),
         distorted_structure=copy.deepcopy(distorted),
         site_count=equivalent_site_count(host, site, options),
     )
@@ -240,36 +241,6 @@ def run_prepared_magnetic_field_calculation(
             f"Results: calculated {plural(len(results), 'commensurate field value')}{corrected}."
             + suffix,
         )
-    approximant = find_commensurate_approximant(
-        host,
-        model,
-        tolerance=options.approximant_tolerance,
-        max_period=options.approximant_max_period,
-    )
-    listable = approximant is not None and approximant_lists_its_fields(
-        host,
-        model,
-        tolerance=options.approximant_tolerance,
-        max_period=options.approximant_max_period,
-        max_fields=options.max_approximant_fields,
-    )
-    if listable and request.use_approximants:
-        results = calculate_commensurate_approximant_fields(
-            host,
-            model,
-            positions,
-            options=options,
-            distorted_structures=distorted_structures,
-            should_cancel=should_cancel,
-        )
-        _raise_for_non_finite_fields(results)
-        return MagneticFieldCalculation(
-            COMMENSURATE_RESULTS,
-            results,
-            f"Results: calculated {plural(len(results), 'field value')} of the commensurate approximant "
-            f"{approximant.describe()} (q moved by at most {approximant.max_deviation_rlu:.2g} r.l.u.)"
-            f"{corrected}." + suffix,
-        )
     distributions = calculate_incommensurate_field_distributions(
         host,
         model,
@@ -287,20 +258,8 @@ def run_prepared_magnetic_field_calculation(
         if not check.converged
     )
     if flagged:
-        status += f"; {plural(flagged, 'convergence check needs', 'convergence checks need')} attention, select a row for advice"
+        status += f"; {plural(flagged, 'convergence check needs', 'convergence checks need')} attention, select a row for details"
     status += "."
-    if approximant is not None and request.use_approximants:
-        status += (
-            f" The commensurate approximant {approximant.describe()} gives more than "
-            f"{options.max_approximant_fields} sets of phases, too many to list as finite fields, "
-            "so it is sampled."
-        )
-    elif approximant is not None:
-        status += (
-            f" q is within {approximant.max_deviation_rlu:.2g} r.l.u. of the commensurate "
-            f"approximant {approximant.describe()}; turn on commensurate approximants in "
-            "Calculation settings to list its finite fields."
-        )
     return MagneticFieldCalculation(DISTRIBUTION_RESULTS, distributions, status + suffix)
 
 
@@ -310,15 +269,11 @@ def run_magnetic_field_calculation(
     model: MagneticStructureModel,
     site: MagneticMuonSiteOption,
     options: MagneticFieldOptions,
-    *,
-    use_approximants: bool,
 ) -> MagneticFieldCalculation:
     """Calculate the fields at ``site`` in one call, on the calling thread."""
 
     return run_prepared_magnetic_field_calculation(
-        prepare_magnetic_field_calculation(
-            document, host, model, site, options, use_approximants=use_approximants
-        )
+        prepare_magnetic_field_calculation(document, host, model, site, options)
     )
 
 
@@ -338,13 +293,11 @@ def prepare_dipolar_tensor_calculation(
     site: MagneticMuonSiteOption,
     *,
     magnetic_ion_indices: Sequence[int],
-    supercell: Sequence[int],
     include_equivalent_sites: bool,
 ) -> DipolarTensorRequest:
     """Copy what the dipolar tensors of the chosen ions at ``site`` need."""
 
     options = MagneticFieldOptions(
-        supercell=tuple(int(value) for value in supercell),
         find_equivalent_sites=bool(include_equivalent_sites),
         include_lorentz=False,
     )
@@ -377,7 +330,6 @@ def run_dipolar_tensor_calculation(
     site: MagneticMuonSiteOption,
     *,
     magnetic_ion_indices: Sequence[int],
-    supercell: Sequence[int],
     include_equivalent_sites: bool,
 ) -> tuple[DipolarTensorResult, ...]:
     """The dipolar tensors at ``site`` and, optionally, its equivalents, in one call."""
@@ -387,7 +339,6 @@ def run_dipolar_tensor_calculation(
             host,
             site,
             magnetic_ion_indices=magnetic_ion_indices,
-            supercell=supercell,
             include_equivalent_sites=include_equivalent_sites,
         )
     )

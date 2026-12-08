@@ -1,4 +1,4 @@
-"""Tests for the Magnetic Fields page and its calculation settings dialog."""
+"""Tests for the Magnetic Fields page and its contact-shell dialog."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from mufinder.app.magnetic_analysis_dialogs import DipolarTensorDialog, NuclearR
 from mufinder.app.magnetic_component_dialogs import MagneticComponentDialog
 from mufinder.app.magnetic_field_distribution_dialog import MagneticFieldDistributionDialog
 from mufinder.app.magnetic_field_widget import (
-    MagneticFieldCalculationSettingsDialog,
+    ContactShellDialog,
     MagneticFieldWidget,
 )
 from mufinder.app.magnetic_site_dialog import MuonSiteSelectionDialog
@@ -68,7 +68,6 @@ from mufinder.services.magnetic_field_results import (
     store_magnetic_field_results,
 )
 from mufinder.services.magnetic_field_settings import (
-    MAX_INCOMMENSURATE_PHASE_SAMPLES,
     MagneticFieldCalculationSettings,
 )
 from mufinder.services.magnetic_field_sites import (
@@ -598,7 +597,7 @@ def test_magnetic_field_widget_calculates_commensurate_fields(qapp, tmp_path, mo
     assert calls[0]["muon_sites"] == [(0.25, 0.5, 0.75)]
     assert calls[0]["distorted_structures"] == [None]
     assert calls[0]["options"].demag_shape == "none"
-    assert calls[0]["options"].supercell == (100, 100, 100)
+    assert calls[0]["options"].radius == pytest.approx(100.0)
     assert widget._result_table.rowCount() == 1
     assert widget._result_table.item(0, 1).text() == "0.1"
     assert widget._result_table.item(0, 5).text() == "field"
@@ -885,7 +884,7 @@ def test_clearing_older_field_results_clears_the_note(qapp, tmp_path) -> None:
     )
     assert not page._older_method_note.isHidden()
 
-    page.set_calculation_settings(replace(page.calculation_settings(), histogram_bins=64))
+    page.set_calculation_settings(replace(page.calculation_settings(), contact_nnn=4))
 
     assert page._result_table.rowCount() == 0
     assert page._older_method_note.isHidden()
@@ -1378,14 +1377,16 @@ def test_magnetic_field_widget_passes_calculation_cell_counts(qapp, tmp_path, mo
     widget.set_document(document)
     widget.set_model(MagneticStructureModel(components=(z_moment_component("one", "One", 0),)))
     widget._selected_muon_site = custom_muon_site((0.25, 0.5, 0.75))
-    widget.set_calculation_settings(replace(widget.calculation_settings(), supercell=(24, 36, 48)))
+    widget.set_calculation_settings(
+        replace(widget.calculation_settings(), contact_nnn=4, contact_rcont=3.5)
+    )
 
     widget.calculate_fields()
 
     assert calls
-    assert calls[0]["options"].supercell == (24, 36, 48)
-    assert calls[0]["options"].nangles == 32_768
-    assert calls[0]["options"].histogram_bins == 512
+    assert calls[0]["options"].radius == pytest.approx(100.0)
+    assert calls[0]["options"].nnn == 4
+    assert calls[0]["options"].rcont == 3.5
     widget.close()
 
 
@@ -2202,18 +2203,14 @@ def test_magnetic_field_widget_empty_form_state_resets_previous_project_values(
 
     widget.set_form_state({})
 
-    assert widget.collect_state()["use_commensurate_approximants"] is False
-    assert widget.field_options().approximant_tolerance == 1e-3
-    assert widget.field_options().approximant_max_period == 12
-
+    assert "use_commensurate_approximants" not in widget.collect_state()
+    assert "supercell" not in widget.collect_state()
     assert widget._demag_shape() == "none"
-    assert widget.field_options().supercell == (100, 100, 100)
+    assert widget.field_options().radius == pytest.approx(100.0)
     assert widget._include_equivalent_sites.isChecked() is False
     assert widget.calculation_settings() == MagneticFieldCalculationSettings()
-    assert widget.field_options().nangles == 32_768
-    assert widget.field_options().phase_sample_count == 200_000
-    assert widget.field_options().phase_sampling == "auto"
-    assert widget.field_options().histogram_bins == 512
+    assert widget.field_options().nnn == 2
+    assert widget.field_options().rcont == 10.0
     assert widget._hyperfine_coupling.text() == "0.0"
     assert widget._current_hyperfine_unit() == "angstrom^-3"
     assert widget.selected_muon_site() is None
@@ -2224,64 +2221,29 @@ def test_magnetic_field_widget_empty_form_state_resets_previous_project_values(
     widget.close()
 
 
-def test_magnetic_field_calculation_settings_dialog_collects_values(qapp) -> None:
-    dialog = MagneticFieldCalculationSettingsDialog(
-        MagneticFieldCalculationSettings(supercell=(12, 24, 36), nangles=4096)
-    )
+def test_contact_shell_dialog_collects_values(qapp) -> None:
+    dialog = ContactShellDialog(MagneticFieldCalculationSettings(contact_nnn=3, contact_rcont=4.5))
 
-    assert dialog._calc_cells_b.value() == 24
-    assert dialog._lookup_angles.value() == 4096
-    dialog._calc_cells_a.setValue(18)
-    dialog._lookup_angles.setValue(8192)
-    dialog._phase_samples.setValue(250_000)
-    dialog._phase_sampling.setCurrentIndex(dialog._phase_sampling.findData("montecarlo"))
-    dialog._histogram_bins.setValue(1024)
-    dialog._use_approximants.setChecked(True)
-    dialog._approximant_tolerance.setValue(0.002)
-    dialog._approximant_max_period.setValue(8)
+    assert dialog._contact_nnn.value() == 3
+    assert dialog._contact_rcont.value() == 4.5
     dialog._contact_nnn.setValue(4)
     dialog._contact_rcont.setValue(3.5)
 
-    assert dialog.settings() == MagneticFieldCalculationSettings(
-        supercell=(18, 24, 36),
-        nangles=8192,
-        phase_sample_count=250_000,
-        phase_sampling="montecarlo",
-        histogram_bins=1024,
-        use_approximants=True,
-        approximant_tolerance=0.002,
-        approximant_max_period=8,
-        contact_nnn=4,
-        contact_rcont=3.5,
-    )
-    assert dialog._phase_samples.maximum() == MAX_INCOMMENSURATE_PHASE_SAMPLES
+    assert dialog.settings() == MagneticFieldCalculationSettings(contact_nnn=4, contact_rcont=3.5)
     dialog.close()
 
 
-def test_magnetic_field_widget_opens_calculation_settings_dialog(
-    qapp, tmp_path, monkeypatch
-) -> None:
+def test_magnetic_field_widget_opens_contact_shell_dialog(qapp, tmp_path, monkeypatch) -> None:
     service = ProjectService()
     document = service.create_project(
         tmp_path / "magnetic-settings-dialog.mufinder", "Magnetic Settings Dialog"
     )
     service.add_structure(document, feo_host_structure())
-    chosen = MagneticFieldCalculationSettings(
-        supercell=(24, 36, 48),
-        nangles=8192,
-        phase_sample_count=250_000,
-        phase_sampling="grid",
-        histogram_bins=1024,
-        use_approximants=True,
-        approximant_tolerance=0.002,
-        approximant_max_period=8,
-        contact_nnn=4,
-        contact_rcont=3.5,
-    )
+    chosen = MagneticFieldCalculationSettings(contact_nnn=4, contact_rcont=3.5)
 
     class _Dialog:
         def __init__(self, settings, *, contact_tie_check=None, parent=None):
-            # A fresh page opens the dialog on the default settings.
+            # A fresh page opens the dialog on the default contact-shell settings.
             assert settings == MagneticFieldCalculationSettings()
             # The page's host has no hyperfine coupling, so there is no shell to check.
             assert contact_tie_check is None
@@ -2292,50 +2254,33 @@ def test_magnetic_field_widget_opens_calculation_settings_dialog(
         def settings(self):
             return chosen
 
-    monkeypatch.setattr(
-        magnetic_field_widget_module, "MagneticFieldCalculationSettingsDialog", _Dialog
-    )
+    monkeypatch.setattr(magnetic_field_widget_module, "ContactShellDialog", _Dialog)
 
     widget = MagneticFieldWidget()
     widget.set_document(document)
     emitted: list[dict] = []
     widget.form_state_changed.connect(emitted.append)
 
-    widget._open_calculation_settings_dialog()
+    widget._open_contact_shell_dialog()
 
     assert widget.calculation_settings() == chosen
-    assert widget.field_options().supercell == (24, 36, 48)
-    assert widget.field_options().nangles == 8192
-    assert widget.field_options().phase_sample_count == 250_000
-    assert widget.field_options().phase_sampling == "grid"
-    assert widget.field_options().histogram_bins == 1024
-    assert widget.field_options().approximant_tolerance == 0.002
-    assert widget.field_options().approximant_max_period == 8
     assert widget.field_options().nnn == 4
     assert widget.field_options().rcont == 3.5
-    assert "cells 24 x 36 x 48" in widget._calculation_settings_summary.text()
-    assert "commensurate approximants within 0.002 r.l.u., period up to 8" in (
-        widget._calculation_settings_summary.text()
-    )
-    assert emitted[-1]["supercell"] == [24, 36, 48]
-    assert emitted[-1]["use_commensurate_approximants"] is True
-    assert emitted[-1]["approximant_tolerance"] == 0.002
-    assert emitted[-1]["approximant_max_period"] == 8
     assert emitted[-1]["contact_nnn"] == 4
     assert emitted[-1]["contact_rcont"] == 3.5
     widget.close()
 
 
-def test_calculation_settings_dialog_defaults_the_contact_shell_to_muesr(qapp) -> None:
-    dialog = MagneticFieldCalculationSettingsDialog()
+def test_contact_shell_dialog_defaults_the_contact_shell_to_muesr(qapp) -> None:
+    dialog = ContactShellDialog()
 
     assert dialog.settings().contact_nnn == 2
     assert dialog.settings().contact_rcont == 10.0
     dialog.close()
 
 
-def test_calculation_settings_dialog_refuses_an_empty_contact_shell(qapp) -> None:
-    dialog = MagneticFieldCalculationSettingsDialog()
+def test_contact_shell_dialog_refuses_an_empty_contact_shell(qapp) -> None:
+    dialog = ContactShellDialog()
 
     dialog._contact_nnn.setValue(0)
     dialog._contact_rcont.setValue(0.0)
@@ -2348,26 +2293,18 @@ def test_calculation_settings_dialog_refuses_an_empty_contact_shell(qapp) -> Non
     dialog.close()
 
 
-def test_settings_summary_names_the_contact_shell_only_with_a_coupling(qapp, tmp_path) -> None:
+def test_contact_shell_button_is_enabled_and_retired_settings_summary_is_absent(
+    qapp, tmp_path
+) -> None:
     service = ProjectService()
     document = service.create_project(tmp_path / "contact-summary.mufinder", "Contact Summary")
     service.add_structure(document, feo_host_structure())
     widget = MagneticFieldWidget()
     widget.set_document(document)
-    widget.set_form_state({"contact_nnn": 1, "contact_rcont": 2.5})
 
-    assert "contact shell" not in widget._calculation_settings_summary.text()
-
-    widget._hyperfine_coupling.setText("0.5")
-
-    assert "contact shell of 1 nearest magnetic ion within 2.5 Å" in (
-        widget._calculation_settings_summary.text()
-    )
-    # The validator lets a half-typed number through; it is no coupling yet.
-    widget._hyperfine_coupling.clear()
-    QTest.keyClicks(widget._hyperfine_coupling, "-")
-    assert widget._hyperfine_coupling.text() == "-"
-    assert "contact shell" not in widget._calculation_settings_summary.text()
+    assert not hasattr(widget, "_calculation_settings_summary")
+    assert not hasattr(widget, "_calculation_settings_button")
+    assert widget._contact_shell_button.text() == "Contact shell…"
     widget.close()
 
 
@@ -2461,7 +2398,6 @@ def test_magnetic_field_widget_opens_dipolar_tensor_dialog(qapp, tmp_path, monke
             *,
             include_equivalent_sites,
             selector_state,
-            supercell,
             results_state,
             host_moments_moved,
             calculate_callback,
@@ -2476,7 +2412,6 @@ def test_magnetic_field_widget_opens_dipolar_tensor_dialog(qapp, tmp_path, monke
                     "muon_site": muon_site,
                     "include_equivalent_sites": include_equivalent_sites,
                     "selector_state": selector_state,
-                    "supercell": supercell,
                     "results_state": results_state,
                     "host_moments_moved": host_moments_moved,
                 }
@@ -2542,7 +2477,6 @@ def test_magnetic_field_widget_opens_dipolar_tensor_dialog(qapp, tmp_path, monke
 
     assert opened
     assert opened[0]["include_equivalent_sites"] is False
-    assert opened[0]["supercell"] == (100, 100, 100)
     assert opened[0]["host_moments_moved"] is False
     assert calculated[0]["muon_sites"] == ((0.25, 0.25, 0.25),)
     assert calculated[0]["magnetic_ion_indices"] == (0,)
@@ -2557,7 +2491,7 @@ def test_magnetic_field_widget_opens_dipolar_tensor_dialog(qapp, tmp_path, monke
     widget.close()
 
 
-def test_magnetic_field_widget_passes_incommensurate_sampling_controls(
+def test_magnetic_field_widget_passes_contact_shell_and_fixed_radius(
     qapp, tmp_path, monkeypatch
 ) -> None:
     service = ProjectService()
@@ -2590,21 +2524,15 @@ def test_magnetic_field_widget_passes_incommensurate_sampling_controls(
     widget.set_model(MagneticStructureModel(components=(z_moment_component("one", "One", 0),)))
     widget._selected_muon_site = custom_muon_site((0.25, 0.5, 0.75))
     widget.set_calculation_settings(
-        replace(
-            widget.calculation_settings(),
-            phase_sample_count=250_000,
-            phase_sampling="montecarlo",
-            histogram_bins=1024,
-        )
+        replace(widget.calculation_settings(), contact_nnn=3, contact_rcont=4.5)
     )
 
     widget.calculate_fields()
 
     assert calls
-    assert calls[0]["options"].nangles == 32_768
-    assert calls[0]["options"].phase_sample_count == 250_000
-    assert calls[0]["options"].phase_sampling == "montecarlo"
-    assert calls[0]["options"].histogram_bins == 1024
+    assert calls[0]["options"].radius == pytest.approx(100.0)
+    assert calls[0]["options"].nnn == 3
+    assert calls[0]["options"].rcont == 4.5
     widget.close()
 
 
@@ -2724,10 +2652,8 @@ def test_magnetic_field_widget_collects_and_restores_form_state(qapp, tmp_path) 
     widget.set_calculation_settings(
         replace(
             widget.calculation_settings(),
-            supercell=(24, 36, 48),
-            phase_sample_count=250_000,
-            phase_sampling="grid",
-            histogram_bins=1024,
+            contact_nnn=4,
+            contact_rcont=3.5,
         )
     )
     widget._include_equivalent_sites.setChecked(True)
@@ -2778,12 +2704,10 @@ def test_magnetic_field_widget_collects_and_restores_form_state(qapp, tmp_path) 
     restored.set_form_state(state)
 
     assert restored._demag_shape() == "infinite_plate"
-    assert restored.field_options().supercell == (24, 36, 48)
+    assert restored.field_options().radius == pytest.approx(100.0)
     assert restored.field_options().find_equivalent_sites is True
-    assert restored.field_options().nangles == 32_768
-    assert restored.field_options().phase_sample_count == 250_000
-    assert restored.field_options().phase_sampling == "grid"
-    assert restored.field_options().histogram_bins == 1024
+    assert restored.field_options().nnn == 4
+    assert restored.field_options().rcont == 3.5
     assert restored.collect_state()["hyperfine_coupling"] == "2.5"
     assert restored.collect_state()["hyperfine_coupling_unit"] == "MHz_per_muB"
     assert restored.collect_state()["dipolar_tensor_selector"] == {
@@ -3079,12 +3003,12 @@ def test_magnetic_field_widget_emits_form_state_for_setting_changes(qapp, tmp_pa
     widget.form_state_changed.connect(emitted.append)
 
     widget._none_radio.setChecked(True)
-    widget.set_calculation_settings(replace(widget.calculation_settings(), histogram_bins=768))
+    widget.set_calculation_settings(replace(widget.calculation_settings(), contact_nnn=4))
     widget._hyperfine_coupling.setText("1.25")
 
     assert emitted
     assert emitted[-1]["demag_shape"] == "none"
-    assert emitted[-1]["histogram_bins"] == 768
+    assert emitted[-1]["contact_nnn"] == 4
     assert emitted[-1]["hyperfine_coupling"] == "1.25"
     widget.close()
 
@@ -3105,9 +3029,7 @@ def test_magnetic_field_widget_emits_pin_title_and_delete_signals(qapp, tmp_path
     widget.workspace_title_changed.connect(renamed.append)
     widget.delete_requested.connect(lambda: deleted.append(True))
 
-    widget.set_calculation_settings(
-        replace(widget.calculation_settings(), phase_sample_count=250_000)
-    )
+    widget.set_calculation_settings(replace(widget.calculation_settings(), contact_nnn=4))
     widget._pin_button.click()
     widget._title_edit.setText("Renamed helix")
     widget._on_title_edit_finished()
@@ -3116,7 +3038,7 @@ def test_magnetic_field_widget_emits_pin_title_and_delete_signals(qapp, tmp_path
     assert not widget._title_edit.isHidden()
     assert not widget._delete_workspace_button.isHidden()
     assert pinned[0]["title"] == "Pinned helix"
-    assert pinned[0]["form"]["incommensurate_samples"] == 250_000
+    assert pinned[0]["form"]["contact_nnn"] == 4
     assert renamed == ["Renamed helix"]
     assert deleted == [True]
     widget.close()
@@ -3495,38 +3417,11 @@ def test_magnetic_field_widget_merges_distribution_dipolar_and_lorentz_rows(
         assert [row[0] for row in rows][:2] == ["Dipolar", "Lorentz"]
 
 
-_APPROXIMANT = magnetic_fields_module.CommensurateApproximant(
-    q_rlu=((0.3334, 0.0, 0.0),),
-    approximant_rlu=((1.0 / 3.0, 0.0, 0.0),),
-    denominators=((3, 1, 1),),
-    periods=(3, 1, 1),
-    max_deviation_rlu=6.7e-5,
-)
-
-
-def _approximant_field(label: str, bz: float) -> magnetic_fields_module.MagneticFieldResult:
-    zero = (0.0, 0.0, 0.0)
-    return magnetic_fields_module.MagneticFieldResult(
-        site_label=label,
-        muon_position=zero,
-        dipolar=(0.0, 0.0, bz),
-        lorentz=zero,
-        contact=zero,
-        demag=zero,
-        applied=zero,
-    )
-
-
-def _incommensurate_widget(document, monkeypatch, *, approximant) -> MagneticFieldWidget:
+def _incommensurate_widget(document, monkeypatch) -> MagneticFieldWidget:
     monkeypatch.setattr(
         magnetic_field_calculation_module,
         "classify_magnetic_model",
         lambda *_args, **_kwargs: "incommensurate",
-    )
-    monkeypatch.setattr(
-        magnetic_field_calculation_module,
-        "find_commensurate_approximant",
-        lambda *_args, **_kwargs: approximant,
     )
     widget = MagneticFieldWidget()
     widget.set_document(document)
@@ -3535,75 +3430,18 @@ def _incommensurate_widget(document, monkeypatch, *, approximant) -> MagneticFie
     return widget
 
 
-def test_magnetic_field_widget_lists_commensurate_approximant_fields(
+def test_magnetic_field_widget_reports_flagged_distribution_convergence(
     qapp, tmp_path, monkeypatch
 ) -> None:
     service = ProjectService()
-    document = service.create_project(
-        tmp_path / "magnetic-approximant.mufinder", "Magnetic Approximant"
-    )
-    service.add_structure(document, feo_host_structure())
-    calls: list[object] = []
-
-    def _approximant_fields(*_args, options, distorted_structures=None, should_cancel=None):
-        calls.append(options)
-        return (
-            _approximant_field("site 1 + (0, 0, 0)", 1.0),
-            _approximant_field("site 1 + (1, 0, 0)", -0.5),
-        )
-
-    monkeypatch.setattr(
-        magnetic_field_calculation_module,
-        "calculate_commensurate_approximant_fields",
-        _approximant_fields,
-    )
-    monkeypatch.setattr(
-        magnetic_field_calculation_module,
-        "calculate_incommensurate_field_distributions",
-        lambda *_args, **_kwargs: pytest.fail("an approximant should not sample a distribution"),
-    )
-    widget = _incommensurate_widget(document, monkeypatch, approximant=_APPROXIMANT)
-    widget.set_calculation_settings(
-        replace(
-            widget.calculation_settings(),
-            use_approximants=True,
-            approximant_tolerance=2e-3,
-            approximant_max_period=8,
-        )
-    )
-
-    widget.calculate_fields()
-
-    assert calls[0].approximant_tolerance == 2e-3
-    assert calls[0].approximant_max_period == 8
-    assert [widget._result_table.item(row, 0).text() for row in range(2)] == [
-        "site 1 + (0, 0, 0)",
-        "site 1 + (1, 0, 0)",
-    ]
-    assert widget._result_table.item(1, 5).text() == "field"
-    assert widget._calculation_status.text() == (
-        "Results: calculated 2 field values of the commensurate approximant q = (1/3, 0, 0) with a "
-        "3 x 1 x 1 magnetic supercell (q moved by at most 6.7e-05 r.l.u.)."
-    )
-    state = widget.collect_state()["magnetic_field_results"]
-    assert state["kind"] == "commensurate"
-    assert state["results"][1]["dipolar_T"] == [0.0, 0.0, -0.5]
-    assert not widget._breakdown_table.isHidden()
-    widget.close()
-
-
-def test_magnetic_field_widget_suggests_an_available_approximant(
-    qapp, tmp_path, monkeypatch
-) -> None:
-    service = ProjectService()
-    document = service.create_project(tmp_path / "magnetic-suggest.mufinder", "Magnetic Suggest")
+    document = service.create_project(tmp_path / "magnetic-flagged.mufinder", "Magnetic Flagged")
     service.add_structure(document, feo_host_structure())
     flagged = magnetic_fields_module.DistributionConvergenceCheck(
-        setting="nangles",
-        label="Lookup angles per q",
+        setting="phase_sample_count",
+        label="Phase samples",
         converged=False,
         metric=0.2,
-        message="Halving the lookup angles to 8 shifts the |B| distribution by 20%.",
+        message="Halving the phase samples shifts the |B| distribution by 20%.",
     )
 
     class _Distribution:
@@ -3613,26 +3451,16 @@ def test_magnetic_field_widget_suggests_an_available_approximant(
 
     monkeypatch.setattr(
         magnetic_field_calculation_module,
-        "calculate_commensurate_approximant_fields",
-        lambda *_args, **_kwargs: pytest.fail("approximants are turned off"),
-    )
-    monkeypatch.setattr(
-        magnetic_field_calculation_module,
         "calculate_incommensurate_field_distributions",
         lambda *_args, **_kwargs: (_Distribution(),),
     )
-    widget = _incommensurate_widget(document, monkeypatch, approximant=_APPROXIMANT)
+    widget = _incommensurate_widget(document, monkeypatch)
 
     widget.calculate_fields()
 
-    status = widget._calculation_status.text()
-    assert status.startswith(
+    assert widget._calculation_status.text() == (
         "Results: sampled 1 incommensurate field distribution; "
-        "1 convergence check needs attention, select a row for advice."
-    )
-    assert "within 6.7e-05 r.l.u. of the commensurate approximant q = (1/3, 0, 0)" in status
-    assert status.endswith(
-        "turn on commensurate approximants in Calculation settings to list its finite fields."
+        "1 convergence check needs attention, select a row for details."
     )
     widget.close()
 
@@ -3656,8 +3484,7 @@ def test_magnetic_field_widget_reports_a_converged_distribution_without_advice(
         "calculate_incommensurate_field_distributions",
         lambda *_args, **_kwargs: (_Distribution(),),
     )
-    widget = _incommensurate_widget(document, monkeypatch, approximant=None)
-    widget.set_calculation_settings(replace(widget.calculation_settings(), use_approximants=True))
+    widget = _incommensurate_widget(document, monkeypatch)
 
     widget.calculate_fields()
 
@@ -3715,10 +3542,10 @@ def test_magnetic_field_widget_shows_distribution_convergence_checks(qapp, tmp_p
     widget.close()
 
 
-def test_magnetic_field_widget_saves_and_restores_approximant_settings(qapp, tmp_path) -> None:
+def test_magnetic_field_widget_loads_and_ignores_retired_settings_keys(qapp, tmp_path) -> None:
     service = ProjectService()
     document = service.create_project(
-        tmp_path / "magnetic-approximant-state.mufinder", "Approximant State"
+        tmp_path / "magnetic-retired-state.mufinder", "Retired Settings State"
     )
     service.add_structure(document, feo_host_structure())
     widget = MagneticFieldWidget()
@@ -3726,29 +3553,25 @@ def test_magnetic_field_widget_saves_and_restores_approximant_settings(qapp, tmp
 
     widget.set_form_state(
         {
+            "supercell": [24, 36, 48],
+            "phase_lookup_angles": 8192,
+            "incommensurate_samples": 250_000,
+            "phase_sampling": "monte_carlo",
+            "histogram_bins": 1024,
             "use_commensurate_approximants": True,
             "approximant_tolerance": 0.004,
             "approximant_max_period": 20,
+            "contact_nnn": 3,
+            "contact_rcont": 4.25,
         }
     )
 
     state = widget.collect_state()
-    assert state["use_commensurate_approximants"] is True
-    assert state["approximant_tolerance"] == 0.004
-    assert state["approximant_max_period"] == 20
-    assert "commensurate approximants within 0.004 r.l.u., period up to 20." in (
-        widget._calculation_settings_summary.text()
-    )
-
-    widget.set_form_state({"approximant_tolerance": "wide", "approximant_max_period": 500})
-    assert widget.calculation_settings().use_approximants is False
-    assert widget.field_options().approximant_tolerance == 1e-3
-    assert widget.field_options().approximant_max_period == 12
-
-    widget.set_form_state({"approximant_tolerance": -1.0, "approximant_max_period": "long"})
-    assert widget.field_options().approximant_tolerance == 1e-3
-    assert widget.field_options().approximant_max_period == 12
-    assert widget._calculation_settings_summary.text().endswith("512 histogram bins.")
+    assert state["contact_nnn"] == 3
+    assert state["contact_rcont"] == 4.25
+    assert "supercell" not in state
+    assert "use_commensurate_approximants" not in state
+    assert widget.field_options().radius == pytest.approx(100.0)
     widget.close()
 
 
@@ -3988,14 +3811,14 @@ def _b2_widget(tmp_path, *, coupling: str = "-0.5") -> MagneticFieldWidget:
     return widget
 
 
-def test_calculation_settings_dialog_warns_while_the_contact_shell_splits_a_tie(qapp) -> None:
+def test_contact_shell_dialog_warns_while_the_contact_shell_splits_a_tie(qapp) -> None:
     calls: list[tuple[int, float]] = []
 
     def _check(nnn: int, rcont: float) -> tuple[str, ...]:
         calls.append((nnn, rcont))
         return ("First site splits a tie.", "Second site too.") if nnn < 4 else ()
 
-    dialog = MagneticFieldCalculationSettingsDialog(
+    dialog = ContactShellDialog(
         contact_tie_check=_check,
     )
     warning = dialog._contact_tie_warning
@@ -4013,8 +3836,8 @@ def test_calculation_settings_dialog_warns_while_the_contact_shell_splits_a_tie(
     dialog.close()
 
 
-def test_calculation_settings_dialog_without_a_tie_check_shows_no_warning(qapp) -> None:
-    dialog = MagneticFieldCalculationSettingsDialog()
+def test_contact_shell_dialog_without_a_tie_check_shows_no_warning(qapp) -> None:
+    dialog = ContactShellDialog()
 
     assert dialog._contact_tie_warning.isHidden()
     dialog.close()
@@ -4038,7 +3861,7 @@ def test_the_page_checks_the_selected_site_contact_shell_only_with_a_coupling(
     widget.close()
 
 
-def test_the_settings_dialog_opened_from_the_page_warns_of_its_site(
+def test_the_contact_shell_dialog_opened_from_the_page_warns_of_its_site(
     qapp, tmp_path, monkeypatch
 ) -> None:
     shown: list[str] = []
@@ -4049,10 +3872,10 @@ def test_the_settings_dialog_opened_from_the_page_warns_of_its_site(
         )
         return QDialog.DialogCode.Rejected
 
-    monkeypatch.setattr(MagneticFieldCalculationSettingsDialog, "exec", _exec)
+    monkeypatch.setattr(ContactShellDialog, "exec", _exec)
     widget = _b2_widget(tmp_path)
 
-    widget._open_calculation_settings_dialog()
+    widget._open_contact_shell_dialog()
 
     (text,) = shown
     assert text.startswith("Contact neighbours (nnn) = 2 keeps 2 of the 4 magnetic ions")
@@ -4108,7 +3931,7 @@ def test_the_breakdown_shows_a_saved_tie_warning_without_its_terms(qapp, tmp_pat
 
 def test_the_contact_settings_check_ties_when_a_typed_value_is_finished(qapp) -> None:
     calls: list[tuple[int, float]] = []
-    dialog = MagneticFieldCalculationSettingsDialog(
+    dialog = ContactShellDialog(
         contact_tie_check=lambda nnn, rcont: calls.append((nnn, rcont)) or (),
     )
     calls.clear()
@@ -4537,5 +4360,45 @@ def test_accepting_unmatched_saved_site_preserves_existing_field_results(
         assert widget._field_results_state == stored_results
         assert widget._result_table.rowCount() == 1
         assert emitted == []
+    finally:
+        widget.close()
+
+
+def test_magnetic_field_widget_reports_snapped_wavevector_from_builder(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "magnetic-snap.mufinder", "Magnetic Snap")
+    service.add_structure(document, feo_host_structure())
+    snapped_model = MagneticStructureModel(
+        q_basis_rlu=((1.0 / 3.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(z_moment_component("one", "One", 0),),
+    )
+
+    class _Builder:
+        def __init__(self, _parent=None):
+            pass
+
+        def set_context(self, _host, _model):
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def model(self):
+            return snapped_model
+
+        def snapped_wavevector_notes(self):
+            return ("q1: (0.3333, 0, 0) → (1/3, 0, 0)",)
+
+    monkeypatch.setattr(magnetic_field_widget_module, "MagneticStructureBuilderDialog", _Builder)
+    widget = MagneticFieldWidget()
+    widget.set_document(document)
+    try:
+        widget._open_structure_builder()
+        assert (
+            widget._calculation_status.text()
+            == "Snapped near-rational wavevector: q1: (0.3333, 0, 0) → (1/3, 0, 0)."
+        )
     finally:
         widget.close()

@@ -83,18 +83,17 @@ coupling of the muon to the spin density at its position.
 
 .. figure:: ../../_generated/screenshots/fe_magnetic_fields_page.webp
    :alt: The Magnetic Fields page for bcc iron at the octahedral site, listing six
-         equivalent sites with Bz of -2.03636 and 0.741952 T, and the breakdown of
-         the first: dipolar -0.926105 T, Lorentz 0.724304 T, contact -1.11 T,
+         equivalent sites with Bz of -2.03603 and 0.742032 T, and the breakdown of
+         the first: dipolar -0.926019 T, Lorentz 0.724549 T, contact -1.11 T,
          demagnetizing -0.724555 T.
 
    The octahedral site with every equivalent site and a sphere, computed by
    MuFinder from the model above. The first site's field along c is the sum of
-   -0.926 T dipolar, +0.724 T Lorentz, -1.110 T contact and -0.725 T
+   -0.926 T dipolar, +0.725 T Lorentz, -1.110 T contact and -0.725 T
    demagnetizing.
 
 The breakdown shows the four terms for the selected site. The Lorentz and
-demagnetizing terms are equal and opposite up to the 0.0003 T by which
-``muesr``'s finite Lorentz sphere differs from :math:`\mu_0 M / 3`. That leaves
+demagnetizing terms cancel within 0.0001 T for the 100 Å Lorentz sphere, leaving
 the dipolar and contact fields.
 
 The dipolar field and the equivalent sites

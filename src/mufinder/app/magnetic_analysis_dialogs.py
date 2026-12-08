@@ -48,11 +48,12 @@ from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import float_triplet, float_triplet_or_none, to_jsonable
+from mufinder.science.lattice import LatticeError, sphere_summation_cells
 from mufinder.science.magnetic_fields import (
     CONTACT_COUPLING_UNIT_OPTIONS,
     CONTACT_FIELD_T_PER_ANGSTROM_MINUS3_PER_MUB,
+    DEFAULT_SPHERE_RADIUS_ANG,
     MagneticFieldDependencyError,
-    MagneticFieldOptions,
     assigned_magnetic_atom_indices,
 )
 from mufinder.science.magnetic_structure import (
@@ -397,7 +398,6 @@ class DipolarTensorDialog(QDialog):
         *,
         include_equivalent_sites: bool,
         selector_state: Mapping[str, object] | None = None,
-        supercell: tuple[int, int, int] = MagneticFieldOptions().supercell,
         results_state: Sequence[object] = (),
         host_moments_moved: bool = False,
         calculate_callback: Callable[["DipolarTensorDialog"], Sequence[object]] | None = None,
@@ -414,7 +414,6 @@ class DipolarTensorDialog(QDialog):
         self._structure = structure
         self._model = model
         self._muon_site = muon_site
-        self._supercell = tuple(int(value) for value in supercell)
         self._calculate_callback = calculate_callback
         self._results_state: list[dict[str, object]] = [
             dict(result) for result in results_state if isinstance(result, Mapping)
@@ -460,9 +459,15 @@ class DipolarTensorDialog(QDialog):
         self._include_equivalent_sites = QCheckBox("Include equivalent muon sites")
         self._include_equivalent_sites.setChecked(bool(include_equivalent_sites))
 
-        self._settings_summary = QLabel(
-            f"Lattice sum: cells {self._supercell[0]} x {self._supercell[1]} x {self._supercell[2]}."
-        )
+        try:
+            cells = sphere_summation_cells(structure.lattice_vectors, DEFAULT_SPHERE_RADIUS_ANG)
+            sphere_summary = (
+                f"Lattice sum: {DEFAULT_SPHERE_RADIUS_ANG:g} Å sphere "
+                f"({cells[0]} × {cells[1]} × {cells[2]} cells)."
+            )
+        except LatticeError:
+            sphere_summary = f"Lattice sum: {DEFAULT_SPHERE_RADIUS_ANG:g} Å sphere."
+        self._settings_summary = QLabel(sphere_summary)
         self._settings_summary.setWordWrap(True)
         style_hint_text(self._settings_summary)
 

@@ -1,4 +1,4 @@
-"""Magnetic Fields workflow page and its calculation settings dialog."""
+"""Magnetic Fields workflow page and its contact-shell dialog."""
 
 from __future__ import annotations
 
@@ -125,23 +125,11 @@ from mufinder.services.magnetic_field_results import (
 )
 from mufinder.services.magnetic_field_settings import (
     CONTACT_RADIUS_DECIMALS,
-    MAX_APPROXIMANT_PERIOD,
-    MAX_APPROXIMANT_TOLERANCE_RLU,
-    MAX_CALCULATION_CELLS,
     MAX_CONTACT_NEIGHBOURS,
     MAX_CONTACT_RADIUS_ANG,
-    MAX_HISTOGRAM_BINS,
-    MAX_INCOMMENSURATE_LOOKUP_ANGLES,
-    MAX_INCOMMENSURATE_PHASE_SAMPLES,
-    MIN_CALCULATION_CELLS,
     MIN_CONTACT_RADIUS_ANG,
-    MIN_HISTOGRAM_BINS,
-    MIN_INCOMMENSURATE_LOOKUP_ANGLES,
-    MIN_INCOMMENSURATE_PHASE_SAMPLES,
-    PHASE_SAMPLING_METHOD_OPTIONS,
     MagneticFieldCalculationSettings,
     contact_rcont_or_default,
-    normalize_phase_sampling_method,
 )
 from mufinder.services.magnetic_field_sites import (
     CUSTOM_SITE_SOURCE,
@@ -187,16 +175,8 @@ _PAGE_VECTOR_BOXES: dict[str, Any] = {
 }
 
 
-CONVERGENCE_GUIDANCE_TEXT = (
-    "Each distribution is checked after it is calculated: halving the lookup angles or the samples "
-    "must shift the field distribution by at most 1%, and every occupied histogram bin needs at "
-    "least 20 samples. Select a distribution row to read the checks, then double any flagged "
-    "setting and recalculate."
-)
-
-
-class MagneticFieldCalculationSettingsDialog(QDialog):
-    """Dialog for numerical magnetic-field calculation settings."""
+class ContactShellDialog(QDialog):
+    """Dialog for the nearest-neighbour contact-shell parameters."""
 
     def __init__(
         self,
@@ -209,84 +189,22 @@ class MagneticFieldCalculationSettingsDialog(QDialog):
         Contact neighbours and radius pair; without it no warning is shown."""
 
         super().__init__(parent)
-        self.setWindowTitle("Calculation settings")
+        self.setWindowTitle("Contact shell")
         self._contact_tie_check = contact_tie_check
-        self.resize(460, 360)
-
         self._settings = settings
-        self._calc_cells_a = self._calculation_cell_input(settings.supercell[0])
-        self._calc_cells_b = self._calculation_cell_input(settings.supercell[1])
-        self._calc_cells_c = self._calculation_cell_input(settings.supercell[2])
-        self._lookup_angles = self._lookup_angle_input(settings.nangles)
-        self._phase_samples = self._incommensurate_sampling_input(settings.phase_sample_count)
-        self._phase_sampling = self._phase_sampling_input(settings.phase_sampling)
-        self._histogram_bins = self._histogram_bin_input(settings.histogram_bins)
 
         layout = QVBoxLayout(self)
-        form_group = QGroupBox("Numerical Parameters", self)
-        form = QFormLayout(form_group)
-
-        supercell_group = QWidget(form_group)
-        supercell_layout = QHBoxLayout(supercell_group)
-        supercell_layout.setContentsMargins(0, 0, 0, 0)
-        supercell_layout.addWidget(QLabel("a"))
-        supercell_layout.addWidget(self._calc_cells_a)
-        supercell_layout.addWidget(QLabel("b"))
-        supercell_layout.addWidget(self._calc_cells_b)
-        supercell_layout.addWidget(QLabel("c"))
-        supercell_layout.addWidget(self._calc_cells_c)
-        supercell_layout.addStretch(1)
-        form.addRow("Cells along", supercell_group)
-        form.addRow("Lookup angles per q", self._lookup_angles)
-        form.addRow("Distribution samples", self._phase_samples)
-        form.addRow("Sampling method", self._phase_sampling)
-        form.addRow("Histogram bins", self._histogram_bins)
-        layout.addWidget(form_group)
-        guidance = QLabel(CONVERGENCE_GUIDANCE_TEXT, self)
-        guidance.setWordWrap(True)
-        style_hint_text(guidance)
-        layout.addWidget(guidance)
-
-        approximant_group = QGroupBox("Commensurate Approximants", self)
-        approximant_form = QFormLayout(approximant_group)
-        self._use_approximants = QCheckBox(
-            "Report finite fields for near-commensurate q", approximant_group
-        )
-        self._use_approximants.setChecked(bool(settings.use_approximants))
-        self._use_approximants.setToolTip(
-            "Replace each incommensurate wavevector by its nearest short-period fraction and list the fields "
-            "at the translation-equivalent sites of that magnetic supercell instead of sampling a distribution."
-        )
-        self._approximant_tolerance = QDoubleSpinBox(approximant_group)
-        self._approximant_tolerance.setDecimals(6)
-        self._approximant_tolerance.setRange(1e-6, MAX_APPROXIMANT_TOLERANCE_RLU)
-        self._approximant_tolerance.setSingleStep(1e-4)
-        self._approximant_tolerance.setValue(float(settings.approximant_tolerance))
-        self._approximant_tolerance.setSuffix(" r.l.u.")
-        self._approximant_tolerance.setToolTip(
-            "Largest change of any wavevector component when it is replaced by a fraction p/n."
-        )
-        self._approximant_max_period = QSpinBox(approximant_group)
-        self._approximant_max_period.setRange(1, MAX_APPROXIMANT_PERIOD)
-        self._approximant_max_period.setValue(int(settings.approximant_max_period))
-        self._approximant_max_period.setToolTip(
-            "Largest denominator n allowed for each wavevector component."
-        )
-        approximant_form.addRow(self._use_approximants)
-        approximant_form.addRow("Tolerance", self._approximant_tolerance)
-        approximant_form.addRow("Longest period", self._approximant_max_period)
-        layout.addWidget(approximant_group)
-
-        contact_group = QGroupBox("Contact Field", self)
-        contact_form = QFormLayout(contact_group)
-        self._contact_nnn = QSpinBox(contact_group)
+        form = QFormLayout()
+        self._contact_nnn = QSpinBox(self)
+        self._contact_nnn.setAccessibleName("Contact neighbours")
         self._contact_nnn.setRange(1, MAX_CONTACT_NEIGHBOURS)
         self._contact_nnn.setValue(int(settings.contact_nnn))
         self._contact_nnn.setToolTip(
             "Number of nearest magnetic ions whose 1/r³-weighted mean moment sets the contact "
             "field. Used only when a hyperfine coupling is set."
         )
-        self._contact_rcont = QDoubleSpinBox(contact_group)
+        self._contact_rcont = QDoubleSpinBox(self)
+        self._contact_rcont.setAccessibleName("Contact radius")
         self._contact_rcont.setDecimals(CONTACT_RADIUS_DECIMALS)
         self._contact_rcont.setRange(MIN_CONTACT_RADIUS_ANG, MAX_CONTACT_RADIUS_ANG)
         self._contact_rcont.setSingleStep(0.5)
@@ -295,16 +213,14 @@ class MagneticFieldCalculationSettingsDialog(QDialog):
             "Only magnetic ions closer than this to the muon enter the contact shell. "
             "Used only when a hyperfine coupling is set."
         )
-        contact_form.addRow("Contact neighbours (nnn)", self._contact_nnn)
-        contact_form.addRow("Contact radius (Å)", self._contact_rcont)
-        layout.addWidget(contact_group)
+        form.addRow("Contact neighbours (nnn)", self._contact_nnn)
+        form.addRow("Contact radius (Å)", self._contact_rcont)
+        layout.addLayout(form)
+
         self._contact_tie_warning = QLabel(self)
         self._contact_tie_warning.setWordWrap(True)
         style_warning_text(self._contact_tie_warning)
-        # Inside the group box the wrapped warning would not get the height its text needs.
         layout.addWidget(self._contact_tie_warning)
-        # Each check searches the shell of every site, so a typed value is
-        # checked once it is finished, not at every keystroke.
         for spinbox in (self._contact_nnn, self._contact_rcont):
             spinbox.setKeyboardTracking(False)
             spinbox.valueChanged.connect(self._refresh_contact_tie_warning)
@@ -339,88 +255,13 @@ class MagneticFieldCalculationSettingsDialog(QDialog):
         self._contact_tie_warning.setVisible(bool(text))
 
     def settings(self) -> MagneticFieldCalculationSettings:
-        """The settings as the dialog shows them."""
+        """The contact-shell settings as the dialog shows them."""
 
         return replace(
             self._settings,
-            supercell=(
-                int(self._calc_cells_a.value()),
-                int(self._calc_cells_b.value()),
-                int(self._calc_cells_c.value()),
-            ),
-            nangles=int(self._lookup_angles.value()),
-            phase_sample_count=int(self._phase_samples.value()),
-            phase_sampling=normalize_phase_sampling_method(
-                self._phase_sampling.currentData() or "auto"
-            ),
-            histogram_bins=int(self._histogram_bins.value()),
-            use_approximants=self._use_approximants.isChecked(),
-            approximant_tolerance=float(self._approximant_tolerance.value()),
-            approximant_max_period=int(self._approximant_max_period.value()),
             contact_nnn=int(self._contact_nnn.value()),
             contact_rcont=contact_rcont_or_default(self._contact_rcont.value()),
         )
-
-    @staticmethod
-    def _calculation_cell_input(value: int) -> QSpinBox:
-        spinbox = QSpinBox()
-        spinbox.setRange(MIN_CALCULATION_CELLS, MAX_CALCULATION_CELLS)
-        spinbox.setValue(int(value))
-        spinbox.setToolTip(
-            "Unit-cell repeats used for the dipolar lattice summation. Larger values are slower but reduce cutoff effects."
-        )
-        spinbox.setMinimumWidth(104)
-        return spinbox
-
-    @staticmethod
-    def _incommensurate_sampling_input(value: int) -> QSpinBox:
-        spinbox = QSpinBox()
-        spinbox.setRange(MIN_INCOMMENSURATE_PHASE_SAMPLES, MAX_INCOMMENSURATE_PHASE_SAMPLES)
-        spinbox.setSingleStep(1_024)
-        spinbox.setValue(int(value))
-        spinbox.setToolTip(
-            "Target number of phase points in the final incommensurate field distribution. "
-            "Grid sampling may use a nearby lower value so each active phase axis has the same resolution."
-        )
-        spinbox.setMinimumWidth(112)
-        return spinbox
-
-    @staticmethod
-    def _lookup_angle_input(value: int) -> QSpinBox:
-        spinbox = QSpinBox()
-        spinbox.setRange(MIN_INCOMMENSURATE_LOOKUP_ANGLES, MAX_INCOMMENSURATE_LOOKUP_ANGLES)
-        spinbox.setSingleStep(512)
-        spinbox.setValue(int(value))
-        spinbox.setToolTip(
-            "Phase lookup resolution of the field calculation for each Fourier component. "
-            "This is separate from the number of distribution samples."
-        )
-        spinbox.setMinimumWidth(112)
-        return spinbox
-
-    @staticmethod
-    def _phase_sampling_input(value: str) -> QComboBox:
-        combo = QComboBox()
-        for key, label in PHASE_SAMPLING_METHOD_OPTIONS:
-            combo.addItem(label, key)
-        index = combo.findData(str(value).strip().lower())
-        combo.setCurrentIndex(index if index >= 0 else combo.findData("auto"))
-        combo.setToolTip(
-            "Grid gives deterministic multi-q phase distributions. Monte Carlo keeps the sample count bounded for larger phase spaces."
-        )
-        return combo
-
-    @staticmethod
-    def _histogram_bin_input(value: int) -> QSpinBox:
-        spinbox = QSpinBox()
-        spinbox.setRange(MIN_HISTOGRAM_BINS, MAX_HISTOGRAM_BINS)
-        spinbox.setSingleStep(64)
-        spinbox.setValue(int(value))
-        spinbox.setToolTip(
-            "Number of bins used for incommensurate p(B) histograms. More bins narrow the bin width."
-        )
-        spinbox.setMinimumWidth(104)
-        return spinbox
 
 
 class MagneticFieldWidget(QWidget):
@@ -586,6 +427,11 @@ class MagneticFieldWidget(QWidget):
             self._hyperfine_units.addItem(label, unit_key)
         self._hyperfine_coupling.textChanged.connect(self._on_form_setting_changed)
         self._hyperfine_units.currentIndexChanged.connect(self._on_form_setting_changed)
+        self._contact_shell_button = QPushButton("Contact shell…")
+        self._contact_shell_button.setToolTip(
+            "Configure the nearest magnetic ions averaged for the contact hyperfine field."
+        )
+        self._contact_shell_button.clicked.connect(self._open_contact_shell_dialog)
 
         self._calculate_button = QPushButton("Calculate dipolar field")
         self._calculate_button.clicked.connect(self.calculate_fields)
@@ -593,11 +439,6 @@ class MagneticFieldWidget(QWidget):
         self._dipolar_tensor_button.clicked.connect(self._open_dipolar_tensor_dialog)
         self._nuclear_relaxation_button = QPushButton("Nuclear relaxation…")
         self._nuclear_relaxation_button.clicked.connect(self._open_nuclear_relaxation_dialog)
-        self._calculation_settings_summary = QLabel("")
-        self._calculation_settings_summary.setWordWrap(True)
-        style_hint_text(self._calculation_settings_summary)
-        self._calculation_settings_button = QPushButton("Calculation settings…")
-        self._calculation_settings_button.clicked.connect(self._open_calculation_settings_dialog)
         self._open_distribution_button = QPushButton("Open distribution plot")
         self._open_distribution_button.setEnabled(False)
         self._open_distribution_button.clicked.connect(self._open_distribution_plot)
@@ -634,7 +475,6 @@ class MagneticFieldWidget(QWidget):
         self.setStyleSheet(magnetic_fields_stylesheet())
         self._build_layout()
         self._refresh_demag_summary()
-        self._refresh_calculation_settings_summary()
         self._refresh_field_breakdown()
         self._sync_enabled_state()
 
@@ -669,6 +509,7 @@ class MagneticFieldWidget(QWidget):
         hyperfine_row = QHBoxLayout()
         hyperfine_row.addWidget(self._hyperfine_coupling)
         hyperfine_row.addWidget(self._hyperfine_units)
+        hyperfine_row.addWidget(self._contact_shell_button)
         structure_right_layout.addWidget(hyperfine_label)
         structure_right_layout.addLayout(hyperfine_row)
         structure_right_layout.addStretch(1)
@@ -720,10 +561,6 @@ class MagneticFieldWidget(QWidget):
         applied_row.addWidget(self._applied_field_unit)
         applied_row.addStretch(1)
         results_layout.addLayout(applied_row)
-        settings_row = QHBoxLayout()
-        settings_row.addWidget(self._calculation_settings_summary, 1)
-        settings_row.addWidget(self._calculation_settings_button)
-        results_layout.addLayout(settings_row)
         action_row = QHBoxLayout()
         action_row.addWidget(self._calculate_button)
         action_row.addWidget(self._dipolar_tensor_button)
@@ -939,7 +776,6 @@ class MagneticFieldWidget(QWidget):
         self._sync_enabled_state()
         self._refresh_site_summary()
         self._refresh_demag_summary()
-        self._refresh_calculation_settings_summary()
         self._restore_field_results()
         self._refresh_older_method_note()
 
@@ -965,7 +801,6 @@ class MagneticFieldWidget(QWidget):
         self._sync_enabled_state()
         self._refresh_site_summary()
         self._refresh_demag_summary()
-        self._refresh_calculation_settings_summary()
         self._clear_results(clear_state=True)
 
     def _sync_enabled_state(self) -> None:
@@ -987,7 +822,7 @@ class MagneticFieldWidget(QWidget):
                 else "Build or import a magnetic structure first."
             )
         self._calculate_button.setToolTip(site_reason or "")
-        self._calculation_settings_button.setEnabled(has_host)
+        self._contact_shell_button.setEnabled(has_host)
         self._hyperfine_coupling.setEnabled(has_host)
         self._hyperfine_units.setEnabled(has_host)
         self._measured_magnetization_check.setEnabled(has_host)
@@ -1039,6 +874,10 @@ class MagneticFieldWidget(QWidget):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.set_model(dialog.model())
+        notes = dialog.snapped_wavevector_notes()
+        if notes:
+            noun = "wavevector" if len(notes) == 1 else "wavevectors"
+            self._calculation_status.setText(f"Snapped near-rational {noun}: {'; '.join(notes)}.")
 
     def set_model(self, model: MagneticStructureModel) -> None:
         """Use ``model`` as the page's magnetic structure, as the Builder's OK does."""
@@ -1228,7 +1067,6 @@ class MagneticFieldWidget(QWidget):
                 self._model,
                 site,
                 options,
-                use_approximants=self._settings.use_approximants,
             )
             progress = f"the fields at {site_count_text(request.site_count)}…"
             self._calculation_status.setText(f"Results: calculating {progress}")
@@ -1278,7 +1116,7 @@ class MagneticFieldWidget(QWidget):
         self._emit_form_state_changed()
 
     def calculation_settings(self) -> MagneticFieldCalculationSettings:
-        """The numerical settings the next calculation uses."""
+        """The contact-shell settings the next calculation uses."""
 
         return self._settings
 
@@ -1288,8 +1126,8 @@ class MagneticFieldWidget(QWidget):
         self._settings = settings
         self._on_form_setting_changed()
 
-    def _open_calculation_settings_dialog(self) -> None:
-        dialog = MagneticFieldCalculationSettingsDialog(
+    def _open_contact_shell_dialog(self) -> None:
+        dialog = ContactShellDialog(
             self._settings,
             contact_tie_check=self._contact_tie_checker(),
             parent=self,
@@ -1322,7 +1160,6 @@ class MagneticFieldWidget(QWidget):
             site,
             include_equivalent_sites=include_equivalent,
             selector_state=self._dipolar_tensor_selector_state,
-            supercell=self._settings.supercell,
             results_state=self._dipolar_tensor_results_state,
             host_moments_moved=self._host_moments_moved,
             calculate_callback=self._calculate_dipolar_tensors_from_dialog,
@@ -1347,7 +1184,6 @@ class MagneticFieldWidget(QWidget):
             self._host_structure,
             site,
             magnetic_ion_indices=dialog.selected_ion_indices(),
-            supercell=self._settings.supercell,
             include_equivalent_sites=dialog.include_equivalent_sites(),
         )
         return run_blocking_call(
@@ -1405,11 +1241,6 @@ class MagneticFieldWidget(QWidget):
             title="Nuclear relaxation",
             description="Calculating the nuclear relaxation…",
             cancellable=True,
-        )
-
-    def _refresh_calculation_settings_summary(self) -> None:
-        self._calculation_settings_summary.setText(
-            self._settings.summary(contact_shell=self._has_contact_coupling())
         )
 
     def _contact_tie_checker(self) -> Callable[[int, float], tuple[str, ...]] | None:
@@ -1566,7 +1397,6 @@ class MagneticFieldWidget(QWidget):
             self._on_form_setting_changed()
 
     def _on_form_setting_changed(self, *_args: object) -> None:
-        self._refresh_calculation_settings_summary()
         self._clear_results(clear_state=True)
         self._emit_form_state_changed()
 

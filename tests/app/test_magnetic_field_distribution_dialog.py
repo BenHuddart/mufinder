@@ -41,9 +41,12 @@ def test_magnetic_field_distribution_dialog_plots_histogram(qapp) -> None:
 
     axis = dialog._figure.axes[0]
     assert axis.get_xlabel() == r"$B$ (T)"
-    assert axis.get_ylabel() == r"$p(B)$"
+    assert axis.get_ylabel() == r"$p(B)$ ($\mathrm{T}^{-1}$)"
     assert len(axis.lines) == 1
-    assert axis.lines[0].get_ydata().max() == pytest.approx(1.0)
+    x_data = np.asarray(axis.lines[0].get_xdata(), dtype=float)
+    y_data = np.asarray(axis.lines[0].get_ydata(), dtype=float)
+    # Probability density integrates to 1.
+    assert np.trapezoid(y_data, x_data) == pytest.approx(1.0)
     assert axis.get_ylim()[0] == pytest.approx(0.0)
     dialog.close()
 
@@ -137,13 +140,19 @@ def test_magnetic_field_distribution_dialog_overlays_multiple_histograms(qapp) -
     axis = dialog._figure.axes[0]
     legend = axis.get_legend()
     assert axis.get_title() == "2 field distributions"
+    assert axis.get_ylabel() == r"$p(B)$ ($\mathrm{T}^{-1}$)"
     assert legend is not None
-    assert [text.get_text() for text in legend.get_texts()] == ["site 1", "site 2", "sum"]
+    assert [text.get_text() for text in legend.get_texts()] == [
+        "site 1",
+        "site 2",
+        "Site average",
+    ]
     distribution_lines = [
-        line for line in axis.lines if line.get_label() in {"site 1", "site 2", "sum"}
+        line for line in axis.lines if line.get_label() in {"site 1", "site 2", "Site average"}
     ]
     assert len(distribution_lines) == 3
-    assert axis.get_ylim()[1] > 1.0
+    avg_line = next(line for line in distribution_lines if line.get_label() == "Site average")
+    assert np.trapezoid(avg_line.get_ydata(), avg_line.get_xdata()) == pytest.approx(1.0)
     series = plot_series_colours()
     assert [line.get_color() for line in distribution_lines] == [
         series.categorical[0],
@@ -153,7 +162,36 @@ def test_magnetic_field_distribution_dialog_overlays_multiple_histograms(qapp) -
     dialog.close()
 
 
-def test_magnetic_field_distribution_sum_uses_common_bins_for_delta(qapp) -> None:
+def test_magnetic_field_distribution_merges_identical_curves_in_legend(qapp) -> None:
+    class _Distribution:
+        def __init__(self, label: str, centres: list[float], counts: list[float]) -> None:
+            self.site_label = label
+            self.fields_T = np.asarray([[0.0, 0.0, value] for value in centres], dtype=float)
+            self.histogram_centres_T = np.asarray(centres, dtype=float)
+            self.histogram_counts = np.asarray(counts, dtype=float)
+
+    dialog = MagneticFieldDistributionDialog(
+        (
+            _Distribution("site 1 equiv 2", [1.0, 2.0], [4.0, 2.0]),
+            _Distribution("site 1 equiv 3", [1.0, 2.0], [4.0, 2.0]),
+            _Distribution("site 1 equiv 4", [1.0, 2.0], [4.0, 2.0]),
+        )
+    )
+
+    axis = dialog._figure.axes[0]
+    legend = axis.get_legend()
+    assert legend is not None
+    # When every site shares the same curve (and there are no single-valued sites), no duplicate
+    # "Site average" line is added.
+    assert [text.get_text() for text in legend.get_texts()] == [
+        "site 1 equiv 2–4 (×3)",
+    ]
+    dialog.close()
+
+
+def test_magnetic_field_distribution_renders_single_valued_site_as_marked_vertical_line(
+    qapp,
+) -> None:
     class _Distribution:
         def __init__(self, label: str, centres: list[float], counts: list[float]) -> None:
             self.site_label = label
@@ -170,17 +208,15 @@ def test_magnetic_field_distribution_sum_uses_common_bins_for_delta(qapp) -> Non
     )
 
     axis = dialog._figure.axes[0]
-    delta_line = next(line for line in axis.lines if line.get_label() == "delta")
-    sum_line = next(line for line in axis.lines if line.get_label() == "sum")
-    delta_x = np.asarray(delta_line.get_xdata(), dtype=float)
-    delta_y = np.asarray(delta_line.get_ydata(), dtype=float)
-    sum_x = np.asarray(sum_line.get_xdata(), dtype=float)
-    sum_y = np.asarray(sum_line.get_ydata(), dtype=float)
-    delta_support = delta_y > 0.5
-
-    assert sum_x == pytest.approx(delta_x)
-    assert np.any(delta_support)
-    assert float(np.max(sum_y[delta_support])) >= 1.0
+    delta_line = next(line for line in axis.lines if "delta" in line.get_label())
+    avg_line = next(line for line in axis.lines if line.get_label() == "Site average")
+    # Single-valued site renders as a dashed vertical line at B = 0.0719 T with a top circle marker.
+    assert delta_line.get_linestyle() == "--"
+    assert delta_line.get_marker() == "o"
+    np.testing.assert_allclose(delta_line.get_xdata(), [delta_centre, delta_centre])
+    assert "0.0719 T" in delta_line.get_label()
+    # Continuous site average integrates to the continuous site fraction (1/2 here).
+    assert np.trapezoid(avg_line.get_ydata(), avg_line.get_xdata()) == pytest.approx(0.5)
     dialog.close()
 
 
@@ -191,7 +227,7 @@ def test_magnetic_field_distribution_dialog_exports_dat_file(qapp, tmp_path, mon
         fields_T = np.asarray([[0.0, 0.0, 1.0], [0.0, 0.0, 3.0]], dtype=float)
         histogram_centres_T = np.asarray([1.0, 3.0], dtype=float)
         histogram_counts = np.asarray([4, 2], dtype=float)
-        calculation_parameters = {"supercell": [12, 12, 12], "nangles": 4096}
+        calculation_parameters = {"radius_ang": 100.0, "cells": [47, 47, 47]}
 
     export_path = tmp_path / "distribution.dat"
     offered: list[str] = []
@@ -217,10 +253,27 @@ def test_magnetic_field_distribution_dialog_exports_dat_file(qapp, tmp_path, mon
     assert saved == [export_path]
     text = export_path.read_text(encoding="utf-8")
     assert "# MuFinder field distribution export" in text
-    assert "#   nangles: 4096" in text
+    assert "#   radius_ang: 100.0" in text
     assert "# Columns: B_T p_site_1" in text
-    assert "# Units: T -" in text
+    assert "# Units: T T^-1" in text
     assert "1" in text
+    dialog.close()
+
+
+def test_field_distribution_export_disambiguates_colliding_site_labels(qapp) -> None:
+    def _dist(label: str):
+        return SimpleNamespace(
+            site_label=label,
+            fields_T=np.asarray([[0.0, 0.0, 1.0], [0.0, 0.0, 2.0]], dtype=float),
+            histogram_centres_T=np.asarray([1.0, 2.0], dtype=float),
+            histogram_counts=np.asarray([1.0, 1.0], dtype=float),
+        )
+
+    dialog = MagneticFieldDistributionDialog((_dist("Site 1"), _dist("Site_1"), _dist("average")))
+    text = _export_text(dialog)
+
+    assert "# Columns: B_T p_Site_1 p_Site_1_2 p_average_2 p_average" in text
+    assert "# Units: T T^-1 T^-1 T^-1 T^-1" in text
     dialog.close()
 
 
@@ -355,7 +408,7 @@ def test_magnetic_field_distribution_dialog_reports_a_non_finite_sample(qapp) ->
     dialog.close()
 
 
-def test_magnetic_field_distribution_dialog_plots_a_single_field_as_a_narrow_spike(qapp) -> None:
+def test_magnetic_field_distribution_dialog_plots_a_single_field_as_a_marked_line(qapp) -> None:
     class _Distribution:
         site_label = "site 1"
         fields_T = np.asarray([[0.0, 0.0, 0.2]] * 50, dtype=float)
@@ -364,10 +417,14 @@ def test_magnetic_field_distribution_dialog_plots_a_single_field_as_a_narrow_spi
 
     dialog = MagneticFieldDistributionDialog(_Distribution())
 
-    (line,) = dialog._figure.axes[0].lines
-    raised = np.asarray(line.get_xdata())[np.asarray(line.get_ydata()) > 0.0]
-    assert raised.max() - raised.min() < 1e-6
+    axis = dialog._figure.axes[0]
+    (line,) = axis.lines
+    assert line.get_linestyle() == "--"
+    assert line.get_marker() == "o"
+    np.testing.assert_allclose(line.get_xdata(), [0.2, 0.2])
+    assert axis.get_ylabel() == "Site weight"
     assert dialog._export_button.isEnabled()
+    assert "# Columns: B_T weight" in _export_text(dialog)
     dialog.close()
 
 

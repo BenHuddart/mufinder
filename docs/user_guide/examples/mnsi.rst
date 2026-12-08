@@ -8,8 +8,7 @@ number of cells. A muon implanted in it therefore does not feel one field, or
 even a handful of them, but a continuous distribution. This page follows the
 :doc:`/user_guide/magnetic_fields` workflow through that case: the host and the
 muon site, the helix built with the structure builder, the distribution of
-fields it gives, how the numerical settings are checked, the commensurate
-approximant that turns the distribution into a finite list, and the contact
+fields it gives, how the automatic sampling is checked, and the contact
 term that fixes where the distribution sits. The physics of the incommensurate
 field distribution is in :doc:`/user_guide/magnetic_fields_theory`.
 
@@ -167,61 +166,15 @@ refinement out.
 Checking the sampling
 ---------------------
 
-Every sampled distribution carries three convergence checks, listed under the
-results table when a row is selected: halving the ``Lookup angles per q``,
-halving the ``Distribution samples``, and the number of samples per occupied
-histogram bin (see :ref:`Convergence Checks
-<magnetic-fields-convergence-checks>`). For site II halving the lookup angles
-or the samples shifts the distribution by 0.006 % and each occupied bin holds
-64 samples, so all three pass with the defaults. The singleton passes the first
-two at 0.2 %. A distribution that failed would name the setting to double.
-
-The checks measure the numerical settings, not the physics, and they say nothing
-about the model. For one wavevector the phase space is one-dimensional, so
-``Auto`` sampling takes a grid of phases, which is deterministic: the same
-calculation gives the same numbers, and the computed edges above are the same
-on every run.
-
-The commensurate approximant
-----------------------------
-
-The helix is incommensurate, but q = 0.0147 is close to 1/64. A magnetic cell of
-64 host cells is a poorer description than the distribution, but it turns the
-distribution into a finite list of fields, one for each of the 64 translations
-of the muon site along the cell, which is useful for a comparison with a model
-that needs discrete fields.
-
-.. figure:: ../../_generated/screenshots/mnsi_calculation_settings.webp
-   :alt: The Calculation Settings dialog with the approximant option ticked,
-         a longest period of 64, and 3 contact neighbours.
-
-   The approximant needs ``Longest period`` 64, since 1/64 is the nearest
-   fraction to 0.0147, 0.0009 r.l.u. away and inside the default tolerance of
-   0.001. At the default period of 12 there is none and the page samples the
-   distribution. With the period 64 but the option off, it samples the
-   distribution too and names the approximant it found.
-
-With ``Report finite fields for near-commensurate q`` on, the page lists the
-64 fields at site II. They are the fields of a helix of q = (1/64, 1/64, 1/64),
-whose period is 64 cells and which repeats over a 64 x 64 x 64 magnetic
-supercell. The label of each row gives the translation ``T`` of the muon site, in
-cells along a, that the row's field belongs to.
-
-.. figure:: ../../_generated/screenshots/mnsi_approximant_fields.webp
-   :alt: The Magnetic Fields page for the MnSi approximant at site II: 64 rows
-         labelled site 1 + (n, 0, 0), and the term breakdown of the first, with
-         a total of 0.116387 T.
-
-   The 64 fields of the approximant at site II, computed by MuFinder. The
-   first row's 0.1164 T is the sum of 0.0988 T dipolar, 0.1943 T contact and
-   no demagnetizing field. The helix is modulated, so its dipolar row includes
-   the Lorentz field: only their sum is independent of the Lorentz sphere.
-
-Their magnitudes run from 89.7 mT to 207.2 mT, and the 64 phases sample the
-same two-horned lineshape as the distribution, whose edges are 90.1 mT and
-206.6 mT. The approximant is the coarse view of the same field: its q is 6 %
-larger and its phases are 64 rather than 32,768, so its edges are within
-0.5 mT of the distribution's.
+Every sampled distribution carries two convergence checks, listed under the
+results table when a row is selected: halving the ``Distribution samples`` and
+the number of samples per occupied histogram bin (see :ref:`Convergence Checks
+<magnetic-fields-convergence-checks>`). For one wavevector the phase space is
+one-dimensional, so MuFinder evaluates a deterministic uniform grid of
+:math:`2^{15} = 32{,}768` exact phases binned into 655 histogram bins. For site
+II halving the samples shifts the distribution by 0.006 % and each occupied bin
+holds 50 samples, so both checks pass automatically. Because the grid is
+deterministic, the same calculation gives the same numbers on every run.
 
 The contact term
 ----------------
@@ -231,8 +184,7 @@ without the ``Hyperfine coupling`` gives 106.5 mT at site I and 47.8 mT to
 104.4 mT at sites II to IV, nowhere near the measured fields. The contact field
 is the ``Hyperfine coupling`` times the moments of the muon's nearest Mn. It
 is applied in the sampled distribution at every phase, as it is in a
-commensurate result, so the distributions above include it, and the
-approximant's rows list it as the ``Contact`` term.
+commensurate result, so the distributions above include it.
 
 MuFinder does not compute the coupling. The one Amato *et al.* (2014) find from
 transverse-field measurements, -0.9276 mol/emu, is -0.518 T/μB for a moment of
@@ -250,7 +202,7 @@ helix sense and the geometry fix: a circle at site I, so an isolated line, and
 an ellipse at sites II to IV, so a two-horned continuum.
 
 The contact shell is the three nearest Mn, which tie 1.760 Å from the muon, so
-the example sets ``Contact neighbours (nnn)`` to 3 in ``Calculation settings``,
+the example sets ``Contact neighbours (nnn)`` to 3 in ``Contact shell…``,
 as the literature sums three. At MuFinder's default of two, the shell would
 split the tied set: at sites II to IV, where the three moments differ, the
 lattice sum would keep an arbitrary two of them, and the page warns of that

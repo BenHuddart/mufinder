@@ -957,6 +957,8 @@ def _field_settings(
         "contact_coupling_per_A3": used.get("contact_coupling"),
         "contact_neighbours": used.get("nnn"),
         "contact_radius_A": used.get("rcont"),
+        "radius_ang": used.get("radius_ang"),
+        "cells": to_jsonable(used.get("cells")),
         "supercell": to_jsonable(used.get("supercell", form_state.get("supercell"))),
         "equivalent_sites": form_state.get("include_equivalent_sites"),
         "distortion_corrected": bool(
@@ -964,8 +966,9 @@ def _field_settings(
             or (isinstance(site, Mapping) and site.get("include_distortion"))
         ),
         "phase_samples": used.get("phase_sample_count"),
-        "phase_sampling": used.get("resolved_phase_sampling"),
+        "phase_sampling": used.get("phase_sampling", used.get("resolved_phase_sampling")),
         "phase_sampling_seed": used.get("phase_sampling_seed"),
+        "histogram_bins": used.get("histogram_bins"),
     }
 
 

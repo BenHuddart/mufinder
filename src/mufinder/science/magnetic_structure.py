@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+import math
 from uuid import uuid4
 
 from ase import Atoms
@@ -667,6 +668,115 @@ def q_basis_combination_rlu(model: MagneticStructureModel, q_coeff: Sequence[flo
             f"{q_coeff_expression(coeff)} gives q = 0; enter q = 0 directly instead of combining rows"
         )
     return q_rlu
+
+
+#: Tolerance (r.l.u.) within which a typed wavevector component snaps to ``p / n``.
+RATIONAL_Q_SNAP_TOLERANCE = 1e-4
+#: Largest denominator ``n`` considered when snapping near-rational wavevector components.
+RATIONAL_Q_SNAP_MAX_DENOMINATOR = 12
+
+
+def _rational_text(numerator: int, denominator: int) -> str:
+    if numerator == 0:
+        return "0"
+    if denominator == 1:
+        return str(numerator)
+    return f"{numerator}/{denominator}"
+
+
+def snap_wavevector_component(
+    value: float,
+    *,
+    tolerance: float = RATIONAL_Q_SNAP_TOLERANCE,
+    max_denominator: int = RATIONAL_Q_SNAP_MAX_DENOMINATOR,
+) -> tuple[float, str | None]:
+    """Snap ``value`` to the lowest-denominator fraction ``p / n`` within ``tolerance``.
+
+    Returns ``(snapped_value, fraction_text)`` when ``value`` moves by more than
+    ``1e-12`` onto a fraction with ``1 <= n <= max_denominator``, and
+    ``(float(value), None)`` when it is already exact or no such fraction lies
+    within ``tolerance``.
+    """
+
+    scalar = float(value)
+    if not math.isfinite(scalar):
+        return scalar, None
+    tol = float(tolerance)
+    for denominator in range(1, int(max_denominator) + 1):
+        numerator = int(round(scalar * denominator))
+        exact = numerator / denominator
+        distance = abs(scalar - exact)
+        if distance <= tol + 1e-12:
+            if distance <= 1e-12:
+                return scalar, None
+            divisor = math.gcd(numerator, denominator)
+            return exact, _rational_text(numerator // divisor, denominator // divisor)
+    return scalar, None
+
+
+def snap_wavevector_rlu(
+    q_rlu: Sequence[float],
+    *,
+    tolerance: float = RATIONAL_Q_SNAP_TOLERANCE,
+    max_denominator: int = RATIONAL_Q_SNAP_MAX_DENOMINATOR,
+) -> tuple[tuple[float, float, float], str | None]:
+    """Snap each component of ``q_rlu`` within ``tolerance`` of ``p / n`` (``n <= max_denominator``).
+
+    Returns ``(snapped_q, change_note)``. ``change_note`` is ``None`` when no
+    component changed, and otherwise formats ``(before) → (after)``.
+    """
+
+    raw = _as_float_tuple(q_rlu, "q_rlu")
+    snapped: list[float] = []
+    after_parts: list[str] = []
+    changed = False
+    for component in raw:
+        new_value, frac_text = snap_wavevector_component(
+            component, tolerance=tolerance, max_denominator=max_denominator
+        )
+        snapped.append(new_value)
+        if frac_text is not None:
+            changed = True
+            after_parts.append(frac_text)
+        else:
+            after_parts.append(f"{new_value:g}")
+    result = (snapped[0], snapped[1], snapped[2])
+    if not changed:
+        return result, None
+    before_text = ", ".join(f"{value:g}" for value in raw)
+    after_text = ", ".join(after_parts)
+    return result, f"({before_text}) → ({after_text})"
+
+
+def snap_model_wavevectors(
+    model: MagneticStructureModel,
+    *,
+    tolerance: float = RATIONAL_Q_SNAP_TOLERANCE,
+    max_denominator: int = RATIONAL_Q_SNAP_MAX_DENOMINATOR,
+) -> tuple[MagneticStructureModel, tuple[str, ...]]:
+    """Snap near-rational propagation-vector basis rows of ``model`` to exact fractions.
+
+    Only basis rows actually referenced by a component are snapped; unused rows
+    stay as stored. Returns ``(updated_model, notes)`` where each note names the
+    snapped basis row, e.g. ``"q1: (0.3333, 0, 0) → (1/3, 0, 0)"``.
+    """
+
+    used_rows = {slot.index for slot in q_basis_slots(model) if slot.in_use}
+    new_basis: list[tuple[float, float, float]] = []
+    notes: list[str] = []
+    for index, row in enumerate(model.q_basis_rlu):
+        if index not in used_rows:
+            new_basis.append(tuple(float(v) for v in row))  # type: ignore[arg-type]
+            continue
+        snapped, note = snap_wavevector_rlu(
+            row, tolerance=tolerance, max_denominator=max_denominator
+        )
+        new_basis.append(snapped)
+        if note is not None:
+            notes.append(f"q{index + 1}: {note}")
+    if not notes:
+        return model, ()
+    return replace(model, q_basis_rlu=tuple(new_basis)), tuple(notes)
 
 
 @dataclass(frozen=True, slots=True)

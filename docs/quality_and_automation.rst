@@ -564,11 +564,9 @@ left-handed helix of 0.385 μB Mn moments along the typed vector
 q = (0.0147, 0.0147, 0.0147), which is stored in the first q-basis row. The scenes show the builder with its
 checklist, the ``Propagation-Vector Basis`` panel alone, the component dialog's
 ``q from`` choice, the preset helper opened on an empty builder,
-the results page and the distribution plot of the four sites, the
-``Calculation settings`` dialog with the approximant option on, and the finite
-fields of the approximant at site II. The distribution is sampled on a grid of
-phases, which is deterministic, so every render gives the same pixels. The
-approximant scene lists 64 fields and takes about a quarter of a minute.
+the results page, the distribution plot of the four sites, and the
+distribution breakdown at site II. The distribution is sampled on a grid of
+phases, which is deterministic, so every render gives the same pixels.
 
 The α-N₂ example
 ^^^^^^^^^^^^^^^^

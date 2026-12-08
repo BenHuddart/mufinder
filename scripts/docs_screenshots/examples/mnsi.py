@@ -5,10 +5,9 @@ Mn moments rotate in the plane perpendicular to a propagation vector q along
 [111], left-handed, with a period of about 18 nm. The positive muon stops at
 the 4a site with x = 0.532 (Amato et al. 2014). The scenes build that helix
 with the structure builder's preset helper, sample the field distribution at
-the four 4a positions of one k domain with the real ``muesr`` calculation,
-break site II's distribution into its field terms, and list the finite fields
-of the helix's commensurate approximant. The project is a host structure and a
-Magnetic Fields form: no CASTEP job is involved.
+the four 4a positions of one k domain with the real ``muesr`` calculation, and
+break site II's distribution into its field terms. The project is a host
+structure and a Magnetic Fields form: no CASTEP job is involved.
 ``docs/user_guide/examples/mnsi.rst`` tells the story these scenes illustrate.
 
 The helix and the contact coupling are the plain model of the literature, not
@@ -66,8 +65,6 @@ MNSI_CONTACT_NEIGHBOURS = 3
 # Site II of the four 4a positions, which are equivalent to III and IV and
 # stand apart from site I on the k axis.
 SITE_II = (0.968, 0.468, 0.032)
-# 1/64 = 0.015625 is the nearest short-period fraction to 0.0147, 0.0009 r.l.u. away.
-APPROXIMANT_PERIOD = 64
 
 
 def _4a(x: float) -> list[list[float]]:
@@ -207,17 +204,6 @@ def q_basis_panel(builder: QDialog) -> QWidget:
     raise RuntimeError("The builder has no Propagation-Vector Basis group")
 
 
-def open_settings(window: MainWindow) -> None:
-    window._magnetic_field_view._calculation_settings_button.click()
-
-
-def show_approximant_settings(dialog: QDialog) -> None:
-    """The settings of the approximant run: the option on, the period 64 the model needs."""
-
-    dialog._use_approximants.setChecked(True)
-    focus_default_button(dialog)
-
-
 def list_and_select_continuum(window: MainWindow) -> None:
     """Calculate, list every row and select site II, the first of the continuum."""
 
@@ -265,8 +251,7 @@ def simulate_polarisation(title: str, *, collision_rate: float = 0.0):
 
 # --- Scenes -------------------------------------------------------------------
 
-_APPROXIMANT_PERIOD = {"approximant_max_period": APPROXIMANT_PERIOD}
-helix_project = mnsi_project("MnSi", _APPROXIMANT_PERIOD)
+helix_project = mnsi_project("MnSi", {})
 
 SCENES: dict[str, Scene] = {
     "mnsi_host_structure": Scene(
@@ -301,7 +286,7 @@ SCENES: dict[str, Scene] = {
         Dialog(open_component_editor, kind="MagneticComponentDialog", prepare=focus_default_button),
     ),
     "mnsi_preset_helper": Scene(
-        mnsi_project("MnSi empty", _APPROXIMANT_PERIOD, MagneticStructureModel()),
+        mnsi_project("MnSi empty", {}, MagneticStructureModel()),
         "magnetic_fields",
         Dialog(open_preset_helper, kind="MagneticPresetDialog", prepare=choose_helix),
     ),
@@ -310,15 +295,6 @@ SCENES: dict[str, Scene] = {
         "magnetic_fields",
         Page("_magnetic_field_view", (1100, 1140)),
         setup=list_and_select_continuum,
-    ),
-    "mnsi_calculation_settings": Scene(
-        helix_project,
-        "magnetic_fields",
-        Dialog(
-            open_settings,
-            kind="MagneticFieldCalculationSettingsDialog",
-            prepare=show_approximant_settings,
-        ),
     ),
     "mnsi_field_distribution": Scene(
         helix_project, "magnetic_fields", Dialog(open_distribution_plot)
@@ -346,19 +322,5 @@ SCENES: dict[str, Scene] = {
         "magnetic_fields",
         Page("_polarisation_view", (1400, 1000)),
         setup=simulate_polarisation("ZF powder, ν = 2 μs⁻¹", collision_rate=2.0),
-    ),
-    "mnsi_approximant_fields": Scene(
-        mnsi_project(
-            "MnSi approximant",
-            {
-                **_APPROXIMANT_PERIOD,
-                "use_commensurate_approximants": True,
-                "include_equivalent_sites": False,
-                "selected_muon_site": custom_site(mnsi_host(), SITE_II),
-            },
-        ),
-        "magnetic_fields",
-        Page("_magnetic_field_view", (1100, 1020)),
-        setup=lambda window: calculate_field(window._magnetic_field_view),
     ),
 }

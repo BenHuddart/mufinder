@@ -22,7 +22,7 @@ from mufinder.science.polarisation import (
 )
 
 # The 2.2 muB ferromagnet of the field example, with the field at all three
-# octahedral sites, equally occupied. Two lie across the moment and see 0.2018 T;
+# octahedral sites, equally occupied. Two lie across the moment and see 0.2015 T;
 # the third lies on the moment axis, between two iron atoms, and sees 2.58 T.
 host = Structure(
     label="Fe",
@@ -41,9 +41,7 @@ model = MagneticStructureModel(
     ),
 )
 sites = [(0.5, 0.0, 0.0), (0.0, 0.5, 0.0), (0.0, 0.0, 0.5)]
-fields = calculate_commensurate_fields(
-    host, model, sites, options=MagneticFieldOptions(supercell=(80, 80, 80))
-)
+fields = calculate_commensurate_fields(host, model, sites, options=MagneticFieldOptions())
 
 # The nuclear width along each site's field, from one lattice sum per site.
 widths = [calculate_nuclear_width_tensors(host, site) for site in sites]
