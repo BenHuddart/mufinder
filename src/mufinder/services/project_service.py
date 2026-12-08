@@ -64,6 +64,7 @@ from mufinder.persistence.migrations import (
     drop_retired_ui_state_keys,
     migrate_project_payloads,
     move_analysis_workspaces_and_summary,
+    move_magnetic_fields_to_durable_entities,
     move_uep_searches_to_results,
     stored_schema_version,
 )
@@ -675,10 +676,14 @@ class ProjectService:
         # manifest version. Retired ui_state keys are dropped at any version,
         # and the next save writes ui_state without them.
         stored_version = stored_schema_version(manifest)
+        has_deferred_magnetic_ui_state = isinstance(ui_state, dict) and any(
+            key in ui_state for key in DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS
+        )
+        has_legacy_magnetic_migration = stored_version < 11 or has_deferred_magnetic_ui_state
         migrated_keys = migrate_project_payloads(manifest, payloads, ui_state)
         migrated_keys |= drop_retired_ui_state_keys(
             ui_state,
-            exclude=DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS if stored_version < 11 else (),
+            exclude=DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS if has_legacy_magnetic_migration else (),
         )
         needs_migration_journal = False
         if stored_version <= PROJECT_SCHEMA_VERSION:
@@ -690,6 +695,10 @@ class ProjectService:
             # Likewise, a build from before schema 9 keeps the manifest's version and
             # writes relaxation-analysis workspaces and summary pins in ``ui_state``.
             moved_keys |= move_analysis_workspaces_and_summary(manifest, payloads, ui_state)
+            # Projects saved at schema 11 before the Magnetic Fields cutover still store
+            # ``magnetic_field_form`` / ``magnetic_field_workspaces`` in ``ui_state``.
+            if stored_version >= 11 and has_deferred_magnetic_ui_state:
+                moved_keys |= move_magnetic_fields_to_durable_entities(manifest, payloads, ui_state)
             migrated_keys |= moved_keys
             needs_migration_journal = bool(moved_keys) or manifest != manifest_before_moves
 
@@ -794,7 +803,7 @@ class ProjectService:
         # Deferred: ``stopping_sites`` reaches this module through ``source_candidates``.
         from mufinder.services.stopping_sites import reconcile_stopping_sites
 
-        needs_magnetic_finalization = stored_version < 11 and bool(
+        needs_magnetic_finalization = has_legacy_magnetic_migration and bool(
             document.magnetic_structures
             or document.magnetic_samples
             or document.magnetic_field_rows
@@ -836,7 +845,7 @@ class ProjectService:
             for entity_type, entity_id in finalized:
                 self._content_hashes.pop((root_key, entity_type, entity_id), None)
                 unsaved_keys.add((entity_type, entity_id))
-        if stored_version < 11 and magnetic_finalization_warning is None:
+        if has_legacy_magnetic_migration and magnetic_finalization_warning is None:
             dropped_deferred = drop_retired_ui_state_keys(document.ui_state)
             if dropped_deferred:
                 self._content_hashes.pop(
@@ -844,7 +853,7 @@ class ProjectService:
                     None,
                 )
                 unsaved_keys |= dropped_deferred
-        if needs_magnetic_finalization:
+        if needs_magnetic_finalization and magnetic_finalization_warning is None:
             try:
                 pruned = reconcile_stopping_sites(document, prune_stale=True)
             except Exception:  # noqa: BLE001 - pruning unreferenced stale sites must not stop opening.

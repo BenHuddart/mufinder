@@ -359,7 +359,10 @@ def test_a_recorded_method_version_survives_save_and_reopen(document) -> None:
 
     reloaded = service.load_project(document.project_root)
 
-    assert polarisation_simulation(reloaded, record.simulation_id).sources == record.sources
+    restored_sources = polarisation_simulation(reloaded, record.simulation_id).sources
+    assert len(restored_sources) == 1
+    assert restored_sources[0].owner.startswith("magnetic_field_row:")
+    assert replace(restored_sources[0], owner=record.sources[0].owner) == record.sources[0]
     assert older_method_sources(polarisation_simulation_summaries(reloaded)[0], reloaded) == []
 
 
@@ -573,7 +576,9 @@ def test_a_simulation_survives_a_save_and_reload(document) -> None:
 
     assert restored.simulation_id == record.simulation_id
     assert restored.settings == record.settings
-    assert restored.sources == record.sources
+    assert len(restored.sources) == 1
+    assert restored.sources[0].owner.startswith("magnetic_field_row:")
+    assert replace(restored.sources[0], owner=record.sources[0].owner) == record.sources[0]
     assert restored.site_source == UEP_SITE_SOURCE
     assert restored.simulation.dynamic is not None
     np.testing.assert_allclose(

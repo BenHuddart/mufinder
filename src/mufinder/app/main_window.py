@@ -2213,6 +2213,7 @@ class MainWindow(QMainWindow):
             select_magnetic_field_rows=lambda keys: self._magnetic_field_view.select_rows_for_keys(
                 keys
             ),
+            refresh_navigator=lambda: self._refresh_navigator(),
             shutting_down=lambda: self._shutting_down,
         )
 

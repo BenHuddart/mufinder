@@ -360,3 +360,130 @@ def test_batch_calculate_cancel_error_recording_and_secondary_analyses(
     finally:
         ctrl.close_results_windows()
         view.close()
+
+
+def test_out_of_date_row_excluded_from_polarisation_button_handoff_and_sources(
+    qapp, tmp_path: Path
+) -> None:
+    """Editing a calculated row disables Polarisation → and excludes the stale row until recalculated."""
+
+    from mufinder.services.magnetic_field_rows import update_row
+    from mufinder.services.polarisation_simulations import field_sources
+
+    _svc, doc, host, view, ctrl, _events, statuses, pol_owners, _ref = _setup(tmp_path)
+    struct = create_magnetic_structure(
+        doc, name="CoO FM", model=_fm_model(), host_structure_id=host.id
+    )
+    row = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        label="Octahedral",
+        host_structure_id=host.id,
+        magnetic_structure_id=struct.id,
+    )
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[
+            field_result((0.0, 0.0, 0.42), label="site 1", position=(0.5, 0.0, 0.0)).to_json()
+        ],
+    )
+    try:
+        ctrl.refresh_view()
+        assert view._polarisation_button.isEnabled() is True
+        assert len(field_sources(doc)) == 1
+        ctrl.open_polarisation([row.id])
+        assert pol_owners == [[magnetic_field_row_owner(row.id)]]
+
+        # Editing contact coupling marks the row out of date (edited).
+        update_row(doc, row.id, contact_coupling=-0.25)
+        ctrl.refresh_view()
+        assert view._polarisation_button.isEnabled() is False
+        assert "out-of-date" in view._polarisation_button.toolTip().lower()
+        assert field_sources(doc) == []
+
+        pol_owners.clear()
+        ctrl.open_polarisation([row.id])
+        assert pol_owners == []
+        assert statuses and "out-of-date" in statuses[-1].lower()
+    finally:
+        ctrl.close_results_windows()
+        view.close()
+
+
+def test_autosave_failure_status_not_overwritten_after_mutations_and_batch_calculate(
+    qapp, tmp_path: Path, monkeypatch
+) -> None:
+    """When persistence returns False, row mutations and batch runs keep the autosave failure warning."""
+
+    import mufinder.app.magnetic_fields_controller as controller_module
+    from mufinder.app import workflow_table_utils
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "mf_fail_save.mufinder", "MF Fail Save")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    struct = create_magnetic_structure(
+        doc, name="CoO FM", model=_fm_model(), host_structure_id=host.id
+    )
+    row = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        label="Row 1",
+        host_structure_id=host.id,
+        magnetic_structure_id=struct.id,
+    )
+
+    view = MagneticFieldWidget()
+    statuses: list[str] = []
+
+    def failing_persist(*_a, failure_message: str = "Autosave failed.", **_kw) -> bool:
+        statuses.append(failure_message)
+        return False
+
+    deps = MagneticFieldsDeps(
+        document=lambda: doc,
+        dialog_parent=lambda: view,
+        persist_document=failing_persist,
+        refresh_navigator=lambda: None,
+        refresh_journal=lambda: None,
+        refresh_polarisation=lambda: None,
+        show_status=statuses.append,
+        show_page=lambda _route: None,
+        open_polarisation_for_owners=lambda _owners: None,
+        shutting_down=lambda: False,
+    )
+    ctrl = MagneticFieldsController(deps, view)
+    try:
+        ctrl.refresh_view()
+
+        # Duplicate row keeps autosave failure status.
+        statuses.clear()
+        ctrl.duplicate_row(row.id)
+        assert statuses == ["Calculation row was duplicated, but autosave failed."]
+
+        # Remove row keeps autosave failure status.
+        copy_id = next(rid for rid in doc.magnetic_field_rows if rid != row.id)
+        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_kw: True)
+        statuses.clear()
+        ctrl.remove_rows([copy_id])
+        assert statuses == ["Field calculation rows were removed, but autosave failed."]
+
+        # Batch calculate keeps autosave failure status.
+        fake_outcome = MagneticFieldCalculation(
+            kind="commensurate",
+            results=(field_result((0.0, 0.0, 0.3), label="site 1", position=(0.5, 0.0, 0.0)),),
+            status="Calculated 1 site.",
+        )
+        monkeypatch.setattr(
+            controller_module,
+            "run_blocking_call",
+            lambda _parent, _fn, **_kw: fake_outcome,
+        )
+        statuses.clear()
+        ctrl.calculate_rows([row.id])
+        assert statuses == ["Magnetic field results were updated, but autosave failed."]
+    finally:
+        ctrl.close_results_windows()
+        view.close()

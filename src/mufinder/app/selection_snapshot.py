@@ -411,6 +411,7 @@ class SelectionSnapshotComboBox(_SnapshotMixin, ElidingComboBox):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.pre_interaction_index: int = -1
+        self._popup_snapshot_taken: bool = False
 
     def _capture_selection_snapshot(self) -> None:
         # Remember the value the user started from, so a cancelled multi-row
@@ -432,7 +433,19 @@ class SelectionSnapshotComboBox(_SnapshotMixin, ElidingComboBox):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self._capture_selection_snapshot()
-        super().mousePressEvent(event)
+        self._popup_snapshot_taken = True
+        try:
+            super().mousePressEvent(event)
+        finally:
+            self._popup_snapshot_taken = False
+
+    def showPopup(self) -> None:  # noqa: N802 - Qt API naming.
+        # Keyboard popup activation (Space, F4, Alt+Down) and programmatic
+        # showPopup() skip mousePressEvent, so capture the selection and
+        # starting index here if mousePressEvent has not already done so.
+        if not self._popup_snapshot_taken:
+            self._capture_selection_snapshot()
+        super().showPopup()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in self._NAV_KEYS:

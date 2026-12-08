@@ -1901,6 +1901,26 @@ def _magnetic_fields_become_durable_entities(
     return changed
 
 
+def move_magnetic_fields_to_durable_entities(
+    manifest: dict[str, Any], entities: EntityPayloads, ui_state: dict[str, Any]
+) -> set[EntityKey]:
+    """Move legacy Magnetic Fields form/workspace state out of ``ui_state``, in place.
+
+    Projects saved at schema 11 before the Magnetic Fields cutover still keep
+    ``ui_state["magnetic_field_form"]`` and ``ui_state["magnetic_field_workspaces"]``
+    alongside legacy owned result records. This runs the same idempotent
+    conversion as the schema 10 → 11 step whenever either deferred key is
+    present so those projects upgrade losslessly before retired keys are
+    stripped.
+    """
+
+    if not isinstance(ui_state, dict) or not any(
+        key in ui_state for key in DEFERRED_MAGNETIC_FIELD_UI_STATE_KEYS
+    ):
+        return set()
+    return _magnetic_fields_become_durable_entities(manifest, entities, ui_state)
+
+
 def _entities_step(
     step: Callable[[EntityPayloads, dict[str, Any]], set[EntityKey]],
 ) -> MigrationStep:

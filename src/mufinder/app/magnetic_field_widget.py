@@ -64,6 +64,7 @@ from mufinder.app.workflow_table_utils import (
 )
 from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.domain.text import plural
+from mufinder.services.magnetic_field_rows import MagneticFieldRowStatus
 
 _ROW_ID_ROLE = int(Qt.ItemDataRole.UserRole) + 41
 _ACCEPTED_LABEL_ROLE = int(Qt.ItemDataRole.UserRole) + 42
@@ -608,9 +609,9 @@ class MagneticFieldWidget(QWidget):
             none_label=none_label,
             manage_label=manage_label,
         )
-        combo.currentIndexChanged.connect(
-            lambda _index, cb=combo, rid=row.row_id, sample=is_sample: self._on_asset_combo_changed(
-                cb, rid, is_sample=sample
+        combo.activated.connect(
+            lambda index, cb=combo, rid=row.row_id, sample=is_sample: self._on_asset_combo_changed(
+                cb, rid, is_sample=sample, index=index
             )
         )
         return combo
@@ -655,10 +656,11 @@ class MagneticFieldWidget(QWidget):
         row_id: UUID,
         *,
         is_sample: bool,
+        index: int | None = None,
     ) -> None:
         if self._rebuilding:
             return
-        data = combo.currentData()
+        data = combo.currentData() if index is None else combo.itemData(index)
         if not isinstance(data, tuple) or len(data) != 2:
             return
         mode, payload = data
@@ -686,6 +688,18 @@ class MagneticFieldWidget(QWidget):
             return
 
         chosen_id = payload if mode == "asset" and isinstance(payload, UUID) else None
+        candidate_ids = snapshot_keys if row_id in snapshot_keys else [row_id]
+        if candidate_ids and all(
+            (
+                self._rows_by_id[rid].sample_id
+                if is_sample
+                else self._rows_by_id[rid].magnetic_structure_id
+            )
+            == chosen_id
+            for rid in candidate_ids
+            if rid in self._rows_by_id
+        ):
+            return
         action_verb = (
             ("Clear the sample on" if chosen_id is None else "Set this sample on")
             if is_sample
@@ -940,7 +954,12 @@ class MagneticFieldWidget(QWidget):
         )
 
         polarisation_pool = selected_rows if selected_rows else self._rows
-        polarisation_ready = [row for row in polarisation_pool if row.has_result]
+        polarisation_ready = [
+            row
+            for row in polarisation_pool
+            if row.has_result and row.status == MagneticFieldRowStatus.COMPLETED.value
+        ]
+        has_stale_results = any(row.has_result for row in polarisation_pool)
         self._polarisation_button.setEnabled(bool(polarisation_ready))
         self._polarisation_button.setToolTip(
             "Simulate muon-spin polarisation from the selected completed field calculations."
@@ -948,7 +967,11 @@ class MagneticFieldWidget(QWidget):
             else (
                 "Simulate muon-spin polarisation from all completed field calculations."
                 if polarisation_ready
-                else "Complete at least one field calculation before opening Polarisation."
+                else (
+                    "Recalculate out-of-date field calculations before opening Polarisation."
+                    if has_stale_results
+                    else "Complete at least one field calculation before opening Polarisation."
+                )
             )
         )
 

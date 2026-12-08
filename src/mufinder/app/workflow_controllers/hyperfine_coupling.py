@@ -158,6 +158,7 @@ class HyperfineCouplingDeps:
     refresh_magnetic_field_view: Callable[[], None]
     shutting_down: Callable[[], bool]
     select_magnetic_field_rows: Callable[[Sequence[object]], object] | None = None
+    refresh_navigator: Callable[[], None] | None = None
 
 
 class HyperfineCouplingController(RelaxedSiteSourceController):
@@ -425,6 +426,8 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
                 disambiguate_label=True,
             )
             self._deps.refresh_magnetic_field_view()
+            if self._deps.refresh_navigator is not None:
+                self._deps.refresh_navigator()
             self._context.persist_ui_state(
                 failure_message=(
                     "The hyperfine coupling was handed to Magnetic Fields, but autosave failed."

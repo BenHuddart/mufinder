@@ -74,7 +74,7 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 3084
+PINNED_MAIN_WINDOW_LINES = 3085
 PINNED_MAIN_WINDOW_METHODS = 124
 
 
@@ -3198,6 +3198,55 @@ def _resolve_ui_state_key(
     return set()
 
 
+def _extract_ui_state_writes_from_tree(
+    tree: ast.AST,
+    rel_posix: str,
+    module_constants: dict[str, str],
+    imported_constants: dict[str, str],
+    class_attr_values: dict[str, set[str]],
+) -> dict[str, list[str]]:
+    """Extract statically known keys written to ``ui_state`` in ``tree``.
+
+    Tracks subscript assignments (``ui_state[k] = ...``), ``ui_state.setdefault(k, ...)``,
+    and ``ui_state.update({...})`` / ``ui_state.update(k=...)``. Pure removals
+    (``ui_state.pop(k, ...)`` and ``del ui_state[k]``) are intentionally excluded so
+    cleanup of retired keys is distinguished from writing them.
+    """
+
+    written: dict[str, list[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript) and _is_ui_state_expr(target.value):
+                    for key in _resolve_ui_state_key(
+                        target.slice, module_constants, imported_constants, class_attr_values
+                    ):
+                        written.setdefault(key, []).append(f"{rel_posix}:{node.lineno}")
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and _is_ui_state_expr(node.func.value)
+        ):
+            if node.func.attr == "setdefault" and node.args:
+                for key in _resolve_ui_state_key(
+                    node.args[0], module_constants, imported_constants, class_attr_values
+                ):
+                    written.setdefault(key, []).append(f"{rel_posix}:{node.lineno}")
+            elif node.func.attr == "update":
+                if node.args and isinstance(node.args[0], ast.Dict):
+                    for key_node in node.args[0].keys:
+                        if key_node is None:
+                            continue
+                        for key in _resolve_ui_state_key(
+                            key_node, module_constants, imported_constants, class_attr_values
+                        ):
+                            written.setdefault(key, []).append(f"{rel_posix}:{node.lineno}")
+                for kw in node.keywords:
+                    if kw.arg:
+                        written.setdefault(kw.arg, []).append(f"{rel_posix}:{node.lineno}")
+    return written
+
+
 def _written_ui_state_keys() -> dict[str, list[str]]:
     """Return ``{key: [relpath:lineno, ...]}`` for top-level ``ui_state`` writes outside migrations."""
 
@@ -3259,28 +3308,31 @@ def _written_ui_state_keys() -> dict[str, list[str]]:
             continue
         rel = path.relative_to(SOURCE_ROOT).with_suffix("")
         dotted = "mufinder." + ".".join(rel.parts)
-        module_constants = all_constants[dotted]
-        imported_constants = imported_by_path[path]
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Subscript) and _is_ui_state_expr(target.value):
-                        for key in _resolve_ui_state_key(
-                            target.slice, module_constants, imported_constants, class_attr_values
-                        ):
-                            written.setdefault(key, []).append(f"{rel_posix}:{node.lineno}")
-            elif (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr in {"setdefault", "pop"}
-                and _is_ui_state_expr(node.func.value)
-                and node.args
-            ):
-                for key in _resolve_ui_state_key(
-                    node.args[0], module_constants, imported_constants, class_attr_values
-                ):
-                    written.setdefault(key, []).append(f"{rel_posix}:{node.lineno}")
+        for key, locs in _extract_ui_state_writes_from_tree(
+            tree,
+            rel_posix,
+            all_constants[dotted],
+            imported_by_path[path],
+            class_attr_values,
+        ).items():
+            written.setdefault(key, []).extend(locs)
     return written
+
+
+def test_ui_state_write_scanner_handles_update_and_ignores_removals() -> None:
+    """AST scanner extracts ``ui_state.update`` dict/keyword writes and ignores ``pop``/``del``."""
+
+    sample = """
+def f(document):
+    document.ui_state["direct_key"] = 1
+    document.ui_state.setdefault("default_key", {})
+    document.ui_state.update({"dict_update_key": 2})
+    document.ui_state.update(kw_update_key=3)
+    document.ui_state.pop("retired_pop_key", None)
+    del document.ui_state["retired_del_key"]
+"""
+    found = _extract_ui_state_writes_from_tree(ast.parse(sample), "sample.py", {}, {}, {})
+    assert set(found) == {"direct_key", "default_key", "dict_update_key", "kw_update_key"}
 
 
 def test_ui_state_keys_stay_within_allowed_set() -> None:

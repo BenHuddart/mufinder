@@ -790,3 +790,48 @@ def test_bulk_removing_active_and_historical_rows_of_stale_site_warns_that_it_le
     assert old_result.id not in doc.results
     assert candidate.key not in stopping_sites_by_key(doc)
     window.close()
+
+
+def test_use_in_magnetic_fields_creating_first_row_updates_navigator_status(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Creating the first Magnetic Fields row via Hyperfine immediately moves Navigator to In progress."""
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from mufinder.app.project_navigator import ProjectNavigator
+    from mufinder.services.project_summary import StageStatus
+
+    window = main_window
+    _service, document, host = open_project_with_host(window, tmp_path)
+    relaxation_job_id = uuid4()
+    result = add_hyperfine_handoff_result(document, str(relaxation_job_id))
+    site = StoppingSite(
+        name="Relaxed site 1",
+        host_structure_id=host.id,
+        origin_kind=STOPPING_SITE_CLUSTER_ORIGIN,
+        representative_job_id=relaxation_job_id,
+        fractional_position=[0.5, 0.0, 0.0],
+    )
+    document.stopping_sites[site.id] = site
+    window._refresh_ui_after_project_change()
+
+    nav = window.findChild(ProjectNavigator)
+    assert nav is not None
+
+    def _mf_stage_status() -> StageStatus:
+        for row in nav._model._rows:
+            if row.route == "magnetic_fields":
+                return row.status
+        raise AssertionError("magnetic_fields row not found in navigator")
+
+    assert _mf_stage_status() is StageStatus.NOT_STARTED
+    monkeypatch.setattr(
+        QMessageBox, "information", lambda *_a, **_kw: QMessageBox.StandardButton.Ok
+    )
+
+    window._hyperfine_coupling_view.use_in_magnetic_fields_requested.emit(str(result.id))
+
+    assert len(document.magnetic_field_rows) == 1
+    assert _mf_stage_status() is StageStatus.IN_PROGRESS
+    window.close()

@@ -5450,3 +5450,187 @@ def test_a_pin_dropped_on_load_is_saved_quietly(tmp_path: Path) -> None:
     assert service.unsaved_changes(loaded) is UnsavedChanges.ROUTINE
     service.save_project(loaded)
     assert json.loads(manifest_path.read_text())["muon_sites_summary"] == {}
+
+
+def test_load_schema_11_project_migrates_legacy_magnetic_workspaces_before_stripping(
+    tmp_path: Path,
+) -> None:
+    """Projects saved at schema 11 with legacy magnetic ui_state migrate before retired keys drop."""
+
+    from mufinder.domain.models import PROJECT_SCHEMA_VERSION
+    from mufinder.science.magnetic_structure import (
+        AtomSelector,
+        MagneticStructureModel,
+        build_collinear_component,
+    )
+    from mufinder.services.magnetic_field_results import (
+        MAGNETIC_FIELD_PAGE_OWNER,
+        store_magnetic_field_results,
+    )
+    from mufinder.services.polarisation_simulations import field_sources
+    from tests.support.field_results import field_result
+
+    service = ProjectService()
+    root = tmp_path / "schema11_legacy_magnetic.mufinder"
+    doc = service.create_project(root, "Schema11Legacy")
+    host = silicon_oxide_host()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    model = MagneticStructureModel(
+        components=(
+            build_collinear_component(
+                label="O moment",
+                selector=AtomSelector.all(),
+                q_coeff=(0.0, 0.0, 0.0),
+                moment=(0.0, 0.0, 1.5),
+            ),
+        )
+    )
+    doc.project.magnetic_structure = model.to_json()
+    ws_id = "ws-legacy-1"
+    store_magnetic_field_results(
+        doc,
+        MAGNETIC_FIELD_PAGE_OWNER,
+        {
+            "magnetic_field_results": {
+                "kind": "commensurate",
+                "results": [
+                    field_result(
+                        (0.0, 0.0, 0.12), label="site 1", position=(0.5, 0.0, 0.0)
+                    ).to_json()
+                ],
+            }
+        },
+    )
+    store_magnetic_field_results(
+        doc,
+        ws_id,
+        {
+            "magnetic_field_results": {
+                "kind": "commensurate",
+                "results": [
+                    field_result(
+                        (0.0, 0.0, 0.24), label="site 1", position=(0.0, 0.5, 0.5)
+                    ).to_json()
+                ],
+            }
+        },
+    )
+    service.save_project(doc)
+    # Write a schema-11 state.json containing legacy Wave 3–4 magnetic keys.
+    state_path = root / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "magnetic_field_form": {
+                    "demag_shape": "sphere",
+                    "selected_muon_site": {
+                        "source": "custom",
+                        "label": "Page site",
+                        "fractional_position": [0.5, 0.0, 0.0],
+                    },
+                },
+                "magnetic_field_workspaces": [
+                    {
+                        "id": ws_id,
+                        "title": "Workspace site",
+                        "form": {
+                            "demag_shape": "none",
+                            "selected_muon_site": {
+                                "source": "custom",
+                                "label": "Workspace site",
+                                "fractional_position": [0.0, 0.5, 0.5],
+                            },
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest = json.loads((root / "project.json").read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == PROJECT_SCHEMA_VERSION
+
+    loaded = service.load_project(root)
+
+    assert len(loaded.magnetic_structures) == 1
+    assert len(loaded.magnetic_samples) == 1
+    labels = {row.label for row in loaded.magnetic_field_rows.values()}
+    assert labels == {"Page site", "Workspace site"}
+    assert "magnetic_field_form" not in loaded.ui_state
+    assert "magnetic_field_workspaces" not in loaded.ui_state
+    sources = field_sources(loaded)
+    assert {source.title for source in sources} == {"Page site", "Workspace site"}
+
+    service.save_project(loaded)
+    saved_state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert "magnetic_field_form" not in saved_state
+    assert "magnetic_field_workspaces" not in saved_state
+    reloaded = service.load_project(root)
+    assert {row.label for row in reloaded.magnetic_field_rows.values()} == {
+        "Page site",
+        "Workspace site",
+    }
+
+
+def test_load_skips_stale_site_pruning_when_magnetic_finalization_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When magnetic finalization fails on load, stale stopping sites survive so retry can bind them."""
+
+    from mufinder.domain.models import STOPPING_SITE_SINGLE_RELAXATION_ORIGIN, StoppingSite
+    import mufinder.services.magnetic_field_rows as rows_module
+
+    service = ProjectService()
+    root = tmp_path / "retry_stale_site.mufinder"
+    doc = service.create_project(root, "RetryStale")
+    host = silicon_oxide_host()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    service.save_project(doc)
+
+    orphan_site = StoppingSite(
+        name="Legacy site",
+        host_structure_id=host.id,
+        fractional_position=[0.25, 0.25, 0.25],
+        origin_kind=STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+        representative_job_id=uuid4(),
+        stale_reason="Source relaxation was removed.",
+    )
+    site_dir = root / "entities" / "stopping_sites"
+    site_dir.mkdir(parents=True, exist_ok=True)
+    (site_dir / f"{orphan_site.id}.json").write_text(
+        json.dumps(to_jsonable(orphan_site)), encoding="utf-8"
+    )
+    manifest_path = root / "project.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["schema_version"] = 10
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "state.json").write_text(
+        json.dumps(
+            {
+                "magnetic_field_form": {
+                    "demag_shape": "none",
+                    "selected_muon_site": {
+                        "source": "muon_relaxation",
+                        "label": "Legacy site",
+                        "fractional_position": [0.25, 0.25, 0.25],
+                        "stopping_site_id": str(orphan_site.id),
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        rows_module,
+        "finalize_migrated_magnetic_field_entities",
+        lambda _doc: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+
+    loaded = service.load_project(root)
+
+    assert orphan_site.id in loaded.stopping_sites
+    assert "magnetic_field_form" in loaded.ui_state
+    assert any("Magnetic Fields" in warning for warning in loaded.integrity_warnings)

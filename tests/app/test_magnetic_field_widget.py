@@ -159,7 +159,9 @@ def test_rows_display_inline_edit_and_combo_assignment(qapp) -> None:
             lambda ids, sid: assigned_struct.append((list(ids), sid))
         )
         struct_combo = _combo_at(widget, 1, 2)
-        struct_combo.setCurrentIndex(struct_combo.findText(struct_b[1]))
+        struct_idx = struct_combo.findText(struct_b[1])
+        struct_combo.setCurrentIndex(struct_idx)
+        struct_combo.activated.emit(struct_idx)
         assert assigned_struct == [([r2.row_id], struct_b[0])]
 
         # Choosing "Manage magnetic structures…" emits select_mode=True.
@@ -167,7 +169,9 @@ def test_rows_display_inline_edit_and_combo_assignment(qapp) -> None:
         widget.manage_magnetic_structures_requested.connect(
             lambda ids, select: manage_struct.append((list(ids), select))
         )
-        struct_combo.setCurrentIndex(struct_combo.findText(MANAGE_STRUCTURES_TEXT))
+        manage_struct_idx = struct_combo.findText(MANAGE_STRUCTURES_TEXT)
+        struct_combo.setCurrentIndex(manage_struct_idx)
+        struct_combo.activated.emit(manage_struct_idx)
         assert manage_struct == [([r2.row_id], True)]
 
         # Choosing "Manage samples…" emits select_mode=True.
@@ -176,7 +180,9 @@ def test_rows_display_inline_edit_and_combo_assignment(qapp) -> None:
             lambda ids, select: manage_sample.append((list(ids), select))
         )
         sample_combo = _combo_at(widget, 0, 3)
-        sample_combo.setCurrentIndex(sample_combo.findText(MANAGE_SAMPLES_TEXT))
+        manage_sample_idx = sample_combo.findText(MANAGE_SAMPLES_TEXT)
+        sample_combo.setCurrentIndex(manage_sample_idx)
+        sample_combo.activated.emit(manage_sample_idx)
         assert manage_sample == [([r1.row_id], True)]
     finally:
         widget.close()
@@ -255,7 +261,8 @@ def test_delete_and_backspace_shortcuts_request_row_removal(qapp, key: Qt.Key) -
         widget.close()
 
 
-def test_context_menu_double_click_and_theme_recolor(qapp) -> None:
+def test_context_menu_double_click_and_theme_recolor(restore_app_theme) -> None:
+    qapp = restore_app_theme
     struct_id = uuid4()
     completed = _row(
         "Completed row",
@@ -317,5 +324,113 @@ def test_context_menu_double_click_and_theme_recolor(qapp) -> None:
         apply_theme(qapp, THEME_LIGHT)
         QApplication.processEvents()
         assert widget.selected_row_ids() == (completed.row_id,)
+    finally:
+        widget.close()
+
+
+def test_keyboard_show_popup_snapshots_selection_and_restores_manage_index(
+    qapp, monkeypatch
+) -> None:
+    """Opening an asset combo via keyboard ``showPopup()`` snapshots selection and restores index."""
+
+    import mufinder.app.magnetic_field_widget as widget_module
+
+    struct_a = (uuid4(), "Fe FM")
+    r1 = _row("Site 1", magnetic_structure_id=struct_a[0])
+    r2 = _row("Site 2", magnetic_structure_id=None)
+
+    widget = MagneticFieldWidget()
+    widget.show()
+    try:
+        widget.set_state(rows=[r1, r2], magnetic_structures=[struct_a], samples=[], has_host=True)
+        widget.select_rows_for_keys([str(r1.row_id), str(r2.row_id)])
+        combo = _combo_at(widget, 0, 2)
+        original_index = combo.currentIndex()
+        assert original_index == combo.findText("Fe FM")
+
+        seen_snapshots: list[list[UUID]] = []
+
+        def fake_resolve(_widget, *, clicked_key, snapshot_keys, **_kwargs):
+            seen_snapshots.append(list(snapshot_keys))
+            return list(snapshot_keys)
+
+        monkeypatch.setattr(widget_module, "resolve_target_keys", fake_resolve)
+        requested: list[tuple[list[UUID], bool]] = []
+        widget.manage_magnetic_structures_requested.connect(
+            lambda ids, select: requested.append((list(ids), select))
+        )
+
+        # Simulate keyboard popup activation (no mousePressEvent).
+        combo.showPopup()
+        combo.hidePopup()
+        manage_idx = combo.findText(MANAGE_STRUCTURES_TEXT)
+        combo.setCurrentIndex(manage_idx)
+        combo.activated.emit(manage_idx)
+
+        assert seen_snapshots == [[r1.row_id, r2.row_id]]
+        assert requested == [([r1.row_id, r2.row_id], True)]
+        assert combo.currentIndex() == original_index
+    finally:
+        widget.close()
+
+
+def test_activating_already_assigned_asset_or_none_still_prompts_for_other_selected_rows(
+    qapp, monkeypatch
+) -> None:
+    """Picking the clicked row's current asset (or None) still targets differing selected rows."""
+
+    import mufinder.app.magnetic_field_widget as widget_module
+
+    sample_a = (uuid4(), "Sphere")
+    sample_b = (uuid4(), "Plate")
+    r1 = _row("Site 1", sample_id=sample_a[0])
+    r2 = _row("Site 2", sample_id=sample_b[0])
+
+    widget = MagneticFieldWidget()
+    widget.show()
+    try:
+        widget.set_state(
+            rows=[r1, r2], magnetic_structures=[], samples=[sample_a, sample_b], has_host=True
+        )
+        widget.select_rows_for_keys([str(r1.row_id), str(r2.row_id)])
+
+        prompts: list[list[UUID]] = []
+
+        def fake_resolve(_widget, *, clicked_key, snapshot_keys, **_kwargs):
+            prompts.append(list(snapshot_keys))
+            return list(snapshot_keys)
+
+        monkeypatch.setattr(widget_module, "resolve_target_keys", fake_resolve)
+        assigned: list[tuple[list[UUID], UUID | None]] = []
+        widget.sample_assigned.connect(lambda ids, sid: assigned.append((list(ids), sid)))
+
+        # Row 1 already uses Sample A; activating Sample A on Row 1 still targets Row 1 & Row 2.
+        combo = _combo_at(widget, 0, 3)
+        combo.showPopup()
+        combo.hidePopup()
+        same_idx = combo.findText("Sphere")
+        assert same_idx == combo.currentIndex()
+        combo.activated.emit(same_idx)
+
+        assert prompts == [[r1.row_id, r2.row_id]]
+        assert assigned == [([r1.row_id, r2.row_id], sample_a[0])]
+
+        # Row 1 has None while Row 2 has Sample B; activating None on Row 1 clears both.
+        r1_none = _row("Site 1", row_id=r1.row_id, sample_id=None)
+        widget.set_state(
+            rows=[r1_none, r2],
+            magnetic_structures=[],
+            samples=[sample_a, sample_b],
+            has_host=True,
+        )
+        widget.select_rows_for_keys([str(r1.row_id), str(r2.row_id)])
+        combo_none = _combo_at(widget, 0, 3)
+        combo_none.showPopup()
+        combo_none.hidePopup()
+        assert combo_none.currentIndex() == 0
+        combo_none.activated.emit(0)
+
+        assert prompts == [[r1.row_id, r2.row_id], [r1.row_id, r2.row_id]]
+        assert assigned[-1] == ([r1.row_id, r2.row_id], None)
     finally:
         widget.close()

@@ -450,3 +450,33 @@ def test_prefill_rejects_hyperfine_result_with_different_relaxed_structure_id(
     assert reason == ""
     assert len(candidates) == 1
     assert candidates[0].result_id == res_match.id
+
+
+def test_handoff_overwrites_compares_full_precision_beyond_six_sig_figs() -> None:
+    """Two couplings rounding to the same 6-sig-fig display string still prompt when numerically different."""
+
+    from mufinder.services.hyperfine_results import format_coupling
+
+    existing = -0.1234561
+    updated = -0.1234564
+    assert format_coupling(existing) == format_coupling(updated)
+
+    differing = HandoffTarget(
+        title="Row 1",
+        row_id=uuid4(),
+        existing_text=format_coupling(existing),
+        existing_unit=HANDOFF_COUPLING_UNIT,
+        coupling=updated,
+        existing_value=existing,
+    )
+    assert differing.overwrites is True
+
+    identical = HandoffTarget(
+        title="Row 1",
+        row_id=uuid4(),
+        existing_text=format_coupling(existing),
+        existing_unit=HANDOFF_COUPLING_UNIT,
+        coupling=existing,
+        existing_value=existing,
+    )
+    assert identical.overwrites is False

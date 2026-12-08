@@ -820,7 +820,18 @@ def _source_titles(document: ProjectDocument) -> dict[str, str]:
         ),
         key=lambda row: (row.position, row.created_at, str(row.id)),
     )
+    from mufinder.services.magnetic_field_rows import (
+        MagneticFieldRowStatus,
+        magnetic_field_row_status_detail,
+    )
+
     for row in rows:
+        if (
+            row.calculated_fingerprint is not None
+            and magnetic_field_row_status_detail(document, row).status
+            is not MagneticFieldRowStatus.COMPLETED
+        ):
+            continue
         owner = magnetic_field_row_owner(row.id)
         titles[owner] = row.label.strip() or MAGNETIC_FIELD_PAGE_TITLE
     if MAGNETIC_FIELD_PAGE_OWNER not in covered_legacy:

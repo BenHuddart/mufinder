@@ -354,10 +354,11 @@ class MagneticFieldsController(QObject):
         self.refresh_view()
         self._view.select_rows_for_keys(added_ids)
         self._deps.refresh_navigator()
-        self._deps.persist_document(
+        saved = self._deps.persist_document(
             failure_message="Sites were added to Magnetic Fields, but autosave failed."
         )
-        self._deps.show_status(f"Added {plural(len(added_ids), 'site')} to Magnetic Fields.")
+        if saved:
+            self._deps.show_status(f"Added {plural(len(added_ids), 'site')} to Magnetic Fields.")
 
     def add_manual_site(self) -> None:
         """Open :class:`ManualMuonSiteDialog` and append a manual calculation row."""
@@ -402,10 +403,11 @@ class MagneticFieldsController(QObject):
         self.refresh_view()
         self._view.select_rows_for_keys([row.id])
         self._deps.refresh_navigator()
-        self._deps.persist_document(
+        saved = self._deps.persist_document(
             failure_message="Manual muon site was added, but autosave failed."
         )
-        self._deps.show_status(f"Added manual site '{row.label}'.")
+        if saved:
+            self._deps.show_status(f"Added manual site '{row.label}'.")
 
     def rename_row(self, row_id: object, new_label: str) -> None:
         """Apply an inline label edit, reverting and refocusing on validation error."""
@@ -471,10 +473,11 @@ class MagneticFieldsController(QObject):
             return
         self.refresh_view()
         self._deps.refresh_navigator()
-        self._deps.persist_document(
+        self._deps.refresh_polarisation()
+        saved = self._deps.persist_document(
             failure_message="Magnetic structure assignment was updated, but autosave failed."
         )
-        if updated > 1:
+        if saved and updated > 1:
             self._deps.show_status(f"Updated magnetic structure on {plural(updated, 'row')}.")
 
     def assign_sample(self, row_ids: object, sample_id: object) -> None:
@@ -509,10 +512,11 @@ class MagneticFieldsController(QObject):
         if not updated:
             return
         self.refresh_view()
-        self._deps.persist_document(
+        self._deps.refresh_polarisation()
+        saved = self._deps.persist_document(
             failure_message="Sample assignment was updated, but autosave failed."
         )
-        if updated > 1:
+        if saved and updated > 1:
             self._deps.show_status(f"Updated sample on {plural(updated, 'row')}.")
 
     def manage_magnetic_structures(
@@ -561,6 +565,7 @@ class MagneticFieldsController(QObject):
                     update_row(document, rid, magnetic_structure_id=chosen_id)
         self.refresh_view()
         self._deps.refresh_navigator()
+        self._deps.refresh_polarisation()
         self._deps.persist_document(
             failure_message="Magnetic structures were updated, but autosave failed."
         )
@@ -608,6 +613,7 @@ class MagneticFieldsController(QObject):
                 if rid in document.magnetic_field_rows:
                     update_row(document, rid, sample_id=chosen_id)
         self.refresh_view()
+        self._deps.refresh_polarisation()
         self._deps.persist_document(failure_message="Samples were updated, but autosave failed.")
 
     def configure_rows(self, row_ids: object) -> None:
@@ -654,15 +660,17 @@ class MagneticFieldsController(QObject):
             QMessageBox.warning(self._deps.dialog_parent(), "Cannot apply parameters", str(exc))
             return
         self.refresh_view()
-        self._deps.persist_document(
+        self._deps.refresh_polarisation()
+        saved = self._deps.persist_document(
             failure_message="Magnetic field parameters were updated, but autosave failed."
         )
-        if outcome.skipped_measured_magnetization_message:
-            self._deps.show_status(outcome.skipped_measured_magnetization_message)
-        else:
-            self._deps.show_status(
-                f"Updated parameters on {plural(len(outcome.updated_rows), 'calculation row')}."
-            )
+        if saved:
+            if outcome.skipped_measured_magnetization_message:
+                self._deps.show_status(outcome.skipped_measured_magnetization_message)
+            else:
+                self._deps.show_status(
+                    f"Updated parameters on {plural(len(outcome.updated_rows), 'calculation row')}."
+                )
 
     def duplicate_row(self, row_id: object) -> None:
         """Duplicate ``row_id``'s configuration as a fresh row."""
@@ -684,10 +692,11 @@ class MagneticFieldsController(QObject):
         self.refresh_view()
         self._view.select_rows_for_keys([copy_row.id])
         self._deps.refresh_navigator()
-        self._deps.persist_document(
+        saved = self._deps.persist_document(
             failure_message="Calculation row was duplicated, but autosave failed."
         )
-        self._deps.show_status(f"Duplicated calculation row as '{copy_row.label}'.")
+        if saved:
+            self._deps.show_status(f"Duplicated calculation row as '{copy_row.label}'.")
 
     def remove_rows(self, row_ids: object, already_confirmed: bool = False) -> None:
         """Confirm (unless ``already_confirmed``) and remove ``row_ids`` with their results."""
@@ -741,10 +750,11 @@ class MagneticFieldsController(QObject):
         self._view.focus_after_removal(first_removed_index)
         self._deps.refresh_navigator()
         self._deps.refresh_polarisation()
-        self._deps.persist_document(
+        saved = self._deps.persist_document(
             failure_message="Field calculation rows were removed, but autosave failed."
         )
-        self._deps.show_status(f"Removed {plural(len(removed), 'field calculation row')}.")
+        if saved:
+            self._deps.show_status(f"Removed {plural(len(removed), 'field calculation row')}.")
 
     # --- Batch local calculation --------------------------------------------
 
@@ -854,10 +864,14 @@ class MagneticFieldsController(QObject):
         self._deps.refresh_navigator()
         self._deps.refresh_journal()
         self._deps.refresh_polarisation()
+        saved = True
         if succeeded_count or failed_count:
-            self._deps.persist_document(
+            saved = self._deps.persist_document(
                 failure_message="Magnetic field results were updated, but autosave failed."
             )
+
+        if not saved:
+            return
 
         if cancelled:
             if succeeded_count:
@@ -1159,11 +1173,19 @@ class MagneticFieldsController(QObject):
         completed_owners = [
             magnetic_field_row_owner(row.id)
             for row in pool
-            if magnetic_field_row_result(document, row.id, MAGNETIC_FIELD_RESULT_TYPE) is not None
+            if magnetic_field_row_status_detail(document, row).status
+            is MagneticFieldRowStatus.COMPLETED
+            and magnetic_field_row_result(document, row.id, MAGNETIC_FIELD_RESULT_TYPE) is not None
         ]
         if not completed_owners:
+            has_stale = any(
+                magnetic_field_row_result(document, row.id, MAGNETIC_FIELD_RESULT_TYPE) is not None
+                for row in pool
+            )
             self._deps.show_status(
-                "Complete at least one magnetic-field calculation before opening Polarisation."
+                "Recalculate out-of-date magnetic-field calculations before opening Polarisation."
+                if has_stale
+                else "Complete at least one magnetic-field calculation before opening Polarisation."
             )
             return
         self._deps.open_polarisation_for_owners(completed_owners)

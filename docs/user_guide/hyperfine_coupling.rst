@@ -281,28 +281,28 @@ DFT moments, taken from the Mulliken spin populations of the site's source
 relaxation. An ion counts as magnetic when its Mulliken moment is at least
 0.1 μB.
 
-Each Magnetic Fields form, the main page and every saved workspace, has its
-own selected muon site and its own contact shell. ``Use in Magnetic Fields``
-fills the ``Hyperfine coupling`` of every form whose selected site is this
-result's site, including the site a form shows by default before it is first
-edited, in ``Å⁻³`` to six significant figures, computed with that
-form's ``Contact neighbours (nnn)`` and ``Contact radius``. If a form already
-holds a different nonzero coupling, a ``Replace hyperfine coupling`` dialog lists each
-form's current and new value and asks before overwriting; ``Cancel`` is the
-default. An empty or zero coupling, a form's default, is filled without asking. A form whose contact shell cannot give a coupling (for example a shell
-that reaches past the relaxed supercell) is skipped and named. A form whose
-shell splits ions with different Mulliken moments that tie for its last place
-is filled from the first of the tied ions, and the closing summary repeats the
-warning the Magnetic Fields page gives for such a shell (see
-:ref:`Choose the contact shell <magnetic-fields-contact-shell>`), with the
-ions numbered in the relaxed supercell's order. If no form
-shows the site, nothing changes and MuFinder says so: select the site on the
-Magnetic Fields page or in a saved workspace first. As when the coupling is
-edited on the page, a form whose coupling changes loses its field results,
-which used the old contact term; calculate them again. Its dipolar tensors and
-nuclear results are kept. A coupling a form already holds stays as it is when
-its Hyperfine Coupling row runs again (see :ref:`Running a completed row
-again <hyperfine-run-completed-row-again>`).
+Each row in the ``Field Calculations`` table on :doc:`magnetic_fields` has its
+own muon site and its own contact shell. ``Use in Magnetic Fields`` fills the
+``Hyperfine coupling`` of every active-host calculation row whose stopping site
+is this result's site, in ``Å⁻³``, computed with that row's
+``Contact neighbours (nnn)`` and ``Contact radius``. When no calculation row
+uses the site yet, MuFinder creates a matching row on ``Magnetic Fields`` with
+the computed coupling, opens the page, and selects the new row. If an existing
+row already holds a different nonzero coupling (compared at full stored
+precision), a ``Replace hyperfine coupling`` dialog lists each row's current
+and new value and asks before overwriting; ``Cancel`` is the default. A zero
+coupling, a row's default, is filled without asking. A row whose contact shell
+cannot give a coupling (for example a shell that reaches past the relaxed
+supercell) is skipped and named. A row whose shell splits ions with different
+Mulliken moments that tie for its last place is filled from the first of the
+tied ions, and the closing summary repeats the warning the Magnetic Fields page
+gives for such a shell (see :ref:`Choose the contact shell
+<magnetic-fields-contact-shell>`), with the ions numbered in the relaxed
+supercell's order. Updating a completed row's coupling marks the row out of
+date (``edited``) while keeping its previous field results, dipolar tensors,
+and nuclear results until you recalculate it. A coupling a row already holds
+stays as it is when its Hyperfine Coupling row runs again (see :ref:`Running a
+completed row again <hyperfine-run-completed-row-again>`).
 
 Because the coupling is per unit of DFT moment, Magnetic Fields rescales the
 contact field by the moments of its own magnetic structure. When DFT

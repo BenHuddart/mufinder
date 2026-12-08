@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -218,6 +219,7 @@ class HandoffTarget:
     existing_text: str
     existing_unit: str
     coupling: float | None
+    existing_value: float | None = None
     error: str = ""
     warning: str = ""
 
@@ -237,19 +239,41 @@ class HandoffTarget:
         """Whether the row holds a different nonzero coupling the hand-off would replace.
 
         An empty or zero coupling, the row's default for no contact term, is
-        filled without asking.
+        filled without asking. Stored numeric values are compared at full
+        precision rather than by their formatted display strings.
         """
 
-        if self.coupling is None or not self.existing_text.strip():
+        if self.coupling is None:
+            return False
+        if self.existing_value is not None:
+            if abs(float(self.existing_value)) <= 1e-15:
+                return False
+            if self.existing_unit != HANDOFF_COUPLING_UNIT:
+                return True
+            return not math.isclose(
+                float(self.existing_value),
+                float(self.coupling),
+                rel_tol=1e-12,
+                abs_tol=1e-15,
+            )
+        if not self.existing_text.strip():
             return False
         try:
-            if float(self.existing_text) == 0.0:
-                return False
+            existing_num = float(self.existing_text)
         except ValueError:
-            pass
-        return (
-            self.existing_text.strip() != self.new_text
-            or self.existing_unit != HANDOFF_COUPLING_UNIT
+            return (
+                self.existing_text.strip() != self.new_text
+                or self.existing_unit != HANDOFF_COUPLING_UNIT
+            )
+        if abs(existing_num) <= 1e-15:
+            return False
+        if self.existing_unit != HANDOFF_COUPLING_UNIT:
+            return True
+        return not math.isclose(
+            existing_num,
+            float(self.coupling),
+            rel_tol=1e-12,
+            abs_tol=1e-15,
         )
 
 
@@ -514,6 +538,7 @@ def plan_magnetic_field_handoff(document: ProjectDocument, result: Result) -> li
                 existing_text=existing_text,
                 existing_unit=existing_unit,
                 coupling=coupling,
+                existing_value=float(row.contact_coupling),
                 error=error,
                 warning=warning,
             )

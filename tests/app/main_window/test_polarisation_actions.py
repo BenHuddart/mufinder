@@ -27,9 +27,35 @@ def _field_entries(*totals: tuple[float, float, float]) -> list[dict[str, object
 
 
 def _window_with_fields(tmp_path: Path):
-    window, service, document, _host = window_with_host(tmp_path)
-    row_1 = add_manual_row(document, (0.25, 0.25, 0.25), label="First site")
-    row_2 = add_manual_row(document, (0.5, 0.0, 0.0), label="Second site")
+    from mufinder.science.magnetic_structure import (
+        AtomSelector,
+        MagneticStructureModel,
+        build_collinear_component,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+
+    window, service, document, host = window_with_host(tmp_path)
+    struct = create_magnetic_structure(
+        document,
+        name="Test FM",
+        model=MagneticStructureModel(
+            components=(
+                build_collinear_component(
+                    label="Moment",
+                    selector=AtomSelector.all(),
+                    q_coeff=(0.0, 0.0, 0.0),
+                    moment=(0.0, 0.0, 1.0),
+                ),
+            )
+        ),
+        host_structure_id=host.id,
+    )
+    row_1 = add_manual_row(
+        document, (0.25, 0.25, 0.25), label="First site", magnetic_structure_id=struct.id
+    )
+    row_2 = add_manual_row(
+        document, (0.5, 0.0, 0.0), label="Second site", magnetic_structure_id=struct.id
+    )
     store_row_field_result(
         document, row_1.id, kind="commensurate", results=_field_entries((0.0, 0.0, 0.01))
     )
