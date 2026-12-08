@@ -32,6 +32,7 @@ from mufinder.domain.models import (
     RelaxationAnalysisWorkspace,
     Result,
     STOPPING_SITE_CLUSTER_ORIGIN,
+    STOPPING_SITE_UEP_ORIGIN,
     StoppingSite,
     Structure,
     normalize_default_method,
@@ -407,14 +408,19 @@ def analysis_workspace_from_dict(payload: dict[str, Any]) -> RelaxationAnalysisW
 def stopping_site_from_dict(payload: dict[str, Any]) -> StoppingSite:
     """Decode one stopping-site record; malformed optional values use safe defaults."""
 
+    raw_origin = payload.get("origin_kind")
+    origin_kind = (
+        raw_origin.strip()
+        if isinstance(raw_origin, str) and raw_origin.strip()
+        else STOPPING_SITE_CLUSTER_ORIGIN
+    )
     raw_charge = payload.get("charge_state")
     charge_state = (
         raw_charge.strip()
         if isinstance(raw_charge, str) and raw_charge.strip()
-        else POSITIVE_MUON_CHARGE_STATE
+        else ("" if origin_kind == STOPPING_SITE_UEP_ORIGIN else POSITIVE_MUON_CHARGE_STATE)
     )
     position = float_triplet_or_none(payload.get("fractional_position"))
-    raw_origin = payload.get("origin_kind")
     raw_grouping = payload.get("grouping")
     raw_notes = payload.get("notes")
     rank = int_or_none(payload.get("rank"))
@@ -429,11 +435,7 @@ def stopping_site_from_dict(payload: dict[str, Any]) -> StoppingSite:
         multiplicity=int_or_none(payload.get("multiplicity")),
         relative_energy_ev=float_or_none(payload.get("relative_energy_ev")),
         rank=rank if rank is not None else 0,
-        origin_kind=(
-            raw_origin.strip()
-            if isinstance(raw_origin, str) and raw_origin.strip()
-            else STOPPING_SITE_CLUSTER_ORIGIN
-        ),
+        origin_kind=origin_kind,
         workspace_id=uuid_or_none(payload.get("workspace_id")),
         cluster_index=int_or_none(payload.get("cluster_index")),
         grouping=dict(raw_grouping) if isinstance(raw_grouping, dict) else {},

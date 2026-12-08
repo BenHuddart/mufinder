@@ -22,9 +22,11 @@ search stored while the job had no run.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 import logging
+import math
+import re
 from typing import Any
 from uuid import UUID
 
@@ -34,6 +36,7 @@ from mufinder.persistence.migrations import (
     UEP_ANALYSIS_STATES_KEY,
     UEP_BATCH_SEARCH_RESULT_TYPE,
 )
+from mufinder.science.lattice import minimum_image_delta
 from mufinder.science.site_generation import SiteGenerationError
 from mufinder.science.uep import finite_float, optimization_result_from_dict, triple_from_payload
 from mufinder.science.uep_clustering import (
@@ -46,7 +49,7 @@ from mufinder.science.uep_clustering import (
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.site_generation_service import uep_generation_selection
 from mufinder.services.study_findings import record_uep_minima
-from mufinder.services.uep_grouping import uep_source_structure_id
+from mufinder.services.uep_grouping import uep_result_host_position, uep_source_structure_id
 
 _LOG = logging.getLogger(__name__)
 
@@ -63,6 +66,94 @@ UEP_SEARCH_SETTING_KEYS = (
 )
 #: Display-state keys that select groups, which no longer exist once a search is regrouped.
 _SELECTION_KEYS = ("batch_selected_keys", "batch_selected_row")
+#: Generation methods of stored UEP cluster sites (excludes retired ``uep_batch_cluster``).
+UEP_CLUSTER_SITE_METHODS = frozenset({"uep_cluster", "uep_cluster_member"})
+#: Minimum-image fractional distance tolerance for matching periodic-equivalent UEP positions.
+UEP_POSITION_TOLERANCE = 1e-6
+_LEGACY_UEP_LABEL_RE = re.compile(r"^uep\s+(?:cluster|site)(?:\s+(\d+.*))?$", re.IGNORECASE)
+
+
+def normalize_uep_site_label(label: str) -> str:
+    """Normalise legacy ``UEP cluster N`` / ``UEP Site N`` labels to ``UEP site N``."""
+
+    text = str(label).strip()
+    match = _LEGACY_UEP_LABEL_RE.match(text)
+    if match is None:
+        return text
+    suffix = match.group(1)
+    return f"UEP site {suffix}" if suffix else "UEP site"
+
+
+def uep_source_job_id(properties: Mapping[str, object] | None) -> str | None:
+    """Return the UEP source job id recorded in ``properties``, or ``None``."""
+
+    if not isinstance(properties, Mapping):
+        return None
+    raw = properties.get("source_job_id")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    if isinstance(raw, UUID):
+        return str(raw)
+    source_key = properties.get("uep_source_key")
+    if isinstance(source_key, str) and ":" in source_key:
+        prefix = source_key.split(":", 1)[0].strip()
+        if uuid_or_none(prefix) is not None:
+            return prefix
+    return None
+
+
+def uep_positions_close(
+    left: tuple[float, float, float],
+    right: tuple[float, float, float],
+    *,
+    tolerance: float = UEP_POSITION_TOLERANCE,
+) -> bool:
+    """Return whether two fractional positions are periodic-equivalent within ``tolerance``."""
+
+    if not all(math.isfinite(value) for value in (*left, *right)):
+        return False
+    delta = minimum_image_delta(left, right)
+    return math.sqrt(delta[0] ** 2 + delta[1] ** 2 + delta[2] ** 2) <= tolerance
+
+
+def uep_cluster_host_positions(
+    result: Mapping[str, object],
+    cluster: Mapping[str, object],
+    lattice: Sequence[Sequence[float]] | None,
+) -> tuple[tuple[float, float, float], ...]:
+    """Return the host-cell fractional positions representing a live UEP cluster.
+
+    The first entry is the representative optimisation's host-cell position
+    (:func:`uep_result_host_position`), falling back to the cluster or result
+    fractional position when no lattice is available. When the cluster also
+    stores a distinct asymmetric-unit representative, its host-cell position is
+    returned as a second entry so generated UEP sites built from it deduplicate
+    and link against the same live group.
+    """
+
+    primary = (
+        uep_result_host_position(result, lattice) if lattice is not None else None
+    ) or triple_from_payload(
+        cluster.get(
+            "representative_fractional_position",
+            result.get("optimized_fractional_position"),
+        )
+    )
+    if primary is None or not all(math.isfinite(value) for value in primary):
+        return ()
+    rep_cart = cluster.get("representative_position_ang")
+    rep_host: tuple[float, float, float] | None = None
+    if lattice is not None and rep_cart is not None:
+        rep_host = uep_result_host_position({"optimized_position_ang": rep_cart}, lattice)
+    elif rep_cart is None:
+        rep_host = triple_from_payload(cluster.get("representative_fractional_position"))
+    if (
+        rep_host is not None
+        and all(math.isfinite(value) for value in rep_host)
+        and not uep_positions_close(primary, rep_host)
+    ):
+        return (primary, rep_host)
+    return (primary,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,13 +259,25 @@ def _search_data(job_id: UUID, search: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
+def _reconcile_stopping_sites(document: ProjectDocument) -> None:
+    """Keep stopping sites in step with stored UEP searches; never undo a search change."""
+
+    # Deferred: ``stopping_sites`` imports :func:`uep_batch_searches` from this module.
+    from mufinder.services.stopping_sites import reconcile_stopping_sites
+
+    try:
+        reconcile_stopping_sites(document)
+    except Exception:  # noqa: BLE001 - the search change stands; records catch up on next reconcile.
+        _LOG.exception("Could not reconcile stopping sites after UEP search change")
+
+
 def store_uep_batch_search(
     document: ProjectDocument, job: Job, search: Mapping[str, Any] | None
 ) -> bool:
     """Store ``search`` as ``job``'s search, replacing the one before; return whether it changed.
 
     A search without results removes the stored one. New groups are also recorded in
-    the Journal as a finding.
+    the Journal as a finding, and the project's stopping sites are reconciled.
     """
 
     existing = _search_record(document, job.id)
@@ -182,6 +285,7 @@ def store_uep_batch_search(
         if existing is None:
             return False
         del document.results[existing.id]
+        _reconcile_stopping_sites(document)
         return True
     data = _search_data(job.id, search)
     previous = existing.data if existing is not None else None
@@ -193,6 +297,7 @@ def store_uep_batch_search(
     existing.calculation_run_id = _latest_run_id(document, job.id)
     existing.data = data
     record_uep_minima(document, job, previous, data)
+    _reconcile_stopping_sites(document)
     return True
 
 
@@ -236,17 +341,21 @@ def forget_uep_source_jobs(document: ProjectDocument, job_ids: Collection[UUID])
     """
 
     gone = {str(job_id) for job_id in job_ids}
+    dropped = False
     for record in _search_records(document):
         source_job_id = (
             record.data.get("source_job_id") if isinstance(record.data, Mapping) else None
         )
         if isinstance(source_job_id, str) and source_job_id in gone:
             del document.results[record.id]
+            dropped = True
     states = document.ui_state.get(UEP_ANALYSIS_STATES_KEY)
     if isinstance(states, dict) and not gone.isdisjoint(states):
         document.ui_state[UEP_ANALYSIS_STATES_KEY] = {
             key: state for key, state in states.items() if key not in gone
         }
+    if dropped:
+        _reconcile_stopping_sites(document)
 
 
 # --- Generation rows ----------------------------------------------------------
@@ -480,14 +589,20 @@ def regroup_saved_uep_searches(document: ProjectDocument) -> set[UUID]:
 __all__ = [
     "UEP_ANALYSIS_STATES_KEY",
     "UEP_BATCH_SEARCH_RESULT_TYPE",
+    "UEP_CLUSTER_SITE_METHODS",
+    "UEP_POSITION_TOLERANCE",
     "UEP_SEARCH_SETTING_KEYS",
     "UepBatchSearch",
     "forget_uep_source_jobs",
+    "normalize_uep_site_label",
     "regroup_saved_uep_searches",
     "store_uep_analysis_state",
     "store_uep_batch_search",
     "uep_analysis_state",
     "uep_batch_search",
     "uep_batch_searches",
+    "uep_cluster_host_positions",
     "uep_cluster_source_rows",
+    "uep_positions_close",
+    "uep_source_job_id",
 ]

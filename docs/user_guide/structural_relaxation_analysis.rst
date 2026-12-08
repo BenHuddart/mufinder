@@ -386,7 +386,9 @@ Browsing the sites
 
 The ``Site catalogue`` lists every distinct muon site the project has found on
 the active host structure: one row for each cluster of a grouped analysis
-workspace, and one for each relaxed site that belongs to no cluster. Open it in any of these ways:
+workspace, one for each relaxed site that belongs to no cluster, and one for
+each unrelaxed electrostatic-potential minimum from a grouped UEP batch search
+(or an orphaned generated UEP cluster site). Open it in any of these ways:
 
 - click ``Site catalogue…`` at the bottom of the project navigator;
 - choose ``View > Site catalogue…`` or press Ctrl+L (Cmd+L on macOS);
@@ -398,13 +400,16 @@ The button and the menu entry are available while a project is open. The
 catalogue is modal: close it with ``Close`` or Escape.
 
 The table has one row per site, with the columns ``Site`` (its name),
-``Charge``, ``Wyckoff``, ``ΔE (meV)`` (its relative energy, as the analysis
-workspace gives it), ``Members`` (how many relaxations the grouping put in the
-cluster; ``—`` for a stale site, below, and such sites sort together, after the
+``Charge`` (``—`` for unrelaxed UEP sites), ``Wyckoff``, ``ΔE (meV)`` (its
+relative energy, as the analysis workspace or UEP batch search gives it),
+``Members`` (how many relaxations or UEP optimisations the grouping put in the
+site; ``—`` for a stale site, below, and such sites sort together, after the
 counts or, in reverse order, before them),
-``Analysis`` (the workspace it came from, or ``Not grouped``) and ``Pinned``
-(whether it is on the Muon Sites summary). Rows come positive muon first, then
-muonium; within each, the clusters analysis by analysis in rank order, then the
+``Analysis`` (the workspace it came from, ``UEP (<source job>)`` for UEP sites,
+or ``Not grouped``) and ``Pinned``
+(whether it is on the Muon Sites summary; always ``No`` for UEP sites). Rows
+come positive muon first, then muonium, then UEP sites; within each relaxed
+charge state, the clusters come analysis by analysis in rank order, then the
 sites in no cluster. Click a column heading to sort by it, and again to reverse
 the order; the sort is not kept when the catalogue closes. A long analysis name
 is shortened in its column, and given whole in the cell's tooltip.
@@ -413,10 +418,13 @@ Above the table:
 
 - ``Search…`` keeps the sites whose name, Wyckoff label or analysis name
   contains the text;
-- ``Charge`` and ``Analysis`` keep one charge state or one analysis; a long
-  analysis name is shortened in the box, and given whole in its tooltip;
+- ``Charge`` and ``Analysis`` keep one charge state (``All`` includes UEP sites;
+  a specific charge state keeps only relaxed sites of that charge) or one
+  analysis or UEP source; a long analysis name is shortened in the box, and given
+  whole in its tooltip;
 - ``Pinned only`` keeps the sites pinned to the Muon Sites summary. It is on
-  until you turn it off, and has no effect, greyed out, while no site is pinned;
+  until you turn it off, and has no effect, greyed out, while no site is pinned
+  (so a project with only UEP sites shows them all at once);
 - a count (``3 of 11 sites shown``) and ``Clear filters``, available while any
   filter is set, which shows every site.
 
@@ -427,17 +435,23 @@ them, so the site is shown.
 Select a site to see it on the right. The 3D view shows the host cell with the
 listed sites, the selected one ringed. Below it the facts panel gives:
 
-- ``Origin``: the analysis and cluster the site came from, and ``Grouped by``,
-  the clustering method and its settings; a relaxed site in no cluster reads
-  ``Single relaxation``;
-- ``Found by``, how the starting positions of its relaxations were generated,
-  and ``Representative``, the relaxation that stands for the site;
-- ``Relaxed with``: the simulation cell, functional, cut-off energy, k-point
+- for an unrelaxed UEP site, an estimate note above the facts card noting that
+  fields computed at a UEP site are estimates, plus a coordinate-frame warning
+  if an orphaned generated UEP start has no verified host-cell coordinate frame;
+- ``Origin``: the analysis and cluster (or UEP search and site) the site came
+  from, and ``Grouped by``, the clustering method and its settings; a relaxed
+  site in no cluster reads ``Single relaxation`` and an orphaned generated UEP
+  site reads ``Generated UEP site``;
+- for relaxed sites, ``Found by``, how the starting positions of its relaxations
+  were generated, ``Representative``, the relaxation that stands for the site,
+  and ``Relaxed with``, the simulation cell, functional, cut-off energy, k-point
   grid and spin polarisation of the representative relaxation, read from its
-  input files; a setting they do not give, or files a later job has since
-  replaced, is left out;
-- ``Position``, the fractional coordinates, and ``Wyckoff``, the label with its
-  multiplicity;
+  input files (a setting they do not give, or files a later job has since
+  replaced, is left out); for UEP sites, ``UEP source job`` names the UEP job
+  the site came from;
+- ``Position``, the fractional coordinates, ``Wyckoff``, the label with its
+  multiplicity, and for UEP sites ``Nearest atoms``, the closest host atoms and
+  their distances in Å;
 - ``Used in``: one link for each workflow row that uses the site, for example
   ``Hyperfine Coupling: 4c · site 1 →``, from Hyperfine Coupling, Quantum
   Corrections, Energy Barriers and Magnetic Fields. Each link names the row as
@@ -449,8 +463,8 @@ listed sites, the selected one ringed. Below it the facts panel gives:
   selects that row on its page;
 - ``Notes``: your own notes on the site, saved as you type.
 
-To rename a site, click ``Rename…`` or double-click its name. A blank name gives the site back its default name (for example ``4c · site 1``).
-Names and notes are kept with the project.
+To rename a site, click ``Rename…`` or double-click its name. A blank name gives the site back its default name (for example ``4c · site 1`` or ``4c · UEP site 1``).
+Names and notes are kept with the project and survive regrouping of both relaxation analyses and UEP batch searches.
 
 A site whose representative relaxation was started again, reset or removed is
 **stale**: its row is greyed, ``Members`` reads ``—`` because its cluster is
@@ -487,9 +501,12 @@ coupling``), and it differs from browsing in these ways:
 - every pinned site the page can use and does not list yet starts ticked;
 - ``Can be used here``, beside ``Pinned only`` and on when the catalogue opens,
   keeps only the sites the page can use. Turn it off to see the others greyed,
-  with the reason in their tooltip (``It is already on this page.``, ``It has
+  with the reason in their tooltip (``It is already on this page.``, ``Needs a
+  relaxed structure.`` for unrelaxed UEP sites on CASTEP workflows, ``It has
   no completed relaxation to start from.``, or why the site is stale); they
-  cannot be ticked;
+  cannot be ticked. Pages that allow unrelaxed estimates or repeated site
+  selection keep those rows enabled (sites already listed on the calling page
+  start unticked so they are not duplicated unintentionally);
 - the button counts the ticked sites (``Add 1 site``, ``Add 2 sites``) and adds
   them to the page; ``Cancel`` or Escape changes nothing;
 - the filters start from their defaults and are not kept; the site's name,

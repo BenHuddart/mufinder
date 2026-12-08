@@ -106,7 +106,10 @@ from mufinder.services.supercell_assets import (
 )
 from mufinder.science.structure_io import load_structure_file
 from mufinder.services.magnetic_field_sites import repair_saved_uep_site_selections
-from mufinder.services.uep_results import regroup_saved_uep_searches
+from mufinder.services.uep_results import (
+    UEP_CLUSTER_SITE_METHODS,
+    regroup_saved_uep_searches,
+)
 from mufinder.services.convergence_sweeps import settle_convergence_sweeps
 
 _LOG = logging.getLogger(__name__)
@@ -2614,6 +2617,13 @@ class ProjectService:
         """Append a generation step's provenance and return the sites it touched."""
         for record in outcome.provenance:
             self.append_provenance(document, record)
+        if any(site.generation_method in UEP_CLUSTER_SITE_METHODS for site in outcome.sites):
+            from mufinder.services.stopping_sites import reconcile_stopping_sites
+
+            try:
+                reconcile_stopping_sites(document)
+            except Exception:  # noqa: BLE001 - the site change stands; records catch up on next reconcile.
+                _LOG.exception("Could not reconcile stopping sites after UEP site change")
         return outcome.sites
 
     def active_host_structure(self, document: ProjectDocument) -> Structure | None:

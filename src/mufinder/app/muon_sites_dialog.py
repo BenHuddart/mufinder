@@ -80,7 +80,9 @@ from mufinder.app.theme import (
 )
 from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import create_workflow_table, table_natural_width
+from mufinder.domain.models import STOPPING_SITE_UEP_ORIGIN
 from mufinder.domain.text import format_whole_mev
+from mufinder.services.magnetic_field_results import UNRELAXED_SITE_NOTE
 from mufinder.services.project_document import ProjectDocument, active_host_structure
 from mufinder.services.stopping_sites import (
     SITE_CATALOGUE_COLUMNS,
@@ -112,8 +114,8 @@ if TYPE_CHECKING:
 SITE_CATALOGUE_TITLE = "Site catalogue"
 #: What the dialog says when the project has no sites.
 EMPTY_TEXT = (
-    "This project has no muon sites yet. A site is listed here once a muon relaxation "
-    "completes, and each distinct site once the relaxations are grouped."
+    "This project has no muon sites yet. A site is listed here once a UEP search is "
+    "grouped or a muon relaxation completes, and each distinct site once relaxations are grouped."
 )
 GO_TO_MUON_SITES_TEXT = "Go to Muon Sites →"
 #: The route of the Muon Sites page the empty state links to.
@@ -400,6 +402,18 @@ class MuonSitesDialog(StructureViewerDialog):
         self.stale_label.setWordWrap(True)
         self.stale_label.setTextFormat(Qt.TextFormat.PlainText)
         facts_layout.addWidget(self.stale_label)
+        self.warning_label = QLabel(facts)
+        style_warning_text(self.warning_label)
+        self.warning_label.setWordWrap(True)
+        self.warning_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.warning_label.hide()
+        facts_layout.addWidget(self.warning_label)
+        self.estimate_label = QLabel(UNRELAXED_SITE_NOTE, facts)
+        style_hint_text(self.estimate_label)
+        self.estimate_label.setWordWrap(True)
+        self.estimate_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.estimate_label.hide()
+        facts_layout.addWidget(self.estimate_label)
         self.fact_card = FactCard(accessible_name="Site Facts", parent=facts)
         facts_layout.addWidget(self.fact_card)
         used_in = QLabel("Used in", facts)
@@ -756,6 +770,8 @@ class MuonSitesDialog(StructureViewerDialog):
                         elif row.stale_reason:
                             item.setForeground(muted_text_brush())
                             tips.append(f"Stale: {row.stale_reason}")
+                        if row.warning_text:
+                            tips.append(row.warning_text)
                         if tips:
                             item.setToolTip("\n".join(tips))
                         self.table.setItem(index, column + self._offset, item)
@@ -853,6 +869,8 @@ class MuonSitesDialog(StructureViewerDialog):
         if row is None:
             self.site_title.setText("")
             self.stale_label.hide()
+            self.warning_label.hide()
+            self.estimate_label.hide()
             self.fact_card.set_message(NO_SITE_SHOWN_TEXT)
             self.no_use_label.hide()
             with QSignalBlocker(self.notes_edit):
@@ -865,12 +883,17 @@ class MuonSitesDialog(StructureViewerDialog):
             f"This site is stale. {row.stale_reason}" if row.stale_reason else ""
         )
         self.stale_label.setVisible(bool(row.stale_reason))
-        relaxed_with = self._relaxed_with_cache.get(row.site_id)
-        if relaxed_with is None:
-            relaxed_with = self._relaxed_with(row)
-            self._relaxed_with_cache[row.site_id] = relaxed_with
+        self.warning_label.setText(row.warning_text)
+        self.warning_label.setVisible(bool(row.warning_text))
+        is_uep = row.origin_kind == STOPPING_SITE_UEP_ORIGIN
+        self.estimate_label.setVisible(is_uep)
         groups = [list(group) for group in row.facts]
-        groups.insert(2, [("Relaxed with", relaxed_with)])
+        if not is_uep:
+            relaxed_with = self._relaxed_with_cache.get(row.site_id)
+            if relaxed_with is None:
+                relaxed_with = self._relaxed_with(row)
+                self._relaxed_with_cache[row.site_id] = relaxed_with
+            groups.insert(2, [("Relaxed with", relaxed_with)])
         self.fact_card.set_groups(groups)
         for use in row.uses:
             text = site_use_link_text(use)
