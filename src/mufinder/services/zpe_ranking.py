@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationDefinition, Job, Result, as_aware_utc
+from mufinder.domain.models import CalculationDefinition, Job, Result
 from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_document import (
     ProjectDocument,
@@ -31,6 +31,7 @@ from mufinder.services.source_candidates import (
     CorrectedEnergies,
     PhononZpeSource,
     QuantumSourceCandidate,
+    newest_results_for_calc_type,
     phonon_zpe_source_state,
     quantum_source_corrected_relative_energies,
 )
@@ -62,24 +63,17 @@ def phonon_job_for_row(
 def newest_phonon_results(document: ProjectDocument) -> dict[UUID, Result]:
     """Return the newest phonon result of each job, or a result with no job under its own id.
 
-    A result with no payload has nothing to show. A naive ``created_at`` from an
-    older project is read as UTC.
+    Uses the shared bidirectional :func:`newest_results_for_calc_type` lookup
+    (matching both ``result.calculation_run_id`` and ``run.result_id``) so
+    ranking and orphan-result routing always agree. A result with no mapping
+    payload has nothing to show. A naive ``created_at`` from an older project
+    is read as UTC.
     """
 
-    newest: dict[UUID, Result] = {}
-    for result in document.results.values():
-        if result.result_type != QUANTUM_PHONON_CALC_TYPE or not isinstance(result.data, dict):
-            continue
-        run = (
-            document.runs.get(result.calculation_run_id)
-            if result.calculation_run_id is not None
-            else None
-        )
-        owner = run.job_id if run is not None and run.job_id is not None else result.id
-        current = newest.get(owner)
-        if current is None or as_aware_utc(result.created_at) > as_aware_utc(current.created_at):
-            newest[owner] = result
-    return newest
+    by_job, standalone = newest_results_for_calc_type(
+        document, QUANTUM_PHONON_CALC_TYPE, require_mapping_data=True
+    )
+    return {**by_job, **{result.id: result for result in standalone}}
 
 
 @dataclass(frozen=True, slots=True)

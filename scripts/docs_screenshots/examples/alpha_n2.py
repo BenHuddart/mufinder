@@ -385,7 +385,7 @@ SCENES: dict[str, Scene] = {
         Page("_muon_sites_summary_view", (1100, 800), prepare=frame_viewers),
     ),
     "n2_quantum_corrections_page": Scene(
-        results_project, "quantum_corrections", Page("_quantum_corrections_view", (1100, 340))
+        results_project, "quantum_corrections", Page("_quantum_corrections_view", (1100, 420))
     ),
     "n2_quantum_configuration_dialog": Scene(
         configured_project,

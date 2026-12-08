@@ -35,7 +35,7 @@ from mufinder.services.stopping_sites import (
     STALE_RELAXATION_REASON,
     STALE_REPRESENTATIVE_REASON,
 )
-from tests.support.qt import open_and_take_focus
+from tests.support.qt import open_and_take_focus, select_table_rows
 from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
 
 STALE_REASON = "Its relaxation was run again, so this site no longer stands."
@@ -562,40 +562,20 @@ def test_run_says_a_stale_row_is_stale_whatever_its_reason(
     assert button.toolTip() == "Every selected row is completed or stale."
 
 
-def test_a_never_configured_stale_row_reads_configure(qapp) -> None:
-    widget = HyperfineCouplingWidget()
-    try:
-        widget.set_sources(
-            [
-                _hyperfine_row("a", STALE_REASON, stale=True, removable=True),
-                _hyperfine_row("b", STALE_REASON, stale=True, removable=True, configured=True),
-            ]
-        )
-        column = widget._SOURCE_CONFIGURE_COLUMN
-        never, configured = (widget._sources_table.cellWidget(row, column) for row in (0, 1))
+def test_a_never_configured_stale_row_reads_configure(page) -> None:
+    widget, make_row, _title = page
+    widget.set_sources(
+        [
+            make_row("a", STALE_REASON, stale=True, removable=True),
+            make_row("b", STALE_REASON, stale=True, removable=True, configured=True),
+        ]
+    )
+    column = widget._SOURCE_CONFIGURE_COLUMN
+    assert column is not None
+    never, configured = (widget._sources_table.cellWidget(row, column) for row in (0, 1))
 
-        assert never.text() == "Configure…"
-        assert configured.text() == "Configured…"
-    finally:
-        widget.close()
-
-
-def test_the_completed_count_leaves_stale_sites_out(qapp) -> None:
-    widget = QuantumCorrectionsWidget()
-    try:
-        widget.set_sources(
-            [
-                _quantum_row("a", "completed"),
-                _quantum_row("b"),
-                _quantum_row("c", STALE_REASON, stale=True, removable=True),
-            ]
-        )
-        assert widget._run_status_label.text() == "1 of 2 completed"
-
-        widget.set_sources([_quantum_row("c", STALE_REASON, stale=True, removable=True)])
-        assert widget._run_status_label.text() == "No sites to run"
-    finally:
-        widget.close()
+    assert never.text() == "Configure…"
+    assert configured.text() == "Configured…"
 
 
 def test_the_selection_follows_its_sites_when_rows_are_added_ahead(page) -> None:
@@ -628,3 +608,34 @@ def test_a_stale_chosen_site_is_greyed_with_the_reason(page) -> None:
     assert STALE_REASON in [
         table.item(1, c).text() for c in range(table.columnCount()) if table.item(1, c)
     ]
+
+
+def test_removal_revalidates_targets_when_table_rebuilds_during_confirmation(
+    page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.controllers import StubRowRemover
+
+    widget, make_row, _title = page
+    widget.set_sources([make_row("a"), make_row("b"), make_row("c")])
+    removed: list[list[str]] = []
+
+    def _drop(keys) -> None:
+        removed.append(list(keys))
+        widget.set_sources([row for row in widget._source_rows if row.key not in keys])
+
+    widget.set_row_remover(StubRowRemover(_drop))
+
+    # Simulate a dashboard refresh while the confirmation dialog is open: row "b"
+    # disappears (turning into an orphan key) before the user clicks Remove.
+    def _confirm_with_rebuild(*_args, **_kwargs) -> bool:
+        widget.set_sources([make_row("a"), make_row("result:orphan-b"), make_row("c")])
+        return True
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm_with_rebuild)
+    open_and_take_focus(widget)
+    select_table_rows(widget._sources_table, (0, 1))
+    widget._remove_selected_button.click()
+
+    assert removed == [["a"]]
+    assert [row.key for row in widget._source_rows] == ["result:orphan-b", "c"]
+    assert widget._sources_table.hasFocus()

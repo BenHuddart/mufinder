@@ -65,7 +65,12 @@ from mufinder.persistence.migrations import SUMMARY_PIN_KEYS
 from mufinder.persistence.project_codec import stopping_site_from_dict
 from mufinder.science.lattice import nearest_image_distance
 from mufinder.services.analysis_grouping import grouping_settings
-from mufinder.services.job_paths import folder_seed_owners, job_seed_name, normalized_dir_key
+from mufinder.services.job_paths import (
+    QUANTUM_SINGLEPOINT_JOB_MAPPING,
+    folder_seed_owners,
+    job_seed_name,
+    normalized_dir_key,
+)
 from mufinder.services.job_results import extract_total_energy
 from mufinder.services.muon_sites_summary import (
     SUMMARY_CHARGE_STATES,
@@ -89,6 +94,7 @@ from mufinder.services.source_candidates import (
     completed_muon_relaxation_sources,
     eligible_quantum_source_candidates,
     energy_barrier_generated_sources,
+    job_row_key,
     muon_relaxation_rows_by_job,
     newest_results_for_calc_type,
     quantum_source_relative_energies,
@@ -97,8 +103,10 @@ from mufinder.services.source_candidates import (
     result_row_key,
     source_relaxation_parameter_values,
 )
+from mufinder.services.zpe_ranking import phonon_job_for_row
 from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE, HYPERFINE_SET_CALC_TYPE
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
+from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
 
 if TYPE_CHECKING:
     from mufinder.services.project_survey import SurveyLayer
@@ -386,42 +394,51 @@ def _downstream_uses(document: ProjectDocument) -> list[tuple[SiteUse, str, froz
     """Return every downstream row with the source key and the jobs it starts from."""
 
     uses: list[tuple[SiteUse, str, frozenset[UUID]]] = []
-    active_hyperfine = active_definition(
-        document,
-        WorkflowStage.HYPERFINE_COUPLING,
-        calc_type=HYPERFINE_SET_CALC_TYPE,
-    )
+    active_by_kind = {
+        SiteUseKind.HYPERFINE_COUPLING: active_definition(
+            document,
+            WorkflowStage.HYPERFINE_COUPLING,
+            calc_type=HYPERFINE_SET_CALC_TYPE,
+        ),
+        SiteUseKind.QUANTUM_CORRECTIONS: active_definition(
+            document,
+            WorkflowStage.QUANTUM_CORRECTIONS,
+            calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        ),
+    }
     eligible_keys: set[str] | None = None
-    hyperfine_by_job: Mapping[UUID, Result] | None = None
+    results_by_kind: dict[SiteUseKind, Mapping[UUID, Result]] = {}
     for definition in document.calculations.values():
         kind = _SOURCE_KEYED_STAGES.get(definition.workflow_stage)  # type: ignore[arg-type]
         if kind is None:
             continue
         labels = _stored_source_labels(definition)
-        with_job = (
-            relaxed_site_job_keys(document, definition)
-            if kind is SiteUseKind.HYPERFINE_COUPLING
-            else set()
-        )
+        with_job = relaxed_site_job_keys(document, definition)
         # The page's rows: the sites chosen for it and those it has a job for.
         for key in relaxed_site_row_keys(document, definition):
             row_key = key
-            if kind is SiteUseKind.HYPERFINE_COUPLING:
-                if eligible_keys is None:
-                    eligible_keys = {
-                        candidate.key for candidate in eligible_quantum_source_candidates(document)
-                    }
-                if definition is not active_hyperfine or (
-                    key not in eligible_keys and key in with_job
-                ):
-                    if hyperfine_by_job is None:
-                        hyperfine_by_job = _newest_hyperfine_results_by_job(document)
-                    row_key = (
-                        _hyperfine_result_row_key_for_definition(
-                            document, definition, key, hyperfine_by_job
-                        )
-                        or key
+            if eligible_keys is None:
+                eligible_keys = {
+                    candidate.key for candidate in eligible_quantum_source_candidates(document)
+                }
+            if definition is not active_by_kind[kind] or (
+                key not in eligible_keys and key in with_job
+            ):
+                by_job = results_by_kind.get(kind)
+                if by_job is None:
+                    by_job = _newest_results_by_job_for_kind(document, kind)
+                    results_by_kind[kind] = by_job
+                row_key = (
+                    _result_row_key_for_definition(
+                        document,
+                        kind,
+                        definition,
+                        key,
+                        by_job,
+                        ineligible=key not in eligible_keys,
                     )
+                    or key
+                )
             use = SiteUse(kind, str(definition.id), labels.get(key) or key, kind.value, row_key)
             uses.append((use, key, frozenset()))
     for source in energy_barrier_generated_sources(document):
@@ -454,27 +471,49 @@ def _downstream_uses(document: ProjectDocument) -> list[tuple[SiteUse, str, froz
     return uses
 
 
-def _newest_hyperfine_results_by_job(document: ProjectDocument) -> Mapping[UUID, Result]:
+def _newest_results_by_job_for_kind(
+    document: ProjectDocument, kind: SiteUseKind
+) -> Mapping[UUID, Result]:
+    if kind is SiteUseKind.QUANTUM_CORRECTIONS:
+        by_job, _standalone = newest_results_for_calc_type(
+            document, QUANTUM_PHONON_CALC_TYPE, require_mapping_data=True
+        )
+        return by_job
     by_job, _standalone = newest_results_for_calc_type(document, HYPERFINE_CALC_TYPE)
     return by_job
 
 
-def _hyperfine_result_row_key_for_definition(
+def _result_row_key_for_definition(
     document: ProjectDocument,
+    kind: SiteUseKind,
     definition: CalculationDefinition,
     key: str,
     by_job: Mapping[UUID, Result],
+    *,
+    ineligible: bool = False,
 ) -> str:
+    if kind is SiteUseKind.QUANTUM_CORRECTIONS:
+        job = phonon_job_for_row(document, definition, key)
+        if job is not None:
+            if job.status == JobStatus.COMPLETED:
+                result = by_job.get(job.id)
+                if result is not None:
+                    return result_row_key(result.id)
+            if ineligible:
+                return job_row_key(job.id)
+            return ""
+        if ineligible:
+            sp_mapping = definition.parameters.get(QUANTUM_SINGLEPOINT_JOB_MAPPING)
+            sp_id = uuid_or_none(sp_mapping.get(key)) if isinstance(sp_mapping, Mapping) else None
+            if sp_id is not None and sp_id in document.jobs:
+                return job_row_key(sp_id)
+        return ""
     mapping = definition.parameters.get("job_ids_by_label")
-    if not isinstance(mapping, Mapping):
-        return ""
-    job_id = uuid_or_none(mapping.get(key))
-    if job_id is None:
-        return ""
-    job = document.jobs.get(job_id)
+    job_id = uuid_or_none(mapping.get(key)) if isinstance(mapping, Mapping) else None
+    job = document.jobs.get(job_id) if job_id is not None else None
     if job is None or job.status != JobStatus.COMPLETED:
         return ""
-    result = by_job.get(job_id)
+    result = by_job.get(job.id)
     return result_row_key(result.id) if result is not None else ""
 
 

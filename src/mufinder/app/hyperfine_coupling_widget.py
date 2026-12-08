@@ -6,35 +6,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QGroupBox,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QPushButton, QWidget
 
-from mufinder.app.action_errors import guard_action
-from mufinder.app.theme import (
-    card_margins,
-    form_spacing,
-    page_margins,
-    style_hint_text,
-    style_section_subtitle,
-    style_section_title,
-)
-from mufinder.app.workflow_row_widget import RelaxedSiteSourceTableWidget, _PaddedCellDelegate
-from mufinder.app.workflow_table_utils import (
-    NO_VALUE_TEXT,
-    REMOVE_SELECTED_TEXT,
-    SelectionFeedback,
-    create_workflow_table,
-    distribute_spare_column_width,
-    marked_result_value,
-)
+from mufinder.app.workflow_row_widget import RelaxedSiteSourceTableWidget
+from mufinder.app.workflow_table_utils import NO_VALUE_TEXT, marked_result_value
 from mufinder.services.quantum_results import WARNING_MARK
 
 USE_IN_MAGNETIC_FIELDS_TEXT = "Use in Magnetic Fields"
@@ -130,99 +105,23 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         self.setAccessibleName("Hyperfine Coupling workflow")
         self._source_rows: list[HyperfineSourceRow]
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(page_margins())
-        layout.setSpacing(form_spacing())
-
-        title = QLabel("Hyperfine Coupling")
-        style_section_title(title)
-        layout.addWidget(title)
-        subtitle = QLabel(
-            "Compute the Fermi-contact field and hyperfine tensor of relaxed muon sites "
-            "with CASTEP magres."
+        self._build_unified_jobs_layout(
+            title="Hyperfine Coupling",
+            subtitle=(
+                "Compute the Fermi-contact field and hyperfine tensor of relaxed muon sites "
+                "with CASTEP magres."
+            ),
+            jobs_group_title="Hyperfine Jobs",
+            columns=HYPERFINE_COLUMNS,
+            flex_column_weights={0: 2, 5: 2},
+            primary_action_factory=self._make_use_in_magnetic_fields_button,
         )
-        subtitle.setWordWrap(True)
-        style_section_subtitle(subtitle)
-        layout.addWidget(subtitle)
 
-        sources_group = QGroupBox("Hyperfine Jobs")
-        sources_layout = QVBoxLayout(sources_group)
-        sources_layout.setContentsMargins(card_margins())
-        sources_layout.setSpacing(form_spacing())
-
-        self._sources_table = create_workflow_table(
-            tuple(header for header, _tip in HYPERFINE_COLUMNS),
-            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
-            stretch_last_section=False,
-            accessible_name="Hyperfine Jobs",
-        )
-        self._sources_table.setItemDelegate(_PaddedCellDelegate(self._sources_table))
-        self._sources_table.verticalHeader().setDefaultSectionSize(32)
-        header = self._sources_table.horizontalHeader()
-        header.setSectionResizeMode(self._SOURCE_REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
-        self._sources_table.setColumnWidth(self._SOURCE_REMOVE_COLUMN, 34)
-        for column, (_title, tooltip) in enumerate(HYPERFINE_COLUMNS):
-            header_item = self._sources_table.horizontalHeaderItem(column)
-            if header_item is not None and tooltip:
-                header_item.setToolTip(tooltip)
-        distribute_spare_column_width(self._sources_table, {0: 2, 5: 2})
-        self._sources_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self._sources_table.itemSelectionChanged.connect(self._update_actions)
-        self._sources_table.setToolTip(
-            "Right-click selected rows to run, cancel, inspect, configure, or remove them."
-        )
-        sources_layout.addWidget(self._sources_table, 1)
-        sources_layout.addWidget(self._make_empty_sites_label(sources_group), 1)
-
-        actions = QHBoxLayout()
-        actions.setSpacing(form_spacing())
-        actions.addWidget(self._make_add_sites_button(sources_group))
-        self._use_in_magnetic_fields_button = QPushButton(
-            USE_IN_MAGNETIC_FIELDS_TEXT, sources_group
-        )
-        self._use_in_magnetic_fields_button.clicked.connect(self._emit_use_in_magnetic_fields)
-        actions.addWidget(self._use_in_magnetic_fields_button)
-        actions.addStretch(1)
-        self._selection_count_label = QLabel("", sources_group)
-        style_hint_text(self._selection_count_label)
-        actions.addWidget(self._selection_count_label)
-        self._remove_selected_button = QPushButton(REMOVE_SELECTED_TEXT, sources_group)
-        self._remove_selected_button.clicked.connect(
-            guard_action("removing sites", self._remove_selected_sources, parent=self)
-        )
-        actions.addWidget(self._remove_selected_button)
-        self._batch_configure_button = QPushButton("Configure selected parameters…", sources_group)
-        self._batch_configure_button.clicked.connect(self._emit_batch_configure)
-        actions.addWidget(self._batch_configure_button)
-        sources_layout.addLayout(actions)
-        layout.addWidget(sources_group, 1)
-
-        run_group = QGroupBox("Run Jobs")
-        run_layout = QVBoxLayout(run_group)
-        run_layout.setContentsMargins(card_margins())
-        run_row = QHBoxLayout()
-        run_row.setSpacing(form_spacing())
-        run_row.addStretch(1)
-        self._submit_local_button = QPushButton(run_group)
-        self._submit_cluster_button = QPushButton(run_group)
-        self._submit_local_button.clicked.connect(self._emit_submit_local)
-        self._submit_cluster_button.clicked.connect(self._emit_submit_cluster)
-        run_row.addWidget(self._submit_local_button)
-        run_row.addWidget(self._submit_cluster_button)
-        run_layout.addLayout(run_row)
-        layout.addWidget(run_group)
-
-        self._bind_source_row_menu(extra_actions=(self._remove_action(),))
-        self._bind_remove_keys()
-        self._sources_feedback = SelectionFeedback(
-            self._sources_table,
-            count_label=self._selection_count_label,
-            run_local_button=self._submit_local_button,
-            run_cluster_button=self._submit_cluster_button,
-            status_for_row=self._source_row_status,
-            selection_buttons=(self._remove_selected_button,),
-        )
-        self.set_sources([])
+    def _make_use_in_magnetic_fields_button(self, parent: QWidget) -> QPushButton:
+        button = QPushButton(USE_IN_MAGNETIC_FIELDS_TEXT, parent)
+        button.clicked.connect(self._emit_use_in_magnetic_fields)
+        self._use_in_magnetic_fields_button = button
+        return button
 
     def source_row_values(self, row: HyperfineSourceRow) -> tuple[str, ...]:
         return (

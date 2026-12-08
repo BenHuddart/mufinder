@@ -853,12 +853,20 @@ def _relaxed_site_job_keys(
 
 #: Prefix of a relaxed-site table key for a read-only historical or orphaned result row.
 RESULT_ROW_PREFIX = "result:"
+#: Prefix of a relaxed-site table key for a read-only orphaned job row (no completed result).
+JOB_ROW_PREFIX = "job:"
 
 
 def result_row_key(result_id: UUID | str) -> str:
     """Return the table key for a read-only historical or orphaned result row."""
 
     return f"{RESULT_ROW_PREFIX}{result_id}"
+
+
+def job_row_key(job_id: UUID | str) -> str:
+    """Return the table key for a read-only orphaned job row with no completed result."""
+
+    return f"{JOB_ROW_PREFIX}{job_id}"
 
 
 def run_for_result(
@@ -912,7 +920,7 @@ def newest_results_for_calc_type(
             standalone.append(result)
             continue
         current = by_job.get(job_id)
-        if current is None or result.created_at >= current.created_at:
+        if current is None or as_aware_utc(result.created_at) >= as_aware_utc(current.created_at):
             by_job[job_id] = result
     return by_job, standalone
 
@@ -966,7 +974,7 @@ def _site_label_for_provenance(
 
 def orphan_result_site_label(
     document: ProjectDocument,
-    result: Result,
+    result: Result | None,
     job: Job | None,
     names: Mapping[str, str],
     *,
@@ -975,7 +983,7 @@ def orphan_result_site_label(
     bound_key: str | None = None,
     fallback: str = "Site",
 ) -> str:
-    """Return a display site label for an orphaned or historical completed result.
+    """Return a display site label for an orphaned or historical completed result or job.
 
     Resolves provenance in order: stopping-site record or live name for
     ``bound_key``, ``result.data`` source fields (``source_site_id`` /
@@ -992,7 +1000,7 @@ def orphan_result_site_label(
             return record.name.strip()
         if names.get(bound_key):
             return names[bound_key]
-    data = result.data if isinstance(result.data, Mapping) else {}
+    data = result.data if result is not None and isinstance(result.data, Mapping) else {}
     site = _document_entity(document.sites, data.get("source_site_id"))
     if isinstance(site, MuonSite):
         source_job = _document_entity(document.jobs, data.get("source_relaxation_job_id"))
@@ -1034,14 +1042,14 @@ def orphan_result_site_label(
 
 def orphan_result_charge_label(
     document: ProjectDocument,
-    result: Result,
+    result: Result | None,
     *,
     records: Mapping[str, StoppingSite] | None = None,
     bound_def: CalculationDefinition | None = None,
     bound_key: str | None = None,
     fallback: str = "",
 ) -> str:
-    """Return a display charge-state label for an orphaned or historical completed result.
+    """Return a display charge-state label for an orphaned or historical completed result or job.
 
     Resolves ``result.data['charge_state']`` first. When ``bound_def``,
     ``records`` or ``bound_key`` is supplied, falls back through the owning
@@ -1051,7 +1059,7 @@ def orphan_result_charge_label(
     ``bound_key``'s charge suffix or site link, before ``fallback``.
     """
 
-    data = result.data if isinstance(result.data, Mapping) else {}
+    data = result.data if result is not None and isinstance(result.data, Mapping) else {}
     charge_state = data.get("charge_state")
     if isinstance(charge_state, str) and charge_state.strip():
         return muon_charge_state_label(charge_state)

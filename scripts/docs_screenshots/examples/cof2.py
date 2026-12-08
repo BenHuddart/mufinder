@@ -1560,7 +1560,7 @@ SCENES: dict[str, Scene] = {
     ),
     # Quantum corrections.
     "quantum_corrections_page": Scene(
-        results_project, "quantum_corrections", Page("_quantum_corrections_view", (1100, 340))
+        results_project, "quantum_corrections", Page("_quantum_corrections_view", (1100, 440))
     ),
     "phonon_analysis_window": Scene(
         results_project,

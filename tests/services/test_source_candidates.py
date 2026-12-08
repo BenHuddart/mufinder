@@ -1696,3 +1696,37 @@ def test_orphan_result_labels_support_result_data_and_definition_sources(
         == "Hyperfine"
     )
     assert orphan_result_charge_label(document, bare_result, fallback="–") == "–"
+
+
+def test_newest_results_for_calc_type_compares_naive_and_aware_timestamps_as_utc(
+    document: ProjectDocument,
+) -> None:
+    job = Job(
+        label="quantum_1",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type="castep_quantum_phonon",
+        status=JobStatus.COMPLETED,
+    )
+    document.jobs[job.id] = job
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
+    document.runs[run.id] = run
+    earlier_aware = Result(
+        calculation_run_id=run.id,
+        result_type="castep_quantum_phonon",
+        created_at=datetime(2026, 1, 1, 11, 30, tzinfo=timezone.utc),
+        data={"muon_zpe_total_eV": 0.4},
+    )
+    later_naive = Result(
+        calculation_run_id=run.id,
+        result_type="castep_quantum_phonon",
+        created_at=datetime(2026, 1, 1, 12, 0),
+        data={"muon_zpe_total_eV": 0.5},
+    )
+    document.results[earlier_aware.id] = earlier_aware
+    document.results[later_naive.id] = later_naive
+
+    by_job, standalone = newest_results_for_calc_type(
+        document, "castep_quantum_phonon", require_mapping_data=True
+    )
+    assert by_job == {job.id: later_naive}
+    assert standalone == []

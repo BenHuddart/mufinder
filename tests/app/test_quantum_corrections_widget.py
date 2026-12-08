@@ -1,19 +1,37 @@
-"""The Quantum Corrections page: three steps above one table of sites."""
+"""The Quantum Corrections page: unified Phonon Jobs table and Run Jobs bar."""
 
 from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import QAbstractItemView, QGroupBox, QHeaderView, QLabel
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QGroupBox,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+)
 
-from mufinder.app import theme
+from mufinder.app import theme, workflow_table_utils
 from mufinder.app.quantum_corrections_widget import (
+    ORPHAN_ROW_NOTE,
+    SITE_COLUMNS,
     QuantumCorrectionsWidget,
     QuantumSourceRow,
-    SITE_COLUMNS,
 )
 from mufinder.app.theme import status_brush
+from mufinder.app.workflow_row_widget import READ_ONLY_NOT_CONFIGURABLE_TEXT
+from mufinder.app.workflow_table_utils import (
+    PADDED_TABLE_ROW_HEIGHT,
+    REMOVE_SELECTED_TEXT,
+    PaddedCellDelegate,
+)
+from tests.support.controllers import StubRowRemover
+from tests.support.qt import open_and_take_focus
+from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -22,7 +40,11 @@ from tests.support.row_menu import (
     trigger,
 )
 
-_STATUS_COLUMN = 8
+_STATUS_COLUMN = 2
+_ZPE_COLUMN = 4
+_CORRECTED_COLUMN = 5
+_CONFIGURE_COLUMN = 9
+_REMOVE_COLUMN = 10
 
 
 def _row(index: int = 0, status: str = "ready", **fields) -> QuantumSourceRow:
@@ -51,15 +73,38 @@ def _completed(index: int = 0, **fields) -> QuantumSourceRow:
     return _row(index, "completed", **{**values, **fields})
 
 
-def _cells(widget: QuantumCorrectionsWidget, row: int) -> list[str]:
+def _orphan_row(result_id: str = "result-old", **fields) -> QuantumSourceRow:
+    values = {
+        "key": f"result:{result_id}",
+        "label": "8g · site 1",
+        "charge_state": "positive muon",
+        "relative_energy": "–",
+        "displacements": "",
+        "source_job": "",
+        "num_farms_display": "–",
+        "status": "completed",
+        "zpe": "0.700",
+        "widths": "0.30 0.20 0.10",
+        "witness": "-0.010",
+        "muon_modes": "1000.0, 2000.0, 3000.0",
+        "result_id": result_id,
+        "notes": (ORPHAN_ROW_NOTE,),
+        "read_only": True,
+        "removable": True,
+        "has_job": True,
+    }
+    return QuantumSourceRow(**{**values, **fields})
+
+
+def _text_cells(widget: QuantumCorrectionsWidget, row: int) -> list[str]:
     table = widget._sources_table
-    return [table.item(row, column).text() for column in range(table.columnCount())]
+    return [table.item(row, column).text() for column in range(_CONFIGURE_COLUMN)]
 
 
 # --- the table ---------------------------------------------------------------------------
 
 
-def test_one_table_lists_a_site_with_its_result_and_a_dash_without(qapp) -> None:
+def test_unified_table_lists_a_site_with_its_result_and_a_dash_without(qapp) -> None:
     widget = QuantumCorrectionsWidget()
     widget.set_sources(
         [
@@ -72,36 +117,41 @@ def test_one_table_lists_a_site_with_its_result_and_a_dash_without(qapp) -> None
     assert [table.horizontalHeaderItem(column).text() for column in range(table.columnCount())] == [
         "Site",
         "Charge",
+        "Status",
         "ΔE (eV)",
         "ZPE (eV)",
         "Δ(E + ZPE) (eV)",
         "Widths (Å)",
         "w1",
         "Farms",
-        "Status",
+        "Parameters",
+        "",
     ]
-    assert _cells(widget, 0) == [
+    assert _text_cells(widget, 0) == [
         "8g · site 1",
         "positive muon",
+        "completed",
         "0.000",
         "0.558",
         "0.000",
         "0.36 0.21 0.18",
         "-0.008",
         "1",
-        "completed",
     ]
-    assert _cells(widget, 1) == [
+    assert _text_cells(widget, 1) == [
         "16m · site 2",
         "positive muon",
+        "ready",
         "+0.257",
         "–",
         "–",
         "–",
         "–",
         "1",
-        "ready",
     ]
+    assert table.accessibleName() == "Phonon Jobs"
+    assert isinstance(table.itemDelegate(), PaddedCellDelegate)
+    assert table.verticalHeader().defaultSectionSize() == PADDED_TABLE_ROW_HEIGHT
 
 
 def test_every_header_has_a_one_line_tooltip(qapp) -> None:
@@ -115,12 +165,18 @@ def test_every_header_has_a_one_line_tooltip(qapp) -> None:
         assert tooltip and "\n" not in tooltip
 
 
-def test_site_column_takes_the_spare_width(qapp) -> None:
-    header = QuantumCorrectionsWidget()._sources_table.horizontalHeader()
+def test_column_resize_modes_distribute_spare_width_and_fix_remove_column(qapp) -> None:
+    widget = QuantumCorrectionsWidget()
+    table = widget._sources_table
+    header = table.horizontalHeader()
 
-    assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Stretch
-    for column in range(1, len(SITE_COLUMNS)):
+    # distribute_spare_column_width owns cols 0 (Site) and 6 (Widths) in Fixed mode.
+    assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Fixed
+    assert header.sectionResizeMode(6) == QHeaderView.ResizeMode.Fixed
+    for column in (1, 2, 3, 4, 5, 7, 8, 9):
         assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.ResizeToContents
+    assert header.sectionResizeMode(_REMOVE_COLUMN) == QHeaderView.ResizeMode.Fixed
+    assert table.columnWidth(_REMOVE_COLUMN) == max(34, header.minimumSectionSize())
 
 
 def test_displacements_source_job_and_modes_move_to_the_row_tooltip(qapp) -> None:
@@ -128,21 +184,28 @@ def test_displacements_source_job_and_modes_move_to_the_row_tooltip(qapp) -> Non
     widget.set_sources([_completed(0, label="8g · site 1"), _row(1)])
     table = widget._sources_table
 
-    for column in range(table.columnCount()):
+    for column in range(_CONFIGURE_COLUMN):
         assert table.item(0, column).toolTip() == (
             "Displacements: 9\nSource job: relax_0\nMuon modes (cm⁻¹): 1136.3, 3225.0, 4632.8"
         )
     assert table.item(1, 0).toolTip() == "Displacements: 9\nSource job: relax_1"
 
 
-def test_page_has_no_physics_prose_or_second_table(qapp) -> None:
+def test_page_uses_standard_header_and_phonon_and_run_jobs_groupboxes(qapp) -> None:
     widget = QuantumCorrectionsWidget()
-    text = " ".join(label.text() for label in widget.findChildren(QLabel))
-
-    for phrase in ("zero-point", "harmonic", "entangled", "Completed", "witness"):
-        assert phrase not in text
-    assert widget.findChildren(QGroupBox) == []
+    labels = [label.text() for label in widget.findChildren(QLabel)]
+    assert "Quantum Corrections" in labels
+    assert (
+        "Compute Gamma-point muon zero-point energies, widths, and host-mode coupling "
+        "with CASTEP phonons."
+    ) in labels
+    assert [group.title() for group in widget.findChildren(QGroupBox)] == [
+        "Phonon Jobs",
+        "Run Jobs",
+    ]
     assert not hasattr(widget, "_results_table")
+    assert not hasattr(widget, "_next_button")
+    assert not hasattr(widget, "open_energy_barriers_requested")
 
 
 def test_set_sources_skips_rebuild_when_unchanged(qapp) -> None:
@@ -152,11 +215,9 @@ def test_set_sources_skips_rebuild_when_unchanged(qapp) -> None:
     original = widget._sources_table.setRowCount
     widget._sources_table.setRowCount = lambda count: (set_counts.append(count), original(count))[1]
 
-    # Equal-by-value rows must not rebuild the table.
     widget.set_sources([_row()])
     assert set_counts == []
 
-    # A changed row must rebuild.
     widget.set_sources([_row(status="running")])
     assert set_counts != []
 
@@ -184,7 +245,6 @@ def test_status_uses_the_shared_colours_and_follows_a_theme_change(qapp) -> None
 
 
 def test_the_site_cell_is_read_only(qapp) -> None:
-    # A site is renamed in the Site catalogue, so no cell of the table edits.
     widget = QuantumCorrectionsWidget()
     widget.set_sources([_row()])
     table = widget._sources_table
@@ -227,12 +287,11 @@ def test_a_row_with_phonon_warnings_marks_its_zpe_and_ranking_and_says_why(qapp)
     )
     table = widget._sources_table
 
-    # The numbers are unchanged; the mark sits beside them.
-    assert table.item(0, 3).text() == "0.654 ⚠"
-    assert table.item(0, 4).text() == "+0.353 ⚠"
-    assert table.item(1, 3).text() == "0.558"
-    assert table.item(1, 4).text() == "0.000"
-    for column in range(table.columnCount()):
+    assert table.item(0, _ZPE_COLUMN).text() == "0.654 ⚠"
+    assert table.item(0, _CORRECTED_COLUMN).text() == "+0.353 ⚠"
+    assert table.item(1, _ZPE_COLUMN).text() == "0.558"
+    assert table.item(1, _CORRECTED_COLUMN).text() == "0.000"
+    for column in range(_CONFIGURE_COLUMN):
         assert table.item(0, column).toolTip().startswith(f"⚠ {warning}\n")
     assert "⚠" not in table.item(1, 0).toolTip()
 
@@ -255,118 +314,86 @@ def test_a_zpe_from_an_earlier_geometry_is_marked_and_explained(qapp) -> None:
     )
     table = widget._sources_table
 
-    assert table.item(0, 3).text() == "0.654 (earlier)"
-    assert table.item(1, 3).text() == "0.700 (unconfirmed)"
-    assert table.item(2, 3).text() == "0.200 ⚠ (earlier)"
-    assert table.item(0, 4).text() == "–"
+    assert table.item(0, _ZPE_COLUMN).text() == "0.654 (earlier)"
+    assert table.item(1, _ZPE_COLUMN).text() == "0.700 (unconfirmed)"
+    assert table.item(2, _ZPE_COLUMN).text() == "0.200 ⚠ (earlier)"
+    assert table.item(0, _CORRECTED_COLUMN).text() == "–"
     assert table.item(0, 0).toolTip().startswith(f"{note}\n")
 
 
-# --- a result whose site is no longer eligible ----------------------------------------------
+# --- read-only orphan result rows -----------------------------------------------------------
 
 
-def _no_site_row(result_id: str = "result-old") -> QuantumSourceRow:
-    return QuantumSourceRow(
-        key="",
-        label="quantum_phonon_old (no eligible site)",
-        charge_state="–",
-        relative_energy="–",
-        displacements="",
-        source_job="",
-        num_farms_display="–",
-        status="completed",
-        zpe="0.700",
-        widths="0.30 0.20 0.10",
-        witness="-0.010",
-        muon_modes="1000.0, 2000.0, 3000.0",
-        result_id=result_id,
-    )
-
-
-def test_a_result_with_no_site_is_read_only_and_opens_its_analysis(qapp) -> None:
+def test_read_only_orphan_row_disables_configure_and_stays_openable_and_removable(
+    qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
     widget = QuantumCorrectionsWidget()
-    widget.set_sources([_row(0), _no_site_row()])
     opened: list[str] = []
+    removed: list[list[str]] = []
     widget.analysis_requested.connect(opened.append)
+    widget.set_row_remover(
+        StubRowRemover(
+            lambda keys: (
+                removed.append(list(keys)),
+                widget.set_sources([r for r in widget._source_rows if r.key not in keys]),
+            )
+        )
+    )
+    widget.set_sources([_row(0), _orphan_row()])
     table = widget._sources_table
 
     assert not table.item(1, 0).flags() & Qt.ItemFlag.ItemIsEditable
-    assert "No eligible site" in table.item(1, 0).toolTip()
+    assert ORPHAN_ROW_NOTE in table.item(1, 0).toolTip()
     assert "Displacements" not in table.item(1, 0).toolTip()
+    configure_btn = table.cellWidget(1, _CONFIGURE_COLUMN)
+    remove_btn = table.cellWidget(1, _REMOVE_COLUMN)
+    assert not configure_btn.isEnabled()
+    assert configure_btn.toolTip() == READ_ONLY_NOT_CONFIGURABLE_TEXT
+    assert remove_btn.isEnabled()
 
     table.selectRow(1)
+    assert widget.selected_source_keys() == ["result:result-old"]
+    assert not widget._batch_configure_button.isEnabled()
     assert widget._open_analysis_button.isEnabled()
     widget._open_analysis_button.click()
     assert opened == ["result-old"]
 
+    install_fake_menu(monkeypatch)
+    menu = open_row_menu(table, row=1)
+    assert menu.action("Configure…").enabled is False
+    assert menu.action("Configure…").tooltip == READ_ONLY_NOT_CONFIGURABLE_TEXT
+    assert menu.action("Remove").enabled is True
 
-def test_a_result_with_no_site_never_reaches_a_job_action(qapp) -> None:
+    remove_btn.click()
+    assert len(confirmed_destructive_actions) == 1
+    assert removed == [["result:result-old"]]
+    assert [row.key for row in widget._source_rows] == ["site-0"]
+
+
+def test_run_all_and_mixed_selection_exclude_read_only_rows(qapp) -> None:
     widget = QuantumCorrectionsWidget()
-    widget.set_sources([_row(0), _no_site_row()])
+    widget.set_sources([_row(0), _orphan_row()])
     local: list[list[str]] = []
-    configured: list[object] = []
+    cluster: list[list[str]] = []
     widget.submit_local_requested.connect(local.append)
-    widget.configure_requested.connect(configured.append)
+    widget.submit_cluster_requested.connect(cluster.append)
 
+    widget._sources_table.clearSelection()
     widget._submit_local_button.click()
-    widget._batch_configure_button.click()
+    widget._submit_cluster_button.click()
     assert local == [["site-0"]]
-    assert configured == [["site-0"]]
+    assert cluster == [["site-0"]]
+
+    widget._sources_table.selectAll()
+    widget._submit_local_button.click()
+    assert local == [["site-0"], ["site-0"]]
 
     widget._sources_table.selectRow(1)
-    assert widget.selected_source_keys() == []
-    assert widget._batch_configure_button.isEnabled() is False
     assert widget._submit_local_button.isEnabled() is False
     assert widget._submit_local_button.toolTip() == "The selected row is completed."
-    widget._batch_configure_button.click()
-    widget._submit_local_button.click()
-    assert configured == [["site-0"]]
-    assert local == [["site-0"]]
 
 
-def test_a_result_with_no_site_does_not_count_as_a_site_but_hands_off(qapp) -> None:
-    widget = QuantumCorrectionsWidget()
-    widget.set_sources([_no_site_row()])
-
-    assert widget._source_label.text() == "No sites yet"
-    assert widget._run_status_label.text() == "No sites to run"
-    assert widget._batch_configure_button.isEnabled() is False
-    assert not widget._next_button.isHidden()
-
-
-# --- step 1: sites -----------------------------------------------------------------------
-
-
-def test_sites_step_counts_the_sites_and_offers_add_sites(qapp) -> None:
-    widget = QuantumCorrectionsWidget()
-    assert widget._source_label.text() == "No sites yet"
-    assert widget._add_sites_button.text() == "Add sites…"
-    assert widget._add_sites_button.accessibleName() == "Add sites"
-
-    widget.set_sources([_row(0, label="8g · site 1")])
-    assert widget._source_label.text() == "1 site"
-
-    widget.set_sources([_row(0, label="8g · site 1"), _row(1, "running")])
-    assert widget._source_label.text() == "2 sites"
-
-    requested: list[bool] = []
-    widget.add_sites_requested.connect(lambda: requested.append(True))
-    widget._add_sites_button.click()
-    assert requested == [True]
-
-
-# --- step 2: run -------------------------------------------------------------------------
-
-
-def test_run_step_counts_completed_rows(qapp) -> None:
-    widget = QuantumCorrectionsWidget()
-    assert widget._run_status_label.text() == "No sites to run"
-
-    widget.set_sources([_completed(0), _row(1, "running"), _row(2, "failed")])
-    assert widget._run_status_label.text() == "1 of 3 completed"
-
-    widget.set_sources([_completed(0), _completed(1)])
-    assert widget._run_status_label.text() == "2 of 2 completed"
+# --- controls, configure, run, analysis & removal -----------------------------------------
 
 
 def test_run_buttons_run_all_rows_when_nothing_is_selected(qapp) -> None:
@@ -378,6 +405,7 @@ def test_run_buttons_run_all_rows_when_nothing_is_selected(qapp) -> None:
     widget.submit_cluster_requested.connect(cluster.append)
 
     assert widget._submit_local_button.text() == "Run all locally"
+    assert widget._submit_cluster_button.text() == "Run all on cluster"
     assert widget._submit_local_button.isEnabled()
     widget._submit_local_button.click()
     widget._submit_cluster_button.click()
@@ -385,56 +413,55 @@ def test_run_buttons_run_all_rows_when_nothing_is_selected(qapp) -> None:
     assert cluster == [["site-0", "site-1"]]
 
     widget._sources_table.selectRow(1)
+    assert widget._selection_count_label.text() == "1 selected"
     assert widget._submit_local_button.text() == "Run selected locally"
+    assert widget._submit_cluster_button.text() == "Run selected on cluster"
     widget._submit_local_button.click()
     assert local[-1] == ["site-1"]
 
 
-def test_configure_targets_the_selection_then_rows_not_yet_run_then_every_row(qapp) -> None:
+def test_row_configure_opens_its_row_only(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
     widget = QuantumCorrectionsWidget()
-    configured: list[object] = []
-    widget.configure_requested.connect(configured.append)
-    assert widget._batch_configure_button.text() == "Configure…"
-    assert widget._batch_configure_button.isEnabled() is False
-
-    widget.set_sources([_completed(0), _row(1, "ready"), _row(2, "defined")])
-    assert widget._batch_configure_button.isEnabled() is True
-    widget._batch_configure_button.click()
-    assert configured[-1] == ["site-1", "site-2"]
-
-    widget._sources_table.selectRow(0)
-    widget._batch_configure_button.click()
-    assert configured[-1] == ["site-0"]
-
-    widget._sources_table.clearSelection()
-    widget.set_sources([_completed(0), _completed(1)])
-    widget._batch_configure_button.click()
-    assert configured[-1] == ["site-0", "site-1"]
+    widget.set_sources([_row(0), _row(1), _row(2)])
+    opened: list[set[str]] = []
+    widget.configure_requested.connect(lambda keys: opened.append(set(keys)))
+    widget.show()
+    try:
+        check_row_configure_targets(
+            monkeypatch,
+            widget._sources_table,
+            configure_column=_CONFIGURE_COLUMN,
+            batch_button=widget._batch_configure_button,
+            opened=opened,
+            key_at_row=lambda row: f"site-{row}",
+        )
+    finally:
+        widget.close()
 
 
-def test_there_is_no_per_row_configure_button(qapp) -> None:
+def test_blank_source_row_controls_are_named_row_n(qapp) -> None:
     widget = QuantumCorrectionsWidget()
-    widget.set_sources([_row()])
+    widget.set_sources([_row(0, label="Site A"), _row(1, label="")])
     table = widget._sources_table
 
-    assert all(table.cellWidget(0, column) is None for column in range(table.columnCount()))
+    assert table.cellWidget(0, _CONFIGURE_COLUMN).accessibleName() == "Configure Site A"
+    assert table.cellWidget(1, _CONFIGURE_COLUMN).accessibleName() == "Configure row 2"
+    assert table.cellWidget(0, _REMOVE_COLUMN).accessibleName() == "Remove Site A"
+    assert table.cellWidget(1, _REMOVE_COLUMN).accessibleName() == "Remove row 2"
 
 
 def test_the_page_has_no_reset_button(qapp) -> None:
-    from PySide6.QtWidgets import QPushButton
-
     widget = QuantumCorrectionsWidget()
     widget.set_sources([_row(0, "failed"), _row(1, "stopped"), _row(2, "cancelled")])
 
     texts = [button.text() for button in widget.findChildren(QPushButton)]
 
     assert not [text for text in texts if "reset" in text.casefold()]
-    # The table still says how to reach its row menu.
     assert widget._sources_table.toolTip().startswith("Right-click selected rows")
 
 
 @pytest.mark.parametrize("status", ENDED_ROW_STATUSES)
-def test_an_ended_row_menu_runs_and_configures_without_reset(
+def test_an_ended_row_menu_runs_configures_and_removes_without_reset(
     qapp, monkeypatch: pytest.MonkeyPatch, status: str
 ) -> None:
     widget = QuantumCorrectionsWidget()
@@ -448,13 +475,14 @@ def test_an_ended_row_menu_runs_and_configures_without_reset(
     menu = open_row_menu(widget._sources_table, row=0)
 
     assert_offers_no_reset(menu)
+    assert menu.action("Remove").enabled is True
     trigger(menu, "Run local")
     trigger(menu, "Configure…")
     assert submitted == [["site-0"]]
     assert configured == [["site-0"]]
 
 
-def test_row_menu_offers_the_shared_core_and_remove_without_reset(
+def test_row_menu_offers_the_shared_core_and_enabled_remove_without_reset(
     qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
 ) -> None:
     widget = QuantumCorrectionsWidget()
@@ -479,8 +507,7 @@ def test_row_menu_offers_the_shared_core_and_remove_without_reset(
         "Open containing folder",
         "Export inputs/outputs…",
     ]
-    # Every row has a job, so none is removed.
-    assert menu.action("Remove").enabled is False
+    assert menu.action("Remove").enabled is True
     assert "Run local (2 of 3)" in texts
     menu.action("Cancel (1 of 3)").triggered.emit()
     assert cancelled == [["site-1"]]
@@ -488,24 +515,60 @@ def test_row_menu_offers_the_shared_core_and_remove_without_reset(
     assert configured == [["site-0", "site-1", "site-2"]]
 
 
-# --- step 3: results ---------------------------------------------------------------------
-
-
-def test_results_step_hands_off_once_a_result_exists(qapp) -> None:
+@pytest.mark.parametrize("via", ["row_x", "remove_selected", "Delete", "Backspace", "menu"])
+def test_every_removal_entry_point_confirms_and_delegates_to_row_remover(
+    qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions, via: str
+) -> None:
     widget = QuantumCorrectionsWidget()
-    widget.set_sources([_row(0), _row(1)])
-    assert widget._results_status_label.text() == "No results yet"
-    assert widget._next_button.isHidden()
+    removed: list[list[str]] = []
 
-    widget.set_sources([_completed(0), _row(1)])
-    assert widget._results_status_label.text() == "Select a site"
-    assert not widget._next_button.isHidden()
-    assert widget._next_button.text() == "Next: Energy Barriers →"
+    def _drop(keys) -> None:
+        removed.append(list(keys))
+        widget.set_sources([row for row in widget._source_rows if row.key not in keys])
 
-    opened: list[bool] = []
-    widget.open_energy_barriers_requested.connect(lambda: opened.append(True))
-    widget._next_button.click()
-    assert opened == [True]
+    widget.set_row_remover(StubRowRemover(_drop, cancelling=lambda keys: int("site-0" in keys)))
+    widget.set_sources([_row(0, "running"), _completed(1)])
+    open_and_take_focus(widget)
+    try:
+        widget._sources_table.selectRow(0)
+        QApplication.processEvents()
+        if via == "row_x":
+            widget._sources_table.cellWidget(0, _REMOVE_COLUMN).click()
+        elif via == "remove_selected":
+            assert widget._remove_selected_button.text() == REMOVE_SELECTED_TEXT
+            widget._remove_selected_button.click()
+        elif via in ("Delete", "Backspace"):
+            widget._sources_table.setFocus()
+            QApplication.processEvents()
+            QTest.keyClick(
+                widget._sources_table,
+                Qt.Key.Key_Delete if via == "Delete" else Qt.Key.Key_Backspace,
+            )
+        else:
+            install_fake_menu(monkeypatch)
+            trigger(open_row_menu(widget._sources_table, row=0), "Remove")
+
+        assert len(confirmed_destructive_actions) == 1
+        assert (
+            "queued or running and will be cancelled" in confirmed_destructive_actions[0]["detail"]
+        )
+        assert removed == [["site-0"]]
+        assert [row.key for row in widget._source_rows] == ["site-1"]
+    finally:
+        widget.close()
+
+
+def test_declining_removal_via_row_x_changes_nothing(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
+    widget = QuantumCorrectionsWidget()
+    removed: list[list[str]] = []
+    widget.set_row_remover(StubRowRemover(lambda keys: removed.append(list(keys))))
+    widget.set_sources([_completed(0)])
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
+
+    widget._sources_table.cellWidget(0, _REMOVE_COLUMN).click()
+
+    assert removed == []
+    assert [row.key for row in widget._source_rows] == ["site-0"]
 
 
 def test_open_analysis_acts_on_the_one_selected_row_with_a_result(qapp) -> None:
@@ -516,43 +579,39 @@ def test_open_analysis_acts_on_the_one_selected_row_with_a_result(qapp) -> None:
     button = widget._open_analysis_button
     assert button.text() == "Open analysis"
     assert button.isEnabled() is False
+    assert button.toolTip() == "Select one completed result."
 
     widget._sources_table.selectRow(1)
     assert button.isEnabled() is False
-    assert widget._results_status_label.text() == "No result for this site yet"
+    assert button.toolTip() == "Select one completed result."
 
     widget._sources_table.selectRow(0)
     assert button.isEnabled() is True
-    assert widget._results_status_label.text() == "Site selected"
+    assert button.toolTip() == "Open the phonon modes and coupling of the selected site."
     button.click()
     assert opened == ["result-0"]
 
     widget._sources_table.selectAll()
     assert button.isEnabled() is False
-    assert widget._results_status_label.text() == "Select a site"
+    assert button.toolTip() == "Select one completed result."
 
 
-def test_tab_order_follows_the_steps_as_drawn(qapp) -> None:
+def test_table_rebuild_preserves_keyboard_focus_on_row_cell_widget(qapp) -> None:
     widget = QuantumCorrectionsWidget()
-    widget.set_sources([_completed(0)])
-    expected = [
-        widget._add_sites_button,
-        widget._batch_configure_button,
-        widget._submit_local_button,
-        widget._submit_cluster_button,
-        widget._open_analysis_button,
-        widget._next_button,
-        widget._sources_table,
-    ]
+    widget.set_sources([_row(0), _row(1)])
+    open_and_take_focus(widget)
+    try:
+        configure_btn = widget._sources_table.cellWidget(1, _CONFIGURE_COLUMN)
+        configure_btn.setFocus(Qt.FocusReason.TabFocusReason)
+        QApplication.processEvents()
+        assert widget.focusWidget() is configure_btn
 
-    seen = []
-    current = expected[0]
-    while len(seen) < len(expected):
-        if current in expected:
-            seen.append(current)
-        current = current.nextInFocusChain()
-
-    assert seen == expected
+        # Rebuild with a changed row status: focus stays on site-1's new Configure button.
+        widget.set_sources([_row(0, "running"), _row(1)])
+        QApplication.processEvents()
+        assert widget.focusWidget() is widget._sources_table.cellWidget(1, _CONFIGURE_COLUMN)
+    finally:
+        widget.close()
 
 
 # --- layout ------------------------------------------------------------------------------
@@ -570,4 +629,27 @@ def test_page_needs_less_width_than_the_default_window(qapp) -> None:
 
     # The default window is 1333 px wide, and the navigator takes its share of it.
     assert widget.minimumSizeHint().width() <= 1000
+    widget.close()
+
+
+def test_tab_order_follows_visual_layout(qapp) -> None:
+    widget = QuantumCorrectionsWidget()
+    expected = [
+        widget._sources_table,
+        widget._add_sites_button,
+        widget._open_analysis_button,
+        widget._remove_selected_button,
+        widget._batch_configure_button,
+        widget._submit_local_button,
+        widget._submit_cluster_button,
+    ]
+    seen: list[object] = []
+    node = widget._sources_table
+    for _ in range(100):
+        if node in expected and node not in seen:
+            seen.append(node)
+        node = node.nextInFocusChain()
+        if node is None or node is widget._sources_table:
+            break
+    assert seen == expected
     widget.close()

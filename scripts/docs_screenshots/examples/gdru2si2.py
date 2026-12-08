@@ -543,7 +543,7 @@ SCENES: dict[str, Scene] = {
         Page("_energy_barriers_view", (1100, 800), prepare=show_transition_state),
     ),
     "gdru2si2_quantum_corrections": Scene(
-        results_project, "quantum_corrections", Page("_quantum_corrections_view", (1100, 340))
+        results_project, "quantum_corrections", Page("_quantum_corrections_view", (1100, 440))
     ),
     "gdru2si2_site_2_phonon_modes": Scene(
         results_project,

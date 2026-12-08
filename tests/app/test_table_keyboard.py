@@ -664,7 +664,7 @@ TABLES = {
     "uep": (_page("uep_widget", "UEPWidget", rows=2), ("UEP Source Jobs",)),
     "quantum corrections": (
         _page("quantum_corrections_widget", "QuantumCorrectionsWidget"),
-        ("Quantum Corrections Sites",),
+        ("Phonon Jobs",),
     ),
     "hyperfine coupling": (
         _page("hyperfine_coupling_widget", "HyperfineCouplingWidget"),
